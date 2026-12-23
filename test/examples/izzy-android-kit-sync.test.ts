@@ -9,6 +9,7 @@ import { loadConfig } from '../../src/core/config.js';
 import { packageRoot } from '../../src/core/package-root.js';
 import { writeFileSafe } from '../../src/core/safe-fs.js';
 import type { PlanStep } from '../../src/core/seams.js';
+import { updatesExampleKit } from '../support/example-kit.js';
 
 const EXAMPLE = path.join(packageRoot(), 'examples/izzy');
 const KIT_DIR = path.join(packageRoot(), 'native/android/kit');
@@ -30,12 +31,14 @@ function onDisk(dir: string, rel = ''): string[] {
 }
 
 describe('examples/izzy/.izzy-ds/android', () => {
+  it.runIf(process.env.UPDATE_EXAMPLE_KIT === '1')('is written again, on a developer\'s command only', async () => {
+    if (!updatesExampleKit()) return;
+    for (const c of await kitCreates()) await writeFileSafe(EXAMPLE, c.path, c.contents);
+  });
+
   it('equals the kit create steps of the Android install', async () => {
     const creates = await kitCreates();
     expect(creates.length).toBeGreaterThan(0);
-    if (process.env.UPDATE_EXAMPLE_KIT === '1') {
-      for (const c of creates) await writeFileSafe(EXAMPLE, c.path, c.contents);
-    }
     const copy = path.join(EXAMPLE, KIT_COPY);
     // Gradle's own output in the included build (ignored by the example's .gitignore) is not part of the copy.
     const ignored = /^(build|\.gradle|\.kotlin)\//;

@@ -10,6 +10,7 @@ import { projectRoot } from '../../src/cli/project-root.js';
 import { readPlan } from '../../src/lifecycle/plan/plan-file.js';
 import { tempDir } from '../helpers/temp.js';
 import { fakeIO } from '../support/repo.js';
+import { limit } from '../helpers/limits.js';
 
 const noTTY = { isTTY: false, confirm: async () => '' };
 function checkout(name: string): string {
@@ -20,7 +21,7 @@ function checkout(name: string): string {
   return root;
 }
 
-describe('the stale-plan refusal names the checkout it refers to (S4-3)', { timeout: 60_000 }, () => {
+describe('the stale-plan refusal names the checkout it refers to (S4-3)', { timeout: limit(60_000) }, () => {
   it('from A, for B whose plan was replaced: B’s plan and diff by absolute path; from B: relative', async () => {
     const env = { XDG_CONFIG_HOME: tempDir('izzy-ds-user-') };
     const a = checkout('A');

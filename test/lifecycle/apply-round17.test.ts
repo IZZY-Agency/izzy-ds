@@ -14,6 +14,7 @@ import { writeRepoFile } from '../support/repo.js';
 import { applyOpts, draft, dropFixture, fakeRunner, makeFixture, planned, selfReadsAsDead, stopAt, type Fixture } from './helpers/apply-fixture.js';
 import { followWays, locksOfStoppedRun, transcript, type Followed } from './helpers/follow.js';
 import { cliAt } from './helpers/printed.js';
+import { limit } from '../helpers/limits.js';
 
 // Task 3, round 17 (task-3-round17.md), the round-16 re-review's findings (r16-review/findings.md in the ledger): rows 1 to 10,
 // and the invariant behind rows 1 and 2, every way out izzy-ds prints is one that can finish, for the user who reads it. The
@@ -23,7 +24,7 @@ import { cliAt } from './helpers/printed.js';
 // 180 s (SPAWNS); every in-process test keeps vitest's 5 s, so a near-hang in --adopt or the lock code still fails. The
 // hooks make and drop a fixture (a git repo), with 60 s.
 const SPAWNS = { timeout: 180_000 };
-const HOOK = 60_000;
+const HOOK = limit(60_000);
 let f: Fixture;
 let undo: () => void;
 let reopen: (() => void)[] = [];

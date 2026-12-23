@@ -30,6 +30,7 @@ import { PlanError, type ApplyStep, type LifecycleCommand, type Reversal } from 
 import { testConfig } from '../support/fixtures.js';
 import { makeRepo, removeRepo, writeRepoFile } from '../support/repo.js';
 import { tempDir } from '../helpers/temp.js';
+import { limit } from '../helpers/limits.js';
 
 // Every config, journal, manifest, path and hook entry below is a test input.
 const COMMANDS: LifecycleCommand[] = ['init', 'adopt', 'sync', 'update', 'migrate', 'remove'];
@@ -1687,7 +1688,7 @@ describe('round 6: residuals after 6640ca3 (R5-1 to R5-5)', () => {
       if (attached) execFileSync('hdiutil', ['detach', '-force', mount], { stdio: 'ignore' });
       await rm(scratch, { recursive: true, force: true });
     }
-  }, 60_000);
+  }, limit(60_000));
 
   it('R5-2: a .json path, or a text that opens with {, is JSON-like whatever whitespace a reader accepts', () => {
     // Test inputs: each pair lifts a member to the top level by losing two lines; a whitespace character that
@@ -1731,7 +1732,7 @@ describe('round 6: residuals after 6640ca3 (R5-1 to R5-5)', () => {
       expect((outcome as PlanError).code).toBe('invalid');
       expect((outcome as PlanError).message).toMatch(/^too many agent-config links \(> /);
     }
-  }, 30_000);
+  }, limit(30_000));
 
   it("R5-4: the strip removes only the kit's exact handler shape, so a team group survives", () => {
     // Test input (the reviewer's repro): a team group whose own `command` mentions the marker, guarding Bash.

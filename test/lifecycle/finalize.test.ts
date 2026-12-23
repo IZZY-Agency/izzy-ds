@@ -19,6 +19,7 @@ import { readTree } from './helpers/tree.js';
 import { tempDir } from '../helpers/temp.js';
 import { installKit } from './helpers/install-kit.js';
 import { printedWord, printShell } from '../../src/lifecycle/shell.js';
+import { limit } from '../helpers/limits.js';
 
 // Every file, config, journal, manifest and step below is a test input.
 const HOME_PIN = { url: 'https://example.com/design-home.git', ref: 'izzy-ds-home@0.1.0', commit: 'a'.repeat(40), digest: 'sha256:' + 'b'.repeat(64) };
@@ -34,7 +35,7 @@ const CLI = (root: string) => neutralNpx('9.9.9', realpathSync.native(root), pri
 // fresh per-user folder, then the confirmation: about 80 ms here, and seconds on a Windows runner while its disk stalls (the
 // update describe's two four-call tests hit the 5 s default while the eight-call init-and-adopt test took 840 ms in the same
 // file run). The describes that call it get this budget; nothing else in them waits.
-const CONFIRM_TIMEOUT = 30_000;
+const CONFIRM_TIMEOUT = limit(30_000);
 async function confirmed(root: string, plan: Plan, opts: { isTTY: boolean; yes: boolean }): Promise<Confirmation> {
   const env = { XDG_CONFIG_HOME: path.join(tempDir('izzy-ds-confirm-'), 'config') };
   const pkgRoot = await makeRepo({ 'package.json': JSON.stringify({ name: 'izzy-ds', version: '9.9.9' }) });

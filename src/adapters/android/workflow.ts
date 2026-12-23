@@ -14,6 +14,14 @@ export const ANDROID_WORKFLOW_PATH = '.github/workflows/izzy-ds-android.yml';
  * stage's not-run names as "the rest" when the kit has no rendered tests. One list, so the two can't drift. */
 export const SOURCE_ONLY_STAGES: readonly Stage[] = ALL_STAGES.filter((s) => s !== 'rendered');
 
+/** What a developer needs after a run, at a fixed place, as the iOS stage has it: a run's own folder is removed at its end. */
+export const PUBLISHED_DIR = '.izzy-ds/cache/android/run';
+/** The pictures of the last run's changed (in CI also added) screenshots, `<Component>/<state>/<key>_actual.png` and
+ * `_compare.png`: where the rendered stage writes them, and what the CI job uploads. */
+export const FAILED_SNAPSHOTS_DIR = `${PUBLISHED_DIR}/failed-snapshots`;
+/** The check's report, check/run.ts LAST_REPORT_PATH, which the CI job uploads too. */
+const REPORT = '.izzy-ds/cache/last-report.json';
+
 // The actions Plan 3's ACTION_PINS doesn't hold, each by the commit its release tag points at (Plan 6 Global
 // Constraints' pin table). Verified 2026-12-15 against each repository's tag (ledger evidence/pins-check.txt): the two
 // annotated tags (gradle/actions v6.4.0, android-emulator-runner v2.38.0) dereferenced to the commit written here.
@@ -36,6 +44,34 @@ export const KVM_STEP = {
 /** The one step of the form without rendered checks: said in its name, so a green job never reads as a full check. */
 export const SOURCE_ONLY_STEP_NAME = 'Source checks (rendered checks for Compose are not in this version)';
 
+// Runs when the check ran to its end and failed (the output that the check step sets), not when a step before it, the
+// emulator's boot or the CLI's own start did: only then are there pictures and a report of this attempt. Of the emulator's run nothing is uploaded: it compares no screenshot,
+// and its captures must not be taken for goldens.
+const UPLOAD_STEP = {
+  name: "Upload the failed check's pictures and report",
+  if: "failure() && steps.check.outputs.failed == 'true'",
+  uses: ACTION_PINS.uploadArtifact.uses,
+  with: {
+    // by attempt: a job that is run again and uploads nothing leaves no name that an earlier attempt's pictures answer to
+    name: 'izzy-ds-android-failed-${{ github.run_attempt }}',
+    path: `${FAILED_SNAPSHOTS_DIR}/**/*_actual.png\n${FAILED_SNAPSHOTS_DIR}/**/*_compare.png\n${REPORT}\n`,
+    // by default the action skips every file below a folder that starts with a dot, and .izzy-ds is one
+    'include-hidden-files': true,
+  },
+};
+
+/**
+ * The check on the emulator: one line, because the action runs each line of its script in a shell of its own.
+ * First it removes what the upload takes, so that nothing of an earlier attempt or a restored cache can go up under this
+ * one's name; when that fails, the step ends there. Then the step ends with the check's status, and calls for the upload
+ * only when the check ran to its end and failed: status 1 (findings) or 2 (a unit ended in an error) with a report. A
+ * config error and a crash have status 2 too, but end before the report is written (check/run.ts). A CLI that is missing
+ * or can't run gives 127 or 126.
+ */
+const checkLine = (check: string) =>
+  `rm -rf ${FAILED_SNAPSHOTS_DIR} ${REPORT} || exit $?; ${check} || `
+  + `{ status=$?; case $status in 1|2) if [ -f ${REPORT} ]; then echo 'failed=true' >> "$GITHUB_OUTPUT"; fi ;; esac; exit $status; }`;
+
 const TIER = "${{ github.event_name == 'pull_request' && 'pr' || 'nightly' }}";
 
 /** `rendered`: whether the kit this workflow is written with ships what CI renders with (versions.ts CI_RENDERED_SOURCES:
@@ -56,16 +92,19 @@ export function renderAndroidWorkflow(pm: PackageManager, packageDir: string, re
         steps: [
           { uses: ACTION_PINS.checkout.uses, with: { 'persist-credentials': false } },
           { uses: ANDROID_ACTION_PINS.setupJava.uses, with: { distribution: 'temurin', 'java-version': '21' } },
-          { uses: ANDROID_ACTION_PINS.setupGradle.uses },
+          // the action's default cache is not under its MIT licence but Gradle's own component, under Gradle's terms (issue #188)
+          { uses: ANDROID_ACTION_PINS.setupGradle.uses, with: { 'cache-provider': 'basic' } },
           ...install,
           { run: `${bin} tools fetch android` },
           ...(rendered
             ? [
                 { name: KVM_STEP.name, run: KVM_STEP.run },
                 {
+                  id: 'check',
                   uses: ANDROID_ACTION_PINS.emulatorRunner.uses,
-                  with: { 'api-level': 35, target: 'google_apis', arch: 'x86_64', 'disable-animations': true, script: `${bin} check --platform android --tier ${TIER}` },
+                  with: { 'api-level': 35, target: 'google_apis', arch: 'x86_64', 'disable-animations': true, script: checkLine(`${bin} check --platform android --tier ${TIER}`) },
                 },
+                UPLOAD_STEP,
               ]
             // every stage but the rendered one, which needs the emulator (the CI ruling of review 2: the full job runs every
             // stage, so this one drops that stage alone, from the stage list); they read the same at both tiers (Lint runs at

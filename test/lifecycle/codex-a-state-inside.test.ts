@@ -12,10 +12,11 @@ import { planRecordPath, withApplyLock } from '../../src/lifecycle/user-dir.js';
 import { draft, makeFixture, planned } from './helpers/apply-fixture.js';
 import { git } from '../support/git.js';
 import { fakeIO } from '../support/repo.js';
+import { limit } from '../helpers/limits.js';
 
 const INSIDE = /is inside the checkout .*; run izzy-ds with XDG_CONFIG_HOME set to a folder outside it/;
 
-describe("izzy-ds never keeps its records inside the checkout (A1-3)", { timeout: 60_000 }, () => {
+describe("izzy-ds never keeps its records inside the checkout (A1-3)", { timeout: limit(60_000) }, () => {
   it.skipIf(process.platform === 'win32')('refuses a planted plan.json and the record beside it in a per-user folder in the checkout', async () => {
     const f = await makeFixture();
     const root = fs.realpathSync.native(f.root);

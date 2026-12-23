@@ -27,6 +27,7 @@ import { tempDir } from '../helpers/temp.js';
 import { withLockfile, withPlannedReads } from './helpers/apply-fixture.js';
 import { printedWord } from '../../src/lifecycle/shell.js';
 import { cliAt } from './helpers/printed.js';
+import { limit } from '../helpers/limits.js';
 
 // Every repo, file, plan, journal, config and command below is a test input. Every test keeps the per-user records
 // (plan record, pending record) under its own XDG_CONFIG_HOME, never the real profile.
@@ -619,13 +620,13 @@ describe('applyPlan', () => {
       if (attached) execFileSync('hdiutil', ['detach', '-force', mount], { stdio: 'ignore' });
       await rm(scratch, { recursive: true, force: true });
     }
-  }, 60_000);
+  }, limit(60_000));
 });
 
 describe('runners', () => {
   it('defaultRunner runs npx through cross-spawn', async () => {
     expect((await defaultRunner(['npx', '--version'], { cwd: root })).code).toBe(0);
-  }, 60_000);
+  }, limit(60_000));
 
   it('createRunner(pkgRoot) runs izzy-ds as node <pkgRoot>/dist/cli/index.js, never through PATH or npx', async () => {
     const pkgRoot = await makeRepo({
@@ -669,7 +670,7 @@ describe('runners', () => {
       vi.unstubAllEnvs();
     }
     expect(existsSync(marker)).toBe(false);
-  }, 60_000);
+  }, limit(60_000));
 });
 
 describe('applyCommand', () => {

@@ -1,5 +1,8 @@
 // The Android CI workflow (Plan 6 Task 11): pinned actions, the hygiene gate, the install steps of Plan 3, the KVM step
 // the emulator runner's README gives, and the check command. Inputs are test inputs.
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
 import type { PackageManager } from '../../../src/core/seams.js';
@@ -7,7 +10,9 @@ import { ACTION_PINS } from '../../../src/lifecycle/ci/pins.js';
 import { ciInstallSteps } from '../../../src/lifecycle/ci/workflow.js';
 import { workflowHygieneProblems } from '../../../src/lifecycle/ci/hygiene.js';
 import { ANDROID_ACTION_PINS, ANDROID_WORKFLOW_PATH, KVM_STEP, SOURCE_ONLY_STEP_NAME, renderAndroidWorkflow } from '../../../src/adapters/android/workflow.js';
-import { ALL_STAGES } from '../../../src/check/run.js';
+import { PUBLISHED_DIR } from '../../../src/adapters/android/rendered.js';
+import { ALL_STAGES, LAST_REPORT_PATH } from '../../../src/check/run.js';
+import { tempDir } from '../../helpers/temp.js';
 
 // review 2, the CI ruling: the source-only step drops the rendered stage alone (it needs the emulator), written from the
 // stage list, so a stage added later is run there too
@@ -16,6 +21,9 @@ const BUT_RENDERED = ALL_STAGES.filter((s) => s !== 'rendered').join(' ');
 const PMS: PackageManager[] = ['npm', 'pnpm', 'yarn-classic', 'yarn-berry'];
 type Step = Record<string, unknown>;
 const stepsOf = (text: string): Step[] => (parse(text) as { jobs: { android: { steps: Step[] } } }).jobs.android.steps;
+
+// issue #188: the action's default cache is Gradle's own component, under Gradle's terms; `basic` is the action's MIT one
+const SETUP_GRADLE = { uses: ANDROID_ACTION_PINS.setupGradle.uses, with: { 'cache-provider': 'basic' } };
 
 describe('the pins', () => {
   it('are the three commits of the plan, each with the tag it was checked against', () => {
@@ -52,7 +60,7 @@ describe.each(PMS)('renderAndroidWorkflow without rendered checks (%s)', (pm) =>
       expect(steps.slice(0, 3)).toEqual([
         { uses: ACTION_PINS.checkout.uses, with: { 'persist-credentials': false } },
         { uses: ANDROID_ACTION_PINS.setupJava.uses, with: { distribution: 'temurin', 'java-version': '21' } },
-        { uses: ANDROID_ACTION_PINS.setupGradle.uses },
+        SETUP_GRADLE,
       ]);
       expect(steps.slice(3, 3 + install.length)).toEqual(install);
       expect(steps.slice(3 + install.length)).toEqual([
@@ -62,7 +70,8 @@ describe.each(PMS)('renderAndroidWorkflow without rendered checks (%s)', (pm) =>
       expect(SOURCE_ONLY_STEP_NAME).toBe('Source checks (rendered checks for Compose are not in this version)');
       expect(text).not.toContain(ANDROID_ACTION_PINS.emulatorRunner.uses);
       expect(text).not.toMatch(/kvm|emulator|--tier \$\{\{/i);
-      expect(text).not.toMatch(/secrets\.|pull_request_target|write|id-token/);
+      expect(text).not.toContain('upload-artifact'); // it renders nothing, so there is no picture to look at
+      expect(text).not.toMatch(/secrets\.|pull_request_target|\bwrite\b|id-token/);
     });
   }
 
@@ -92,32 +101,102 @@ describe.each(PMS)('renderAndroidWorkflow (%s)', (pm) => {
       expect(steps.slice(0, 3)).toEqual([
         { uses: ACTION_PINS.checkout.uses, with: { 'persist-credentials': false } },
         { uses: ANDROID_ACTION_PINS.setupJava.uses, with: { distribution: 'temurin', 'java-version': '21' } },
-        { uses: ANDROID_ACTION_PINS.setupGradle.uses },
+        SETUP_GRADLE,
       ]);
       expect(steps.slice(3, 3 + install.length)).toEqual(install);
       const rest = steps.slice(3 + install.length);
       expect(rest[0]).toEqual({ run: `${bin} tools fetch android` });
       expect(rest[1]).toEqual({ name: KVM_STEP.name, run: KVM_STEP.run });
       expect(rest[2]).toEqual({
+        id: 'check',
         uses: ANDROID_ACTION_PINS.emulatorRunner.uses,
         with: {
           'api-level': 35,
           target: 'google_apis',
           arch: 'x86_64',
           'disable-animations': true,
-          script: `${bin} check --platform android --tier \${{ github.event_name == 'pull_request' && 'pr' || 'nightly' }}`,
+          // one line: the emulator's action runs each line in a shell of its own
+          script: "rm -rf .izzy-ds/cache/android/run/failed-snapshots .izzy-ds/cache/last-report.json || exit $?; "
+            + `${bin} check --platform android --tier \${{ github.event_name == 'pull_request' && 'pr' || 'nightly' }} || `
+            + '{ status=$?; case $status in 1|2) if [ -f .izzy-ds/cache/last-report.json ]; then echo \'failed=true\' >> "$GITHUB_OUTPUT"; fi ;; esac; exit $status; }',
         },
       });
-      expect(rest).toHaveLength(3);
+      expect(rest[3]).toEqual({
+        name: "Upload the failed check's pictures and report",
+        // the check's own failure: an SDK or an emulator that did not start leaves no picture of this run
+        if: "failure() && steps.check.outputs.failed == 'true'",
+        uses: ACTION_PINS.uploadArtifact.uses,
+        with: {
+          // an attempt that uploads nothing leaves no name an earlier attempt's pictures could be taken for
+          name: 'izzy-ds-android-failed-${{ github.run_attempt }}',
+          path: '.izzy-ds/cache/android/run/failed-snapshots/**/*_actual.png\n.izzy-ds/cache/android/run/failed-snapshots/**/*_compare.png\n.izzy-ds/cache/last-report.json\n',
+          // the action skips every file below a folder that starts with a dot, and .izzy-ds is one
+          'include-hidden-files': true,
+        },
+      });
+      expect(rest).toHaveLength(4);
     });
   }
 
+  it('uploads from where the rendered stage and the check write', () => {
+    const { path: paths } = stepsOf(renderAndroidWorkflow(pm, '.', true)).at(-1)!.with as { path: string };
+    expect(paths.trim().split('\n')).toEqual([`${PUBLISHED_DIR}/failed-snapshots/**/*_actual.png`, `${PUBLISHED_DIR}/failed-snapshots/**/*_compare.png`, LAST_REPORT_PATH]);
+  });
+
+  // The emulator's action runs a line as `sh -c <line>` (its main.ts at the pinned commit). Here a stand-in for the CLI ends
+  // with each status, after writing a report or not, as the check does when it ran to its end or stopped before (test inputs).
+  describe.skipIf(process.platform === 'win32')('the line of the check step', () => {
+    const REPORT = LAST_REPORT_PATH;
+    const PICTURE = `${PUBLISHED_DIR}/failed-snapshots/Button/default/old_actual.png`;
+    const runLine = (cli: { text: string; mode?: number } | null, tools: Record<string, string> = {}) => {
+      const root = tempDir('izzy-android-step-');
+      const put = (rel: string, text: string, mode = 0o644) => {
+        mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
+        writeFileSync(path.join(root, rel), text, { mode });
+      };
+      if (cli) put('node_modules/.bin/izzy-ds', `#!/bin/sh\n${cli.text}\n`, cli.mode ?? 0o755);
+      for (const [name, text] of Object.entries(tools)) put(`tools/${name}`, `#!/bin/sh\n${text}\n`, 0o755);
+      put('output', '');
+      put(PICTURE, 'of an earlier attempt');
+      put(REPORT, 'of an earlier attempt');
+      const step = stepsOf(renderAndroidWorkflow(pm, '.', true)).find((s) => s.id === 'check')!;
+      const line = (step.with as { script: string }).script.replace(/\$\{\{.*?\}\}/, 'pr');
+      const run = spawnSync('sh', ['-c', line], { cwd: root, encoding: 'utf8', env: { ...process.env, PATH: `${path.join(root, 'tools')}:${process.env.PATH}`, GITHUB_OUTPUT: path.join(root, 'output') } });
+      const there = (rel: string) => existsSync(path.join(root, rel));
+      return { status: run.status, output: readFileSync(path.join(root, 'output'), 'utf8'), picture: there(PICTURE), report: there(REPORT) };
+    };
+    const FAILED = 'failed=true\n';
+    const wrote = `echo '{}' > ${LAST_REPORT_PATH}; `;
+
+    it.each([
+      ['findings', 1, true, FAILED],
+      ['units that ended in an error', 2, true, FAILED],
+      // the CLI's status 2 is a config error's and a crash's too: they end before the report is written
+      ['a config error', 2, false, ''],
+      ['no finding', 0, true, ''],
+      ['a status the CLI does not have', 3, true, ''],
+      ['a signal', 137, true, ''],
+    ] as const)('%s, status %i: the step ends with it, and calls for the upload only when the check ran and failed', (_what, status, report, output) => {
+      expect(runLine({ text: `${report ? wrote : ''}exit ${status}` })).toEqual({ status, output, picture: false, report });
+    });
+
+    it('a CLI that is missing or cannot run calls for no upload, and nothing of an earlier attempt is left', () => {
+      expect(runLine(null)).toEqual({ status: 127, output: '', picture: false, report: false });
+      expect(runLine({ text: 'exit 1', mode: 0o644 })).toEqual({ status: 126, output: '', picture: false, report: false });
+    });
+
+    it('files of an earlier attempt that cannot be removed end the step before the check, with no upload', () => {
+      const { status, output } = runLine({ text: `${wrote}exit 1` }, { rm: 'exit 7' });
+      expect({ status, output }).toEqual({ status: 7, output: '' });
+    });
+  });
+
   it('names the tag after every pinned action, holds no secret, no write permission and no pull_request_target', () => {
     const text = renderAndroidWorkflow(pm, '.', true);
-    for (const pin of [ACTION_PINS.checkout, ANDROID_ACTION_PINS.setupJava, ANDROID_ACTION_PINS.setupGradle, ANDROID_ACTION_PINS.emulatorRunner]) {
+    for (const pin of [ACTION_PINS.checkout, ANDROID_ACTION_PINS.setupJava, ANDROID_ACTION_PINS.setupGradle, ANDROID_ACTION_PINS.emulatorRunner, ACTION_PINS.uploadArtifact]) {
       expect(text).toContain(`uses: ${pin.uses} # ${pin.tag}\n`);
     }
-    expect(text).not.toMatch(/secrets\.|pull_request_target|write|id-token/);
+    expect(text).not.toMatch(/secrets\.|pull_request_target|\bwrite\b|id-token/);
     const job = (parse(text) as { jobs: { android: Record<string, unknown> } }).jobs.android;
     expect(job['runs-on']).toBe('ubuntu-24.04');
     expect(job['timeout-minutes']).toBe(60);

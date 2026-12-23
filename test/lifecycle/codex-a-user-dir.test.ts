@@ -18,6 +18,7 @@ vi.mock('node:fs/promises', async (importOriginal) => {
   return { ...real, rename, default: { ...real, rename } };
 });
 import { tempDir } from '../helpers/temp.js';
+import { limit } from '../helpers/limits.js';
 
 describe('a regular file where the per-user folder belongs (A1-14)', () => {
   const planted = () => {
@@ -54,5 +55,5 @@ describe("a dead holder's lock that can't be moved away (A1-12)", () => {
     } finally {
       stuck.delete(lock);
     }
-  }, 30_000);
+  }, limit(30_000));
 });

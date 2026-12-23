@@ -10,6 +10,7 @@ import { copyFixture } from '../helpers/tokens-fixture.js';
 import { NOT_BUILT } from '../../src/cli/commands/not-built.js';
 import { kitVersion } from '../../src/lifecycle/package.js';
 import { cliAt } from '../lifecycle/helpers/printed.js';
+import { limit } from '../helpers/limits.js';
 const VERSION = kitVersion(); // the kit's own version, named by the missing-config message
 
 // Resolved from this file, not the cwd, so the test passes wherever vitest is started. An absolute config path
@@ -25,7 +26,7 @@ describe('cli exit codes', () => {
   beforeAll(async () => {
     // Only the CLI config: a full build cleans dist/web while other test files load the stylelint plugin from it.
     await build({ config: CONFIG, filter: 'cli' });
-  }, 60_000);
+  }, limit(60_000));
 
   it('exits 2 with one readable line on an unknown option', () => {
     const r = run('--no-such-option');
@@ -55,7 +56,7 @@ describe('cli exit codes', () => {
 
   // PR #21 review (ruling 2): the commands a plan's hooks, next lines and messages name are registered before they are
   // built. `hook` runs on every agent edit, so it exits 0 and prints nothing; the others exit 2 saying so.
-  it('exits 0 silently from the not-built hook, and 2 naming the version from every other not-built command', { timeout: 60_000 }, () => { // 15 CLI starts: a hang guard, a shared CI runner takes over 5 s
+  it('exits 0 silently from the not-built hook, and 2 naming the version from every other not-built command', { timeout: limit(60_000) }, () => { // 15 CLI starts: a hang guard, a shared CI runner takes over 5 s
     for (const args of [['hook', '--agent', 'claude-code', '--source', 'project'], ['hook', '--agent', 'codex'], ['hook']]) {
       const hook = run(...args);
       expect({ args, status: hook.status, stdout: hook.stdout, stderr: hook.stderr }).toEqual({ args, status: 0, stdout: '', stderr: '' });

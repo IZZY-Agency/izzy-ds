@@ -8,6 +8,7 @@ import { describe, expect, it } from 'vitest';
 import { MAX_JSON_DEPTH, jsonValueProblem, readPlan } from '../../src/lifecycle/plan/plan-file.js';
 import { PLAN_PATH, PlanError } from '../../src/lifecycle/plan/types.js';
 import { tempDir } from '../helpers/temp.js';
+import { limit } from '../helpers/limits.js';
 
 const nested = (depth: number) => `${'['.repeat(depth)}${']'.repeat(depth)}`;
 
@@ -22,7 +23,7 @@ describe('a deeply nested plan.json (A1-11)', () => {
     expect(err).toBeInstanceOf(PlanError);
     expect((err as PlanError).code).toBe('invalid');
     expect((err as PlanError).message).toMatch(/unknown\.0\.0.*: nested deeper than \d+ levels/);
-  }, 60_000);
+  }, limit(60_000));
 
   it('still names a forbidden key, and passes a value at the depth limit', () => {
     expect(jsonValueProblem(JSON.parse('{"a":[{"__proto__":1}]}'))).toBe('a.0.__proto__: forbidden key');

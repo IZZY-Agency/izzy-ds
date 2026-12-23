@@ -13,13 +13,14 @@ import { tempDir } from '../helpers/temp.js';
 import { writeRepoFile } from '../support/repo.js';
 import { applyOpts, draft, dropFixture, fakeRunner, makeFixture, planned, selfReadsAsDead, stopAt, type Fixture } from './helpers/apply-fixture.js';
 import { followWays, locksOfStoppedRun, transcript, type Followed } from './helpers/follow.js';
+import { limit } from '../helpers/limits.js';
 
 // Task 3, round 18: the round-17 focused review's findings (r17-review/findings.json in the ledger), the shapes that run as
 // the developer alone. Each way out is followed with helpers/follow.ts, exactly as printed. The shapes that need root, sudo
 // or another uid are in apply-sudo.test.ts. Every repo, folder, plan, record and file below is a test input.
 // Only a test that spawns the CLI gets 180 s (SPAWNS); in-process tests keep vitest's 5 s. The hooks make a git repo: 60 s.
 const SPAWNS = { timeout: 180_000 };
-const HOOK = 60_000;
+const HOOK = limit(60_000);
 let f: Fixture;
 let undo: () => void;
 let reopen: (() => void)[] = [];

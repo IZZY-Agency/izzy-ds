@@ -4,6 +4,7 @@
 // text from being rendered. Every text, root and version below is a test input.
 import { describe, expect, it } from 'vitest';
 import { asPrinted, diffTexts } from '../../src/lifecycle/package.js';
+import { limit } from '../helpers/limits.js';
 
 const V = '1.2.3';
 const plain = `npx izzy-ds@${V}`;
@@ -105,7 +106,7 @@ describe.skipIf(process.platform === 'win32')('U3-4: a stale wrapper whose based
 // escapes it for the terminal: a word holding a character line() shows as a visible escape (C0 but TAB and LF, DEL, C1,
 // bidi controls) is quoted so its printed text holds none of them and a POSIX shell reads it back as the same bytes.
 describe.skipIf(process.platform === 'win32')('a root whose path holds a control character', () => {
-  it("the printed command, pasted into sh, names that root", { timeout: 60_000 }, async () => {
+  it("the printed command, pasted into sh, names that root", { timeout: limit(60_000) }, async () => {
     const { execFileSync } = await import('node:child_process');
     const { default: fs } = await import('node:fs');
     const { default: path } = await import('node:path');

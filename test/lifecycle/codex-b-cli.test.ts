@@ -13,6 +13,7 @@ import { applyOpts, draft, dropFixture, makeFixture, planned, selfReadsAsDead, t
 import { followWays, locksOfStoppedRun } from './helpers/follow.js';
 import { cliAt, pinned } from './helpers/printed.js';
 import { installKit } from './helpers/install-kit.js';
+import { limit } from '../helpers/limits.js';
 
 // Codex whole-branch review, group b: A2-1 (a way out that changes identity never names the checkout's executable) and
 // A2-11 (a way out printed to a shell in another folder names the root it is for). Every repo, folder, plan, record and file
@@ -24,12 +25,12 @@ beforeEach(async () => {
   a = await makeFixture();
   b = await makeFixture();
   undo = selfReadsAsDead();
-}, 60_000);
+}, limit(60_000));
 afterEach(async () => {
   undo();
   await dropFixture(a);
   await dropFixture(b);
-}, 60_000);
+}, limit(60_000));
 const posix = process.platform !== 'win32' && process.getuid !== undefined;
 const me = process.getuid?.() ?? -1;
 const editX: ApplyStep = { kind: 'integrate', path: 'docs/x.md', before: 'x\n', after: 'x2\n', description: 'edit' };

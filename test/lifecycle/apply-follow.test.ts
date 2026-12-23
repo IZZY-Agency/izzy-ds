@@ -12,6 +12,7 @@ import { tempDir } from '../helpers/temp.js';
 import { writeRepoFile } from '../support/repo.js';
 import { applyOpts, draft, dropFixture, fakeRunner, makeFixture, planned, selfReadsAsDead, stopAt, type Fixture } from './helpers/apply-fixture.js';
 import { followWays, locksOfStoppedRun, transcript, type Followed } from './helpers/follow.js';
+import { limit } from '../helpers/limits.js';
 
 // Task 3, round 17 (task-3-round17.md): the invariant behind rows 1 and 2. Every way out izzy-ds prints is one that can
 // finish, for the user who reads it: following the printed ways out, as printed (helpers/follow.ts: `sh -c`, the CLI's
@@ -22,7 +23,7 @@ import { followWays, locksOfStoppedRun, transcript, type Followed } from './help
 // file below is a test input.
 // Round 18: only the describe whose walks spawn the CLI gets 180 s (below); the hooks make and drop a fixture (a git repo),
 // with 60 s.
-const HOOK = 60_000;
+const HOOK = limit(60_000);
 let f: Fixture;
 let undo: () => void;
 let reopen: (() => void)[] = [];
@@ -425,7 +426,7 @@ describe.skipIf(!posix || me === 0)('the follow helper over every shape: each pr
 // Round 18 (r17 review, finding 7): the helper itself. A walk it can't follow is never `finished`, and a way out a listing
 // prints after another folder's message ('. ' on one line) is followed, on that folder. Each command is a test input: a
 // shell line printing what izzy-ds would.
-describe.skipIf(!posix)('round 18: the follow helper never calls an unfollowable walk finished', { timeout: 30_000 }, () => {
+describe.skipIf(!posix)('round 18: the follow helper never calls an unfollowable walk finished', { timeout: limit(30_000) }, () => {
   it("the XDG refusal with no fresh folder to give: 'unfollowed', not finished", async () => {
     const t = await followWays(f.root, `echo 'izzy-ds apply: run izzy-ds with HOME or XDG_CONFIG_HOME set to a folder uid ${me} owns'; exit 2`, { env: f.env });
     expect(t.end, transcript(t)).toBe('unfollowed');

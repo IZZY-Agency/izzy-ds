@@ -10,6 +10,7 @@ import { describe, expect, it } from 'vitest';
 import { sha256 } from '../../src/core/safe-fs.js';
 import { detectPackageManager, segmentsMatch } from '../../src/lifecycle/detect.js';
 import { tempDir } from '../helpers/temp.js';
+import { limit } from '../helpers/limits.js';
 
 function tree(files: Record<string, string>): string {
   const top = fs.realpathSync.native(tempDir('izzy-ds-c4a-detect-'));
@@ -108,7 +109,7 @@ describe("pnpm's lookup starts in the install folder (T3-1)", () => {
     expect(r.status, `${r.stdout}\n${r.stderr}`).toBe(0);
     const changed = Object.entries(before).filter(([rel, d]) => digest(root, rel) !== d).map(([rel]) => rel);
     expect(changed).toEqual([named]);
-  }, 60_000);
+  }, limit(60_000));
 });
 
 describe('Yarn 1 asks `workspaces.packages` (T3-2)', () => {
@@ -148,6 +149,6 @@ describe('Yarn 1 asks `workspaces.packages` (T3-2)', () => {
       expect(r.status, r.stderr).toBe(0);
       const changed = Object.entries(before).filter(([rel, d]) => digest(root, rel) !== d).map(([rel]) => rel);
       expect(changed).toEqual([named]);
-    }, 60_000);
+    }, limit(60_000));
   }
 });

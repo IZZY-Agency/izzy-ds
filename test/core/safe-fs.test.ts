@@ -25,6 +25,7 @@ import {
 } from '../../src/core/safe-fs.js';
 import { mkfifo, noFifos, releaseFifos } from '../helpers/fifo.js';
 import { tempDir } from '../helpers/temp.js';
+import { limit } from '../helpers/limits.js';
 
 // Creating symlinks needs elevated rights on Windows.
 const noSymlinks = process.platform === 'win32';
@@ -577,7 +578,7 @@ describe('the directory identity check', () => {
     } finally {
       if (attached) execFileSync('hdiutil', ['detach', '-force', mount], { stdio: 'ignore' });
     }
-  }, 60_000);
+  }, limit(60_000));
 
   it.skipIf(noSymlinks)("refuses a folder swapped during mkdir for a link to the sibling spelled with the same name's NFD", async (ctx) => {
     const nfc = 'café';

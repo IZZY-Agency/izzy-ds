@@ -6,7 +6,9 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import type { Command } from 'commander';
 import { describe, expect, it } from 'vitest';
+import { parse } from 'yaml';
 import { buildProgram } from '../../src/cli/program.js';
+import { FAILED_SNAPSHOTS_DIR, renderAndroidWorkflow } from '../../src/adapters/android/workflow.js';
 import { NOT_BUILT } from '../../src/cli/commands/not-built.js';
 import { validateCommands } from '../../src/check/attest.js';
 import { CLUSTER_KEYS, MEMBER_KEYS, PROPOSAL_KEYS } from '../../src/lifecycle/adopt/proposal.js';
@@ -330,7 +332,8 @@ describe('the skill folder', () => {
     const withoutFront = text.replace(/^---\n[\s\S]*?\n---\n/, '');
     // SwiftUI apps are in this version (Plan 5 Task 11): a skill text may name iOS, SwiftUI, Xcode and the native review
     // (`audit.native`, review codex-1 R18). Compose apps are too, with their rendered checks.
-    const problems = [...withoutFront.matchAll(/swiftlint|detekt|xcodebuild|gradle/gi)].map((m) => `names ${m[0]}`);
+    // Whose terms the workflow's other cache is under is no step (issue #188): that one phrase may name Gradle.
+    const problems = [...withoutFront.replaceAll("under Gradle's terms of use", '').matchAll(/swiftlint|detekt|xcodebuild|gradle/gi)].map((m) => `names ${m[0]}`);
     const sentences = withoutFront.split(/\n\s*\n/).flatMap((p) => p.replace(/\s+/g, ' ').split(/(?<=[.!?])\s+(?=[A-Z`*])/));
     for (const s of sentences.filter((x) => /Compose|\bAndroid\b/.test(x) && /screenshot|preview|rendered/i.test(x))) {
       if (!/[Oo]n a developer's machine|\bCI\b/.test(s)) problems.push(`names Compose's rendered checks without saying where they run: ${s}`);
@@ -362,12 +365,31 @@ describe('the skill folder', () => {
     expect(text).not.toMatch(/in every configuration of the render matrix/);
     expect(text).toMatch(/renders each preview in the configurations of the render matrix that the check's tier selects[^.]*`--tier nightly`/);
   });
+  it("names Gradle for its terms only, never as a step", () => {
+    expect(platformProblems("Another cache, under Gradle's terms of use.")).toEqual([]);
+    expect(platformProblems("Another cache, under Gradle's terms of use. Then run ./gradlew build.")).toEqual(['names gradle']);
+  });
   it('passes a skill text that names iOS, SwiftUI, Xcode, Compose, Android and the native review', () => {
     expect(platformProblems('A SwiftUI app is checked on macOS with a full Xcode. The iOS units run there. `audit.native` reads its native reference.')).toEqual([]);
     expect(platformProblems('A Jetpack Compose app is set up and its source is checked. The rendered checks of Android judge in CI.')).toEqual([]);
     expect(platformProblems("On a developer's machine a Compose app's rendered checks run on the JVM. On Compose, text contrast is an estimate.")).toEqual([]);
   });
 
+  it("the Compose playbook says how to get a failed CI run's pictures, how to make goldens of them, and what the workflow's cache is", () => {
+    const text = read('playbooks/new-component.md');
+    const step = (parse(renderAndroidWorkflow('npm', '.', true)) as { jobs: { android: { steps: { name?: string; with?: { name?: string; 'cache-provider'?: string } }[] } } }).jobs.android.steps;
+    const artifact = step.find((s) => s.name?.startsWith('Upload'))!.with!.name!;
+    // the names are the workflow's and the rendered stage's own
+    expect(artifact).toContain('${{ github.run_attempt }}');
+    expect(text).toContain(`gh run download <run id> --name ${artifact.replace('${{ github.run_attempt }}', '<attempt>')} --dir <folder>`);
+    // the artifact's root is what its two paths share, .izzy-ds/cache
+    expect(text).toContain(`\`${FAILED_SNAPSHOTS_DIR.replace('.izzy-ds/cache/', '')}/<Name>/<state>/<configuration>_actual.png\``);
+    // the folder is the project's to choose, as the kit's Gradle plugin declares it
+    expect(text).toContain('`<Name>/<state>/<configuration>.png` in the folder that `izzyDs.screenshotsDir` names in the app\'s build file (`src/test/screenshots` in the app\'s module, unless it is set)');
+    expect(readFileSync(path.resolve(import.meta.dirname, '../../native/android/kit/src/main/kotlin/agency/izzy/ds/gradle/IzzyDsAndroidPlugin.kt'), 'utf8')).toContain('screenshotsDir.convention(project.layout.projectDirectory.dir("src/test/screenshots"))');
+    expect(text).toMatch(/`cache-provider: basic`[^.]*\. Without that line [^.]*under Gradle's terms of use/);
+    expect(step.some((s) => s.with?.['cache-provider'] === 'basic')).toBe(true);
+  });
   // What done means in a Compose app (Plan 6 Task 24): a plain `check` runs the rendered checks on the JVM on a developer's
   // machine, reported as CI-only, and in CI they judge, on the JVM and on an emulator, where a screenshot without its
   // reference fails. The same sentences in the playbook and in the AGENTS.md block. No text keeps the exception of the
