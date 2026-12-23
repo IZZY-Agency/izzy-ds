@@ -1,9 +1,11 @@
 // Unpacks the native jobs' archives into native-dist/ for the release workflow's pack job (review 1 of PR #80, L04):
 //
-//   node scripts/unpack-native.mjs <staging folder>
+//   node scripts/unpack-native.mjs <staging folder> [platform ...]
 //
-// The staging folder holds what the pack job downloaded: only `native-<platform>.tar` files (none at all in 0.1, and a
-// missing folder counts as none: exit 0, nothing written). This script reads each archive itself, never through `tar`,
+// The platforms are those whose native jobs the release waits for. The staging folder holds what the pack job
+// downloaded, by a pattern that finds nothing without failing: it must hold exactly one `native-<platform>.tar` for each
+// platform named, and nothing else (review 1 of PR #184). With no platform named it must hold nothing, or not exist:
+// exit 0, nothing written. This script reads each archive itself, never through `tar`,
 // and accepts only what the native-job contract produces: POSIX ustar headers (magic `ustar\0`, version `00`, with
 // prefix + name; `tar --format=ustar`), each member a regular file or a folder at a path under
 // native-dist/<platform>/, where <platform> comes from the archive's own name. It refuses, naming the archive and the
@@ -24,6 +26,7 @@ import { fileURLToPath } from 'node:url';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const NATIVE_DIR = 'native-dist';
 const ARCHIVE = /^native-([a-z][a-z0-9]*(?:-[a-z0-9]+)*)\.tar$/;
+const archiveOf = (platform) => `native-${platform}.tar`;
 const MAX_MEMBER = 64 * 1024 * 1024;
 const BLOCK = 512;
 const PIECE = 1024 * 1024;
@@ -167,9 +170,12 @@ function extract(fd, members) {
 }
 
 function main() {
-  const args = process.argv.slice(2);
-  if (args.length !== 1) fail([`usage: node scripts/unpack-native.mjs <staging folder> (got ${args.length} arguments)`]);
-  const staging = path.resolve(args[0]);
+  const [folder, ...platforms] = process.argv.slice(2);
+  // an option is no folder: taken for one that does not exist, it would exit 0 having unpacked nothing
+  if (folder === undefined || folder === '' || folder.startsWith('-') || new Set(platforms).size !== platforms.length || !platforms.every((p) => ARCHIVE.exec(archiveOf(p))?.[1] === p)) {
+    fail(['usage: node scripts/unpack-native.mjs <staging folder> [platform ...], each platform named once']);
+  }
+  const staging = path.resolve(folder);
   let names;
   try {
     names = readdirSync(staging).sort();
@@ -177,15 +183,21 @@ function main() {
     if (e.code !== 'ENOENT') throw e;
     names = [];
   }
+  for (const name of names) if (!ARCHIVE.test(name)) throw new Refusal(`${name} in the staging folder is not a native-<platform>.tar archive`);
+  const expected = platforms.map(archiveOf);
+  const wrong = [
+    ...expected.filter((name) => !names.includes(name)).map((name) => `${name} is missing from the staging folder`),
+    ...names.filter((name) => !expected.includes(name)).map((name) => `${name} is not expected; the platforms named are: ${platforms.join(', ') || 'none'}`),
+  ];
+  if (wrong.length > 0) throw new Refusal(wrong.join('; '));
   if (names.length === 0) {
-    process.stdout.write('unpack-native: no native archive (none in 0.1); native-dist/ is not made\n');
+    process.stdout.write('unpack-native: no platform expected and no native archive; native-dist/ is not made\n');
     return;
   }
   const archives = [];
   try {
     for (const name of names) {
-      const platform = ARCHIVE.exec(name)?.[1];
-      if (platform === undefined) throw new Refusal(`${name} in the staging folder is not a native-<platform>.tar archive`);
+      const platform = ARCHIVE.exec(name)[1];
       if (lstatSync(path.join(staging, name)).isSymbolicLink()) throw new Refusal(`${name} is a link`);
       const fd = openSync(path.join(staging, name), OPEN_FLAGS);
       archives.push({ name, fd, members: [] });

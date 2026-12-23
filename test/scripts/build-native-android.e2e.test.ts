@@ -4,12 +4,15 @@
 // It builds in two disposable git checkouts (this working tree's tracked files, each in its own temp folder), so it
 // never touches this repository's native-dist/ or build folders, and proves the JARs are reproducible: the same bytes
 // from two builds in one checkout and from a checkout at another path. An interrupted run can leave those folders
-// behind; their paths are printed first. Each build is a cold Gradle build of both engines: a minute or more.
+// behind; their paths are printed first. With IZZY_DS_ANDROID_PAYLOAD=1 (ci.yml's android-native job) the bytes must also
+// be those of the two JARs in this repository's native-dist/android, which it reads and never changes. Each build is a cold Gradle build of both engines: a minute or more.
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { copyFileSync, mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
+import { rulesJarPath, type Engine } from '../../src/adapters/android/tools.js';
+import { androidPayload } from '../helpers/android-payload.js';
 import { tempDir } from '../helpers/temp.js';
 
 const SOURCE = path.resolve(import.meta.dirname, '../..');
@@ -57,7 +60,8 @@ describe.runIf(ON_REQUEST && (process.env.JAVA_HOME ?? '') !== '')('scripts/buil
     for (const d of made) rmSync(d, { recursive: true, force: true });
   });
 
-  it('gives the same JAR bytes from two builds and from a checkout at another path', () => {
+  it('gives the same JAR bytes from two builds and from a checkout at another path', async () => {
+    const payload = androidPayload(process.env); // first: a wrong value stops here, not after three builds
     const a = checkout();
     const b = checkout();
     made.push(a, b);
@@ -67,5 +71,10 @@ describe.runIf(ON_REQUEST && (process.env.JAVA_HOME ?? '') !== '')('scripts/buil
     console.info(JSON.stringify({ first, second, elsewhere }));
     expect(second).toEqual(first);
     expect(elsewhere).toEqual(first);
+    // ci.yml's android-native job: these are also the bytes it unpacked, as native-dist/manifest.json verifies them
+    if (payload) {
+      const shipped = async (e: Engine) => createHash('sha256').update(readFileSync(await rulesJarPath(e))).digest('hex');
+      expect({ v1: await shipped('v1'), v2: await shipped('v2') }).toEqual(first);
+    }
   }, 3 * BUILD_MS);
 });
