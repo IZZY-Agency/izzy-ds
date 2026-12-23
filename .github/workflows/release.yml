@@ -10,7 +10,7 @@ name: release
 # pack takes the tarball's sha256 right after npm pack and checks it again just before the upload, which catches a later
 # step changing the file by mistake; it can't guard against the tagged commit's own code, which pack runs and which is
 # the code being released.
-# Native jobs (native-android; Plan 5 adds iOS) follow the contract in docs/releasing.md and are listed in pack.needs.
+# Native jobs (native-android, native-ios) follow the contract in docs/releasing.md and are listed in pack.needs.
 on:
   push:
     tags: ['v*']
@@ -84,8 +84,42 @@ jobs:
           path: native-android.tar
           archive: false
           if-no-files-found: error
+  # what the package ships for iOS (Plan 5 Task 14); ci.yml's ios-checker job runs the same build and tests what it makes.
+  # What only a Mac can tell is verified here, before the archive: that macOS accepts the signature of the arm64 half, and
+  # that both halves run (the image is arm64, so the Intel half runs under Rosetta). pack compares the digest given here
+  # with the checker it unpacked, so what ships is what was verified. The limit is ios-checker's.
+  native-ios:
+    needs: [verify]
+    runs-on: xcode-27
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.0.app/Contents/Developer
+    outputs:
+      checker_sha256: ${{ steps.checker.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: xcodebuild -version
+      - run: scripts/build-native-ios.sh --no-manifest
+      - name: the checker is signed and both halves run
+        id: checker
+        run: |
+          checker=native-dist/ios/izzy-ds-swift-check
+          codesign --verify --architecture arm64 "$checker"
+          arch -arm64 "$checker" --version
+          arch -x86_64 "$checker" --version
+          echo "sha256=$(shasum -a 256 "$checker" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+      - run: COPYFILE_DISABLE=1 tar --format=ustar -cf native-ios.tar native-dist/ios
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: native-ios.tar
+          archive: false
+          if-no-files-found: error
   pack:
-    needs: [verify, native-android]
+    needs: [verify, native-android, native-ios]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -114,8 +148,15 @@ jobs:
           path: native-staging
       # the download's pattern finds nothing without failing: the platforms of the native jobs above are named here, and
       # each one's folder must be what its build writes, before the manifest records what is there
-      - run: node scripts/unpack-native.mjs native-staging android
+      - run: node scripts/unpack-native.mjs native-staging android ios
       - run: node scripts/build-native-android.mjs --check
+      - run: scripts/build-native-ios.sh --check
+      - name: the checker is the one native-ios verified on macOS
+        env:
+          SHA256: ${{ needs.native-ios.outputs.checker_sha256 }}
+        run: |
+          [[ "$SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::native-ios gave no sha256 of the checker it verified"; exit 1; }
+          echo "$SHA256  native-dist/ios/izzy-ds-swift-check" | sha256sum --check --strict
       - run: node scripts/write-native-manifest.mjs
       - run: node scripts/write-native-manifest.mjs --check
       - run: mkdir "$RUNNER_TEMP/package" && npm pack --json --pack-destination "$RUNNER_TEMP/package" > "$RUNNER_TEMP/pack.json"

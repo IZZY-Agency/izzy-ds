@@ -166,8 +166,13 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run build
-      - run: rm -r native-dist && tar -xf native-ios.tar
+      # the payload as the release takes it: unpacked, checked and recorded by its own commands, so an archive the release
+      # would refuse fails here and not on a tag
+      - run: mkdir native-staging && mv native-ios.tar native-staging/ && rm -r native-dist
+      - run: node scripts/unpack-native.mjs native-staging ios
+      - run: scripts/build-native-ios.sh --check
       - run: node scripts/write-native-manifest.mjs
+      - run: node scripts/write-native-manifest.mjs --check
       # what a user's Mac gets: the checker after npm has packed and installed it
       - run: mkdir "$RUNNER_TEMP/package" && npm pack --pack-destination "$RUNNER_TEMP/package"
       - name: the checker installed from the packed tarball is executable, signed and runs (its Intel half under Rosetta)

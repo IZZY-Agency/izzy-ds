@@ -1,4 +1,4 @@
-// Plan 5 Task 14: the macOS jobs of ci.yml that run the iOS pieces, and the release's native-ios job. The Swift checker
+// Plan 5 Task 14: the macOS jobs of ci.yml that run the iOS pieces, and release.yml's native-ios job. The Swift checker
 // goes from job to job as a tar, because a zipped artifact comes back without its executable bit.
 import { readFileSync } from 'node:fs';
 import { parse } from 'yaml';
@@ -20,6 +20,8 @@ const ci = workflow('ci.yml');
 const example = JSON.parse(readFileSync('examples/izzy/.izzy-ds/config.json', 'utf8')) as { platforms: { ios: { options: unknown } } };
 const options: IosOptions = iosOptionsSchema.parse(example.platforms.ios.options);
 
+const BUILD = 'scripts/build-native-ios.sh --no-manifest';
+const CHECK = 'scripts/build-native-ios.sh --check';
 const TAR = 'COPYFILE_DISABLE=1 tar --format=ustar -cf native-ios.tar native-dist/ios';
 const IOS_JOBS = ['ios-checker', 'ios-testkit', 'macos-suites'];
 
@@ -83,8 +85,12 @@ describe("ci.yml's macOS jobs", () => {
       useAt(job, ACTION_PINS.uploadArtifact.uses),
       runAt(job, 'npm ci'),
       runAt(job, 'npm run build'),
-      runAt(job, 'rm -r native-dist && tar -xf native-ios.tar'),
+      // as the release does: an archive the release would refuse fails here and not on a tag
+      runAt(job, 'mkdir native-staging && mv native-ios.tar native-staging/ && rm -r native-dist'),
+      runAt(job, 'node scripts/unpack-native.mjs native-staging ios'),
+      runAt(job, CHECK),
       runAt(job, 'node scripts/write-native-manifest.mjs'),
+      runAt(job, 'node scripts/write-native-manifest.mjs --check'),
       runAt(job, 'mkdir "$RUNNER_TEMP/package" && npm pack --pack-destination "$RUNNER_TEMP/package"'),
       smoke,
       runAt(job, 'IZZY_DS_INSTALLED_PACKAGE="$RUNNER_TEMP/smoke/node_modules/izzy-ds" npx vitest run test/repo/installed-package.test.ts'),
@@ -117,5 +123,48 @@ describe("ci.yml's macOS jobs", () => {
       'npm run build',
       'IZZY_DS_IOS_E2E=1 npx vitest run test/scripts/build-native-ios.e2e.test.ts test/core/safe-fs.test.ts test/lifecycle/apply.test.ts test/lifecycle/apply-round3.test.ts test/lifecycle/ownership.test.ts',
     ]);
+  });
+});
+
+describe("release.yml's native-ios job", () => {
+  const release = workflow('release.yml');
+  const native = release.jobs['native-ios'] ?? { steps: [] };
+  const pack = release.jobs.pack!;
+
+  it('needs verify, may only read, and builds on the same pinned Xcode with the same limit as ios-checker', () => {
+    expect(needs(native)).toEqual(['verify']);
+    expect(native.permissions).toEqual({ contents: 'read' });
+    expect(native['runs-on']).toBe('xcode-27');
+    expect(native.env).toEqual({ DEVELOPER_DIR: PINNED_DEVELOPER_DIR });
+    expect(native['timeout-minutes']).toBe(ci.jobs['ios-checker']!['timeout-minutes']);
+  });
+
+  it("can't publish: no environment, no identity token, no npm publish", () => {
+    expect(native.steps).not.toEqual([]);
+    expect(native).not.toHaveProperty('environment');
+    expect(JSON.stringify(native)).not.toMatch(/id-token|npm publish/);
+  });
+
+  // release.test.ts holds what the verification runs, and that pack compares its digest with what it unpacked
+  it('only checks out, builds, verifies the checker on macOS, archives and uploads', () => {
+    expect(native.steps.map((s) => s.uses ?? (s.id === undefined ? s.run : s.id))).toEqual([ACTION_PINS.checkout.uses, 'xcodebuild -version', BUILD, 'checker', TAR, ACTION_PINS.uploadArtifact.uses]);
+    expect(native.steps[0]!.with).toEqual({ 'persist-credentials': false });
+    expect(native.steps.at(-1)!.with).toEqual({ path: 'native-ios.tar', archive: false, 'if-no-files-found': 'error' });
+    for (const run of [BUILD, TAR]) expect(runs(ci.jobs['ios-checker']!)).toContain(run);
+  });
+
+  it('has no condition and nothing that may fail, on the job or a step', () => {
+    expect(native.steps).not.toEqual([]);
+    for (const s of [native, ...native.steps]) {
+      expect(s).not.toHaveProperty('if');
+      expect(s).not.toHaveProperty('continue-on-error');
+      expect(s).not.toHaveProperty('shell');
+    }
+  });
+
+  it('is waited for by pack, which checks the payload as ios-checker does', () => {
+    expect(needs(pack)).toContain('native-ios');
+    expect(runs(pack)).toContain(CHECK);
+    expect(JSON.stringify(release.jobs.publish)).not.toMatch(/native-ios/);
   });
 });
