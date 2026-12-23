@@ -4,6 +4,8 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { runInNewContext } from 'node:vm';
+import { parseSync } from 'oxc-parser';
 import { parse } from 'yaml';
 import { describe, expect, it } from 'vitest';
 import { iosOptionsSchema, type IosOptions } from '../../src/adapters/ios/options.js';
@@ -12,7 +14,9 @@ import { ACTION_PINS } from '../../src/lifecycle/ci/pins.js';
 import { tempDir } from '../helpers/temp.js';
 
 // imported by its address: the script is plain JavaScript, without types
-const { LISTS, jobsFor } = await import(pathToFileURL(path.resolve('scripts/mac-jobs.mjs')).href) as { LISTS: Record<string, string[]>; jobsFor: (files: string[]) => string[] };
+const { LISTS, jobsFor, filesOf } = await import(pathToFileURL(path.resolve('scripts/mac-jobs.mjs')).href) as {
+  LISTS: Record<string, string[]>; jobsFor: (files: string[]) => string[]; filesOf: (r: { error?: Error; status: number | null; stdout: string }) => string[] | null;
+};
 
 interface Step {
   id?: string; name?: string; uses?: string; run?: string; if?: unknown; with?: Record<string, unknown>;
@@ -55,6 +59,28 @@ function expectBuildsTheChecker(job: Job): void {
     upload,
   ]);
   expect(job.steps[upload]!.with).toEqual({ path: 'native-ios.tar', archive: false, 'if-no-files-found': 'error' });
+}
+
+/** Every file of this repository that `entries` load at run time, through relative imports and re-exports. */
+function importGraph(entries: string[]): string[] {
+  const seen = new Set<string>();
+  const visit = (file: string): void => {
+    if (seen.has(file)) return;
+    seen.add(file);
+    const { module, errors } = parseSync(file, readFileSync(file, 'utf8'));
+    expect(errors, file).toEqual([]);
+    expect(module.dynamicImports, `${file}: an import() is not followed`).toEqual([]);
+    const names = [
+      ...module.staticImports.filter((i) => i.entries.length === 0 || i.entries.some((e) => !e.isType)).map((i) => i.moduleRequest.value),
+      ...module.staticExports.flatMap((x) => x.entries).filter((e) => e.moduleRequest !== null && !e.isType).map((e) => e.moduleRequest!.value),
+    ];
+    for (const name of names.filter((n) => n.startsWith('.'))) {
+      const target = path.posix.join(path.posix.dirname(file), name);
+      visit(existsSync(target) ? target : target.replace(/\.js$/, '.ts'));
+    }
+  };
+  entries.forEach(visit);
+  return [...seen].sort();
 }
 
 describe("ci.yml's macOS jobs", () => {
@@ -198,7 +224,25 @@ describe("ci.yml's mac-jobs job", () => {
     for (const name of Object.keys(LISTS)) {
       expect(needs(ci.jobs[name]!)).toEqual(['mac-jobs']);
       // !cancelled(): the job runs although mac-jobs failed; an empty output is not 'false'
-      expect(ci.jobs[name]!.if).toBe(`\${{ !cancelled() && needs.mac-jobs.outputs.${name} != 'false' }}`);
+      expect(ci.jobs[name]!.if).toBe(`\${{ !cancelled() && (needs.mac-jobs.result != 'success' || needs.mac-jobs.outputs.${name} != 'false') }}`);
+    }
+  });
+
+  // GitHub's expression read as JavaScript: the operators it uses here mean the same in both for strings and booleans
+  it.each([
+    ['decided that it is not needed', 'success', 'false', false, false],
+    ['decided that it is needed', 'success', 'true', false, true],
+    ['decided, then failed (its clean-up, say)', 'failure', 'false', false, true],
+    ['was skipped, with no decision', 'skipped', '', false, true],
+    ['ended well with no decision', 'success', '', false, true],
+    ['never started', 'cancelled', '', false, true],
+    ['decided, and the whole run was cancelled', 'success', 'true', true, false],
+  ])('mac-jobs %s: the jobs follow', (_what, result, output, cancelled, starts) => {
+    for (const name of Object.keys(LISTS)) {
+      const text = String(ci.jobs[name]!.if).replace(/^\$\{\{(.*)\}\}$/, '$1')
+        .replaceAll('cancelled()', String(cancelled)).replaceAll('needs.mac-jobs.result', JSON.stringify(result)).replaceAll(`needs.mac-jobs.outputs.${name}`, JSON.stringify(output));
+      expect(text).not.toContain('needs.');
+      expect(runInNewContext(text), name).toBe(starts);
     }
   });
 
@@ -217,6 +261,21 @@ describe("ci.yml's mac-jobs job", () => {
     }
   });
 
+  // What the smoke test and its reader load at run time, by their imports (a type import is erased), not by eye.
+  it("ios-checker's list holds every source file its vitest run and its scripts load, and no source file they don't", () => {
+    const text = runs(ci.jobs['ios-checker']!).join('\n');
+    const config = readFileSync('vitest.config.ts', 'utf8');
+    const setup = [...(/setupFiles: \[(.*?)\]/.exec(config)?.[1] ?? '').matchAll(/'([^']+)'/g)].map((m) => m[1]!);
+    expect(setup).not.toEqual([]);
+    const entries = [...new Set(text.match(/(?:scripts|test)\/[\w./-]+\.(?:mjs|ts)\b/g) ?? []), 'vitest.config.ts', ...setup];
+    expect(entries).toContain('test/repo/installed-package.test.ts');
+    const loaded = importGraph(entries);
+    expect(loaded).toContain('src/core/safe-fs.ts');
+    const list = LISTS['ios-checker']!;
+    expect([...loaded, 'tsconfig.json'].filter((f) => !list.includes(f))).toEqual([]);
+    expect(list.filter((f) => /^(?:src|test)\//.test(f) && !loaded.includes(f))).toEqual([]);
+  });
+
   it.each([
     ["the checker's sources", ['native/ios/IzzyDSSwiftCheck/Package.swift'], ['ios-checker', 'ios-testkit']],
     ['the test kit', ['native/ios/IzzyDSTestKit/Package.swift'], ['ios-checker', 'ios-testkit']],
@@ -224,6 +283,8 @@ describe("ci.yml's mac-jobs job", () => {
     ['the lock file among others', ['docs/a.md', 'package-lock.json'], ['ios-checker', 'ios-testkit']],
     ['the lists themselves', ['scripts/mac-jobs.mjs'], ['ios-checker', 'ios-testkit']],
     ['the build script', ['scripts/build-native-ios.sh'], ['ios-checker']],
+    ['what the installed checker is read with', ['src/core/safe-fs.ts'], ['ios-checker']],
+    ["the smoke test's configuration", ['vitest.config.ts'], ['ios-checker']],
     ['documentation and the web adapter', ['docs/releasing.md', 'src/adapters/web/index.ts'], []],
     ['names that only begin like a listed one', ['native/ios-old/a.swift', 'package.json.md'], []],
   ])('a change of %s starts the right jobs', (_name, files, jobs) => {
@@ -271,6 +332,17 @@ describe("ci.yml's mac-jobs job", () => {
   });
   it.each(['push', 'schedule', 'workflow_dispatch', ''])('on the event %j both run, whatever changed', (event) => {
     expect(decision(merged((r) => put(r, 'docs/b.md')), event).out).toEqual(ALL);
+  });
+  // spawnSync gives status 0 and an error together when the output is longer than its buffer: the list is cut there
+  it.each([
+    ['a complete list', { status: 0, stdout: 'docs/a.md\0docs/b \u00e9.md\0' }, ['docs/a.md', 'docs/b \u00e9.md']],
+    ['an error beside status 0', { error: new Error('spawnSync git ENOBUFS'), status: 0, stdout: 'docs/a.md\0' }, null],
+    ['a failed git', { status: 128, stdout: 'docs/a.md\0' }, null],
+    ['a git ended by a signal', { status: null, stdout: 'docs/a.md\0' }, null],
+    ['a list cut inside a name', { status: 0, stdout: 'docs/a.md\0docs/b' }, null],
+    ['no file', { status: 0, stdout: '' }, null],
+  ])('reads what git printed: %s', (_what, r, files) => {
+    expect(filesOf(r)).toEqual(files);
   });
   it('when it cannot tell, both run and the log says so: no repository, no merge commit, no changed file', () => {
     const plain = merged((r) => put(r, 'docs/b.md'));

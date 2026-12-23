@@ -164,7 +164,7 @@ jobs:
   # image is fixed (#192).
   ios-checker:
     needs: [mac-jobs]
-    if: ${{ !cancelled() && needs.mac-jobs.outputs.ios-checker != 'false' }}
+    if: ${{ !cancelled() && (needs.mac-jobs.result != 'success' || needs.mac-jobs.outputs.ios-checker != 'false') }}
     runs-on: xcode-27
     timeout-minutes: 30
     env:
@@ -215,7 +215,7 @@ jobs:
 
   ios-testkit:
     needs: [mac-jobs]
-    if: ${{ !cancelled() && needs.mac-jobs.outputs.ios-testkit != 'false' }}
+    if: ${{ !cancelled() && (needs.mac-jobs.result != 'success' || needs.mac-jobs.outputs.ios-testkit != 'false') }}
     runs-on: xcode-27
     timeout-minutes: 13
     env:

@@ -3,7 +3,7 @@
 //
 // It writes `<job>=true` or `<job>=false` to GITHUB_OUTPUT for every job of LISTS. On anything but a pull request, and
 // whenever it cannot tell what changed, every answer is true. It fails open twice: ci.yml skips a job only on a plain
-// `false`, so a decision that never came starts the job as well.
+// `false` of a mac-jobs that ended well, so a decision that never came starts the job as well.
 //
 // macos-suites has no list, and so always runs: its tests import most of src/. test/repo/ios-ci.test.ts holds the lists
 // to what the jobs name.
@@ -19,8 +19,12 @@ export const LISTS = {
   'ios-checker': [
     ...SHARED,
     'scripts/build-native-ios.sh', 'scripts/check-native-ios.mjs', 'scripts/unpack-native.mjs', 'scripts/write-native-manifest.mjs',
-    // the smoke test of the packed kit: how it is packed, and the reader that accepts the installed checker
-    'tsdown.config.ts', 'src/core/native.ts', 'test/repo/installed-package.test.ts', 'test/helpers/release-scratch.ts', 'test/helpers/temp.ts',
+    // the smoke test of the packed kit: how it is packed, how the test runs, and all that the reader of the installed
+    // checker loads. test/repo/ios-ci.test.ts holds the src/ and test/ names to the import graph.
+    'tsdown.config.ts', 'vitest.config.ts', 'tsconfig.json',
+    'src/core/native.ts', 'src/core/package-root.ts', 'src/core/process-guard.ts', 'src/core/safe-fs.ts',
+    'test/repo/installed-package.test.ts',
+    'test/helpers/limits.ts', 'test/helpers/release-scratch.ts', 'test/helpers/temp-setup.ts', 'test/helpers/temp.ts',
   ],
   'ios-testkit': SHARED,
 };
@@ -34,14 +38,24 @@ export function jobsFor(files) {
   return Object.keys(LISTS).filter((job) => files.some((f) => LISTS[job].some((entry) => (entry.endsWith('/') ? f.startsWith(entry) : f === entry))));
 }
 
+/**
+ * The names in what `git diff --name-only -z` printed; null unless git started, ended well and its list is complete and
+ * holds a file: spawnSync gives status 0 beside an error when the output is longer than its buffer, and cuts the list.
+ * @param {{ error?: Error, status: number | null, stdout: string }} r
+ * @returns {string[] | null}
+ */
+export function filesOf(r) {
+  if (r.error !== undefined || r.status !== 0 || !r.stdout.endsWith('\0')) return null;
+  return r.stdout.slice(0, -1).split('\0');
+}
+
 /** The files a pull request changes, a moved one under both names; null when git can't tell. */
 function changedFiles() {
   const git = (...args) => spawnSync('git', args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
   // GitHub checks out the merge of the pull request into its base: the first parent is the base
-  if (git('rev-parse', '--verify', '--quiet', 'HEAD^2').status !== 0) return null;
-  const r = git('diff', '--name-only', '--no-renames', '-z', 'HEAD^1', 'HEAD');
-  const files = r.status === 0 ? r.stdout.split('\0').filter((f) => f !== '') : [];
-  return files.length > 0 ? files : null;
+  const merge = git('rev-parse', '--verify', '--quiet', 'HEAD^2');
+  if (merge.error !== undefined || merge.status !== 0) return null;
+  return filesOf(git('diff', '--name-only', '--no-renames', '-z', 'HEAD^1', 'HEAD'));
 }
 
 if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
