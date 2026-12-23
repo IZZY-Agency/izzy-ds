@@ -2,7 +2,8 @@
 name: ios-measure
 on:
   push:
-    branches: [feat/ios-ci]
+    # no branch of this name exists: a push starts nothing; run 51430890396 is only asked for again
+    branches: [ios-measure-none]
 permissions:
   contents: read
   actions: read
