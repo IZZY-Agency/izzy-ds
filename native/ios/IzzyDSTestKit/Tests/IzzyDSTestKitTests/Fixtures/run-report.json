@@ -23,6 +23,10 @@
           "rule" : "ios/a11y-contrast"
         }
       ],
+      "launches" : 1,
+      "notes" : [
+        "test input: a note"
+      ],
       "snapshot" : "compared",
       "status" : "ran"
     },
@@ -33,6 +37,10 @@
       "detail" : "gallery config not applied: expected izzy-ds.canvas|state=Button/disabled|scheme=dark|contrast=standard|size=accessibility5|dir=rtl|fonts=ok, got izzy-ds.canvas|unknown-state",
       "id" : "ios:rendered:Button/disabled@izzy,dark,rtl,largest,pseudo-rtl",
       "issues" : [
+
+      ],
+      "launches" : 1,
+      "notes" : [
 
       ],
       "snapshot" : "skipped",

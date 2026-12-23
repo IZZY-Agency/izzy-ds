@@ -1,0 +1,50 @@
+{
+  "version": 1,
+  "brand": "izzy",
+  "appearances": [
+    "light",
+    "dark"
+  ],
+  "customFontFamilies": [
+    "JetBrains Mono",
+    "Space Grotesk"
+  ],
+  "notProjected": [
+    {
+      "token": "motion.easing.standard",
+      "reason": "no iOS v1 mapping"
+    },
+    {
+      "token": "typography.body",
+      "reason": "letterSpacing: a SwiftUI Font carries no letter spacing"
+    },
+    {
+      "token": "typography.body",
+      "reason": "lineHeight: a SwiftUI Font carries no line height"
+    },
+    {
+      "token": "typography.eyebrow",
+      "reason": "letterSpacing: a SwiftUI Font carries no letter spacing"
+    },
+    {
+      "token": "typography.eyebrow",
+      "reason": "lineHeight: a SwiftUI Font carries no line height"
+    },
+    {
+      "token": "typography.label",
+      "reason": "letterSpacing: a SwiftUI Font carries no letter spacing"
+    },
+    {
+      "token": "typography.label",
+      "reason": "lineHeight: a SwiftUI Font carries no line height"
+    },
+    {
+      "token": "typography.title",
+      "reason": "letterSpacing: a SwiftUI Font carries no letter spacing"
+    },
+    {
+      "token": "typography.title",
+      "reason": "lineHeight: a SwiftUI Font carries no line height"
+    }
+  ]
+}

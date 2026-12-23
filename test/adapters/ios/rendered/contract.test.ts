@@ -39,17 +39,29 @@ describe('the run plan and report contract', () => {
 
   it('runReportSchema parses the runner’s report fixture', () => {
     const report = runReportSchema.parse(JSON.parse(readFileSync(`${FIXTURES}/run-report.json`, 'utf8')));
-    expect(report.units.map((u) => [u.status, u.snapshot, u.audits.length])).toEqual([['ran', 'compared', 7], ['error', 'skipped', 0]]);
+    expect(report.units.map((u) => [u.status, u.snapshot, u.audits.length, u.launches])).toEqual([['ran', 'compared', 7, 1], ['error', 'skipped', 0, 1]]);
+    expect(report.units.map((u) => u.notes)).toEqual([['test input: a note'], []]);
     expect(report.units[1]!.detail).toMatch(/^gallery config not applied/);
   });
 
-  it('runReportSchema is strict: an unknown key, a wrong status or a missing audits list does not parse', () => {
-    const good = { version: 1, units: [{ id: 'x', status: 'ran', audits: [], issues: [], snapshot: 'skipped' }] };
+  // review 2 finding 4: nothing stops a run whose kit copy is older than the CLI, so its report is read
+  it('a report from a runner older than `launches` and `notes` is read: one launch, no notes', () => {
+    const today = JSON.parse(readFileSync(`${FIXTURES}/run-report.json`, 'utf8')) as { version: 1; units: Record<string, unknown>[] };
+    const older = { ...today, units: today.units.map(({ launches: _l, notes: _n, ...rest }) => rest) }; // the fixture as it was before the two fields
+    const report = runReportSchema.parse(older);
+    expect(report.units.map((u) => [u.launches, u.notes])).toEqual([[1, []], [1, []]]);
+    expect(report.units.map(({ launches: _l, notes: _n, ...rest }) => rest)).toEqual(older.units);
+  });
+
+  it('runReportSchema is strict: an unknown key, a wrong status, a missing audits list, a launch count or notes of a wrong type does not parse', () => {
+    const good = { version: 1, units: [{ id: 'x', status: 'ran', audits: [], issues: [], snapshot: 'skipped', launches: 1, notes: ['test input'] }] };
     expect(runReportSchema.safeParse(good).success).toBe(true);
     expect(runReportSchema.safeParse({ ...good, extra: 1 }).success).toBe(false);
     expect(runReportSchema.safeParse({ version: 2, units: [] }).success).toBe(false);
     expect(runReportSchema.safeParse({ version: 1, units: [{ ...good.units[0], status: 'passed' }] }).success).toBe(false);
     const { audits: _a, ...noAudits } = good.units[0]!;
     expect(runReportSchema.safeParse({ version: 1, units: [noAudits] }).success).toBe(false);
+    for (const launches of [-1, 1.5, '1', null]) expect(runReportSchema.safeParse({ version: 1, units: [{ ...good.units[0], launches }] }).success, String(launches)).toBe(false);
+    for (const notes of ['x', [1], null]) expect(runReportSchema.safeParse({ version: 1, units: [{ ...good.units[0], notes }] }).success, String(notes)).toBe(false);
   });
 });

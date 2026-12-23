@@ -17,6 +17,13 @@ npm ci --prefix examples/izzy/web
 
 Then run izzy-ds from `examples/izzy`, for example `npx --prefix web izzy-ds check --platform web --tier pr`.
 
+## The iOS time limits
+
+`platforms.ios.options.timeouts` in `.izzy-ds/config.json` limits the iOS check, and the iOS workflow's
+`timeout-minutes` is the sum of the two. `testMinutes` (40) is one and a half times a measured nightly run.
+`buildMinutes` (10) is a floor, not a measurement: a cold build took about a minute on a Mac, and a hosted runner is
+slower.
+
 ## Copy it out before izzy-ds is published
 
 Outside this repository `file:../../..` points at nothing. Until the kit is on npm, pack the built kit into the copy

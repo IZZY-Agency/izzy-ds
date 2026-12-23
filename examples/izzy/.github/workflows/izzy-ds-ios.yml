@@ -1,0 +1,33 @@
+name: izzy-ds-ios
+on:
+  pull_request: null
+  push:
+    branches:
+      - main
+permissions:
+  contents: read
+concurrency:
+  group: izzy-ds-ios-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  ios:
+    runs-on: xcode-27
+    timeout-minutes: 50
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.0.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+        working-directory: web
+      - name: Resolve the pinned SwiftLint (izzy-ds tools package)
+        run: swift package --package-path .izzy-ds/ios/tools resolve
+      - name: Check out the app's pinned Swift packages for the String Catalog check
+        run: xcodebuild -resolvePackageDependencies -project ios/IzzyExample.xcodeproj -clonedSourcePackagesDirPath .izzy-ds/cache/ios/CatalogSourcePackages -onlyUsePackageVersionsFromResolvedFile
+      - run: ./web/node_modules/.bin/izzy-ds check --tier ${{ github.event_name == 'pull_request' && 'pr' || 'nightly' }} --platform ios

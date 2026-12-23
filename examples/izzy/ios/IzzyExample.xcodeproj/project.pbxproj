@@ -1,0 +1,335 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		0F9F174749CB8171CB694BC7 /* DSTokens in Frameworks */ = {isa = PBXBuildFile; productRef = F5DB0C81A6F79BFC99BB0721 /* DSTokens */; };
+		1E2A00000000000000000008 /* SpaceGrotesk-Variable.ttf in Resources */ = {isa = PBXBuildFile; fileRef = 1E2A00000000000000000004 /* SpaceGrotesk-Variable.ttf */; };
+		1E2A00000000000000000009 /* OFL-SpaceGrotesk.txt in Resources */ = {isa = PBXBuildFile; fileRef = 1E2A00000000000000000005 /* OFL-SpaceGrotesk.txt */; };
+		1E2A0000000000000000000A /* JetBrainsMono-Variable.ttf in Resources */ = {isa = PBXBuildFile; fileRef = 1E2A00000000000000000006 /* JetBrainsMono-Variable.ttf */; };
+		1E2A0000000000000000000B /* OFL-JetBrainsMono.txt in Resources */ = {isa = PBXBuildFile; fileRef = 1E2A00000000000000000007 /* OFL-JetBrainsMono.txt */; };
+		79871660368BC2BA6833D8DC /* IzzyDSGallery in Frameworks */ = {isa = PBXBuildFile; productRef = A4678D84963DB225C033128F /* IzzyDSGallery */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		1E2A00000000000000000001 /* IzzyExample.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = IzzyExample.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		1E2A00000000000000000003 /* IzzyExample-Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "IzzyExample-Info.plist"; sourceTree = "<group>"; };
+		1E2A00000000000000000004 /* SpaceGrotesk-Variable.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = "SpaceGrotesk-Variable.ttf"; sourceTree = "<group>"; };
+		1E2A00000000000000000005 /* OFL-SpaceGrotesk.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "OFL-SpaceGrotesk.txt"; sourceTree = "<group>"; };
+		1E2A00000000000000000006 /* JetBrainsMono-Variable.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = "JetBrainsMono-Variable.ttf"; sourceTree = "<group>"; };
+		1E2A00000000000000000007 /* OFL-JetBrainsMono.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "OFL-JetBrainsMono.txt"; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFileSystemSynchronizedRootGroup section */
+		1E2A00000000000000000002 /* IzzyExample */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = IzzyExample;
+			sourceTree = "<group>";
+		};
+/* End PBXFileSystemSynchronizedRootGroup section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		1E2A00000000000000000010 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				79871660368BC2BA6833D8DC /* IzzyDSGallery in Frameworks */,
+				0F9F174749CB8171CB694BC7 /* DSTokens in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		1E2A0000000000000000000C /* Fonts */ = {
+			isa = PBXGroup;
+			children = (
+				1E2A00000000000000000004 /* SpaceGrotesk-Variable.ttf */,
+				1E2A00000000000000000005 /* OFL-SpaceGrotesk.txt */,
+				1E2A00000000000000000006 /* JetBrainsMono-Variable.ttf */,
+				1E2A00000000000000000007 /* OFL-JetBrainsMono.txt */,
+			);
+			name = Fonts;
+			path = ../fonts;
+			sourceTree = "<group>";
+		};
+		1E2A0000000000000000000D /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				1E2A00000000000000000001 /* IzzyExample.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		1E2A0000000000000000000E = {
+			isa = PBXGroup;
+			children = (
+				1E2A00000000000000000002 /* IzzyExample */,
+				1E2A00000000000000000003 /* IzzyExample-Info.plist */,
+				1E2A0000000000000000000C /* Fonts */,
+				1E2A0000000000000000000D /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		1E2A00000000000000000018 /* IzzyExample */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 1E2A00000000000000000017 /* Build configuration list for PBXNativeTarget "IzzyExample" */;
+			buildPhases = (
+				1E2A0000000000000000000F /* Sources */,
+				1E2A00000000000000000010 /* Frameworks */,
+				1E2A00000000000000000011 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				3434DA70600BDF3FBA969A78 /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				1E2A00000000000000000002 /* IzzyExample */,
+			);
+			name = IzzyExample;
+			packageProductDependencies = (
+				A4678D84963DB225C033128F /* IzzyDSGallery */,
+				F5DB0C81A6F79BFC99BB0721 /* DSTokens */,
+			);
+			productName = IzzyExample;
+			productReference = 1E2A00000000000000000001 /* IzzyExample.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		1E2A00000000000000000019 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 2700;
+				LastUpgradeCheck = 2700;
+				TargetAttributes = {
+					1E2A00000000000000000018 = {
+						CreatedOnToolsVersion = 27.0;
+					};
+				};
+			};
+			buildConfigurationList = 1E2A00000000000000000016 /* Build configuration list for PBXProject "IzzyExample" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				fr,
+				Base,
+			);
+			mainGroup = 1E2A0000000000000000000E;
+			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				3C6F1856D639136A6EDECB8E /* XCLocalSwiftPackageReference "../.izzy-ds/ios/IzzyDSTestKit" */,
+				8026A83238B0BA7C7E996302 /* XCLocalSwiftPackageReference "../tokens-dist/ios/izzy/DSTokens" */,
+				5DE2E7600F0A02B4278CA3BB /* XCRemoteSwiftPackageReference "SwiftLintPlugins" */,
+			);
+			preferredProjectObjectVersion = 77;
+			productRefGroup = 1E2A0000000000000000000D /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				1E2A00000000000000000018 /* IzzyExample */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		1E2A00000000000000000011 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				1E2A00000000000000000008 /* SpaceGrotesk-Variable.ttf in Resources */,
+				1E2A00000000000000000009 /* OFL-SpaceGrotesk.txt in Resources */,
+				1E2A0000000000000000000A /* JetBrainsMono-Variable.ttf in Resources */,
+				1E2A0000000000000000000B /* OFL-JetBrainsMono.txt in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		1E2A0000000000000000000F /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		3434DA70600BDF3FBA969A78 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			productRef = 6A88F9E1FCB80DE3D755FE5E /* plugin:SwiftLintBuildToolPlugin */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		1E2A00000000000000000012 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"DEBUG=1",
+					"$(inherited)",
+				);
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 6.0;
+			};
+			name = Debug;
+		};
+		1E2A00000000000000000013 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 6.0;
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		1E2A00000000000000000014 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "IzzyExample-Info.plist";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = agency.izzy.example;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		1E2A00000000000000000015 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "IzzyExample-Info.plist";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = agency.izzy.example;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		1E2A00000000000000000016 /* Build configuration list for PBXProject "IzzyExample" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				1E2A00000000000000000012 /* Debug */,
+				1E2A00000000000000000013 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		1E2A00000000000000000017 /* Build configuration list for PBXNativeTarget "IzzyExample" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				1E2A00000000000000000014 /* Debug */,
+				1E2A00000000000000000015 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		3C6F1856D639136A6EDECB8E /* XCLocalSwiftPackageReference "../.izzy-ds/ios/IzzyDSTestKit" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = "../.izzy-ds/ios/IzzyDSTestKit";
+		};
+		8026A83238B0BA7C7E996302 /* XCLocalSwiftPackageReference "../tokens-dist/ios/izzy/DSTokens" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = "../tokens-dist/ios/izzy/DSTokens";
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCRemoteSwiftPackageReference section */
+		5DE2E7600F0A02B4278CA3BB /* XCRemoteSwiftPackageReference "SwiftLintPlugins" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/SimplyDanny/SwiftLintPlugins";
+			requirement = {
+				kind = exactVersion;
+				version = 0.65.1;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		6A88F9E1FCB80DE3D755FE5E /* plugin:SwiftLintBuildToolPlugin */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 5DE2E7600F0A02B4278CA3BB /* XCRemoteSwiftPackageReference "SwiftLintPlugins" */;
+			productName = "plugin:SwiftLintBuildToolPlugin";
+		};
+		A4678D84963DB225C033128F /* IzzyDSGallery */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 3C6F1856D639136A6EDECB8E /* XCLocalSwiftPackageReference "../.izzy-ds/ios/IzzyDSTestKit" */;
+			productName = IzzyDSGallery;
+		};
+		F5DB0C81A6F79BFC99BB0721 /* DSTokens */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 8026A83238B0BA7C7E996302 /* XCLocalSwiftPackageReference "../tokens-dist/ios/izzy/DSTokens" */;
+			productName = DSTokens;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = 1E2A00000000000000000019 /* Project object */;
+}

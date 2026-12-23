@@ -1,0 +1,36 @@
+custom_rules:
+  izzy_ds_color_literal:
+    regex: "\\b(UI)?Color\\(\\s*(red|hue|white|hex|displayP3Red|\\.sRGB|\\.displayP3)\\b|#colorLiteral"
+    message: "A raw color: use a Color.ds token"
+    severity: error
+    excluded_match_kinds: [comment, doccomment, string]
+  izzy_ds_font_size:
+    regex: "\\b(?:size)(?<=\\.font\\(\\s{0,20}(?:Font)?\\.(?:system|custom)\\([^()]{0,300}(?:size))\\s*:\\s*-?(?=[0-9.]*[1-9])[0-9]+(?:\\.[0-9]+)?(?=\\s*[,)])"
+    message: "A literal font size: use a Font.ds token"
+    severity: error
+    excluded_match_kinds: [comment, doccomment, string]
+  izzy_ds_raw_padding:
+    regex: "\\.padding\\(\\s*(?:\\.[A-Za-z]+\\s*,\\s*)?-?(?=[0-9.]*[1-9])[0-9]+(?:\\.[0-9]+)?(?=\\s*[,)])"
+    message: "A literal padding: use a DS spacing token"
+    severity: error
+    excluded_match_kinds: [comment, doccomment, string]
+  izzy_ds_raw_frame:
+    regex: "\\b(?:width|height|minWidth|idealWidth|maxWidth|minHeight|idealHeight|maxHeight)(?<=\\.frame\\([^()]{0,300}(?:width|height|minWidth|idealWidth|maxWidth|minHeight|idealHeight|maxHeight))\\s*:\\s*-?(?=[0-9.]*[1-9])[0-9]+(?:\\.[0-9]+)?(?=\\s*[,)])"
+    message: "A literal frame size: use a DS size token"
+    severity: error
+    excluded_match_kinds: [comment, doccomment, string]
+  izzy_ds_raw_radius:
+    regex: "\\b(?:cornerRadius)(?<=(?:\\bRoundedRectangle|\\.rect)\\([^()]{0,300}(?:cornerRadius))\\s*:\\s*-?(?=[0-9.]*[1-9])[0-9]+(?:\\.[0-9]+)?(?=\\s*[,)])|\\.cornerRadius\\(\\s*-?(?=[0-9.]*[1-9])[0-9]+(?:\\.[0-9]+)?(?=\\s*[,)])"
+    message: "A literal corner radius: use a DS radius token"
+    severity: error
+    excluded_match_kinds: [comment, doccomment, string]
+  izzy_ds_raw_spacing:
+    regex: "\\b(?:spacing)(?<=\\b(?:VStack|HStack|LazyVStack|LazyHStack|LazyVGrid|LazyHGrid|GridItem)\\([^()]{0,300}(?:spacing))\\s*:\\s*-?(?=[0-9.]*[1-9])[0-9]+(?:\\.[0-9]+)?(?=\\s*[,)])"
+    message: "A literal stack spacing: use a DS spacing token"
+    severity: error
+    excluded_match_kinds: [comment, doccomment, string]
+  izzy_ds_text_verbatim:
+    regex: "\\bText\\(\\s*verbatim\\s*:"
+    message: "Text(verbatim:) is never localized: use a String Catalog key"
+    severity: error
+    excluded_match_kinds: [comment, doccomment, string]

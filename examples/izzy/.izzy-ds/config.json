@@ -37,6 +37,24 @@
         }
       }
     },
+    "ios": {
+      "level": "strict",
+      "gaps": [],
+      "source": ["ios/**/*.swift"],
+      "generated": ["tokens-dist/ios/**"],
+      "components": ["ios/IzzyExample/Components/*.swift"],
+      "galleries": ["ios/IzzyExample/IzzyGalleryStates.swift", "ios/IzzyExample/Gallery/<component>Gallery.swift", "ios/IzzyDSSnapshots/**"],
+      "translations": ["ios/**/*.xcstrings"],
+      "options": {
+        "project": "ios/IzzyExample.xcodeproj",
+        "scheme": "IzzyExample",
+        "appTarget": "IzzyExample",
+        "bundleId": "agency.izzy.example",
+        "catalogBuilds": [{ "scheme": "IzzyExample", "destination": "generic/platform=iOS Simulator" }],
+        "snapshots": "ios/IzzyDSSnapshots",
+        "timeouts": { "buildMinutes": 10, "testMinutes": 40 }
+      }
+    },
     "android": {
       "level": "strict",
       "gaps": [],
@@ -48,8 +66,8 @@
       "options": { "gradleRoot": "android", "composeLints": true }
     }
   },
-  "outputs": ["web", "android"],
-  "outputOptions": {},
+  "outputs": ["web", "ios", "android"],
+  "outputOptions": { "ios": { "systemFontRoles": ["typography.body", "typography.label"] } },
   "globalStyles": ["web/src/styles/**/*.css"],
   "levelChanges": []
 }

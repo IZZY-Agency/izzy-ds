@@ -83,6 +83,11 @@ enum SampleGallery: IzzyGalleryRegistry {
         IzzyGalleryState("Sample", "two-canvases") {
             CanvasImpostor(key: "Sample/two-canvases")
         },
+        // The owner's ruling on issue #152: items inside a system bar get no 44 pt, text-size or contrast finding, every
+        // other audit type still reports there, and the same label outside the bar is judged as usual.
+        IzzyGalleryState("Sample", "bar") {
+            SampleBar()
+        },
     ]
     #else
     static let states: [IzzyGalleryState] = []
@@ -110,6 +115,48 @@ struct DirectionProbe: View {
             UIKitDirectionButton().frame(width: 30, height: 30)
         }
     }
+}
+
+/// A navigation bar with two items of a team's own making, and the same label again in the content.
+struct SampleBar: View {
+    var body: some View {
+        NavigationStack {
+            // outside the bar, with the bar item's label: judged as usual, a contrast finding
+            Button {} label: {
+                Text(verbatim: "test input: CONTACT US")
+                    .foregroundStyle(Color(white: 0.85))
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .navigationTitle(Text(verbatim: "test input: bar"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                // a team's colour and a fixed small text size: inside the bar, neither contrast nor text size is judged
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {} label: {
+                        Text(verbatim: "test input: CONTACT US")
+                            .font(.system(size: 10))
+                            .foregroundStyle(Color(white: 0.85))
+                    }
+                }
+                // 24×24 pt and no description: inside the bar the size is not judged, the missing description is
+                ToolbarItem(placement: .topBarLeading) {
+                    Button {} label: {
+                        Image(uiImage: sampleSquare).frame(width: 24, height: 24)
+                    }
+                    .frame(width: 24, height: 24)
+                }
+            }
+        }
+    }
+}
+
+/// A drawn square: an image that carries no name, so the button around it has no description.
+private let sampleSquare = UIGraphicsImageRenderer(size: CGSize(width: 16, height: 16)).image { context in
+    UIColor.label.setFill()
+    context.fill(CGRect(x: 0, y: 0, width: 16, height: 16))
 }
 
 /// A UIKit button whose identifier is the direction UIKit resolves for it.
