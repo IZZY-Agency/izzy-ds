@@ -156,6 +156,21 @@ async function plainFolder(root: string, rel: string): Promise<boolean> {
   return true;
 }
 
+/** The first part of `rel`, from the root on, that is there and is no plain folder (a link, a file), or null. */
+async function oddPart(root: string, rel: string): Promise<string | null> {
+  const parts = rel.split('/');
+  for (let i = 1; i <= parts.length; i += 1) {
+    const part = parts.slice(0, i).join('/');
+    try {
+      if (!(await lstat(path.join(root, part))).isDirectory()) return part;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
+      throw err;
+    }
+  }
+  return null;
+}
+
 /**
  * Removes the run folders a stopped run left (a signal or a crash ends izzy-ds before its `finally`): only plain folders
  * directly inside RENDERED_CACHE, only this host's, and only those whose process is gone.
@@ -291,8 +306,10 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
   const { root, config, options, tier, scope } = ctx;
 
   // First of all, before anything can end the run: no picture of an earlier run can be taken for one of this run's (the CI
-  // job uploads what is there when the check failed).
+  // job uploads what is there when the check failed). A link on the way would lead into a folder that is not the kit's.
   try {
+    const odd = await oddPart(root, FAILED_SNAPSHOTS_DIR);
+    if (odd !== null) throw new Error(`${odd} is not a plain folder (a link or a file); remove it, and run the check again`);
     await removeTreeSafe(root, FAILED_SNAPSHOTS_DIR);
   } catch (err) {
     return [errorUnit(JVM_UNIT, `the earlier run's pictures in ${FAILED_SNAPSHOTS_DIR} can't be removed: ${(err as Error).message}`)];

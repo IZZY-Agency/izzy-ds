@@ -1,7 +1,7 @@
 // The Android CI workflow (Plan 6 Task 11): pinned actions, the hygiene gate, the install steps of Plan 3, the KVM step
 // the emulator runner's README gives, and the check command. Inputs are test inputs.
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
@@ -116,7 +116,9 @@ describe.each(PMS)('renderAndroidWorkflow (%s)', (pm) => {
           arch: 'x86_64',
           'disable-animations': true,
           // one line: the emulator's action runs each line in a shell of its own
-          script: `${bin} check --platform android --tier \${{ github.event_name == 'pull_request' && 'pr' || 'nightly' }} || { status=$?; echo 'failed=true' >> "$GITHUB_OUTPUT"; exit $status; }`,
+          script: "rm -rf .izzy-ds/cache/android/run/failed-snapshots .izzy-ds/cache/last-report.json || exit $?; "
+            + `${bin} check --platform android --tier \${{ github.event_name == 'pull_request' && 'pr' || 'nightly' }} || `
+            + '{ status=$?; case $status in 1|2) if [ -f .izzy-ds/cache/last-report.json ]; then echo \'failed=true\' >> "$GITHUB_OUTPUT"; fi ;; esac; exit $status; }',
         },
       });
       expect(rest[3]).toEqual({
@@ -141,17 +143,52 @@ describe.each(PMS)('renderAndroidWorkflow (%s)', (pm) => {
     expect(paths.trim().split('\n')).toEqual([`${PUBLISHED_DIR}/failed-snapshots/**/*_actual.png`, `${PUBLISHED_DIR}/failed-snapshots/**/*_compare.png`, LAST_REPORT_PATH]);
   });
 
-  // the emulator's action runs a line as `sh -c <line>` (its main.ts at the pinned commit)
-  it.skipIf(process.platform === 'win32').each([[0, ''], [1, 'failed=true\n'], [3, 'failed=true\n']])('a check that ends with %i keeps its status, and says that it failed only when it did', (status, output) => {
-    const root = tempDir('izzy-android-step-');
-    mkdirSync(path.join(root, 'node_modules/.bin'), { recursive: true });
-    writeFileSync(path.join(root, 'node_modules/.bin/izzy-ds'), `#!/bin/sh\nexit ${status}\n`, { mode: 0o755 }); // test input
-    writeFileSync(path.join(root, 'output'), '');
-    const step = stepsOf(renderAndroidWorkflow(pm, '.', true)).find((s) => (s as { id?: string }).id === 'check')!;
-    const line = (step.with as { script: string }).script.replace(/\$\{\{.*?\}\}/, 'pr');
-    const run = spawnSync('sh', ['-c', line], { cwd: root, encoding: 'utf8', env: { ...process.env, GITHUB_OUTPUT: path.join(root, 'output') } });
-    expect(run.status).toBe(status);
-    expect(readFileSync(path.join(root, 'output'), 'utf8')).toBe(output);
+  // The emulator's action runs a line as `sh -c <line>` (its main.ts at the pinned commit). Here a stand-in for the CLI ends
+  // with each status, after writing a report or not, as the check does when it ran to its end or stopped before (test inputs).
+  describe.skipIf(process.platform === 'win32')('the line of the check step', () => {
+    const REPORT = LAST_REPORT_PATH;
+    const PICTURE = `${PUBLISHED_DIR}/failed-snapshots/Button/default/old_actual.png`;
+    const runLine = (cli: { text: string; mode?: number } | null, tools: Record<string, string> = {}) => {
+      const root = tempDir('izzy-android-step-');
+      const put = (rel: string, text: string, mode = 0o644) => {
+        mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
+        writeFileSync(path.join(root, rel), text, { mode });
+      };
+      if (cli) put('node_modules/.bin/izzy-ds', `#!/bin/sh\n${cli.text}\n`, cli.mode ?? 0o755);
+      for (const [name, text] of Object.entries(tools)) put(`tools/${name}`, `#!/bin/sh\n${text}\n`, 0o755);
+      put('output', '');
+      put(PICTURE, 'of an earlier attempt');
+      put(REPORT, 'of an earlier attempt');
+      const step = stepsOf(renderAndroidWorkflow(pm, '.', true)).find((s) => s.id === 'check')!;
+      const line = (step.with as { script: string }).script.replace(/\$\{\{.*?\}\}/, 'pr');
+      const run = spawnSync('sh', ['-c', line], { cwd: root, encoding: 'utf8', env: { ...process.env, PATH: `${path.join(root, 'tools')}:${process.env.PATH}`, GITHUB_OUTPUT: path.join(root, 'output') } });
+      const there = (rel: string) => existsSync(path.join(root, rel));
+      return { status: run.status, output: readFileSync(path.join(root, 'output'), 'utf8'), picture: there(PICTURE), report: there(REPORT) };
+    };
+    const FAILED = 'failed=true\n';
+    const wrote = `echo '{}' > ${LAST_REPORT_PATH}; `;
+
+    it.each([
+      ['findings', 1, true, FAILED],
+      ['units that ended in an error', 2, true, FAILED],
+      // the CLI's status 2 is a config error's and a crash's too: they end before the report is written
+      ['a config error', 2, false, ''],
+      ['no finding', 0, true, ''],
+      ['a status the CLI does not have', 3, true, ''],
+      ['a signal', 137, true, ''],
+    ] as const)('%s, status %i: the step ends with it, and calls for the upload only when the check ran and failed', (_what, status, report, output) => {
+      expect(runLine({ text: `${report ? wrote : ''}exit ${status}` })).toEqual({ status, output, picture: false, report });
+    });
+
+    it('a CLI that is missing or cannot run calls for no upload, and nothing of an earlier attempt is left', () => {
+      expect(runLine(null)).toEqual({ status: 127, output: '', picture: false, report: false });
+      expect(runLine({ text: 'exit 1', mode: 0o644 })).toEqual({ status: 126, output: '', picture: false, report: false });
+    });
+
+    it('files of an earlier attempt that cannot be removed end the step before the check, with no upload', () => {
+      const { status, output } = runLine({ text: `${wrote}exit 1` }, { rm: 'exit 7' });
+      expect({ status, output }).toEqual({ status: 7, output: '' });
+    });
   });
 
   it('names the tag after every pinned action, holds no secret, no write permission and no pull_request_target', () => {

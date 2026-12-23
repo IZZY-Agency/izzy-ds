@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { AdapterContext } from '../../../src/core/adapter.js';
@@ -881,6 +881,21 @@ describe('runAndroidRendered', () => {
       const out = await runAndroidRendered(ctx(root, asked as Parameters<typeof ctx>[1]), { run: fakeRunner(root, {}).run, env: CI, runId: 'r1' });
       expect(out).toEqual([expect.objectContaining({ unit, outcome: 'error', detail: expect.stringMatching(detail) })]);
       expect(existsSync(stale)).toBe(false);
+    });
+
+    // review 2, 5: the folder is emptied through folders of the project's own only
+    it.each(['.izzy-ds/cache/android/run', '.izzy-ds/cache/android', '.izzy-ds/cache'])('a link on the way to the pictures, %s, is refused, and what it points at survives', async (link) => {
+      const root = project({ matrix: null });
+      const theirs = path.join(root, 'theirs'); // test input: another folder of the project
+      const below = path.posix.relative(link, `${PUBLISHED_DIR}/failed-snapshots`);
+      mkdirSync(path.join(theirs, below), { recursive: true });
+      writeFileSync(path.join(theirs, below, 'mine.png'), PNG);
+      rmSync(path.join(root, link), { recursive: true, force: true });
+      mkdirSync(path.dirname(path.join(root, link)), { recursive: true });
+      symlinkSync(theirs, path.join(root, link));
+      const out = await runAndroidRendered(ctx(root), { run: fakeRunner(root, {}).run, env: CI, runId: 'r1' });
+      expect(out).toEqual([expect.objectContaining({ unit: 'android:rendered:jvm', outcome: 'error', detail: expect.stringContaining(`${link} is not a plain folder`) })]);
+      expect(readFileSync(path.join(theirs, below, 'mine.png')).equals(PNG)).toBe(true);
     });
 
     it('locally a missing golden keeps no picture: every unit of a project without goldens has none', async () => {
