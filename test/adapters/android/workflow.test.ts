@@ -1,5 +1,8 @@
 // The Android CI workflow (Plan 6 Task 11): pinned actions, the hygiene gate, the install steps of Plan 3, the KVM step
 // the emulator runner's README gives, and the check command. Inputs are test inputs.
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
 import type { PackageManager } from '../../../src/core/seams.js';
@@ -9,6 +12,7 @@ import { workflowHygieneProblems } from '../../../src/lifecycle/ci/hygiene.js';
 import { ANDROID_ACTION_PINS, ANDROID_WORKFLOW_PATH, KVM_STEP, SOURCE_ONLY_STEP_NAME, renderAndroidWorkflow } from '../../../src/adapters/android/workflow.js';
 import { PUBLISHED_DIR } from '../../../src/adapters/android/rendered.js';
 import { ALL_STAGES, LAST_REPORT_PATH } from '../../../src/check/run.js';
+import { tempDir } from '../../helpers/temp.js';
 
 // review 2, the CI ruling: the source-only step drops the rendered stage alone (it needs the emulator), written from the
 // stage list, so a stage added later is run there too
@@ -111,20 +115,21 @@ describe.each(PMS)('renderAndroidWorkflow (%s)', (pm) => {
           target: 'google_apis',
           arch: 'x86_64',
           'disable-animations': true,
-          script: `${bin} check --platform android --tier \${{ github.event_name == 'pull_request' && 'pr' || 'nightly' }}`,
+          // one line: the emulator's action runs each line in a shell of its own
+          script: `${bin} check --platform android --tier \${{ github.event_name == 'pull_request' && 'pr' || 'nightly' }} || { status=$?; echo 'failed=true' >> "$GITHUB_OUTPUT"; exit $status; }`,
         },
       });
       expect(rest[3]).toEqual({
         name: "Upload the failed check's pictures and report",
-        if: "failure() && steps.check.outcome == 'failure'",
+        // the check's own failure: an SDK or an emulator that did not start leaves no picture of this run
+        if: "failure() && steps.check.outputs.failed == 'true'",
         uses: ACTION_PINS.uploadArtifact.uses,
         with: {
-          name: 'izzy-ds-android-failed',
-          path: '.izzy-ds/cache/android/run/failed-snapshots\n.izzy-ds/cache/last-report.json\n',
+          // an attempt that uploads nothing leaves no name an earlier attempt's pictures could be taken for
+          name: 'izzy-ds-android-failed-${{ github.run_attempt }}',
+          path: '.izzy-ds/cache/android/run/failed-snapshots/**/*_actual.png\n.izzy-ds/cache/android/run/failed-snapshots/**/*_compare.png\n.izzy-ds/cache/last-report.json\n',
           // the action skips every file below a folder that starts with a dot, and .izzy-ds is one
           'include-hidden-files': true,
-          // a job that is run again has the name already
-          overwrite: true,
         },
       });
       expect(rest).toHaveLength(4);
@@ -133,7 +138,20 @@ describe.each(PMS)('renderAndroidWorkflow (%s)', (pm) => {
 
   it('uploads from where the rendered stage and the check write', () => {
     const { path: paths } = stepsOf(renderAndroidWorkflow(pm, '.', true)).at(-1)!.with as { path: string };
-    expect(paths.trim().split('\n')).toEqual([`${PUBLISHED_DIR}/failed-snapshots`, LAST_REPORT_PATH]);
+    expect(paths.trim().split('\n')).toEqual([`${PUBLISHED_DIR}/failed-snapshots/**/*_actual.png`, `${PUBLISHED_DIR}/failed-snapshots/**/*_compare.png`, LAST_REPORT_PATH]);
+  });
+
+  // the emulator's action runs a line as `sh -c <line>` (its main.ts at the pinned commit)
+  it.skipIf(process.platform === 'win32').each([[0, ''], [1, 'failed=true\n'], [3, 'failed=true\n']])('a check that ends with %i keeps its status, and says that it failed only when it did', (status, output) => {
+    const root = tempDir('izzy-android-step-');
+    mkdirSync(path.join(root, 'node_modules/.bin'), { recursive: true });
+    writeFileSync(path.join(root, 'node_modules/.bin/izzy-ds'), `#!/bin/sh\nexit ${status}\n`, { mode: 0o755 }); // test input
+    writeFileSync(path.join(root, 'output'), '');
+    const step = stepsOf(renderAndroidWorkflow(pm, '.', true)).find((s) => (s as { id?: string }).id === 'check')!;
+    const line = (step.with as { script: string }).script.replace(/\$\{\{.*?\}\}/, 'pr');
+    const run = spawnSync('sh', ['-c', line], { cwd: root, encoding: 'utf8', env: { ...process.env, GITHUB_OUTPUT: path.join(root, 'output') } });
+    expect(run.status).toBe(status);
+    expect(readFileSync(path.join(root, 'output'), 'utf8')).toBe(output);
   });
 
   it('names the tag after every pinned action, holds no secret, no write permission and no pull_request_target', () => {

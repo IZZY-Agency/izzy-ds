@@ -42,21 +42,24 @@ export const KVM_STEP = {
 /** The one step of the form without rendered checks: said in its name, so a green job never reads as a full check. */
 export const SOURCE_ONLY_STEP_NAME = 'Source checks (rendered checks for Compose are not in this version)';
 
-// Runs when the check itself failed, not a step before it: only then are there pictures and a report. Of the emulator's
-// run nothing is uploaded: it compares no screenshot, and its captures must not be taken for goldens.
+// Runs when the check's own command failed (the output that the check step sets), not a step before it nor the emulator's
+// boot: only then are there pictures and a report. Of the emulator's run nothing is uploaded: it compares no screenshot,
+// and its captures must not be taken for goldens.
 const UPLOAD_STEP = {
   name: "Upload the failed check's pictures and report",
-  if: "failure() && steps.check.outcome == 'failure'",
+  if: "failure() && steps.check.outputs.failed == 'true'",
   uses: ACTION_PINS.uploadArtifact.uses,
   with: {
-    name: 'izzy-ds-android-failed',
-    path: `${FAILED_SNAPSHOTS_DIR}\n.izzy-ds/cache/last-report.json\n`, // check/run.ts LAST_REPORT_PATH
+    // by attempt: a job that is run again and uploads nothing leaves no name that an earlier attempt's pictures answer to
+    name: 'izzy-ds-android-failed-${{ github.run_attempt }}',
+    path: `${FAILED_SNAPSHOTS_DIR}/**/*_actual.png\n${FAILED_SNAPSHOTS_DIR}/**/*_compare.png\n.izzy-ds/cache/last-report.json\n`, // check/run.ts LAST_REPORT_PATH
     // by default the action skips every file below a folder that starts with a dot, and .izzy-ds is one
     'include-hidden-files': true,
-    // a job that is run again has the name already
-    overwrite: true,
   },
 };
+
+// On the check's own line, because the emulator's action runs each line of its script in a shell of its own.
+const SAY_FAILED = '{ status=$?; echo \'failed=true\' >> "$GITHUB_OUTPUT"; exit $status; }';
 
 const TIER = "${{ github.event_name == 'pull_request' && 'pr' || 'nightly' }}";
 
@@ -88,7 +91,7 @@ export function renderAndroidWorkflow(pm: PackageManager, packageDir: string, re
                 {
                   id: 'check',
                   uses: ANDROID_ACTION_PINS.emulatorRunner.uses,
-                  with: { 'api-level': 35, target: 'google_apis', arch: 'x86_64', 'disable-animations': true, script: `${bin} check --platform android --tier ${TIER}` },
+                  with: { 'api-level': 35, target: 'google_apis', arch: 'x86_64', 'disable-animations': true, script: `${bin} check --platform android --tier ${TIER} || ${SAY_FAILED}` },
                 },
                 UPLOAD_STEP,
               ]

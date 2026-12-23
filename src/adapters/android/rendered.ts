@@ -290,6 +290,14 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
   if (ctx.tier === 'edit') return [];
   const { root, config, options, tier, scope } = ctx;
 
+  // First of all, before anything can end the run: no picture of an earlier run can be taken for one of this run's (the CI
+  // job uploads what is there when the check failed).
+  try {
+    await removeTreeSafe(root, FAILED_SNAPSHOTS_DIR);
+  } catch (err) {
+    return [errorUnit(JVM_UNIT, `the earlier run's pictures in ${FAILED_SNAPSHOTS_DIR} can't be removed: ${(err as Error).message}`)];
+  }
+
   // ---- the matrix and what it asks for ----
   let matrix: RenderMatrix | null;
   try {
@@ -398,13 +406,6 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
     made = `the run folder ${runDir} can't be made: ${(err as Error).message}`;
   }
   if (typeof made === 'string') return noRun(made);
-  // no picture of an earlier run can be taken for one of this run's
-  try {
-    await removeTreeSafe(root, FAILED_SNAPSHOTS_DIR);
-  } catch (err) {
-    await removeTreeSafe(root, runDir).catch(() => undefined);
-    return noRun(`the earlier run's pictures in ${FAILED_SNAPSHOTS_DIR} can't be removed: ${(err as Error).message}`);
-  }
   const madeFolder = made;
   const replaced = `the run folder ${runDir} is no longer the folder this run made (a link, or another folder in its place), so nothing in it is read`;
 

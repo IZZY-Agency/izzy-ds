@@ -868,6 +868,21 @@ describe('runAndroidRendered', () => {
       expect(existsSync(stale)).toBe(false);
     });
 
+    // review 1, 9: a run that ended early left them, and the CI job uploaded them as its own
+    it.each([
+      ['has no render matrix', { matrix: null }, {}, 'android:rendered:matrix', /no render matrix/],
+      ['names an unknown brand', {}, { options: { brands: ['gamma'] } }, 'android:rendered:matrix', /names "gamma"/],
+      ['names no module', {}, { options: { module: 'app' } }, 'android:rendered:jvm', /module "app"/],
+    ] as const)("an earlier run's pictures are gone when a run %s", async (_what, made, asked, unit, detail) => {
+      const root = project(made);
+      const stale = path.join(root, PUBLISHED_DIR, 'failed-snapshots/Button/default/old_actual.png');
+      mkdirSync(path.dirname(stale), { recursive: true });
+      writeFileSync(stale, PNG);
+      const out = await runAndroidRendered(ctx(root, asked as Parameters<typeof ctx>[1]), { run: fakeRunner(root, {}).run, env: CI, runId: 'r1' });
+      expect(out).toEqual([expect.objectContaining({ unit, outcome: 'error', detail: expect.stringMatching(detail) })]);
+      expect(existsSync(stale)).toBe(false);
+    });
+
     it('locally a missing golden keeps no picture: every unit of a project without goldens has none', async () => {
       const root = project();
       const f = fakeRunner(root, shotsIn(root, 'added'));

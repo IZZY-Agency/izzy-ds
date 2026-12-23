@@ -380,10 +380,13 @@ describe('the skill folder', () => {
     const step = (parse(renderAndroidWorkflow('npm', '.', true)) as { jobs: { android: { steps: { name?: string; with?: { name?: string; 'cache-provider'?: string } }[] } } }).jobs.android.steps;
     const artifact = step.find((s) => s.name?.startsWith('Upload'))!.with!.name!;
     // the names are the workflow's and the rendered stage's own
-    expect(text).toContain(`gh run download <run id> --name ${artifact} --dir <folder>`);
+    expect(artifact).toContain('${{ github.run_attempt }}');
+    expect(text).toContain(`gh run download <run id> --name ${artifact.replace('${{ github.run_attempt }}', '<attempt>')} --dir <folder>`);
     // the artifact's root is what its two paths share, .izzy-ds/cache
     expect(text).toContain(`\`${FAILED_SNAPSHOTS_DIR.replace('.izzy-ds/cache/', '')}/<Name>/<state>/<configuration>_actual.png\``);
-    expect(text).toContain('`src/test/screenshots/<Name>/<state>/<configuration>.png`');
+    // the folder is the project's to choose, as the kit's Gradle plugin declares it
+    expect(text).toContain('`<Name>/<state>/<configuration>.png` in the folder that `izzyDs.screenshotsDir` names in the app\'s build file (`src/test/screenshots` in the app\'s module, unless it is set)');
+    expect(readFileSync(path.resolve(import.meta.dirname, '../../native/android/kit/src/main/kotlin/agency/izzy/ds/gradle/IzzyDsAndroidPlugin.kt'), 'utf8')).toContain('screenshotsDir.convention(project.layout.projectDirectory.dir("src/test/screenshots"))');
     expect(text).toMatch(/`cache-provider: basic`[^.]*\. Without that line [^.]*under Gradle's terms of use/);
     expect(step.some((s) => s.with?.['cache-provider'] === 'basic')).toBe(true);
   });
