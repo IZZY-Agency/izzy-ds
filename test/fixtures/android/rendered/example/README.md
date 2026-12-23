@@ -200,6 +200,9 @@ result id tells them apart, so:
     accessibility `isClickable = false`, for these two roles and that state only, so its node does not match. Cut by the edge,
     such a label fails the unit on `TextContrastCheck` 16. The kit does not copy that rule: the app chooses its Compose
     version, and on another one the copy could be wrong unseen. A label in a text of its own, inside the tab, has its size.
+  - An element that a layer (a scale or a move) puts between two pixels can have none: the kit rounds its bounds outwards and
+    Compose rounds those it gives accessibility to the nearest pixel, so the two can differ by one and match no node. Its
+    unit then fails closed. Without a layer every edge is on a whole pixel.
 - At `a11yFailOn: error` a `WARNING` fails nothing, and in CI a passing unit's line is not printed, so a warning there is
   not shown at all (the default is `warning`).
 - `LinkPurposeUnclearCheck` 1 (`RESULT_ID_ENGLISH_LOCALE_ONLY`) is in the table: that check knows English phrases only,
