@@ -56,7 +56,7 @@ The title and subtitle come from `src/content/services/{locale}.json` and the li
 
 On iOS, the title, the subtitle and the link text come from the app's String Catalog, filled from the same site files; the number is formatted with a fixed locale, so its digits are the same in every language. The link opens the service's page in the language the app runs in (French for French, English otherwise). At the largest accessibility text sizes a word wider than its line breaks inside the word, with no hyphen (SwiftUI's `Text` has no hyphenation on iOS 17). Words of about ten letters or more can, in either language. By their measured width these do: in French, "Automatisation" (card 004's title), "durcissement" (003 and 008), "Maintenance" (016) and "approximation." (012's subtitle); in English, "Automation" (004), "Engineering" (007) and "Maintenance" (016). The text stays whole and readable and nothing is clipped; the card keeps its `space.stack.xl` padding at every size.
 
-On Android, the title, the subtitle and the link text come from the app's string resources, filled from the same site files; the number is untranslatable. The link opens the service's page in the app's language (French for French, English otherwise, the pseudo-locales included).
+On Android, the title, the subtitle and the link text come from the app's string resources, filled from the same site files; the number is untranslatable. The link opens the service's page in the app's language (French for French, English otherwise, the pseudo-locales included). A word of the title or the subtitle that is wider than its line, as "Automatisation" (card 004) is on a 360dp phone at the largest text size, is hyphenated between syllables; a word that fits is never broken.
 
 ## Platform mapping
 

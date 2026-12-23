@@ -1,8 +1,10 @@
 package agency.izzy.ds.example
 
 import agency.izzy.ds.example.ui.components.DsButton
+import agency.izzy.ds.example.ui.components.DsCard
 import agency.izzy.ds.example.ui.components.DsTextField
 import agency.izzy.ds.example.ui.components.DsTopBar
+import agency.izzy.ds.example.ui.services.serviceCatalog
 import agency.izzy.ds.example.ui.theme.ExampleFonts
 import agency.izzy.ds.tokens.DsColor
 import agency.izzy.ds.tokens.DsFocus
@@ -17,9 +19,13 @@ import androidx.compose.foundation.interaction.Interaction
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -28,12 +34,16 @@ import androidx.compose.ui.graphics.PixelMap
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.DeviceConfigurationOverride
+import androidx.compose.ui.test.FontScale
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Dp
 import kotlin.math.abs
 import kotlinx.coroutines.flow.Flow
@@ -135,6 +145,45 @@ class ComponentLooksTest {
         val fill = column[column.size / 2]
         val other = column.filterNot { it.exactly(page) || it.exactly(fill) }
         assertEquals("pixels that are neither the page nor the fill", emptyList<Color>(), other)
+    }
+
+    /**
+     * On a narrow phone at the largest text a title's word can be wider than its line: then it is hyphenated between
+     * syllables, not cut before its last letter ("Automatisatio / n"). A word that fits is never broken.
+     */
+    @Test
+    @Config(qualifiers = "fr-w360dp-h6000dp-420dpi")
+    fun aTitlesWordIsHyphenatedOnlyWhenItIsWiderThanItsLine() {
+        var scale by mutableStateOf(1f)
+        compose.setContent {
+            DeviceConfigurationOverride(DeviceConfigurationOverride.FontScale(scale)) {
+                DsTheme(fonts = ExampleFonts) {
+                    Column(Modifier.padding(DsSpace.pageGutter)) {
+                        serviceCatalog.forEach { DsCard(string(it.num), string(it.title), string(it.subtitle), it.pageFr) }
+                    }
+                }
+            }
+        }
+        compose.waitForIdle()
+        assertEquals("at text 1x", emptyList<String>(), brokenTitles())
+        scale = 2f
+        compose.waitForIdle()
+        assertEquals("at text 2x", listOf("Automatisa-tion"), brokenTitles())
+    }
+
+    /** The words of the titles that a line's end breaks, the break shown as a hyphen. */
+    private fun brokenTitles(): List<String> = serviceCatalog.flatMap { service ->
+        val text = string(service.title)
+        val layouts = mutableListOf<TextLayoutResult>()
+        compose.onNodeWithText(text, useUnmergedTree = true).fetchSemanticsNode()
+            .config[SemanticsActions.GetTextLayoutResult].action?.invoke(layouts)
+        val lines = layouts.single()
+        (0 until lines.lineCount - 1).map { lines.getLineEnd(it) }
+            .filter { text[it - 1].isLetter() && text[it].isLetter() }
+            .map { end ->
+                val start = text.lastIndexOf(' ', end) + 1
+                text.substring(start, end) + "-" + text.substring(end).substringBefore(' ')
+            }
     }
 
     /** The site's `.btn-primary` moves to its 0.97 over `motion.duration.color` (Button.astro), so it is no jump. */

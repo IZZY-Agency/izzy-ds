@@ -44,6 +44,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.Hyphens
 
 /**
  * One service of the services list (specs/components/card.md): its number, title, subtitle and the site's "VIEW
@@ -103,12 +104,13 @@ fun DsCard(
                 text = title,
                 modifier = Modifier.semantics { heading() },
                 color = titleColor,
-                style = DsTypography.title,
+                // only a word wider than its line is hyphenated: the line breaking stays the default, simple one
+                style = DsTypography.title.copy(hyphens = Hyphens.Auto),
             )
             // Its own taps end here, so a tap on the subtitle opens nothing; a long press still selects it.
             Box(Modifier.pointerInput(Unit) { detectTapGestures { } }) {
                 SelectionContainer {
-                    Text(text = subtitle, color = DsColor.textBody, style = DsTypography.body)
+                    Text(text = subtitle, color = DsColor.textBody, style = DsTypography.body.copy(hyphens = Hyphens.Auto))
                 }
             }
             Box(
