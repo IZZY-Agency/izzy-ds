@@ -15,7 +15,7 @@
     "specs/foundations/spacing.md": "sha256:3023e0a102b47c6e9164c120750c3330d952dd8aba5149faa9333cee5650356a",
     "specs/foundations/typography.md": "sha256:33cf0ad30e282be1618c716fb98d564aa70c0611ce2081009208f4dcac3d7cc1",
     "specs/index.md": "sha256:1e49692fc63085d36e05ed52029ea57d10c55462c451d7ca0035614faa1f02c6",
-    "specs/patterns/empty-state.md": "sha256:200a804be49813398e543608d085285bf0fd4438ab66b3404a881c7aae0983bf",
+    "specs/patterns/empty-state.md": "sha256:f7c2ca44194d814b1d47c4b87d5f32ddc7cb8207136c75c5ca70511c784a9e5b",
     "tokens-dist/android/izzy-ds-material-roles.json": "sha256:c9e87d183d4a7caa16e3a001d7e069a5ce7c44e70ea3fe7cd1a5ec915bfae8ce",
     "tokens-dist/android/izzy-ds-render-matrix.json": "sha256:cf617388cdb6a7ae1cc7e7e6d7983d77ec126bc304696a5b7c589ba73b85d86a",
     "tokens-dist/android/kotlin/agency/izzy/ds/generated/IzzyDsThemeBridge.kt": "sha256:051be050af13b20858a2a82cae51b59e9d92a173c5de19ab24d7eaf3acc9f4d8",
@@ -70,9 +70,9 @@
     "spec-index",
     "tokens"
   ],
-  "inputsDigest": "sha256:dcf1a285e06160c24bd92f60690447166d2bb96c9cd536fbda5fb1c1e513e112",
+  "inputsDigest": "sha256:182ad899c5e064b1b5acbbef3b1532425b54c14d7c1f2e77503c7634d2e639a8",
   "kit": "0.0.0",
-  "sourceCommit": "d2f133f0adfc556449f01689fe3980f09deef4da",
+  "sourceCommit": "4e4cb2dae912edf6c0cc874405e717ca8a8f65fe",
   "tools": {
     "style-dictionary": "5.7.1"
   },

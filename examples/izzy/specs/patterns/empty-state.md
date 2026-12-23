@@ -51,7 +51,7 @@ Web: a `<section>` with a heading, a paragraph and the Buttons' native links.
 
 iOS: `DSEmptyState`, a `VStack` of the label (a header for VoiceOver; it has no `h1`/`h2` level), the description and one primary `DSButton`; it takes no secondary action. Its action moves inside the app, so it is a Button, not a `Link`; a next step that only opens a web page would be a `Link` with `DSButtonStyle` (Button spec). It always sits in a `ScrollView`, centred while it is shorter than the screen, so a large text size or a long translation scrolls. The description takes the column's width: in portrait an iPhone is narrower than the 60-character measure, in landscape the line runs longer than it, because SwiftUI has no character-width unit and the tokens hold no measure.
 
-Android: a `Column` of the label, a heading, the description and one primary DsButton; there is no secondary, as on iOS. The description has no 60-character measure, and the caller scrolls the column.
+Android: a `Column` of the label, a heading that shows in upper case and that TalkBack reads as the catalog has it, the description and one primary DsButton; there is no secondary, as on iOS. The description has no 60-character measure, and the caller scrolls the column.
 
 ## Do's and don'ts
 

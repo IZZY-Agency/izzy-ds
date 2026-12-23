@@ -2,6 +2,7 @@ package agency.izzy.ds.example
 
 import agency.izzy.ds.example.ui.components.DsButton
 import agency.izzy.ds.example.ui.components.DsCard
+import agency.izzy.ds.example.ui.components.DsEmptyState
 import agency.izzy.ds.example.ui.components.DsTextField
 import agency.izzy.ds.example.ui.components.DsTopBar
 import agency.izzy.ds.example.ui.services.serviceCatalog
@@ -55,6 +56,7 @@ import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.doubleClick
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.isFocused
+import androidx.compose.ui.test.isHeading
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithText
@@ -62,6 +64,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performMouseInput
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
@@ -416,6 +419,14 @@ class ComponentLooksTest {
             }
         }
         assertEquals("the switch has a row of its own", null, roomBesideTheTitle(title))
+    }
+
+    @Test
+    fun theEmptyStatesTitleIsReadAsTheCatalogWritesItAndIsAHeading() {
+        // the 404's own title is in capitals in the catalog; this one is not, so the two can be told apart
+        val title = string(R.string.services_heading)
+        show { DsEmptyState(title = title, message = string(R.string.not_found_message), action = null, onAction = {}) }
+        compose.onNode(isHeading()).assert(SemanticsMatcher.expectValue(SemanticsProperties.Text, listOf(AnnotatedString(title))))
     }
 
     @Test

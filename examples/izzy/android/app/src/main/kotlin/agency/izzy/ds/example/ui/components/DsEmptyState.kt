@@ -11,8 +11,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.text
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.intl.Locale
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.toUpperCase
@@ -37,7 +39,11 @@ fun DsEmptyState(
     ) {
         Text(
             text = title.toUpperCase(Locale.current),
-            modifier = Modifier.semantics { heading() },
+            // the upper case is visual only: TalkBack reads the title as the catalog writes it
+            modifier = Modifier.clearAndSetSemantics {
+                text = AnnotatedString(title)
+                heading()
+            },
             color = DsColor.textMuted,
             style = DsTypography.eyebrow,
             letterSpacing = DsLetterSpacing.eyebrow,
