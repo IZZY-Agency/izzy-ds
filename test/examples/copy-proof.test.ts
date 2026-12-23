@@ -67,10 +67,10 @@ describe.each(platforms)('%s, against the fixture (no checkout needed)', (_platf
   });
 
   it('a change of one character of any one of them is found', () => {
-    const shown = list(EXAMPLE);
-    for (const [i, s] of shown.entries()) {
-      const changed = shown.with(i, { ...s, value: `${s.value.slice(0, -1)}${s.value.endsWith('x') ? 'y' : 'x'}` });
-      expect(unproven(changed, readFixture()), `${s.key} ${s.locale} in ${s.where}`).toHaveLength(1);
+    const fixture = readFixture();
+    for (const s of list(EXAMPLE)) {
+      const changed = { ...s, value: `${s.value.slice(0, -1)}${s.value.endsWith('x') ? 'y' : 'x'}` };
+      expect(unproven([changed], fixture).join('\n'), `${s.key} ${s.locale} in ${s.where}`).toContain("is not the site's");
     }
   });
 });
@@ -132,7 +132,7 @@ describe('a change in the example files fails without the checkout', () => {
     ['iOS contact link', 'ios/IzzyExample/Support/ContactPage.swift', '/fr/contactez-nous/', '/fr/contactez-nouz/', 'link.contact fr (ios'],
     // a text or link the site never had
     ['web text with no entry', 'web/src/i18n/en.json', '"nav.blog": "BLOG"', '"nav.blog": "BLOG", "nav.jobs": "JOBS"', 'nav.jobs en (web/src/i18n/en.json) has no entry in the fixture'],
-    ['web link with no entry', 'web/src/components/Card.astro', "t('accordion.viewDetails');", "t('accordion.viewDetails'); const more = 'https://izzy.agency/en/jobs/';", 'does not read, so nothing proves it: web/src/components/Card.astro'],
+    ['web link with no entry', 'web/src/pages/[locale]/services/index.astro', "<Button label={t('contact.cta')} href={contactHref} />", "<Button label={t('contact.cta')} href=\"https://izzy.agency/en/jobs/\" />", 'does not read, so nothing proves it: web/src/pages/[locale]/services/index.astro'],
     ['iOS text outside the catalog', 'ios/IzzyExample/Screens/ServicesScreen.swift', 'Text(LocalizedStringResource("services.heading1"))', 'Text("Everything")', 'ServicesScreen.swift:11: "Everything"'],
     ['iOS link with no entry', 'ios/IzzyExample/Screens/ServicesScreen.swift', 'destination: ContactPage.url', 'destination: URL(string: "https://izzy.agency/en/jobs/")!', 'does not read, so nothing proves it: ios/IzzyExample/Screens/ServicesScreen.swift'],
     // review 1 of #185: forms of Swift and of a catalog that hid a text or a link

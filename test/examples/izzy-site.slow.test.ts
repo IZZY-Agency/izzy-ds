@@ -6,12 +6,11 @@ import { execFile } from 'node:child_process';
 import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { Parser } from 'htmlparser2';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { packageRoot } from '../../src/core/package-root.js';
-import { sha256 } from '../../src/core/safe-fs.js';
 import { tempDir } from '../helpers/temp.js';
 import { EXAMPLE, webCopy } from '../support/example-copy.js';
+import { cssProblems, pageProblems, provenWeb } from '../support/page-copy.js';
 import { readFixture } from '../support/site-copy.js';
 
 const run = promisify(execFile);
@@ -99,84 +98,33 @@ describe('the services screen', () => {
   });
 });
 
-// Issue #180: copy-proof.test.ts checks what the example's files hold; this checks what the built pages show, so a text
-// typed into a template, or a link its reading of the code misses, is found too. No checkout of the site is needed.
-describe("every text and link of the built pages is the site's own (test/fixtures/izzy-site-copy.json)", () => {
-  /** What a page gives a reader: its language, its texts (the attributes read aloud or shown included) and its links out. */
-  function read(html: string): { lang: string; texts: string[]; links: string[] } {
-    const texts: string[] = [];
-    const out: string[] = [];
-    let lang = '';
-    let text = '';
-    let skip = 0; // inside <script> or <style>
-    const flush = () => {
-      if (text.trim() !== '') texts.push(text.trim());
-      text = '';
-    };
-    const parser = new Parser({
-      onopentag(name, attributes) {
-        flush();
-        if (name === 'html') lang = attributes.lang ?? '';
-        if (name === 'script' || name === 'style') skip++;
-        for (const a of ['alt', 'title', 'placeholder', 'aria-label', 'aria-description', 'aria-valuetext', 'aria-roledescription']) if (attributes[a]) texts.push(attributes[a]);
-        if (name === 'meta' && /description|title/i.test(attributes.name ?? attributes.property ?? '')) texts.push(attributes.content ?? '');
-        if (name === 'input' && /^(button|submit|reset)$/.test(attributes.type ?? '') && attributes.value) texts.push(attributes.value);
-        // a path or a fragment is the app's own page or file; `//host` is a site
-        for (const a of ['href', 'src', 'action', 'formaction']) if (attributes[a] && !/^(#|\/(?!\/)|data:)/.test(attributes[a])) out.push(attributes[a]);
-      },
-      onclosetag(name) {
-        flush();
-        if (name === 'script' || name === 'style') skip--;
-      },
-      ontext(data) {
-        if (skip === 0) text += data;
-      },
-    });
-    parser.end(html);
-    return { lang, texts, links: out };
-  }
-  const { entries } = readFixture();
-  const proven = (lang: string) => new Set(Object.values(entries).map((e) => e[lang as 'en' | 'fr']?.sha256));
-  const pages = () => readdirSync(out, { recursive: true, encoding: 'utf8' }).filter((f) => f.endsWith('.html')).map((f) => f.replaceAll('\\', '/')).sort();
+// Issue #180: copy-proof.test.ts checks what the example's files hold; this checks the pages as built, before any script
+// runs, so a text typed into a template, or a link its reading of the code misses, is found too. The checker is
+// test/support/page-copy.ts, with its own cases. No checkout of the site is needed.
+describe("the pages as built, before any script runs, show only the site's texts and links (test/fixtures/izzy-site-copy.json)", () => {
+  const web = webCopy(EXAMPLE);
+  const proven = provenWeb(readFixture(), web.map((s) => s.key), site.copyrightYear);
+  const built = () => readdirSync(out, { recursive: true, encoding: 'utf8' }).map((f) => `/${f.replaceAll('\\', '/')}`).sort();
 
-  it('shows no text that is not in the fixture', () => {
+  it('every page: its texts, and its links out, which are all the links that copy-proof.test.ts reads from the code', () => {
+    const files = new Set(built());
+    const pages = [...files].filter((f) => f.endsWith('.html'));
+    for (const p of ['/404.html', '/index.html', ...['en', 'fr'].flatMap((l) => [`/${l}/services/index.html`, `/${l}/404/index.html`])]) expect(pages).toContain(p);
+    for (const c of ['Button', 'Card', 'EmptyState', 'Navigation', 'TextField']) expect(pages, c).toContain(`/fr/izzy-ds/states/${c}/default/index.html`);
     const problems: string[] = [];
-    const files = pages();
-    for (const p of ['404.html', 'index.html', 'en/services/index.html', 'fr/services/index.html', 'en/404/index.html', 'fr/404/index.html']) expect(files).toContain(p);
-    for (const c of ['Button', 'Card', 'EmptyState', 'Navigation', 'TextField']) expect(files, c).toContain(`fr/izzy-ds/states/${c}/default/index.html`);
-    for (const file of files) {
-      const { lang, texts } = read(page(file));
-      expect(texts.length, file).toBeGreaterThan(0);
-      const hashes = proven(lang);
-      const has = (text: string) => hashes.has(sha256(text));
-      // the kit's gallery pages have the kit's own title: <component> · <state>
-      const [, component, state] = /\/izzy-ds\/states\/(\w+)\/([\w-]+)\/index\.html$/.exec(file) ?? [];
-      for (const text of texts) {
-        if (component !== undefined && text === `${component} · ${state}`) continue;
-        // the site fills the year of its footer line from the clock, the example from its content (site.json)
-        if (has(text) || has(text.replace(site.copyrightYear, '{year}'))) continue;
-        // a card's link is named by two of the site's texts: its visible text, then the service's title
-        const words = text.split(' ');
-        if (words.some((_, i) => i > 0 && has(words.slice(0, i).join(' ')) && has(words.slice(i).join(' ')))) continue;
-        problems.push(`${file}: ${JSON.stringify(text)}`);
-      }
+    const shown = new Set<string>();
+    for (const route of pages) {
+      const found = pageProblems(page(route), route, proven, files);
+      problems.push(...found.problems);
+      for (const link of found.links) shown.add(link);
     }
     expect(problems).toEqual([]);
+    expect([...shown].sort()).toEqual([...new Set(web.filter((s) => s.key.startsWith('link.')).map((s) => s.value))].sort());
   });
 
-  it('links out only to pages in the fixture, and to every one that copy-proof.test.ts reads from the code', () => {
-    const shown: Record<string, Set<string>> = { en: new Set(), fr: new Set() };
-    for (const file of pages()) {
-      const { lang, links: outward } = read(page(file));
-      const hashes = proven(lang);
-      for (const link of outward) {
-        expect(hashes.has(sha256(link)), `${file}: ${link}`).toBe(true);
-        shown[lang]!.add(link);
-      }
-    }
-    for (const lang of ['en', 'fr']) {
-      const read = webCopy(EXAMPLE).filter((s) => s.locale === lang && s.key.startsWith('link.')).map((s) => s.value);
-      expect([...shown[lang]!].sort(), lang).toEqual([...new Set(read)].sort());
-    }
+  it('every stylesheet: the texts it adds', () => {
+    const sheets = built().filter((f) => f.endsWith('.css'));
+    expect(sheets.length).toBeGreaterThan(0);
+    expect(sheets.flatMap((f) => cssProblems(page(f), proven).map((p) => `${f}: ${p}`))).toEqual([]);
   });
 });
