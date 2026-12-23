@@ -45,14 +45,12 @@ import {
 import { RENDER_MATRIX_FILE, loadRenderMatrix } from './tokens/output.js';
 import type { MatrixConfig, RenderMatrix } from './tokens/matrix.js';
 import { CI_RENDERED_SOURCES, KIT_DIR, PREVIEW_TESTER_SOURCE } from './versions.js';
-import { SOURCE_ONLY_STAGES } from './workflow.js';
+import { FAILED_SNAPSHOTS_DIR, PUBLISHED_DIR, SOURCE_ONLY_STAGES } from './workflow.js';
+
+export { PUBLISHED_DIR };
 
 /** Where the JVM run's folders live: `<RENDERED_CACHE>/<run id>/`, made fresh for each run and removed once read. */
 export const RENDERED_CACHE = '.izzy-ds/cache/android/rendered';
-/** What a developer needs after a run, at a fixed place, as the iOS stage has it: a run's own folder is removed at its end. */
-export const PUBLISHED_DIR = '.izzy-ds/cache/android/run';
-/** Below PUBLISHED_DIR: the pictures of this run's changed (in CI also added) screenshots, `<Component>/<state>/<key>_actual.png` and `_compare.png`. */
-const FAILED = 'failed-snapshots';
 export const MATRIX_UNIT = 'android:rendered:matrix';
 export const JVM_UNIT = 'android:rendered:jvm';
 export const EMULATOR_UNIT = 'android:rendered:emulator';
@@ -402,10 +400,10 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
   if (typeof made === 'string') return noRun(made);
   // no picture of an earlier run can be taken for one of this run's
   try {
-    await removeTreeSafe(root, `${PUBLISHED_DIR}/${FAILED}`);
+    await removeTreeSafe(root, FAILED_SNAPSHOTS_DIR);
   } catch (err) {
     await removeTreeSafe(root, runDir).catch(() => undefined);
-    return noRun(`the earlier run's pictures in ${PUBLISHED_DIR}/${FAILED} can't be removed: ${(err as Error).message}`);
+    return noRun(`the earlier run's pictures in ${FAILED_SNAPSHOTS_DIR} can't be removed: ${(err as Error).message}`);
   }
   const madeFolder = made;
   const replaced = `the run folder ${runDir} is no longer the folder this run made (a link, or another folder in its place), so nothing in it is read`;
@@ -656,7 +654,7 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
           const f = await reportedRepoFile(root, moduleAbs, p);
           if (!f.ok) return { text: `${label}: ${JSON.stringify(p)} (not confirmed: ${f.detail})`, file: undefined };
           if (!f.file.startsWith(`${runDir}/`)) return { text: `${label}: ${f.file}`, file: f.file };
-          const to = `${PUBLISHED_DIR}/${FAILED}/${e.component}/${e.state}/${e.config.key}_${which}.png`;
+          const to = `${FAILED_SNAPSHOTS_DIR}/${e.component}/${e.state}/${e.config.key}_${which}.png`;
           try {
             const picture = await readBytesCapped(root, f.file, MAX_PNG);
             if (picture.tooLarge) return { text: `${label}: not kept (larger than ${MAX_PNG} bytes)`, file: undefined };

@@ -14,6 +14,12 @@ export const ANDROID_WORKFLOW_PATH = '.github/workflows/izzy-ds-android.yml';
  * stage's not-run names as "the rest" when the kit has no rendered tests. One list, so the two can't drift. */
 export const SOURCE_ONLY_STAGES: readonly Stage[] = ALL_STAGES.filter((s) => s !== 'rendered');
 
+/** What a developer needs after a run, at a fixed place, as the iOS stage has it: a run's own folder is removed at its end. */
+export const PUBLISHED_DIR = '.izzy-ds/cache/android/run';
+/** The pictures of the last run's changed (in CI also added) screenshots, `<Component>/<state>/<key>_actual.png` and
+ * `_compare.png`: where the rendered stage writes them, and what the CI job uploads. */
+export const FAILED_SNAPSHOTS_DIR = `${PUBLISHED_DIR}/failed-snapshots`;
+
 // The actions Plan 3's ACTION_PINS doesn't hold, each by the commit its release tag points at (Plan 6 Global
 // Constraints' pin table). Verified 2026-12-15 against each repository's tag (ledger evidence/pins-check.txt): the two
 // annotated tags (gradle/actions v6.4.0, android-emulator-runner v2.38.0) dereferenced to the commit written here.
@@ -36,6 +42,22 @@ export const KVM_STEP = {
 /** The one step of the form without rendered checks: said in its name, so a green job never reads as a full check. */
 export const SOURCE_ONLY_STEP_NAME = 'Source checks (rendered checks for Compose are not in this version)';
 
+// Runs when the check itself failed, not a step before it: only then are there pictures and a report. Of the emulator's
+// run nothing is uploaded: it compares no screenshot, and its captures must not be taken for goldens.
+const UPLOAD_STEP = {
+  name: "Upload the failed check's pictures and report",
+  if: "failure() && steps.check.outcome == 'failure'",
+  uses: ACTION_PINS.uploadArtifact.uses,
+  with: {
+    name: 'izzy-ds-android-failed',
+    path: `${FAILED_SNAPSHOTS_DIR}\n.izzy-ds/cache/last-report.json\n`, // check/run.ts LAST_REPORT_PATH
+    // by default the action skips every file below a folder that starts with a dot, and .izzy-ds is one
+    'include-hidden-files': true,
+    // a job that is run again has the name already
+    overwrite: true,
+  },
+};
+
 const TIER = "${{ github.event_name == 'pull_request' && 'pr' || 'nightly' }}";
 
 /** `rendered`: whether the kit this workflow is written with ships what CI renders with (versions.ts CI_RENDERED_SOURCES:
@@ -56,16 +78,19 @@ export function renderAndroidWorkflow(pm: PackageManager, packageDir: string, re
         steps: [
           { uses: ACTION_PINS.checkout.uses, with: { 'persist-credentials': false } },
           { uses: ANDROID_ACTION_PINS.setupJava.uses, with: { distribution: 'temurin', 'java-version': '21' } },
-          { uses: ANDROID_ACTION_PINS.setupGradle.uses },
+          // the action's default cache is not under its MIT licence but Gradle's own component, under Gradle's terms (issue #188)
+          { uses: ANDROID_ACTION_PINS.setupGradle.uses, with: { 'cache-provider': 'basic' } },
           ...install,
           { run: `${bin} tools fetch android` },
           ...(rendered
             ? [
                 { name: KVM_STEP.name, run: KVM_STEP.run },
                 {
+                  id: 'check',
                   uses: ANDROID_ACTION_PINS.emulatorRunner.uses,
                   with: { 'api-level': 35, target: 'google_apis', arch: 'x86_64', 'disable-animations': true, script: `${bin} check --platform android --tier ${TIER}` },
                 },
+                UPLOAD_STEP,
               ]
             // every stage but the rendered one, which needs the emulator (the CI ruling of review 2: the full job runs every
             // stage, so this one drops that stage alone, from the stage list); they read the same at both tiers (Lint runs at

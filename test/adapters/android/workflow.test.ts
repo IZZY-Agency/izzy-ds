@@ -7,7 +7,8 @@ import { ACTION_PINS } from '../../../src/lifecycle/ci/pins.js';
 import { ciInstallSteps } from '../../../src/lifecycle/ci/workflow.js';
 import { workflowHygieneProblems } from '../../../src/lifecycle/ci/hygiene.js';
 import { ANDROID_ACTION_PINS, ANDROID_WORKFLOW_PATH, KVM_STEP, SOURCE_ONLY_STEP_NAME, renderAndroidWorkflow } from '../../../src/adapters/android/workflow.js';
-import { ALL_STAGES } from '../../../src/check/run.js';
+import { PUBLISHED_DIR } from '../../../src/adapters/android/rendered.js';
+import { ALL_STAGES, LAST_REPORT_PATH } from '../../../src/check/run.js';
 
 // review 2, the CI ruling: the source-only step drops the rendered stage alone (it needs the emulator), written from the
 // stage list, so a stage added later is run there too
@@ -16,6 +17,9 @@ const BUT_RENDERED = ALL_STAGES.filter((s) => s !== 'rendered').join(' ');
 const PMS: PackageManager[] = ['npm', 'pnpm', 'yarn-classic', 'yarn-berry'];
 type Step = Record<string, unknown>;
 const stepsOf = (text: string): Step[] => (parse(text) as { jobs: { android: { steps: Step[] } } }).jobs.android.steps;
+
+// issue #188: the action's default cache is Gradle's own component, under Gradle's terms; `basic` is the action's MIT one
+const SETUP_GRADLE = { uses: ANDROID_ACTION_PINS.setupGradle.uses, with: { 'cache-provider': 'basic' } };
 
 describe('the pins', () => {
   it('are the three commits of the plan, each with the tag it was checked against', () => {
@@ -52,7 +56,7 @@ describe.each(PMS)('renderAndroidWorkflow without rendered checks (%s)', (pm) =>
       expect(steps.slice(0, 3)).toEqual([
         { uses: ACTION_PINS.checkout.uses, with: { 'persist-credentials': false } },
         { uses: ANDROID_ACTION_PINS.setupJava.uses, with: { distribution: 'temurin', 'java-version': '21' } },
-        { uses: ANDROID_ACTION_PINS.setupGradle.uses },
+        SETUP_GRADLE,
       ]);
       expect(steps.slice(3, 3 + install.length)).toEqual(install);
       expect(steps.slice(3 + install.length)).toEqual([
@@ -62,7 +66,8 @@ describe.each(PMS)('renderAndroidWorkflow without rendered checks (%s)', (pm) =>
       expect(SOURCE_ONLY_STEP_NAME).toBe('Source checks (rendered checks for Compose are not in this version)');
       expect(text).not.toContain(ANDROID_ACTION_PINS.emulatorRunner.uses);
       expect(text).not.toMatch(/kvm|emulator|--tier \$\{\{/i);
-      expect(text).not.toMatch(/secrets\.|pull_request_target|write|id-token/);
+      expect(text).not.toContain('upload-artifact'); // it renders nothing, so there is no picture to look at
+      expect(text).not.toMatch(/secrets\.|pull_request_target|\bwrite\b|id-token/);
     });
   }
 
@@ -92,13 +97,14 @@ describe.each(PMS)('renderAndroidWorkflow (%s)', (pm) => {
       expect(steps.slice(0, 3)).toEqual([
         { uses: ACTION_PINS.checkout.uses, with: { 'persist-credentials': false } },
         { uses: ANDROID_ACTION_PINS.setupJava.uses, with: { distribution: 'temurin', 'java-version': '21' } },
-        { uses: ANDROID_ACTION_PINS.setupGradle.uses },
+        SETUP_GRADLE,
       ]);
       expect(steps.slice(3, 3 + install.length)).toEqual(install);
       const rest = steps.slice(3 + install.length);
       expect(rest[0]).toEqual({ run: `${bin} tools fetch android` });
       expect(rest[1]).toEqual({ name: KVM_STEP.name, run: KVM_STEP.run });
       expect(rest[2]).toEqual({
+        id: 'check',
         uses: ANDROID_ACTION_PINS.emulatorRunner.uses,
         with: {
           'api-level': 35,
@@ -108,16 +114,34 @@ describe.each(PMS)('renderAndroidWorkflow (%s)', (pm) => {
           script: `${bin} check --platform android --tier \${{ github.event_name == 'pull_request' && 'pr' || 'nightly' }}`,
         },
       });
-      expect(rest).toHaveLength(3);
+      expect(rest[3]).toEqual({
+        name: "Upload the failed check's pictures and report",
+        if: "failure() && steps.check.outcome == 'failure'",
+        uses: ACTION_PINS.uploadArtifact.uses,
+        with: {
+          name: 'izzy-ds-android-failed',
+          path: '.izzy-ds/cache/android/run/failed-snapshots\n.izzy-ds/cache/last-report.json\n',
+          // the action skips every file below a folder that starts with a dot, and .izzy-ds is one
+          'include-hidden-files': true,
+          // a job that is run again has the name already
+          overwrite: true,
+        },
+      });
+      expect(rest).toHaveLength(4);
     });
   }
 
+  it('uploads from where the rendered stage and the check write', () => {
+    const { path: paths } = stepsOf(renderAndroidWorkflow(pm, '.', true)).at(-1)!.with as { path: string };
+    expect(paths.trim().split('\n')).toEqual([`${PUBLISHED_DIR}/failed-snapshots`, LAST_REPORT_PATH]);
+  });
+
   it('names the tag after every pinned action, holds no secret, no write permission and no pull_request_target', () => {
     const text = renderAndroidWorkflow(pm, '.', true);
-    for (const pin of [ACTION_PINS.checkout, ANDROID_ACTION_PINS.setupJava, ANDROID_ACTION_PINS.setupGradle, ANDROID_ACTION_PINS.emulatorRunner]) {
+    for (const pin of [ACTION_PINS.checkout, ANDROID_ACTION_PINS.setupJava, ANDROID_ACTION_PINS.setupGradle, ANDROID_ACTION_PINS.emulatorRunner, ACTION_PINS.uploadArtifact]) {
       expect(text).toContain(`uses: ${pin.uses} # ${pin.tag}\n`);
     }
-    expect(text).not.toMatch(/secrets\.|pull_request_target|write|id-token/);
+    expect(text).not.toMatch(/secrets\.|pull_request_target|\bwrite\b|id-token/);
     const job = (parse(text) as { jobs: { android: Record<string, unknown> } }).jobs.android;
     expect(job['runs-on']).toBe('ubuntu-24.04');
     expect(job['timeout-minutes']).toBe(60);
