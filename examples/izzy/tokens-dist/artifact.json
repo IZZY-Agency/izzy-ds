@@ -2,7 +2,7 @@
   "files": {
     ".impeccable/design.json": "sha256:809ca34eff08be8cbeed1f994cd699014e9aea9d1dc5b16e215b6d6ef5ed0c98",
     "DESIGN.md": "sha256:89f2ef386fa65a73692fe9c55b492dbf4ff3501d1f368c43f42310f466dfa5b4",
-    "PRODUCT.md": "sha256:ba7248b303444fda59a9239e5e664855536a885302f11e12ceb597a5152530a9",
+    "PRODUCT.md": "sha256:035d397e8b88945aac3c0da976a4df9ca53ed231f24b60af6993aa539459a39f",
     "specs/components/button.md": "sha256:9e894cc6df2835c9457d7019d64e797467c004b6f2cba013feffbb4d3f172a33",
     "specs/components/card.md": "sha256:fb05c2347ca6254c79fbdaada3097426840804417ad7df2c3f51d99e75c41016",
     "specs/components/navigation.md": "sha256:22740926eed8d39500d12247205d2c997a83830ee3c9ae9bb2085ddd3264e9cb",
@@ -70,9 +70,9 @@
     "spec-index",
     "tokens"
   ],
-  "inputsDigest": "sha256:905a5941aa53b84503945bd5b2eac5e004807cadef9214cc1ea8f663ef13e0d2",
+  "inputsDigest": "sha256:916690b46cf69575dc4770bc59ac0b8c8249d890f6b99ad533861705034f7490",
   "kit": "0.0.0",
-  "sourceCommit": "4b12a7c495fac1c7ab10e2873f443e6459a31351",
+  "sourceCommit": "0b52734e756a949a1b5e3707f26f306337c3758a",
   "tools": {
     "style-dictionary": "5.7.1"
   },
