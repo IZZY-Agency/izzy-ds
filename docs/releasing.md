@@ -22,17 +22,17 @@ refuses a prerelease or build metadata.
 
 These are still open. Each must be settled before the first tag is pushed.
 
-- **Not published yet; the repository is private.** Nothing has been released: izzy-ds is not on npm, and the
-  repository is private. Remove this item once the first version is on npm.
+- **Not published yet.** Nothing has been released: izzy-ds is not on npm. Remove this item once the first version is on
+  npm.
 - **The publication route.** Today the kit is served from a local registry in the tests
-  (`test/helpers/local-registry.ts`), and nothing reaches the public npm registry. Publishing to npm, and making the
-  repository public, which the README's `npx skills add` and `claude plugin marketplace add` lines need, are the
-  owner's decision.
-- **The repository must be public before provenance can be promised.** npm generates provenance only for a public
-  package published by trusted publishing from a public repository; it is not supported for private repositories, even
-  when the package is public. On GitHub Free, Pro and Team, an environment's required reviewers, and the setting that
-  stops administrators from bypassing its rules, are available only for public repositories. Making it public is the
-  owner's switch.
+  (`test/helpers/local-registry.ts`), and nothing reaches the public npm registry. Publishing to npm is the owner's
+  decision. The repository is public, which the README's `npx skills add` and `claude plugin marketplace add` lines
+  need.
+- **The repository must stay public for provenance.** npm generates provenance only for a public package published by
+  trusted publishing from a public repository; it is not supported for private repositories, even when the package is
+  public. On GitHub Free, Pro and Team, an environment's required reviewers, and the setting that stops administrators
+  from bypassing its rules, are available only for public repositories. The repository is public now, so both are
+  available. Its visibility is the owner's switch.
 - **The trust digest's scope** (PR #67). `izzy-ds trust` snapshots the kit's own files and every file of its resolved
   runtime dependency closure (option B in PR #67, about 1 s per `verifyTrust`). Options A and C are lighter and leave
   more unseen. The owner decides which ships before the hook calls it on every edit.
@@ -150,23 +150,38 @@ query in "Once, before the first release", step 3.1). It passes only on `complet
 the three other cases it met: no run, a run not finished (with its status), or a run that ended otherwise (with its
 conclusion).
 
-**Native jobs** (`native-android`; Plan 5 adds `native-ios`). Each one `needs: verify`, has `permissions: {
-contents: read }` and no `id-token`, environment or `npm publish`, and never writes `native-dist/manifest.json`. It
-fills `native-dist/<platform>/`, packs it with `tar --format=ustar -cf native-<platform>.tar native-dist/<platform>`
-(`COPYFILE_DISABLE=1` before it on macOS, so no AppleDouble files go in), and uploads that one file with `archive:
-false` and `if-no-files-found: error`. Its id is added to `pack.needs`, its platform to the `unpack-native.mjs` line
-of `pack`, and after that line a step runs the platform's build script with `--check`, which fails unless
-`native-dist/<platform>/` is what that script builds (`test/repo/release.test.ts` holds the three together).
+**Native jobs** (`native-android`; Plan 5 adds `native-ios`). Each one `needs: verify`, has
+`permissions: { contents: read }` and no `id-token`, environment or `npm publish`, and never writes
+`native-dist/manifest.json`. It fills `native-dist/<platform>/`, packs it with
+`tar --format=ustar -cf native-<platform>.tar native-dist/<platform>` (`COPYFILE_DISABLE=1` before it on macOS, so
+no AppleDouble files go in), and uploads that one file with `archive: false` and `if-no-files-found: error`.
 `scripts/unpack-native.mjs` reads only POSIX ustar headers: a path longer than ustar's prefix (155 bytes) and name
 (100 bytes) can't ship, and pax or GNU long-name headers are refused.
+
+A native job brings three things to `pack`, which `test/repo/release.test.ts` holds together:
+
+- its id in `pack.needs`;
+- its platform on the `scripts/unpack-native.mjs` line, in alphabetical order;
+- a step after that line and before the manifest, in the same order, that runs the platform's build script with
+  `--check` (`node scripts/build-native-<platform>.mjs --check` or `scripts/build-native-<platform>.sh --check`). It is
+  read-only, runs on Ubuntu, where `pack` runs, whatever system the build itself needs, and fails unless
+  `native-dist/<platform>/` holds exactly the files the build writes; where the package ships a file to be executed, it
+  checks that file's executable bit too.
+
+Some of a payload may be impossible to verify on Ubuntu: a macOS binary's signature, or that both halves of a universal
+binary run. Then the native job verifies that itself, on the system that can, before it packs the archive, and gives the
+SHA-256 of each file it verified as a job output. `pack` compares those with the files it unpacked, before the manifest,
+so what ships is what was verified. `native-android` has nothing only another system could verify: `pack` compares its
+copied files with the checkout and checks that both JARs are there and not empty; `ci.yml`'s `android-native` job runs
+the JARs of the same commit in detekt.
 
 **`pack`** (permissions `contents: read`): checks out the tag, `npm ci`, typecheck, build, `npm test`; downloads
 every `native-*.tar`, unpacks each through `scripts/unpack-native.mjs` (exactly the archives of the platforms named,
 a missing or another one refused; only regular files and folders under `native-dist/<platform>/` for the platform in
 the archive's name; links, absolute paths, `..`, duplicates, two paths that differ only by case, any other member
 type, a truncated archive, nonzero padding and data after the two end-of-archive blocks refused); checks each
-platform's folder with its build script's `--check`; writes `native-dist/manifest.json` and checks it. Then `npm
-pack`, and right after it takes the tarball's sha256. `scripts/check-packed.mjs` checks `npm pack`'s output: exactly
+platform's folder with its build script's `--check`; writes `native-dist/manifest.json` and checks it. Then
+`npm pack`, and right after it takes the tarball's sha256. `scripts/check-packed.mjs` checks `npm pack`'s output: exactly
 one tarball of this package at `package.json`'s version; the `bin` target, every `exports` target and at least one
 file under each `files` entry in it; `native-dist/` holding exactly `manifest.json` and the files that manifest
 lists; nothing outside `files` but what npm always packs (`package.json`, README and LICENSE files at the package
