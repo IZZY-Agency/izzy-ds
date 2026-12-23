@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.LocalRippleConfiguration
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -35,6 +36,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.text
@@ -42,6 +44,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.intl.Locale
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.toUpperCase
+import androidx.compose.ui.unit.Dp
 
 /** The site's two buttons: `.btn-primary`, a filled block, and `.btn-secondary`, an underlined text action. */
 enum class DsButtonVariant { Primary, Secondary }
@@ -74,17 +77,27 @@ fun DsButton(
         label = "alpha",
     )
     // drawn, not laid out: a layer's scale would shrink the touch target ATF and TalkBack see (47 dp while pressed)
-    val scale = if (pressed && active && variant == DsButtonVariant.Primary) 0.97f else 1f
+    val scale by animateFloatAsState(
+        targetValue = if (pressed && active && variant == DsButtonVariant.Primary) 0.97f else 1f,
+        animationSpec = tween(DsMotion.durationColor, easing = DsMotion.easingStandard),
+        label = "scale",
+    )
+    // outside `alpha`, which clips what it draws to the button's bounds: the ring lies beyond them
     val ring = Modifier.dsFocusRing(focused, DsColor.focusRing, DsFocus.ringWidth, DsFocus.ringOffset)
     // The spec's hover, focus and press looks are drawn here; Material's state-layer ripple would add a second look.
-    CompositionLocalProvider(LocalRippleConfiguration provides null) {
+    // Material's own 48 dp box is off too: it lies inside the ring, which would then stand clear of the 40 dp primary.
+    CompositionLocalProvider(
+        LocalRippleConfiguration provides null,
+        LocalMinimumInteractiveComponentSize provides Dp.Unspecified,
+    ) {
         when (variant) {
             DsButtonVariant.Primary -> Button(
                 onClick = onClick,
                 modifier = modifier
+                    .touchBox(DsSize.targetAndroid)
                     .drawWithContent { scale(scale) { this@drawWithContent.drawContent() } }
-                    .alpha(alpha)
                     .then(ring)
+                    .alpha(alpha)
                     .defaultMinSize(minHeight = DsSize.controlHeight),
                 enabled = active,
                 shape = RoundedCornerShape(DsRadius.control),
@@ -94,6 +107,7 @@ fun DsButton(
                     disabledContainerColor = DsColor.actionPrimary,
                     disabledContentColor = DsColor.textOnAction,
                 ),
+                elevation = null, // surfaces are flat (DESIGN.md); Material's hovered button casts a shadow
                 contentPadding = PaddingValues(horizontal = DsSpace.inlineMd, vertical = DsSpace.inlineXs),
                 interactionSource = interactions,
             ) { ButtonLabel(label) }
@@ -106,8 +120,8 @@ fun DsButton(
                 TextButton(
                     onClick = onClick,
                     modifier = modifier
-                        .alpha(alpha)
                         .then(ring)
+                        .alpha(alpha)
                         .sizeIn(minWidth = DsSize.targetAndroid, minHeight = DsSize.targetAndroid),
                     enabled = active,
                     shape = RoundedCornerShape(DsRadius.control),
@@ -120,6 +134,14 @@ fun DsButton(
             }
         }
     }
+}
+
+/** Room of at least [min] each way, with the button in its middle at its own size: Material's touch box, outside the ring. */
+private fun Modifier.touchBox(min: Dp): Modifier = layout { measurable, constraints ->
+    val button = measurable.measure(constraints)
+    val width = maxOf(button.width, min.roundToPx())
+    val height = maxOf(button.height, min.roundToPx())
+    layout(width, height) { button.place((width - button.width) / 2, (height - button.height) / 2) }
 }
 
 @Composable

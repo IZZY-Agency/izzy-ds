@@ -1,0 +1,169 @@
+package agency.izzy.ds.example
+
+import agency.izzy.ds.example.ui.components.DsButton
+import agency.izzy.ds.example.ui.theme.ExampleFonts
+import agency.izzy.ds.tokens.DsColor
+import agency.izzy.ds.tokens.DsFocus
+import agency.izzy.ds.tokens.DsMotion
+import agency.izzy.ds.tokens.DsSpace
+import agency.izzy.ds.tokens.DsTheme
+import androidx.activity.ComponentActivity
+import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.FocusInteraction
+import androidx.compose.foundation.interaction.HoverInteraction
+import androidx.compose.foundation.interaction.Interaction
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.padding
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PixelMap
+import androidx.compose.ui.graphics.toPixelMap
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.unit.Dp
+import kotlin.math.abs
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+/**
+ * What the components draw in the states a person meets together (focused under a pointer, focused beside a selected
+ * neighbour) and the gallery shows one at a time, read from the pixels: the spec's focus ring, `focus.ring.width` wide
+ * and `focus.ring.offset` clear of the control on every side, and no look beyond the spec's.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], qualifiers = "w411dp-h891dp-420dpi")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class ComponentLooksTest {
+    @get:Rule
+    val compose = createAndroidComposeRule<ComponentActivity>()
+
+    private var page = Color.Unspecified
+    private var ring = Color.Unspecified
+
+    private fun string(id: Int): String = compose.activity.getString(id)
+    private fun px(dp: Dp): Int = with(compose.density) { dp.roundToPx() }
+
+    /** [content] on the page's colour, with room around it for the ring. */
+    private fun show(content: @Composable () -> Unit) {
+        compose.setContent {
+            DsTheme(fonts = ExampleFonts) {
+                page = DsColor.surfacePage
+                ring = DsColor.focusRing
+                Box(Modifier.testTag(SHOT).background(DsColor.surfacePage).padding(DsSpace.pageGutter)) { content() }
+            }
+        }
+        compose.waitForIdle()
+    }
+
+    private fun shot(): PixelMap = compose.onNodeWithTag(SHOT).captureToImage().toPixelMap()
+
+    /**
+     * From the edge of [line] inwards: how many pixels the ring is wide (0 when what comes first is not the ring; its
+     * edges lie between two pixels, so its middle tells), then how many of the page follow it.
+     */
+    private fun ringAndGap(line: List<Color>): Pair<Int, Int> {
+        val inside = line.dropWhile { it near page }
+        val first = inside.takeWhile { !(it near page) }
+        if (first.isEmpty() || first.size > 2 * px(DsFocus.ringWidth) || !(first[first.size / 2] near ring)) return 0 to 0
+        return first.size to inside.drop(first.size).takeWhile { it near page }.size
+    }
+
+    private fun assertRing(what: String, line: List<Color>) {
+        val (width, gap) = ringAndGap(line)
+        val (wantWidth, wantGap) = px(DsFocus.ringWidth) to px(DsFocus.ringOffset)
+        assertTrue(
+            "$what: the ring is $width px wide and $gap px clear, expected $wantWidth and $wantGap",
+            abs(width - wantWidth) <= 1 && abs(gap - wantGap) <= 1,
+        )
+    }
+
+    private fun PixelMap.row(y: Int) = (0 until width).map { this[it, y] }
+    private fun PixelMap.column(x: Int) = (0 until height).map { this[x, it] }
+
+    private fun assertRingOnEverySide(what: String, screen: PixelMap, box: Rect) {
+        val row = screen.row(box.center.y.toInt())
+        // beside the label, not through it
+        val column = screen.column(box.left.toInt() + px(DsSpace.inlineXs))
+        assertRing("$what, left", row)
+        assertRing("$what, right", row.reversed())
+        assertRing("$what, top", column)
+        assertRing("$what, bottom", column.reversed())
+    }
+
+    private fun assertPrimaryRing(what: String, vararg state: Interaction) {
+        show { DsButton(text = string(R.string.newsletter_subscribe), onClick = {}, interactionSource = Forced(*state)) }
+        val button = compose.onNode(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
+        assertRingOnEverySide(what, shot(), button.fetchSemanticsNode().boundsInRoot)
+    }
+
+    @Test
+    fun theFocusedPrimaryHasTheRingAtOneDistanceOnEverySide() = assertPrimaryRing("focused", FocusInteraction.Focus())
+
+    /** `Modifier.alpha` clips what it draws to the element's bounds, and the ring lies outside them. */
+    @Test
+    fun aPointerOnTheFocusedPrimaryDoesNotHideTheRing() =
+        assertPrimaryRing("focused and hovered", FocusInteraction.Focus(), HoverInteraction.Enter())
+
+    @Test
+    fun theHoveredPrimaryHasNoShadow() {
+        show { DsButton(text = string(R.string.newsletter_subscribe), onClick = {}, interactionSource = Forced(HoverInteraction.Enter())) }
+        val screen = shot()
+        val button = compose.onNode(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
+        val column = screen.column(button.fetchSemanticsNode().boundsInRoot.left.toInt() + px(DsSpace.inlineXs))
+        val fill = column[column.size / 2]
+        val other = column.filterNot { it.exactly(page) || it.exactly(fill) }
+        assertEquals("pixels that are neither the page nor the fill", emptyList<Color>(), other)
+    }
+
+    /** The site's `.btn-primary` moves to its 0.97 over `motion.duration.color` (Button.astro), so it is no jump. */
+    @Test
+    fun thePrimaryMovesToItsPressedSize() {
+        val source = MutableInteractionSource()
+        show { DsButton(text = string(R.string.newsletter_subscribe), onClick = {}, interactionSource = source) }
+        fun width() = shot().let { s -> s.row(s.height / 2 - px(DsSpace.inlineSm)).count { !(it near page) } }
+        val rest = width()
+        compose.mainClock.autoAdvance = false
+        compose.runOnIdle { source.tryEmit(PressInteraction.Press(Offset.Zero)) }
+        val widths = List(DsMotion.durationColor / FRAME_MS + 3) {
+            compose.mainClock.advanceTimeByFrame()
+            width()
+        }
+        val pressed = widths.last()
+        assertTrue("at rest $rest px, then frame by frame $widths", pressed < rest && widths.any { it in pressed + 1 until rest })
+    }
+
+    private companion object {
+        const val SHOT = "shot"
+        const val FRAME_MS = 16
+    }
+}
+
+/** A source that is always in [state], as a pointer and a keyboard on one control put it. */
+private class Forced(private vararg val state: Interaction) : MutableInteractionSource {
+    override val interactions: Flow<Interaction> = flowOf(*state)
+    override suspend fun emit(interaction: Interaction) = Unit
+    override fun tryEmit(interaction: Interaction): Boolean = true
+}
+
+private infix fun Color.near(other: Color): Boolean = within(other, 0.06f)
+private fun Color.exactly(other: Color): Boolean = within(other, 0.002f)
+private fun Color.within(other: Color, limit: Float): Boolean =
+    abs(red - other.red) < limit && abs(green - other.green) < limit && abs(blue - other.blue) < limit
