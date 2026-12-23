@@ -38,6 +38,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.zIndex
 
 /**
  * The app's header (specs/components/navigation.md): a Material top app bar with the screen's [title], a heading, and
@@ -87,6 +88,8 @@ fun DsTopBar(
                                 onClick = { onLanguageChange(option.code) },
                                 shape = SegmentedButtonDefaults.itemShape(index, languages.size, RoundedCornerShape(DsRadius.control)),
                                 modifier = Modifier
+                                    // Material stacks the selected segment 5 above the rest: it would cover the ring's side
+                                    .zIndex(if (focused) FOCUSED_ABOVE_SELECTED else 0f)
                                     .sizeIn(minWidth = DsSize.targetAndroid, minHeight = DsSize.targetAndroid)
                                     .dsFocusRing(focused, DsColor.focusRing, DsFocus.ringWidth, DsFocus.ringOffset)
                                     .semantics { onClick(label = option.description, action = null) },
@@ -121,5 +124,7 @@ fun DsTopBar(
         HorizontalDivider(thickness = DsBorder.widthDefault, color = DsColor.borderDivider)
     }
 }
+
+private const val FOCUSED_ABOVE_SELECTED = 6f
 
 private class Language(val code: String, val label: String, val description: String)

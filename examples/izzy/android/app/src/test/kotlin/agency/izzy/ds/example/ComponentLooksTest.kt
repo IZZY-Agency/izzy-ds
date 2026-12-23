@@ -2,6 +2,7 @@ package agency.izzy.ds.example
 
 import agency.izzy.ds.example.ui.components.DsButton
 import agency.izzy.ds.example.ui.components.DsTextField
+import agency.izzy.ds.example.ui.components.DsTopBar
 import agency.izzy.ds.example.ui.theme.ExampleFonts
 import agency.izzy.ds.tokens.DsColor
 import agency.izzy.ds.tokens.DsFocus
@@ -176,6 +177,25 @@ class ComponentLooksTest {
         assertTrue("the ring ends at ${rows.last()} px, above the note (${below.top} px)", rows.last() <= below.top + 1)
         assertRing("left", screen.row((rows.first() + rows.last()) / 2))
         assertRing("right", screen.row((rows.first() + rows.last()) / 2).reversed())
+    }
+
+    /** Material stacks the selected segment above the others, and it covered the side of the ring they share. */
+    @Test
+    fun theSelectedLanguageDoesNotCoverTheRingOfTheFocusedOne() {
+        show {
+            DsTopBar(
+                title = string(R.string.capabilities_section_label),
+                language = "fr",
+                onLanguageChange = {},
+                focusedLanguage = Forced(FocusInteraction.Focus()),
+            )
+        }
+        val screen = shot()
+        val en = compose.onNodeWithText(string(R.string.lang_option_en)).fetchSemanticsNode().boundsInRoot
+        val x = en.right.toInt() + px(DsFocus.ringOffset) + px(DsFocus.ringWidth) / 2
+        val rows = en.top.toInt() until en.bottom.toInt()
+        val shown = rows.count { screen[x, it] near ring }
+        assertTrue("$shown of ${rows.count()} px of the ring's right side show", shown >= rows.count() * 0.95)
     }
 
     private companion object {
