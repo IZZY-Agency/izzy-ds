@@ -1,6 +1,7 @@
 package agency.izzy.ds.example
 
 import agency.izzy.ds.example.ui.components.DsButton
+import agency.izzy.ds.example.ui.components.DsTextField
 import agency.izzy.ds.example.ui.theme.ExampleFonts
 import agency.izzy.ds.tokens.DsColor
 import agency.izzy.ds.tokens.DsFocus
@@ -16,6 +17,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -30,6 +32,7 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.unit.Dp
 import kotlin.math.abs
 import kotlinx.coroutines.flow.Flow
@@ -148,6 +151,31 @@ class ComponentLooksTest {
         }
         val pressed = widths.last()
         assertTrue("at rest $rest px, then frame by frame $widths", pressed < rest && widths.any { it in pressed + 1 until rest })
+    }
+
+    /** The spec's ring is the input's: the label above the box and the note below it stay outside. */
+    @Test
+    fun theFocusedFieldHasTheRingAroundItsBoxAlone() {
+        val label = string(R.string.newsletter_email_label)
+        val note = string(R.string.newsletter_note)
+        show {
+            DsTextField(
+                state = rememberTextFieldState(),
+                label = label,
+                supportingText = note,
+                interactionSource = Forced(FocusInteraction.Focus()),
+            )
+        }
+        val screen = shot()
+        val above = compose.onNodeWithText(label, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val below = compose.onNodeWithText(note, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val edge = px(DsSpace.pageGutter) - px(DsFocus.ringOffset) - px(DsFocus.ringWidth) / 2 - 1
+        val rows = (0 until screen.height).filter { screen[edge, it] near ring }
+        assertTrue("the ring has a left side", rows.isNotEmpty())
+        assertTrue("the ring starts at ${rows.first()} px, under the label (${above.bottom} px)", rows.first() >= above.bottom - 1)
+        assertTrue("the ring ends at ${rows.last()} px, above the note (${below.top} px)", rows.last() <= below.top + 1)
+        assertRing("left", screen.row((rows.first() + rows.last()) / 2))
+        assertRing("right", screen.row((rows.first() + rows.last()) / 2).reversed())
     }
 
     private companion object {

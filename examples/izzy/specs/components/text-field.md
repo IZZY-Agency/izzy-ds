@@ -60,7 +60,7 @@ Web: a native `<label>` and `<input>`.
 
 iOS: a `Text` label above a one-line SwiftUI `TextField`, after the site's newsletter form. It is the email field only (email keyboard and content type, no capitalisation or autocorrection). The colour change eases out over `motion.duration.color`.
 
-Android: a Material `OutlinedTextField` over a `TextFieldState` with `TextFieldLabelPosition.Above`, the label above the box (only that overload has it). Material's own inner padding replaces `space.inset.field`. The label is `typography.label` at its token weight (700).
+Android: Material's outlined text field built from its parts, a `BasicTextField` over a `TextFieldState` with `OutlinedTextFieldDefaults.decorator` and `TextFieldLabelPosition.Above`, the label above the box; a whole `OutlinedTextField` could draw the focus ring only around the label, the box and the note together. Material's own inner padding replaces `space.inset.field`. The label is `typography.label` at its token weight (700).
 
 ## Do's and don'ts
 
