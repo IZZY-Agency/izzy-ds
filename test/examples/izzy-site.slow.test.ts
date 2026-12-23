@@ -122,9 +122,9 @@ describe("the pages as built, before any script runs, show only the site's texts
     expect([...shown].sort()).toEqual([...new Set(web.filter((s) => s.key.startsWith('link.')).map((s) => s.value))].sort());
   });
 
-  it('every stylesheet: the texts it adds', () => {
+  it('every stylesheet: it adds no text', () => {
     const sheets = built().filter((f) => f.endsWith('.css'));
     expect(sheets.length).toBeGreaterThan(0);
-    expect(sheets.flatMap((f) => cssProblems(page(f), proven).map((p) => `${f}: ${p}`))).toEqual([]);
+    expect(sheets.flatMap((f) => cssProblems(page(f)).map((p) => `${f}: ${p}`))).toEqual([]);
   });
 });

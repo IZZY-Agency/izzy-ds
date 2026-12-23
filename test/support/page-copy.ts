@@ -44,7 +44,10 @@ const TEXT_ATTRIBUTES = [
   ...['alt', 'title', 'placeholder', 'label', 'abbr'],
   ...['label', 'placeholder', 'description', 'roledescription', 'valuetext', 'braillelabel', 'brailleroledescription'].map((a) => `aria-${a}`),
 ];
-const VALUE_ELEMENTS = new Set(['input', 'button']);
+/** Input types whose `value` nobody sees; the value of any other type, known or not, is a text. */
+const UNSEEN_VALUE = new Set(['hidden', 'checkbox', 'radio', 'file', 'image']);
+/** Input types that show the browser's own label, a text of no site, unless this attribute holds one. */
+const LABEL_OF: Record<string, string> = { submit: 'value', reset: 'value', image: 'alt' };
 /** `meta` names whose content is a setting; the content of any other name is judged as a text. */
 const SETTING_META = new Set(['viewport', 'robots', 'color-scheme', 'theme-color', 'generator', 'referrer']);
 const DESTINATIONS = ['href', 'xlink:href', 'src', 'action', 'formaction', 'poster', 'cite', 'data'];
@@ -55,24 +58,65 @@ interface Frame {
   block: boolean;
   /** A control or a hidden element: a text of its own inside a run of inline content. */
   unit: 'control' | 'hidden' | null;
+  /** Hidden from the eye or from assistive technology. */
+  hidden: boolean;
   /** `pre` and `textarea`: whitespace is part of the text. */
   keepsSpace: boolean;
 }
+/** A number, title or link of a service card. */
+interface Part {
+  text: string;
+  /** In the element the example's card has for it, and in nothing hidden, from the eye or from assistive technology. */
+  shown: boolean;
+}
+interface CardLink extends Part {
+  /** Its own name, when that is no text of the site. */
+  label?: string;
+  /** The proven address it opens. */
+  opens?: string;
+}
+/** An `<article class="card">`, as web/src/components/Card.astro writes it. */
 interface Card {
-  num?: string;
-  title?: string;
-  labels: string[];
+  numbers: Part[];
+  /** The texts of three digits anywhere in it, so a second number is found in any element. */
+  digits: number;
+  titles: Part[];
+  links: CardLink[];
 }
 interface Destination {
   value: string;
   element: string;
-  card: Card | undefined;
+  /** The card's link whose `href` it is. */
+  link: CardLink | undefined;
 }
 
 const LINE_BREAK = '\0'; // a <br> until the whitespace is collapsed; HTML text never holds U+0000
 /** The text as a browser shows it: runs of ASCII whitespace become one space, none at the ends. U+00A0 stays. */
+const SPACE = /[ \t\n\r\f]+/;
 const collapse = (text: string) => text.replace(/[ \t\n\r\f]+/g, ' ').replace(/^ | $/g, '');
 const quoted = (text: string) => JSON.stringify(text);
+const classes = (attributes: Record<string, string>) => (attributes.class ?? '').split(SPACE);
+const isHidden = (attributes: Record<string, string>) => Object.hasOwn(attributes, 'hidden') || attributes['aria-hidden']?.toLowerCase() === 'true';
+
+/** The addresses of a `srcset`, split as HTML does: on ASCII whitespace and commas. Null when a candidate is not an address with at most one descriptor. */
+function srcsetUrls(value: string): string[] | null {
+  const urls: string[] = [];
+  let rest = value.replace(/^[ \t\n\r\f]+/, '');
+  while (rest !== '') {
+    // an address runs to the next space; a comma at its end closes the candidate, one inside it belongs to it
+    const url = /^[^ \t\n\r\f]+/.exec(rest)![0];
+    rest = rest.slice(url.length);
+    const closed = url.endsWith(',');
+    const descriptor = closed ? '' : /^[^,]*/.exec(rest)![0];
+    const address = closed ? url.slice(0, -1) : url;
+    if (address === '' || /^,|,$/.test(address) || !/^[ \t\n\r\f]*(?:(?:\d+w|\d+(?:\.\d+)?x)[ \t\n\r\f]*)?$/.test(descriptor)) return null;
+    urls.push(address);
+    const comma = closed || rest.length > descriptor.length;
+    rest = rest.slice(closed ? 0 : descriptor.length + 1).replace(/^[ \t\n\r\f]+/, '');
+    if (comma && rest === '') return null;
+  }
+  return urls;
+}
 
 /** What the page shows or opens that the fixture does not prove, one line each, and the addresses outside the page's site. */
 export function pageProblems(html: string, route: string, proven: ProvenWeb, files: ReadonlySet<string>): { problems: string[]; links: string[] } {
@@ -87,15 +131,15 @@ export function pageProblems(html: string, route: string, proven: ProvenWeb, fil
   const stack: Frame[] = [];
   let run: { text: string; unit: Frame | null }[] = [];
   let raw: { name: string; text: string } | null = null; // inside <script> or <style>
-  const cards: Card[] = []; // the open <article>s
+  const articles: { card: Card | null; depth: number }[] = []; // the open <article>s, and where each is in the stack
+  const cards: Card[] = [];
+  const parts: { part: Part; depth: number }[] = []; // the open parts of cards, which collect their text
   const destinations: Destination[] = [];
   const ids = new Set<string>();
-  let base: string | undefined;
-  const card = () => cards.at(-1);
+  const card = () => articles.at(-1)?.card ?? undefined;
 
   const text = (value: string, element: string) => {
-    if (/^h[1-6]$/.test(element) && card() !== undefined) card()!.title ??= value;
-    if (/^\d{3}$/.test(value) && card() !== undefined) card()!.num ??= value;
+    if (/^\d{3}$/.test(value) && card() !== undefined) card()!.digits++;
     if (hasText(value)) return;
     if (element === 'title' && gallery !== null && value === `${gallery[1]} · ${gallery[2]}`) return; // the kit's own title of a gallery page
     const inFooter = stack.some((f) => f.name === 'footer');
@@ -125,8 +169,23 @@ export function pageProblems(html: string, route: string, proven: ProvenWeb, fil
 
   const attribute = (value: string | undefined, element: string, name: string) => {
     if (value === undefined || value.trim() === '' || hasText(value)) return;
-    if (element === 'a' && name === 'aria-label' && card() !== undefined) card()!.labels.push(value); // judged with its card
-    else problem(`<${element} ${name}> ${quoted(value)} is not a text of the site in ${locale}`);
+    problem(`<${element} ${name}> ${quoted(value)} is not a text of the site in ${locale}`);
+  };
+
+  /** Notes a number, a title or a link of the open card, and gives back a link. */
+  const partOfCard = (name: string, attributes: Record<string, string>): CardLink | undefined => {
+    const open = card();
+    if (open === undefined) return undefined;
+    const has = (c: string) => classes(attributes).includes(c);
+    const note = <T extends Part>(list: T[], part: T): T => {
+      list.push(part);
+      parts.push({ part, depth: stack.length });
+      return part;
+    };
+    const shown = !stack.slice(articles.at(-1)!.depth).some((f) => f.hidden);
+    if (has('num')) note(open.numbers, { text: '', shown });
+    if (/^h[1-6]$/.test(name)) note(open.titles, { text: '', shown: shown && has('title') });
+    return name === 'a' ? note<CardLink>(open.links, { text: '', shown: shown && has('link') }) : undefined;
   };
 
   const parser = new Parser({
@@ -134,24 +193,43 @@ export function pageProblems(html: string, route: string, proven: ProvenWeb, fil
       const block = BLOCK.has(name);
       if (block) flush();
       const unit = Object.hasOwn(attributes, 'hidden') ? 'hidden' : CONTROL.has(name) ? 'control' : null;
-      stack.push({ name, block, unit, keepsSpace: name === 'pre' || name === 'textarea' });
-      if (name === 'article') cards.push({ labels: [] });
+      stack.push({ name, block, unit, hidden: isHidden(attributes), keepsSpace: name === 'pre' || name === 'textarea' });
+      if (name === 'article') {
+        const opened: Card | null = classes(attributes).includes('card') ? { numbers: [], digits: 0, titles: [], links: [] } : null;
+        if (opened !== null) cards.push(opened);
+        articles.push({ card: opened, depth: stack.length });
+      }
+      const link = partOfCard(name, attributes);
       if (name === 'br') run.push({ text: LINE_BREAK, unit: null });
       if (name === 'script' || name === 'style') raw = { name, text: '' };
       if (name === 'script' && !SCRIPT_TYPES.has((attributes.type ?? '').trim().toLowerCase())) problem(`<script type="${attributes.type}"> is not read, so nothing proves it`);
       if (name === 'html' && attributes.lang !== locale) problem(`lang is ${quoted(attributes.lang ?? '')}, the route is ${locale}`);
       if (attributes.id) ids.add(attributes.id);
 
-      for (const a of TEXT_ATTRIBUTES) attribute(attributes[a], name, a);
-      if (VALUE_ELEMENTS.has(name)) attribute(attributes.value, name, 'value');
+      for (const a of TEXT_ATTRIBUTES) {
+        const value = attributes[a];
+        if (link !== undefined && a === 'aria-label' && value !== undefined && value.trim() !== '' && !hasText(value)) link.label = value; // judged with its card
+        else attribute(value, name, a);
+      }
+      if (name === 'button') attribute(attributes.value, name, 'value');
+      if (name === 'input') {
+        const type = (attributes.type ?? '').toLowerCase();
+        if (!UNSEEN_VALUE.has(type)) attribute(attributes.value, name, 'value');
+        if (Object.hasOwn(LABEL_OF, type) && (attributes[LABEL_OF[type]!] ?? '').trim() === '') problem(`<input type="${type}"> has no label of its own (${LABEL_OF[type]}), so the browser shows one`);
+      }
+      if (name === 'text' || name === 'tspan') problem(`<${name}> is text inside an SVG, a form that is not read`);
+      if (name === 'base') problem('<base> moves every address of the page, a form that is not read');
       if (Object.hasOwn(attributes, 'srcdoc')) problem(`<${name} srcdoc> is a page of its own, which is not read`);
-      const to = (value: string | undefined, element = name) => {
-        if (value !== undefined) destinations.push({ value, element, card: name === 'a' ? card() : undefined });
+      const to = (value: string | undefined, opener?: CardLink) => {
+        if (value !== undefined) destinations.push({ value, element: name, link: opener });
       };
-      if (name === 'base') base ??= attributes.href;
-      else for (const a of DESTINATIONS) to(attributes[a]);
-      for (const url of (attributes.ping ?? '').split(/\s+/)) if (url !== '') to(url);
-      for (const a of ['srcset', 'imagesrcset']) for (const m of (attributes[a] ?? '').matchAll(/([^\s,]\S*[^\s,]|[^\s,])(?:\s+[^\s,]+)?\s*(?:,|$)/g)) to(m[1]);
+      if (name !== 'base') for (const a of DESTINATIONS) to(attributes[a], a === 'href' ? link : undefined);
+      for (const url of (attributes.ping ?? '').split(SPACE)) if (url !== '') to(url);
+      for (const a of ['srcset', 'imagesrcset']) {
+        const urls = srcsetUrls(attributes[a] ?? '');
+        if (urls === null) problem(`<${name} ${a}> ${quoted(attributes[a]!)} is not read: a candidate is an address and at most one width or density`);
+        else for (const url of urls) to(url);
+      }
       if (name === 'meta') {
         const equiv = attributes['http-equiv']?.toLowerCase();
         const named = (attributes.name ?? attributes.property ?? attributes.itemprop)?.toLowerCase();
@@ -163,87 +241,98 @@ export function pageProblems(html: string, route: string, proven: ProvenWeb, fil
       if (raw !== null) raw.text += data;
       else {
         const top = stack.findLastIndex((f) => f.block || f.unit !== null);
+        for (const { part } of parts) part.text += data;
         run.push({ text: data, unit: top >= 0 && stack[top]!.unit !== null ? stack[top]! : null });
       }
     },
     onclosetag(name) {
       if (raw !== null) {
-        if (raw.name === 'style') for (const p of cssProblems(raw.text, proven)) problem(p);
+        if (raw.name === 'style') for (const p of cssProblems(raw.text)) problem(p);
         raw = null;
       }
       if (BLOCK.has(name)) flush();
+      while (parts.length > 0 && parts.at(-1)!.depth >= stack.length) parts.pop();
       stack.pop();
-      if (name === 'article') closeCard(cards.pop()!);
+      if (name === 'article') articles.pop();
     },
   });
 
-  function closeCard({ num, title, labels }: Card): void {
-    if (num !== undefined && (title === undefined || sha256(title) !== proven.hashOf(`service.${num}.title`, locale))) problem(`card ${num} has the title ${quoted(title ?? '')}, not its own`);
-    // a card's link may be named by the site's link text and the card's own title, which tells twelve links apart
-    for (const label of labels) {
-      const suffix = ` ${title}`;
-      const named = title !== undefined && label.endsWith(suffix) && sha256(label.slice(0, -suffix.length)) === proven.hashOf('accordion.viewDetails', locale);
-      if (!named) problem(`<a aria-label> ${quoted(label)} is not a text of the site in ${locale}`);
-    }
-  }
   parser.end(html);
   flush();
 
-  // ---- The destinations, once the base and every id are known.
+  // ---- The destinations, once every id is known.
   const page = new URL(route.replace(/index\.html$/, ''), 'https://page.invalid');
-  const resolve = (value: string, from: URL) => (URL.canParse(value, from.href) ? new URL(value, from) : null);
   const links: string[] = [];
-  /** True when the address is of this page's own site; an outside one must be in the fixture. */
-  const isLocal = (url: URL, value: string): boolean => {
-    if (url.origin === page.origin) return true;
+  /** An address with a scheme or a host of its own, by how it is written (as a browser reads it: no tab or line break, a backslash is a slash). It must be in the fixture, whatever it resolves to. */
+  const isOutward = (value: string) => /^(?:[a-z][a-z0-9+.-]*:|[\\/]{2})/i.test(value.replace(/[\t\n\r]/g, '').replace(/^[\0- ]+/, ''));
+  const judgeOutward = (url: URL, value: string) => {
     if (url.protocol !== 'https:' && url.protocol !== 'mailto:') problem(`${quoted(value)}: the scheme ${url.protocol} is not allowed`);
     else if (!proven.links[locale].has(sha256(url.href))) problem(`${url.href} is not a link of the site in ${locale}`);
     else links.push(url.href);
-    return false;
   };
-  const effective = base === undefined ? page : resolve(base, page);
-  if (effective === null) problem(`<base> ${quoted(base!)} is not an address`);
-  if (effective === null || (base !== undefined && !isLocal(effective, base))) return { problems, links };
 
   const isBuilt = (pathname: string) => {
     const file = decodeURIComponent(pathname);
     return file.endsWith('/') ? files.has(`${file}index.html`) : files.has(file) || files.has(`${file}/index.html`) || files.has(`${file}.html`);
   };
-  for (const { value, element, card: owner } of destinations) {
-    const url = resolve(value, effective);
-    if (url === null) {
+  for (const { value, element, link } of destinations) {
+    if (!URL.canParse(value, page.href)) {
       problem(`<${element}> ${quoted(value)} is not an address`);
       continue;
     }
+    const url = new URL(value, page);
     const before = problems.length;
-    if (isLocal(url, value)) {
-      if (url.pathname !== page.pathname || url.search !== page.search) {
-        if (!isBuilt(url.pathname)) problem(`${url.pathname} is not in the built output`);
-        else if (url.hash !== '') problem(`${url.pathname}${url.hash} is a place in another page, which is not read`);
-      } else if (url.hash.length > 1 && !ids.has(decodeURIComponent(url.hash.slice(1)))) problem(`${url.hash} is not in the page`);
-    }
+    if (isOutward(value) || url.origin !== page.origin) judgeOutward(url, value);
+    else if (url.pathname !== page.pathname || url.search !== page.search) {
+      if (!isBuilt(url.pathname)) problem(`${url.pathname} is not in the built output`);
+      else if (url.hash !== '') problem(`${url.pathname}${url.hash} is a place in another page, which is not read`);
+    } else if (url.hash.length > 1 && !ids.has(decodeURIComponent(url.hash.slice(1)))) problem(`${url.hash} is not in the page`);
     if (problems.length > before) continue;
     // a service card opens its own service, and no other link opens one
-    if (owner?.num !== undefined) {
-      if (sha256(url.href) !== proven.hashOf(`link.service.${owner.num}`, locale)) problem(`card ${owner.num} links to ${url.href}, not to its own page`);
-    } else if (proven.servicePages[locale].has(sha256(url.href))) problem(`${url.href} is a service page outside its card`);
+    if (link !== undefined) link.opens = url.href;
+    else if (proven.servicePages[locale].has(sha256(url.href))) problem(`${url.href} is a service page outside its card`);
+  }
+
+  // ---- The service cards, once their links are judged: one number, one title and one link, of the same service.
+  for (const { numbers, digits, titles, links: anchors } of cards) {
+    const before = problems.length;
+    const one = (what: string, found: Part[], count = found.length) => {
+      if (count > 1) problem(`a card has ${count} ${what}s, not one`);
+      else if (!found[0]?.shown) problem(`a card has no ${what} that is shown, in the element of the example's card`);
+    };
+    one('number', numbers, Math.max(numbers.length, digits));
+    one('title', titles);
+    one('link', anchors);
+    if (problems.length > before) continue;
+    const num = collapse(numbers[0]!.text);
+    const title = collapse(titles[0]!.text);
+    const { opens, label } = anchors[0]!;
+    if (sha256(title) !== proven.hashOf(`service.${num}.title`, locale)) problem(`card ${num} has the title ${quoted(title)}, not its own`);
+    if (opens === undefined || sha256(opens) !== proven.hashOf(`link.service.${num}`, locale)) problem(`card ${num} links to ${opens ?? 'nothing'}, not to its own page`);
+    if (label === undefined || problems.length > before) continue;
+    // this link, now known to open the card's own service, may be named by the site's link text and the card's title, which tells twelve links apart
+    const suffix = ` ${title}`;
+    if (!label.endsWith(suffix) || sha256(label.slice(0, -suffix.length)) !== proven.hashOf('accordion.viewDetails', locale)) problem(`<a aria-label> ${quoted(label)} is not a text of the site in ${locale}`);
   }
   return { problems, links };
 }
 
 // ---- Texts a stylesheet adds.
 
-const unescape = (css: string) => css.replace(/\\(?:([0-9a-f]{1,6})\s?|\n|([^]))/gi, (_all, hex?: string, char?: string) => (hex ? String.fromCodePoint(parseInt(hex, 16)) : (char ?? '')));
+const unescape = (css: string) =>
+  css.replace(/\\(?:([0-9a-f]{1,6})\s?|\n|([^]))/gi, (_all, hex?: string, char?: string) => (hex ? String.fromCodePoint(parseInt(hex, 16) > 0x10ffff ? 0xfffd : parseInt(hex, 16)) : (char ?? '')));
+/** The properties that show a string of their value. */
+const SHOWS_TEXT = /^(?:content|quotes|list-style|list-style-type)$/i;
 
-/** The strings of `content` that hold a letter or a digit and are no text of the site, and the values it takes from elsewhere. */
-export function cssProblems(css: string, proven: ProvenWeb): string[] {
+/** What a stylesheet may add to a page as text, one line each: a string with a letter or a digit, proven or not; a value from elsewhere (attr(), counter(), var()); a property name with an escape, which hides the property. The example has only empty strings. */
+export function cssProblems(css: string): string[] {
   const problems: string[] = [];
-  postcss.parse(css).walkDecls(/^content$/i, ({ value }) => {
+  postcss.parse(css).walkDecls(({ prop, value }) => {
+    if (prop.includes('\\')) problems.push(`the property ${prop} has an escape in its name, which is not read`);
+    if (!SHOWS_TEXT.test(prop)) return;
     for (const node of valueParser(value).nodes) {
-      if (node.type === 'function' && !/^counters?$/i.test(node.value)) problems.push(`content: ${valueParser.stringify(node)} is not read (${node.value}(), so nothing proves it`);
-      if (node.type !== 'string') continue;
-      const text = unescape(node.value);
-      if (/[\p{L}\p{N}]/u.test(text) && !LOCALES.some((l) => proven.texts[l].has(sha256(text)))) problems.push(`content: ${quoted(text)} is not a text of the site`);
+      if (node.type === 'function') problems.push(`${prop}: ${valueParser.stringify(node)} is not read (${node.value}(), so nothing proves it`);
+      if (node.type === 'string' && /[\p{L}\p{N}]/u.test(unescape(node.value))) problems.push(`${prop}: ${quoted(unescape(node.value))} is a text in a stylesheet, which is not read`);
     }
   });
   return problems;
