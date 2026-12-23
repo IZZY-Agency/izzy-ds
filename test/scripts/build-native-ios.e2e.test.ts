@@ -15,8 +15,10 @@ import { tempDir } from '../helpers/temp.js';
 const SOURCE = path.resolve(import.meta.dirname, '../..');
 const KIT = 'native/ios/IzzyDSTestKit';
 const CHECKER_PACKAGE = 'native/ios/IzzyDSSwiftCheck';
-// Past these a SwiftPM command counts as stalled. The first is twice a whole run of this file on a shared Mac (469 s).
-const BUILD_DEADLINE_MS = 938_000;
+// Past these a SwiftPM command counts as stalled. The first is for the hosted runner, whose machines differ: on
+// 2026-12-23 one architecture's cold build took 304 s on one and 514 s on another, so both take up to 1028 s, and half
+// as much again is 1542 s. (A whole run of this file on a shared Mac took 469 s.)
+const BUILD_DEADLINE_MS = 1_560_000;
 const DESCRIBE_DEADLINE_MS = 120_000;
 // What a vitest limit adds to the deadlines under it, so the deadline fires first and the runner has time to end the run.
 const MARGIN_MS = 60_000;
