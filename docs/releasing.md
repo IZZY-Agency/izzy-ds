@@ -134,10 +134,12 @@ These are still open. Each must be settled before the first tag is pushed.
    with the tag.
 2. Merge it to `main` and wait for that commit's `ci.yml` run to pass. The rendered and end-to-end tests run only in
    `ci.yml`: its `web` and `example-web` jobs, `android-native` for Android, and `ios-checker`, `ios-testkit` and
-   `macos-suites` for iOS, on GitHub's Mac. No job runs the iOS example's own rendered check yet. A Mac job that GitHub
-   never starts ("The job was not acquired by Runner") ends the run without success, and `verify` then refuses the
-   commit: run that job again (`gh run rerun <run id> --failed`), which is the same run with a newer attempt. `pack`
-   runs the default suite (`npm test`, which leaves out `*.slow.test.ts`).
+   `macos-suites` for iOS, on GitHub's Mac. No job runs the iOS example's own rendered check: on
+   GitHub's current `xcode-27` image a booted simulator alone overloads the machine and the check does not finish. It is
+   measured again once the image is fixed ([#192](https://github.com/IZZY-Agency/izzy-ds/issues/192)).
+   A Mac job that GitHub never starts ("The job was not acquired by Runner") ends the run without success, and `verify`
+   then refuses the commit: run that job again (`gh run rerun <run id> --failed`), which is the same run with a newer
+   attempt. `pack` runs the default suite (`npm test`, which leaves out `*.slow.test.ts`).
 3. Push the tag `v<version>` on that commit.
 4. **Before approving the `npm-release` deployment**, the reviewer checks, for the run's commit:
    - it is on `main`: `git merge-base --is-ancestor <sha> origin/main` exits 0;
