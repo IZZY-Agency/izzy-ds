@@ -7,6 +7,7 @@ import { lineAt, lineIndex } from '../../../src/adapters/web/scan/lines.js';
 import { readStyles, type StyleSyntax } from '../../../src/adapters/web/scan/styles.js';
 import { collectWebScan, webScan } from '../../../src/adapters/web/scan.js';
 import { tempDir } from '../../helpers/temp.js';
+import { COMMIT, workingTreeProblem } from '../../support/site-copy.js';
 
 const fixture = (name: string) => realpathSync(path.join(import.meta.dirname, '../../fixtures', name));
 const ADOPT = fixture('web-adopt');
@@ -180,11 +181,17 @@ describe('bounds and containment', () => {
   });
 });
 
-// Local only: an izzy.agency checkout at b078e5c, only read (plan Task 14 Step 4). Spec §10's 27 was a grep over
-// src/styles/*.css; the site also holds four such declarations in markup <style> blocks (coordinator ruling, 2026-12-04).
+// Local only: an izzy.agency checkout, only read (plan Task 14 Step 4). Its HEAD must be the pinned commit (b078e5c),
+// with no changed or untracked file: the scan walks the working tree, so this test cannot read at a commit with
+// `git show` as the example's tests do (issue #187). Two states pass that precondition and still give a wrong count, until
+// #187 is done: a file that git ignores (through .git/info/exclude, say) is scanned and `git status` does not name it, and
+// a sparse checkout lacks files of the commit and counts as clean. Spec §10's 27 was a grep over src/styles/*.css; the site also holds
+// four such declarations in markup <style> blocks (coordinator ruling, 2026-12-04).
 describe.runIf(process.env.IZZY_SITE)('real-site', () => {
   it('real-site: counts physical margin/padding in the stylesheets and the <style> blocks', async () => {
     const site = process.env.IZZY_SITE!;
+    const problem = workingTreeProblem(site, COMMIT);
+    if (problem !== null) throw new Error(problem);
     const facts = await collectWebScan(site);
     const byFile = Object.fromEntries(facts.physicalByFile);
     console.log(JSON.stringify({ physicalByFile: byFile, layoutByProperty: Object.fromEntries(facts.layoutByProperty), stopped: facts.stopped }, null, 2));

@@ -4,6 +4,38 @@ A home repository for izzy.agency's design system, built with izzy-ds: tokens, s
 renders the site's services screen and 404 page with the site's own copy. The brand assets and copy are © IZZY Agency,
 outside MIT: see [BRAND-LICENSE.md](BRAND-LICENSE.md).
 
+## Where the texts come from
+
+The texts of the web and iOS apps, and their links to izzy.agency, are the site's own at commit `b078e5c`. The site's
+repository is private, so the izzy-ds repository keeps the SHA-256 of each one, with its place in the site's files, in
+`test/fixtures/izzy-site-copy.json`. What the tests prove depends on whether they can read the site:
+
+- Without a checkout of the site (CI, a fork), `test/examples/copy-proof.test.ts` reads each app's texts and links from
+  its sources and checks every one it reads against the hashes in that file. CI also builds the web app and does the same
+  with the pages as built, before any script runs. A form that the tests know they can't read fails.
+- That the hashes are the site's is checked only on a machine with the private checkout: with `IZZY_SITE` set to it, the
+  same test also reads the site at the commit and proves every hash, every value, and that the file is exactly what its
+  generator writes.
+
+So CI fails when a text or a link changes alone. A text and its hash changed together pass CI: a reviewer sees the changed
+hash, and the test on a machine with the checkout fails. A new text, or a newer commit of the site (`COMMIT` in
+`test/support/site-copy.ts`), needs the file written again from the site:
+
+```sh
+UPDATE_SITE_COPY=1 IZZY_SITE=<checkout of the site> npx vitest run test/examples/copy-proof.update.test.ts
+```
+
+What this does not prove:
+
+- That the live site shows the same texts today.
+- That a text or link sits in the right place. Any text of the web app passes anywhere on a page in its language, and a
+  navigation item or a button may open any proven link. Only a service card is held together: its number, its title and
+  its page. A wrong heading shows in the committed pictures of the pages.
+- What a script writes after a page has loaded; the pictures show that too.
+- How the iOS card draws a service's number; its pictures cover that.
+- Not from the site at all: the footer's year (`web/src/content/site.json`; the site takes it from the clock), the iOS
+  app's name under its icon, and the titles of izzy-ds's own gallery pages.
+
 ## Install it inside this repository
 
 The app depends on the kit through `"izzy-ds": "file:../../.."`, the repository root, so the kit is built first. From

@@ -1,0 +1,263 @@
+// The example's texts and links are izzy.agency's own (issue #180). The site's repository is private, so the proof is a
+// fixture: test/fixtures/izzy-site-copy.json holds the SHA-256 of each value at the pinned commit, and where it is there.
+// Without the site's checkout (CI, a fork, most machines) every platform's texts and links are checked against the
+// fixture. With IZZY_SITE set to a checkout (any HEAD; only read), the fixture itself is checked against the site too.
+// A new text, or a newer COMMIT, needs the fixture written again, from the site and never by hand:
+//   UPDATE_SITE_COPY=1 IZZY_SITE=<checkout> npx vitest run test/examples/copy-proof.update.test.ts
+// The web pages as built are checked in izzy-site.slow.test.ts.
+import { cpSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { EXAMPLE, PLATFORMS, iosCopy, iosUnlisted, webCopy } from '../support/example-copy.js';
+import { COMMIT, FIXTURE, LOCALES, ROUTE_FILES, buildFixture, parseFixture, renderFixture, siteAt, unproven, unused, updateFixture, valueAt, type Locale, type Shown } from '../support/site-copy.js';
+import { packageRoot } from '../../src/core/package-root.js';
+import { sha256 } from '../../src/core/safe-fs.js';
+import { tempDir } from '../helpers/temp.js';
+
+const SITE = process.env.IZZY_SITE;
+const HOW = "not in the fixture, so not proven to be the site's; a new text of the site needs the fixture written again (the command is at the top of this file)";
+const platforms = Object.entries(PLATFORMS);
+const shownByAll = (): Shown[] => platforms.flatMap(([, list]) => list(EXAMPLE));
+
+/** The committed file, read once before any test: what is checked is never what this run wrote. */
+const committed = readFileSync(FIXTURE, 'utf8');
+const fixture = parseFixture(committed);
+
+describe('the fixture', () => {
+  it('names the commit and, for every key in en and fr, a place in the site and a SHA-256', () => {
+    expect(fixture.commit).toBe(COMMIT);
+    expect(COMMIT).toMatch(/^[0-9a-f]{40}$/);
+    expect(Object.keys(fixture.entries).length).toBeGreaterThan(0);
+    for (const [key, entry] of Object.entries(fixture.entries)) {
+      expect(Object.keys(entry), key).toEqual([...LOCALES]);
+      for (const l of LOCALES) {
+        const { sha256: hash, ...source } = entry[l]!;
+        expect(hash, `${key} ${l}`).toMatch(/^sha256:[0-9a-f]{64}$/);
+        // a JSON value, a named place in a source file, a page, or a page of a slug
+        expect(['file,pointer', 'file,selector', 'page', 'file,page,pointer'], `${key} ${l}`).toContain(Object.keys(source).sort().join());
+      }
+    }
+  });
+
+  it('has no entry that no platform uses', () => {
+    expect(unused(shownByAll(), fixture)).toEqual([]);
+  });
+
+  it("names the same site file and pointer as the iOS example's copy-sources.json", () => {
+    type Sources = { commit: string; strings: Record<string, Record<string, { file: string; pointer: string }>> };
+    const ios = JSON.parse(readFileSync(path.join(EXAMPLE, 'ios/copy-sources.json'), 'utf8')) as Sources;
+    const { commit, entries } = fixture;
+    expect(ios.commit).toBe(commit);
+    for (const [key, entry] of Object.entries(ios.strings)) {
+      for (const l of LOCALES) {
+        const { file, pointer } = entry[l]!;
+        expect(entries[key]?.[l], `${key} ${l}`).toMatchObject({ file, pointer });
+      }
+    }
+  });
+});
+
+// Every changed file here is a test input made from the committed one.
+describe('reading the fixture', () => {
+  const entry = '"page": "src/pages/en/about.astro"';
+  it.each([
+    ['a key twice', '"nav.blog": {', '"nav.blog": {}, "nav.blog": {', 'duplicate-key'],
+    ['a member it does not know', '"commit":', '"note": "Everything", "commit":', 'note'],
+    ['a text beside a hash', entry, `${entry}, "text": "ABOUT"`, 'link.about'],
+    ['a path out of the site', entry, '"page": "src/pages/../../about.astro"', 'link.about'],
+    ['an absolute path', entry, '"page": "/src/pages/en/about.astro"', 'link.about'],
+    ['an unknown selector', '"selector": "langSwitcher.en"', '"selector": "switchToEnglish[^>]*>"', 'nav.languageCode.en'],
+    ['a selector of another file', '"file": "src/components/LangSwitcher.astro",\n        "selector": "langSwitcher.en"', '"file": "src/components/Other.astro",\n        "selector": "langSwitcher.en"', 'nav.languageCode.en'],
+    ['a hash of another kind', '"sha256": "sha256:', '"sha256": "md5:', 'sha256'],
+  ])('refuses %s', (_what, from, to, message) => {
+    expect(committed).toContain(from);
+    expect(() => parseFixture(committed.replace(from, () => to))).toThrow(message);
+  });
+});
+
+describe('writing the fixture', () => {
+  const target = () => {
+    const file = path.join(tempDir('izzy-copy-proof-'), 'fixture.json');
+    writeFileSync(file, 'as committed');
+    return file;
+  };
+  // this repository is a real one without the site's commit, so generating from it fails
+  it.each([
+    ['in CI, even with a checkout', { CI: 'true', IZZY_SITE: packageRoot() }, 'never in CI'],
+    ['in GitHub Actions, where a step has unset CI', { GITHUB_ACTIONS: 'true', IZZY_SITE: packageRoot() }, 'never in CI'],
+    ['without a checkout', {}, 'needs IZZY_SITE'],
+    ['from a repository that lacks the commit', { IZZY_SITE: packageRoot() }, 'has no commit'],
+  ])('is refused %s, and the file stays as it was', (_what, env, message) => {
+    const file = target();
+    expect(() => updateFixture(file, shownByAll(), env)).toThrow(message);
+    expect(readFileSync(file, 'utf8')).toBe('as committed');
+  });
+});
+
+describe.each(platforms)('%s, against the fixture (no checkout needed)', (_platform, list) => {
+  it('every text and link has the hash of the site value', () => {
+    const shown = list(EXAMPLE);
+    expect(shown.length).toBeGreaterThan(0);
+    expect(unproven(shown, fixture), HOW).toEqual([]);
+  });
+
+  it('a change of one character of any one of them is found', () => {
+    for (const s of list(EXAMPLE)) {
+      const changed = { ...s, value: `${s.value.slice(0, -1)}${s.value.endsWith('x') ? 'y' : 'x'}` };
+      expect(unproven([changed], fixture).join('\n'), `${s.key} ${s.locale} in ${s.where}`).toContain("is not the site's");
+    }
+  });
+});
+
+describe('what the platforms hold', () => {
+  it('web: all 27 catalog strings, each service with its number, and the links, in both locales', () => {
+    const keys = new Set(webCopy(EXAMPLE).map((s) => s.key));
+    const catalog = JSON.parse(readFileSync(path.join(EXAMPLE, 'web/src/i18n/en.json'), 'utf8')) as Record<string, string>;
+    for (const k of Object.keys(catalog)) expect(keys, k).toContain(k);
+    for (const k of ['service.001.num', 'service.016.title', 'service.016.subtitle', 'nav.languageCode.en', 'nav.languageCode.fr']) expect(keys).toContain(k);
+    expect([...keys].filter((k) => /^link\.(?!service\.)/.test(k)).sort()).toEqual(['about', 'blog', 'caseStudies', 'contact', 'home', 'products'].map((k) => `link.${k}`));
+    expect([...keys].filter((k) => k.startsWith('link.service.'))).toHaveLength(12);
+  });
+
+  it('iOS: all String Catalog strings, each service with its number, and the links, in both locales', () => {
+    const keys = new Set(iosCopy(EXAMPLE).map((s) => s.key));
+    const catalog = JSON.parse(readFileSync(path.join(EXAMPLE, 'ios/IzzyExample/Localizable.xcstrings'), 'utf8')) as { strings: object };
+    for (const k of Object.keys(catalog.strings)) expect(keys, k).toContain(k);
+    expect([...keys].filter((k) => k.startsWith('link.'))).toHaveLength(13);
+    expect([...keys].filter((k) => /^service\.\d{3}\.num$/.test(k))).toHaveLength(12);
+  });
+
+  it('iOS: every string literal of the Swift sources is a key, a proven link or a known name, each in its place, and no address is built', () => {
+    expect(iosUnlisted(EXAMPLE)).toEqual([]);
+  });
+});
+
+// Each case changes one thing in a copy of the example's files (test inputs), then runs the check CI runs.
+describe('a change in the example files fails without the checkout', () => {
+  const check = (file: string, from: string, to: string): string[] => {
+    const root = tempDir('izzy-copy-proof-');
+    for (const dir of ['web/src', 'ios/IzzyExample']) cpSync(path.join(EXAMPLE, dir), path.join(root, dir), { recursive: true });
+    const p = path.join(root, file);
+    const text = readFileSync(p, 'utf8');
+    expect(text.split(from).length, `${from} is once in ${file}`).toBe(2);
+    writeFileSync(p, text.replace(from, () => to));
+    try {
+      return [...platforms.flatMap(([, list]) => unproven(list(root), fixture)), ...iosUnlisted(root)];
+    } catch (e) {
+      return [(e as Error).message];
+    }
+  };
+
+  it.each([
+    ['web text', 'web/src/i18n/en.json', '"GO HOME"', '"GO HOMF"', 'error.404.goHome en (web'],
+    ['web text, only its case', 'web/src/i18n/fr.json', "\"RETOUR À L'ACCUEIL\"", "\"Retour à l'accueil\"", 'error.404.goHome fr (web'],
+    ['web service title', 'web/src/content/services/fr.json', '"Audit Agent Readiness"', '"Audit Agent Readinesz"', 'service.002.title fr (web'],
+    ['web service number', 'web/src/content/services/en.json', '"num": "016"', '"num": "017"', 'service.017.title en (web'],
+    ['web service slug', 'web/src/content/services/fr.json', '"formation-ia"', '"formation-ai"', 'link.service.001 fr (web'],
+    ['web service address', 'web/src/i18n/t.ts', '/services/${slug}/`', '/service/${slug}/`', 'link.service.001 en (web'],
+    ['web navigation link', 'web/src/components/Navigation.astro', "'etudes-de-cas'", "'etudes-de-caz'", 'link.caseStudies fr (web'],
+    ['web navigation contact link', 'web/src/components/Navigation.astro', "site('contact', 'contactez-nous')", "site('contacts', 'contactez-nous')", 'link.contact en (web'],
+    ['web origin', 'web/src/components/Navigation.astro', "SITE = 'https://izzy.agency'", "SITE = 'https://izzy.agencx'", 'link.home en (web'],
+    ['web page contact link', 'web/src/pages/[locale]/services/index.astro', "'https://izzy.agency/en/contact/'", "'https://izzy.agency/en/contacu/'", 'link.contact en (web/src/pages'],
+    ['web gallery contact link', 'web/src/izzy-ds/gallery/Button.astro', "'en/contact'", "'en/contacu'", 'link.contact en (web/src/izzy-ds/gallery'],
+    ['iOS text', 'ios/IzzyExample/Localizable.xcstrings', '"GO HOME"', '"GO HOMF"', 'error.404.goHome en (ios'],
+    ['iOS service page', 'ios/IzzyExample/Screens/ServicesCatalog.swift', 'fr/services/formation-ia/', 'fr/services/formation-ai/', 'link.service.001 fr (ios'],
+    ['iOS service number', 'ios/IzzyExample/Screens/ServicesCatalog.swift', 'num: 16', 'num: 17', 'service 017 has the texts of 016'],
+    ['iOS contact link', 'ios/IzzyExample/Support/ContactPage.swift', '/fr/contactez-nous/', '/fr/contactez-nouz/', 'link.contact fr (ios'],
+    // a text or link the site never had
+    ['web text with no entry', 'web/src/i18n/en.json', '"nav.blog": "BLOG"', '"nav.blog": "BLOG", "nav.jobs": "JOBS"', 'nav.jobs en (web/src/i18n/en.json) has no entry in the fixture'],
+    ['web link with no entry', 'web/src/pages/[locale]/services/index.astro', "<Button label={t('contact.cta')} href={contactHref} />", "<Button label={t('contact.cta')} href=\"https://izzy.agency/en/jobs/\" />", 'does not read, so nothing proves it: web/src/pages/[locale]/services/index.astro'],
+    ['iOS text outside the catalog', 'ios/IzzyExample/Screens/ServicesScreen.swift', 'Text(LocalizedStringResource("services.heading1"))', 'Text("Everything")', 'ServicesScreen.swift:11: "Everything"'],
+    ['iOS link with no entry', 'ios/IzzyExample/Screens/ServicesScreen.swift', 'destination: ContactPage.url', 'destination: URL(string: "https://izzy.agency/en/jobs/")!', 'does not read, so nothing proves it: ios/IzzyExample/Screens/ServicesScreen.swift'],
+    // review 1 of #185: forms of Swift and of a catalog that hid a text or a link
+    ['iOS multi-line text', 'ios/IzzyExample/Screens/ServicesScreen.swift', 'Text(LocalizedStringResource("services.heading1"))', 'Text("""\n    Everything\n    """)', 'ServicesScreen.swift:11: a multi-line string literal'],
+    ['iOS text holding a comment sign', 'ios/IzzyExample/Screens/ServicesScreen.swift', 'Text(LocalizedStringResource("services.heading1"))', 'Text("services // all of them")', 'ServicesScreen.swift:11: "services // all of them"'],
+    ['iOS identifier shown as text', 'ios/IzzyExample/Screens/ServicesScreen.swift', 'Text(LocalizedStringResource("services.heading1"))', 'Text("ds.control.text-field")', 'ServicesScreen.swift:11: "ds.control.text-field"'],
+    ['iOS language code shown as text', 'ios/IzzyExample/Screens/ServicesScreen.swift', 'Text(LocalizedStringResource("services.heading1"))', 'Text("fr")', 'ServicesScreen.swift:11: "fr"'],
+    ['iOS key shown as text', 'ios/IzzyExample/Screens/ServicesScreen.swift', 'Text(LocalizedStringResource("services.heading1"))', 'Text(verbatim: "services.heading1")', 'ServicesScreen.swift:11: "services.heading1"'],
+    ['iOS link shown as text', 'ios/IzzyExample/Screens/ServicesScreen.swift', 'Text(LocalizedStringResource("services.heading1"))', 'Text("https://izzy.agency/en/contact/")', 'ServicesScreen.swift'],
+    ['iOS link changed at run time', 'ios/IzzyExample/Screens/ServicesScreen.swift', 'destination: ContactPage.url', 'destination: ContactPage.url.appendingPathComponent("fr")', 'ServicesScreen.swift:21: .appendingPathComponent builds'],
+    ['iOS link with a query', 'ios/IzzyExample/Screens/ServicesScreen.swift', 'destination: ContactPage.url', 'destination: ContactPage.url.appending(queryItems: [])', 'ServicesScreen.swift:21: .appending(queryItems: builds'],
+    ['iOS link from a variable', 'ios/IzzyExample/Screens/ServicesScreen.swift', 'destination: ContactPage.url', 'destination: URL(string: address)!', 'ServicesScreen.swift:21: URL( builds'],
+    ['iOS text of another table', 'ios/IzzyExample/Screens/ServicesScreen.swift', 'LocalizedStringResource("services.heading1")', 'LocalizedStringResource("services.heading1", table: "fr")', 'ServicesScreen.swift:11: table: looks a text up'],
+    // review 2 of #185: a name of the app's infrastructure used as a text, and an address built in another spelling
+    ['iOS text beside a block comment', 'ios/IzzyExample/Screens/ServicesScreen.swift', 'Text(LocalizedStringResource("services.heading1"))', 'Text("") /* a */ Text("Everything")', 'ServicesScreen.swift:11: a block comment'],
+    ['iOS gallery name outside the gallery', 'ios/IzzyExample/Screens/ServicesScreen.swift', 'Text(LocalizedStringResource("services.heading1"))', 'IzzyGalleryState("Everything")', 'ServicesScreen.swift:11: "Everything"'],
+    ['iOS language code outside its file', 'ios/IzzyExample/Screens/ServicesScreen.swift', 'Text(LocalizedStringResource("services.heading1"))', 'Text(Bundle.main.preferredLocalizations.first == "fr" ? a : b)', 'ServicesScreen.swift:11: "fr"'],
+    ['iOS digits locale outside its file', 'ios/IzzyExample/Screens/ServicesScreen.swift', 'Text(LocalizedStringResource("services.heading1"))', 'Text(Locale(identifier: "en_US_POSIX").identifier)', 'ServicesScreen.swift:11: "en_US_POSIX"'],
+    ['iOS test identifier outside its file', 'ios/IzzyExample/Screens/ServicesScreen.swift', 'Text(LocalizedStringResource("services.heading1"))', 'Text(x).accessibilityIdentifier("ds.control.text-field")', 'ServicesScreen.swift:11: "ds.control.text-field"'],
+    ['iOS function with the name of a known one', 'ios/IzzyExample/Screens/ServicesScreen.swift', 'import SwiftUI', 'import SwiftUI\nfunc IzzyGalleryState(_ title: String) -> Text { Text(verbatim: title) }', 'func IzzyGalleryState declares again'],
+    ['iOS type with the name of a known one', 'ios/IzzyExample/Screens/ServicesScreen.swift', 'import SwiftUI', 'import SwiftUI\nstruct Locale { let identifier: String }', 'struct Locale declares again'],
+    ['iOS alias with the name of a known one', 'ios/IzzyExample/Screens/ServicesScreen.swift', 'import SwiftUI', 'import SwiftUI\ntypealias IzzyGalleryState = Text', 'typealias IzzyGalleryState declares again'],
+    ['iOS member with the name of a known one', 'ios/IzzyExample/Screens/ServicesScreen.swift', 'import SwiftUI', 'import SwiftUI\nextension View { func accessibilityIdentifier(_ title: String) -> Text { Text(verbatim: title) } }', 'func accessibilityIdentifier declares again'],
+    ['iOS property in backticks with the name of a known one', 'ios/IzzyExample/Screens/ServicesScreen.swift', 'import SwiftUI', 'import SwiftUI\nlet `preferredLocalizations` = [title]', 'let `preferredLocalizations declares again'],
+    ['iOS function over two lines with the name of a known one', 'ios/IzzyExample/Screens/ServicesScreen.swift', 'import SwiftUI', 'import SwiftUI\nfunc\n  LocalizedStringResource(_ title: String) -> Text { Text(verbatim: title) }', 'func LocalizedStringResource declares again'],
+    ['iOS link with a space before the colon', 'ios/IzzyExample/Screens/ServicesScreen.swift', 'destination: ContactPage.url', 'destination: ContactPage.url.appending(component : ContactPage.url.lastPathComponent)', '.appending(component : builds'],
+    ['iOS link over two lines', 'ios/IzzyExample/Screens/ServicesScreen.swift', 'destination: ContactPage.url', 'destination: ContactPage.url\n  .\n  appending\n  (path: other)', '. appending (path: builds'],
+    ['iOS link by a call without a label', 'ios/IzzyExample/Screens/ServicesScreen.swift', 'destination: ContactPage.url', 'destination: ContactPage.url.append(other)', '.append builds'],
+    ['iOS link by a method taken as a value', 'ios/IzzyExample/Screens/ServicesScreen.swift', 'destination: ContactPage.url', 'destination: make(ContactPage.url.appendingPathComponent)', '.appendingPathComponent builds'],
+    ['iOS link from its parts', 'ios/IzzyExample/Screens/ServicesScreen.swift', 'destination: ContactPage.url', 'destination: URLComponents (string: address)!.url!', 'URLComponents builds'],
+    ['iOS link beside another', 'ios/IzzyExample/Screens/ServicesScreen.swift', 'destination: ContactPage.url', 'destination: URL (string: address, relativeTo : ContactPage.url)!', 'relativeTo : builds'],
+    ['iOS link to a file', 'ios/IzzyExample/Screens/ServicesScreen.swift', 'destination: ContactPage.url', 'destination: URL(fileURLWithPath: address)', 'URL( builds'],
+    ['iOS link from a variable, with a space', 'ios/IzzyExample/Screens/ServicesScreen.swift', 'destination: ContactPage.url', 'destination: URL (string: address)!', 'URL ( builds'],
+    ['iOS link from variables with the names of the constants', 'ios/IzzyExample/Screens/ServicesScreen.swift', 'destination: ContactPage.url', 'destination: URL(string: french ? fr : en)!', 'URL( builds'],
+    ['iOS link from a page of variables', 'ios/IzzyExample/Screens/ServicesScreen.swift', 'destination: ContactPage.url', 'destination: SitePage(en: address, fr: address).url', 'SitePage( builds'],
+    ['iOS text with a plural', 'ios/IzzyExample/Localizable.xcstrings', '"value" : "GO HOME"\n          }', '"value" : "GO HOME"\n          },\n          "variations" : {}', 'error.404.goHome en in the String Catalog is not one plain text'],
+  ])('%s', (_what, file, from, to, found) => {
+    expect(check(file, from, to).join('\n')).toContain(found);
+  });
+
+  it.each(['fr.xcstrings', 'fr.lproj/Localizable.strings', 'Plural.stringsdict'])('a second table of texts, %s', (table) => {
+    const root = tempDir('izzy-copy-proof-');
+    cpSync(path.join(EXAMPLE, 'ios/IzzyExample'), path.join(root, 'ios/IzzyExample'), { recursive: true });
+    const file = path.join(root, 'ios/IzzyExample', table);
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, '');
+    expect(() => iosCopy(root)).toThrow(`ios/IzzyExample/${table}: a second file of texts`);
+  });
+
+  it('nothing changed: nothing found', () => {
+    expect(check('web/src/i18n/en.json', '"GO HOME"', '"GO HOME"')).toEqual([]);
+  });
+
+  it('a text of one locale only is found', () => {
+    const shown = webCopy(EXAMPLE).filter((s) => !(s.key === 'nav.blog' && s.locale === 'fr'));
+    expect(unproven(shown, fixture)).toEqual(['nav.blog is shown in en, not in fr']);
+  });
+
+  it('an entry whose platform use is gone is found', () => {
+    const shown = shownByAll().filter((s) => s.key !== 'link.about');
+    expect(unused(shown, fixture)).toEqual(['link.about en', 'link.about fr']);
+  });
+});
+
+describe('siteAt', () => {
+  it('refuses a repository that lacks the commit, and says so', () => {
+    // this repository: a real one without the site's commit
+    expect(() => siteAt(packageRoot())).toThrow(`has no commit ${COMMIT}: IZZY_SITE must be a checkout of the izzy.agency site that has it`);
+  });
+});
+
+describe.runIf(SITE)('with the checkout (IZZY_SITE), against the site at the commit', () => {
+  it('every fixture hash is the hash of the site value at its place', () => {
+    const site = siteAt(SITE!);
+    for (const [key, entry] of Object.entries(fixture.entries)) {
+      for (const l of LOCALES) expect(entry[l]!.sha256, `${key} ${l}`).toBe(sha256(valueAt(site, entry[l]!)));
+    }
+  });
+
+  it.each(platforms)('%s: every text and link equals the site value', (_platform, list) => {
+    const site = siteAt(SITE!);
+    const { entries } = fixture;
+    for (const s of list(EXAMPLE)) expect(s.value, `${s.key} ${s.locale} in ${s.where}`).toBe(valueAt(site, entries[s.key]![s.locale as Locale]));
+  });
+
+  it('the files that decide which addresses the site serves are the ones a person read', () => {
+    const site = siteAt(SITE!);
+    for (const [file, hash] of Object.entries(ROUTE_FILES)) expect(sha256(site(file)), `${file} changed: read it again, as ROUTE_FILES says`).toBe(hash);
+  });
+
+  it('the committed fixture is exactly what copy-proof.update.test.ts writes', () => {
+    expect(committed).toBe(renderFixture(buildFixture(siteAt(SITE!), shownByAll())));
+  });
+});
