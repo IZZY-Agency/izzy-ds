@@ -106,6 +106,17 @@ export function siteAt(repo: string): Site {
   };
 }
 
+/** Why a test that scans a checkout's working tree can't run on this one, or null. Such a test can't read at a commit as siteAt does. */
+export function workingTreeProblem(repo: string, commit: string): string | null {
+  const git = (...args: string[]) => execFileSync('git', ['--no-optional-locks', '-C', repo, ...args], { encoding: 'utf8' });
+  const why = 'it scans the working tree, so it cannot read at a commit as the other tests do';
+  const head = git('rev-parse', 'HEAD').trim();
+  if (head !== commit) return `this test needs the IZZY_SITE checkout's HEAD at ${commit}, and it is at ${head}: ${why}`;
+  const changed = git('status', '--porcelain', '-z', '--untracked-files=all').split('\0').filter((l) => l !== '');
+  if (changed.length > 0) return `this test needs an IZZY_SITE checkout with no changed or untracked file, and it has ${changed.length} (${changed[0]!.slice(3)}): ${why}`;
+  return null;
+}
+
 /** RFC 6901: a JSON pointer's value in a document. */
 function at(doc: unknown, pointer: string): unknown {
   let cur = doc;
