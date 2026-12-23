@@ -39,7 +39,7 @@ describe("ci.yml's android-native job", () => {
 
   it('runs on Linux with the measured limit', () => {
     expect(native['runs-on']).toBe('ubuntu-24.04');
-    expect(native['timeout-minutes']).toBe(35);
+    expect(native['timeout-minutes']).toBe(53);
   });
 
   it('sets up the pinned JDK, a validated Gradle wrapper, Gradle and Node, before any command', () => {
@@ -130,7 +130,7 @@ describe("ci.yml's android-example job", () => {
 
   it('runs on Linux with the measured limit', () => {
     expect(example['runs-on']).toBe('ubuntu-24.04');
-    expect(example['timeout-minutes']).toBe(60);
+    expect(example['timeout-minutes']).toBe(50);
   });
 
   it("sets up what the installed workflow sets up, by the same pins, before any command", () => {
