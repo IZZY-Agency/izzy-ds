@@ -3,6 +3,7 @@ import { IZZY_HOOK_MARKER, applyReversal, isKitHookHandler } from '../../src/lif
 import { hookConfigStep, izzyHookListing, pluginHooksJson, TOO_LARGE } from '../../src/lifecycle/wire/hooks.js';
 import type { ApplyStep, Conflict } from '../../src/lifecycle/plan/types.js';
 import { measured } from '../helpers/cpu.js';
+import { limit } from '../helpers/limits.js';
 
 // Every file text below is a test input.
 type Merge = Extract<ApplyStep, { kind: 'integrate' }>;
@@ -236,7 +237,7 @@ describe('hookConfigStep slot, cost and package directory', () => {
   // Hang guard, not a speed bound: each hookConfigStep is linear work over the ~1 MB host (its spans read, the strip, the
   // result read again; 80-210 ms a call here, 0.65 s for the four, ledger x/wire-hooks-timing.txt), which ran past
   // vitest's 5 s default under parallel suites on this machine. The 1 MiB cap is what bounds it.
-  it('merges or gives a Conflict, never a throw, for a host under 1 MiB made of one flat list or one wide object', { timeout: 30_000 }, () => {
+  it('merges or gives a Conflict, never a throw, for a host under 1 MiB made of one flat list or one wide object', { timeout: limit(30_000) }, () => {
     const flat = JSON.stringify({ x: Array.from({ length: 500_000 }, () => 0) }); // test input: 1 MB, one flat list
     const wide = JSON.stringify({ x: Object.fromEntries(Array.from({ length: 110_000 }, (_, i) => [i.toString(36), 0])) }); // test input: one wide object
     for (const text of [flat, wide]) {

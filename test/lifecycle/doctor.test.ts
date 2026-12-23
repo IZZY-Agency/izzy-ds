@@ -25,6 +25,8 @@ import { productFactsBlock } from '../../src/lifecycle/wire/product-facts.js';
 import { hookConfigStep } from '../../src/lifecycle/wire/hooks.js';
 import { computeTrustSnapshot, recordTrust } from '../../src/lifecycle/trust/store.js';
 import { trustExecutables } from '../../src/core/trust-executables.js';
+import { limit } from '../helpers/limits.js';
+import { stepLog } from '../helpers/steps.js';
 import { tempDir } from '../helpers/temp.js';
 import { fakeIO, makeRepo, removeRepo, writeRepoFile } from '../support/repo.js';
 import { platformNames } from '../../src/core/names.js';
@@ -448,7 +450,7 @@ describe('a very large report (review 2 Y10)', () => {
     expect(items.filter((i) => i.area === 'outputs' && i.status === 'problem')).toHaveLength(many);
     expect(items.filter((i) => i.area === 'styling' && i.status === 'info')).toHaveLength(many);
     expect(items.find((i) => i.area === 'readiness' && i.message.startsWith('web:'))!.message).toContain(`; error: web:source:s${many - 1}`);
-  }, 60_000);
+  }, limit(60_000));
 });
 
 const withKitHook = (r: Repo) => writeRepoFile(r.root, '.claude/settings.json', JSON.stringify(HOOK_CLAUDE));
@@ -904,19 +906,23 @@ describe('doctorCommand', () => {
 
 describe('read-only with the real runCheck', () => {
   it('on a copy of the example (no install), the real check and registered adapters write nothing, ignored files and .git included', async () => {
+    const step = stepLog();
     const { adapters } = await import('../../src/adapters/index.js');
     const src = path.join(import.meta.dirname, '../../examples/izzy');
     const root = fs.realpathSync.native(tempDir('izzy-ds-doctor-example-'));
     repos.push(root);
     // without what a used example holds and a fresh checkout does not: installs, build output, and the kit's own cache, where
     // a file from an earlier run would hide that doctor creates it
+    step('copy of the example');
     fs.cpSync(src, root, { recursive: true, filter: (p) => !/[\\/](node_modules|dist|\.astro|build|\.gradle|\.kotlin|\.izzy-ds[\\/]cache)$/.test(p) });
+    step('git init, add and commit');
     git(root, 'init', '-q', '-b', 'main');
     git(root, 'add', '-A');
     git(root, 'commit', '-q', '-m', 'the example (test input)');
     const home = tempDir('izzy-ds-doctor-user-');
     repos.push(home);
     const env = { XDG_CONFIG_HOME: path.join(home, 'config') };
+    step('digest of the trees before');
     const repo = digestTree(root);
     const user = digestTree(env.XDG_CONFIG_HOME);
     // The Android adapter finds its JDK in the process environment, not in `env` (issue filed by the coordinator, Plan 6
@@ -928,10 +934,12 @@ describe('read-only with the real runCheck', () => {
     vi.stubEnv('IZZY_DS_JAVA_HOME', noJdk);
     let items: DoctorItem[];
     try {
+      step('doctor');
       items = await runDoctor(root, { rendered: false, offline: false }, { adapters, env });
     } finally {
       vi.unstubAllEnvs();
     }
+    step('digest of the trees after');
     expect(items.length).toBeGreaterThan(0);
     // the fast path is the path taken: Android's JDK is refused, by name
     expect(items).toContainEqual({ area: 'versions', status: 'problem', message: expect.stringContaining(`android:compat:java: IZZY_DS_JAVA_HOME is ${JSON.stringify(noJdk)} but `) });
@@ -939,7 +947,7 @@ describe('read-only with the real runCheck', () => {
     expect(digestTree(env.XDG_CONFIG_HOME)).toEqual(user);
     // a copy of the example, a git commit, the real check and two whole-tree digests: about 1.5 s alone, and past the
     // default 5 s when the whole suite runs beside it (the merge gate of PR #81)
-  }, 30_000);
+  }, limit(30_000));
 });
 
 // Issue #172: a read-only run starts no build, so a check that needs one is not looked at: doctor says so and counts them,

@@ -1,6 +1,6 @@
 // Test-only git helpers. Every repo, file, branch, commit message and identity they create is a test input.
-import { execFileSync } from 'node:child_process';
 import { vi } from 'vitest';
+import { runChild } from '../helpers/child.js';
 
 /**
  * Makes every git this process starts ignore the user's global and system config and any GIT_* variable a hook may
@@ -21,11 +21,7 @@ export function isolateGit(): void {
 
 /** Runs git in `cwd` with a test identity (never the global one) and returns its stdout. */
 export function git(cwd: string, ...args: string[]): string {
-  return execFileSync('git', ['-c', 'user.email=test@example.invalid', '-c', 'user.name=Test', '-c', 'maintenance.auto=false', '-c', 'gc.auto=0', ...args], {
-    cwd,
-    encoding: 'utf8',
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
+  return runChild(`git ${args[0]}`, 'git', ['-c', 'user.email=test@example.invalid', '-c', 'user.name=Test', '-c', 'maintenance.auto=false', '-c', 'gc.auto=0', ...args], { cwd });
 }
 
 /** `git init` on branch main, then one commit of every file already in `root`. */

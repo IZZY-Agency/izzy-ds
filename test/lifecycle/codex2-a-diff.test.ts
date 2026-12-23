@@ -6,6 +6,7 @@ import { parsePatch } from 'diff';
 import { escapeShown, MAX_DIFF_EDITS, renderPlanDiff } from '../../src/lifecycle/plan/diff.js';
 import type { Plan } from '../../src/lifecycle/plan/types.js';
 import { tempDir } from '../helpers/temp.js';
+import { limit } from '../helpers/limits.js';
 
 const plan = (steps: Plan['steps']): Plan => ({
   version: 1,
@@ -40,7 +41,7 @@ describe('a backslash run is escaped in one pass (R1-7, R4-11)', () => {
     expect(escapeShown(run + 'x')).toBe(run + 'x');
     expect(escapeShown(run)).toBe(run);
     expect(escapeShown(run + 'u')).toBe(run + run + 'u');
-  }, 30_000);
+  }, limit(30_000));
 });
 
 describe('the whole-file fallback prints one-based hunk starts (R1-13, R4-16)', () => {

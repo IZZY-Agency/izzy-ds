@@ -12,6 +12,7 @@ import { loadJournal } from '../../src/lifecycle/plan/journal.js';
 import { makeRepo, removeRepo } from '../support/repo.js';
 import { tempDir } from '../helpers/temp.js';
 import { FIXTURE_LOCKFILE, applyOpts, draft, dropFixture, makeFixture, planned, selfReadsAsDead, stopAt, type Fixture } from './helpers/apply-fixture.js';
+import { limit } from '../helpers/limits.js';
 
 let a: Fixture;
 let b: Fixture;
@@ -24,13 +25,13 @@ beforeEach(async () => {
   b = { ...a, root: realpathSync.native(await makeRepo({ 'package-lock.json': FIXTURE_LOCKFILE, 'docs/keep.md': 'kept\n' })) };
   aMoved = path.join(realpathSync.native(tempDir('izzy-ds-moved-')), 'a');
   undo = selfReadsAsDead();
-}, 60_000);
+}, limit(60_000));
 afterEach(async () => {
   undo();
   await removeRepo(b.root);
   await removeRepo(aMoved);
   await dropFixture(a);
-}, 60_000);
+}, limit(60_000));
 const NEW = 'new\n';
 const createFirst: ApplyStep = { kind: 'create', path: 'docs/first.md', contents: 'first\n', owner: 'project' };
 const createNew: ApplyStep = { kind: 'create', path: 'docs/new.md', contents: NEW, owner: 'project' };
@@ -40,7 +41,7 @@ const privateMark = (op: string, args: readonly string[]) =>
 const markLock = (op: string, args: readonly string[]) => op === 'rename' && /^progress-.*\.json\.lock$/.test(path.basename(args[1] ?? ''));
 const marks = () => readdirSync(userStateDir(a.env)).filter((n) => n.startsWith('progress-') && n.endsWith('.json'));
 
-describe.skipIf(process.platform === 'win32')('L01: an adopted rollback in a path another checkout was moved into', { timeout: 60_000 }, () => {
+describe.skipIf(process.platform === 'win32')('L01: an adopted rollback in a path another checkout was moved into', { timeout: limit(60_000) }, () => {
   it("never deletes the file B's developer made on the evidence of A's write mark", async () => {
     const pa = await planned(a, draft('init', [createFirst, createNew]));
     const pb = await planned(b, draft('init', [createFirst, createNew]));

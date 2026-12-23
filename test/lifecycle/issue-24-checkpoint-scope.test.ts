@@ -10,6 +10,7 @@ import { userStateDir } from '../../src/lifecycle/user-dir.js';
 import { loadJournal } from '../../src/lifecycle/plan/journal.js';
 import { makeRepo, removeRepo } from '../support/repo.js';
 import { FIXTURE_LOCKFILE, applyOpts, draft, dropFixture, makeFixture, planned, selfReadsAsDead, stopAt, type Fixture } from './helpers/apply-fixture.js';
+import { limit } from '../helpers/limits.js';
 
 let a: Fixture;
 let b: Fixture;
@@ -20,12 +21,12 @@ beforeEach(async () => {
   // checkout B: the same files, the same user and per-user state folder (two worktrees of one repository)
   b = { ...a, root: realpathSync.native(await makeRepo({ 'package-lock.json': FIXTURE_LOCKFILE, 'docs/keep.md': 'kept\n' })) };
   undo = selfReadsAsDead();
-}, 60_000);
+}, limit(60_000));
 afterEach(async () => {
   undo();
   await removeRepo(b.root);
   await dropFixture(a);
-}, 60_000);
+}, limit(60_000));
 const NEW = 'new\n';
 const createNew: ApplyStep = { kind: 'create', path: 'docs/new.md', contents: NEW, owner: 'project' };
 const scope = (f: Fixture) => [f.root, f.home, realpathSync.native(f.home)];
@@ -36,7 +37,7 @@ const privateMark = (op: string, args: readonly string[]) =>
 const markLock = (op: string, args: readonly string[]) => op === 'rename' && /^progress-.*\.json\.lock$/.test(path.basename(args[1] ?? ''));
 const marks = () => readdirSync(userStateDir(a.env)).filter((n) => n.startsWith('progress-') && n.endsWith('.json')); // the marks, not their lock folders
 
-describe.skipIf(process.platform === 'win32')('U1-6: two checkouts apply plans with one digest, sharing the per-user state folder', { timeout: 60_000 }, () => {
+describe.skipIf(process.platform === 'win32')('U1-6: two checkouts apply plans with one digest, sharing the per-user state folder', { timeout: limit(60_000) }, () => {
   it("B's rollback never takes A's write mark for its own, and keeps the file B's developer made", async () => {
     const pa = await planned(a, draft('init', [createNew]));
     const pb = await planned(b, draft('init', [createNew]));

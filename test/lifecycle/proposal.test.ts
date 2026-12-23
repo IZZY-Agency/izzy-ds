@@ -26,6 +26,7 @@ import { renderApprovalPage } from '../../src/lifecycle/adopt/page.js';
 import { PlanError } from '../../src/lifecycle/plan/types.js';
 import { dimensionPx, fontFamilies } from '../../src/lifecycle/adopt/values.js';
 import { leastOf, logCost } from '../helpers/cpu.js';
+import { limit } from '../helpers/limits.js';
 
 const web = (type: ImportedValue['type'], value: string, name?: string, line?: number): ProposalMember => ({
   type,
@@ -478,7 +479,7 @@ describe('parseProposal', () => {
     expect((err as PlanError).code).toBe('invalid');
     expect((err as PlanError).message).toContain('.izzy-ds/adoption/proposal.json');
     expect(run.cpu).toBeLessThan(500);
-  }, 60_000);
+  }, limit(60_000));
 
   it('declares every key of each type', () => {
     expect([...PROPOSAL_KEYS].sort()).toEqual(Object.keys(p).sort());

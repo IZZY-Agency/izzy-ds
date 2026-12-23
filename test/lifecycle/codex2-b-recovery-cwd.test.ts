@@ -13,17 +13,18 @@ import { kitVersion } from '../../src/lifecycle/package.js';
 import type { ApplyStep } from '../../src/lifecycle/plan/types.js';
 import { writeRepoFile } from '../support/repo.js';
 import { applyOpts, draft, dropFixture, makeFixture, planned, selfReadsAsDead, type Fixture } from './helpers/apply-fixture.js';
+import { limit } from '../helpers/limits.js';
 
 let f: Fixture;
 let undo: () => void;
 beforeEach(async () => {
   f = await makeFixture();
   undo = selfReadsAsDead();
-}, 60_000);
+}, limit(60_000));
 afterEach(async () => {
   undo();
   await dropFixture(f);
-}, 60_000);
+}, limit(60_000));
 const posix = process.platform !== 'win32' && process.getuid !== undefined;
 const me = process.getuid?.() ?? -1;
 const editX: ApplyStep = { kind: 'integrate', path: 'docs/x.md', before: 'x\n', after: 'x2\n', description: 'edit' };
@@ -55,5 +56,5 @@ describe.skipIf(!posix)('R2-1: the identity-changing way out starts in a folder 
     // the control: the same npm exec started in the checkout does pick the planted node
     const control = spawnSync('sh', ['-c', `npm exec --prefix=/ -c 'command -v node'`], { cwd: f.root, encoding: 'utf8' });
     expect(realpathSync.native(control.stdout.trim())).toBe(realpathSync.native(planted));
-  }, 60_000);
+  }, limit(60_000));
 });

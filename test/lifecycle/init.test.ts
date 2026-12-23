@@ -60,6 +60,7 @@ import { CMD_SHIM } from './helpers/install-kit.js';
 import { printedWord } from '../../src/lifecycle/shell.js';
 import { homeLayout } from '../../src/core/layout.js';
 import { webInstallSteps } from '../../src/adapters/web/install.js';
+import { limit } from '../helpers/limits.js';
 
 const DATE = '2026-11-26'; // test input
 const PLANNED = `${DATE}T09:00:00.000Z`; // test input: a planning run's time (plan.createdAt)
@@ -72,7 +73,7 @@ const PKG = JSON.stringify({ name: '@acme/Web-App', version: '1.0.0', private: t
 const LOCK = JSON.stringify({ name: 'web-app', lockfileVersion: 3, requires: true, packages: {} }, null, 2) + '\n';
 const PRODUCT = '# Product (test input)\n\nA fixture product for the init tests.\n';
 const UNPINNED = /npx izzy-ds(?!@\d)/;
-const SLOW = 60_000; // these tests plan (and some apply) whole plans; six other workers load this machine
+const SLOW = limit(60_000); // these tests plan (and some apply) whole plans; six other workers load this machine
 
 const write = (root: string, rel: string, data: string) => {
   fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });

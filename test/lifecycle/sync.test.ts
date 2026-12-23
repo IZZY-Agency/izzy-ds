@@ -35,6 +35,7 @@ import { copyFixture } from '../helpers/tokens-fixture.js';
 import { git, isolateGit } from '../support/git.js';
 import { fakeIO } from '../support/repo.js';
 import { readTree } from './helpers/tree.js';
+import { limit } from '../helpers/limits.js';
 
 const HOME_URL = 'vendor/home'; // test input: where each consumer holds its copy of the fixture home
 const OWNER = '@octo-org/design-system'; // test input
@@ -160,7 +161,7 @@ const checkCtx = (root: string, config: Config) =>
   ({ root, config, registry: null, specs: [], tier: 'pr', scope: { all: true } }) as unknown as Parameters<typeof homeArtifactCheck.run>[0];
 const pathsOf = (steps: ApplyStep[], kind: ApplyStep['kind']) => steps.filter((s) => s.kind === kind).map((s) => ('path' in s ? s.path : ''));
 
-describe('izzy-ds sync', { timeout: 60_000 }, () => {
+describe('izzy-ds sync', { timeout: limit(60_000) }, () => {
   // Codex review A3-7 (cross item c/3): codeownersSteps' conflict for a CODEOWNERS the block would push to GitHub's 3 MB
   // limit reaches the plan through syncSteps and planSync, never a plan that silently drops the block
   it('plans a conflict, not the block, for a CODEOWNERS the block would push over 3,000,000 bytes', async () => {
@@ -701,7 +702,7 @@ describe('syncSteps', () => {
     await synced(c);
     fs.symlinkSync('../PRODUCT.md', path.join(c.root, HOME_DIR, 'specs/link.md'));
     await refuses(c, `${HOME_DIR}/specs/link.md`, 'symlink');
-  }, 60_000);
+  }, limit(60_000));
 });
 
 describe('parseHomeSpec', () => {
@@ -760,7 +761,7 @@ describe('listHomeTags', () => {
   });
 });
 
-describe('fetchHomeArtifact', { timeout: 60_000 }, () => {
+describe('fetchHomeArtifact', { timeout: limit(60_000) }, () => {
   it('allows each git call only the protocol it needs, puts -- before each URL, never checks out, and removes its scratch repository', async () => {
     const c = consumer();
     const calls: string[][] = [];
@@ -1042,7 +1043,7 @@ async function refuses(c: Consumer, ...needles: string[]): Promise<void> {
   expect(await readTree(c.root)).toEqual(before);
 }
 
-describe('hostile homes', { timeout: 60_000 }, () => {
+describe('hostile homes', { timeout: limit(60_000) }, () => {
   it('refuses a listed symlink', async () => {
     const link = 'button-real.md'; // test input: the link's target
     await refuses(hostileConsumer([{ path: 'specs/button.md', mode: '120000', bytes: link }], { 'specs/button.md': sha256(link) }), 'specs/button.md', 'symlink');
@@ -1120,7 +1121,7 @@ describe('hostile homes', { timeout: 60_000 }, () => {
 const scratchOf = (args: string[]) => args.find((a) => a.startsWith('--git-dir='))?.slice('--git-dir='.length);
 const KIB = 1024;
 
-describe('fetch bounds', { timeout: 60_000 }, () => {
+describe('fetch bounds', { timeout: limit(60_000) }, () => {
   it('has a 32 MiB total cap and a 10,000-file cap by default', () => {
     expect(MAX_HOME_TOTAL_BYTES).toBe(32 * 1024 * 1024);
     expect(MAX_HOME_FILES).toBe(10_000);

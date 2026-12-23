@@ -15,6 +15,7 @@ import { writeRepoFile } from '../support/repo.js';
 import { applyOpts, draft, dropFixture, fakeRunner, makeFixture, planned, selfReadsAsDead, stopAt, type Fixture } from './helpers/apply-fixture.js';
 import { readTree } from './helpers/tree.js';
 import { cliAt } from './helpers/printed.js';
+import { limit } from '../helpers/limits.js';
 
 // Task 3, round 2 (task-3-round2.md). Every repo, link, package, plan and lock below is a test input.
 let f: Fixture;
@@ -219,5 +220,5 @@ describe('M-5: one lock primitive for the apply lock and both record locks', () 
     } finally {
       undo();
     }
-  }, 30_000);
+  }, limit(30_000));
 });

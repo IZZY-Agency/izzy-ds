@@ -17,6 +17,7 @@ import { tempDir } from '../helpers/temp.js';
 import { writeRepoFile } from '../support/repo.js';
 import { FIXTURE_LOCKFILE, applyOpts, draft, dropFixture, makeFixture, planned, selfReadsAsDead, type Fixture } from './helpers/apply-fixture.js';
 import { cliAt } from './helpers/printed.js';
+import { limit } from '../helpers/limits.js';
 
 let f: Fixture;
 let undo: () => void;
@@ -24,12 +25,12 @@ beforeEach(async () => {
   f = await makeFixture({ 'package.json': '{ "name": "app", "version": "1.0.0" }\n' });
   f.root = realpathSync.native(f.root);
   undo = selfReadsAsDead();
-}, 60_000);
+}, limit(60_000));
 afterEach(async () => {
   undo();
   vi.unstubAllEnvs();
   await dropFixture(f);
-}, 60_000);
+}, limit(60_000));
 const posix = process.platform !== 'win32';
 const read = (rel: string) => readFileSync(path.join(f.root, ...rel.split('/')), 'utf8');
 const editA: ApplyStep = { kind: 'integrate', path: 'docs/a.md', before: 'a\n', after: 'a2\n', description: 'edit a' };
@@ -41,7 +42,7 @@ function recording(): { calls: Call[]; runner: CommandRunner } {
 }
 const failure = (p: Promise<unknown>) => p.then(() => null, (e: Error) => e.message);
 
-describe.skipIf(!posix)('R2-3, R3-1: a run step refused before its command starts', { timeout: 60_000 }, () => {
+describe.skipIf(!posix)('R2-3, R3-1: a run step refused before its command starts', { timeout: limit(60_000) }, () => {
   it("keeps the team's save of a later step's file; nothing is recorded as the command's", async () => {
     await writeRepoFile(f.root, 'docs/a.md', 'a\n');
     await writeRepoFile(f.root, 'docs/b.md', 'b\n');
@@ -84,7 +85,7 @@ describe.skipIf(!posix)('R2-3, R3-1: a run step refused before its command start
   });
 });
 
-describe.skipIf(!posix)('R2-5, R3-3, R3-5: the install target checked again by detection rules', { timeout: 60_000 }, () => {
+describe.skipIf(!posix)('R2-5, R3-3, R3-5: the install target checked again by detection rules', { timeout: limit(60_000) }, () => {
   const install: ApplyStep = { kind: 'run', command: ['npm', '--prefix', 'web', 'install'], description: 'install' };
   beforeEach(async () => {
     for (const dir of ['web', 'admin']) {

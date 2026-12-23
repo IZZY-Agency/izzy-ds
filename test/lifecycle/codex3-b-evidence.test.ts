@@ -14,6 +14,7 @@ import type { ApplyStep } from '../../src/lifecycle/plan/types.js';
 import { writeRepoFile } from '../support/repo.js';
 import { applyOpts, draft, dropFixture, fakeRunner, makeFixture, planned, selfReadsAsDead, stopAt, type Fixture } from './helpers/apply-fixture.js';
 import { cliAt } from './helpers/printed.js';
+import { limit } from '../helpers/limits.js';
 
 let f: Fixture;
 let undo: () => void;
@@ -21,11 +22,11 @@ beforeEach(async () => {
   f = await makeFixture({ 'package.json': '{ "name": "app", "version": "1.0.0" }\n' });
   f.root = realpathSync.native(f.root);
   undo = selfReadsAsDead();
-}, 60_000);
+}, limit(60_000));
 afterEach(async () => {
   undo();
   await dropFixture(f);
-}, 60_000);
+}, limit(60_000));
 const posix = process.platform !== 'win32';
 const at = (rel: string) => path.join(f.root, ...rel.split('/'));
 const read = (rel: string) => (existsSync(at(rel)) ? readFileSync(at(rel), 'utf8') : null);
@@ -41,7 +42,7 @@ const checkpointed = (op: string, a: readonly string[]) =>
   op === 'rename' && (a[1] ?? '').endsWith(path.join('.izzy-ds', 'progress.json')) && !(existsSync(a[0]!) && readFileSync(a[0]!, 'utf8').includes('"writing"'));
 const progress = (digest: string) => JSON.parse(read(backupPath(digest, '.izzy-ds/progress.json'))!).done as number;
 
-describe.skipIf(!posix)('S1-6, S2-5, S3-5, S4-4: an install that rewrote its lockfile, stopped after its checkpoint', { timeout: 60_000 }, () => {
+describe.skipIf(!posix)('S1-6, S2-5, S3-5, S4-4: an install that rewrote its lockfile, stopped after its checkpoint', { timeout: limit(60_000) }, () => {
   const installer = () => fakeRunner(async () => (writeFileSync(at('package-lock.json'), INSTALLED), 0));
 
   it('stopped before the next step: the resume accepts the lockfile the install left and never runs it again', async () => {
@@ -85,7 +86,7 @@ describe.skipIf(!posix)('S1-6, S2-5, S3-5, S4-4: an install that rewrote its loc
   });
 });
 
-describe.skipIf(!posix)("S2-2: a later step's planned result is no evidence the apply wrote it", { timeout: 60_000 }, () => {
+describe.skipIf(!posix)("S2-2: a later step's planned result is no evidence the apply wrote it", { timeout: limit(60_000) }, () => {
   it("in the process that applied: the team's save of step 3's own planned bytes stays", async () => {
     await writeRepoFile(f.root, 'docs/a.md', 'a\n');
     await writeRepoFile(f.root, 'docs/b.md', 'b\n');

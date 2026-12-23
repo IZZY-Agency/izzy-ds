@@ -16,6 +16,7 @@ import { pendingRecordPath } from '../../src/lifecycle/user-dir.js';
 import { writeRepoFile } from '../support/repo.js';
 import { applyOpts, draft, dropFixture, makeFixture, planned, selfReadsAsDead, type Fixture } from './helpers/apply-fixture.js';
 import { cliAt } from './helpers/printed.js';
+import { limit } from '../helpers/limits.js';
 
 let f: Fixture;
 let undo: () => void;
@@ -23,11 +24,11 @@ beforeEach(async () => {
   f = await makeFixture();
   f.root = realpathSync.native(f.root);
   undo = selfReadsAsDead();
-}, 60_000);
+}, limit(60_000));
 afterEach(async () => {
   undo();
   await dropFixture(f);
-}, 60_000);
+}, limit(60_000));
 const editA: ApplyStep = { kind: 'integrate', path: 'docs/a.md', before: 'a\n', after: 'A\n', description: 'change a' };
 const editB: ApplyStep = { kind: 'integrate', path: 'docs/b.md', before: 'b\n', after: 'B\n', description: 'change b' };
 const read = (rel: string) => readFileSync(path.join(f.root, ...rel.split('/')), 'utf8');
@@ -63,7 +64,7 @@ async function finishedBeforeCleanUp(legacy: boolean): Promise<Plan> {
 }
 const staging = (plan: Plan) => path.join(f.root, ...stagingDir(plan.digest).split('/'));
 
-describe.skipIf(process.platform === 'win32')('R2-8: an older record whose apply the journal lists as applied', { timeout: 60_000 }, () => {
+describe.skipIf(process.platform === 'win32')('R2-8: an older record whose apply the journal lists as applied', { timeout: limit(60_000) }, () => {
   it('--rollback keeps the copies and the applied files, naming both ways on', async () => {
     const plan = await finishedBeforeCleanUp(true);
     const said = await rollbackPending(f.root, f.env).then(() => 'finished', (e: Error) => e.message);

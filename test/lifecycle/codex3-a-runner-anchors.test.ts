@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createRunner } from '../../src/lifecycle/plan/run.js';
 import { git, isolateGit } from '../support/git.js';
 import { tempDir } from '../helpers/temp.js';
+import { limit } from '../helpers/limits.js';
 
 beforeEach(() => isolateGit());
 afterEach(() => vi.unstubAllEnvs());
@@ -56,7 +57,7 @@ const LAYOUTS: [string, (base: string) => { project: string; enclosing: string }
   }],
 ];
 
-describe.skipIf(process.platform === 'win32')('no program from a checkout that holds the repo (S1-5)', { timeout: 60_000 }, () => {
+describe.skipIf(process.platform === 'win32')('no program from a checkout that holds the repo (S1-5)', { timeout: limit(60_000) }, () => {
   for (const [name, layout] of LAYOUTS) {
     it(`${name}: the program outside every checkout runs`, async () => {
       const base = realpathSync.native(tempDir('izzy-ds-c3a-anchor-'));

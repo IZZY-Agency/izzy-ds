@@ -10,6 +10,7 @@ import { applyPlan, tempNameFor } from '../../src/lifecycle/plan/apply.js';
 import { JOURNAL_PATH, backupPath, loadJournal } from '../../src/lifecycle/plan/journal.js';
 import type { ApplyStep } from '../../src/lifecycle/plan/types.js';
 import { applyOpts, draft, dropFixture, fakeRunner, makeFixture, planned, selfReadsAsDead, stopAt, type Fixture } from './helpers/apply-fixture.js';
+import { limit } from '../helpers/limits.js';
 
 let f: Fixture;
 let undo: () => void;
@@ -41,7 +42,7 @@ describe('the per-step checkpoint (A2-14)', () => {
     expect([small, await journalWrites(200)]).toEqual([2, 2]);
   });
 
-  it('a stop after some steps: the progress file counts them, the journal lists none, and the resume finishes', { timeout: 60_000 }, async () => {
+  it('a stop after some steps: the progress file counts them, the journal lists none, and the resume finishes', { timeout: limit(60_000) }, async () => {
     const plan = await planned(f, draft('init', creates(10)));
     const progress = path.join(f.root, ...backupPath(plan.digest, '.izzy-ds/progress.json').split('/'));
     // stopped right before step 6 writes its file

@@ -39,13 +39,14 @@ import { iosInstallSteps } from '../../src/adapters/ios/install/steps.js';
 import { swiftlintConfigYaml } from '../../src/adapters/ios/source/swiftlint-config.js';
 import type { Adapter } from '../../src/core/adapter.js';
 import { deps as iosDeps, fakePkg, tools } from '../adapters/ios/source/support.js';
+import { limit } from '../helpers/limits.js';
 
 const DATE = '2026-10-26'; // fakeIO's today()
 const NOW = `${DATE}T09:00:00.000Z`; // test input: a planning run's time
 const REASON = 'Sergey: emulator job flaky this week'; // test input
 const VERSION = kitVersion();
 const UNPINNED = /npx izzy-ds(?!@\d)/;
-const SLOW = 60_000; // six other workers load this machine
+const SLOW = limit(60_000); // six other workers load this machine
 // test inputs: a package.json, an npm lockfile and a PRODUCT.md
 const PKG = JSON.stringify({ name: 'adopt-fixture', version: '1.0.0', private: true }, null, 2) + '\n';
 const LOCK = JSON.stringify({ name: 'adopt-fixture', lockfileVersion: 3, requires: true, packages: {} }, null, 2) + '\n';
@@ -828,7 +829,7 @@ describe('the scan of an Android project starts no check and no build', () => {
     expect(Object.keys(after).filter((k) => !(k in before)).filter((k) => !k.endsWith('/'))).toEqual(['.izzy-ds/adoption-report.md']);
     for (const [k, v] of Object.entries(before)) expect(after[k], k).toBe(v);
     expect(fs.existsSync(mark)).toBe(false);
-  }, 30_000);
+  }, limit(30_000));
 });
 
 describe('what --baseline and --level run (issue #172)', () => {
