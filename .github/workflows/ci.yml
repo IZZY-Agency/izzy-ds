@@ -190,6 +190,10 @@ jobs:
       # without this platform the kit's tests are skipped and Gradle succeeds (KitFixtureTest.kt, needsAndroidSdk)
       - name: the Android SDK has the platform the kit's tests build against
         run: |
+          if [ ! -d "${ANDROID_HOME:-}" ]; then
+            echo "::error::ANDROID_HOME names no folder (${ANDROID_HOME:-unset or empty}), so every Gradle build of the kit's tests would be skipped"
+            exit 1
+          fi
           for jar in "$ANDROID_HOME"/platforms/android-37/android.jar "$ANDROID_HOME"/platforms/android-37.*/android.jar; do
             if [ -f "$jar" ]; then exit 0; fi
           done

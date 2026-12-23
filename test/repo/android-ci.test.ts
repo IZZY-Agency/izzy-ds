@@ -83,21 +83,30 @@ describe("ci.yml's android-native job", () => {
   it.skipIf(process.platform === 'win32')("fails, right before the kit's tests, without the SDK platform they need", () => {
     const need = /^\s*const val COMPILE_SDK = (\d+)$/m.exec(readFileSync(KIT_FIXTURE_TEST, 'utf8'))?.[1];
     expect(need).toMatch(/^\d+$/);
-    const check = (folders: string[] | null) => {
+    const run = (home: Record<string, string>) => spawnSync('bash', ['-e', '-c', sdkCheck?.run ?? 'exit 99'], { encoding: 'utf8', env: { PATH: process.env.PATH, ...home } });
+    const check = (folders: string[]) => {
       const sdk = path.join(tempDir('izzy-ds-sdk-'), 'sdk');
-      for (const f of folders ?? []) {
+      mkdirSync(sdk);
+      for (const f of folders) {
         mkdirSync(path.join(sdk, 'platforms', f), { recursive: true });
         writeFileSync(path.join(sdk, 'platforms', f, 'android.jar'), ''); // test input
       }
-      const env = { PATH: process.env.PATH, ...(folders === null ? {} : { ANDROID_HOME: sdk }) };
-      return spawnSync('bash', ['-e', '-c', sdkCheck?.run ?? 'exit 99'], { encoding: 'utf8', env });
+      return run({ ANDROID_HOME: sdk });
     };
     expect(check([`android-${need}.0`]).status).toBe(0);
     expect(check([`android-${need}`]).status).toBe(0);
-    for (const without of [null, [], ['android-36'], [`android-${need}0`]]) {
+    for (const without of [[], ['android-36'], [`android-${need}0`]]) {
       const r = check(without);
       expect(r.status, String(without)).toBe(1);
       expect(r.stdout).toMatch(/^::error::.*platform \d+/m);
+    }
+    // unset or empty, the path would start at the root of the disk; the kit's tests skip on each of these
+    const file = path.join(tempDir('izzy-ds-sdk-'), 'file');
+    writeFileSync(file, ''); // test input
+    for (const home of [null, '', `${file}-missing`, file]) {
+      const r = run(home === null ? {} : { ANDROID_HOME: home });
+      expect(r.status, String(home)).toBe(1);
+      expect(r.stdout).toMatch(/^::error::ANDROID_HOME names no folder/m);
     }
   });
 

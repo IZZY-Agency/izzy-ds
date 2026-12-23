@@ -12,6 +12,7 @@ import { copyFileSync, mkdirSync, readFileSync, realpathSync, rmSync } from 'nod
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { rulesJarPath, type Engine } from '../../src/adapters/android/tools.js';
+import { androidPayload } from '../helpers/android-payload.js';
 import { tempDir } from '../helpers/temp.js';
 
 const SOURCE = path.resolve(import.meta.dirname, '../..');
@@ -60,6 +61,7 @@ describe.runIf(ON_REQUEST && (process.env.JAVA_HOME ?? '') !== '')('scripts/buil
   });
 
   it('gives the same JAR bytes from two builds and from a checkout at another path', async () => {
+    const payload = androidPayload(process.env); // first: a wrong value stops here, not after three builds
     const a = checkout();
     const b = checkout();
     made.push(a, b);
@@ -70,7 +72,7 @@ describe.runIf(ON_REQUEST && (process.env.JAVA_HOME ?? '') !== '')('scripts/buil
     expect(second).toEqual(first);
     expect(elsewhere).toEqual(first);
     // ci.yml's android-native job: these are also the bytes it unpacked, as native-dist/manifest.json verifies them
-    if (process.env.IZZY_DS_ANDROID_PAYLOAD === '1') {
+    if (payload) {
       const shipped = async (e: Engine) => createHash('sha256').update(readFileSync(await rulesJarPath(e))).digest('hex');
       expect({ v1: await shipped('v1'), v2: await shipped('v2') }).toEqual(first);
     }
