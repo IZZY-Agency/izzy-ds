@@ -157,9 +157,11 @@ jobs:
   # The iOS pieces (Plan 5 Task 14), on the Mac image that has Xcode 27.0 and its simulator; every job names that Xcode,
   # because the image's default is a newer one. test/repo/ios-ci.test.ts holds these jobs to the adapter's constants.
   # The checker leaves its job as a tar: a zipped artifact would drop its executable bit. Limits: half as much again as
-  # the slowest run. For ios-testkit that is 481 s. The green runs of the other two would give 19 and 24 minutes, but one
-  # machine built an architecture in 514 s where others took 270 to 309: there ios-checker needs about 19 minutes by itself
-  # (so 30), and macos-suites up to its own build test's deadline of 26 (so 40). All measured on 2026-12-23.
+  # the slowest run. For ios-testkit that is 481 s (run 51439782528). The green runs of the other two would give 19 and 24
+  # minutes, but in run 51387932315 one machine built one architecture in 514 s, where others took 270 to 309: there
+  # ios-checker needs about 19 minutes by itself (so 30), and macos-suites up to its own build test's deadline of 26 (so
+  # 40). All of 2026-12-23, on image 20261216.0451, which a booted simulator overloads: they are measured again when that
+  # image is fixed (#192).
   ios-checker:
     needs: [mac-jobs]
     if: ${{ !cancelled() && needs.mac-jobs.outputs.ios-checker != 'false' }}
