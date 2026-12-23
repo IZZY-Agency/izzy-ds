@@ -8,7 +8,8 @@ import { shellWord } from '../../../lifecycle/shell.js';
 import { catalogResolveCommand } from '../catalog/gate.js';
 import type { IosOptions } from '../options.js';
 import { IosInstallError } from './error.js';
-import { FAILED_SNAPSHOTS_DIR } from '../rendered/run-rendered.js';
+import { FAILED_SNAPSHOTS_DIR, STAGE_TOOLS_MINUTES } from '../rendered/run-rendered.js';
+import { SOURCE_TOOL_TIMEOUT_MS } from '../source/checker.js';
 import { SWIFTLINT_VERSION } from '../source/swiftlint.js';
 import { IZZY_SWIFTLINT_RULES } from '../source/swiftlint-config.js';
 import { PINNED_DEVELOPER_DIR } from '../toolchain.js';
@@ -83,23 +84,60 @@ function checkWorkflowWords(options: Pick<IosOptions, 'project' | 'workspace' | 
   }
 }
 
+/** The check's report, check/run.ts LAST_REPORT_PATH, which the CI job uploads beside the pictures. */
+const REPORT = '.izzy-ds/cache/last-report.json';
+
 /**
- * The step after the check: when it failed, uploads the actual image of each failed snapshot from where the rendered
- * stage publishes them, laid out as the reference folder is. The folder is under `.izzy-ds`, which upload-artifact
- * leaves out as hidden unless told; a check that failed on anything else has no images, which is no error.
+ * The check. First it removes what the upload takes, so that nothing of an earlier attempt or a restored cache can go up
+ * under this one's name; when that fails, the step ends there. Then the step ends with the check's status, and calls for
+ * the upload only when the check ran to its end and failed: status 1 (findings) or 2 (a unit ended in an error) with a
+ * report. A config error and a crash have status 2 too, but end before the report is written (check/run.ts). A CLI that
+ * is missing or can't run gives 127 or 126, or 1 from macOS's own bash under GitHub's -e, and leaves no report either.
  */
-function uploadFailedSnapshots(): Record<string, unknown> {
-  return {
-    name: "Upload the failed snapshots' actual images",
-    if: "failure() && steps.check.outcome == 'failure'",
-    uses: ACTION_PINS.uploadArtifact.uses,
-    with: {
-      name: 'izzy-ds-ios-failed-snapshots',
-      path: FAILED_SNAPSHOTS_DIR,
-      'include-hidden-files': true,
-      'if-no-files-found': 'ignore',
-    },
-  };
+const checkScript = (check: string) => [
+  `rm -rf ${FAILED_SNAPSHOTS_DIR} ${REPORT} || exit $?`,
+  `${check} || {`,
+  '  status=$?',
+  `  case $status in 1|2) if [ -f ${REPORT} ]; then echo 'failed=true' >> "$GITHUB_OUTPUT"; fi ;; esac`,
+  '  exit $status',
+  '}',
+  '',
+].join('\n');
+
+/**
+ * The step after the check: when the check ran to its end and failed (the output its step sets), uploads the actual image
+ * of each failed snapshot, from where the rendered stage publishes them, and the report. A check that failed on anything
+ * else has no images; the report goes up alone.
+ */
+const UPLOAD_STEP = {
+  name: "Upload the failed check's pictures and report",
+  if: "failure() && steps.check.outputs.failed == 'true'",
+  uses: ACTION_PINS.uploadArtifact.uses,
+  with: {
+    // by attempt: a job that is run again and uploads nothing leaves no name that an earlier attempt's pictures answer to
+    name: 'izzy-ds-ios-failed-${{ github.run_attempt }}',
+    path: `${FAILED_SNAPSHOTS_DIR}/**/*.png\n${REPORT}\n`,
+    // by default the action skips every file below a folder that starts with a dot, and .izzy-ds is one
+    'include-hidden-files': true,
+  },
+};
+
+// Around the check: the checkout, Node, the project's install and the two resolve steps have no deadline of their own
+// (together under 2 minutes for the example on GitHub's Mac, 2026-12-23), and the upload comes last.
+const SETUP_MINUTES = 15;
+const UPLOAD_MINUTES = 5;
+// The checker runs for the specs and for the sources, SwiftLint once for each 200 files (two such runs are counted).
+const SOURCE_TOOLS_MINUTES = 4 * (SOURCE_TOOL_TIMEOUT_MS / 60_000);
+
+/**
+ * The job's limit: room for every deadline of the check. GitHub ends a job at its limit with nothing uploaded, so the
+ * check must meet its own deadlines first: then it writes its report, partial results included, and the upload runs. The
+ * builds are each catalog build, its catalog's sync (which has a build's deadline), the app and the tokens package. Not
+ * counted: further catalogs of one build and SwiftLint runs past the second, which take seconds.
+ */
+function jobMinutes({ timeouts, catalogBuilds }: Pick<IosOptions, 'timeouts' | 'catalogBuilds'>): number {
+  const builds = 2 * catalogBuilds.length + 2;
+  return SETUP_MINUTES + SOURCE_TOOLS_MINUTES + builds * timeouts.buildMinutes + STAGE_TOOLS_MINUTES + timeouts.testMinutes + UPLOAD_MINUTES;
 }
 
 /**
@@ -107,13 +145,12 @@ function uploadFailedSnapshots(): Record<string, unknown> {
  * nightly), after Plan 3's install steps for the project's own package manager. Before the check it resolves the
  * SwiftLint tools package and checks out the app's pinned packages where the String Catalog gate builds from: the gate
  * never fetches, and a CI checkout has no cache (#147). After a failed check it uploads the failed snapshots' actual
- * images. The job's timeout covers one check run.
+ * images and the report. The job's limit is longer than all the deadlines of one check run (jobMinutes).
  */
 export function iosWorkflowYaml(
   pm: PackageManager, packageDir: string, options: Pick<IosOptions, 'timeouts' | 'project' | 'workspace' | 'catalogBuilds'>,
 ): string {
   checkWorkflowWords(options);
-  const { timeouts } = options;
   const install = ciInstallSteps(pm, packageDir); // checks packageDir as the core workflow does
   const cli = shellWord(packageDir === '.' ? './node_modules/.bin/izzy-ds' : `./${packageDir}/node_modules/.bin/izzy-ds`);
   const workflow = {
@@ -124,15 +161,15 @@ export function iosWorkflowYaml(
     jobs: {
       ios: {
         'runs-on': 'xcode-27',
-        'timeout-minutes': timeouts.buildMinutes + timeouts.testMinutes,
+        'timeout-minutes': jobMinutes(options),
         env: { DEVELOPER_DIR: PINNED_DEVELOPER_DIR },
         steps: [
           { uses: ACTION_PINS.checkout.uses, with: { 'persist-credentials': false } },
           ...install,
           { name: 'Resolve the pinned SwiftLint (izzy-ds tools package)', run: `swift package --package-path ${TOOLS_PACKAGE_DIR} resolve` },
           { name: "Check out the app's pinned Swift packages for the String Catalog check", run: catalogResolveCommand(options, { pinnedOnly: true }) },
-          { id: 'check', run: `${cli} check --tier ${TIER} --platform ios` },
-          uploadFailedSnapshots(),
+          { id: 'check', run: checkScript(`${cli} check --tier ${TIER} --platform ios`) },
+          UPLOAD_STEP,
         ],
       },
     },

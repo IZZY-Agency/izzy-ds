@@ -1,18 +1,24 @@
 // The texts the iOS install steps create (Plan 5 Task 10 steps 2, 4, 6 and 8).
-import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
 import {
   galleryStatesSwift, iosWorkflowYaml, IOS_WORKFLOW_PATH, projectSwiftlintYaml, toolsPackageSwift,
 } from '../../../../src/adapters/ios/install/templates.js';
 import { catalogResolveCommand } from '../../../../src/adapters/ios/catalog/gate.js';
-import { iosOptionsSchema } from '../../../../src/adapters/ios/options.js';
+import { iosOptionsSchema, type IosOptions } from '../../../../src/adapters/ios/options.js';
+import { FAILED_SNAPSHOTS_DIR, STAGE_TOOLS_MINUTES } from '../../../../src/adapters/ios/rendered/run-rendered.js';
+import { SOURCE_TOOL_TIMEOUT_MS } from '../../../../src/adapters/ios/source/checker.js';
 import { IZZY_SWIFTLINT_RULES } from '../../../../src/adapters/ios/source/swiftlint-config.js';
 import { PINNED_DEVELOPER_DIR } from '../../../../src/adapters/ios/toolchain.js';
+import { LAST_REPORT_PATH } from '../../../../src/check/run.js';
 import { workflowHygieneProblems } from '../../../../src/lifecycle/ci/hygiene.js';
 import { ACTION_PINS } from '../../../../src/lifecycle/ci/pins.js';
 import { ciInstallSteps } from '../../../../src/lifecycle/ci/workflow.js';
 import type { PackageManager } from '../../../../src/core/seams.js';
+import { tempDir } from '../../../helpers/temp.js';
 
 type Obj = Record<string, unknown>;
 const TIMEOUTS = { buildMinutes: 20, testMinutes: 60 };
@@ -25,6 +31,11 @@ const CI_CATALOG_RESOLVE = `${CATALOG_RESOLVE} -onlyUsePackageVersionsFromResolv
 // #149 review 9: each resolve step says what it is for
 const TOOLS_STEP = { name: 'Resolve the pinned SwiftLint (izzy-ds tools package)', run: 'swift package --package-path .izzy-ds/ios/tools resolve' };
 const CATALOG_STEP = { name: "Check out the app's pinned Swift packages for the String Catalog check", run: CI_CATALOG_RESOLVE };
+
+function exampleOptions(): IosOptions {
+  const { platforms } = JSON.parse(readFileSync('examples/izzy/.izzy-ds/config.json', 'utf8')) as { platforms: { ios: { options: unknown } } };
+  return iosOptionsSchema.parse(platforms.ios.options);
+}
 
 describe('toolsPackageSwift', () => {
   it("equals Task 5's test input, without the fixture's own test-input comment lines", () => {
@@ -72,7 +83,6 @@ describe('iosWorkflowYaml', () => {
     expect(doc.on).toEqual({ pull_request: null, push: { branches: ['main'] } });
     expect(doc.permissions).toEqual({ contents: 'read' });
     expect(doc.jobs.ios['runs-on']).toBe('xcode-27');
-    expect(doc.jobs.ios['timeout-minutes']).toBe(80);
     expect(doc.jobs.ios.env).toEqual({ DEVELOPER_DIR: PINNED_DEVELOPER_DIR });
     expect(steps(text)[0]).toEqual({ uses: ACTION_PINS.checkout.uses, with: { 'persist-credentials': false } });
     expect(text).toContain(`uses: ${ACTION_PINS.checkout.uses} # ${ACTION_PINS.checkout.tag}\n`);
@@ -88,17 +98,25 @@ describe('iosWorkflowYaml', () => {
       expect(after.slice(install.length)).toEqual([
         TOOLS_STEP,
         CATALOG_STEP,
-        { id: 'check', run: "./node_modules/.bin/izzy-ds check --tier ${{ github.event_name == 'pull_request' && 'pr' || 'nightly' }} --platform ios" },
-        // a failed run's pictures, where the rendered stage publishes them; the folder is hidden and git ignores it
         {
-          name: "Upload the failed snapshots' actual images",
-          if: "failure() && steps.check.outcome == 'failure'",
+          id: 'check',
+          run: 'rm -rf .izzy-ds/cache/ios/run/failed-snapshots .izzy-ds/cache/last-report.json || exit $?\n'
+            + "./node_modules/.bin/izzy-ds check --tier ${{ github.event_name == 'pull_request' && 'pr' || 'nightly' }} --platform ios || {\n"
+            + '  status=$?\n'
+            + '  case $status in 1|2) if [ -f .izzy-ds/cache/last-report.json ]; then echo \'failed=true\' >> "$GITHUB_OUTPUT"; fi ;; esac\n'
+            + '  exit $status\n'
+            + '}\n',
+        },
+        {
+          name: "Upload the failed check's pictures and report",
+          if: "failure() && steps.check.outputs.failed == 'true'",
           uses: ACTION_PINS.uploadArtifact.uses,
           with: {
-            name: 'izzy-ds-ios-failed-snapshots',
-            path: '.izzy-ds/cache/ios/run/failed-snapshots',
+            // an attempt that uploads nothing leaves no name an earlier attempt's pictures could be taken for
+            name: 'izzy-ds-ios-failed-${{ github.run_attempt }}',
+            path: '.izzy-ds/cache/ios/run/failed-snapshots/**/*.png\n.izzy-ds/cache/last-report.json\n',
+            // the action skips every file below a folder that starts with a dot, and .izzy-ds is one
             'include-hidden-files': true,
-            'if-no-files-found': 'ignore',
           },
         },
       ]);
@@ -108,10 +126,80 @@ describe('iosWorkflowYaml', () => {
     });
   }
 
+  it('uploads from where the rendered stage and the check write', () => {
+    const { path: paths } = steps(iosWorkflowYaml('npm', '.', OPTIONS)).at(-1)!.with as { path: string };
+    expect(paths.trim().split('\n')).toEqual([`${FAILED_SNAPSHOTS_DIR}/**/*.png`, LAST_REPORT_PATH]);
+  });
+
+  // The step as GitHub runs it on a Mac (`bash -e`). A stand-in for the CLI ends with each status, after writing a report
+  // or not, as the check does when it ran to its end or stopped before (test inputs).
+  describe.skipIf(process.platform === 'win32')('the check step', () => {
+    const PICTURE = `${FAILED_SNAPSHOTS_DIR}/Button/default.old.png`;
+    const runStep = (cli: { text: string; mode?: number } | null, tools: Record<string, string> = {}) => {
+      const root = tempDir('izzy-ios-step-');
+      const put = (rel: string, text: string, mode = 0o644) => {
+        mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
+        writeFileSync(path.join(root, rel), text, { mode });
+      };
+      if (cli) put('node_modules/.bin/izzy-ds', `#!/bin/sh\n${cli.text}\n`, cli.mode ?? 0o755);
+      for (const [name, text] of Object.entries(tools)) put(`tools/${name}`, `#!/bin/sh\n${text}\n`, 0o755);
+      put('output', '');
+      put(PICTURE, 'of an earlier attempt');
+      put(LAST_REPORT_PATH, 'of an earlier attempt');
+      const script = String(steps(iosWorkflowYaml('npm', '.', OPTIONS)).find((s) => s.id === 'check')!.run).replace(/\$\{\{.*?\}\}/, 'pr');
+      const run = spawnSync('bash', ['-e', '-c', script], { cwd: root, encoding: 'utf8', env: { ...process.env, PATH: `${path.join(root, 'tools')}:${process.env.PATH}`, GITHUB_OUTPUT: path.join(root, 'output') } });
+      const there = (rel: string) => existsSync(path.join(root, rel));
+      return { status: run.status, output: readFileSync(path.join(root, 'output'), 'utf8'), picture: there(PICTURE), report: there(LAST_REPORT_PATH) };
+    };
+    const FAILED = 'failed=true\n';
+    const wrote = `echo '{}' > ${LAST_REPORT_PATH}; `;
+
+    it.each([
+      ['findings', 1, true, FAILED],
+      ['units that ended in an error', 2, true, FAILED],
+      // the CLI's status 2 is a config error's and a crash's too: they end before the report is written
+      ['a config error', 2, false, ''],
+      ['no finding', 0, true, ''],
+      ['a status the CLI does not have', 3, true, ''],
+      ['a signal', 137, true, ''],
+    ] as const)('%s, status %i: the step ends with it, and calls for the upload only when the check ran and failed', (_what, status, report, output) => {
+      expect(runStep({ text: `${report ? wrote : ''}exit ${status}` })).toEqual({ status, output, picture: false, report });
+    });
+    it('a CLI that is missing or cannot run calls for no upload, and nothing of an earlier attempt is left', () => {
+      // 127, but 1 from macOS's bash 3.2 under -e (seen 2026-12-24): then only the missing report tells it from findings
+      for (const [cli, statuses] of [[null, [127, 1]], [{ text: 'exit 1', mode: 0o644 }, [126, 1]]] as const) {
+        const { status, ...rest } = runStep(cli);
+        expect(statuses).toContain(status);
+        expect(rest).toEqual({ output: '', picture: false, report: false });
+      }
+    });
+    it('files of an earlier attempt that cannot be removed end the step before the check, with no upload', () => {
+      const { status, output } = runStep({ text: `${wrote}exit 1` }, { rm: 'exit 7' });
+      expect({ status, output }).toEqual({ status: 7, output: '' });
+    });
+  });
+
+  // GitHub stops a job at its limit with no upload, so every deadline of the check fires before: what the job does first,
+  // the source stage's tools, every build (a catalog's build and its sync have one deadline each), the rendered stage's own tools (run-rendered.test.ts holds that number to a
+  // whole run), the runner, and the upload.
+  it.each([
+    ['one catalog build', OPTIONS],
+    ['two catalog builds', { ...OPTIONS, workspace: 'ios/App.xcworkspace', catalogBuilds: [OPTIONS.catalogBuilds[0]!, { scheme: 'Kit', destination: 'generic/platform=iOS Simulator' }] }],
+    ['no catalog build', { ...OPTIONS, catalogBuilds: [] }],
+    ['a long runner', { ...OPTIONS, timeouts: { buildMinutes: 5, testMinutes: 200 } }],
+    ["the example's options", exampleOptions()],
+  ])("the job's limit leaves room for every deadline of the check: %s", (_name, options) => {
+    const { buildMinutes, testMinutes } = options.timeouts;
+    const limit = (parse(iosWorkflowYaml('npm', '.', options)) as { jobs: { ios: Obj } }).jobs.ios['timeout-minutes'];
+    const SETUP = 15;
+    const SOURCE = 4 * (SOURCE_TOOL_TIMEOUT_MS / 60_000); // the checker for the specs and the sources, SwiftLint, and one more
+    const UPLOAD = 5;
+    expect(limit).toBe(SETUP + SOURCE + (2 * options.catalogBuilds.length + 2) * buildMinutes + STAGE_TOOLS_MINUTES + testMinutes + UPLOAD);
+  });
+
   // test/examples/ios-example.e2e.test.ts compares every kit file, but only on a Mac; this one runs everywhere
   it("the example's committed workflow is the one written for its config", () => {
-    const { platforms } = JSON.parse(readFileSync('examples/izzy/.izzy-ds/config.json', 'utf8')) as { platforms: { ios: { options: unknown } } };
-    expect(readFileSync(`examples/izzy/${IOS_WORKFLOW_PATH}`, 'utf8')).toBe(iosWorkflowYaml('npm', 'web', iosOptionsSchema.parse(platforms.ios.options)));
+    expect(readFileSync(`examples/izzy/${IOS_WORKFLOW_PATH}`, 'utf8')).toBe(iosWorkflowYaml('npm', 'web', exampleOptions()));
   });
 
   it("packageDir 'web': installs there, resolves from the root and runs the package's izzy-ds", () => {
@@ -123,7 +211,7 @@ describe('iosWorkflowYaml', () => {
     const [swift, catalog, check] = after.slice(install.length);
     expect(swift).toEqual(TOOLS_STEP);
     expect(catalog).toEqual(CATALOG_STEP);
-    expect(String(check!.run)).toMatch(/^\.\/web\/node_modules\/\.bin\/izzy-ds check .*--platform ios$/);
+    expect(String(check!.run)).toMatch(/\n\.\/web\/node_modules\/\.bin\/izzy-ds check .*--platform ios \|\| \{\n/);
     expect(check).not.toHaveProperty('working-directory');
     expect(workflowHygieneProblems(text)).toEqual([]);
   });

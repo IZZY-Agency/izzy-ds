@@ -8,7 +8,7 @@ import type { ExecOptions, ExecResult } from '../../../../src/adapters/ios/exec.
 import type { IosOptions } from '../../../../src/adapters/ios/options.js';
 import { configKey, snapshotRelativePath } from '../../../../src/adapters/ios/rendered/matrix.js';
 import type { RunPlan, UnitReport } from '../../../../src/adapters/ios/rendered/run-plan.js';
-import { PUBLISHED_DIR, RUNS_DIR, runIosRendered } from '../../../../src/adapters/ios/rendered/run-rendered.js';
+import { PUBLISHED_DIR, RUNS_DIR, runIosRendered, STAGE_TOOLS_MINUTES } from '../../../../src/adapters/ios/rendered/run-rendered.js';
 import { parseRenderedUnitId } from '../../../../src/check/units.js';
 import type { AdapterContext } from '../../../../src/core/adapter.js';
 import type { CheckScope, Spec } from '../../../../src/core/seams.js';
@@ -176,6 +176,15 @@ describe('runIosRendered', () => {
     // 2 spec states × 9 configs + the screen's 1 state × 9, two units each, plus the tokens test
     expect(r).toHaveLength(2 * 27 + 1);
     expect(outcome(r, 'ios:rendered:tokens-test')!.outcome).toBe('pass');
+  });
+
+  // the CI job's limit is made of these (install/templates.ts), so that they all fire before GitHub stops the job
+  it("STAGE_TOOLS_MINUTES is the sum of a whole run's deadlines, without the two builds and the runner", async () => {
+    const t = await setup();
+    await t.run();
+    const minutes = t.calls.reduce((sum, c) => sum + c.opts.timeoutMs / 60_000, 0);
+    const { buildMinutes, testMinutes } = t.ctx.options.timeouts;
+    expect(STAGE_TOOLS_MINUTES).toBe(minutes - 2 * buildMinutes - testMinutes);
   });
 
   it('with the simulator already Booted: no boot, no bootstatus, no shutdown', async () => {
@@ -626,6 +635,34 @@ describe('runIosRendered', () => {
     expect(readFileSync(path.join(t.root, PUBLISHED_DIR, 'failed-snapshots', rel), 'utf8')).toBe('test input: png bytes');
     const timings = JSON.parse(readFileSync(path.join(t.root, PUBLISHED_DIR, 'timings.json'), 'utf8')) as Record<string, number>;
     expect(Object.keys(timings)).toEqual(['buildSeconds', 'testSeconds']);
+  });
+
+  // Whatever ends the run, a picture there afterwards is this run's: the CI job uploads them when the check failed.
+  it.each([
+    ['no gallery entries', { gallery: [] }],
+    ['no runner project', { noRunner: true }],
+    ['no appearance to render', { appearances: ['light-high-contrast'] }],
+    ['another Xcode in CI', { xcode: '27.1', env: { CI: 'true' } }],
+  ] as [string, Setup][])('an earlier run\'s failed-snapshot image is gone when the run ends early: %s', async (_name, s) => {
+    const t = await setup(s);
+    const old = path.join(t.root, PUBLISHED_DIR, 'failed-snapshots/Button/default.old.png');
+    mkdirSync(path.dirname(old), { recursive: true });
+    writeFileSync(old, 'test input');
+    await t.run();
+    expect(existsSync(old)).toBe(false);
+  });
+  it.each(['a link', 'a file'])('a published folder that is %s is refused also when the run ends early, and nothing is deleted behind it', async (what) => {
+    const t = await setup({ gallery: [] });
+    const kept = path.join(t.root, 'kept/failed-snapshots/old.png');
+    mkdirSync(path.dirname(kept), { recursive: true });
+    writeFileSync(kept, 'test input');
+    mkdirSync(path.join(t.root, path.dirname(PUBLISHED_DIR)), { recursive: true });
+    if (what === 'a link') symlinkSync(path.join(t.root, 'kept'), path.join(t.root, PUBLISHED_DIR));
+    else writeFileSync(path.join(t.root, PUBLISHED_DIR), 'test input');
+    const r = await t.run();
+    expect(outcome(r, 'ios:rendered:run')).toMatchObject({ outcome: 'error', detail: expect.stringContaining(`${PUBLISHED_DIR} is ${what === 'a link' ? 'a link' : 'not a folder'}`) });
+    expect(outcome(r, 'ios:rendered:gallery')!.outcome).toBe('not-run');
+    expect(existsSync(kept)).toBe(true);
   });
 
   it('a stale published failed-snapshot image is removed before a new run publishes', async () => {

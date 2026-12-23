@@ -12,7 +12,7 @@ concurrency:
 jobs:
   ios:
     runs-on: xcode-27
-    timeout-minutes: 50
+    timeout-minutes: 182
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.0.app/Contents/Developer
     steps:
@@ -31,12 +31,19 @@ jobs:
       - name: Check out the app's pinned Swift packages for the String Catalog check
         run: xcodebuild -resolvePackageDependencies -project ios/IzzyExample.xcodeproj -clonedSourcePackagesDirPath .izzy-ds/cache/ios/CatalogSourcePackages -onlyUsePackageVersionsFromResolvedFile
       - id: check
-        run: ./web/node_modules/.bin/izzy-ds check --tier ${{ github.event_name == 'pull_request' && 'pr' || 'nightly' }} --platform ios
-      - name: Upload the failed snapshots' actual images
-        if: failure() && steps.check.outcome == 'failure'
+        run: |
+          rm -rf .izzy-ds/cache/ios/run/failed-snapshots .izzy-ds/cache/last-report.json || exit $?
+          ./web/node_modules/.bin/izzy-ds check --tier ${{ github.event_name == 'pull_request' && 'pr' || 'nightly' }} --platform ios || {
+            status=$?
+            case $status in 1|2) if [ -f .izzy-ds/cache/last-report.json ]; then echo 'failed=true' >> "$GITHUB_OUTPUT"; fi ;; esac
+            exit $status
+          }
+      - name: Upload the failed check's pictures and report
+        if: failure() && steps.check.outputs.failed == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: izzy-ds-ios-failed-snapshots
-          path: .izzy-ds/cache/ios/run/failed-snapshots
+          name: izzy-ds-ios-failed-${{ github.run_attempt }}
+          path: |
+            .izzy-ds/cache/ios/run/failed-snapshots/**/*.png
+            .izzy-ds/cache/last-report.json
           include-hidden-files: true
-          if-no-files-found: ignore

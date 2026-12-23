@@ -50,11 +50,18 @@ const RUNNER_PROJECT = 'Runner/IzzyDSRunner.xcodeproj';
 const RECORD_ENV = 'IZZY_DS_IOS_RECORD_SNAPSHOTS';
 const PLAN_ENV = 'TEST_RUNNER_IZZY_DS_RUN_PLAN'; // xcodebuild hands it to the runner as IZZY_DS_RUN_PLAN
 const FAILED = 'failed-snapshots';
-/** Where a run leaves the actual image of each snapshot that failed; the iOS workflow uploads this folder. */
+/** Where a run leaves the actual image of each snapshot that failed; the iOS workflow uploads the pictures in it. */
 export const FAILED_SNAPSHOTS_DIR = `${PUBLISHED_DIR}/${FAILED}`;
 const PLUTIL = '/usr/bin/plutil';
 const MINUTE_MS = 60_000;
 const SHORT_MS = 120_000;
+/**
+ * The deadlines of the stage's own tools, added up: the gallery's checker 5, simctl's list 1, boot 10 and bootstatus 10,
+ * the build settings 10, plutil 2, the install 10, two result summaries 2 each, the shutdown 10. The app's build, the
+ * tokens test (buildMinutes each) and the runner (testMinutes) are not in it. The CI job's limit is made of it
+ * (install/templates.ts), and run-rendered.test.ts holds it to the deadlines of a whole run.
+ */
+export const STAGE_TOOLS_MINUTES = 62;
 const MIB = 1024 * 1024;
 // No limit on the runner's PNGs is implied by the test kit (its fixtures are under 13 KB, and it sets no cap): 64 MiB.
 const FAILED_IMAGE_MAX_BYTES = 64 * MIB;
@@ -174,12 +181,28 @@ function targets(ctx: AdapterContext<IosOptions>, entries: GalleryEntry[]): { en
 
 export async function runIosRendered(ctx: AdapterContext<IosOptions>, deps: IosDeps): Promise<CheckUnitResult[]> {
   if (ctx.tier === 'edit') return [];
+  // First of all, before anything can end the run: no picture of an earlier run can be taken for one of this run's (the CI
+  // job uploads what is there when the check failed). While they can't be removed, nothing is rendered.
+  const kept = await clearFailedSnapshots(ctx.root);
+  const said = (results: CheckUnitResult[]) => oneRunUnit(kept === null || results.some((r) => r.unit === UNIT.run) ? results : [...results, renderedError(UNIT.run, kept)]);
   try {
-    return oneRunUnit(await stage(ctx, deps));
+    return said(await stage(ctx, deps, kept));
   } catch (err) {
-    if (err instanceof IosTokenError) return [renderedError(UNIT.tokens, err.message)];
-    if (err instanceof IosToolError) return [renderedError(`ios:rendered:${err.tool}`, err.message)];
+    if (err instanceof IosTokenError) return said([renderedError(UNIT.tokens, err.message)]);
+    if (err instanceof IosToolError) return said([renderedError(`ios:rendered:${err.tool}`, err.message)]);
     throw err;
+  }
+}
+
+/** Empties FAILED_SNAPSHOTS_DIR, reached through real folders only; why it couldn't, or null. */
+async function clearFailedSnapshots(root: string): Promise<string | null> {
+  try {
+    const bad = await linkedSegment(root, FAILED_SNAPSHOTS_DIR);
+    if (bad !== null) return `${bad}: izzy-ds deletes and writes in ${FAILED_SNAPSHOTS_DIR}, so each folder on the way must be a real folder`;
+    await removeTreeSafe(root, FAILED_SNAPSHOTS_DIR);
+    return null;
+  } catch (err) {
+    return `the earlier run's pictures in ${FAILED_SNAPSHOTS_DIR} can't be removed: ${errorText(err)}`;
   }
 }
 
@@ -223,7 +246,7 @@ const unitOf = (err: unknown) => (err instanceof IosTokenError ? UNIT.tokens : e
 /** What a run already knows when a later step throws (review D08, D09): kept, never replaced. */
 interface Known { tokens?: CheckUnitResult; infra: CheckUnitResult[] }
 
-async function stage(ctx: AdapterContext<IosOptions>, deps: IosDeps): Promise<CheckUnitResult[]> {
+async function stage(ctx: AdapterContext<IosOptions>, deps: IosDeps, keptPictures: string | null): Promise<CheckUnitResult[]> {
   const { root, options } = ctx;
   const developerDir = await resolveDeveloperDir(options, deps);
   const env = toolEnv(developerDir, deps.env);
@@ -322,11 +345,10 @@ async function stage(ctx: AdapterContext<IosOptions>, deps: IosDeps): Promise<Ch
       if (dest !== null) return blocked(UNIT.snapshots, dest);
     }
     // Before anything is swept, spawned or published: the folders the stage deletes in and writes to are real folders
-    // all the way down from the repository root, never links (review D10). PUBLISHED_DIR/FAILED covers every parent.
-    for (const rel of [RUNS_DIR, `${PUBLISHED_DIR}/${FAILED}`]) {
-      const bad = await linkedSegment(root, rel);
-      if (bad !== null) return blocked(UNIT.run, `${bad}: izzy-ds deletes and writes in ${rel}, so each folder on the way must be a real folder`);
-    }
+    // all the way down from the repository root, never links (review D10). FAILED_SNAPSHOTS_DIR covers every parent.
+    if (keptPictures !== null) return blocked(UNIT.run, keptPictures);
+    const bad = await linkedSegment(root, RUNS_DIR);
+    if (bad !== null) return blocked(UNIT.run, `${bad}: izzy-ds deletes and writes in ${RUNS_DIR}, so each folder on the way must be a real folder`);
 
     // ---- run ----
     const realRoot = await realpath(root);
