@@ -39,7 +39,7 @@ describe("ci.yml's android-native job", () => {
 
   it('runs on Linux with the measured limit', () => {
     expect(native['runs-on']).toBe('ubuntu-24.04');
-    expect(native['timeout-minutes']).toBe(30);
+    expect(native['timeout-minutes']).toBe(35);
   });
 
   it('sets up the pinned JDK, a validated Gradle wrapper, Gradle and Node, before any command', () => {

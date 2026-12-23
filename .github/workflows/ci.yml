@@ -152,11 +152,11 @@ jobs:
   # The Android pieces the package ships (native/android; Plan 6 Task 27): the two detekt rules JARs and the Gradle test
   # kit. The payload is built, archived, unpacked and recorded with the commands the release uses (release.yml
   # native-android and pack), and the tests after it run on what was unpacked. No emulator here: a test that needs one
-  # gates itself on another variable than IZZY_DS_ANDROID_INTEGRATION. timeout-minutes: ceil(1.5 x the slowest of three
-  # green runs, 2026-12-23: 19m30s, 19m41s, 15m12s).
+  # gates itself on another variable than IZZY_DS_ANDROID_INTEGRATION. timeout-minutes: ceil(1.5 x the slowest of six
+  # green runs, 2026-12-23: 19m30s, 19m41s, 15m12s, 17m10s, 17m37s, 22m50s).
   android-native:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
