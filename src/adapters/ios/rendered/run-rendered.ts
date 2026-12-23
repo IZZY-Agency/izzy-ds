@@ -6,7 +6,8 @@
 // named <host tag>-<pid>-<random>; the plan, the report, the runner's failed-snapshot images and the summaries are all
 // inside it, so nothing older can be read as this run's. A folder whose process is gone is swept by the next run on
 // that host. What a developer needs afterwards is published to the fixed PUBLISHED_DIR at the end; two runs at once
-// publish to the same folder and the last one wins (accepted). After a runner timeout nothing in the run folder is read.
+// publish to the same folder and the last one wins (accepted). After a runner timeout only the report (which the runner
+// replaces whole after every unit, and whose ids are this run's) and the images of the units it fails are read.
 import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import { readdir, realpath, stat } from 'node:fs/promises';
@@ -460,23 +461,27 @@ async function onDevice(
       got.crash = `the runner could not be started: ${errorText(err)}`;
       return;
     }
-    if (r.timedOut || r.overflowed) {
-      // its children may still be writing (the process guard ends one group): nothing it wrote is read
-      got.crash = `the runner ${how(r, testMinutes)}; nothing it wrote is read`;
-      return;
+    got.crash = `the runner ${how(r, testMinutes)}`;
+    // Stopped by izzy-ds, its children may still be writing (the process guard ends one group): the result bundle, a
+    // folder of many files, is not read; the report is one file, replaced whole, so any read of it is of one moment.
+    if (!r.timedOut && !r.overflowed) {
+      const sum = await readSummary(bundlePath, i.env, deps.exec);
+      if ('problem' in sum) {
+        got.proof = sum.problem;
+      } else {
+        got.summaryJson = sum.json;
+        got.proof = summaryProblem(sum.summary, udid);
+        const first = sum.summary.failures[0];
+        if (first !== undefined) got.crash = withHint(got.crash, `first failure: ${first}`);
+      }
     }
-    const sum = await readSummary(bundlePath, i.env, deps.exec);
-    let first: string | undefined;
-    if ('problem' in sum) {
-      got.proof = sum.problem;
-    } else {
-      got.summaryJson = sum.json;
-      got.proof = summaryProblem(sum.summary, udid);
-      first = sum.summary.failures[0];
-    }
-    got.crash = withHint(`the runner ${how(r, testMinutes)}`, first === undefined ? '' : `first failure: ${first}`);
     // A report is trusted for passes only when the runner ended by itself with exit 0 (review D01).
-    if (!succeeded(r)) got.runnerFailed = got.crash;
+    if (!succeeded(r)) {
+      // the end of what xcodebuild printed is said once, not once per unit
+      known.infra.push(renderedError(UNIT.run, ownPathsCut(buildFailure('the runner (xcodebuild test of IzzyDSRunner)', r, testMinutes), [i.realRoot, root], i.env.HOME)));
+      got.crash = withHint(got.crash, `see ${UNIT.run}`);
+      got.runnerFailed = got.crash;
+    }
     const read = await readReport(root, i.runRel, i.nonce);
     if ('error' in read) got.unreadable = read.error;
     else got.report = read.report;
@@ -485,19 +490,19 @@ async function onDevice(
 
   const infra = known.infra;
   let results = got.unreadable !== null
-    ? all(got.unreadable)
+    ? all(got.runnerFailed === null ? got.unreadable : `${got.unreadable} (${got.runnerFailed})`)
     : reportToResults(i.plan.map((p) => p.unit), got.report, got.crash, {
       compare: i.compare, record: i.record, xcode: i.xcode, simulator: options.simulator,
     });
   if (got.runnerFailed !== null) {
-    results = demotePasses(results, withHint(got.runnerFailed, 'a pass needs the runner to end by itself with exit 0'));
+    results = demotePasses(results, `this unit ran and passed, but ${withHint(got.runnerFailed, 'a pass needs the runner to end by itself with exit 0')}`);
   } else if (got.report !== null && got.proof !== null) {
     results = demotePasses(results, `not proven by this run's result bundle (see ${UNIT.run})`);
     infra.push(renderedError(UNIT.run, `the runner's result bundle does not prove its passes: ${got.proof}`));
   }
 
   // ---- publish ----
-  // From memory, never read back from the run folder (review D15): after a timeout nothing there is trusted.
+  // From memory, never read back from the run folder (review D15): after a timeout its files may still change.
   const timings = `${JSON.stringify({ buildSeconds: Math.round(buildMs / 100) / 10, testSeconds: Math.round(testMs / 100) / 10 })}\n`;
   results = await publish(root, i, results, infra, { summary: got.summaryJson, timings });
   return [...results, tokensUnit];
@@ -508,6 +513,12 @@ const runAbsOf = (i: RunInput) => path.join(i.realRoot, i.runRel);
 /** Every unit that would pass becomes `error` with `detail`; a unit the report fails, or answered otherwise, keeps it. */
 function demotePasses(results: CheckUnitResult[], detail: string): CheckUnitResult[] {
   return results.map((r) => (r.outcome === 'pass' ? { ...renderedError(r.unit, detail), ...(r.requires ? { requires: r.requires } : {}) } : r));
+}
+
+/** A tool's output with the checkout's own paths made relative to it, and the home folder's written as `~`. */
+function ownPathsCut(text: string, roots: string[], home: string | undefined): string {
+  const cut = roots.reduce((t, r) => t.replaceAll(`${r}/`, ''), text);
+  return home === undefined || home === '' || home === '/' ? cut : cut.replaceAll(`${home}/`, '~/');
 }
 
 /** The first failing assertion of a Swift Testing or XCTest run, as xcodebuild prints it. */

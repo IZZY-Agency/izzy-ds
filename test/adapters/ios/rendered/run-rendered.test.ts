@@ -1,5 +1,5 @@
 // runIosRendered with a fake Exec: every tool answers from a script (test input), the repository is a temp folder.
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -275,7 +275,7 @@ describe('runIosRendered', () => {
   it('the runner exits 65 with no report: every planned unit is error with exit 65 and the first failure text; shutdown still runs', async () => {
     const t = await setup({ runner: () => done(65, '', '** TEST FAILED **'), summary: () => done(0, FAILED_SUMMARY) });
     const r = await t.run();
-    const rendered = r.filter((u) => u.unit !== 'ios:rendered:tokens-test');
+    const rendered = r.filter((u) => u.unit !== 'ios:rendered:tokens-test' && u.unit !== 'ios:rendered:run');
     expect(rendered).toHaveLength(54);
     for (const u of rendered) {
       expect(u.outcome).toBe('error');
@@ -285,36 +285,6 @@ describe('runIosRendered', () => {
     }
     expect(kinds(t.calls).at(-1)).toBe('xcrun simctl shutdown');
     expect(readFileSync(path.join(t.root, PUBLISHED_DIR, 'result-summary.json'), 'utf8')).toBe(FAILED_SUMMARY);
-  });
-
-  it('a runner that times out: nothing in the run folder is read, every unit is error with the timeout, no xcresulttool (D15)', async () => {
-    const t = await setup({
-      runner: (plan) => {
-        // all written, but after a timeout none of it is to be trusted or read (test input)
-        const dir = path.dirname(plan.reportPath);
-        writeReport(plan, plan.units.map(ranClean));
-        writeFileSync(path.join(dir, 'timings.json'), '{"test input":"sentinel"}\n');
-        writeFileSync(path.join(dir, 'result-summary.json'), '{"test input":"sentinel"}\n');
-        const u = plan.units[0]!;
-        const img = path.join(dir, 'failed-snapshots', snapshotRelativePath(u.component, u.state, u.configKey));
-        mkdirSync(path.dirname(img), { recursive: true });
-        writeFileSync(img, 'test input: png bytes');
-        return timedOut();
-      },
-    });
-    mkdirSync(path.join(t.root, PUBLISHED_DIR), { recursive: true });
-    writeFileSync(path.join(t.root, PUBLISHED_DIR, 'result-summary.json'), '{"test input":"an older run"}\n');
-    const r = await t.run();
-    expect(r.map((u) => u.unit).sort()).toEqual([...PLANNED, 'ios:rendered:tokens-test'].sort()); // each once
-    const rendered = r.filter((u) => u.unit !== 'ios:rendered:tokens-test');
-    expect(rendered.every((u) => u.outcome === 'error' && /timed out after 60 min/.test(u.detail!))).toBe(true);
-    const timings = JSON.parse(readFileSync(path.join(t.root, PUBLISHED_DIR, 'timings.json'), 'utf8')) as Record<string, number>;
-    expect(Object.keys(timings)).toEqual(['buildSeconds', 'testSeconds']);
-    expect(existsSync(path.join(t.root, PUBLISHED_DIR, 'result-summary.json'))).toBe(false);
-    expect(existsSync(path.join(t.root, PUBLISHED_DIR, 'failed-snapshots'))).toBe(false);
-    const k = kinds(t.calls);
-    expect(k.slice(k.indexOf('runner test'))).not.toContain('xcrun xcresulttool get'); // only the tokens test's bundle is read
-    expect(k.at(-1)).toBe('xcrun simctl shutdown');
   });
 
   it('two runs use two result bundles under the system temp folder, both gone after, also when the runner throws', async () => {
@@ -345,6 +315,96 @@ describe('runIosRendered', () => {
     expect(r.filter((u) => u.outcome === 'pass')).toEqual([]);
     expect(r.filter((u) => u.outcome === 'fail').map((u) => u.unit)).toEqual(['ios:rendered:Button/default@izzy,light,ltr,default,en']);
     for (const u of r.filter((x) => x.outcome !== 'fail')) expect([u.outcome, u.detail]).toEqual(['error', expect.stringContaining('the runner exited 65')]);
+  });
+
+  // GitHub's 3-core machine, 2026-12-23: 416 units said only "the runner exited 70", and what xcodebuild printed was dropped
+  it('the runner exits 70 with no report: one ios:rendered:run error holds the end of xcodebuild\'s output, bounded, with the checkout\'s and the home folder\'s own paths cut; each unit points at it', async () => {
+    let root = '';
+    const t = await setup({
+      env: { HOME: '/Users/test-input' },
+      runner: () => done(70, [...Array.from({ length: 500 }, (_, n) => `test input: line ${n}`), `Writing to ${root}/.izzy-ds/cache/ios/x.log`].join('\n'),
+        'xcodebuild: error: test input: Unable to boot the Simulator, see /Users/test-input/Library/Logs/x.log\n'),
+      summary: () => done(1, '', 'test input: no bundle'),
+    });
+    root = realpathSync(t.root);
+    const all = await t.run();
+    const run = all.filter((u) => u.unit === 'ios:rendered:run');
+    expect(run).toHaveLength(1);
+    expect(run[0]!.outcome).toBe('error');
+    const { detail } = run[0]!;
+    expect(detail).toContain('exited 70');
+    expect(detail).toContain('Unable to boot the Simulator, see ~/Library/Logs/x.log');
+    expect(detail).toContain('Writing to .izzy-ds/cache/ios/x.log');
+    expect(detail).toContain('test input: line 499');
+    expect(detail).not.toContain('test input: line 480');
+    expect(detail).not.toContain(root);
+    expect(detail).not.toContain('/Users/test-input');
+    for (const u of rendered(all)) {
+      expect(u.detail).toContain('exited 70');
+      expect(u.detail).toContain('see ios:rendered:run');
+      expect(u.detail).not.toContain('Unable to boot'); // once, not once per unit
+    }
+  });
+
+  it.each([
+    ['times out', () => ({ ...timedOut(), stdout: 'test input: the last line\n' }), /timed out after 60 min/],
+    ['prints more than izzy-ds keeps', () => ({ ...done(0, 'test input: the last line\n'), code: null, signal: 'SIGTERM', overflowed: true }), /printed more output than izzy-ds keeps/],
+  ] as const)('a runner that %s half way: the units that finished are reported, only the others are not; no unit passes and no result bundle is read (D15)', async (_name, ended, why) => {
+    const t = await setup({
+      runner: (plan) => {
+        const dir = path.dirname(plan.reportPath);
+        const [failed, clean, running] = plan.units;
+        writeReport(plan, [
+          { ...ranClean(failed!), issues: [{ rule: 'ios/snapshot-mismatch', message: 'test input: differs', element: 'snapshot' }] },
+          ranClean(clean!),
+          { ...ranClean(running!), status: 'error', detail: 'the runner stopped during this unit', audits: [], snapshot: 'skipped', launches: 1 },
+        ]);
+        writeFileSync(path.join(dir, 'timings.json'), '{"test input":"sentinel"}\n');
+        writeFileSync(path.join(dir, 'result-summary.json'), '{"test input":"sentinel"}\n');
+        const img = path.join(dir, 'failed-snapshots', snapshotRelativePath(failed!.component, failed!.state, failed!.configKey));
+        mkdirSync(path.dirname(img), { recursive: true });
+        writeFileSync(img, 'test input: png bytes');
+        return ended();
+      },
+    });
+    mkdirSync(path.join(t.root, PUBLISHED_DIR), { recursive: true });
+    writeFileSync(path.join(t.root, PUBLISHED_DIR, 'result-summary.json'), '{"test input":"an older run"}\n');
+    const all = await t.run();
+    expect(all.map((u) => u.unit).sort()).toEqual([...PLANNED, 'ios:rendered:tokens-test', 'ios:rendered:run'].sort()); // each once
+    const r = rendered(all);
+    expect(r.filter((u) => u.outcome === 'pass')).toEqual([]);
+    const [failed, clean, running] = t.plans[0]!.units.map((u) => u.id.slice(0, u.id.lastIndexOf('|run=')));
+    const of = (id: string) => r.filter((u) => u.unit === id || u.unit === `${id}#snapshot`);
+    expect(of(failed!).map((u) => u.outcome)).toEqual(['error', 'fail']); // it ran: the audits' pass is not trusted, the failure is
+    for (const u of of(clean!)) expect([u.outcome, u.detail]).toEqual(['error', expect.stringMatching(/^this unit ran and passed, but the runner /)]);
+    for (const u of of(running!)) expect(u.detail).toMatch(/^the runner stopped during this unit, in launch 1 \(/);
+    const others = r.filter((u) => ![failed, clean, running].some((id) => of(id!).includes(u)));
+    expect(others).toHaveLength(48);
+    for (const u of others) expect(u.detail).toMatch(/^runner did not report this unit \(/);
+    for (const u of r.filter((x) => x.outcome === 'error')) expect(u.detail).toMatch(why);
+    const run = all.find((u) => u.unit === 'ios:rendered:run')!;
+    expect(run.detail).toMatch(why);
+    expect(run.detail).toContain('test input: the last line');
+    // the failed unit's image is published; what this process did not measure itself is not read back
+    expect(readdirSync(path.join(t.root, PUBLISHED_DIR, 'failed-snapshots'), { recursive: true }).filter((f) => String(f).endsWith('.png'))).toHaveLength(1);
+    const timings = JSON.parse(readFileSync(path.join(t.root, PUBLISHED_DIR, 'timings.json'), 'utf8')) as Record<string, number>;
+    expect(Object.keys(timings)).toEqual(['buildSeconds', 'testSeconds']);
+    expect(existsSync(path.join(t.root, PUBLISHED_DIR, 'result-summary.json'))).toBe(false);
+    const k = kinds(t.calls);
+    expect(k.slice(k.indexOf('runner test'))).not.toContain('xcrun xcresulttool get'); // only the tokens test's bundle is read
+    expect(k.at(-1)).toBe('xcrun simctl shutdown');
+  });
+
+  it('a runner that times out before its first unit, and one whose report is of another run: every unit is error with the timeout (D15)', async () => {
+    for (const runner of [
+      () => timedOut(),
+      (plan: RunPlan) => { writeReport(plan, plan.units.map((u) => ({ ...ranClean(u), id: `${u.id.slice(0, u.id.lastIndexOf('|run='))}|run=0000` }))); return timedOut(); },
+    ]) {
+      const t = await setup({ runner });
+      const r = rendered(await t.run());
+      expect(r).toHaveLength(54);
+      for (const u of r) expect([u.outcome, u.detail]).toEqual(['error', expect.stringMatching(/timed out after 60 min/)]);
+    }
   });
 
   it('the runner ended by a signal after a clean report: no unit passes (D01)', async () => {
