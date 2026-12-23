@@ -5,7 +5,7 @@
     "PRODUCT.md": "sha256:035d397e8b88945aac3c0da976a4df9ca53ed231f24b60af6993aa539459a39f",
     "specs/components/button.md": "sha256:aeef6db4eaba1d8cbe6fff1bf3ea289ae36c50d687ecda0d87c139997f76aaf2",
     "specs/components/card.md": "sha256:00fb0252af27f2582c93b5a71e62cff0378e06c3ef5e6234aa67e35c5cace2bf",
-    "specs/components/navigation.md": "sha256:0c9652739814947afa695293afe394078095748071d607e02f0687a4f34598d9",
+    "specs/components/navigation.md": "sha256:c96056b74e2230c7c2325a6f2e1dac9b3b04f4b198c5350b40b92431e3b052f7",
     "specs/components/text-field.md": "sha256:45f5d5df2f0291079ca8708cfbc61487e2fd0f6a7fd64baa4e3a399b71c86370",
     "specs/foundations/accessibility.md": "sha256:da94f11d55996978410272f3bd6bf6c14597cbebc567852fcb27f854cbcbab06",
     "specs/foundations/color.md": "sha256:07bf7b110147912ce053b6e3374f289dd8a1d880be53e82ba42eb5f73d0a6f8b",
@@ -14,7 +14,7 @@
     "specs/foundations/motion.md": "sha256:c8ec3809ca35f2c5217febf615ea959f930ce62997829447dbf255e0da7470c0",
     "specs/foundations/spacing.md": "sha256:3023e0a102b47c6e9164c120750c3330d952dd8aba5149faa9333cee5650356a",
     "specs/foundations/typography.md": "sha256:33cf0ad30e282be1618c716fb98d564aa70c0611ce2081009208f4dcac3d7cc1",
-    "specs/index.md": "sha256:1bdb05458f3672ffbdeca4d78bc19843acf4404042b2621731a27acc384a24c0",
+    "specs/index.md": "sha256:1e49692fc63085d36e05ed52029ea57d10c55462c451d7ca0035614faa1f02c6",
     "specs/patterns/empty-state.md": "sha256:200a804be49813398e543608d085285bf0fd4438ab66b3404a881c7aae0983bf",
     "tokens-dist/android/izzy-ds-material-roles.json": "sha256:c9e87d183d4a7caa16e3a001d7e069a5ce7c44e70ea3fe7cd1a5ec915bfae8ce",
     "tokens-dist/android/izzy-ds-render-matrix.json": "sha256:cf617388cdb6a7ae1cc7e7e6d7983d77ec126bc304696a5b7c589ba73b85d86a",
@@ -70,9 +70,9 @@
     "spec-index",
     "tokens"
   ],
-  "inputsDigest": "sha256:3ffa572885a6e3fbe73a7a063664acbac0a312fcfd3322786273d0c3b0023939",
+  "inputsDigest": "sha256:b46aab3e6ce216677518441b85551d5e8087ebd546bf676edc900e307e2f5585",
   "kit": "0.0.0",
-  "sourceCommit": "0c94232f1e8d60ed3277a602aa87e3f74861f034",
+  "sourceCommit": "b8d013479c25a4572a6e70c8e598fa67a46e4332",
   "tools": {
     "style-dictionary": "5.7.1"
   },

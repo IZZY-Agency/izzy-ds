@@ -263,6 +263,15 @@ class ComponentLooksTest {
         assertTrue("inside the focused segment: $inside, the page: $page", inside.exactly(page))
     }
 
+    /** The bar spans the screen; its title starts where the content under it does. */
+    @Test
+    fun theBarsTitleStartsOnThePageGutter() {
+        val title = string(R.string.capabilities_section_label)
+        compose.setContent { DsTheme(fonts = ExampleFonts) { DsTopBar(title = title, language = "en", onLanguageChange = {}) } }
+        val left = compose.onNodeWithText(title).fetchSemanticsNode().boundsInRoot.left
+        assertEquals("the title's left edge", px(DsSpace.pageGutter).toFloat(), left, 1f)
+    }
+
     private companion object {
         const val SHOT = "shot"
         const val FRAME_MS = 16

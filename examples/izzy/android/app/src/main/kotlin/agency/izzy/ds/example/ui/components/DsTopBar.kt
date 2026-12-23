@@ -69,7 +69,9 @@ fun DsTopBar(
                 // One flow, not the bar's title and actions: the actions take their width first, and at the large text sizes
                 // that left the title too little for one word. The switch goes to a row of its own when both don't fit.
                 FlowRow(
-                    modifier = Modifier.fillMaxWidth().padding(top = DsSpace.stackXs, end = DsSpace.pageGutter, bottom = DsSpace.stackXs),
+                    // the bar sets its title 16 dp in: 4 dp more put it on the page's gutter, 20 dp
+                    modifier = Modifier.fillMaxWidth()
+                        .padding(start = DsSpace.inlineXs, top = DsSpace.stackXs, end = DsSpace.pageGutter, bottom = DsSpace.stackXs),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalArrangement = Arrangement.spacedBy(DsSpace.stackXs),
                     itemVerticalAlignment = Alignment.CenterVertically,
