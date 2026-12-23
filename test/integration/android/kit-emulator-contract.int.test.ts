@@ -8,9 +8,11 @@ import { contrastOnInactive, notRunAtScrollableEdge, notRunDoesNotApply, notRunN
 import { collectEmulatorResults, type EmulatorRead } from '../../../src/adapters/android/emulator.js';
 import { ReadBudget, type RenderUnitResult } from '../../../src/adapters/android/render-results.js';
 import { runWithin } from '../../helpers/run-within.js';
+import { stopOnDevice } from '../../helpers/stop-on-device.js';
 
 const REPO = path.join(import.meta.dirname, '../../..');
 const EXAMPLE = path.join(REPO, 'examples/izzy');
+const APP = 'agency.izzy.ds.example'; // the instrumentation runs in the app's process
 const MATRIX = JSON.parse(readFileSync(path.join(EXAMPLE, 'tokens-dist/android/izzy-ds-render-matrix.json'), 'utf8')) as {
   configs: { key: string; tiers: string[]; config: { locale: string } }[];
 };
@@ -32,7 +34,7 @@ describe.runIf(process.env['IZZY_DS_ANDROID_EMULATOR'] === '1')('the kit emulato
     await runWithin(path.join(EXAMPLE, 'android/gradlew'), [
       '-p', path.join(EXAMPLE, 'android'), '--no-daemon', '--console=plain', ':app:connectedDebugAndroidTest',
       `${p}class=agency.izzy.ds.kit.IzzyDsGalleryA11yTest`, `${p}izzyds.tier=nightly`, `${p}izzyds.components=Button:Card:ServicesList`, `${p}izzyds.run=${run}`,
-    ], { cwd: REPO, timeoutMs: 14 * 60_000 });
+    ], { cwd: REPO, timeoutMs: 14 * 60_000, afterTimeout: () => stopOnDevice([APP, `${APP}.test`]) });
     read = await collectEmulatorResults(EXAMPLE, 'android/app/build', 'debug', run, new ReadBudget());
     results = [...read.results.values()];
   }, 15 * 60_000);
