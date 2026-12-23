@@ -49,6 +49,8 @@ const RUNNER_PROJECT = 'Runner/IzzyDSRunner.xcodeproj';
 const RECORD_ENV = 'IZZY_DS_IOS_RECORD_SNAPSHOTS';
 const PLAN_ENV = 'TEST_RUNNER_IZZY_DS_RUN_PLAN'; // xcodebuild hands it to the runner as IZZY_DS_RUN_PLAN
 const FAILED = 'failed-snapshots';
+/** Where a run leaves the actual image of each snapshot that failed; the iOS workflow uploads this folder. */
+export const FAILED_SNAPSHOTS_DIR = `${PUBLISHED_DIR}/${FAILED}`;
 const PLUTIL = '/usr/bin/plutil';
 const MINUTE_MS = 60_000;
 const SHORT_MS = 120_000;

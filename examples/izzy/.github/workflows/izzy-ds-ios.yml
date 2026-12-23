@@ -30,4 +30,13 @@ jobs:
         run: swift package --package-path .izzy-ds/ios/tools resolve
       - name: Check out the app's pinned Swift packages for the String Catalog check
         run: xcodebuild -resolvePackageDependencies -project ios/IzzyExample.xcodeproj -clonedSourcePackagesDirPath .izzy-ds/cache/ios/CatalogSourcePackages -onlyUsePackageVersionsFromResolvedFile
-      - run: ./web/node_modules/.bin/izzy-ds check --tier ${{ github.event_name == 'pull_request' && 'pr' || 'nightly' }} --platform ios
+      - id: check
+        run: ./web/node_modules/.bin/izzy-ds check --tier ${{ github.event_name == 'pull_request' && 'pr' || 'nightly' }} --platform ios
+      - name: Upload the failed snapshots' actual images
+        if: failure() && steps.check.outcome == 'failure'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: izzy-ds-ios-failed-snapshots
+          path: .izzy-ds/cache/ios/run/failed-snapshots
+          include-hidden-files: true
+          if-no-files-found: ignore

@@ -6,6 +6,7 @@ import {
   galleryStatesSwift, iosWorkflowYaml, IOS_WORKFLOW_PATH, projectSwiftlintYaml, toolsPackageSwift,
 } from '../../../../src/adapters/ios/install/templates.js';
 import { catalogResolveCommand } from '../../../../src/adapters/ios/catalog/gate.js';
+import { iosOptionsSchema } from '../../../../src/adapters/ios/options.js';
 import { IZZY_SWIFTLINT_RULES } from '../../../../src/adapters/ios/source/swiftlint-config.js';
 import { PINNED_DEVELOPER_DIR } from '../../../../src/adapters/ios/toolchain.js';
 import { workflowHygieneProblems } from '../../../../src/lifecycle/ci/hygiene.js';
@@ -87,12 +88,31 @@ describe('iosWorkflowYaml', () => {
       expect(after.slice(install.length)).toEqual([
         TOOLS_STEP,
         CATALOG_STEP,
-        { run: "./node_modules/.bin/izzy-ds check --tier ${{ github.event_name == 'pull_request' && 'pr' || 'nightly' }} --platform ios" },
+        { id: 'check', run: "./node_modules/.bin/izzy-ds check --tier ${{ github.event_name == 'pull_request' && 'pr' || 'nightly' }} --platform ios" },
+        // a failed run's pictures, where the rendered stage publishes them; the folder is hidden and git ignores it
+        {
+          name: "Upload the failed snapshots' actual images",
+          if: "failure() && steps.check.outcome == 'failure'",
+          uses: ACTION_PINS.uploadArtifact.uses,
+          with: {
+            name: 'izzy-ds-ios-failed-snapshots',
+            path: '.izzy-ds/cache/ios/run/failed-snapshots',
+            'include-hidden-files': true,
+            'if-no-files-found': 'ignore',
+          },
+        },
       ]);
+      expect(text).toContain(`uses: ${ACTION_PINS.uploadArtifact.uses} # ${ACTION_PINS.uploadArtifact.tag}\n`);
       if (pm === 'pnpm') expect(text).not.toContain('npm ci');
       expect(workflowHygieneProblems(text)).toEqual([]);
     });
   }
+
+  // test/examples/ios-example.e2e.test.ts compares every kit file, but only on a Mac; this one runs everywhere
+  it("the example's committed workflow is the one written for its config", () => {
+    const { platforms } = JSON.parse(readFileSync('examples/izzy/.izzy-ds/config.json', 'utf8')) as { platforms: { ios: { options: unknown } } };
+    expect(readFileSync(`examples/izzy/${IOS_WORKFLOW_PATH}`, 'utf8')).toBe(iosWorkflowYaml('npm', 'web', iosOptionsSchema.parse(platforms.ios.options)));
+  });
 
   it("packageDir 'web': installs there, resolves from the root and runs the package's izzy-ds", () => {
     const text = iosWorkflowYaml('npm', 'web', OPTIONS);

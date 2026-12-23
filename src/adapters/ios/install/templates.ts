@@ -8,6 +8,7 @@ import { shellWord } from '../../../lifecycle/shell.js';
 import { catalogResolveCommand } from '../catalog/gate.js';
 import type { IosOptions } from '../options.js';
 import { IosInstallError } from './error.js';
+import { FAILED_SNAPSHOTS_DIR } from '../rendered/run-rendered.js';
 import { SWIFTLINT_VERSION } from '../source/swiftlint.js';
 import { IZZY_SWIFTLINT_RULES } from '../source/swiftlint-config.js';
 import { PINNED_DEVELOPER_DIR } from '../toolchain.js';
@@ -83,10 +84,30 @@ function checkWorkflowWords(options: Pick<IosOptions, 'project' | 'workspace' | 
 }
 
 /**
+ * The step after the check: when it failed, uploads the actual image of each failed snapshot from where the rendered
+ * stage publishes them, laid out as the reference folder is. The folder is under `.izzy-ds`, which upload-artifact
+ * leaves out as hidden unless told; a check that failed on anything else has no images, which is no error.
+ */
+function uploadFailedSnapshots(): Record<string, unknown> {
+  return {
+    name: "Upload the failed snapshots' actual images",
+    if: "failure() && steps.check.outcome == 'failure'",
+    uses: ACTION_PINS.uploadArtifact.uses,
+    with: {
+      name: 'izzy-ds-ios-failed-snapshots',
+      path: FAILED_SNAPSHOTS_DIR,
+      'include-hidden-files': true,
+      'if-no-files-found': 'ignore',
+    },
+  };
+}
+
+/**
  * The iOS CI workflow: `izzy-ds check --platform ios` on the pinned Xcode, on pull requests (tier pr) and on main (tier
  * nightly), after Plan 3's install steps for the project's own package manager. Before the check it resolves the
  * SwiftLint tools package and checks out the app's pinned packages where the String Catalog gate builds from: the gate
- * never fetches, and a CI checkout has no cache (#147). The job's timeout covers one check run.
+ * never fetches, and a CI checkout has no cache (#147). After a failed check it uploads the failed snapshots' actual
+ * images. The job's timeout covers one check run.
  */
 export function iosWorkflowYaml(
   pm: PackageManager, packageDir: string, options: Pick<IosOptions, 'timeouts' | 'project' | 'workspace' | 'catalogBuilds'>,
@@ -110,7 +131,8 @@ export function iosWorkflowYaml(
           ...install,
           { name: 'Resolve the pinned SwiftLint (izzy-ds tools package)', run: `swift package --package-path ${TOOLS_PACKAGE_DIR} resolve` },
           { name: "Check out the app's pinned Swift packages for the String Catalog check", run: catalogResolveCommand(options, { pinnedOnly: true }) },
-          { run: `${cli} check --tier ${TIER} --platform ios` },
+          { id: 'check', run: `${cli} check --tier ${TIER} --platform ios` },
+          uploadFailedSnapshots(),
         ],
       },
     },
