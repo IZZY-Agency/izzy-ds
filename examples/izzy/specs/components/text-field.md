@@ -60,7 +60,7 @@ Web: a native `<label>` and `<input>`.
 
 iOS: a `Text` label above a one-line SwiftUI `TextField`, after the site's newsletter form. It is the email field only (email keyboard and content type, no capitalisation or autocorrection). The colour change eases out over `motion.duration.color`.
 
-Android: a `BasicTextField` over a `TextFieldState` in Material's outlined box (`OutlinedTextFieldDefaults.decorator`), with the label above and the note below it, `space.stack.xs` apart and on the box's own edge; the focus ring is drawn around the box alone. Material's own inner padding replaces `space.inset.field`. The label is `typography.label` at its token weight (700).
+Android: a `BasicTextField` over a `TextFieldState` in Material's outlined box (`OutlinedTextFieldDefaults.decorator`), with the label above and the note below it, `space.stack.xs` apart and on the box's own edge; the focus ring is drawn around the box alone. Material's own inner padding replaces `space.inset.field`. It is the email field only. The label is `typography.label` at its token weight (700).
 
 ## Do's and don'ts
 
