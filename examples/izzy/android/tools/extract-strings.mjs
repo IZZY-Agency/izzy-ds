@@ -5,9 +5,9 @@
 // pages; no case study, testimonial or ticker (they name clients). content-source.json `patterns` are the one
 // exception, and say so: composition patterns (positional placeholders and punctuation only, which the strings test
 // enforces) that let a locale order the site's own texts.
-// Run: node examples/izzy/android/tools/extract-strings.mjs --source <izzy.agency checkout at the commit> [--out <dir>]
-// It refuses unless the checkout's HEAD is the pinned commit. --out (default: this android folder) is where
-// app/src/main/... is written.
+// Run: node examples/izzy/android/tools/extract-strings.mjs --source <izzy.agency checkout> [--out <dir>]
+// It reads each file from the pinned commit, whatever the checkout's HEAD and working tree hold, and refuses a repository
+// without that commit. --out (default: this android folder) is where app/src/main/... is written.
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
@@ -83,12 +83,15 @@ function siteName(nav) {
 
 const contentSource = () => JSON.parse(readFileSync(path.join(ANDROID, 'content-source.json'), 'utf8'));
 
-/** Reads a file of the site from a checkout whose HEAD is the pinned commit. */
-function checkout(sourceDir) {
+/** Reads a file of the site at the pinned commit, as siteAt in test/support/site-copy.ts does. */
+function siteAtCommit(sourceDir) {
   const { commit } = contentSource();
-  const head = execFileSync('git', ['-C', sourceDir, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
-  if (head !== commit) throw new Refusal(`${sourceDir} is at ${head}; content-source.json pins ${commit}`);
-  return (rel) => readFileSync(path.join(sourceDir, rel), 'utf8');
+  try {
+    execFileSync('git', ['-C', sourceDir, 'cat-file', '-e', `${commit}^{commit}`], { stdio: 'pipe' });
+  } catch {
+    throw new Refusal(`${sourceDir} has no commit ${commit}: --source must be a checkout of the izzy.agency site that has it`);
+  }
+  return (rel) => execFileSync('git', ['-C', sourceDir, 'show', `${commit}:${rel}`], { encoding: 'utf8' });
 }
 
 /** Writes the files below outDir and returns their paths; `site` gives the text of a file of the site at the pinned commit. */
@@ -205,7 +208,7 @@ export function extract(site, outDir) {
 if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     const { source, out = ANDROID } = args(process.argv.slice(2));
-    for (const rel of extract(checkout(path.resolve(source)), path.resolve(out))) process.stdout.write(`extract-strings: wrote ${rel}\n`);
+    for (const rel of extract(siteAtCommit(path.resolve(source)), path.resolve(out))) process.stdout.write(`extract-strings: wrote ${rel}\n`);
   } catch (e) {
     process.stderr.write(`extract-strings: ${e instanceof Error ? e.message : String(e)}\n`);
     process.exit(1);

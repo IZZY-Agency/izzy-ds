@@ -181,12 +181,27 @@ describe('examples/izzy/android strings', () => {
     },
   );
 
-  it('the generator as a command refuses a checkout at another commit, and writes nothing', () => {
+  const command = (from: string, out: string) =>
+    spawnSync(process.execPath, [path.join(ANDROID, 'tools/extract-strings.mjs'), '--source', from, '--out', out], { encoding: 'utf8' });
+
+  // review 1, 11 and 12: whatever the checkout's HEAD and its working tree hold, the command reads the commit
+  it.runIf(SITE !== undefined)('the generator as a command writes the five files into --out, and nothing else', () => {
     const out = tempDir('izzy-android-strings-');
-    // this repository: a real one, never at the site's commit
-    const run = spawnSync(process.execPath, [path.join(ANDROID, 'tools/extract-strings.mjs'), '--source', packageRoot(), '--out', out], { encoding: 'utf8' });
+    const run = command(SITE!, out);
+    expect(run.stderr).toBe('');
+    expect(run.status).toBe(0);
+    expect(run.stdout.trim().split('\n').sort()).toEqual(GENERATED.map((rel) => `extract-strings: wrote ${rel}`).sort());
+    const written = readdirSync(out, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => path.relative(out, path.join(e.parentPath, e.name)).split(path.sep).join('/'));
+    expect(written.sort()).toEqual([...GENERATED].sort());
+    for (const rel of GENERATED) expect(read(path.join(out, rel)), rel).toBe(read(path.join(ANDROID, rel)));
+  });
+
+  it('the generator as a command refuses a repository without the commit, and writes nothing', () => {
+    const out = tempDir('izzy-android-strings-');
+    // this repository: a real one, which never has the site's commit
+    const run = command(packageRoot(), out);
     expect(run.status).toBe(1);
-    expect(run.stderr).toMatch(new RegExp(`^extract-strings: .* is at [0-9a-f]{40}; content-source\\.json pins ${COMMIT}\\n$`));
+    expect(run.stderr).toMatch(new RegExp(`^extract-strings: .* has no commit ${COMMIT}: --source must be a checkout of the izzy\\.agency site that has it\\n$`));
     expect(readdirSync(out)).toEqual([]);
   });
 });
