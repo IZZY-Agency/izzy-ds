@@ -247,6 +247,22 @@ class ComponentLooksTest {
         assertTrue("$shown of ${rows.count()} px of the ring's right side show", shown >= rows.count() * 0.95)
     }
 
+    /** The ring is the focus look, as on [DsButton]: Material's tint would add a second one. */
+    @Test
+    fun theFocusedLanguageHasNoTint() {
+        show {
+            DsTopBar(
+                title = string(R.string.capabilities_section_label),
+                language = "en",
+                onLanguageChange = {},
+                focusedLanguage = Forced(FocusInteraction.Focus()),
+            )
+        }
+        val en = compose.onNodeWithText(string(R.string.lang_option_en)).fetchSemanticsNode().boundsInRoot
+        val inside = shot()[en.left.toInt() + px(DsSpace.inlineXs), en.center.y.toInt()]
+        assertTrue("inside the focused segment: $inside, the page: $page", inside.exactly(page))
+    }
+
     private companion object {
         const val SHOT = "shot"
         const val FRAME_MS = 16

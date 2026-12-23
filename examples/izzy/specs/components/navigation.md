@@ -48,7 +48,7 @@ Role `navigation`, named "Main navigation" / "Navigation principale". The logo i
 
 iOS: the bar is the system's and takes its accessibility from it: the title is read as a header, the contact link is the system's `Link`, announced as a link and named by its text, and `nav.mainNavLabel` is not used, since the bar holds no main links. The bar is the system's, so izzy-ds reports none of the three (44 pt, text size, contrast) for items inside a navigation bar, toolbar or tab bar; what is lost: a team's own colours on a bar item are not contrast-checked in the rendered stage, and that includes the contact link's tint. Every other audit still judges the bar's items.
 
-On Android, the title is a heading. Each language segment is named by its code, EN or FR (WCAG 2.5.3), and carries the site's "Switch to English" / "Passer en anglais" as its click label, so TalkBack says "double tap to Switch to English". Each segment is at least `size.target.android` in each direction.
+On Android, the title is a heading. Each language segment is named by its code, EN or FR (WCAG 2.5.3), and carries the site's "Switch to English" / "Passer en anglais" as its click label, so TalkBack says "double tap to Switch to English". Each segment is at least `size.target.android` in each direction. A focused segment shows the focus ring alone: Material's tint and ripple are off, as on the Button.
 
 ## Internationalisation
 

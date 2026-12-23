@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LocalRippleConfiguration
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
@@ -29,6 +30,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -77,40 +79,43 @@ fun DsTopBar(
                         modifier = Modifier.semantics { heading() },
                         style = DsTypography.title,
                     )
-                    SingleChoiceSegmentedButtonRow {
-                        languages.forEachIndexed { index, option ->
-                            val own = remember { MutableInteractionSource() }
-                            val interactions = if (index == 0 && focusedLanguage != null) focusedLanguage else own
-                            val focused by interactions.collectIsFocusedAsState()
-                            val selected = option.code == language
-                            SegmentedButton(
-                                selected = selected,
-                                onClick = { onLanguageChange(option.code) },
-                                shape = SegmentedButtonDefaults.itemShape(index, languages.size, RoundedCornerShape(DsRadius.control)),
-                                modifier = Modifier
-                                    // Material stacks the selected segment 5 above the rest: it would cover the ring's side
-                                    .zIndex(if (focused) FOCUSED_ABOVE_SELECTED else 0f)
-                                    .sizeIn(minWidth = DsSize.targetAndroid, minHeight = DsSize.targetAndroid)
-                                    .dsFocusRing(focused, DsColor.focusRing, DsFocus.ringWidth, DsFocus.ringOffset)
-                                    .semantics { onClick(label = option.description, action = null) },
-                                colors = SegmentedButtonDefaults.colors(
-                                    activeContainerColor = DsColor.surfacePage,
-                                    activeContentColor = DsColor.textLink,
-                                    activeBorderColor = DsColor.borderControl,
-                                    inactiveContainerColor = DsColor.surfacePage,
-                                    inactiveContentColor = DsColor.textMuted,
-                                    inactiveBorderColor = DsColor.borderControl,
-                                ),
-                                border = BorderStroke(DsBorder.widthDefault, DsColor.borderControl),
-                                interactionSource = interactions,
-                                icon = {},
-                            ) {
-                                Text(
-                                    text = option.label,
-                                    style = DsTypography.label,
-                                    letterSpacing = DsLetterSpacing.nav,
-                                    textDecoration = if (selected) TextDecoration.Underline else TextDecoration.None,
-                                )
+                    // the ring is the focus look, as on DsButton; Material's state layer would add a second one
+                    CompositionLocalProvider(LocalRippleConfiguration provides null) {
+                        SingleChoiceSegmentedButtonRow {
+                            languages.forEachIndexed { index, option ->
+                                val own = remember { MutableInteractionSource() }
+                                val interactions = if (index == 0 && focusedLanguage != null) focusedLanguage else own
+                                val focused by interactions.collectIsFocusedAsState()
+                                val selected = option.code == language
+                                SegmentedButton(
+                                    selected = selected,
+                                    onClick = { onLanguageChange(option.code) },
+                                    shape = SegmentedButtonDefaults.itemShape(index, languages.size, RoundedCornerShape(DsRadius.control)),
+                                    modifier = Modifier
+                                        // Material stacks the selected segment 5 above the rest: it would cover the ring's side
+                                        .zIndex(if (focused) FOCUSED_ABOVE_SELECTED else 0f)
+                                        .sizeIn(minWidth = DsSize.targetAndroid, minHeight = DsSize.targetAndroid)
+                                        .dsFocusRing(focused, DsColor.focusRing, DsFocus.ringWidth, DsFocus.ringOffset)
+                                        .semantics { onClick(label = option.description, action = null) },
+                                    colors = SegmentedButtonDefaults.colors(
+                                        activeContainerColor = DsColor.surfacePage,
+                                        activeContentColor = DsColor.textLink,
+                                        activeBorderColor = DsColor.borderControl,
+                                        inactiveContainerColor = DsColor.surfacePage,
+                                        inactiveContentColor = DsColor.textMuted,
+                                        inactiveBorderColor = DsColor.borderControl,
+                                    ),
+                                    border = BorderStroke(DsBorder.widthDefault, DsColor.borderControl),
+                                    interactionSource = interactions,
+                                    icon = {},
+                                ) {
+                                    Text(
+                                        text = option.label,
+                                        style = DsTypography.label,
+                                        letterSpacing = DsLetterSpacing.nav,
+                                        textDecoration = if (selected) TextDecoration.Underline else TextDecoration.None,
+                                    )
+                                }
                             }
                         }
                     }
