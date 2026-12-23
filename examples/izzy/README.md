@@ -36,11 +36,13 @@ What this does not prove:
 - What happens to an Android text or address after its line. The proof holds the reviewed lines: every line of the Kotlin
   code that looks a text up or carries an address to the browser is listed in `test/support/example-copy.ts`, whole, and
   one that is new, changed or gone fails until somebody has looked at it and listed it. Past that line, the test refuses the
-  usual functions that change a text, and the rest is covered elsewhere. A text: the app's reference pictures show it as
-  drawn. An address, which no picture shows: `ComponentContractTest` asserts that a card's link opens the
-  catalog's page of its service, in English and in French, and its title the same page, and `ServicesScreenTest` that the contact button opens the
-  contact page of each language, by its full address. The labels and the empty state's title are shown in capitals by
-  code, as the web and iOS do by style, and the pictures show the result.
+  usual functions that change a text, and the rest is covered elsewhere. A text: the app's reference pictures show how
+  each component draws one, and the first view of the services screen; a text further down that screen, such as a later
+  card's title, is in no picture. An address, which no picture shows: `ComponentContractTest` asserts that a card's link
+  opens the catalog's page of its service, in English and in French, and its title the same page, and
+  `ServicesScreenTest` that the contact button opens the contact page of each language, by its full address. The labels
+  and the empty state's title are shown in capitals by code, as the web and iOS do by style, and the pictures show the
+  result.
 - Not from the site at all: the footer's year (`web/src/content/site.json`; the site takes it from the clock), the iOS
   app's name under its icon, the comma with which the Android card joins its link's text and the service's title for
   TalkBack, and the titles of izzy-ds's own gallery pages. (The Android app's name is the site's: its logo's alt text.)
