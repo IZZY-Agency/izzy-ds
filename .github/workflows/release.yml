@@ -10,7 +10,7 @@ name: release
 # pack takes the tarball's sha256 right after npm pack and checks it again just before the upload, which catches a later
 # step changing the file by mistake; it can't guard against the tagged commit's own code, which pack runs and which is
 # the code being released.
-# Native jobs (Plans 5-6; none yet) follow the contract in docs/releasing.md and are listed in pack.needs.
+# Native jobs (native-ios; Plan 6 adds native-android) follow the contract in docs/releasing.md and are listed in pack.needs.
 on:
   push:
     tags: ['v*']
@@ -51,8 +51,32 @@ jobs:
             completed\ *) echo "::error::ci.yml on main for $GITHUB_SHA ended with ${run#completed }, not success"; exit 1 ;;
             *) echo "::error::ci.yml on main for $GITHUB_SHA has not finished: its status is ${run% *}"; exit 1 ;;
           esac
-  pack:
+  native-ios:
     needs: [verify]
+    runs-on: xcode-27
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.0.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: xcodebuild -version
+      - run: scripts/build-native-ios.sh --no-manifest
+      - name: the checker is built for both architectures
+        run: |
+          archs="$(lipo -archs native-dist/ios/izzy-ds-swift-check)"
+          if [ "$archs" != "x86_64 arm64" ]; then echo "::error::the checker holds $archs, not x86_64 arm64"; exit 1; fi
+      - run: COPYFILE_DISABLE=1 tar --format=ustar -cf native-ios.tar native-dist/ios
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: native-ios.tar
+          archive: false
+          if-no-files-found: error
+  pack:
+    needs: [verify, native-ios]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:

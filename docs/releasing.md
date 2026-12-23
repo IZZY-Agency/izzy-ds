@@ -123,8 +123,8 @@ These are still open. Each must be settled before the first tag is pushed.
    `node scripts/check-release-version.mjs v<version>` exits 1, naming each place left behind, unless all four agree
    with the tag.
 2. Merge it to `main` and wait for that commit's `ci.yml` run to pass. The rendered and end-to-end tests run only in
-   `ci.yml`'s `web` and `example-web` jobs; `pack` runs the default suite (`npm test`, which leaves out
-   `*.slow.test.ts`).
+   `ci.yml`'s `web`, `example-web`, `ios-testkit`, `ios-example` and `macos-suites` jobs; `pack` runs the default suite
+   (`npm test`, which leaves out `*.slow.test.ts`).
 3. Push the tag `v<version>` on that commit.
 4. **Before approving the `npm-release` deployment**, the reviewer checks, for the run's commit:
    - it is on `main`: `git merge-base --is-ancestor <sha> origin/main` exits 0;
@@ -147,7 +147,8 @@ query in "Once, before the first release", step 3.1). It passes only on `complet
 the three other cases it met: no run, a run not finished (with its status), or a run that ended otherwise (with its
 conclusion).
 
-**Native jobs** (none in 0.1; Plans 5 and 6 add `native-ios` and `native-android`). Each one `needs: verify`, has
+**Native jobs** (`native-ios` builds the Swift checker for arm64 and x86_64 and the iOS test kit; Plan 6 adds
+`native-android`). Each one `needs: verify`, has
 `permissions: { contents: read }` and no `id-token`, environment or `npm publish`, and never writes
 `native-dist/manifest.json`. It fills `native-dist/<platform>/`, packs it with
 `tar --format=ustar -cf native-<platform>.tar native-dist/<platform>` (`COPYFILE_DISABLE=1` before it on macOS, so
@@ -182,4 +183,4 @@ by that id, checks that the tarball is a regular file (not a link) and that its 
 tarball.
 
 The manifest is generated at release time and is never committed: `/native-dist` is in `.gitignore`, and
-`native-dist` is in `package.json`'s `files`. With no native job yet, it is `{ "version": 1, "files": {} }`.
+`native-dist` is in `package.json`'s `files`. It lists every file the native jobs built, with its digest.
