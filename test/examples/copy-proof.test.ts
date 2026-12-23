@@ -247,7 +247,7 @@ describe('a change in the example files fails without the checkout', () => {
     ['Android test tag shown as text', 'android/app/src/main/kotlin/agency/izzy/ds/example/ui/services/ServicesScreen.kt', 'text = stringResource(R.string.services_heading)', 'text = "services.list"', 'ServicesScreen.kt:60: "services.list"'],
     ['Android language code shown as text', 'android/app/src/main/kotlin/agency/izzy/ds/example/ui/services/ServicesScreen.kt', 'text = stringResource(R.string.services_heading)', 'text = "fr"', 'ServicesScreen.kt:60: "fr"'],
     ['Android gallery name outside the gallery', 'android/app/src/main/kotlin/agency/izzy/ds/example/ui/services/ServicesScreen.kt', 'text = stringResource(R.string.services_heading)', 'text = DsGalleryEntry("Everything", "default")', 'ServicesScreen.kt:60: "Everything"'],
-    ['Android animation\'s name shown as a label', 'android/app/src/main/kotlin/agency/izzy/ds/example/ui/components/DsTextField.kt', 'val note = error ?: supportingText', 'val note = error ?: supportingText\n    DsTextField(label = "border")', 'DsTextField.kt:68: "border"'],
+    ['Android animation\'s name shown as a label', 'android/app/src/main/kotlin/agency/izzy/ds/example/ui/components/DsTextField.kt', 'val note = error ?: supportingText', 'val note = error ?: supportingText\n    DsTextField(label = "border")', 'DsTextField.kt:77: "border"'],
     ['Android\'s own text', 'android/app/src/main/kotlin/agency/izzy/ds/example/ui/services/ServicesScreen.kt', 'text = stringResource(R.string.services_heading)', 'text = stringResource(android.R.string.ok)', 'ServicesScreen.kt:60: android.R looks a text up'],
     ['Android text looked up by name', 'android/app/src/main/kotlin/agency/izzy/ds/example/ui/services/ServicesScreen.kt', 'text = stringResource(R.string.services_heading)', 'text = LocalContext.current.getString(id)', 'ServicesScreen.kt:60: getString looks a text up'],
     ['Android link put together', 'android/app/src/main/kotlin/agency/izzy/ds/example/ui/services/ServicesScreen.kt', 'uriHandler.openPage(contactUrl(language))', 'uriHandler.openPage(contactUrl(language) + language)', 'ServicesScreen.kt:86: + builds'],
@@ -278,18 +278,19 @@ describe('a change in the example files fails without the checkout', () => {
     ['an operator on a text', SCREEN, HEADING, `${HEADING} - language`, 'ServicesScreen.kt:60: text = '],
     ['an infix call on a text', SCREEN, HEADING, `${HEADING} shout language`, 'ServicesScreen.kt:60: text = '],
     ['a reference to the lookup', SCREEN, HEADING, 'text = run { val f = ::stringResource; f(1) }', 'ServicesScreen.kt:60: text = '],
-    ['a parameter cut', `${UI}/components/DsCard.kt`, 'text = title,', 'text = title.dropLast(2),', 'DsCard.kt:103: .dropLast'],
-    ['a parameter cut inside a call', `${UI}/components/DsCard.kt`, 'text = title,', 'text = with(title) { substringBefore(num) },', 'DsCard.kt:103: substringBefore'],
-    ['a text built by a constructor', `${UI}/components/DsCard.kt`, 'text = title,', 'text = String(title.toCharArray()),', 'DsCard.kt:103: String('],
-    ['a second upper case in a component', `${UI}/components/DsButton.kt`, 'text = AnnotatedString(label)', 'text = AnnotatedString(label.toUpperCase(Locale.current))', 'DsButton.kt:130: AnnotatedString'],
-    ['an upper case elsewhere', `${UI}/components/DsCard.kt`, 'text = title,', 'text = title.toUpperCase(Locale.current),', 'DsCard.kt:103: .toUpperCase'],
+    ['a parameter cut', `${UI}/components/DsCard.kt`, 'text = title,', 'text = title.dropLast(2),', 'DsCard.kt:108: .dropLast'],
+    ['a parameter cut inside a call', `${UI}/components/DsCard.kt`, 'text = title,', 'text = with(title) { substringBefore(num) },', 'DsCard.kt:108: substringBefore'],
+    ['a text built by a constructor', `${UI}/components/DsCard.kt`, 'text = title,', 'text = String(title.toCharArray()),', 'DsCard.kt:108: String('],
+    ['a second upper case in a component', `${UI}/components/DsButton.kt`, 'text = AnnotatedString(label)', 'text = AnnotatedString(label.toUpperCase(Locale.current))', 'DsButton.kt:153: AnnotatedString'],
+    ['an upper case elsewhere', `${UI}/components/DsCard.kt`, 'text = title,', 'text = title.toUpperCase(Locale.current),', 'DsCard.kt:108: .toUpperCase'],
+    ['another text for TalkBack than the title drawn', `${UI}/components/DsEmptyState.kt`, 'text = AnnotatedString(title)', 'text = AnnotatedString(message)', 'DsEmptyState.kt:44: AnnotatedString'],
     ['every address cut where it opens', `${UI}/OpenPage.kt`, 'openUri(page)', 'openUri(page.dropLast(2))', 'OpenPage.kt:12: openUri(page.dropLast(2)): a line that'],
     ['an address opened beside the one place', SCREEN, 'uriHandler.openPage(contactUrl(language))', 'uriHandler.openUri(contactUrl(language))', 'ServicesScreen.kt:86: onClick = '],
     ['an address changed where it is handed over', SCREEN, 'uriHandler.openPage(contactUrl(language))', 'uriHandler.openPage(other(contactUrl(language)))', 'ServicesScreen.kt:86: onClick = '],
     // 2: the pattern and the names that are looked up
     ['the pattern shown as a text', SCREEN, HEADING, 'text = stringResource(R.string.card_link_name, language, language)', 'ServicesScreen.kt:60: text = '],
     ['the pattern shown without its texts', SCREEN, HEADING, 'text = stringResource(R.string.card_link_name)', 'ServicesScreen.kt:60: text = '],
-    ['the pattern with other texts in its place', `${UI}/components/DsCard.kt`, 'R.string.card_link_name, linkText, title', 'R.string.card_link_name, title, title', 'DsCard.kt:85: val linkName = '],
+    ['the pattern with other texts in its place', `${UI}/components/DsCard.kt`, 'R.string.card_link_name, linkText, title', 'R.string.card_link_name, title, title', 'DsCard.kt:90: val linkName = '],
     ['a text with arguments', SCREEN, HEADING, 'text = stringResource(R.string.services_heading, language)', 'ServicesScreen.kt:60: text = '],
     ['a text of a library', SCREEN, HEADING, 'text = stringResource(R.string.abc_action_bar_home_description)', 'ServicesScreen.kt:60: text = '],
     ['a text by a number of its own', SCREEN, HEADING, 'text = stringResource(id)', 'ServicesScreen.kt:60: text = '],
@@ -339,7 +340,7 @@ describe('a change in the example files fails without the checkout', () => {
     // review 2, 8
     ['a prefix that is not ASCII', MANIFEST, '<activity', '<activity xmlns:\u00e9="http://schemas.android.com/apk/res/android" \u00e9:label="Everything"', 'AndroidManifest.xml:11: xmlns:\u00e9='],
     // review 2, 9: a reference to a function that changes a text
-    ['a reference to a function', `${UI}/components/DsCard.kt`, 'text = title,', 'text = title.let(String::lowercase),', 'DsCard.kt:103: ::lowercase changes a text'],
+    ['a reference to a function', `${UI}/components/DsCard.kt`, 'text = title,', 'text = title.let(String::lowercase),', 'DsCard.kt:108: ::lowercase changes a text'],
     // review 2, 10
     ['an attribute on the table', 'android/app/src/main/res/values/strings.xml', '<resources>', '<resources xmlns:a="b">', 'values/strings.xml:3: not one <resources> of strings'],
   ])('review 1 and 2, Android: %s', (_what, file, from, to, found) => {
