@@ -2,7 +2,7 @@
 // fixture: test/fixtures/izzy-site-copy.json holds the SHA-256 of each value at the pinned commit, and where it is there.
 // Without the site's checkout (CI, a fork, most machines) every platform's texts and links are checked against the
 // fixture. With IZZY_SITE set to a checkout (any HEAD; only read), the fixture itself is checked against the site too.
-// A changed text needs the fixture written again, from the site and never by hand:
+// A new text, or a newer COMMIT, needs the fixture written again, from the site and never by hand:
 //   UPDATE_SITE_COPY=1 IZZY_SITE=<checkout> npx vitest run test/examples/copy-proof.test.ts
 // The web pages as built are checked in izzy-site.slow.test.ts.
 import { cpSync, readFileSync, writeFileSync } from 'node:fs';
@@ -14,6 +14,7 @@ import { sha256 } from '../../src/core/safe-fs.js';
 import { tempDir } from '../helpers/temp.js';
 
 const SITE = process.env.IZZY_SITE;
+const HOW = "not in the fixture, so not proven to be the site's; a new text of the site needs the fixture written again (the command is at the top of this file)";
 const platforms = Object.entries(PLATFORMS);
 const shownByAll = (): Shown[] => platforms.flatMap(([, list]) => list(EXAMPLE));
 
@@ -61,7 +62,7 @@ describe.each(platforms)('%s, against the fixture (no checkout needed)', (_platf
   it('every text and link has the hash of the site value', () => {
     const shown = list(EXAMPLE);
     expect(shown.length).toBeGreaterThan(0);
-    expect(unproven(shown, readFixture())).toEqual([]);
+    expect(unproven(shown, readFixture()), HOW).toEqual([]);
   });
 
   it('a change of one character of any one of them is found', () => {
