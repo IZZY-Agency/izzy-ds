@@ -7,6 +7,8 @@ on:
   # the nightly tier (spec §7.1, "Main / nightly (CI)"): the example's full render matrix, every night
   schedule:
     - cron: '17 3 * * *'
+  # by hand, for every job: a pull request may skip Mac jobs (mac-jobs below)
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -134,11 +136,33 @@ jobs:
       - run: npx --prefix web izzy-ds check --platform web --tier ${{ github.event_name == 'pull_request' && 'pr' || 'nightly' }}
         working-directory: examples/izzy
 
+  # Which Mac jobs a pull request starts: those of which it changed a file (the lists are in the script). A Mac is scarce,
+  # and a job GitHub never starts makes the run red. On main, at night and by hand every job runs; so it does when this job
+  # fails or can't tell. A skipped job doesn't make the run red.
+  mac-jobs:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      ios-checker: ${{ steps.jobs.outputs.ios-checker }}
+      ios-testkit: ${{ steps.jobs.outputs.ios-testkit }}
+    steps:
+      # a pull request's checkout is its merge into the base; depth 2 brings the base it is compared with
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - id: jobs
+        run: node scripts/mac-jobs.mjs
+
   # The iOS pieces (Plan 5 Task 14), on the Mac image that has Xcode 27.0 and its simulator; every job names that Xcode,
   # because the image's default is a newer one. test/repo/ios-ci.test.ts holds these jobs to the adapter's constants.
   # The checker leaves its job as a tar: a zipped artifact would drop its executable bit. Limits: half as much again as
-  # the slowest machine seen needs (2026-12-23: one architecture's build took 304 s on one machine, 514 s on another).
+  # the slowest run. For ios-testkit that is 481 s. The green runs of the other two would give 19 and 24 minutes, but one
+  # machine built an architecture in 514 s where others took 270 to 309: there ios-checker needs about 19 minutes by itself
+  # (so 30), and macos-suites up to its own build test's deadline of 26 (so 40). All measured on 2026-12-23.
   ios-checker:
+    needs: [mac-jobs]
+    if: ${{ !cancelled() && needs.mac-jobs.outputs.ios-checker != 'false' }}
     runs-on: xcode-27
     timeout-minutes: 30
     env:
@@ -188,8 +212,10 @@ jobs:
       - run: IZZY_DS_INSTALLED_PACKAGE="$RUNNER_TEMP/smoke/node_modules/izzy-ds" npx vitest run test/repo/installed-package.test.ts
 
   ios-testkit:
+    needs: [mac-jobs]
+    if: ${{ !cancelled() && needs.mac-jobs.outputs.ios-testkit != 'false' }}
     runs-on: xcode-27
-    timeout-minutes: 30
+    timeout-minutes: 13
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.0.app/Contents/Developer
     steps:

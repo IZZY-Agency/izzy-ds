@@ -1,11 +1,18 @@
 // Plan 5 Task 14: the macOS jobs of ci.yml that run the iOS pieces, and release.yml's native-ios job. The Swift checker
 // goes from job to job as a tar, because a zipped artifact comes back without its executable bit.
-import { readFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { parse } from 'yaml';
 import { describe, expect, it } from 'vitest';
 import { iosOptionsSchema, type IosOptions } from '../../src/adapters/ios/options.js';
 import { PINNED_DEVELOPER_DIR } from '../../src/adapters/ios/toolchain.js';
 import { ACTION_PINS } from '../../src/lifecycle/ci/pins.js';
+import { tempDir } from '../helpers/temp.js';
+
+// imported by its address: the script is plain JavaScript, without types
+const { LISTS, jobsFor } = await import(pathToFileURL(path.resolve('scripts/mac-jobs.mjs')).href) as { LISTS: Record<string, string[]>; jobsFor: (files: string[]) => string[] };
 
 interface Step {
   id?: string; name?: string; uses?: string; run?: string; if?: unknown; with?: Record<string, unknown>;
@@ -58,7 +65,8 @@ describe("ci.yml's macOS jobs", () => {
     expect(typeof job['timeout-minutes']).toBe('number');
     expect(job.env?.DEVELOPER_DIR).toBe(PINNED_DEVELOPER_DIR);
     expect(job).not.toHaveProperty('permissions');
-    expect(job.if).toBeUndefined();
+    // the two jobs with a list of files may be skipped on a pull request; the mac-jobs tests below hold that condition
+    if (!(name in LISTS)) expect(job.if).toBeUndefined();
     expect(job['continue-on-error']).toBeUndefined();
     expect(job.steps[0]).toEqual({ uses: ACTION_PINS.checkout.uses, with: { 'persist-credentials': false } });
     expect(job.steps[1]).toEqual({ run: 'xcodebuild -version' });
@@ -72,7 +80,6 @@ describe("ci.yml's macOS jobs", () => {
 
   it('ios-checker tests the checker, builds it for both architectures and hands it on as a tar', () => {
     const job = ci.jobs['ios-checker']!;
-    expect(needs(job)).toEqual([]);
     expectBuildsTheChecker(job);
     expect(runAt(job, 'swift test --package-path native/ios/IzzyDSSwiftCheck')).toBeLessThan(runAt(job, 'scripts/build-native-ios.sh --no-manifest'));
   });
@@ -105,7 +112,6 @@ describe("ci.yml's macOS jobs", () => {
 
   it('ios-testkit tests the kit on the pinned simulator and builds its runner', () => {
     const job = ci.jobs['ios-testkit']!;
-    expect(needs(job)).toEqual([]);
     const { device, runtime } = options.simulator;
     const destination = `-destination 'platform=iOS Simulator,name=${device},OS=${runtime.replace('iOS ', '')}'`;
     inOrder([
@@ -166,5 +172,113 @@ describe("release.yml's native-ios job", () => {
     expect(needs(pack)).toContain('native-ios');
     expect(runs(pack)).toContain(CHECK);
     expect(JSON.stringify(release.jobs.publish)).not.toMatch(/native-ios/);
+  });
+});
+
+// A Mac is scarce (on 2026-12-23 GitHub never started 23 of 35 jobs on xcode-27), so a pull request asks for one only when
+// a file the job tests changed. macos-suites has no list: its tests reach most of src/, and 24 of 30 merged pull requests
+// would have started it.
+describe("ci.yml's mac-jobs job", () => {
+  const decide = ci.jobs['mac-jobs'] ?? { steps: [] };
+
+  it("decides on Ubuntu, from the pull request's merge commit and its base, with nothing installed", () => {
+    expect(decide['runs-on']).toBe('ubuntu-24.04');
+    expect(typeof decide['timeout-minutes']).toBe('number');
+    expect(needs(decide)).toEqual([]);
+    expect(decide.if).toBeUndefined();
+    expect(decide.steps).toEqual([
+      { uses: ACTION_PINS.checkout.uses, with: { 'persist-credentials': false, 'fetch-depth': 2 } },
+      { id: 'jobs', run: 'node scripts/mac-jobs.mjs' },
+    ]);
+  });
+
+  it('gives one output for each job with a list, and each of those jobs is skipped only on a plain false', () => {
+    expect(Object.keys(LISTS).sort()).toEqual(['ios-checker', 'ios-testkit']);
+    expect((decide as { outputs?: unknown }).outputs).toEqual(Object.fromEntries(Object.keys(LISTS).map((n) => [n, `\${{ steps.jobs.outputs.${n} }}`])));
+    for (const name of Object.keys(LISTS)) {
+      expect(needs(ci.jobs[name]!)).toEqual(['mac-jobs']);
+      // !cancelled(): the job runs although mac-jobs failed; an empty output is not 'false'
+      expect(ci.jobs[name]!.if).toBe(`\${{ !cancelled() && needs.mac-jobs.outputs.${name} != 'false' }}`);
+    }
+  });
+
+  it('ci.yml also runs on main, every night and by hand', () => {
+    const on = (parse(readFileSync('.github/workflows/ci.yml', 'utf8')) as { on: Record<string, unknown> }).on;
+    expect(Object.keys(on).sort()).toEqual(['pull_request', 'push', 'schedule', 'workflow_dispatch']);
+  });
+
+  it('every entry of a list exists, and each file a job names is on its list', () => {
+    for (const [name, list] of Object.entries(LISTS)) {
+      for (const entry of list) expect(existsSync(entry), entry).toBe(true);
+      const text = ci.jobs[name]!.steps.map((s) => `${s.run ?? ''} ${s['working-directory'] ?? ''} ${String(s.with?.['node-version-file'] ?? '')}`).join('\n');
+      const named = [...new Set(text.match(/\.nvmrc|(?:scripts|native|test|src)\/[\w./-]+/g) ?? [])].filter((f) => existsSync(f));
+      expect(named.length, name).toBeGreaterThan(0);
+      for (const f of named) expect(jobsFor([statSync(f).isDirectory() ? `${f}/any` : f]), f).toContain(name);
+    }
+  });
+
+  it.each([
+    ["the checker's sources", ['native/ios/IzzyDSSwiftCheck/Package.swift'], ['ios-checker', 'ios-testkit']],
+    ['the test kit', ['native/ios/IzzyDSTestKit/Package.swift'], ['ios-checker', 'ios-testkit']],
+    ['a workflow', ['.github/workflows/web.yml'], ['ios-checker', 'ios-testkit']],
+    ['the lock file among others', ['docs/a.md', 'package-lock.json'], ['ios-checker', 'ios-testkit']],
+    ['the lists themselves', ['scripts/mac-jobs.mjs'], ['ios-checker', 'ios-testkit']],
+    ['the build script', ['scripts/build-native-ios.sh'], ['ios-checker']],
+    ['documentation and the web adapter', ['docs/releasing.md', 'src/adapters/web/index.ts'], []],
+    ['names that only begin like a listed one', ['native/ios-old/a.swift', 'package.json.md'], []],
+  ])('a change of %s starts the right jobs', (_name, files, jobs) => {
+    expect(jobsFor(files)).toEqual(jobs);
+  });
+
+  // ---- the script itself, on the merge commit GitHub checks out for a pull request (test input) ----
+  const env = Object.fromEntries(Object.entries(process.env).filter(([n]) => !n.startsWith('GIT_')));
+  const git = (root: string, ...args: string[]) => execFileSync('git', ['-c', 'user.name=test input', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', ...args], { cwd: root, env, encoding: 'utf8' });
+  const put = (root: string, rel: string) => { mkdirSync(path.dirname(path.join(root, rel)), { recursive: true }); writeFileSync(path.join(root, rel), 'test input\n'); };
+  function merged(change: (root: string) => void): string {
+    const root = tempDir('izzy-ds-mac-jobs-');
+    git(root, 'init', '-q', '-b', 'main');
+    for (const f of ['docs/a.md', 'native/ios/kit.swift']) put(root, f);
+    git(root, 'add', '-A');
+    git(root, 'commit', '-q', '-m', 'base');
+    git(root, 'checkout', '-q', '-b', 'pr');
+    change(root);
+    git(root, 'add', '-A');
+    git(root, 'commit', '-q', '--allow-empty', '-m', 'change');
+    git(root, 'checkout', '-q', 'main');
+    put(root, 'native/ios/only-on-main.swift'); // main moved on meanwhile: not the pull request's change
+    git(root, 'add', '-A');
+    git(root, 'commit', '-q', '-m', 'main moved');
+    git(root, '-c', 'merge.directoryRenames=false', 'merge', '-q', '--no-ff', '-m', 'merge', 'pr');
+    return root;
+  }
+  function decision(root: string, event = 'pull_request') {
+    const output = path.join(tempDir('izzy-ds-mac-jobs-out-'), 'output');
+    writeFileSync(output, '');
+    const r = spawnSync(process.execPath, [path.resolve('scripts/mac-jobs.mjs')], { cwd: root, env: { ...env, GITHUB_EVENT_NAME: event, GITHUB_OUTPUT: output }, encoding: 'utf8' });
+    expect(r.status, r.stderr).toBe(0);
+    return { out: readFileSync(output, 'utf8').trim().split('\n').sort(), log: r.stdout };
+  }
+  const ALL = ['ios-checker=true', 'ios-testkit=true'];
+  const NONE = ['ios-checker=false', 'ios-testkit=false'];
+
+  it('a pull request that changed no listed file starts neither, whatever main changed meanwhile', () => {
+    expect(decision(merged((r) => put(r, 'docs/b.md'))).out).toEqual(NONE);
+  });
+  it('an added, a removed and a moved-away file count', () => {
+    expect(decision(merged((r) => put(r, 'native/ios/new.swift'))).out).toEqual(ALL);
+    expect(decision(merged((r) => rmSync(path.join(r, 'native/ios/kit.swift')))).out).toEqual(ALL);
+    expect(decision(merged((r) => renameSync(path.join(r, 'native/ios/kit.swift'), path.join(r, 'docs/kit.swift')))).out).toEqual(ALL);
+  });
+  it.each(['push', 'schedule', 'workflow_dispatch', ''])('on the event %j both run, whatever changed', (event) => {
+    expect(decision(merged((r) => put(r, 'docs/b.md')), event).out).toEqual(ALL);
+  });
+  it('when it cannot tell, both run and the log says so: no repository, no merge commit, no changed file', () => {
+    const plain = merged((r) => put(r, 'docs/b.md'));
+    git(plain, 'checkout', '-q', 'pr');
+    for (const root of [tempDir('izzy-ds-mac-jobs-none-'), plain, merged(() => undefined)]) {
+      const r = decision(root);
+      expect(r.out).toEqual(ALL);
+      expect(r.log).toContain('::warning::');
+    }
   });
 });
