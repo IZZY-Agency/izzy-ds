@@ -76,55 +76,23 @@ jobs:
               ls -lT .izzy-ds/cache/ios/runs/*/ 2>/dev/null
             } >> "$RUNNER_TEMP/diag/samples.txt" 2>&1
             mkdir -p "$RUNNER_TEMP/diag/runs"; cp -R .izzy-ds/cache/ios/runs/. "$RUNNER_TEMP/diag/runs/" 2>/dev/null
-            sleep 20; done' > /dev/null 2>&1 &
-      - run: for i in $(seq 48); do grep -q "^exit" "$RUNNER_TEMP/diag/check.log" && break; sleep 10; done
+            sleep 30; done' > /dev/null 2>&1 &
+      # stopped while the machine can still answer: an earlier probe starved it until GitHub lost it, samples and all
       - run: |
-          xcrun simctl spawn booted log show --last 3m --style compact --predicate 'process CONTAINS "Runner" OR process CONTAINS "IzzyExample"' 2>/dev/null | tail -300 > "$RUNNER_TEMP/diag/device-1.txt" || true
-          log show --last 10m --style compact --predicate 'eventMessage CONTAINS[c] "jetsam" OR eventMessage CONTAINS[c] "memorystatus"' 2>/dev/null | tail -200 > "$RUNNER_TEMP/diag/jetsam-1.txt" || true
-          ls -lT ~/Library/Logs/DiagnosticReports /Library/Logs/DiagnosticReports > "$RUNNER_TEMP/diag/reports-1.txt" 2>&1 || true
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+          end=$(( $(date +%s) + 720 ))
+          while [ "$(date +%s)" -lt "$end" ]; do grep -q "^exit" "$RUNNER_TEMP/diag/check.log" && break; sleep 10; done
+          date -u +%T >> "$RUNNER_TEMP/diag/stopped.txt"
+          sudo pkill -9 -f izzy-ds || true
+          sudo pkill -9 -x xcodebuild || true
+          sudo pkill -9 -f CoreSimulator || true
+          sudo pkill -9 swift-frontend || true
+          sudo pkill -9 SWBBuildService || true
+      - if: always()
+        run: cat "$RUNNER_TEMP/diag/host.txt" "$RUNNER_TEMP/diag/samples.txt" | cut -c1-220 | tail -400
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: diag-pr-1
-          path: ${{ runner.temp }}/diag
-          include-hidden-files: true
-      - run: for i in $(seq 60); do grep -q "^exit" "$RUNNER_TEMP/diag/check.log" && break; sleep 10; done
-      - run: |
-          xcrun simctl spawn booted log show --last 3m --style compact --predicate 'process CONTAINS "Runner" OR process CONTAINS "IzzyExample"' 2>/dev/null | tail -300 > "$RUNNER_TEMP/diag/device-2.txt" || true
-          log show --last 10m --style compact --predicate 'eventMessage CONTAINS[c] "jetsam" OR eventMessage CONTAINS[c] "memorystatus"' 2>/dev/null | tail -200 > "$RUNNER_TEMP/diag/jetsam-2.txt" || true
-          ls -lT ~/Library/Logs/DiagnosticReports /Library/Logs/DiagnosticReports > "$RUNNER_TEMP/diag/reports-2.txt" 2>&1 || true
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: diag-pr-2
-          path: ${{ runner.temp }}/diag
-          include-hidden-files: true
-      - run: for i in $(seq 90); do grep -q "^exit" "$RUNNER_TEMP/diag/check.log" && break; sleep 10; done
-      - run: |
-          xcrun simctl spawn booted log show --last 3m --style compact --predicate 'process CONTAINS "Runner" OR process CONTAINS "IzzyExample"' 2>/dev/null | tail -300 > "$RUNNER_TEMP/diag/device-3.txt" || true
-          log show --last 10m --style compact --predicate 'eventMessage CONTAINS[c] "jetsam" OR eventMessage CONTAINS[c] "memorystatus"' 2>/dev/null | tail -200 > "$RUNNER_TEMP/diag/jetsam-3.txt" || true
-          ls -lT ~/Library/Logs/DiagnosticReports /Library/Logs/DiagnosticReports > "$RUNNER_TEMP/diag/reports-3.txt" 2>&1 || true
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: diag-pr-3
-          path: ${{ runner.temp }}/diag
-          include-hidden-files: true
-      - run: for i in $(seq 120); do grep -q "^exit" "$RUNNER_TEMP/diag/check.log" && break; sleep 10; done
-      - run: |
-          xcrun simctl spawn booted log show --last 3m --style compact --predicate 'process CONTAINS "Runner" OR process CONTAINS "IzzyExample"' 2>/dev/null | tail -300 > "$RUNNER_TEMP/diag/device-4.txt" || true
-          log show --last 10m --style compact --predicate 'eventMessage CONTAINS[c] "jetsam" OR eventMessage CONTAINS[c] "memorystatus"' 2>/dev/null | tail -200 > "$RUNNER_TEMP/diag/jetsam-4.txt" || true
-          ls -lT ~/Library/Logs/DiagnosticReports /Library/Logs/DiagnosticReports > "$RUNNER_TEMP/diag/reports-4.txt" 2>&1 || true
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: diag-pr-4
-          path: ${{ runner.temp }}/diag
-          include-hidden-files: true
-      - run: for i in $(seq 180); do grep -q "^exit" "$RUNNER_TEMP/diag/check.log" && break; sleep 10; done
-      - run: |
-          xcrun simctl spawn booted log show --last 3m --style compact --predicate 'process CONTAINS "Runner" OR process CONTAINS "IzzyExample"' 2>/dev/null | tail -300 > "$RUNNER_TEMP/diag/device-5.txt" || true
-          log show --last 10m --style compact --predicate 'eventMessage CONTAINS[c] "jetsam" OR eventMessage CONTAINS[c] "memorystatus"' 2>/dev/null | tail -200 > "$RUNNER_TEMP/diag/jetsam-5.txt" || true
-          ls -lT ~/Library/Logs/DiagnosticReports /Library/Logs/DiagnosticReports > "$RUNNER_TEMP/diag/reports-5.txt" 2>&1 || true
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: diag-pr-5
+          name: diag-pr
           path: ${{ runner.temp }}/diag
           include-hidden-files: true
   diag-one:
@@ -197,54 +165,22 @@ jobs:
               ls -lT .izzy-ds/cache/ios/runs/*/ 2>/dev/null
             } >> "$RUNNER_TEMP/diag/samples.txt" 2>&1
             mkdir -p "$RUNNER_TEMP/diag/runs"; cp -R .izzy-ds/cache/ios/runs/. "$RUNNER_TEMP/diag/runs/" 2>/dev/null
-            sleep 20; done' > /dev/null 2>&1 &
-      - run: for i in $(seq 48); do grep -q "^exit" "$RUNNER_TEMP/diag/check.log" && break; sleep 10; done
+            sleep 30; done' > /dev/null 2>&1 &
+      # stopped while the machine can still answer: an earlier probe starved it until GitHub lost it, samples and all
       - run: |
-          xcrun simctl spawn booted log show --last 3m --style compact --predicate 'process CONTAINS "Runner" OR process CONTAINS "IzzyExample"' 2>/dev/null | tail -300 > "$RUNNER_TEMP/diag/device-1.txt" || true
-          log show --last 10m --style compact --predicate 'eventMessage CONTAINS[c] "jetsam" OR eventMessage CONTAINS[c] "memorystatus"' 2>/dev/null | tail -200 > "$RUNNER_TEMP/diag/jetsam-1.txt" || true
-          ls -lT ~/Library/Logs/DiagnosticReports /Library/Logs/DiagnosticReports > "$RUNNER_TEMP/diag/reports-1.txt" 2>&1 || true
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+          end=$(( $(date +%s) + 720 ))
+          while [ "$(date +%s)" -lt "$end" ]; do grep -q "^exit" "$RUNNER_TEMP/diag/check.log" && break; sleep 10; done
+          date -u +%T >> "$RUNNER_TEMP/diag/stopped.txt"
+          sudo pkill -9 -f izzy-ds || true
+          sudo pkill -9 -x xcodebuild || true
+          sudo pkill -9 -f CoreSimulator || true
+          sudo pkill -9 swift-frontend || true
+          sudo pkill -9 SWBBuildService || true
+      - if: always()
+        run: cat "$RUNNER_TEMP/diag/host.txt" "$RUNNER_TEMP/diag/samples.txt" | cut -c1-220 | tail -400
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: diag-one-1
-          path: ${{ runner.temp }}/diag
-          include-hidden-files: true
-      - run: for i in $(seq 60); do grep -q "^exit" "$RUNNER_TEMP/diag/check.log" && break; sleep 10; done
-      - run: |
-          xcrun simctl spawn booted log show --last 3m --style compact --predicate 'process CONTAINS "Runner" OR process CONTAINS "IzzyExample"' 2>/dev/null | tail -300 > "$RUNNER_TEMP/diag/device-2.txt" || true
-          log show --last 10m --style compact --predicate 'eventMessage CONTAINS[c] "jetsam" OR eventMessage CONTAINS[c] "memorystatus"' 2>/dev/null | tail -200 > "$RUNNER_TEMP/diag/jetsam-2.txt" || true
-          ls -lT ~/Library/Logs/DiagnosticReports /Library/Logs/DiagnosticReports > "$RUNNER_TEMP/diag/reports-2.txt" 2>&1 || true
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: diag-one-2
-          path: ${{ runner.temp }}/diag
-          include-hidden-files: true
-      - run: for i in $(seq 90); do grep -q "^exit" "$RUNNER_TEMP/diag/check.log" && break; sleep 10; done
-      - run: |
-          xcrun simctl spawn booted log show --last 3m --style compact --predicate 'process CONTAINS "Runner" OR process CONTAINS "IzzyExample"' 2>/dev/null | tail -300 > "$RUNNER_TEMP/diag/device-3.txt" || true
-          log show --last 10m --style compact --predicate 'eventMessage CONTAINS[c] "jetsam" OR eventMessage CONTAINS[c] "memorystatus"' 2>/dev/null | tail -200 > "$RUNNER_TEMP/diag/jetsam-3.txt" || true
-          ls -lT ~/Library/Logs/DiagnosticReports /Library/Logs/DiagnosticReports > "$RUNNER_TEMP/diag/reports-3.txt" 2>&1 || true
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: diag-one-3
-          path: ${{ runner.temp }}/diag
-          include-hidden-files: true
-      - run: for i in $(seq 120); do grep -q "^exit" "$RUNNER_TEMP/diag/check.log" && break; sleep 10; done
-      - run: |
-          xcrun simctl spawn booted log show --last 3m --style compact --predicate 'process CONTAINS "Runner" OR process CONTAINS "IzzyExample"' 2>/dev/null | tail -300 > "$RUNNER_TEMP/diag/device-4.txt" || true
-          log show --last 10m --style compact --predicate 'eventMessage CONTAINS[c] "jetsam" OR eventMessage CONTAINS[c] "memorystatus"' 2>/dev/null | tail -200 > "$RUNNER_TEMP/diag/jetsam-4.txt" || true
-          ls -lT ~/Library/Logs/DiagnosticReports /Library/Logs/DiagnosticReports > "$RUNNER_TEMP/diag/reports-4.txt" 2>&1 || true
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: diag-one-4
-          path: ${{ runner.temp }}/diag
-          include-hidden-files: true
-      - run: for i in $(seq 180); do grep -q "^exit" "$RUNNER_TEMP/diag/check.log" && break; sleep 10; done
-      - run: |
-          xcrun simctl spawn booted log show --last 3m --style compact --predicate 'process CONTAINS "Runner" OR process CONTAINS "IzzyExample"' 2>/dev/null | tail -300 > "$RUNNER_TEMP/diag/device-5.txt" || true
-          log show --last 10m --style compact --predicate 'eventMessage CONTAINS[c] "jetsam" OR eventMessage CONTAINS[c] "memorystatus"' 2>/dev/null | tail -200 > "$RUNNER_TEMP/diag/jetsam-5.txt" || true
-          ls -lT ~/Library/Logs/DiagnosticReports /Library/Logs/DiagnosticReports > "$RUNNER_TEMP/diag/reports-5.txt" 2>&1 || true
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: diag-one-5
+          name: diag-one
           path: ${{ runner.temp }}/diag
           include-hidden-files: true
