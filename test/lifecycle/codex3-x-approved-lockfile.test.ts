@@ -14,6 +14,7 @@ import { loadJournal } from '../../src/lifecycle/plan/journal.js';
 import type { ApplyStep } from '../../src/lifecycle/plan/types.js';
 import { writeRepoFile } from '../support/repo.js';
 import { applyOpts, draft, dropFixture, fakeRunner, makeFixture, planned, type Fixture } from './helpers/apply-fixture.js';
+import { limit } from '../helpers/limits.js';
 
 const json = (v: unknown) => `${JSON.stringify(v)}\n`;
 const tool = (name: string) => spawnSync('sh', ['-c', `command -v ${name}`]).status === 0;
@@ -25,11 +26,11 @@ beforeEach(async () => {
   f = await makeFixture({ 'package.json': json({ name: 'app', version: '1.0.0', private: true }) });
   f.root = realpathSync.native(f.root);
   rmSync(path.join(f.root, 'package-lock.json')); // a standalone package in web/, nothing at the root
-}, 60_000);
+}, limit(60_000));
 afterEach(async () => {
   vi.unstubAllEnvs();
   await dropFixture(f);
-}, 60_000);
+}, limit(60_000));
 
 describe('the install runs only on the lockfile the plan approved', { timeout: 120_000 }, () => {
   it('pnpm: a workspace listing the planned package is added at the root before apply: refused, nothing run, nothing rewritten', async () => {

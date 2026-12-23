@@ -16,8 +16,9 @@ import { copyFixture } from '../helpers/tokens-fixture.js';
 import { isolateGit } from '../support/git.js';
 import { fakeIO } from '../support/repo.js';
 import { lifecycleStub } from './helpers/adapter-stub.js';
+import { limit } from '../helpers/limits.js';
 
-const SLOW = 60_000;
+const SLOW = limit(60_000);
 const OWNER = '@octo-org/design-system';
 const PKG = '{\n  "name": "site",\n  "version": "1.0.0"\n}\n';
 const LOCK = '{\n  "name": "site",\n  "lockfileVersion": 3,\n  "requires": true,\n  "packages": {}\n}\n';

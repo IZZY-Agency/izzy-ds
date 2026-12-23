@@ -14,6 +14,7 @@ import { pendingRecordPath } from '../../src/lifecycle/user-dir.js';
 import { writeRepoFile } from '../support/repo.js';
 import { FIXTURE_LOCKFILE, applyOpts, draft, dropFixture, fakeRunner, makeFixture, planned, selfReadsAsDead, stopAt, type Fixture } from './helpers/apply-fixture.js';
 import { cliAt } from './helpers/printed.js';
+import { limit } from '../helpers/limits.js';
 
 let f: Fixture;
 let undo: () => void;
@@ -21,11 +22,11 @@ beforeEach(async () => {
   f = await makeFixture({ 'package.json': '{ "name": "app", "version": "1.0.0" }\n' });
   f.root = realpathSync.native(f.root);
   undo = selfReadsAsDead();
-}, 60_000);
+}, limit(60_000));
 afterEach(async () => {
   undo();
   await dropFixture(f);
-}, 60_000);
+}, limit(60_000));
 const posix = process.platform !== 'win32';
 const at = (rel: string) => path.join(f.root, ...rel.split('/'));
 const read = (rel: string) => (existsSync(at(rel)) ? readFileSync(at(rel), 'utf8') : null);
@@ -66,7 +67,7 @@ async function failRecordWriteOnce<T>(when: () => boolean, run: () => Promise<T>
   }
 }
 
-describe.skipIf(!posix)('U2-2: the per-user record write of an install\'s results fails once, after staging recorded them', { timeout: 60_000 }, () => {
+describe.skipIf(!posix)('U2-2: the per-user record write of an install\'s results fails once, after staging recorded them', { timeout: limit(60_000) }, () => {
   it('the in-process rollback restores the lockfile the install changed, and package.json', async () => {
     const p = await plan();
     const out = await failRecordWriteOnce(
@@ -80,7 +81,7 @@ describe.skipIf(!posix)('U2-2: the per-user record write of an install\'s result
 
 // Review 1, L02: the team saves a later step's file after the backups and before the install starts; the install changes
 // only the lockfile, and the per-user record write of that result fails after staging recorded it.
-describe.skipIf(!posix)('L02: an install result-write failure, with a team edit made before the install started', { timeout: 60_000 }, () => {
+describe.skipIf(!posix)('L02: an install result-write failure, with a team edit made before the install started', { timeout: limit(60_000) }, () => {
   it("the in-process rollback restores the lockfile and never writes over the team's file", async () => {
     const p = await plan();
     const real = fsp.rename;
@@ -112,7 +113,7 @@ describe.skipIf(!posix)('L02: an install result-write failure, with a team edit 
   });
 });
 
-describe.skipIf(!posix)('U3-2: a resumed install fails without changing the lockfile, after a stop between the two record writes', { timeout: 60_000 }, () => {
+describe.skipIf(!posix)('U3-2: a resumed install fails without changing the lockfile, after a stop between the two record writes', { timeout: limit(60_000) }, () => {
   it('the in-process rollback restores the lockfile the first launch left', async () => {
     const p = await plan();
     const stop = await stopAt(scope(), { n: 1, after: true }, () => applyPlan(f.root, applyOpts(f, p, { runner: writes(A).runner })), (op, a) => stepsRename(op, a) && read('package-lock.json') === A);
@@ -125,7 +126,7 @@ describe.skipIf(!posix)('U3-2: a resumed install fails without changing the lock
   });
 });
 
-describe.skipIf(!posix)('U2-3, U4-4: two attempts of one install leave different lockfiles', { timeout: 60_000 }, () => {
+describe.skipIf(!posix)('U2-3, U4-4: two attempts of one install leave different lockfiles', { timeout: limit(60_000) }, () => {
   it('a lockfile put back to the first attempt\'s bytes after the second was checkpointed is refused on resume', async () => {
     const p = await plan();
     // attempt 1 leaves A, records it in both copies, and stops before its checkpoint
@@ -160,7 +161,7 @@ describe.skipIf(!posix)('U2-3, U4-4: two attempts of one install leave different
 
 // Review 1, L03: a retried install that leaves the lockfile as the developer restored it (the plan's base) is that step's
 // latest result: the next resume accepts that lockfile, and refuses the first attempt's bytes put back.
-describe.skipIf(!posix)('L03: a retry that leaves the restored lockfile unchanged, killed after its done checkpoint', { timeout: 60_000 }, () => {
+describe.skipIf(!posix)('L03: a retry that leaves the restored lockfile unchanged, killed after its done checkpoint', { timeout: limit(60_000) }, () => {
   const retried = async () => {
     const p = await plan();
     // attempt 1 leaves A, records it in both copies, and stops before its checkpoint

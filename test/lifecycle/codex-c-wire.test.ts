@@ -17,8 +17,9 @@ import { isolateGit } from '../support/git.js';
 import { fakeIO } from '../support/repo.js';
 import { fakeRunner } from './helpers/apply-fixture.js';
 import { CMD_SHIM } from './helpers/install-kit.js';
+import { limit } from '../helpers/limits.js';
 
-const SLOW = 60_000;
+const SLOW = limit(60_000);
 const VERSION = kitVersion();
 const PLANNED = '2026-11-27T00:00:00.000Z';
 const PKG = '{\n  "name": "site",\n  "version": "1.0.0"\n}\n';

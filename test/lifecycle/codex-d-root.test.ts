@@ -14,6 +14,7 @@ import { tempDir } from '../helpers/temp.js';
 import { fakeIO } from '../support/repo.js';
 import { fakeRunner } from './helpers/apply-fixture.js';
 import { cliAt } from './helpers/printed.js';
+import { limit } from '../helpers/limits.js';
 
 function checkout(name: string): string {
   const root = path.join(fs.realpathSync.native(tempDir('izzy-ds-codex-d-root-')), name);
@@ -25,7 +26,7 @@ function checkout(name: string): string {
 // the words a POSIX shell makes of a printed command line
 const words = (line: string, cwd: string) => execFileSync('/bin/sh', ['-c', `for w in ${line}; do printf '%s\\n' "$w"; done`], { cwd, encoding: 'utf8' }).trimEnd().split('\n');
 
-describe('init --root from another checkout (A4-4)', { timeout: 60_000 }, () => {
+describe('init --root from another checkout (A4-4)', { timeout: limit(60_000) }, () => {
   it.skipIf(process.platform === 'win32')('names the planned project in every printed path and in the apply, which, followed from A, applies B', async () => {
     const env = { XDG_CONFIG_HOME: tempDir('izzy-ds-user-') };
     const a = checkout('A');

@@ -28,6 +28,7 @@ import { copyFixture } from '../helpers/tokens-fixture.js';
 import { git, isolateGit } from '../support/git.js';
 import { fakeIO } from '../support/repo.js';
 import { cliAt } from '../lifecycle/helpers/printed.js';
+import { limit } from '../helpers/limits.js';
 
 const HOME_URL = 'vendor/home'; // test input: where the consumer holds its copy of the fixture home
 const TAG = 'izzy-ds-home@0.1.0'; // test input
@@ -75,7 +76,7 @@ const cliIO = (cwd: string, env: NodeJS.ProcessEnv, rootOption?: string): Comman
   findRoot: () => projectRoot(cwd, rootOption),
 });
 
-describe('izzy-ds apply finds the project root as sync does', { timeout: 60_000 }, () => {
+describe('izzy-ds apply finds the project root as sync does', { timeout: limit(60_000) }, () => {
   it('applies the plan sync wrote, run from the same subfolder', async () => {
     const c = consumer('.');
     const cwd = path.join(c.root, 'src', 'app');
@@ -107,7 +108,7 @@ describe('izzy-ds apply finds the project root as sync does', { timeout: 60_000 
   });
 });
 
-describe('izzy-ds apply where the interrupted apply was creating the config', { timeout: 60_000 }, () => {
+describe('izzy-ds apply where the interrupted apply was creating the config', { timeout: limit(60_000) }, () => {
   // test input: a plan that creates a file, then the config; stopped after the first step, as a kill leaves it
   async function stopped() {
     const f = await makeFixture();
@@ -189,7 +190,7 @@ describe('izzy-ds apply where the interrupted apply was creating the config', { 
   });
 });
 
-describe("a sync plan's next line", { timeout: 60_000 }, () => {
+describe("a sync plan's next line", { timeout: limit(60_000) }, () => {
   it('sync names the apply itself; the applied plan names no further apply', async () => {
     const c = consumer('.');
     const planned = cliIO(c.root, c.env);

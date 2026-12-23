@@ -10,17 +10,18 @@ import { createRunner, type CommandRunner, type ResolvedCommand, type SplitRunne
 import type { ApplyStep } from '../../src/lifecycle/plan/types.js';
 import { writeRepoFile } from '../support/repo.js';
 import { FIXTURE_LOCKFILE, applyOpts, draft, dropFixture, makeFixture, planned, type Fixture } from './helpers/apply-fixture.js';
+import { limit } from '../helpers/limits.js';
 
 let f: Fixture;
 beforeEach(async () => {
   f = await makeFixture({ 'package.json': '{ "name": "app", "version": "1.0.0" }\n' });
   f.root = realpathSync.native(f.root);
-}, 60_000);
+}, limit(60_000));
 afterEach(async () => {
   await dropFixture(f);
-}, 60_000);
+}, limit(60_000));
 
-describe.skipIf(process.platform === 'win32')('S3-3: the install target swapped while the runner looks its program up', { timeout: 60_000 }, () => {
+describe.skipIf(process.platform === 'win32')('S3-3: the install target swapped while the runner looks its program up', { timeout: limit(60_000) }, () => {
   it('web becomes a link to admin during resolve: refused at the launch, spawn never called', async () => {
     for (const dir of ['web', 'admin']) {
       await writeRepoFile(f.root, `${dir}/package.json`, `{ "name": "${dir}", "version": "1.0.0" }\n`);

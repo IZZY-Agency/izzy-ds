@@ -14,6 +14,7 @@ import { tempDir } from '../helpers/temp.js';
 import { writeRepoFile } from '../support/repo.js';
 import { applyOpts, draft, dropFixture, makeFixture, planned, selfReadsAsDead, stopAt, type Fixture } from './helpers/apply-fixture.js';
 import { applyPlan } from '../../src/lifecycle/plan/apply.js';
+import { limit } from '../helpers/limits.js';
 
 let undo: () => void;
 beforeEach(() => {
@@ -73,7 +74,7 @@ describe.skipIf(!posix)('S1-3: a begin stopped at any point, a planner with anot
   });
 });
 
-describe.skipIf(!posix)('S2-1: another folder moved in at the staging name after a stop', { timeout: 60_000 }, () => {
+describe.skipIf(!posix)('S2-1: another folder moved in at the staging name after a stop', { timeout: limit(60_000) }, () => {
   it('--rollback reads nothing from it and removes nothing of it', async () => {
     const { f, plan } = await fixture();
     try {

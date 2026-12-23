@@ -13,6 +13,7 @@ import { loadJournal } from '../../src/lifecycle/plan/journal.js';
 import type { ApplyStep } from '../../src/lifecycle/plan/types.js';
 import { writeRepoFile } from '../support/repo.js';
 import { applyOpts, draft, dropFixture, makeFixture, planned, selfReadsAsDead, type Fixture } from './helpers/apply-fixture.js';
+import { limit } from '../helpers/limits.js';
 
 let f: Fixture;
 let undo: () => void;
@@ -20,11 +21,11 @@ beforeEach(async () => {
   f = await makeFixture();
   f.root = realpathSync.native(f.root);
   undo = selfReadsAsDead();
-}, 60_000);
+}, limit(60_000));
 afterEach(async () => {
   undo();
   await dropFixture(f);
-}, 60_000);
+}, limit(60_000));
 const read = (rel: string) => readFileSync(path.join(f.root, ...rel.split('/')), 'utf8');
 // a consumer's config pinned to a home commit (test inputs: the url, commits and digests name no real repository)
 const configFor = (ref: string, hex: string) =>
@@ -48,7 +49,7 @@ const PIN_B = configFor('b', 'b');
 const mirrorX: ApplyStep = { kind: 'integrate', path: 'docs/x.md', before: 'x\n', after: 'x from a\n', description: 'mirror x' };
 const mirrorY: ApplyStep = { kind: 'integrate', path: 'docs/y.md', before: 'y\n', after: 'y from a\n', description: 'mirror y' };
 
-describe.skipIf(process.platform === 'win32')('S4-5: a read-only input edited at the commit', { timeout: 60_000 }, () => {
+describe.skipIf(process.platform === 'win32')('S4-5: a read-only input edited at the commit', { timeout: limit(60_000) }, () => {
   // the rename after which the pin is edited: the manifest's, or the first one after it (the per-user record's completion)
   const cases: [string, (b: string, manifestSaved: boolean) => boolean][] = [
     ['right after the manifest is saved', (b) => b === path.join(f.root, ...MANIFEST_PATH.split('/'))],

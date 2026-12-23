@@ -9,6 +9,7 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { signalGroup, treeKillCommand } from '../../src/core/process-guard.js';
 import { tempDir } from '../helpers/temp.js';
+import { limit } from '../helpers/limits.js';
 
 const alive = (pid: number): boolean => {
   try {
@@ -52,5 +53,5 @@ describe('the tree kill on Windows (W02)', () => {
     } finally {
       for (const pid of [c, g]) if (alive(pid)) process.kill(pid);
     }
-  }, 30_000);
+  }, limit(30_000));
 });

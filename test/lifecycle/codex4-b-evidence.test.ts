@@ -18,6 +18,7 @@ import type { ApplyStep } from '../../src/lifecycle/plan/types.js';
 import { writeRepoFile } from '../support/repo.js';
 import { FIXTURE_LOCKFILE, applyOpts, draft, dropFixture, fakeRunner, makeFixture, planned, selfReadsAsDead, stopAt, type Fixture } from './helpers/apply-fixture.js';
 import { cliAt } from './helpers/printed.js';
+import { limit } from '../helpers/limits.js';
 
 let f: Fixture;
 let undo: () => void;
@@ -25,11 +26,11 @@ beforeEach(async () => {
   f = await makeFixture({ 'package.json': '{ "name": "app", "version": "1.0.0" }\n' });
   f.root = realpathSync.native(f.root);
   undo = selfReadsAsDead();
-}, 60_000);
+}, limit(60_000));
 afterEach(async () => {
   undo();
   await dropFixture(f);
-}, 60_000);
+}, limit(60_000));
 const posix = process.platform !== 'win32';
 const at = (rel: string) => path.join(f.root, ...rel.split('/'));
 const read = (rel: string) => (existsSync(at(rel)) ? readFileSync(at(rel), 'utf8') : null);
@@ -69,7 +70,7 @@ const jsonFiles = (dir: string, id: string): string[] => {
   return out;
 };
 
-describe.skipIf(!posix)('T1-6, T2-5, T3-8, T4-4: a stop between the two writes of an install\'s results', { timeout: 60_000 }, () => {
+describe.skipIf(!posix)('T1-6, T2-5, T3-8, T4-4: a stop between the two writes of an install\'s results', { timeout: limit(60_000) }, () => {
   // stopped right after staging's copy of the steps got the install's lockfile, before the per-user record did
   const stopBetween = async (steps: ApplyStep[]) => {
     await writeRepoFile(f.root, 'docs/x.md', 'x\n');
@@ -106,7 +107,7 @@ describe.skipIf(!posix)('T1-6, T2-5, T3-8, T4-4: a stop between the two writes o
   });
 });
 
-describe.skipIf(!posix)('T2-6, T3-7, T4-5: a lockfile put back to its plan-time bytes after a checkpointed install', { timeout: 60_000 }, () => {
+describe.skipIf(!posix)('T2-6, T3-7, T4-5: a lockfile put back to its plan-time bytes after a checkpointed install', { timeout: limit(60_000) }, () => {
   it('is refused on resume: the install is never skipped over as done with the old lockfile', async () => {
     await writeRepoFile(f.root, 'docs/x.md', 'x\n');
     const plan = await planned(f, draft('init', [install, editX], { packageManager: 'npm', reads: ['package-lock.json'] }));
@@ -122,7 +123,7 @@ describe.skipIf(!posix)('T2-6, T3-7, T4-5: a lockfile put back to its plan-time 
   });
 });
 
-describe.skipIf(!posix)('T1-7: a transaction begun by the build before byStep, stopped after a checkpointed install', { timeout: 60_000 }, () => {
+describe.skipIf(!posix)('T1-7: a transaction begun by the build before byStep, stopped after a checkpointed install', { timeout: limit(60_000) }, () => {
   it('resumes with the lockfile its results list', async () => {
     await writeRepoFile(f.root, 'docs/x.md', 'x\n');
     const plan = await planned(f, draft('init', [install, editX], { packageManager: 'npm', reads: ['package-lock.json'] }));
@@ -157,7 +158,7 @@ describe.skipIf(!posix)('T1-7: a transaction begun by the build before byStep, s
   });
 });
 
-describe.skipIf(!posix)("T2-2: a step's planned bytes saved by the team are never taken for the apply's write", { timeout: 60_000 }, () => {
+describe.skipIf(!posix)("T2-2: a step's planned bytes saved by the team are never taken for the apply's write", { timeout: limit(60_000) }, () => {
   it('after a stop right after step 1\'s checkpoint: the save of step 2\'s planned bytes stays', async () => {
     await writeRepoFile(f.root, 'docs/a.md', 'a\n');
     await writeRepoFile(f.root, 'docs/b.md', 'b\n');
@@ -215,7 +216,7 @@ describe.skipIf(!posix)("T2-2: a step's planned bytes saved by the team are neve
   });
 });
 
-describe.skipIf(!posix)('T1-2: a rollback whose checkpoint is gone with the staging folder', { timeout: 60_000 }, () => {
+describe.skipIf(!posix)('T1-2: a rollback whose checkpoint is gone with the staging folder', { timeout: limit(60_000) }, () => {
   for (const privateLost of [false, true]) {
     it(`keeps a file the developer created with a later step's planned bytes, naming it${privateLost ? ' (its per-user copy lost too)' : ''}`, async () => {
       await writeRepoFile(f.root, 'docs/a.md', 'a\n');
@@ -236,7 +237,7 @@ describe.skipIf(!posix)('T1-2: a rollback whose checkpoint is gone with the stag
   }
 });
 
-describe.skipIf(!posix)('T2-1: a rollback stopped after its kept list was saved, its staging folder replaced meanwhile', { timeout: 60_000 }, () => {
+describe.skipIf(!posix)('T2-1: a rollback stopped after its kept list was saved, its staging folder replaced meanwhile', { timeout: limit(60_000) }, () => {
   it('neither writes kept.txt into the folder moved in nor removes it', async () => {
     await writeRepoFile(f.root, 'docs/a.md', 'a\n');
     await writeRepoFile(f.root, 'docs/b.md', 'b\n');
@@ -270,7 +271,7 @@ const safeRead = (p: string) => {
 };
 
 
-describe.skipIf(!posix || process.getuid?.() === 0)('T1-2: a staging folder its group could write (a shared checkout): the private checkpoint is the evidence', { timeout: 60_000 }, () => {
+describe.skipIf(!posix || process.getuid?.() === 0)('T1-2: a staging folder its group could write (a shared checkout): the private checkpoint is the evidence', { timeout: limit(60_000) }, () => {
   // begun, then stopped right before step 1's mark; the team's group may now write the staging folder
   const shared = async (steps: ApplyStep[]) => {
     await writeRepoFile(f.root, 'docs/a.md', 'a\n');
@@ -304,7 +305,7 @@ describe.skipIf(!posix || process.getuid?.() === 0)('T1-2: a staging folder its 
   });
 });
 
-describe.skipIf(!posix)("T1-2: the per-user checkpoint goes with its transaction's record", { timeout: 60_000 }, () => {
+describe.skipIf(!posix)("T1-2: the per-user checkpoint goes with its transaction's record", { timeout: limit(60_000) }, () => {
   it('once the apply is recorded, and once a stopped one is rolled back', async () => {
     await writeRepoFile(f.root, 'docs/a.md', 'a\n');
     const plan = await planned(f, draft('init', [editA]));

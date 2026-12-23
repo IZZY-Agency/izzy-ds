@@ -10,9 +10,10 @@ import { PAGE_PATH, PROPOSAL_PATH } from '../../src/lifecycle/adopt/proposal.js'
 import { REPORT_PATH } from '../../src/lifecycle/adopt/scan.js';
 import { tempDir } from '../helpers/temp.js';
 import { fakeIO } from '../support/repo.js';
+import { limit } from '../helpers/limits.js';
 
 const FIXTURE = path.join(import.meta.dirname, '../fixtures/web-adopt');
-const SLOW = 60_000;
+const SLOW = limit(60_000);
 
 const copy = (): string => {
   const root = fs.realpathSync.native(tempDir('izzy-ds-adopt-web-'));
