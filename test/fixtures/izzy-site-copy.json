@@ -1,5 +1,5 @@
 {
-  "about": "SHA-256 (of the UTF-8 bytes) of each izzy.agency text and link the example shows, and its place in the site's repository at the commit; a link is hashed as its whole address. Generated, never edited by hand: test/examples/copy-proof.test.ts says how.",
+  "about": "SHA-256 (of the UTF-8 bytes) of each izzy.agency text and link the example shows, and its place in the site's repository at the commit; a link is hashed as its whole address. Generated, never edited by hand: test/examples/copy-proof.update.test.ts writes it.",
   "commit": "b078e5c0d93ff3f1ab3dd4ccf4278a8d1e6ed1c7",
   "entries": {
     "accordion.viewDetails": {
@@ -509,24 +509,24 @@
     "nav.languageCode.en": {
       "en": {
         "file": "src/components/LangSwitcher.astro",
-        "pattern": "switchToEnglish[^>]*>([^<]+)</a>",
+        "selector": "langSwitcher.en",
         "sha256": "sha256:69374b09b1681162ba2d6bba92d6a167ea5ca5921eb172eb173e999e3be5d8ba"
       },
       "fr": {
         "file": "src/components/LangSwitcher.astro",
-        "pattern": "switchToEnglish[^>]*>([^<]+)</a>",
+        "selector": "langSwitcher.en",
         "sha256": "sha256:69374b09b1681162ba2d6bba92d6a167ea5ca5921eb172eb173e999e3be5d8ba"
       }
     },
     "nav.languageCode.fr": {
       "en": {
         "file": "src/components/LangSwitcher.astro",
-        "pattern": "switchToFrench[^>]*>([^<]+)</a>",
+        "selector": "langSwitcher.fr",
         "sha256": "sha256:501c26b2571a1f7fd72df8c21593874fc874c97145717470596895d1c22203f7"
       },
       "fr": {
         "file": "src/components/LangSwitcher.astro",
-        "pattern": "switchToFrench[^>]*>([^<]+)</a>",
+        "selector": "langSwitcher.fr",
         "sha256": "sha256:501c26b2571a1f7fd72df8c21593874fc874c97145717470596895d1c22203f7"
       }
     },

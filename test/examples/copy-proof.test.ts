@@ -3,13 +3,13 @@
 // Without the site's checkout (CI, a fork, most machines) every platform's texts and links are checked against the
 // fixture. With IZZY_SITE set to a checkout (any HEAD; only read), the fixture itself is checked against the site too.
 // A new text, or a newer COMMIT, needs the fixture written again, from the site and never by hand:
-//   UPDATE_SITE_COPY=1 IZZY_SITE=<checkout> npx vitest run test/examples/copy-proof.test.ts
+//   UPDATE_SITE_COPY=1 IZZY_SITE=<checkout> npx vitest run test/examples/copy-proof.update.test.ts
 // The web pages as built are checked in izzy-site.slow.test.ts.
 import { cpSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { EXAMPLE, PLATFORMS, iosCopy, iosUnlisted, webCopy } from '../support/example-copy.js';
-import { COMMIT, FIXTURE, LOCALES, buildFixture, readFixture, renderFixture, siteAt, unproven, unused, valueAt, type Locale, type Shown } from '../support/site-copy.js';
+import { COMMIT, FIXTURE, LOCALES, ROUTE_FILES, buildFixture, parseFixture, renderFixture, siteAt, unproven, unused, updateFixture, valueAt, type Locale, type Shown } from '../support/site-copy.js';
 import { packageRoot } from '../../src/core/package-root.js';
 import { sha256 } from '../../src/core/safe-fs.js';
 import { tempDir } from '../helpers/temp.js';
@@ -19,14 +19,12 @@ const HOW = "not in the fixture, so not proven to be the site's; a new text of t
 const platforms = Object.entries(PLATFORMS);
 const shownByAll = (): Shown[] => platforms.flatMap(([, list]) => list(EXAMPLE));
 
-if (process.env.UPDATE_SITE_COPY === '1') {
-  if (!SITE) throw new Error('UPDATE_SITE_COPY=1 needs IZZY_SITE, a checkout of the izzy.agency site');
-  writeFileSync(FIXTURE, renderFixture(buildFixture(siteAt(SITE), shownByAll())));
-}
+/** The committed file, read once before any test: what is checked is never what this run wrote. */
+const committed = readFileSync(FIXTURE, 'utf8');
+const fixture = parseFixture(committed);
 
 describe('the fixture', () => {
   it('names the commit and, for every key in en and fr, a place in the site and a SHA-256', () => {
-    const fixture = readFixture();
     expect(fixture.commit).toBe(COMMIT);
     expect(COMMIT).toMatch(/^[0-9a-f]{40}$/);
     expect(Object.keys(fixture.entries).length).toBeGreaterThan(0);
@@ -35,20 +33,20 @@ describe('the fixture', () => {
       for (const l of LOCALES) {
         const { sha256: hash, ...source } = entry[l]!;
         expect(hash, `${key} ${l}`).toMatch(/^sha256:[0-9a-f]{64}$/);
-        // a JSON value, a match in a source file, a page, or a page of a slug: nothing else, so no text can sit here
-        expect(['file,pointer', 'file,pattern', 'page', 'file,page,pointer'], `${key} ${l}`).toContain(Object.keys(source).sort().join());
+        // a JSON value, a named place in a source file, a page, or a page of a slug
+        expect(['file,pointer', 'file,selector', 'page', 'file,page,pointer'], `${key} ${l}`).toContain(Object.keys(source).sort().join());
       }
     }
   });
 
   it('has no entry that no platform uses', () => {
-    expect(unused(shownByAll(), readFixture())).toEqual([]);
+    expect(unused(shownByAll(), fixture)).toEqual([]);
   });
 
   it("names the same site file and pointer as the iOS example's copy-sources.json", () => {
     type Sources = { commit: string; strings: Record<string, Record<string, { file: string; pointer: string }>> };
     const ios = JSON.parse(readFileSync(path.join(EXAMPLE, 'ios/copy-sources.json'), 'utf8')) as Sources;
-    const { commit, entries } = readFixture();
+    const { commit, entries } = fixture;
     expect(ios.commit).toBe(commit);
     for (const [key, entry] of Object.entries(ios.strings)) {
       for (const l of LOCALES) {
@@ -59,15 +57,49 @@ describe('the fixture', () => {
   });
 });
 
+// Every changed file here is a test input made from the committed one.
+describe('reading the fixture', () => {
+  const entry = '"page": "src/pages/en/about.astro"';
+  it.each([
+    ['a key twice', '"nav.blog": {', '"nav.blog": {}, "nav.blog": {', 'duplicate-key'],
+    ['a member it does not know', '"commit":', '"note": "Everything", "commit":', 'note'],
+    ['a text beside a hash', entry, `${entry}, "text": "ABOUT"`, 'link.about'],
+    ['a path out of the site', entry, '"page": "src/pages/../../about.astro"', 'link.about'],
+    ['an absolute path', entry, '"page": "/src/pages/en/about.astro"', 'link.about'],
+    ['an unknown selector', '"selector": "langSwitcher.en"', '"selector": "switchToEnglish[^>]*>"', 'nav.languageCode.en'],
+    ['a hash of another kind', '"sha256": "sha256:', '"sha256": "md5:', 'sha256'],
+  ])('refuses %s', (_what, from, to, message) => {
+    expect(committed).toContain(from);
+    expect(() => parseFixture(committed.replace(from, () => to))).toThrow(message);
+  });
+});
+
+describe('writing the fixture', () => {
+  const target = () => {
+    const file = path.join(tempDir('izzy-copy-proof-'), 'fixture.json');
+    writeFileSync(file, 'as committed');
+    return file;
+  };
+  // this repository is a real one without the site's commit, so generating from it fails
+  it.each([
+    ['in CI, even with a checkout', { CI: 'true', IZZY_SITE: packageRoot() }, 'never in CI'],
+    ['without a checkout', {}, 'needs IZZY_SITE'],
+    ['from a repository that lacks the commit', { IZZY_SITE: packageRoot() }, 'has no commit'],
+  ])('is refused %s, and the file stays as it was', (_what, env, message) => {
+    const file = target();
+    expect(() => updateFixture(file, shownByAll(), env)).toThrow(message);
+    expect(readFileSync(file, 'utf8')).toBe('as committed');
+  });
+});
+
 describe.each(platforms)('%s, against the fixture (no checkout needed)', (_platform, list) => {
   it('every text and link has the hash of the site value', () => {
     const shown = list(EXAMPLE);
     expect(shown.length).toBeGreaterThan(0);
-    expect(unproven(shown, readFixture()), HOW).toEqual([]);
+    expect(unproven(shown, fixture), HOW).toEqual([]);
   });
 
   it('a change of one character of any one of them is found', () => {
-    const fixture = readFixture();
     for (const s of list(EXAMPLE)) {
       const changed = { ...s, value: `${s.value.slice(0, -1)}${s.value.endsWith('x') ? 'y' : 'x'}` };
       expect(unproven([changed], fixture).join('\n'), `${s.key} ${s.locale} in ${s.where}`).toContain("is not the site's");
@@ -108,7 +140,7 @@ describe('a change in the example files fails without the checkout', () => {
     expect(text.split(from).length, `${from} is once in ${file}`).toBe(2);
     writeFileSync(p, text.replace(from, () => to));
     try {
-      return [...platforms.flatMap(([, list]) => unproven(list(root), readFixture())), ...iosUnlisted(root)];
+      return [...platforms.flatMap(([, list]) => unproven(list(root), fixture)), ...iosUnlisted(root)];
     } catch (e) {
       return [(e as Error).message];
     }
@@ -166,12 +198,12 @@ describe('a change in the example files fails without the checkout', () => {
 
   it('a text of one locale only is found', () => {
     const shown = webCopy(EXAMPLE).filter((s) => !(s.key === 'nav.blog' && s.locale === 'fr'));
-    expect(unproven(shown, readFixture())).toEqual(['nav.blog is shown in en, not in fr']);
+    expect(unproven(shown, fixture)).toEqual(['nav.blog is shown in en, not in fr']);
   });
 
   it('an entry whose platform use is gone is found', () => {
     const shown = shownByAll().filter((s) => s.key !== 'link.about');
-    expect(unused(shown, readFixture())).toEqual(['link.about en', 'link.about fr']);
+    expect(unused(shown, fixture)).toEqual(['link.about en', 'link.about fr']);
   });
 });
 
@@ -185,7 +217,6 @@ describe('siteAt', () => {
 describe.runIf(SITE)('with the checkout (IZZY_SITE), against the site at the commit', () => {
   it('every fixture hash is the hash of the site value at its place', () => {
     const site = siteAt(SITE!);
-    const fixture = readFixture();
     for (const [key, entry] of Object.entries(fixture.entries)) {
       for (const l of LOCALES) expect(entry[l]!.sha256, `${key} ${l}`).toBe(sha256(valueAt(site, entry[l]!)));
     }
@@ -193,11 +224,16 @@ describe.runIf(SITE)('with the checkout (IZZY_SITE), against the site at the com
 
   it.each(platforms)('%s: every text and link equals the site value', (_platform, list) => {
     const site = siteAt(SITE!);
-    const { entries } = readFixture();
+    const { entries } = fixture;
     for (const s of list(EXAMPLE)) expect(s.value, `${s.key} ${s.locale} in ${s.where}`).toBe(valueAt(site, entries[s.key]![s.locale as Locale]));
   });
 
-  it('the committed fixture is exactly what UPDATE_SITE_COPY=1 writes', () => {
-    expect(readFileSync(FIXTURE, 'utf8')).toBe(renderFixture(buildFixture(siteAt(SITE!), shownByAll())));
+  it('the files that decide which addresses the site serves are the ones a person read', () => {
+    const site = siteAt(SITE!);
+    for (const [file, hash] of Object.entries(ROUTE_FILES)) expect(sha256(site(file)), `${file} changed: read it again, as ROUTE_FILES says`).toBe(hash);
+  });
+
+  it('the committed fixture is exactly what copy-proof.update.test.ts writes', () => {
+    expect(committed).toBe(renderFixture(buildFixture(siteAt(SITE!), shownByAll())));
   });
 });

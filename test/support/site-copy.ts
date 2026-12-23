@@ -2,9 +2,11 @@
 // written from the site's private repository, and how a platform's values are checked against it. The fixture holds
 // hashes and places, never a text. What each platform shows is example-copy.ts.
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { z } from 'zod';
 import { sha256 } from '../../src/core/safe-fs.js';
+import { readJsonSource } from '../../src/lifecycle/json.js';
 
 /** izzy.agency's commit that every text and link of the example comes from. */
 export const COMMIT = 'b078e5c0d93ff3f1ab3dd4ccf4278a8d1e6ed1c7';
@@ -21,22 +23,45 @@ export interface Shown {
   where: string;
 }
 
+/** Texts the site holds in a file that is not JSON, each by a name: the fixture has the name, the pattern stays here. */
+const SELECTORS = {
+  'langSwitcher.en': { file: 'src/components/LangSwitcher.astro', pattern: /switchToEnglish[^>]*>([^<]+)<\/a>/g },
+  'langSwitcher.fr': { file: 'src/components/LangSwitcher.astro', pattern: /switchToFrench[^>]*>([^<]+)<\/a>/g },
+  'astroConfig.origin': { file: 'astro.config.mjs', pattern: /const PROD_ORIGIN = '([^']+)'/g },
+};
+type Selector = keyof typeof SELECTORS;
+
+const hash = z.string().regex(/^sha256:[0-9a-f]{64}$/, 'not a sha256');
+// a path in the site's repository: relative, POSIX, no `.` or `..` part
+const file = z.string().regex(/^(?!\/)(?:(?!\.{1,2}(?:\/|$))[^/\\\s:]+(?:\/|$))+(?<!\/)$/, 'not a relative path');
+const pointer = z.string().regex(/^(?:\/[^/\s]*)+$/, 'not a JSON pointer');
+const page = file.startsWith('src/pages/').endsWith('.astro');
+const selector = z.enum(Object.keys(SELECTORS) as [Selector, ...Selector[]]);
 /** Where the site holds a value. A link's value is the whole address of a page: the origin and the page's route. */
-export type Source =
-  | { file: string; pointer: string } // a string in a JSON file, by JSON pointer
-  | { file: string; pattern: string } // the one match of a regular expression's group, in a file that is not JSON
-  | { page: string } // the address of a page file under src/pages
-  | { page: string; file: string; pointer: string }; // the address of a [slug] page, the slug by JSON pointer
-export type Entry = Record<Locale, Source & { sha256: string }>;
-export interface Fixture {
-  about: string;
-  commit: string;
-  entries: Record<string, Entry>;
-}
+const source = z.union([
+  z.strictObject({ file, pointer, sha256: hash }), // a string in a JSON file, by JSON pointer
+  z.strictObject({ file, selector, sha256: hash }), // a named place in a file that is not JSON
+  z.strictObject({ page, sha256: hash }), // the address of a page file
+  z.strictObject({ page, file, pointer, sha256: hash }), // the address of a [slug] page, the slug by JSON pointer
+]);
+const entry = z.strictObject({ en: source, fr: source });
+const fixtureSchema = z.strictObject({ about: z.string(), commit: z.literal(COMMIT), entries: z.record(z.string().regex(/^[\w.]+$/), entry) });
+type Without<T> = T extends unknown ? Omit<T, 'sha256'> : never;
+export type Source = Without<z.infer<typeof source>>;
+export type Entry = z.infer<typeof entry>;
+export type Fixture = z.infer<typeof fixtureSchema>;
 
 // ---- The check, without the checkout.
 
-export const readFixture = (): Fixture => JSON.parse(readFileSync(FIXTURE, 'utf8')) as Fixture;
+/** The fixture's text, read strictly: no key twice (JSON.parse would keep the last one silently) and no member it does not know. */
+export function parseFixture(text: string): Fixture {
+  const read = readJsonSource(text);
+  if (!read.ok) throw new Error(`the fixture is not read: ${JSON.stringify(read)}`);
+  const parsed = fixtureSchema.safeParse(JSON.parse(text));
+  if (!parsed.success) throw new Error(`the fixture is not read: ${z.prettifyError(parsed.error)}`);
+  return parsed.data;
+}
+export const readFixture = (): Fixture => parseFixture(readFileSync(FIXTURE, 'utf8'));
 
 const entryOf = (fixture: Fixture, key: string, locale: string) =>
   Object.hasOwn(fixture.entries, key) && Object.hasOwn(fixture.entries[key]!, locale) ? fixture.entries[key]![locale as Locale] : undefined;
@@ -91,7 +116,19 @@ function at(doc: unknown, pointer: string): unknown {
   return cur;
 }
 
-const ORIGIN = { file: 'astro.config.mjs', pattern: "const PROD_ORIGIN = '([^']+)'" };
+/**
+ * The files that decide which addresses the site serves: both service routes and the origin. A link of a service is
+ * made from the service's slug, and that is right only while getStaticPaths of each route returns every record of its
+ * services file. These hashes are written by hand and never generated: when COMMIT moves and one of the files has
+ * changed, the test with the checkout fails until a person has read getStaticPaths (and PROD_ORIGIN) again and
+ * updated the hash here. Read at b078e5c: both routes map every record.
+ */
+export const ROUTE_FILES: Record<string, string> = {
+  'src/pages/en/services/[slug].astro': 'sha256:d8c7011ac1d36b73e705cd31c6f26b660d7e7ad7f61b8c78ce0f5eea834deb2e',
+  'src/pages/fr/services/[slug].astro': 'sha256:ca65e0b82363cb4cbdc89412ae4751678b4078b51f999c869120a20746cc50c1',
+  'astro.config.mjs': 'sha256:4d100600d1b07398ca28c8fe8cbff576230f95024b1c40a5c96f27de8ae184bf',
+};
+const select = (name: Selector) => ({ file: SELECTORS[name].file, selector: name });
 
 /** The site's value at a source. Only strings: another type, or a place that is not there, throws. */
 export function valueAt(site: Site, source: Source): string {
@@ -100,11 +137,11 @@ export function valueAt(site: Site, source: Source): string {
     const slug = 'file' in source ? valueAt(site, { file: source.file, pointer: source.pointer }) : undefined;
     const route = source.page.replace(/^src\/pages\//, '').replace(/\.astro$/, '').replace(/(^|\/)index$/, '');
     if (route.includes('[slug]') !== (slug !== undefined)) throw new Error(`${source.page} and its slug do not fit`);
-    return `${valueAt(site, ORIGIN)}/${route.replace('[slug]', () => slug!)}/`;
+    return `${valueAt(site, select('astroConfig.origin'))}/${route.replace('[slug]', () => slug!)}/`;
   }
-  if ('pattern' in source) {
-    const found = [...site(source.file).matchAll(new RegExp(source.pattern, 'g'))];
-    if (found.length !== 1) throw new Error(`${source.file}: ${found.length} matches of ${source.pattern}, not 1`);
+  if ('selector' in source) {
+    const found = [...site(source.file).matchAll(SELECTORS[source.selector].pattern)];
+    if (found.length !== 1) throw new Error(`${source.file}: ${source.selector} is there ${found.length} times, not once`);
     return found[0]![1]!;
   }
   const value = at(JSON.parse(site(source.file)), source.pointer);
@@ -123,16 +160,13 @@ const PAGES: Record<string, Record<Locale, string>> = {
   'link.about': { en: 'about', fr: 'a-propos' },
   'link.contact': { en: 'contact', fr: 'contactez-nous' },
 };
-/** Texts the site holds in a file that is not JSON, the same in both locales. */
-const IN_CODE: Record<string, { file: string; pattern: string }> = {
-  'nav.languageCode.en': { file: 'src/components/LangSwitcher.astro', pattern: 'switchToEnglish[^>]*>([^<]+)</a>' },
-  'nav.languageCode.fr': { file: 'src/components/LangSwitcher.astro', pattern: 'switchToFrench[^>]*>([^<]+)</a>' },
-};
+/** Texts of a selector, the same in both locales. */
+const IN_CODE: Record<string, Selector> = { 'nav.languageCode.en': 'langSwitcher.en', 'nav.languageCode.fr': 'langSwitcher.fr' };
 
 /** Where the site holds a key: a page, a service's field (by the site's own number), a text in code, else its i18n file. */
 function sourceOf(site: Site, key: string, locale: Locale): Source {
   if (Object.hasOwn(PAGES, key)) return { page: `src/pages/${locale}/${PAGES[key]![locale]}.astro` };
-  if (Object.hasOwn(IN_CODE, key)) return IN_CODE[key]!;
+  if (Object.hasOwn(IN_CODE, key)) return select(IN_CODE[key]!);
   const service = /^(?:link\.service\.(\d{3})|service\.(\d{3})\.(num|title|subtitle))$/.exec(key);
   if (service) {
     const file = `src/content/services/${locale}.json`;
@@ -154,10 +188,19 @@ export function buildFixture(site: Site, shown: Shown[]): Fixture {
   };
   return {
     about:
-      "SHA-256 (of the UTF-8 bytes) of each izzy.agency text and link the example shows, and its place in the site's repository at the commit; a link is hashed as its whole address. Generated, never edited by hand: test/examples/copy-proof.test.ts says how.",
+      "SHA-256 (of the UTF-8 bytes) of each izzy.agency text and link the example shows, and its place in the site's repository at the commit; a link is hashed as its whole address. Generated, never edited by hand: test/examples/copy-proof.update.test.ts writes it.",
     commit: COMMIT,
     entries: Object.fromEntries(keys.map((key) => [key, { en: entry(key, 'en'), fr: entry(key, 'fr') }])),
   };
 }
 
 export const renderFixture = (fixture: Fixture): string => `${JSON.stringify(fixture, null, 2)}\n`;
+
+/** Writes the fixture again from the checkout env.IZZY_SITE names. Never in CI, where nobody would see the change; and only once everything is generated. */
+export function updateFixture(target: string, shown: Shown[], env: NodeJS.ProcessEnv): void {
+  if (env.CI) throw new Error('UPDATE_SITE_COPY writes the committed fixture, so it runs on a developer\'s machine, never in CI');
+  if (!env.IZZY_SITE) throw new Error('UPDATE_SITE_COPY needs IZZY_SITE, a checkout of the izzy.agency site');
+  const text = renderFixture(buildFixture(siteAt(env.IZZY_SITE), shown));
+  parseFixture(text);
+  writeFileSync(target, text);
+}

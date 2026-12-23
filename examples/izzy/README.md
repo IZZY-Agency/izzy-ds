@@ -6,13 +6,13 @@ outside MIT: see [BRAND-LICENSE.md](BRAND-LICENSE.md).
 
 ## Where the texts come from
 
-Every text and every link to izzy.agency, on the web and in the iOS app, is the site's own at commit `b078e5c`. The
-site's repository is private, so the izzy-ds repository keeps the SHA-256 of each one, with its place in the site's
-files, in `test/fixtures/izzy-site-copy.json`. What the tests prove depends on whether they can read the site:
+The texts of the web and iOS apps, and their links to izzy.agency, are the site's own at commit `b078e5c`. The site's
+repository is private, so the izzy-ds repository keeps the SHA-256 of each one, with its place in the site's files, in
+`test/fixtures/izzy-site-copy.json`. What the tests prove depends on whether they can read the site:
 
-- Without a checkout of the site (CI, a fork), `test/examples/copy-proof.test.ts` proves that the example still has
-  exactly the texts and links whose hashes are in that file. CI also builds the web app and checks every text and link
-  of the built pages. Neither can tell whether the file itself matches the site.
+- Without a checkout of the site (CI, a fork), `test/examples/copy-proof.test.ts` lists each app's texts and links from
+  its sources and checks every one of them against that file. CI also builds the web app and checks the texts and links
+  of the pages as built, before any script runs. Neither can tell whether the file itself matches the site.
 - With `IZZY_SITE` set to a checkout, the same test also reads the site at the commit and proves the file: every hash,
   every value, and that the file is exactly what its generator writes.
 
@@ -20,12 +20,19 @@ So a text can only become another text of the site. A new text, or a newer commi
 `test/support/site-copy.ts`), needs the file written again from the site, and that change shows in review:
 
 ```sh
-UPDATE_SITE_COPY=1 IZZY_SITE=<checkout of the site> npx vitest run test/examples/copy-proof.test.ts
+UPDATE_SITE_COPY=1 IZZY_SITE=<checkout of the site> npx vitest run test/examples/copy-proof.update.test.ts
 ```
 
-Not proven: that the live site shows the same texts today. Not from the site: the footer's year
-(`web/src/content/site.json`; the site takes it from the clock), the iOS app's name under its icon, and the titles of
-izzy-ds's own gallery pages.
+What this does not prove:
+
+- That the live site shows the same texts today.
+- That a text or link sits in the right place. Any text of the web app passes anywhere on a page in its language, and a
+  navigation item or a button may open any proven link. Only a service card is held together: its number, its title and
+  its page. A wrong heading shows in the committed pictures of the pages.
+- What a script writes after a page has loaded; the pictures show that too.
+- How the iOS card draws a service's number; its pictures cover that.
+- Not from the site at all: the footer's year (`web/src/content/site.json`; the site takes it from the clock), the iOS
+  app's name under its icon, and the titles of izzy-ds's own gallery pages.
 
 ## Install it inside this repository
 
