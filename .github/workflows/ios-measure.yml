@@ -1,0 +1,184 @@
+# TEMPORARY (Plan 5 Task 14): measures the iOS suites on the hosted runner; removed before this branch is reviewed.
+name: ios-measure
+on:
+  push:
+    branches: [feat/ios-ci]
+permissions:
+  contents: read
+jobs:
+  checker:
+    runs-on: xcode-27
+    timeout-minutes: 90
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.0.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: xcodebuild -version
+      - run: swift test --package-path native/ios/IzzyDSSwiftCheck
+      - run: scripts/build-native-ios.sh --no-manifest
+      - run: lipo -archs native-dist/ios/izzy-ds-swift-check
+      - name: Rosetta probe
+        run: |
+          uname -m; sysctl -n machdep.cpu.brand_string
+          native-dist/ios/izzy-ds-swift-check --version
+          pgrep -l oahd || echo "no oahd"
+          arch -x86_64 native-dist/ios/izzy-ds-swift-check --version || echo "x86_64 does not run here: exit $?"
+      - run: COPYFILE_DISABLE=1 tar --format=ustar -cf native-ios.tar native-dist/ios
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: native-ios.tar
+          archive: false
+          if-no-files-found: error
+  testkit:
+    runs-on: xcode-27
+    timeout-minutes: 90
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.0.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: xcodebuild -version
+      - run: xcodebuild test -scheme IzzyDSTestKit-Package -destination 'platform=iOS Simulator,name=iPhone 17,OS=27.0'
+        working-directory: native/ios/IzzyDSTestKit
+      - run: xcodebuild build-for-testing -project Runner/IzzyDSRunner.xcodeproj -scheme IzzyDSRunner -destination 'platform=iOS Simulator,name=iPhone 17,OS=27.0'
+        working-directory: native/ios/IzzyDSTestKit
+  check-pr:
+    needs: checker
+    runs-on: xcode-27
+    timeout-minutes: 340
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.0.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: xcodebuild -version
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: native-ios.tar
+          path: native-staging
+      - run: tar -xf native-staging/native-ios.tar
+      - run: test -x native-dist/ios/izzy-ds-swift-check
+      - run: node scripts/write-native-manifest.mjs
+      - run: npm ci --prefix examples/izzy/web
+      - run: swift package --package-path examples/izzy/.izzy-ds/ios/tools resolve
+      - run: xcodebuild -resolvePackageDependencies -project ios/IzzyExample.xcodeproj -clonedSourcePackagesDirPath .izzy-ds/cache/ios/CatalogSourcePackages -onlyUsePackageVersionsFromResolvedFile
+        working-directory: examples/izzy
+      - name: raise the example's own limits for the measurement
+        run: node -e "const fs=require('fs');const f='examples/izzy/.izzy-ds/config.json';const c=JSON.parse(fs.readFileSync(f));c.platforms.ios.options.timeouts={buildMinutes:60,testMinutes:240};fs.writeFileSync(f,JSON.stringify(c,null,2)+'\n')"
+      - run: npx --prefix web izzy-ds check --platform ios --tier pr
+        working-directory: examples/izzy
+      - if: always()
+        run: cat examples/izzy/.izzy-ds/cache/ios/run/timings.json; find examples/izzy/.izzy-ds/cache/ios -name timings.json -exec sh -c 'echo "$1"; cat "$1"' _ {} \;
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: measure-pr
+          path: examples/izzy/.izzy-ds/cache/ios/run
+          include-hidden-files: true
+  check-nightly:
+    needs: checker
+    runs-on: xcode-27
+    timeout-minutes: 340
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.0.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: xcodebuild -version
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: native-ios.tar
+          path: native-staging
+      - run: tar -xf native-staging/native-ios.tar
+      - run: test -x native-dist/ios/izzy-ds-swift-check
+      - run: node scripts/write-native-manifest.mjs
+      - run: npm ci --prefix examples/izzy/web
+      - run: swift package --package-path examples/izzy/.izzy-ds/ios/tools resolve
+      - run: xcodebuild -resolvePackageDependencies -project ios/IzzyExample.xcodeproj -clonedSourcePackagesDirPath .izzy-ds/cache/ios/CatalogSourcePackages -onlyUsePackageVersionsFromResolvedFile
+        working-directory: examples/izzy
+      - name: raise the example's own limits for the measurement
+        run: node -e "const fs=require('fs');const f='examples/izzy/.izzy-ds/config.json';const c=JSON.parse(fs.readFileSync(f));c.platforms.ios.options.timeouts={buildMinutes:60,testMinutes:240};fs.writeFileSync(f,JSON.stringify(c,null,2)+'\n')"
+      - run: npx --prefix web izzy-ds check --platform ios --tier nightly
+        working-directory: examples/izzy
+      - if: always()
+        run: cat examples/izzy/.izzy-ds/cache/ios/run/timings.json; find examples/izzy/.izzy-ds/cache/ios -name timings.json -exec sh -c 'echo "$1"; cat "$1"' _ {} \;
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: measure-nightly
+          path: examples/izzy/.izzy-ds/cache/ios/run
+          include-hidden-files: true
+  e2e:
+    needs: checker
+    runs-on: xcode-27
+    timeout-minutes: 340
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.0.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: xcodebuild -version
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: native-ios.tar
+          path: native-staging
+      - run: tar -xf native-staging/native-ios.tar
+      - run: test -x native-dist/ios/izzy-ds-swift-check
+      - run: node scripts/write-native-manifest.mjs
+      - run: npm ci --prefix examples/izzy/web
+      - run: swift package --package-path examples/izzy/.izzy-ds/ios/tools resolve
+      - run: xcodebuild -resolvePackageDependencies -project ios/IzzyExample.xcodeproj -clonedSourcePackagesDirPath .izzy-ds/cache/ios/CatalogSourcePackages -onlyUsePackageVersionsFromResolvedFile
+        working-directory: examples/izzy
+      - run: IZZY_DS_IOS_E2E=1 npx vitest run test/adapters/ios test/examples
+  macos-suites:
+    runs-on: xcode-27
+    timeout-minutes: 90
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.0.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: xcodebuild -version
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: IZZY_DS_IOS_E2E=1 npx vitest run test/scripts/build-native-ios.e2e.test.ts test/core/safe-fs.test.ts test/lifecycle/apply.test.ts test/lifecycle/apply-round3.test.ts test/lifecycle/ownership.test.ts
+  intel:
+    needs: checker
+    runs-on: macos-26-intel
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: native-ios.tar
+          path: native-staging
+      - run: tar -xf native-staging/native-ios.tar
+      - run: uname -m; native-dist/ios/izzy-ds-swift-check --version
