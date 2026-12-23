@@ -157,7 +157,7 @@ function releaseProblems(text: string): string[] {
   eq('publish file check', linesOf(jobs.publish?.steps?.[3]?.run), FILE_LINES);
   eq('publish file check env', jobs.publish?.steps?.[3]?.env, { TARBALL: '${{ runner.temp }}/package/${{ needs.pack.outputs.tarball }}', SHA256: '${{ needs.pack.outputs.sha256 }}' });
   eq('publish env', jobs.publish?.steps?.[4]?.env, { TARBALL: '${{ runner.temp }}/package/${{ needs.pack.outputs.tarball }}' });
-  // the native-job contract (Plans 5-6; none in 0.1)
+  // the native-job contract (docs/releasing.md)
   for (const id of natives) {
     const platform = /^native-([a-z][a-z0-9-]*)$/.exec(id)?.[1];
     if (platform === undefined) {
@@ -176,8 +176,9 @@ function releaseProblems(text: string): string[] {
   return p;
 }
 
-// A native job that meets the contract (test input for the mutants below; Plans 5-6 add the real ones).
-const NATIVE_JOB = `  native-ios:
+// A native job that meets the contract, of a platform that does not exist (test input for the mutants below), so it never
+// meets a real native job of release.yml.
+const NATIVE_JOB = `  native-sample:
     needs: [verify]
     runs-on: macos-15
     timeout-minutes: 30
@@ -187,15 +188,20 @@ const NATIVE_JOB = `  native-ios:
       - uses: ${ACTION_PINS.checkout.uses} # v7.0.1
         with:
           persist-credentials: false
-      - run: COPYFILE_DISABLE=1 tar --format=ustar -cf native-ios.tar native-dist/ios
+      - run: COPYFILE_DISABLE=1 tar --format=ustar -cf native-sample.tar native-dist/sample
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          path: native-ios.tar
+          path: native-sample.tar
           archive: false
           if-no-files-found: error
 `;
-const withNative = (text: string, job: string = NATIVE_JOB) =>
-  `${text.replace('  pack:\n    needs: [verify]\n', '  pack:\n    needs: [verify, native-ios]\n')}${job}`;
+/** The text with pack's `needs` list changed; whatever native jobs release.yml has are in it. */
+const withPackNeeds = (text: string, change: (needs: string[]) => string[]): string => {
+  const line = /^ {2}pack:\n {4}needs: \[([^\]]*)\]\n/m;
+  expect(text).toMatch(line);
+  return text.replace(line, (_all, needs: string) => `  pack:\n    needs: [${change(needs.split(', ')).join(', ')}]\n`);
+};
+const withNative = (text: string, job: string = NATIVE_JOB) => `${withPackNeeds(text, (needs) => [...needs, 'native-sample'])}${job}`;
 
 describe('release.yml', () => {
   it('meets the release contract', () => {
@@ -204,7 +210,7 @@ describe('release.yml', () => {
 
   it('accepts a native job that meets the contract, listed in pack.needs', () => {
     const text = withNative(releaseRaw);
-    expect(text).toContain('needs: [verify, native-ios]');
+    expect(text).toMatch(/^ {4}needs: \[verify, .*native-sample\]$/m);
     expect(releaseProblems(text)).toEqual([]);
   });
 
@@ -222,7 +228,7 @@ describe('release.yml', () => {
     ['a step condition in pack', swap('      - run: npm test\n', "      - if: github.event_name == 'push'\n        run: npm test\n")],
     ['continue-on-error on a check', swap('      - run: npm test\n', '      - run: npm test\n        continue-on-error: true\n')],
     ['publish not needing verify', swap('needs: [verify, pack]', 'needs: [pack]')],
-    ['pack not needing verify', swap('  pack:\n    needs: [verify]\n', '  pack:\n    needs: []\n')],
+    ['pack not needing verify', (t) => withPackNeeds(t, (needs) => needs.filter((id) => id !== 'verify'))],
     ['no exact-commit CI check', swap('&event=push&branch=main&per_page=1', '&per_page=1')],
     ['no main ancestry check', swap('      - name: the tagged commit is on main\n        run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main\n', '')],
     ['a shallow verify checkout', swap('          fetch-depth: 0\n', '')],
