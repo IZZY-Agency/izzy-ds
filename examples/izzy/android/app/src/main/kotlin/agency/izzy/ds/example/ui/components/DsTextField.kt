@@ -102,6 +102,8 @@ fun DsTextField(
     )
     val shape = RoundedCornerShape(DsRadius.control)
     val textColor = if (enabled) DsColor.textDefault else DsColor.textMuted
+    // an address reads left to right in every locale, and so does the hint that shows one
+    val address = DsTypography.body.copy(textDirection = TextDirection.Ltr)
     val lineLimits = TextFieldLineLimits.SingleLine
     CompositionLocalProvider(LocalTextSelectionColors provides colors.textSelectionColors) {
         BasicTextField(
@@ -115,8 +117,7 @@ fun DsTextField(
                 }
                 .defaultMinSize(minHeight = DsSize.controlHeight),
             enabled = enabled,
-            // an address reads left to right in every locale
-            textStyle = DsTypography.body.copy(color = textColor, textDirection = TextDirection.Ltr),
+            textStyle = address.copy(color = textColor),
             keyboardOptions = KeyboardOptions(
                 capitalization = KeyboardCapitalization.None,
                 autoCorrectEnabled = false,
@@ -141,7 +142,7 @@ fun DsTextField(
                         letterSpacing = DsLetterSpacing.nav,
                     )
                 },
-                placeholder = placeholder?.let { { Text(text = it, style = DsTypography.body) } },
+                placeholder = placeholder?.let { { Text(text = it, modifier = Modifier.fillMaxWidth(), style = address) } },
                 supportingText = note?.let {
                     {
                         // an error is said by the field (its `error` above), so the drawn words are not a second stop

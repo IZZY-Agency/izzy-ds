@@ -38,6 +38,7 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.DeviceConfigurationOverride
 import androidx.compose.ui.test.FontScale
+import androidx.compose.ui.test.LayoutDirection
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
@@ -49,6 +50,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import kotlin.math.abs
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
@@ -230,6 +232,28 @@ class ComponentLooksTest {
         assertTrue("the ring ends at ${rows.last()} px, above the note (${below.top} px)", rows.last() <= below.top + 1)
         assertRing("left", screen.row((rows.first() + rows.last()) / 2))
         assertRing("right", screen.row((rows.first() + rows.last()) / 2).reversed())
+    }
+
+    /** Right to left too: an address, typed or shown as the hint, starts on the left, as the web's `dir="ltr"` has it. */
+    @Test
+    fun theHintStartsWhereTheTypedAddressDoes() {
+        val hint = string(R.string.newsletter_email_placeholder)
+        val label = string(R.string.newsletter_email_label)
+        show {
+            DeviceConfigurationOverride(DeviceConfigurationOverride.LayoutDirection(LayoutDirection.Rtl)) {
+                Column {
+                    DsTextField(state = rememberTextFieldState(), label = label, placeholder = hint)
+                    DsTextField(state = rememberTextFieldState(hint), label = label)
+                }
+            }
+        }
+        val screen = shot()
+        // the first ink inside each box: past its border, on the rows its text takes
+        val starts = compose.onAllNodes(hasSetTextAction()).fetchSemanticsNodes().map { field ->
+            val rows = (field.boundsInRoot.center.y.toInt()) until (field.boundsInRoot.bottom - px(DsSpace.inlineSm)).toInt()
+            (px(DsSpace.pageGutter) + px(DsSpace.inlineXs) until screen.width).first { x -> rows.any { !(screen[x, it] near page) } }
+        }
+        assertTrue("the hint starts at ${starts[0]} px, the typed address at ${starts[1]} px", abs(starts[0] - starts[1]) <= 1)
     }
 
     /** The error stays in sight and in the field's `error`; its words are not a second stop for a screen reader. */
