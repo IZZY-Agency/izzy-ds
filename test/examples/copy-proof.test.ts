@@ -1,0 +1,173 @@
+// The example's texts and links are izzy.agency's own (issue #180). The site's repository is private, so the proof is a
+// fixture: test/fixtures/izzy-site-copy.json holds the SHA-256 of each value at the pinned commit, and where it is there.
+// Without the site's checkout (CI, a fork, most machines) every platform's texts and links are checked against the
+// fixture. With IZZY_SITE set to a checkout (any HEAD; only read), the fixture itself is checked against the site too.
+// A changed text needs the fixture written again, from the site and never by hand:
+//   UPDATE_SITE_COPY=1 IZZY_SITE=<checkout> npx vitest run test/examples/copy-proof.test.ts
+// The web pages as built are checked in izzy-site.slow.test.ts.
+import { cpSync, readFileSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { EXAMPLE, PLATFORMS, iosCopy, iosUnlisted, webCopy } from '../support/example-copy.js';
+import { COMMIT, FIXTURE, LOCALES, buildFixture, readFixture, renderFixture, siteAt, unproven, unused, valueAt, type Locale, type Shown } from '../support/site-copy.js';
+import { sha256 } from '../../src/core/safe-fs.js';
+import { tempDir } from '../helpers/temp.js';
+
+const SITE = process.env.IZZY_SITE;
+const platforms = Object.entries(PLATFORMS);
+const shownByAll = (): Shown[] => platforms.flatMap(([, list]) => list(EXAMPLE));
+
+if (process.env.UPDATE_SITE_COPY === '1') {
+  if (!SITE) throw new Error('UPDATE_SITE_COPY=1 needs IZZY_SITE, a checkout of the izzy.agency site');
+  writeFileSync(FIXTURE, renderFixture(buildFixture(siteAt(SITE), shownByAll())));
+}
+
+describe('the fixture', () => {
+  it('names the commit and, for every key in en and fr, a place in the site and a SHA-256', () => {
+    const fixture = readFixture();
+    expect(fixture.commit).toBe(COMMIT);
+    expect(COMMIT).toMatch(/^[0-9a-f]{40}$/);
+    expect(Object.keys(fixture.entries).length).toBeGreaterThan(0);
+    for (const [key, entry] of Object.entries(fixture.entries)) {
+      expect(Object.keys(entry), key).toEqual([...LOCALES]);
+      for (const l of LOCALES) {
+        const { sha256: hash, ...source } = entry[l]!;
+        expect(hash, `${key} ${l}`).toMatch(/^sha256:[0-9a-f]{64}$/);
+        // a JSON value, a match in a source file, a page, or a page of a slug: nothing else, so no text can sit here
+        expect(['file,pointer', 'file,pattern', 'page', 'file,page,pointer'], `${key} ${l}`).toContain(Object.keys(source).sort().join());
+      }
+    }
+  });
+
+  it('has no entry that no platform uses', () => {
+    expect(unused(shownByAll(), readFixture())).toEqual([]);
+  });
+
+  it("names the same site file and pointer as the iOS example's copy-sources.json", () => {
+    type Sources = { commit: string; strings: Record<string, Record<string, { file: string; pointer: string }>> };
+    const ios = JSON.parse(readFileSync(path.join(EXAMPLE, 'ios/copy-sources.json'), 'utf8')) as Sources;
+    const { commit, entries } = readFixture();
+    expect(ios.commit).toBe(commit);
+    for (const [key, entry] of Object.entries(ios.strings)) {
+      for (const l of LOCALES) {
+        const { file, pointer } = entry[l]!;
+        expect(entries[key]?.[l], `${key} ${l}`).toMatchObject({ file, pointer });
+      }
+    }
+  });
+});
+
+describe.each(platforms)('%s, against the fixture (no checkout needed)', (_platform, list) => {
+  it('every text and link has the hash of the site value', () => {
+    const shown = list(EXAMPLE);
+    expect(shown.length).toBeGreaterThan(0);
+    expect(unproven(shown, readFixture())).toEqual([]);
+  });
+
+  it('a change of one character of any one of them is found', () => {
+    const shown = list(EXAMPLE);
+    for (const [i, s] of shown.entries()) {
+      const changed = shown.with(i, { ...s, value: `${s.value.slice(0, -1)}${s.value.endsWith('x') ? 'y' : 'x'}` });
+      expect(unproven(changed, readFixture()), `${s.key} ${s.locale} in ${s.where}`).toHaveLength(1);
+    }
+  });
+});
+
+describe('what the platforms hold', () => {
+  it('web: all 27 catalog strings, each service with its number, and the links, in both locales', () => {
+    const keys = new Set(webCopy(EXAMPLE).map((s) => s.key));
+    const catalog = JSON.parse(readFileSync(path.join(EXAMPLE, 'web/src/i18n/en.json'), 'utf8')) as Record<string, string>;
+    for (const k of Object.keys(catalog)) expect(keys, k).toContain(k);
+    for (const k of ['service.001.num', 'service.016.title', 'service.016.subtitle', 'nav.languageCode.en', 'nav.languageCode.fr']) expect(keys).toContain(k);
+    expect([...keys].filter((k) => /^link\.(?!service\.)/.test(k)).sort()).toEqual(['about', 'blog', 'caseStudies', 'contact', 'home', 'products'].map((k) => `link.${k}`));
+    expect([...keys].filter((k) => k.startsWith('link.service.'))).toHaveLength(12);
+  });
+
+  it('iOS: all String Catalog strings, each service with its number, and the links, in both locales', () => {
+    const keys = new Set(iosCopy(EXAMPLE).map((s) => s.key));
+    const catalog = JSON.parse(readFileSync(path.join(EXAMPLE, 'ios/IzzyExample/Localizable.xcstrings'), 'utf8')) as { strings: object };
+    for (const k of Object.keys(catalog.strings)) expect(keys, k).toContain(k);
+    expect([...keys].filter((k) => k.startsWith('link.'))).toHaveLength(13);
+    expect([...keys].filter((k) => /^service\.\d{3}\.num$/.test(k))).toHaveLength(12);
+  });
+
+  it('iOS: every string literal of the Swift sources is a catalog key, a proven link, a gallery state or a known name', () => {
+    expect(iosUnlisted(EXAMPLE)).toEqual([]);
+  });
+});
+
+// Each case changes one thing in a copy of the example's files (test inputs), then runs the check CI runs.
+describe('a change in the example files fails without the checkout', () => {
+  const check = (file: string, from: string, to: string): string[] => {
+    const root = tempDir('izzy-copy-proof-');
+    for (const dir of ['web/src', 'ios/IzzyExample']) cpSync(path.join(EXAMPLE, dir), path.join(root, dir), { recursive: true });
+    const p = path.join(root, file);
+    const text = readFileSync(p, 'utf8');
+    expect(text.split(from).length, `${from} is once in ${file}`).toBe(2);
+    writeFileSync(p, text.replace(from, () => to));
+    try {
+      return [...platforms.flatMap(([, list]) => unproven(list(root), readFixture())), ...iosUnlisted(root)];
+    } catch (e) {
+      return [(e as Error).message];
+    }
+  };
+
+  it.each([
+    ['web text', 'web/src/i18n/en.json', '"GO HOME"', '"GO HOMF"', 'error.404.goHome en (web'],
+    ['web text, only its case', 'web/src/i18n/fr.json', "\"RETOUR À L'ACCUEIL\"", "\"Retour à l'accueil\"", 'error.404.goHome fr (web'],
+    ['web service title', 'web/src/content/services/fr.json', '"Audit Agent Readiness"', '"Audit Agent Readinesz"', 'service.002.title fr (web'],
+    ['web service number', 'web/src/content/services/en.json', '"num": "016"', '"num": "017"', 'service.017.title en (web'],
+    ['web service slug', 'web/src/content/services/fr.json', '"formation-ia"', '"formation-ai"', 'link.service.001 fr (web'],
+    ['web service address', 'web/src/i18n/t.ts', '/services/${slug}/`', '/service/${slug}/`', 'link.service.001 en (web'],
+    ['web navigation link', 'web/src/components/Navigation.astro', "'etudes-de-cas'", "'etudes-de-caz'", 'link.caseStudies fr (web'],
+    ['web navigation contact link', 'web/src/components/Navigation.astro', "site('contact', 'contactez-nous')", "site('contacts', 'contactez-nous')", 'link.contact en (web'],
+    ['web origin', 'web/src/components/Navigation.astro', "SITE = 'https://izzy.agency'", "SITE = 'https://izzy.agencx'", 'link.home en (web'],
+    ['web page contact link', 'web/src/pages/[locale]/services/index.astro', "'https://izzy.agency/en/contact/'", "'https://izzy.agency/en/contacu/'", 'link.contact en (web/src/pages'],
+    ['web gallery contact link', 'web/src/izzy-ds/gallery/Button.astro', "'en/contact'", "'en/contacu'", 'link.contact en (web/src/izzy-ds/gallery'],
+    ['iOS text', 'ios/IzzyExample/Localizable.xcstrings', '"GO HOME"', '"GO HOMF"', 'error.404.goHome en (ios'],
+    ['iOS service page', 'ios/IzzyExample/Screens/ServicesCatalog.swift', 'fr/services/formation-ia/', 'fr/services/formation-ai/', 'link.service.001 fr (ios'],
+    ['iOS service number', 'ios/IzzyExample/Screens/ServicesCatalog.swift', 'num: 16', 'num: 17', 'service 017 has the texts of 016'],
+    ['iOS contact link', 'ios/IzzyExample/Support/ContactPage.swift', '/fr/contactez-nous/', '/fr/contactez-nouz/', 'link.contact fr (ios'],
+    // a text or link the site never had
+    ['web text with no entry', 'web/src/i18n/en.json', '"nav.blog": "BLOG"', '"nav.blog": "BLOG", "nav.jobs": "JOBS"', 'nav.jobs en (web/src/i18n/en.json) has no entry in the fixture'],
+    ['web link with no entry', 'web/src/components/Card.astro', "t('accordion.viewDetails');", "t('accordion.viewDetails'); const more = 'https://izzy.agency/en/jobs/';", 'does not read, so nothing proves it: web/src/components/Card.astro'],
+    ['iOS text outside the catalog', 'ios/IzzyExample/Screens/ServicesScreen.swift', 'Text(LocalizedStringResource("services.heading1"))', 'Text("Everything")', 'ServicesScreen.swift: "Everything"'],
+    ['iOS link with no entry', 'ios/IzzyExample/Screens/ServicesScreen.swift', 'destination: ContactPage.url', 'destination: URL(string: "https://izzy.agency/en/jobs/")!', 'does not read, so nothing proves it: ios/IzzyExample/Screens/ServicesScreen.swift'],
+  ])('%s', (_what, file, from, to, found) => {
+    expect(check(file, from, to).join('\n')).toContain(found);
+  });
+
+  it('nothing changed: nothing found', () => {
+    expect(check('web/src/i18n/en.json', '"GO HOME"', '"GO HOME"')).toEqual([]);
+  });
+
+  it('a text of one locale only is found', () => {
+    const shown = webCopy(EXAMPLE).filter((s) => !(s.key === 'nav.blog' && s.locale === 'fr'));
+    expect(unproven(shown, readFixture())).toEqual(['nav.blog is shown in en, not in fr']);
+  });
+
+  it('an entry whose platform use is gone is found', () => {
+    const shown = shownByAll().filter((s) => s.key !== 'link.about');
+    expect(unused(shown, readFixture())).toEqual(['link.about en', 'link.about fr']);
+  });
+});
+
+describe.runIf(SITE)('with the checkout (IZZY_SITE), against the site at the commit', () => {
+  it('every fixture hash is the hash of the site value at its place', () => {
+    const site = siteAt(SITE!);
+    const fixture = readFixture();
+    for (const [key, entry] of Object.entries(fixture.entries)) {
+      for (const l of LOCALES) expect(entry[l]!.sha256, `${key} ${l}`).toBe(sha256(valueAt(site, entry[l]!)));
+    }
+  });
+
+  it.each(platforms)('%s: every text and link equals the site value', (_platform, list) => {
+    const site = siteAt(SITE!);
+    const { entries } = readFixture();
+    for (const s of list(EXAMPLE)) expect(s.value, `${s.key} ${s.locale} in ${s.where}`).toBe(valueAt(site, entries[s.key]![s.locale as Locale]));
+  });
+
+  it('the committed fixture is exactly what UPDATE_SITE_COPY=1 writes', () => {
+    expect(readFileSync(FIXTURE, 'utf8')).toBe(renderFixture(buildFixture(siteAt(SITE!), shownByAll())));
+  });
+});
