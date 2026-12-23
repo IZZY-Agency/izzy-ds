@@ -2,7 +2,9 @@
 // It walks the characters instead of parsing Swift, because the test runs on Linux and Windows too, without a Swift
 // toolchain. What it does not read it refuses, with the file and line: a multi-line literal, a raw literal, and any
 // literal with interpolation. The last is stricter than checking each part: a text put together at run time is not one
-// text of the site, whatever its parts are. The example has none of the three.
+// text of the site, whatever its parts are. A block comment and a regex literal are refused too, because a comment sign
+// in a regex (`#/a*/#`, or `/a\//`, whose end looks like a line comment) would hide the text after it. A bare regex opens
+// with a slash that no space follows, so such a slash is refused and `a / b` is not. The example has none of these.
 
 export interface SwiftLiteral {
   /** The text, its escapes decoded. */
@@ -12,7 +14,7 @@ export interface SwiftLiteral {
   line: number;
 }
 export interface SwiftSource {
-  /** The source with every comment replaced by spaces, so positions and lines stay. */
+  /** The source with every line comment replaced by spaces, so positions and lines stay. */
   code: string;
   /** `code` with the content of every literal replaced by spaces too. */
   masked: string;
@@ -47,15 +49,11 @@ export function scanSwift(text: string, file: string): SwiftSource {
       const end = text.indexOf('\n', i);
       drop(end < 0 ? text.length : end);
     } else if (text.startsWith('/*', i)) {
-      let depth = 1;
-      let end = i + 2;
-      while (depth > 0) {
-        if (end >= text.length) refuse('a comment that does not end', i);
-        if (text.startsWith('/*', end)) (depth++, (end += 2));
-        else if (text.startsWith('*/', end)) (depth--, (end += 2));
-        else end++;
-      }
-      drop(end);
+      refuse('a block comment', i);
+    } else if (text[i] === '/' && !/^[ \t\r\n]?$/.test(text[i + 1] ?? '')) {
+      refuse('a slash that may open a regex literal', i);
+    } else if (/^#+\//.test(text.slice(i, i + 8))) {
+      refuse('an extended regex literal', i);
     } else if (/^#+"/.test(text.slice(i, i + 8))) {
       refuse('a raw string literal', i);
     } else if (text.startsWith('"""', i)) {

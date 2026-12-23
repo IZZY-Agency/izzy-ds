@@ -141,8 +141,8 @@ export function iosCopy(root: string): Shown[] {
   return shown;
 }
 
-/** Where a string literal may stand: the code right before its opening quote, and what it may be there. */
-type Place = { after: RegExp; is: (value: string, known: { keys: Set<string>; links: Set<string> }) => boolean };
+/** Where a string literal may stand: the code right before its opening quote, what it may be there, and for a name of the app's infrastructure the only files it may stand in. */
+type Place = { after: RegExp; is: (value: string, known: { keys: Set<string>; links: Set<string> }) => boolean; files?: RegExp };
 const PLACES: Place[] = [
   // a text: a key of the catalog, looked up as one
   { after: /\bLocalizedStringResource\($/, is: (v, { keys }) => keys.has(v) },
@@ -151,33 +151,43 @@ const PLACES: Place[] = [
   { after: /\bSitePage\(en: (?:"[^"\n]*", fr: )?$/, is: (v, { links }) => links.has(v) },
   { after: /\bURL\(string: french \? (?:"[^"\n]*" : )?$/, is: (v, { links }) => links.has(v) },
   // the gallery's names of a component and its state, which no screen shows
-  { after: /\bIzzyGalleryState\((?:"\w+", )?$/, is: (v) => /^[\w-]+$/.test(v) },
+  { after: /\bIzzyGalleryState\((?:"\w+", )?$/, is: (v) => /^[\w-]+$/.test(v), files: /\/Gallery\/\w+Gallery\.swift$/ },
   // names nobody reads: the language the app runs in, the locale of the digits, a test identifier
-  { after: /\.preferredLocalizations\.first == $/, is: (v) => v === 'fr' },
-  { after: /\bLocale\(identifier: $/, is: (v) => v === 'en_US_POSIX' },
-  { after: /\.accessibilityIdentifier\($/, is: (v) => v === 'ds.control.text-field' },
+  { after: /\.preferredLocalizations\.first == $/, is: (v) => v === 'fr', files: /\/Support\/(?:ContactPage|SitePage)\.swift$/ },
+  { after: /\bLocale\(identifier: $/, is: (v) => v === 'en_US_POSIX', files: /\/Components\/DSCard\.swift$/ },
+  { after: /\.accessibilityIdentifier\($/, is: (v) => v === 'ds.control.text-field', files: /\/Components\/DSTextField\.swift$/ },
 ];
 
-/** Forms that build an address or look a text up elsewhere; the app opens constants and has one catalog. */
+/** Forms that build an address, look a text up elsewhere, or give a name of PLACES another meaning. Matched as tokens: whitespace, a line break or backticks between them change nothing. */
 const REFUSED: [RegExp, string][] = [
-  [/\.(?:append|appending)\(\s*(?:path|component|components|queryItems|percentEncoded\w*):/g, 'builds an address at run time'],
-  [/\.(?:append|appending|delete|deleting)(?:Last)?Path\w*|\.(?:standardize|resolveSymlinks|resolvingSymlinks)\w*|\.(?:standardized|absoluteURL|baseURL)\b/g, 'builds an address at run time'],
-  [/\b(?:NSURL|URL)Components\b|\bURLQueryItem\b|\bNSURL\b|\bURLRequest\b|\brelativeTo:|\bURL\.init\b|\.init\(\s*(?:string|fileURLWithPath|filePath|dataRepresentation):/g, 'builds an address at run time'],
-  [/\bURL\(/g, 'builds an address at run time'],
-  [/\b(?:table|tableName|bundle):/g, 'looks a text up outside the one catalog'],
+  // on anything, not only on an address: the example appends nothing
+  [/\.[\s`]*append\w*(?:`?\s*\(\s*\w+\s*:)?/g, 'builds an address at run time'],
+  [/\.[\s`]*(?:(?:delete|deleting)(?:Last)?Path\w*|(?:standardize|resolveSymlinks|resolvingSymlinks)\w*|(?:standardized|absoluteURL|baseURL)\b)/g, 'builds an address at run time'],
+  [/\b(?:NSURL|URL)Components\b|\bURLQueryItem\b|\bNSURL\b|\bURLRequest\b|\brelativeTo\s*:|\.[\s`]*init`?\s*\(\s*(?:string|fileURLWithPath|filePath|dataRepresentation)\s*:/g, 'builds an address at run time'],
+  [/\b(?:URL|SitePage)`?\s*(?:\(|\.[\s`]*(?:init|self)\b)/g, 'builds an address at run time'],
+  [/\b(?:table|tableName|bundle)\s*:/g, 'looks a text up outside the one catalog'],
+  [
+    /\b(?:func|struct|class|enum|actor|protocol|extension|typealias|associatedtype|macro|case|var|let)[\s`]+(?:IzzyGalleryState|preferredLocalizations|Locale|accessibilityIdentifier|LocalizedStringResource|URL)\b/g,
+    'declares again a name that the proof takes for the one it knows',
+  ],
 ];
-/** The two addresses the app makes, each of constants that iosCopy reads: SitePage's and ContactPage's. */
-const CONSTANT_URL = /\bURL\(string: french \? (?:fr : en|"[^"\n]*" : "[^"\n]*")\)/g;
+/** The addresses the app makes, each of constants that iosCopy reads, and the only file of each. */
+const CONSTANT_URLS: [string, RegExp][] = [
+  [`${SWIFT}/Support/ContactPage.swift`, /\bURL\(string: french \? "[^"\n]*" : "[^"\n]*"\)/g],
+  [`${SWIFT}/Support/SitePage.swift`, /\bURL\(string: french \? fr : en\)/g],
+  [`${SWIFT}/Screens/ServicesCatalog.swift`, /\bSitePage\(en: "[^"\n]*", fr: "[^"\n]*"\)/g],
+];
 
 /** What the Swift sources hold beside iosCopy's list: a string literal out of its place, or a form of REFUSED. */
 export function iosUnlisted(root: string): string[] {
   const known = { keys: new Set(Object.keys(catalogOf(root).strings)), links: new Set(iosCopy(root).filter((s) => s.key.startsWith('link.')).map((s) => s.value)) };
   return [...swiftOf(root)].flatMap(([file, { code, masked, literals }]) => {
     const strings = literals
-      .filter(({ value, start }) => value !== '' && !PLACES.some(({ after, is }) => is(value, known) && after.test(code.slice(0, start))))
+      .filter(({ value, start }) => value !== '' && !PLACES.some(({ after, is, files }) => (files?.test(file) ?? true) && is(value, known) && after.test(code.slice(0, start))))
       .map(({ value, line }) => `${file}:${line}: ${JSON.stringify(value)} is not a text or a link of the list, in its place`);
-    const forms = masked.replace(CONSTANT_URL, (all) => ' '.repeat(all.length));
-    const refused = REFUSED.flatMap(([form, what]) => [...forms.matchAll(form)].map((m) => `${file}:${forms.slice(0, m.index).split('\n').length}: ${m[0]} ${what}`));
+    const constants = CONSTANT_URLS.filter(([only]) => only === file);
+    const forms = constants.reduce((text, [, constant]) => text.replace(constant, (all) => ' '.repeat(all.length)), masked);
+    const refused = REFUSED.flatMap(([form, what]) => [...forms.matchAll(form)].map((m) => `${file}:${forms.slice(0, m.index).split('\n').length}: ${m[0].replace(/\s+/g, ' ')} ${what}`));
     return [...strings, ...refused];
   });
 }
