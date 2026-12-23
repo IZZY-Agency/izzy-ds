@@ -35,6 +35,15 @@ describe('spawnChecker', () => {
     expect(calls[0]!.opts.input).toBe('test input');
   });
 
+  it('cleans the stderr line before it cuts it, so that no part of the home folder is left at the cut (test input)', async () => {
+    const root = await repo({});
+    const { exec } = tools({ checker: () => ({ code: 2, stderr: `${'x'.repeat(1990)} /Users/test-input/y\n` }) });
+    const d = deps(exec);
+    const err = await spawnChecker('check', [], { ...d, env: { ...d.env, HOME: '/Users/test-input' } }, root).catch((e: unknown) => e);
+    expect((err as IosToolError).message).toContain('~/y');
+    expect((err as IosToolError).message).not.toContain('/Users/');
+  });
+
   it('turns exit 2 into IosToolError(checker) with the first stderr line', async () => {
     const root = await repo({});
     const { exec } = tools({ checker: () => ({ code: 2, stderr: '\nizzy-ds-swift-check: usage\nmore\n' }) });

@@ -39,6 +39,15 @@ describe('runIosSource', () => {
     expect(readFileSync(path.join(root, SWIFTLINT_CONFIG), 'utf8')).toContain('izzy_ds_raw_padding:');
   });
 
+  it('cleans SwiftLint\'s stderr before it cuts a line, so that no part of the home folder is left at the cut (test input)', async () => {
+    const root = await repo(SWIFT);
+    const { exec } = tools({ lint: () => ({ code: 133, stderr: `${'x'.repeat(490)} /Users/test-input/y\n` }) });
+    const d = deps(exec);
+    const units = await runIosSource(ctx(root), { ...d, env: { ...d.env, HOME: '/Users/test-input' } });
+    expect(units[0]!.detail).toContain('~/y');
+    expect(units[0]!.detail).not.toContain('/Users/');
+  });
+
   for (const crash of [{ code: null, signal: 'SIGTRAP' }, { code: 133, signal: null }]) {
     it(`a SwiftLint crash (${JSON.stringify(crash)}) → exactly one error unit 'ios:source:swiftlint' and no file units`, async () => {
       const root = await repo(SWIFT);

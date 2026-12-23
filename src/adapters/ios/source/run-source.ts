@@ -25,6 +25,7 @@ import type { CheckUnitResult, Finding } from '../../../core/types.js';
 import { CATALOG_BUILD_UNIT, runCatalogGate } from '../catalog/gate.js';
 import type { IosDeps } from '../deps.js';
 import type { IosOptions } from '../options.js';
+import { cleanResults, ownOf } from '../tool-output.js';
 import { IosToolError, resolveChecker, tierDeveloperDir } from '../toolchain.js';
 import { checkerRegistry, checkerRequest, runCheckerRequest } from './checker.js';
 import { iosCopyUnits } from './copy.js';
@@ -138,8 +139,10 @@ export async function runIosSource(ctx: AdapterContext<IosOptions>, deps: IosDep
       detail: `the iOS source stage runs SwiftLint and the Swift checker, which run only on macOS (this host is ${deps.os})`,
     }];
   }
+  // every text a unit of this stage holds goes into the report, which the CI job uploads
+  const own = ownOf([await realpath(ctx.root).catch(() => ctx.root), ctx.root], deps.env);
   const units = [...(await iosCopyUnits(ctx)), ...(await toolUnits(ctx, deps))];
-  if (ctx.tier === 'edit') return units;
+  if (ctx.tier === 'edit') return cleanResults(units, own);
   // a gate that rejects for an operational reason (it reports its refusals as units; a throw is an unexpected failure,
   // such as EACCES reading a catalog) costs only its own unit, never the units collected above (review codex-1, V17).
   // Anything else is a bug and propagates as one (review codex-2, W10).
@@ -153,5 +156,5 @@ export async function runIosSource(ctx: AdapterContext<IosOptions>, deps: IosDep
     if (!operational(err)) throw err;
     gate = [errorUnit(CATALOG_BUILD_UNIT, `the String Catalog gate failed: ${err.message}; fix that and run the check again`)];
   }
-  return [...units, ...gate];
+  return cleanResults([...units, ...gate], own);
 }

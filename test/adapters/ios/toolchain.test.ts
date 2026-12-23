@@ -309,6 +309,15 @@ describe('iosCompatVersions', () => {
     expect(calls).toEqual([]);
   });
 
+  // this refusal becomes a unit of the check itself, past no stage's cleaning
+  it('a SwiftLint that cannot say its version is a refusal without the home folder and the checkout in it (test input)', async () => {
+    const root = repoWithSwiftLint();
+    writeResolved(root, '.izzy-ds/ios/IzzyDSTestKit');
+    const { exec } = recording(() => ({ ...ok(''), code: 1, stderr: `error: no ${root}/x in /Users/test-input/y\n` }));
+    const r = await refusalOf(iosCompatVersions(root, deps({ exec, env: { DEVELOPER_DIR: fakeXcode(), HOME: '/Users/test-input' } })));
+    expect(r.refusals.get('swiftlint')).toContain('error: no x in ~/y');
+  });
+
   it('a SwiftLint that is not resolved is the swiftlint refusal saying how to resolve it', async () => {
     const root = tempDir('izzy-ds-ios-repo-');
     writeResolved(root, '.izzy-ds/ios/IzzyDSTestKit');

@@ -10,6 +10,7 @@ import { UnsafePathError, readBytesStableAt, readTextSafe, resolveInside, sha256
 import type { IosDeps } from './deps.js';
 import type { Stage, Tier } from '../../core/types.js';
 import type { IosOptions } from './options.js';
+import { clean, ownOf } from './tool-output.js';
 
 export class IosToolError extends Error {
   override name = 'IosToolError';
@@ -178,7 +179,9 @@ export async function resolveSwiftLint(root: string, developerDir: string, deps:
   const r = await deps.exec(hashed, ['version'], { cwd: root, env, timeoutMs: VERSION_TIMEOUT_MS });
   const version = r.stdout.trim();
   if (r.code !== 0 || r.timedOut || version === '') {
-    throw new IosToolError('swiftlint', `${SWIFTLINT_BIN} version ${outcome(r)}${r.stderr.trim() === '' ? '' : `: ${r.stderr.trim().split('\n').at(-1)}`}`);
+    // cleaned here: from a tier's tool versions this refusal becomes a unit of the check itself, past no stage's cleaning
+    const said = clean(r.stderr, ownOf([await realpath(root).catch(() => root), root], env)).trim();
+    throw new IosToolError('swiftlint', `${SWIFTLINT_BIN} version ${outcome(r)}${said === '' ? '' : `: ${said.split('\n').at(-1)}`}`);
   }
   return { path: hashed, version };
 }

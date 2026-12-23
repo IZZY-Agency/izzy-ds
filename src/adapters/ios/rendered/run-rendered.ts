@@ -25,6 +25,7 @@ import { SPEC_NAME } from '../../../spec/parse.js';
 import { buildFailure } from '../catalog/gate.js';
 import type { IosDeps } from '../deps.js';
 import type { ExecResult } from '../exec.js';
+import { cleanResults, failureText, ownOf, type Own } from '../tool-output.js';
 import type { IosOptions } from '../options.js';
 import { resolveChecker as verifyChecker } from '../toolchain.js';
 import { IosToolError, PINNED_XCODE, resolveDeveloperDir, toolEnv, xcodeVersion } from '../toolchain.js';
@@ -184,7 +185,10 @@ export async function runIosRendered(ctx: AdapterContext<IosOptions>, deps: IosD
   // First of all, before anything can end the run: no picture of an earlier run can be taken for one of this run's (the CI
   // job uploads what is there when the check failed). While they can't be removed, nothing is rendered.
   const kept = await clearFailedSnapshots(ctx.root);
-  const said = (results: CheckUnitResult[]) => oneRunUnit(kept === null || results.some((r) => r.unit === UNIT.run) ? results : [...results, renderedError(UNIT.run, kept)]);
+  // every text a unit of this stage holds goes into the report, which the CI job uploads
+  const own = ownOf([await realpath(ctx.root).catch(() => ctx.root), ctx.root], deps.env);
+  const said = (results: CheckUnitResult[]) => cleanResults(
+    oneRunUnit(kept === null || results.some((r) => r.unit === UNIT.run) ? results : [...results, renderedError(UNIT.run, kept)]), own);
   try {
     return said(await stage(ctx, deps, kept));
   } catch (err) {
@@ -426,6 +430,7 @@ async function onDevice(
 ): Promise<CheckUnitResult[]> {
   const { root, options } = ctx;
   const { buildMinutes, testMinutes } = options.timeouts;
+  const own = ownOf([i.realRoot, root], i.env);
   const xcodebuild = path.join(i.developerDir, 'usr/bin/xcodebuild');
   const destination = `id=${udid}`;
 
@@ -440,15 +445,15 @@ async function onDevice(
   const build = await deps.exec(xcodebuild, ['build', ...appArgs], { cwd: root, env: i.env, timeoutMs: buildMinutes * MINUTE_MS });
   let buildMs = Date.now() - t0;
   if (!succeeded(build)) {
-    const detail = buildFailure(`xcodebuild build of ${options.scheme}`, build, buildMinutes);
+    const detail = buildFailure(`xcodebuild build of ${options.scheme}`, build, buildMinutes, own);
     return [...all('not run: the app build failed (see ios:rendered:build)'), renderedError(UNIT.tokensTest, 'not run: the app build failed (see ios:rendered:build)'), renderedError(UNIT.build, detail)];
   }
-  const app = await builtApp(root, i, deps, { xcodebuild, appArgs, bundleId: options.bundleId, scheme: options.scheme, appTarget: options.appTarget });
+  const app = await builtApp(root, i, deps, { xcodebuild, appArgs, bundleId: options.bundleId, scheme: options.scheme, appTarget: options.appTarget, own });
   if ('error' in app) return [...all('not run: no app to install (see ios:rendered:build)'), renderedError(UNIT.tokensTest, 'not run: no app to install (see ios:rendered:build)'), renderedError(UNIT.build, app.error)];
   const install = await deps.exec(XCRUN, ['simctl', 'install', udid, app.path], { cwd: root, env: i.env, timeoutMs: SHORT_MS * 5 });
   if (!succeeded(install)) {
     const why = 'not run: the app could not be installed (see ios:rendered:install)';
-    return [...all(why), renderedError(UNIT.tokensTest, why), renderedError(UNIT.install, buildFailure('xcrun simctl install', install, 10))];
+    return [...all(why), renderedError(UNIT.tokensTest, why), renderedError(UNIT.install, buildFailure('xcrun simctl install', install, 10, own))];
   }
 
   // ---- the generated tokens package's own tests ----
@@ -459,9 +464,12 @@ async function onDevice(
     const tokens = await deps.exec(xcodebuild, [
       'test', '-scheme', 'DSTokens', '-destination', destination, '-derivedDataPath', path.join(i.realRoot, TOKENS_DERIVED_DATA), '-resultBundlePath', bundlePath,
     ], { cwd: tokensDir, env: i.env, timeoutMs: buildMinutes * MINUTE_MS });
-    if (!succeeded(tokens)) return renderedError(UNIT.tokensTest, firstAssertion(tokens) ?? buildFailure('xcodebuild test of DSTokens', tokens, buildMinutes));
+    if (!succeeded(tokens)) {
+      const assertion = firstAssertion(tokens);
+      return renderedError(UNIT.tokensTest, assertion === undefined ? buildFailure('xcodebuild test of DSTokens', tokens, buildMinutes, own) : failureText(assertion, own));
+    }
     const sum = await readSummary(bundlePath, i.env, deps.exec);
-    const problem = 'problem' in sum ? sum.problem : summaryProblem(sum.summary, udid);
+    const problem = 'problem' in sum ? sum.problem : summaryProblem(sum.summary, udid, own);
     return problem === null ? pass(UNIT.tokensTest) : renderedError(UNIT.tokensTest, `xcodebuild test of DSTokens exited 0, but its result bundle does not prove it: ${problem}`);
   });
   buildMs += Date.now() - t1;
@@ -484,6 +492,8 @@ async function onDevice(
       return;
     }
     got.crash = `the runner ${how(r, testMinutes)}`;
+    // the result bundle's first failure, said once, on the run's own unit: a unit only names that one
+    let failure: string | undefined;
     // Stopped by izzy-ds, its children may still be writing (the process guard ends one group): the result bundle, a
     // folder of many files, is not read; the report is one file, replaced whole, so any read of it is of one moment.
     if (!r.timedOut && !r.overflowed) {
@@ -492,21 +502,29 @@ async function onDevice(
         got.proof = sum.problem;
       } else {
         got.summaryJson = sum.json;
-        got.proof = summaryProblem(sum.summary, udid);
+        got.proof = summaryProblem(sum.summary, udid, own);
         const first = sum.summary.failures[0];
-        if (first !== undefined) got.crash = withHint(got.crash, `first failure: ${first}`);
+        if (first !== undefined) failure = failureText(first, own);
       }
     }
     // A report is trusted for passes only when the runner ended by itself with exit 0 (review D01).
     if (!succeeded(r)) {
       // the end of what xcodebuild printed is said once, not once per unit
-      known.infra.push(renderedError(UNIT.run, ownPathsCut(buildFailure('the runner (xcodebuild test of IzzyDSRunner)', r, testMinutes), [i.realRoot, root], i.env.HOME)));
+      const printed = buildFailure('the runner (xcodebuild test of IzzyDSRunner)', r, testMinutes, own);
+      known.infra.push(renderedError(UNIT.run, failure === undefined ? printed : `${printed}\nfirst failure: ${failure}`));
       got.crash = withHint(got.crash, `see ${UNIT.run}`);
       got.runnerFailed = got.crash;
     }
     const read = await readReport(root, i.runRel, i.nonce);
     if ('error' in read) got.unreadable = read.error;
     else got.report = read.report;
+    // exit 0 with a failure all the same: said here, unless the unproven passes' message below says it
+    if (succeeded(r) && failure !== undefined) {
+      got.crash = withHint(got.crash, `see ${UNIT.run}`);
+      if (got.report === null || got.proof?.includes(failure) !== true) {
+        known.infra.push(renderedError(UNIT.run, `the runner exited 0, but its result bundle lists a failure: ${failure}`));
+      }
+    }
   });
   const testMs = Date.now() - t2;
 
@@ -535,12 +553,6 @@ const runAbsOf = (i: RunInput) => path.join(i.realRoot, i.runRel);
 /** Every unit that would pass becomes `error` with `detail`; a unit the report fails, or answered otherwise, keeps it. */
 function demotePasses(results: CheckUnitResult[], detail: string): CheckUnitResult[] {
   return results.map((r) => (r.outcome === 'pass' ? { ...renderedError(r.unit, detail), ...(r.requires ? { requires: r.requires } : {}) } : r));
-}
-
-/** A tool's output with the checkout's own paths made relative to it, and the home folder's written as `~`. */
-function ownPathsCut(text: string, roots: string[], home: string | undefined): string {
-  const cut = roots.reduce((t, r) => t.replaceAll(`${r}/`, ''), text);
-  return home === undefined || home === '' || home === '/' ? cut : cut.replaceAll(`${home}/`, '~/');
 }
 
 /** The first failing assertion of a Swift Testing or XCTest run, as xcodebuild prints it. */
@@ -599,10 +611,10 @@ const appSettingsSchema = z.object({
  * the shared DerivedData, so an older app left there is never installed.
  */
 async function builtApp(
-  root: string, i: RunInput, deps: IosDeps, a: { xcodebuild: string; appArgs: string[]; bundleId: string; scheme: string; appTarget: string },
+  root: string, i: RunInput, deps: IosDeps, a: { xcodebuild: string; appArgs: string[]; bundleId: string; scheme: string; appTarget: string; own: Own },
 ): Promise<{ path: string } | { error: string }> {
   const r = await deps.exec(a.xcodebuild, ['-showBuildSettings', '-json', ...a.appArgs], { cwd: root, env: i.env, timeoutMs: SHORT_MS * 5 });
-  if (!succeeded(r)) return { error: buildFailure(`xcodebuild -showBuildSettings of ${a.scheme}`, r, 10) };
+  if (!succeeded(r)) return { error: buildFailure(`xcodebuild -showBuildSettings of ${a.scheme}`, r, 10, a.own) };
   let entries: z.infer<typeof settingsSchema>;
   try {
     entries = settingsSchema.parse(JSON.parse(r.stdout));

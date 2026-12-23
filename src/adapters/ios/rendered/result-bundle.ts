@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { z } from 'zod';
 import type { Exec } from '../exec.js';
+import { failureText, type Own } from '../tool-output.js';
 import { XCRUN } from './simulator.js';
 import { errorText, succeeded } from './tool.js';
 
@@ -65,14 +66,14 @@ export async function readSummary(bundlePath: string, env: Record<string, string
 }
 
 /** Why the summary does not prove a passing run of at least one test on `udid`; null when it does. */
-export function summaryProblem(s: Summary, udid: string): string | null {
+export function summaryProblem(s: Summary, udid: string, own: Own): string | null {
   // a device id is a UUID, which simctl and xcresulttool may print in either letter case
   if (s.deviceIds.length === 0) return `the result bundle names no device, so it does not prove the tests ran on the one this run selected (${udid})`;
   const other = s.deviceIds.find((d) => d.toLowerCase() !== udid.toLowerCase());
   if (other !== undefined) return `the result bundle is of another device (${other}), not the one this run selected (${udid})`;
-  if (s.result !== 'Passed') return `the result bundle says ${s.result}${s.failures[0] === undefined ? '' : `: ${s.failures[0]}`}`;
+  if (s.result !== 'Passed') return `the result bundle says ${s.result}${s.failures[0] === undefined ? '' : `: ${failureText(s.failures[0], own)}`}`;
   if (s.passed < 1) return `the result bundle shows no test passed (${s.skipped} skipped)`;
   if (s.failed > 0) return `the result bundle says Passed but counts ${s.failed} failed`;
-  if (s.failures.length > 0) return `the result bundle lists a failure the report does not explain: ${s.failures[0]}`;
+  if (s.failures.length > 0) return `the result bundle lists a failure the report does not explain: ${failureText(s.failures[0]!, own)}`;
   return null;
 }

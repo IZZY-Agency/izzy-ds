@@ -281,7 +281,7 @@ describe('runIosRendered', () => {
     expect(new Set(t.plans[0]!.units.map((u) => u.component))).toEqual(new Set(['ServicesScreen']));
   });
 
-  it('the runner exits 65 with no report: every planned unit is error with exit 65 and the first failure text; shutdown still runs', async () => {
+  it('the runner exits 65 with no report: every planned unit is error with exit 65 and names ios:rendered:run, which alone holds the first failure text; shutdown still runs', async () => {
     const t = await setup({ runner: () => done(65, '', '** TEST FAILED **'), summary: () => done(0, FAILED_SUMMARY) });
     const r = await t.run();
     const rendered = r.filter((u) => u.unit !== 'ios:rendered:tokens-test' && u.unit !== 'ios:rendered:run');
@@ -290,8 +290,12 @@ describe('runIosRendered', () => {
       expect(u.outcome).toBe('error');
       expect(u.detail).toContain('runner did not report this unit');
       expect(u.detail).toContain('exited 65');
-      expect(u.detail).toContain(FIRST_FAILURE);
+      expect(u.detail).toContain('see ios:rendered:run');
+      expect(u.detail).not.toContain(FIRST_FAILURE);
     }
+    const run = r.filter((u) => u.unit === 'ios:rendered:run');
+    expect(run).toHaveLength(1);
+    expect(run[0]!.detail!.split(FIRST_FAILURE)).toHaveLength(2);
     expect(kinds(t.calls).at(-1)).toBe('xcrun simctl shutdown');
     expect(readFileSync(path.join(t.root, PUBLISHED_DIR, 'result-summary.json'), 'utf8')).toBe(FAILED_SUMMARY);
   });
@@ -353,6 +357,88 @@ describe('runIosRendered', () => {
       expect(u.detail).toContain('see ios:rendered:run');
       expect(u.detail).not.toContain('Unable to boot'); // once, not once per unit
     }
+  });
+
+  // Every value below is a test input, made up and plainly not real; the report holds these details and CI uploads it.
+  const HOME = '/Users/test-input';
+  const env = { HOME, USER: 'test-input' };
+  const failing = (text: string) => summaryOf((s) => { s.result = 'Failed'; s.testFailures = [{ failureText: text }]; });
+  const everyText = (r: CheckUnitResult[]) => r.flatMap((u) => [u.detail ?? '', ...u.findings.map((f) => f.message)]).join('\n');
+  const LEAKS = ['test-input/', HOME, 'TEST_INPUT_TOKEN', 'not-a-real'];
+
+  it('what xcodebuild printed is stored without the variables, the URL\'s password and the home folder, also a bare one', async () => {
+    const t = await setup({
+      env,
+      runner: () => done(70, [
+        '    export TEST_INPUT_TOKEN\\=not-a-real-token', '    setenv TEST_INPUT_TOKEN not-a-real-token',
+        'fatal: https://test-input:not-a-real-password@example.invalid/kit.git', `cd ${HOME}`,
+        // longer than the bound on a line: cut before cleaning, a part of the home folder's name would be left
+        `${HOME}/${'a'.repeat(1990)}`,
+      ].join('\n'), `error: ${'\u00e9'.repeat(5000)}\n`),
+      summary: () => done(1, '', 'test input: no bundle'),
+    });
+    const all = await t.run();
+    const detail = all.find((u) => u.unit === 'ios:rendered:run')!.detail!;
+    expect(detail).toContain('https://example.invalid/kit.git');
+    expect(detail).toContain('cd ~');
+    expect(detail).toContain('…');
+    expect(detail).not.toContain('\ufffd');
+    expect(Buffer.byteLength(detail)).toBeLessThan(10_000);
+    for (const leak of [...LEAKS, 't-input']) expect(everyText(all)).not.toContain(leak);
+  });
+
+  it('the runner exits 0 with no report: the first failure, cleaned and bounded, goes once, on ios:rendered:run', async () => {
+    const t = await setup({ env, runner: () => done(0), summary: failing(`test input: crash at ${HOME}/x.swift ${'\u00e9'.repeat(100_000)}`) });
+    const all = await t.run();
+    const run = all.filter((u) => u.unit === 'ios:rendered:run');
+    expect(run).toHaveLength(1);
+    expect(run[0]!.outcome).toBe('error');
+    expect(run[0]!.detail).toContain('test input: crash at ~/x.swift');
+    expect(Buffer.byteLength(run[0]!.detail!)).toBeLessThan(3000);
+    for (const u of rendered(all)) {
+      expect(u.detail).toContain('see ios:rendered:run');
+      expect(u.detail).not.toContain('crash at');
+    }
+  });
+
+  it('a first failure longer than the bound, after a runner that failed, is in no unit twice and nowhere whole', async () => {
+    const t = await setup({ env, runner: () => done(65), summary: failing(`test input: crash ${'x'.repeat(100_000)}`) });
+    const all = await t.run();
+    expect(all.filter((u) => u.detail?.includes('test input: crash')).map((u) => u.unit)).toEqual(['ios:rendered:run']);
+    expect(Buffer.byteLength(everyText(all))).toBeLessThan(100_000);
+  });
+
+  it('a failure of the tokens package\'s tests is stored cleaned and bounded, from xcodebuild\'s lines and from the result bundle', async () => {
+    const line = `\u2718 Test "x" recorded an issue at ${HOME}/x.swift:1:1: ${'y'.repeat(100_000)}`;
+    for (const over of [
+      { tokens: () => done(65, line) },
+      { tokensSummary: failing(`test input: failed at ${HOME}/x.swift ${'y'.repeat(100_000)}`) },
+    ]) {
+      const t = await setup({ env, runner: cleanRunner, ...over });
+      const tokens = (await t.run()).find((u) => u.unit === 'ios:rendered:tokens-test')!;
+      expect(tokens.detail).toContain('~/x.swift');
+      expect(tokens.detail).not.toContain(HOME);
+      expect(Buffer.byteLength(tokens.detail!)).toBeLessThan(3000);
+    }
+  });
+
+  it('the report\'s own messages and details are cleaned: a picture\'s message names the checkout\'s files from the checkout', async () => {
+    let root = '';
+    const t = await setup({ env, runner: (plan) => {
+      const [first, second] = plan.units;
+      writeReport(plan, [
+        { ...ranClean(first!), issues: [{ rule: 'ios/snapshot-mismatch', message: `differs from ${root}/ios/__Snapshots__/a.png, see ${HOME}`, element: 'snapshot' }] },
+        { ...ranClean(second!), status: 'error', detail: `test input: no file ${root}/ios/b.png`, audits: [], snapshot: 'skipped' },
+        ...plan.units.slice(2).map(ranClean),
+      ]);
+      return done(0);
+    } });
+    root = realpathSync(t.root);
+    const all = await t.run();
+    expect(everyText(all)).toContain('differs from ios/__Snapshots__/a.png, see ~');
+    expect(everyText(all)).toContain('test input: no file ios/b.png');
+    expect(everyText(all)).not.toContain(root);
+    expect(everyText(all)).not.toContain(HOME);
   });
 
   it.each([
@@ -597,7 +683,9 @@ describe('runIosRendered', () => {
     const snap = r.find((u) => u.outcome === 'fail')!;
     const actual = msg.slice('test input: '.length, msg.indexOf(' differs'));
     const pub = `${PUBLISHED_DIR}/failed-snapshots/${snapshotRelativePath('Button', 'default', configKey({ brand: 'izzy', appearance: 'light', direction: 'ltr', textSize: 'default', locale: 'en' }))}`;
-    expect(snap.findings[0]!.message).toBe(`test input: ${pub} differs; again ${pub}; not /copy${actual}; not ${actual}.bak; not ${other}`);
+    // the others are not rewritten to the copy; as the checkout's own paths they are stored from the checkout
+    const own = (p: string) => p.slice(p.indexOf('.izzy-ds/'));
+    expect(snap.findings[0]!.message).toBe(`test input: ${pub} differs; again ${pub}; not /copy${actual}; not ${own(actual)}.bak; not ${own(other)}`);
   });
 
   it('a report that does not parse: every unit error saying so', async () => {
