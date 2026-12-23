@@ -285,6 +285,8 @@ jobs:
           test/lifecycle/apply-round14.test.ts
           test/lifecycle/apply-round3.test.ts
           test/lifecycle/apply.test.ts
+          test/lifecycle/codex-b-ownstate.test.ts
+          test/lifecycle/codex2-b-ownstate.test.ts
           test/lifecycle/codex2-c-twin.test.ts
           test/lifecycle/codex3-c-artifact.test.ts
           test/lifecycle/finalize.test.ts

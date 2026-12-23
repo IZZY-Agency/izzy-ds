@@ -25,6 +25,8 @@ const JOBS: Record<string, string[]> = {
     'test/lifecycle/apply-round14.test.ts',
     'test/lifecycle/apply-round3.test.ts',
     'test/lifecycle/apply.test.ts',
+    'test/lifecycle/codex-b-ownstate.test.ts',
+    'test/lifecycle/codex2-b-ownstate.test.ts',
     'test/lifecycle/codex2-c-twin.test.ts',
     'test/lifecycle/codex3-c-artifact.test.ts',
     'test/lifecycle/finalize.test.ts',
@@ -46,7 +48,7 @@ const JOBS: Record<string, string[]> = {
 // takes hours or loses the machine.
 const WAITS_FOR_192 = ['test/adapters/ios/rendered/rendered.e2e.test.ts'];
 // One test of this file runs only off Linux (the screenshot units are not-run there). It needs the web job's browsers and
-// IZZY_DS_SLOW_TESTS, and no Mac job has them: it runs on a developer's Mac only.
+// IZZY_DS_SLOW_TESTS, and no Mac job has them, a Mac being the scarce machine: it runs on a developer's Mac only (#135).
 const OFF_LINUX_WEB = 'test/adapters/web/run-rendered.slow.test.ts';
 // Tests that skip themselves by a bare skip(), how many in each file: they need what a Mac's volume does not give (names
 // kept apart, an inode used again) or a JDK, and Linux runs them.
