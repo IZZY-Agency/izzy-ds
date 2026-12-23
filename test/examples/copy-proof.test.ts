@@ -8,7 +8,7 @@
 import { cpSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { EXAMPLE, PLATFORMS, iosCopy, iosUnlisted, webCopy } from '../support/example-copy.js';
+import { EXAMPLE, PLATFORMS, androidCopy, androidUnlisted, iosCopy, iosUnlisted, webCopy } from '../support/example-copy.js';
 import { COMMIT, FIXTURE, LOCALES, ROUTE_FILES, buildFixture, parseFixture, renderFixture, siteAt, unproven, unused, updateFixture, valueAt, type Locale, type Shown } from '../support/site-copy.js';
 import { packageRoot } from '../../src/core/package-root.js';
 import { sha256 } from '../../src/core/safe-fs.js';
@@ -130,19 +130,36 @@ describe('what the platforms hold', () => {
   it('iOS: every string literal of the Swift sources is a key, a proven link or a known name, each in its place, and no address is built', () => {
     expect(iosUnlisted(EXAMPLE)).toEqual([]);
   });
+
+  it('Android: every string resource but the pattern, each service with its number, and the links, in both locales', () => {
+    const shown = androidCopy(EXAMPLE);
+    const keys = new Set(shown.map((s) => s.key));
+    const source = JSON.parse(readFileSync(path.join(EXAMPLE, 'android/content-source.json'), 'utf8')) as { strings: Record<string, string> };
+    for (const k of Object.values(source.strings)) expect(keys, k).toContain(k);
+    for (const k of ['app.name', 'nav.languageCode.en', 'nav.languageCode.fr']) expect(keys).toContain(k);
+    expect([...keys].filter((k) => k.startsWith('link.'))).toHaveLength(13);
+    expect([...keys].filter((k) => /^service\.\d{3}\.(num|title|subtitle)$/.test(k))).toHaveLength(36);
+    // the pattern of the card link's name is no text of the site, so it is left out, and nothing else is
+    const names = readFileSync(path.join(EXAMPLE, 'android/app/src/main/res/values/strings.xml'), 'utf8').match(/<string name=/g)!.length;
+    expect([...keys].filter((k) => !/^(link|service)\./.test(k))).toHaveLength(names - 1);
+  });
+
+  it('Android: every string literal of the Kotlin sources is a proven link or a known name, each in its place, and no text or address is built', () => {
+    expect(androidUnlisted(EXAMPLE)).toEqual([]);
+  });
 });
 
 // Each case changes one thing in a copy of the example's files (test inputs), then runs the check CI runs.
 describe('a change in the example files fails without the checkout', () => {
   const check = (file: string, from: string, to: string): string[] => {
     const root = tempDir('izzy-copy-proof-');
-    for (const dir of ['web/src', 'ios/IzzyExample']) cpSync(path.join(EXAMPLE, dir), path.join(root, dir), { recursive: true });
+    for (const dir of ['web/src', 'ios/IzzyExample', 'android/app/src', 'android/app/build.gradle.kts', 'android/content-source.json']) cpSync(path.join(EXAMPLE, dir), path.join(root, dir), { recursive: true });
     const p = path.join(root, file);
     const text = readFileSync(p, 'utf8');
     expect(text.split(from).length, `${from} is once in ${file}`).toBe(2);
     writeFileSync(p, text.replace(from, () => to));
     try {
-      return [...platforms.flatMap(([, list]) => unproven(list(root), fixture)), ...iosUnlisted(root)];
+      return [...platforms.flatMap(([, list]) => unproven(list(root), fixture)), ...iosUnlisted(root), ...androidUnlisted(root)];
     } catch (e) {
       return [(e as Error).message];
     }
@@ -203,6 +220,44 @@ describe('a change in the example files fails without the checkout', () => {
     ['iOS link from variables with the names of the constants', 'ios/IzzyExample/Screens/ServicesScreen.swift', 'destination: ContactPage.url', 'destination: URL(string: french ? fr : en)!', 'URL( builds'],
     ['iOS link from a page of variables', 'ios/IzzyExample/Screens/ServicesScreen.swift', 'destination: ContactPage.url', 'destination: SitePage(en: address, fr: address).url', 'SitePage( builds'],
     ['iOS text with a plural', 'ios/IzzyExample/Localizable.xcstrings', '"value" : "GO HOME"\n          }', '"value" : "GO HOME"\n          },\n          "variations" : {}', 'error.404.goHome en in the String Catalog is not one plain text'],
+    ['Android text', 'android/app/src/main/res/values/strings.xml', 'GO HOME', 'GO HOMF', 'error.404.goHome en (android'],
+    ['Android text with an escaped character', 'android/app/src/main/res/values-fr/strings.xml', 'RETOUR À L\\\'ACCUEIL', 'Retour à l\\\'accueil', 'error.404.goHome fr (android'],
+    ['Android service title', 'android/app/src/main/res/values-fr/strings_services.xml', 'Audit Agent Readiness', 'Audit Agent Readinesz', 'service.002.title fr (android'],
+    ['Android service number', 'android/app/src/main/res/values/strings_services.xml', '>016<', '>017<', 'service.016.num en (android'],
+    ['Android service page', 'android/app/src/main/kotlin/agency/izzy/ds/example/ui/services/ServiceCatalog.kt', 'fr/services/formation-ia/', 'fr/services/formation-ai/', 'link.service.001 fr (android'],
+    ['Android contact link', 'android/app/src/main/kotlin/agency/izzy/ds/example/ui/services/ContactLinks.kt', '/fr/contactez-nous/', '/fr/contactez-nouz/', 'link.contact fr (android'],
+    ['Android app\'s name', 'android/app/src/main/res/values/strings.xml', '>izzy.agency<', '>izzy.agencx<', 'app.name en (android'],
+    ['Android language code', 'android/app/src/main/res/values/strings.xml', '>FR<', '>FRA<', 'nav.languageCode.fr en (android'],
+    ['Android text in one locale only', 'android/app/src/main/res/values-fr/strings.xml', '    <string name="not_found_action">RETOUR À L\\\'ACCUEIL</string>\n', '', 'error.404.goHome is shown in en, not in fr'],
+    ['Android service with the title of another', 'android/app/src/main/kotlin/agency/izzy/ds/example/ui/services/ServiceCatalog.kt', 'title = R.string.service_ai_security_title', 'title = R.string.service_branding_title', 'service ai_security has the texts of branding'],
+    ['Android service pages swapped by language', 'android/app/src/main/kotlin/agency/izzy/ds/example/ui/services/ServiceCatalog.kt', 'pageFr else pageEn', 'pageEn else pageFr', 'ServiceCatalog.kt: nothing matches'],
+    ['Android service page from a variable', 'android/app/src/main/kotlin/agency/izzy/ds/example/ui/services/ServiceCatalog.kt', 'pageEn = "https://izzy.agency/en/services/ai-training/",\n        pageFr = "https://izzy.agency/fr/services/formation-ia/"', 'pageEn = one,\n        pageFr = other', 'ServiceEntry( builds'],
+    ['Android text with no key', 'android/app/src/main/res/values/strings.xml', '</resources>', '    <string name="jobs">JOBS</string>\n</resources>', 'values/strings.xml: jobs has no key'],
+    ['Android word in the pattern', 'android/app/src/main/res/values/strings.xml', '%1$s, %2$s', '%1$s, now %2$s', 'card_link_name holds more than its two placeholders'],
+    ['Android plural', 'android/app/src/main/res/values/strings.xml', '</resources>', '    <plurals name="jobs"><item quantity="other">JOBS</item></plurals>\n</resources>', 'values/strings.xml: <plurals name="jobs">'],
+    ['Android text with markup', 'android/app/src/main/res/values/strings.xml', 'GO HOME', 'GO <b>HOME</b>', 'values/strings.xml: <string name="not_found_action">'],
+    ['Android text that names another resource', 'android/app/src/main/res/values/strings.xml', 'GO HOME', '@string/app_name', 'not_found_action is a reference'],
+    ['Android text that Android would trim', 'android/app/src/main/res/values/strings.xml', 'GO HOME', 'GO  HOME', 'not_found_action holds white space'],
+    ['Android text typed in the code', 'android/app/src/main/kotlin/agency/izzy/ds/example/ui/services/ServicesScreen.kt', 'text = stringResource(R.string.services_heading)', 'text = "Everything"', 'ServicesScreen.kt:60: "Everything"'],
+    ['Android link with no entry', 'android/app/src/main/kotlin/agency/izzy/ds/example/ui/services/ServicesScreen.kt', 'uriHandler.openPage(contactUrl(language))', 'uriHandler.openPage("https://izzy.agency/en/jobs/")', 'does not read, so nothing proves it: android/app/src/main/kotlin/agency/izzy/ds/example/ui/services/ServicesScreen.kt'],
+    ['Android text holding a comment sign', 'android/app/src/main/kotlin/agency/izzy/ds/example/ui/services/ServicesScreen.kt', 'text = stringResource(R.string.services_heading)', 'text = "services // all of them"', 'ServicesScreen.kt:60: "services // all of them"'],
+    ['Android raw text', 'android/app/src/main/kotlin/agency/izzy/ds/example/ui/services/ServicesScreen.kt', 'text = stringResource(R.string.services_heading)', 'text = """Everything"""', 'ServicesScreen.kt:60: a raw string literal'],
+    ['Android text with a template', 'android/app/src/main/kotlin/agency/izzy/ds/example/ui/services/ServicesScreen.kt', 'text = stringResource(R.string.services_heading)', 'text = "$language now"', 'ServicesScreen.kt:60: a string with a template'],
+    ['Android test tag shown as text', 'android/app/src/main/kotlin/agency/izzy/ds/example/ui/services/ServicesScreen.kt', 'text = stringResource(R.string.services_heading)', 'text = "services.list"', 'ServicesScreen.kt:60: "services.list"'],
+    ['Android language code shown as text', 'android/app/src/main/kotlin/agency/izzy/ds/example/ui/services/ServicesScreen.kt', 'text = stringResource(R.string.services_heading)', 'text = "fr"', 'ServicesScreen.kt:60: "fr"'],
+    ['Android gallery name outside the gallery', 'android/app/src/main/kotlin/agency/izzy/ds/example/ui/services/ServicesScreen.kt', 'text = stringResource(R.string.services_heading)', 'text = DsGalleryEntry("Everything", "default")', 'ServicesScreen.kt:60: "Everything"'],
+    ['Android animation\'s name shown as a label', 'android/app/src/main/kotlin/agency/izzy/ds/example/ui/components/DsTextField.kt', 'val note = error ?: supportingText', 'val note = error ?: supportingText\n    DsTextField(label = "border")', 'DsTextField.kt:68: "border"'],
+    ['Android\'s own text', 'android/app/src/main/kotlin/agency/izzy/ds/example/ui/services/ServicesScreen.kt', 'text = stringResource(R.string.services_heading)', 'text = stringResource(android.R.string.ok)', 'ServicesScreen.kt:60: android.R looks a text up'],
+    ['Android text looked up by name', 'android/app/src/main/kotlin/agency/izzy/ds/example/ui/services/ServicesScreen.kt', 'text = stringResource(R.string.services_heading)', 'text = LocalContext.current.getString(id)', 'ServicesScreen.kt:60: getString looks a text up'],
+    ['Android link put together', 'android/app/src/main/kotlin/agency/izzy/ds/example/ui/services/ServicesScreen.kt', 'uriHandler.openPage(contactUrl(language))', 'uriHandler.openPage(contactUrl(language) + language)', 'ServicesScreen.kt:86: + builds'],
+    ['Android link put together by a call', 'android/app/src/main/kotlin/agency/izzy/ds/example/ui/services/ServicesScreen.kt', 'uriHandler.openPage(contactUrl(language))', 'uriHandler.openPage(contactUrl(language)\n .\n plus (language))', '. plus builds'],
+    ['Android link changed at run time', 'android/app/src/main/kotlin/agency/izzy/ds/example/ui/services/ServicesScreen.kt', 'uriHandler.openPage(contactUrl(language))', 'uriHandler.openPage(contactUrl(language).replace(a, b))', 'ServicesScreen.kt:86: .replace builds'],
+    ['Android link from its parts', 'android/app/src/main/kotlin/agency/izzy/ds/example/ui/services/ServicesScreen.kt', 'uriHandler.openPage(contactUrl(language))', 'uriHandler.openPage(Uri.Builder().path(language).build().path!!)', 'ServicesScreen.kt:86: Uri builds'],
+    ['Android page changed in a copy', 'android/app/src/main/kotlin/agency/izzy/ds/example/ui/services/ServicesScreen.kt', 'uriHandler.openPage(contactUrl(language))', 'uriHandler.openPage(serviceCatalog[0].copy(pageEn = language).pageEn)', 'ServicesScreen.kt:86: pageEn builds'],
+    ['Android function with the name of a known one', 'android/app/src/main/kotlin/agency/izzy/ds/example/ui/services/ServicesScreen.kt', 'package agency.izzy.ds.example.ui.services\n', 'package agency.izzy.ds.example.ui.services\nfun Modifier.testTag(text: String) = this\n', 'fun Modifier.testTag declares again'],
+    ['Android import under the name of a known one', 'android/app/src/main/kotlin/agency/izzy/ds/example/ui/services/ServicesScreen.kt', 'package agency.izzy.ds.example.ui.services\n', 'package agency.izzy.ds.example.ui.services\nimport other.text as testTag\n', 'import other.text as declares again'],
+    ['Android label typed in the manifest', 'android/app/src/main/AndroidManifest.xml', '@string/app_name', 'Everything', 'AndroidManifest.xml:6: android:label="Everything"'],
+    ['Android text made by Gradle', 'android/app/build.gradle.kts', 'applicationId =', 'resValue("string", "jobs", "JOBS")\n        applicationId =', 'app/build.gradle.kts:12: resValue'],
   ])('%s', (_what, file, from, to, found) => {
     expect(check(file, from, to).join('\n')).toContain(found);
   });
@@ -215,6 +270,19 @@ describe('a change in the example files fails without the checkout', () => {
     writeFileSync(file, '');
     expect(() => iosCopy(root)).toThrow(`ios/IzzyExample/${table}: a second file of texts`);
   });
+
+  it.each(['main/res/values-night/strings.xml', 'main/res/values/more.xml', 'main/res/layout/main.xml', 'release/res/values/strings.xml', 'main/java/Main.java', 'main/assets/about.html'])(
+    'an Android file that could hold a text and is not read, %s',
+    (added) => {
+      const root = tempDir('izzy-copy-proof-');
+      cpSync(path.join(EXAMPLE, 'android/app/src'), path.join(root, 'android/app/src'), { recursive: true });
+      cpSync(path.join(EXAMPLE, 'android/content-source.json'), path.join(root, 'android/content-source.json'));
+      const file = path.join(root, 'android/app/src', added);
+      mkdirSync(path.dirname(file), { recursive: true });
+      writeFileSync(file, '');
+      expect(() => androidCopy(root)).toThrow(`android/app/src/${added}: a file that the proof does not read`);
+    },
+  );
 
   it('nothing changed: nothing found', () => {
     expect(check('web/src/i18n/en.json', '"GO HOME"', '"GO HOME"')).toEqual([]);

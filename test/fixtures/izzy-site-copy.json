@@ -14,6 +14,18 @@
         "sha256": "sha256:5da3e6df2450de1f97f3ef6d7857c8a05cbea155305e7a495bed06f164a9aa39"
       }
     },
+    "app.name": {
+      "en": {
+        "file": "src/components/Nav.astro",
+        "selector": "nav.logoAlt",
+        "sha256": "sha256:2188972e1fca33a7bf98666b7a5374cc370f7743b143d4bc3733033caf538499"
+      },
+      "fr": {
+        "file": "src/components/Nav.astro",
+        "selector": "nav.logoAlt",
+        "sha256": "sha256:2188972e1fca33a7bf98666b7a5374cc370f7743b143d4bc3733033caf538499"
+      }
+    },
     "capabilities.sectionLabel": {
       "en": {
         "file": "src/i18n/en.json",
@@ -156,6 +168,18 @@
         "file": "src/i18n/fr.json",
         "pointer": "/footer.copyright",
         "sha256": "sha256:aa847b0e4afb078c3bb94c10eb3afcd0d7fe2cd20a7b1f70e0f70847e521872a"
+      }
+    },
+    "footer.newsletter.button": {
+      "en": {
+        "file": "src/i18n/en.json",
+        "pointer": "/footer.newsletter.button",
+        "sha256": "sha256:138483cb1c7e4fe47a47f8931532acc51e1177ae0ea247d01b3f60ddc9c982da"
+      },
+      "fr": {
+        "file": "src/i18n/fr.json",
+        "pointer": "/footer.newsletter.button",
+        "sha256": "sha256:a59b54371b52533e2d13932b394c02c9adc0079c6b2a2530a8b84d98dd7cb560"
       }
     },
     "footer.newsletter.emailLabel": {

@@ -27,6 +27,7 @@ export interface Shown {
 const SELECTORS = {
   'langSwitcher.en': { file: 'src/components/LangSwitcher.astro', pattern: /switchToEnglish[^>]*>([^<]+)<\/a>/g },
   'langSwitcher.fr': { file: 'src/components/LangSwitcher.astro', pattern: /switchToFrench[^>]*>([^<]+)<\/a>/g },
+  'nav.logoAlt': { file: 'src/components/Nav.astro', pattern: /<img\b[^>]*\balt="([^"]+)"/g },
   'astroConfig.origin': { file: 'astro.config.mjs', pattern: /const PROD_ORIGIN = '([^']+)'/g },
 };
 type Selector = keyof typeof SELECTORS;
@@ -173,7 +174,7 @@ const PAGES: Record<string, Record<Locale, string>> = {
   'link.contact': { en: 'contact', fr: 'contactez-nous' },
 };
 /** Texts of a selector, the same in both locales. */
-const IN_CODE: Record<string, Selector> = { 'nav.languageCode.en': 'langSwitcher.en', 'nav.languageCode.fr': 'langSwitcher.fr' };
+const IN_CODE: Record<string, Selector> = { 'nav.languageCode.en': 'langSwitcher.en', 'nav.languageCode.fr': 'langSwitcher.fr', 'app.name': 'nav.logoAlt' };
 
 /** Where the site holds a key: a page, a service's field (by the site's own number), a text in code, else its i18n file. */
 function sourceOf(site: Site, key: string, locale: Locale): Source {

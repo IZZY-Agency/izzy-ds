@@ -6,7 +6,7 @@ outside MIT: see [BRAND-LICENSE.md](BRAND-LICENSE.md).
 
 ## Where the texts come from
 
-The texts of the web and iOS apps, and their links to izzy.agency, are the site's own at commit `b078e5c`. The site's
+The texts of the web, iOS and Android apps, and their links to izzy.agency, are the site's own at commit `b078e5c`. The site's
 repository is private, so the izzy-ds repository keeps the SHA-256 of each one, with its place in the site's files, in
 `test/fixtures/izzy-site-copy.json`. What the tests prove depends on whether they can read the site:
 
@@ -34,7 +34,8 @@ What this does not prove:
 - What a script writes after a page has loaded; the pictures show that too.
 - How the iOS card draws a service's number; its pictures cover that.
 - Not from the site at all: the footer's year (`web/src/content/site.json`; the site takes it from the clock), the iOS
-  app's name under its icon, and the titles of izzy-ds's own gallery pages.
+  app's name under its icon, the comma with which the Android card joins its link's text and the service's title for
+  TalkBack, and the titles of izzy-ds's own gallery pages. (The Android app's name is the site's: its logo's alt text.)
 
 ## Install it inside this repository
 

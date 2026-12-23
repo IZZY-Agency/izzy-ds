@@ -1,8 +1,9 @@
 // What each platform of examples/izzy shows, as (key, locale, value), read from the example's own files: the input of
 // the proof in site-copy.ts. Each list also refuses a site address that it does not read, so a new link can't be missed.
 // A new platform is one more function in PLATFORMS.
-import { readFileSync, readdirSync } from 'node:fs';
+import { readFileSync, readdirSync, statSync } from 'node:fs';
 import path from 'node:path';
+import { scanKotlin } from './kotlin-strings.js';
 import { LOCALES, type Shown } from './site-copy.js';
 import { scanSwift, type SwiftSource } from './swift-strings.js';
 
@@ -180,17 +181,165 @@ const CONSTANT_URLS: [string, RegExp][] = [
 
 /** What the Swift sources hold beside iosCopy's list: a string literal out of its place, or a form of REFUSED. */
 export function iosUnlisted(root: string): string[] {
-  const known = { keys: new Set(Object.keys(catalogOf(root).strings)), links: new Set(iosCopy(root).filter((s) => s.key.startsWith('link.')).map((s) => s.value)) };
-  return [...swiftOf(root)].flatMap(([file, { code, masked, literals }]) => {
+  const known = { keys: new Set(Object.keys(catalogOf(root).strings)), links: linksOf(iosCopy(root)) };
+  return unlisted(swiftOf(root), known, PLACES, CONSTANT_URLS, REFUSED);
+}
+
+const linksOf = (shown: Shown[]) => new Set(shown.filter((s) => s.key.startsWith('link.')).map((s) => s.value));
+
+/** What a platform's sources hold beside its list: a string literal in none of the places, or a refused form that is none of the constants. */
+function unlisted(sources: Map<string, SwiftSource>, known: { keys: Set<string>; links: Set<string> }, places: Place[], allowed: [string, RegExp][], refusedForms: [RegExp, string][]): string[] {
+  return [...sources].flatMap(([file, { code, masked, literals }]) => {
     const strings = literals
-      .filter(({ value, start }) => value !== '' && !PLACES.some(({ after, is, files }) => (files?.test(file) ?? true) && is(value, known) && after.test(code.slice(0, start))))
+      .filter(({ value, start }) => value !== '' && !places.some(({ after, is, files }) => (files?.test(file) ?? true) && is(value, known) && after.test(code.slice(0, start))))
       .map(({ value, line }) => `${file}:${line}: ${JSON.stringify(value)} is not a text or a link of the list, in its place`);
-    const constants = CONSTANT_URLS.filter(([only]) => only === file);
+    const constants = allowed.filter(([only]) => only === file);
     const forms = constants.reduce((text, [, constant]) => text.replace(constant, (all) => ' '.repeat(all.length)), masked);
-    const refused = REFUSED.flatMap(([form, what]) => [...forms.matchAll(form)].map((m) => `${file}:${forms.slice(0, m.index).split('\n').length}: ${m[0].replace(/\s+/g, ' ')} ${what}`));
+    const refused = refusedForms.flatMap(([form, what]) => [...forms.matchAll(form)].map((m) => `${file}:${forms.slice(0, m.index).split('\n').length}: ${m[0].replace(/\s+/g, ' ')} ${what}`));
     return [...strings, ...refused];
   });
 }
 
+const ANDROID = 'android/app/src';
+const KOTLIN = `${ANDROID}/main/kotlin/agency/izzy/ds/example/ui`;
+const TABLES = { en: `${ANDROID}/main/res/values`, fr: `${ANDROID}/main/res/values-fr` };
+/** The app's files that hold no text; the string tables and the Kotlin sources are read. Any other file is refused, since a layout, another folder of resources or a Java class could hold one. */
+const NO_TEXT = /\/(?:res\/font\/\w+\.ttf|res\/xml\/locales_config\.xml|AndroidManifest\.xml)$/;
+
+/** The files the app is built from: every source set but the tests. */
+const androidFiles = (root: string) =>
+  filesIn(root, ANDROID).filter((f) => !/^(?:test|androidTest)(?:\/|$)/.test(f.slice(ANDROID.length + 1)) && statSync(path.join(root, f)).isFile());
+const kotlinOf = (root: string) =>
+  new Map(androidFiles(root).filter((f) => f.endsWith('.kt')).map((f) => [f, scanKotlin(readFileSync(path.join(root, f), 'utf8'), f)]));
+
+const ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
+/** The text Android shows for a `<string>`: the XML entities, then Android's own escapes. A form that Android would change on the way is refused. */
+function androidText(raw: string, where: string): string {
+  const refuse = (what: string): never => {
+    throw new Error(`${where} ${what}, which the proof does not read`);
+  };
+  const xml = raw.replace(/&(\w+);|&/g, (all, name?: string) => (name !== undefined && Object.hasOwn(ENTITIES, name) ? ENTITIES[name]! : refuse(`holds the entity ${all}`)));
+  if (/^[@?]/.test(xml)) refuse('is a reference');
+  if (/^[ \t\r\n]|[ \t\r\n]$|[ \t\r\n]{2}|[\t\r\n]/.test(xml)) refuse('holds white space that Android trims');
+  return xml.replace(/\\u([0-9a-fA-F]{4})|\\([\s\S]?)|["']/g, (all, code?: string, char?: string) => {
+    if (code !== undefined) return String.fromCharCode(parseInt(code, 16));
+    if (char === 'n') return '\n';
+    return char !== undefined && /^[\\'"@?]$/.test(char) ? char : refuse(`holds ${all}`);
+  });
+}
+
+/** One table of strings: each name with its text and whether it is for every locale. It may hold nothing but plain `<string>`s. */
+function androidTable(root: string, file: string): Map<string, { value: string; every: boolean }> {
+  const text = readFileSync(path.join(root, file), 'utf8').replace(/<!--[\s\S]*?-->/g, '');
+  const body = /^<\?xml version="1\.0" encoding="utf-8"\?>\s*<resources>([\s\S]*)<\/resources>\s*$/.exec(text)?.[1];
+  if (body === undefined) throw new Error(`${file} is not one <resources> of strings`);
+  const table = new Map<string, { value: string; every: boolean }>();
+  const rest = body.replace(/<string name="(\w+)"( translatable="false")?>([^<]*)<\/string>/g, (_all, name: string, every: string | undefined, raw: string) => {
+    if (table.has(name)) throw new Error(`${file}: ${name} is there twice`);
+    table.set(name, { value: androidText(raw, `${file}: ${name}`), every: every !== undefined });
+    return '';
+  });
+  if (rest.trim() !== '') throw new Error(`${file}: ${rest.trim().split('\n')[0]} is not a plain <string>, which the proof does not read`);
+  return table;
+}
+
+/** The Compose app: the string resources, by the keys content-source.json gives them, and every link to the site. */
+export function androidCopy(root: string): Shown[] {
+  const tables = LOCALES.flatMap((locale) => ['strings.xml', 'strings_services.xml'].map((f) => ({ locale, file: `${TABLES[locale]}/${f}` })));
+  const other = androidFiles(root).find((f) => !NO_TEXT.test(f) && !/\/kotlin\/.*\.kt$/.test(f) && !tables.some((t) => t.file === f));
+  if (other !== undefined) throw new Error(`${other}: a file that the proof does not read`);
+
+  type Source = { strings: Record<string, string>; labels: Record<string, string>; patterns: Record<string, unknown>; services: { num: string; slug: string }[] };
+  const source = JSON.parse(readFileSync(path.join(root, 'android/content-source.json'), 'utf8')) as Source;
+  const keys = new Map(Object.entries(source.strings));
+  keys.set('app_name', 'app.name');
+  for (const name of Object.keys(source.labels)) keys.set(name, name.replace(/^lang_option_/, 'nav.languageCode.'));
+  const services = new Map(source.services.map(({ num, slug }) => [slug.replaceAll('-', '_'), num]));
+  for (const [name, num] of services) for (const field of ['num', 'title', 'subtitle']) keys.set(`service_${name}_${field}`, `service.${num}.${field}`);
+
+  const shown: Shown[] = [];
+  for (const { locale, file } of tables) {
+    for (const [name, { value, every }] of androidTable(root, file)) {
+      if (Object.hasOwn(source.patterns, name)) {
+        // how the card link is named, not a text of the site: no word can enter
+        if (!/^[\s\p{P}]*%1\$s[\s\p{P}]*%2\$s[\s\p{P}]*$|^[\s\p{P}]*%2\$s[\s\p{P}]*%1\$s[\s\p{P}]*$/u.test(value)) throw new Error(`${file}: ${name} holds more than its two placeholders`);
+        continue;
+      }
+      const key = keys.get(name);
+      if (key === undefined) throw new Error(`${file}: ${name} has no key in content-source.json, so nothing proves it`);
+      // a text that is not translated is shown in every locale
+      for (const l of every ? LOCALES : [locale]) shown.push({ key, locale: l, value, where: file });
+    }
+  }
+
+  const reader = new Reader(new Map([...kotlinOf(root)].map(([file, { code }]) => [file, code])));
+  const link = (key: string, en: string, fr: string, where: string) => {
+    shown.push({ key, locale: 'en', value: en, where }, { key, locale: 'fr', value: fr, where });
+  };
+  const catalog = `${KOTLIN}/services/ServiceCatalog.kt`;
+  const entry = /\bServiceEntry\(\s*num = R\.string\.service_(\w+)_num,\s*title = R\.string\.service_(\w+)_title,\s*subtitle = R\.string\.service_(\w+)_subtitle,\s*pageEn = "([^"\n]*)",\s*pageFr = "([^"\n]*)",\s*\)/g;
+  for (const [name, title, subtitle, en, fr] of reader.take(catalog, entry) as [string, string, string, string, string][]) {
+    if (title !== name || subtitle !== name) throw new Error(`${catalog}: service ${name} has the texts of ${title} and ${subtitle}`);
+    link(`link.service.${services.get(name) ?? name}`, en, fr, catalog);
+  }
+  reader.take(catalog, /\bif \(language == "fr"\) pageFr else pageEn\n/g); // which page is for which language
+  const contact = `${KOTLIN}/services/ContactLinks.kt`;
+  for (const [fr, en] of reader.take(contact, /\bif \(language == "fr"\) "([^"\n]*)" else "([^"\n]*)"/g) as [string, string][]) link('link.contact', en, fr, contact);
+  refuseRest(reader);
+  return shown;
+}
+
+const KOTLIN_PLACES: Place[] = [
+  // a link that androidCopy reads
+  { after: /\bpage(?:En|Fr) = $/, is: (v, { links }) => links.has(v), files: /\/services\/ServiceCatalog\.kt$/ },
+  { after: /\bif \(language == "fr"\) (?:"[^"\n]*" else )?$/, is: (v, { links }) => links.has(v), files: /\/services\/ContactLinks\.kt$/ },
+  // the gallery's names of a component and its state, which no screen shows
+  { after: /(?:@DsState|\bDsGalleryEntry)\((?:"[\w-]+", )?$/, is: (v) => /^[\w-]+$/.test(v), files: /\/gallery\/\w+Previews\.kt$/ },
+  // names nobody reads: the language the app runs in, a test tag, an animation's name in the tools
+  { after: /\bif \(language == $/, is: (v) => v === 'fr', files: /\/services\/(?:ServiceCatalog|ContactLinks)\.kt$/ },
+  { after: /\bval language = if \(LocalConfiguration\.current\.locales\[0\]\.language == (?:"fr"\) )?$/, is: (v) => v === 'fr', files: /\/(?:ServicesScreen|NavigationPreviews)\.kt$/ },
+  { after: /\bval language = if \(LocalConfiguration\.current\.locales\[0\]\.language == "fr"\) "fr" else $/, is: (v) => v === 'en', files: /\/(?:ServicesScreen|NavigationPreviews)\.kt$/ },
+  { after: /\bLanguage\($/, is: (v) => v === 'en' || v === 'fr', files: /\/components\/DsTopBar\.kt$/ },
+  { after: /\.testTag\($/, is: (v) => v === 'services.list' || v === 'services.card', files: /\/services\/ServicesScreen\.kt$/ },
+  { after: /\banimate(?:Color|Float)AsState\(\s*targetValue = [^"\n]*,\s*animationSpec = [^"\n]*,\s*label = $/, is: (v) => /^(?:alpha|border|color|link|title)$/.test(v), files: /\/components\/Ds\w+\.kt$/ },
+];
+
+const KNOWN_NAMES = '(?:stringResource|testTag|DsState|DsGalleryEntry|animate(?:Color|Float)AsState|LocalConfiguration|ServiceEntry|contactUrl|R)';
+/** As REFUSED: forms that put a text or an address together, look a text up elsewhere, or give a name of KOTLIN_PLACES another meaning. */
+const KOTLIN_REFUSED: [RegExp, string][] = [
+  [/\+/g, 'builds a text or an address at run time'],
+  [/\.[\s`]*(?:plus|concat|format|append|replace|substring|removePrefix|removeSuffix|removeRange|joinTo|joinToString|padStart|padEnd|repeat|reversed)\w*/g, 'builds a text or an address at run time'],
+  [/\b(?:Uri|URI|URL|Intent|buildString|StringBuilder|buildAnnotatedString|Char|CharArray)\b|\bAnnotatedString`?[\s`]*\.[\s`]*Builder\b/g, 'builds a text or an address at run time'],
+  [/\b(?:ServiceEntry`?\s*\(|page(?:En|Fr)\b)/g, 'builds a text or an address at run time'],
+  [/\bandroid[\s`]*\.[\s`]*R\b/g, 'looks a text up outside the string tables'],
+  [/\b(?:getString|getText|getQuantityString|getStringArray|getIdentifier|stringArrayResource|pluralStringResource|resources)\b/g, 'looks a text up outside the string tables'],
+  [/\bimport\s+(?!agency\.izzy\.ds\.example\.R\s)[\w.`]+\.R\b/g, 'looks a text up outside the string tables'],
+  [new RegExp(`\\b(?:fun|val|var|class|object|interface|typealias)\\s+(?:[\\w<>?.]+\\.)?\`?${KNOWN_NAMES}\\b(?!\`?\\s*\\.)`, 'g'), 'declares again a name that the proof takes for the one it knows'],
+  [/\bimport\s+[\w.`]+\s+as\b/g, 'declares again a name that the proof takes for the one it knows'],
+];
+/** The only places of forms that KOTLIN_REFUSED has: the pages and the contact link, which androidCopy reads, and sums of sizes and of lists. */
+const KOTLIN_ALLOWED: [string, RegExp][] = [
+  [`${KOTLIN}/services/ServiceCatalog.kt`, /\bdata class ServiceEntry\([^)]*\)/g],
+  [`${KOTLIN}/services/ServiceCatalog.kt`, /\bif \(language == "[^"\n]*"\) pageFr else pageEn\n/g],
+  [`${KOTLIN}/services/ServiceCatalog.kt`, /\bServiceEntry\(\s*num = R\.string\.\w+,\s*title = R\.string\.\w+,\s*subtitle = R\.string\.\w+,\s*pageEn = "[^"\n]*",\s*pageFr = "[^"\n]*",\s*\)/g],
+  [`${KOTLIN}/services/ContactLinks.kt`, /\bfun contactUrl\(language: String\): String =\s+if \(language == "[^"\n]*"\) "[^"\n]*" else "[^"\n]*"/g],
+  [`${KOTLIN}/theme/DsFocusRing.kt`, /\btoPx\(\) \+ stroke\b|\bsize\.(?:width|height) \+ 2 \* outset\b/g],
+  [`${ANDROID}/debug/kotlin/agency/izzy/ds/example/gallery/ExampleGallery.kt`, /\b\w+Entries(?: \+ \w+Entries)+\b/g],
+];
+
+/** What the Android sources hold beside androidCopy's list: in Kotlin as iosUnlisted, a text typed into a manifest, or one made by Gradle. */
+export function androidUnlisted(root: string): string[] {
+  const code = unlisted(kotlinOf(root), { keys: new Set(), links: linksOf(androidCopy(root)) }, KOTLIN_PLACES, KOTLIN_ALLOWED, KOTLIN_REFUSED);
+  const found = (file: string, form: RegExp, what: string) => {
+    const text = readFileSync(path.join(root, file), 'utf8');
+    return [...text.matchAll(form)].map((m) => `${file}:${text.slice(0, m.index).split('\n').length}: ${m[0]} ${what}`);
+  };
+  return [
+    ...code,
+    ...androidFiles(root).filter((f) => f.endsWith('AndroidManifest.xml')).flatMap((f) => found(f, /\bandroid:\w*(?:label|description|title|text)\w*\s*=\s*(?:"(?!@string\/)[^"]*"|'[^']*')/gi, 'is not a text of the string tables')),
+    ...found('android/app/build.gradle.kts', /\bresValue\b|\bmanifestPlaceholders\b/g, 'makes a text outside the string tables'),
+  ];
+}
+
 /** Every platform of the example, and what it shows. */
-export const PLATFORMS: Record<string, (root: string) => Shown[]> = { web: webCopy, ios: iosCopy };
+export const PLATFORMS: Record<string, (root: string) => Shown[]> = { web: webCopy, ios: iosCopy, android: androidCopy };
