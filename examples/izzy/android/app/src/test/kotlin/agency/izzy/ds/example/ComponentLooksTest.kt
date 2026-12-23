@@ -22,6 +22,7 @@ import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -64,6 +65,7 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
 import kotlin.math.abs
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
@@ -380,6 +382,42 @@ class ComponentLooksTest {
     }
 
     /** The bar spans the screen; its title starts where the content under it does. */
+    /** The room between the bar's title and the language switch beside it in px, or null when the switch has a row of its own. */
+    private fun roomBesideTheTitle(title: String): Float? {
+        compose.waitForIdle()
+        val text = compose.onNodeWithText(title).fetchSemanticsNode().boundsInRoot
+        val switch = compose.onNodeWithText(string(R.string.lang_option_en)).fetchSemanticsNode().boundsInRoot
+        return if (switch.top >= text.bottom) null else switch.left - text.right
+    }
+
+    @Test
+    fun theLanguageSwitchStandsBesideTheTitleOnlyWithRoomBetweenThem() {
+        val title = string(R.string.capabilities_section_label)
+        var width by mutableStateOf(400.dp)
+        compose.setContent {
+            DsTheme(fonts = ExampleFonts) { Box(Modifier.width(width)) { DsTopBar(title, "en", onLanguageChange = {}) } }
+        }
+        val least = px(DsSpace.inlineMd)
+        val spare = checkNotNull(roomBesideTheTitle(title)) { "one row at 400 dp" } - least
+        val px = with(compose.density) { 1.toDp() }
+        width -= px * spare.toInt()
+        assertEquals("one row, with the least room", least.toFloat(), roomBesideTheTitle(title) ?: -1f, 1f)
+        width -= px * 2
+        assertEquals("a row of its own when that room is not there", null, roomBesideTheTitle(title))
+    }
+
+    @Test
+    @Config(qualifiers = "fr-w392dp-h851dp-440dpi")
+    fun theFrenchTitleAtTheLargestTextDoesNotTouchTheLanguageSwitch() {
+        val title = string(R.string.capabilities_section_label)
+        compose.setContent {
+            DeviceConfigurationOverride(DeviceConfigurationOverride.FontScale(2f)) {
+                DsTheme(fonts = ExampleFonts) { DsTopBar(title, "fr", onLanguageChange = {}) }
+            }
+        }
+        assertEquals("the switch has a row of its own", null, roomBesideTheTitle(title))
+    }
+
     @Test
     fun theBarsTitleStartsOnThePageGutter() {
         val title = string(R.string.capabilities_section_label)

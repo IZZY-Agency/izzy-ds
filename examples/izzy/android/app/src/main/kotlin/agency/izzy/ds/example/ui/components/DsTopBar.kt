@@ -40,6 +40,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.zIndex
 
 /**
@@ -67,12 +68,13 @@ fun DsTopBar(
         TopAppBar(
             title = {
                 // One flow, not the bar's title and actions: the actions take their width first, and at the large text sizes
-                // that left the title too little for one word. The switch goes to a row of its own when both don't fit.
+                // that left the title too little for one word. The switch goes to a row of its own when both don't fit
+                // with room between them.
                 FlowRow(
                     // the bar sets its title 16 dp in: 4 dp more put it on the page's gutter, 20 dp
                     modifier = Modifier.fillMaxWidth()
                         .padding(start = DsSpace.inlineXs, top = DsSpace.stackXs, end = DsSpace.pageGutter, bottom = DsSpace.stackXs),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = SpaceBetweenAtLeast(DsSpace.inlineMd),
                     verticalArrangement = Arrangement.spacedBy(DsSpace.stackXs),
                     itemVerticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -133,5 +135,8 @@ fun DsTopBar(
 }
 
 private const val FOCUSED_ABOVE_SELECTED = 6f
+
+/** [Arrangement.SpaceBetween] with a least room of [spacing], which a flow counts when it decides what fits on a row. */
+private class SpaceBetweenAtLeast(override val spacing: Dp) : Arrangement.Horizontal by Arrangement.SpaceBetween
 
 private class Language(val code: String, val label: String, val description: String)
