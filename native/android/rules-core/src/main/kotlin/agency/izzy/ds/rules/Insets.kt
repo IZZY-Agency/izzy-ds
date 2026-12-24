@@ -138,7 +138,8 @@ internal class Insets(private val names: Names, private val declarations: () -> 
     private fun parts(value: KtExpression, kind: Kind): List<Part>? = when {
         value is KtIfExpression -> listOf(value.then to kind, value.`else` to kind)
         value is KtWhenExpression -> value.entries.map { it.expression to kind }.ifEmpty { null }
-        value is KtBlockExpression -> value.statements.singleOrNull()?.let { listOf(it to kind) }
+        // A branch's result; the locals it reads are followed by their names.
+        value is KtBlockExpression -> value.statements.lastOrNull()?.let { listOf(it to kind) }
         value is KtBinaryExpression -> listOf(value.left to kind, value.right to kind).takeIf {
             value.operationToken == KtTokens.ELVIS || (kind == Kind.ANY && value.operationToken == KtTokens.PLUS)
         }

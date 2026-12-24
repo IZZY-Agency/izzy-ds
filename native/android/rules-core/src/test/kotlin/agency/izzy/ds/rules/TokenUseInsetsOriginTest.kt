@@ -353,4 +353,25 @@ class TokenUseInsetsOriginTest {
 
         assertEquals(listOf("it.asPaddingValues()"), flagged(code))
     }
+
+    @Test
+    fun `a branch of statements is judged by its result and the locals that reads`() {
+        // test input
+        val code = """
+            @Composable fun A(includeIme: Boolean) {
+                val insets = if (includeIme) {
+                    val keyboard = WindowInsets.ime
+                    WindowInsets.safeDrawing.union(keyboard)
+                } else WindowInsets.safeDrawing
+                LazyColumn(contentPadding = insets.asPaddingValues()) {}
+                val chosen = when {
+                    includeIme -> { val own = WindowInsets(top = 24); WindowInsets.safeDrawing.union(own) }
+                    else -> WindowInsets.safeDrawing
+                }
+                LazyRow(contentPadding = chosen.asPaddingValues()) {}
+            }
+        """
+
+        assertEquals(listOf("chosen.asPaddingValues()"), flagged(code))
+    }
 }
