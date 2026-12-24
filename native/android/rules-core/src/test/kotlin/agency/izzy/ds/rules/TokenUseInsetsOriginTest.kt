@@ -21,6 +21,74 @@ class TokenUseInsetsOriginTest {
     }
 
     @Test
+    fun `every operand of an insets operator is judged, and a typed binding's initializer`() {
+        // test input
+        val code = """
+            fun a(insets: WindowInsets) = Modifier.padding(insets.add(WindowInsets(top = 24)).asPaddingValues())
+            fun b(insets: WindowInsets) = Modifier.padding(insets.union(WindowInsets(top = 24)).asPaddingValues())
+            fun c(insets: WindowInsets) = Modifier.padding(insets.exclude(WindowInsets(top = 24)).asPaddingValues())
+            fun d() { val own: WindowInsets = WindowInsets(top = 24); Modifier.padding(own.asPaddingValues()) }
+            fun e(own: WindowInsets = WindowInsets(top = 24)) = Modifier.padding(own.asPaddingValues())
+            fun f() { val bars: PaddingValues = WindowInsets(top = 24).asPaddingValues(); Modifier.padding(bars.calculateTopPadding()) }
+            class G { val own get() = WindowInsets(top = 24); fun g() = Modifier.padding(own.asPaddingValues()) }
+            fun h(insets: WindowInsets) = Modifier.padding((if (large) insets else WindowInsets(top = 24)).asPaddingValues())
+            fun i(insets: WindowInsets?) = Modifier.padding((insets ?: WindowInsets(top = 24)).asPaddingValues())
+            fun j(insets: WindowInsets) = Modifier.padding(withGap(insets, 24).asPaddingValues())
+            fun k() { val own by remember { mutableStateOf(WindowInsets(top = 24)) }; Modifier.padding(own.asPaddingValues()) }
+            fun l() { val own = remember { mutableStateOf(WindowInsets(top = 24)) }; Modifier.padding(own.value.asPaddingValues()) }
+            fun m() { val own: WindowInsets; own = WindowInsets(top = 24); Modifier.padding(own.asPaddingValues()) }
+            object Own { val gap = WindowInsets(top = 24) }
+            fun n() = Modifier.padding(Own.gap.asPaddingValues())
+            fun o() = Modifier.padding(PaddingValues.Absolute(top = brandGap()).calculateTopPadding())
+            fun p() = WindowInsets(top = 24).let { Modifier.padding(it.asPaddingValues()) }
+            fun q() = WindowInsets(top = 24).let { own -> Modifier.padding(own.asPaddingValues()) }
+        """
+
+        assertEquals(
+            listOf(
+                "insets.add(WindowInsets(top = 24)).asPaddingValues()",
+                "insets.union(WindowInsets(top = 24)).asPaddingValues()",
+                "insets.exclude(WindowInsets(top = 24)).asPaddingValues()",
+                "own.asPaddingValues()",
+                "own.asPaddingValues()",
+                "bars.calculateTopPadding()",
+                "own.asPaddingValues()",
+                "(if (large) insets else WindowInsets(top = 24)).asPaddingValues()",
+                "(insets ?: WindowInsets(top = 24)).asPaddingValues()",
+                "withGap(insets, 24).asPaddingValues()",
+                "own.asPaddingValues()",
+                "own.value.asPaddingValues()",
+                "own.asPaddingValues()",
+                "Own.gap.asPaddingValues()",
+                "PaddingValues.Absolute(top = brandGap()).calculateTopPadding()",
+                "it.asPaddingValues()",
+                "own.asPaddingValues()",
+            ),
+            flagged(code),
+        )
+    }
+
+    @Test
+    fun `accepts operators, branches and bindings whose every part is an inset`() {
+        // test input: a zero `WindowInsets(0)` adds no amount
+        val code = """
+            @Composable fun A(insets: WindowInsets, none: WindowInsets = WindowInsets(0, 0, 0, 0), density: Density) {
+                val typed: WindowInsets = WindowInsets.systemBars
+                val both = insets.add(WindowInsets.ime).union(typed).exclude(none)
+                Modifier.padding(both.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal).asPaddingValues())
+                Modifier.padding((if (typing) WindowInsets.ime else insets).asPaddingValues(density))
+                Modifier.padding((insets ?: WindowInsets(0.dp)).asPaddingValues(LocalDensity.current))
+                val state by viewModel.state.collectAsState()
+                Modifier.padding(top = state.bars.calculateTopPadding(), bottom = barsOf(state).calculateBottomPadding())
+                insets.let { Modifier.padding(it.asPaddingValues()) }
+                Scaffold(contentWindowInsets = WindowInsets(top = 24)) { bars -> Modifier.padding(bars.calculateTopPadding()) }
+            }
+        """
+
+        assertEquals(emptyList(), flagged(code))
+    }
+
+    @Test
     fun `a density scope or a remember that can return early is opaque`() {
         // test input
         val code = """

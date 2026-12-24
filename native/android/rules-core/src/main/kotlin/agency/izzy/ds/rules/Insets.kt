@@ -3,50 +3,85 @@ package agency.izzy.ds.rules
 import agency.izzy.ds.rules.psi.PsiElement
 import org.jetbrains.kotlin.lexer.KtTokens
 import org.jetbrains.kotlin.psi.KtBinaryExpression
+import org.jetbrains.kotlin.psi.KtBlockExpression
 import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtCallableDeclaration
+import org.jetbrains.kotlin.psi.KtClass
+import org.jetbrains.kotlin.psi.KtClassBody
 import org.jetbrains.kotlin.psi.KtClassOrObject
 import org.jetbrains.kotlin.psi.KtConstantExpression
+import org.jetbrains.kotlin.psi.KtDestructuringDeclaration
+import org.jetbrains.kotlin.psi.KtDestructuringDeclarationEntry
 import org.jetbrains.kotlin.psi.KtExpression
+import org.jetbrains.kotlin.psi.KtForExpression
+import org.jetbrains.kotlin.psi.KtFunctionLiteral
+import org.jetbrains.kotlin.psi.KtIfExpression
 import org.jetbrains.kotlin.psi.KtLambdaExpression
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
 import org.jetbrains.kotlin.psi.KtNamedDeclaration
 import org.jetbrains.kotlin.psi.KtNamedFunction
 import org.jetbrains.kotlin.psi.KtNullableType
+import org.jetbrains.kotlin.psi.KtParameter
 import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.KtQualifiedExpression
+import org.jetbrains.kotlin.psi.KtReturnExpression
 import org.jetbrains.kotlin.psi.KtStringTemplateExpression
 import org.jetbrains.kotlin.psi.KtThisExpression
+import org.jetbrains.kotlin.psi.KtThrowExpression
 import org.jetbrains.kotlin.psi.KtTypeAlias
 import org.jetbrains.kotlin.psi.KtTypeParameter
 import org.jetbrains.kotlin.psi.KtTypeReference
 import org.jetbrains.kotlin.psi.KtUserType
+import org.jetbrains.kotlin.psi.KtWhenExpression
+
+/** What a part of an inset's expression must be. [ANY] is a value that only has to hide no amount of the app's own. */
+private enum class Kind(val types: Set<String>) {
+    PADDING(PADDING_VALUES_TYPES), INSETS(WINDOW_INSETS_TYPES), PIXELS(emptySet()), DP(emptySet()), ANY(emptySet())
+}
+
+/**
+ * One of Compose's functions on an inset: what it [gives], the kind of its receiver, how many arguments it has and what
+ * they must be. An [extension] is imported; a member is not.
+ */
+private class InsetCall(
+    val gives: Kind,
+    val receiver: Kind,
+    val arguments: IntRange,
+    val extension: Boolean,
+    val argument: Kind = Kind.ANY,
+)
+
+/** The closed list of the functions an accepted inset is read with. */
+private val INSET_CALLS: Map<String, InsetCall> = buildMap {
+    PADDING_READS.forEach { (name, count) ->
+        put(name, InsetCall(Kind.DP, Kind.PADDING, count..count, name in PADDING_READ_EXTENSIONS))
+    }
+    PIXEL_READS.forEach { (name, count) -> put(name, InsetCall(Kind.PIXELS, Kind.INSETS, count..count, extension = false)) }
+    put(TO_DP, InsetCall(Kind.DP, Kind.PIXELS, 0..0, extension = false))
+    put(AS_PADDING_VALUES, InsetCall(Kind.PADDING, Kind.INSETS, 0..1, extension = true))
+    put(ONLY, InsetCall(Kind.INSETS, Kind.INSETS, 1..1, extension = true))
+    INSETS_OPERATORS.forEach { put(it, InsetCall(Kind.INSETS, Kind.INSETS, 1..1, extension = true, argument = Kind.INSETS)) }
+}
+
+/** A part of an expression still to be judged. */
+private typealias Part = Pair<KtExpression?, Kind>
 
 /**
  * Reads of a system inset, the amounts no token can replace: `bars.calculateTopPadding()` on a `PaddingValues`,
  * `insets.asPaddingValues()` and `insets.getTop(density).toDp()` on a `WindowInsets`.
  *
- * There are no types here, so a receiver is refused only when the file tells it is something else: by its declared
- * type, the value it is initialised with, a same-file class, object or function, or an import of the same name from
- * another library. A receiver the file says nothing about (a lambda's parameter, another object's property, a
- * function of another file) is taken by the member's name. Everything is walked in loops.
+ * The accepted forms are a closed list ([INSET_CALLS] and what [parts] reads), and every part of one that the file shows
+ * is judged: a form that is not on the list, or an amount of the app's own anywhere in it, is no inset. There are no
+ * types here, so what comes from outside the file's sight (a lambda's parameter, a function of another file) is
+ * accepted when the file does not tell that it is something else. Everything is walked in loops.
  */
 internal class Insets(private val names: Names, private val declarations: () -> Map<String, List<KtNamedDeclaration>>) {
 
     /** True when [value], without parentheses and signs, is one inset read as a `Dp` or as `PaddingValues`. */
     fun isRead(value: KtExpression?): Boolean {
         val call = selectedCall(value) ?: return false
-        val callee = names.callee(call) ?: return false
-        val receiver = (value as? KtQualifiedExpression)?.receiverExpression
-        val arguments = call.valueArguments.size
-        return when (val name = callee.simpleName) {
-            AS_PADDING_VALUES -> arguments <= 1 && isLayoutExtension(callee) && isReceiver(call, receiver, WINDOW_INSETS_TYPES)
-            TO_DP -> arguments == 0 && !callee.exact && isPixelRead(receiver)
-            in PADDING_READS -> arguments == PADDING_READS[name] &&
-                (if (name in PADDING_READ_EXTENSIONS) isLayoutExtension(callee) else !callee.exact) &&
-                isReceiver(call, receiver, PADDING_VALUES_TYPES)
-            else -> false
-        }
+        val gives = INSET_CALLS[names.callee(call)?.simpleName]?.gives
+        return (gives == Kind.DP || gives == Kind.PADDING) && holds(value, gives)
     }
 
     /**
@@ -59,6 +94,9 @@ internal class Insets(private val names: Names, private val declarations: () -> 
         val member = isMemberCall(call)
         if (!callee.names(KOTLIN, if (member) RUN else WITH) || declarations()[calleeName(call)] != null) return null
         if (call.valueArguments.size != (if (member) 1 else 2)) return null
+        val density = if (member) (call.parent as KtQualifiedExpression).receiverExpression
+        else call.valueArguments.first().getArgumentExpression()
+        if (!holds(density, Kind.ANY)) return null
         val lambda = call.valueArguments.last().getArgumentExpression() as? KtLambdaExpression ?: return null
         return names.onlyResult(lambda)?.takeIf(::sumHoldsRead)
     }
@@ -77,87 +115,201 @@ internal class Insets(private val names: Names, private val declarations: () -> 
         return false
     }
 
-    /** `insets.getTop(density)`, itself or behind a `val`: an inset in pixels. */
-    private fun isPixelRead(value: KtExpression?): Boolean {
-        val read = initial(value, throughVar = false) as? KtQualifiedExpression ?: return false
-        val call = selectedCall(read) ?: return false
-        val callee = names.callee(call) ?: return false
-        return !callee.exact && call.valueArguments.size == PIXEL_READS[callee.simpleName] &&
-            mayBe(read.receiverExpression, WINDOW_INSETS_TYPES)
+    /**
+     * True when [start] is a [kind], with every part of it that the file shows. A part is judged once; one that only
+     * leads back to itself (`val a = b; val b = a`) never comes to a value, so it holds nothing.
+     */
+    private fun holds(start: KtExpression?, kind: Kind): Boolean {
+        val pending = ArrayList<Part>()
+        val seen = HashSet<Part>()
+        var grounded = false
+        pending.add(start to kind)
+        while (pending.isNotEmpty()) {
+            val (written, wanted) = pending.removeAt(pending.lastIndex)
+            val parts = parts(unwrap(written) ?: return false, wanted) ?: return false
+            if (parts.isEmpty()) grounded = true
+            parts.filterTo(pending, seen::add)
+        }
+        return grounded
     }
 
-    /** Compose's own extension: under its name, or imported (an alias too) from the layout package. */
-    private fun isLayoutExtension(callee: Callee): Boolean = callee.names(WINDOW_INSETS_PACKAGE, callee.simpleName)
-
-    /** The receiver [call] is made on, written or implicit, may be one of [types]. */
-    private fun isReceiver(call: KtCallExpression, receiver: KtExpression?, types: Set<String>): Boolean =
-        if (receiver != null) mayBe(receiver, types)
-        else declarations()[calleeName(call)] == null && isImplicitReceiver(call, types)
-
-    /** False when the file tells that [receiver] is none of [types]. */
-    private fun mayBe(receiver: KtExpression, types: Set<String>): Boolean {
-        var wanted = types
-        var current = initial(receiver)
-        while (true) {
-            val value = current ?: return false
-            if (value is KtConstantExpression || value is KtStringTemplateExpression || value is KtLambdaExpression) return false
-            if (value is KtThisExpression) return isThis(value, wanted)
-            if (value is KtNameReferenceExpression) return isName(value, wanted)
-            val call = selectedCall(value)
-            if (call == null) return value !is KtQualifiedExpression || !isForeignOwner(value)
-            val callee = names.callee(call) ?: return true
-            val on = (value as? KtQualifiedExpression)?.receiverExpression
-            when {
-                // The app's own amounts, which no other site judges. (`PaddingValues(…)` is judged where it is built.)
-                callee.simpleName == WINDOW_INSETS -> return false
-                on != null && callee.simpleName == AS_PADDING_VALUES -> {
-                    if (wanted != PADDING_VALUES_TYPES) return false
-                    wanted = WINDOW_INSETS_TYPES
-                    current = initial(on)
-                }
-                on != null && callee.simpleName in INSETS_OPERATORS && wanted == WINDOW_INSETS_TYPES -> current = initial(on)
-                on == null -> return isResult(calleeName(call), wanted)
-                else -> return true
-            }
+    /** What must hold for [value] to be a [kind]: empty when it is one as it stands, null when it is none. */
+    private fun parts(value: KtExpression, kind: Kind): List<Part>? = when {
+        value is KtIfExpression -> listOf(value.then to kind, value.`else` to kind)
+        value is KtWhenExpression -> value.entries.map { it.expression to kind }.ifEmpty { null }
+        value is KtBlockExpression -> value.statements.singleOrNull()?.let { listOf(it to kind) }
+        value is KtBinaryExpression -> listOf(value.left to kind, value.right to kind).takeIf {
+            value.operationToken == KtTokens.ELVIS || (kind == Kind.ANY && value.operationToken == KtTokens.PLUS)
         }
+        value is KtThrowExpression || value is KtReturnExpression -> emptyList()
+        value is KtNameReferenceExpression -> nameParts(value, kind)
+        value is KtThisExpression -> thisParts(value, kind)
+        selectedCall(value) != null -> callParts(value, selectedCall(value)!!, kind)
+        value is KtQualifiedExpression -> propertyReadParts(value, kind)
+        kind != Kind.ANY -> null
+        value is KtConstantExpression -> emptyList<Part>().takeIf { !isRawNumber(value) }
+        value is KtStringTemplateExpression -> emptyList()
+        value is KtLambdaExpression -> names.onlyResult(value)?.let { listOf(it to kind) }
+        else -> null
+    }
+
+    /** A name: by the binding it reads, else by what the file declares under it, else unknown. */
+    private fun nameParts(value: KtNameReferenceExpression, kind: Kind): List<Part>? {
+        val name = value.getReferencedName()
+        val binding = names.binding(name, value)
+        return when {
+            binding is KtProperty -> propertyParts(binding, kind)
+            binding is KtParameter -> parameterParts(binding, kind)
+            binding is KtDestructuringDeclarationEntry -> entryParts(binding, kind)
+            kind == Kind.PIXELS -> null
+            name == IMPLICIT_LAMBDA_PARAMETER && names.imports[name] == null -> implicitParameterParts(value, kind)
+            else -> memberParts(name, kind)
+        }
+    }
+
+    /** What a `val` holds; a `var` may hold anything by the time it is read, so it is no inset. */
+    private fun propertyParts(property: KtProperty, kind: Kind): List<Part>? {
+        if (kind != Kind.ANY && (property.isVar || !mayBe(property.typeReference, kind))) return null
+        val getter = property.getter
+        return when {
+            property.hasDelegate() -> listOf(property.delegateExpression to kind)
+            getter != null -> if (getter.hasBlockBody()) null else listOf(getter.bodyExpression to kind)
+            property.initializer != null -> listOf(property.initializer to kind)
+            kind == Kind.ANY || isAbstract(property) -> emptyList()
+            else -> null
+        }
+    }
+
+    private fun isAbstract(property: KtProperty): Boolean = property.hasModifier(KtTokens.ABSTRACT_KEYWORD) ||
+        ((property.parent as? KtClassBody)?.parent as? KtClass)?.isInterface() == true
+
+    /** A parameter is a runtime value, but its default, a loop's range and a scope function's subject are in sight. */
+    private fun parameterParts(parameter: KtParameter, kind: Kind): List<Part>? {
+        val holder = parameter.parent
+        val function = holder?.parent
+        return when {
+            kind == Kind.PIXELS || !mayBe(parameter.typeReference, kind) -> null
+            kind != Kind.ANY && parameter.isMutable -> null
+            holder is KtForExpression -> listOf(holder.loopRange to Kind.ANY)
+            function is KtFunctionLiteral -> lambdaParameterParts(names.ownerOf(function.parent as KtLambdaExpression), kind)
+            parameter.defaultValue != null -> listOf(parameter.defaultValue to kind)
+            else -> emptyList()
+        }
+    }
+
+    /** `val (a, b) = x`, `{ (a, b) -> … }`: one component of a value that is judged as a whole. */
+    private fun entryParts(entry: KtDestructuringDeclarationEntry, kind: Kind): List<Part>? {
+        if (kind == Kind.PIXELS || !mayBe(entry.typeReference, kind)) return null
+        val declaration = entry.parent as? KtDestructuringDeclaration ?: return null
+        val parameter = declaration.parent as? KtParameter ?: return listOf(declaration.initializer to Kind.ANY)
+        return parameterParts(parameter, Kind.ANY)
+    }
+
+    /** `it`: the parameter of the nearest scope function around it, else of a call that is not known. */
+    private fun implicitParameterParts(value: KtNameReferenceExpression, kind: Kind): List<Part> {
+        val scope = names.enclosingLambdas(value).filter { (lambda) -> lambda.valueParameters.isEmpty() }
+            .map { (lambda) -> names.ownerOf(lambda) }
+            .firstOrNull { it != null && isMemberCall(it) && isReceiverless(names.callee(it)) }
+        return lambdaParameterParts(scope, kind)
+    }
+
+    /** `x.let { … }` hands its subject to the lambda, `list.forEach { … }` an element; any other [call] is unknown. */
+    private fun lambdaParameterParts(call: KtCallExpression?, kind: Kind): List<Part> {
+        val callee = call?.let(names::callee)
+        if (call == null || !isMemberCall(call) || !isReceiverless(callee)) return emptyList()
+        val subject = (call.parent as KtQualifiedExpression).receiverExpression
+        return listOf(subject to if (callee?.simpleName in SUBJECT_SCOPES) kind else Kind.ANY)
     }
 
     /**
-     * [expression], or what the same-file property without a declared type that it names is initialised with. A `var`
-     * keeps the type of its initializer but not the value, so [throughVar] is for a question about the type.
+     * A name no binding in scope explains: every property and constructor property of the file under it, and every class
+     * or object, must be a [kind]. A name the file does not declare is unknown.
      */
-    private fun initial(expression: KtExpression?, throughVar: Boolean = true): KtExpression? {
-        var current = unwrap(expression)
-        val seen = HashSet<KtNamedDeclaration>()
-        while (true) {
-            val remembered = (current as? KtCallExpression)?.let(names::rememberedResult)
-            if (remembered != null) {
-                current = unwrap(remembered)
-                continue
-            }
-            val name = current as? KtNameReferenceExpression ?: return current
-            val property = names.binding(name.getReferencedName(), name) as? KtProperty ?: return current
-            if (property.typeReference != null || property.hasDelegate() || property.getter != null) return current
-            if (property.isVar && !throughVar) return current
-            if (!seen.add(property)) return null
-            current = unwrap(property.initializer ?: return current)
+    private fun memberParts(name: String, kind: Kind): List<Part>? {
+        if (kind == Kind.ANY) return emptyList()
+        val parts = ArrayList<Part>()
+        for (declaration in declarations()[name].orEmpty()) {
+            parts += when {
+                declaration is KtProperty && !declaration.isLocal -> propertyParts(declaration, kind)
+                declaration is KtParameter && declaration.hasValOrVar() -> parameterParts(declaration, kind)
+                declaration is KtClassOrObject -> emptyList<Part>().takeIf { isSubtype(declaration, kind) }
+                else -> emptyList()
+            } ?: return null
+        }
+        return parts
+    }
+
+    /** `state.bars`, `WindowInsets.systemBars`: by the file's own members of that name, on a value that hides nothing. */
+    private fun propertyReadParts(value: KtQualifiedExpression, kind: Kind): List<Part>? {
+        if (kind == Kind.PIXELS || (kind != Kind.ANY && isForeignOwner(value))) return null
+        val name = (value.selectorExpression as? KtNameReferenceExpression)?.getReferencedName() ?: return null
+        return memberParts(name, kind)?.plus(value.receiverExpression to Kind.ANY)
+    }
+
+    private fun callParts(value: KtExpression, call: KtCallExpression, kind: Kind): List<Part>? {
+        if (names.isRemembering(call)) return names.rememberedResult(call)?.let { listOf(it to kind) }
+        val arguments = call.valueArguments.map { it.getArgumentExpression() }
+        val callee = names.callee(call)
+        if (callee == null) {
+            // `bars()`, a parameter that is a function: what it returns is not known.
+            val function = calleeName(call)?.let { names.binding(it, call) } as? KtParameter
+            return arguments.map { it to Kind.ANY }.takeIf { function != null && kind != Kind.PIXELS }
+        }
+        val isPackaged = (callee.receiver as? Path.Static)?.isPackage == true
+        val receiver = (value as? KtQualifiedExpression)?.receiverExpression?.takeIf { !isPackaged }
+        val known = INSET_CALLS[callee.simpleName]
+        if (known != null && kind != Kind.ANY) {
+            if (known.gives != kind || arguments.size !in known.arguments || !isComposes(call, callee, known)) return null
+            val on = if (receiver != null) listOf(receiver to known.receiver) else implicitParts(call, known.receiver)
+            return on?.plus(arguments.map { it to known.argument })
+        }
+        return when {
+            kind == Kind.PIXELS || kind == Kind.DP -> null
+            isBuilder(callee) -> emptyList<Part>().takeIf { isJudgedOrEmpty(callee, arguments, receiver, kind) }
+            kind != Kind.ANY && !isUnknownCall(call, receiver, kind) -> null
+            else -> listOfNotNull(receiver).plus(arguments).map { it to Kind.ANY }
         }
     }
 
-    /** A name [initial] cannot follow further: judged by its declared type or by the same-file object it is. */
-    private fun isName(value: KtNameReferenceExpression, types: Set<String>): Boolean {
-        val binding = names.binding(value.getReferencedName(), value)
-        if (binding != null) return (binding as? KtCallableDeclaration)?.typeReference?.let { isType(it, types) } ?: true
-        val owners = declarations()[value.getReferencedName()].orEmpty().filterIsInstance<KtClassOrObject>()
-        return owners.isEmpty() || owners.any { isSubtype(it, types) }
+    /** [call] is Compose's: an extension under its name, or imported (an alias too) from the layout package. */
+    private fun isComposes(call: KtCallExpression, callee: Callee, known: InsetCall): Boolean =
+        if (known.extension) callee.names(WINDOW_INSETS_PACKAGE, callee.simpleName) else !callee.exact
+
+    /** `WindowInsets(…)`, `PaddingValues.Absolute(…)`: a call that builds amounts of the app's own. */
+    private fun isBuilder(callee: Callee): Boolean {
+        val owner = (callee.receiver as? Path.Static)?.name?.substringAfterLast('.')
+        return callee.simpleName in AMOUNT_BUILDERS || owner == PADDING_VALUES || callee.name.contains("$PADDING_VALUES.")
     }
 
-    /** What a bare call returns, by its same-file declarations: a class it builds, a function's declared type. */
-    private fun isResult(name: String?, types: Set<String>): Boolean {
-        val found = declarations()[name].orEmpty().filter { it is KtNamedFunction || it is KtClassOrObject }
-        return found.isEmpty() || found.any { declaration ->
-            if (declaration is KtClassOrObject) isSubtype(declaration, types)
-            else (declaration as KtNamedFunction).typeReference?.let { isType(it, types) } ?: true
+    /** `PaddingValues(…)` is judged where it is built, and `WindowInsets(0)` holds no amount; no other builder is read. */
+    private fun isJudgedOrEmpty(callee: Callee, arguments: List<KtExpression?>, receiver: KtExpression?, kind: Kind): Boolean =
+        receiver == null && when {
+            callee.names(WINDOW_INSETS_PACKAGE, PADDING_VALUES) -> kind != Kind.INSETS
+            callee.names(WINDOW_INSETS_PACKAGE, WINDOW_INSETS) -> kind != Kind.PADDING && arguments.all(::isZero)
+            else -> false
+        }
+
+    /** `0`, `0.dp`. */
+    private fun isZero(value: KtExpression?): Boolean {
+        val amount = unwrap(value)
+        val unit = ((amount as? KtQualifiedExpression)?.selectorExpression as? KtNameReferenceExpression)?.getReferencedName()
+        return isZeroLiteral(if (unit in RAW_UNIT_PROPERTIES) (amount as KtQualifiedExpression).receiverExpression else amount)
+    }
+
+    /**
+     * A function that is not on the list, by its same-file declarations: a class it builds, a function's declared type.
+     * One of another file is unknown; an extension or a member of this one is not read.
+     */
+    private fun isUnknownCall(call: KtCallExpression, receiver: KtExpression?, kind: Kind): Boolean {
+        val found = declarations()[calleeName(call)].orEmpty()
+            .filter { it is KtNamedFunction || it is KtClassOrObject || it is KtTypeAlias }
+        if (found.isEmpty()) return true
+        return receiver == null && found.any {
+            when (it) {
+                is KtClassOrObject -> isSubtype(it, kind)
+                is KtNamedFunction -> mayBe(it.typeReference, kind)
+                else -> false
+            }
         }
     }
 
@@ -173,16 +325,16 @@ internal class Insets(private val names: Names, private val declarations: () -> 
      * `this`: the receiver of the nearest extension or class. Inside a lambda that may bring its own receiver
      * (`with(bars) { this.calculateTopPadding() }`) or under a label it is unknown, so it is not refused.
      */
-    private fun isThis(value: KtThisExpression, types: Set<String>): Boolean {
-        if (value.getLabelName() != null) return true
-        if (names.enclosingLambdas(value).any { (_, call) -> !isReceiverless(call?.let(names::callee)) }) return true
-        val owner = receiverOwners(value).firstOrNull() ?: return false
-        return holdsReceiver(owner, types)
+    private fun thisParts(value: KtThisExpression, kind: Kind): List<Part>? {
+        if (kind == Kind.ANY || value.getLabelName() != null) return emptyList()
+        if (names.enclosingLambdas(value).any { (_, call) -> !isReceiverless(call?.let(names::callee)) }) return emptyList()
+        return emptyList<Part>().takeIf { receiverOwners(value).firstOrNull()?.let { holdsReceiver(it, kind) } == true }
     }
 
-    /** A bare `calculateTopPadding()`: an enclosing extension or class must be one on [types]. */
-    private fun isImplicitReceiver(call: KtCallExpression, types: Set<String>): Boolean =
-        receiverOwners(call).any { holdsReceiver(it, types) }
+    /** A bare `calculateTopPadding()`: an enclosing extension or class must be one on a [kind]. */
+    private fun implicitParts(call: KtCallExpression, kind: Kind): List<Part>? = emptyList<Part>().takeIf {
+        declarations()[calleeName(call)] == null && receiverOwners(call).any { holdsReceiver(it, kind) }
+    }
 
     /** The declarations around [element] that give it a `this`, nearest first. */
     private fun receiverOwners(element: PsiElement): Sequence<PsiElement> =
@@ -190,14 +342,16 @@ internal class Insets(private val names: Names, private val declarations: () -> 
             it is KtClassOrObject || (it is KtCallableDeclaration && it.receiverTypeReference != null)
         }
 
-    private fun holdsReceiver(owner: PsiElement, types: Set<String>): Boolean =
-        if (owner is KtClassOrObject) isSubtype(owner, types)
-        else isType((owner as KtCallableDeclaration).receiverTypeReference, types)
+    private fun holdsReceiver(owner: PsiElement, kind: Kind): Boolean =
+        if (owner is KtClassOrObject) isSubtype(owner, kind)
+        else mayBe((owner as KtCallableDeclaration).receiverTypeReference, kind)
 
-    private fun isType(reference: KtTypeReference?, types: Set<String>): Boolean = anyIsType(listOf(reference), types)
+    /** False when the declared type [reference] tells that a value is no [kind]; without one it is unknown. */
+    private fun mayBe(reference: KtTypeReference?, kind: Kind): Boolean =
+        reference == null || kind.types.isEmpty() || anyIsType(listOf(reference), kind.types)
 
-    private fun isSubtype(owner: KtClassOrObject, types: Set<String>): Boolean =
-        anyIsType(owner.superTypeListEntries.map { it.typeReference }, types)
+    private fun isSubtype(owner: KtClassOrObject, kind: Kind): Boolean =
+        anyIsType(owner.superTypeListEntries.map { it.typeReference }, kind.types)
 
     /** True when a reference names one of [types], through same-file aliases, supertypes and type parameters' bounds. */
     private fun anyIsType(references: List<KtTypeReference?>, types: Set<String>): Boolean {

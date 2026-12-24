@@ -280,8 +280,8 @@ class TokenUseInsetsTest {
     }
 
     @Test
-    fun `a var tells its type but not its value`() {
-        // test input: `bars` stays a PaddingValues whatever is assigned; `top` may hold any number by the time it is read
+    fun `a var is no inset, whatever it starts with`() {
+        // test input: either may hold an amount of the app's own by the time it is read
         val code = """
             fun a(insets: WindowInsets, density: Density) {
                 var bars = insets.asPaddingValues()
@@ -292,7 +292,7 @@ class TokenUseInsetsTest {
             }
         """
 
-        assertEquals(listOf("with(density) { top.toDp() }"), flagged(code))
+        assertEquals(listOf("bars.calculateTopPadding()", "with(density) { top.toDp() }"), flagged(code))
     }
 
     @Test

@@ -288,16 +288,20 @@ internal class Names(private val file: KtFile) {
     }
 
     /** The labels a lambda answers to: its own (`here@{ … }`) and the name of the function it is passed to. */
-    fun labelsOf(lambda: KtLambdaExpression): Set<String> {
-        val labels = HashSet<String>()
-        var wrapped: PsiElement = lambda
-        while (wrapped.parent is KtParenthesizedExpression || wrapped.parent is KtLabeledExpression) {
-            wrapped = wrapped.parent
-            (wrapped as? KtLabeledExpression)?.getLabelName()?.let(labels::add)
-        }
-        val owner = (wrapped.parent as? KtValueArgument)?.parent
-        calleeName((if (owner is KtValueArgumentList) owner.parent else owner) as? KtCallExpression)?.let(labels::add)
-        return labels
+    fun labelsOf(lambda: KtLambdaExpression): Set<String> = buildSet {
+        wrappers(lambda).forEach { (it as? KtLabeledExpression)?.getLabelName()?.let(::add) }
+        calleeName(ownerOf(lambda))?.let(::add)
+    }
+
+    /** The call [lambda] is passed to, in parentheses or under a label too. */
+    fun ownerOf(lambda: KtLambdaExpression): KtCallExpression? {
+        val argument = wrappers(lambda).last().parent as? KtValueArgument ?: return null
+        val owner = argument.parent
+        return (if (owner is KtValueArgumentList) owner.parent else owner) as? KtCallExpression
+    }
+
+    private fun wrappers(lambda: KtLambdaExpression): Sequence<PsiElement> = generateSequence<PsiElement>(lambda) { inner ->
+        inner.parent.takeIf { it is KtParenthesizedExpression || it is KtLabeledExpression }
     }
 
     private fun lambdaIn(expression: KtExpression?): KtLambdaExpression? {

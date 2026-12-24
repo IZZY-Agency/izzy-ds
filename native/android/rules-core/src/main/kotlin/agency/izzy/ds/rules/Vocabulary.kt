@@ -245,8 +245,15 @@ const val AS_PADDING_VALUES = "asPaddingValues"
 val PIXEL_READS = mapOf("getTop" to 1, "getBottom" to 1, "getLeft" to 2, "getRight" to 2)
 const val TO_DP = "toDp"
 
-/** Compose's functions from one `WindowInsets` to another: `insets.only(WindowInsetsSides.Top)`. */
-val INSETS_OPERATORS = setOf("only", "add", "union", "exclude")
+/** Compose's functions from one `WindowInsets` to another: some of its sides, or it and a second one. */
+const val ONLY = "only"
+val INSETS_OPERATORS = setOf("add", "union", "exclude")
+
+/** The calls that build insets from amounts of the app's own. */
+val AMOUNT_BUILDERS = WINDOW_INSETS_TYPES + PADDING_VALUES
+
+/** Kotlin's scope functions whose lambda's parameter is the value they are called on. */
+val SUBJECT_SCOPES = setOf("let", "also", "takeIf", "takeUnless")
 
 /** Kotlin's scope functions that make a `Density` the receiver: `with(density) { … }`, `density.run { … }`. */
 const val KOTLIN = "kotlin"
