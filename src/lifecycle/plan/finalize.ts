@@ -253,7 +253,6 @@ async function buildPlan(
     if (bytes < CODEOWNERS_MAX_BYTES || bytes <= Buffer.byteLength(was ?? '', 'utf8')) return null;
     return `would be ${bytes} bytes, and GitHub ignores a CODEOWNERS file of ${CODEOWNERS_MAX_BYTES.toLocaleString('en-US')} bytes or more; make it smaller, then run the command again`;
   };
-  const recordedAgain: string[] = []; // a note for each step that writes nothing (see `create`)
   // the planner's skip (draft.skip), asked before a step enters the virtual tree (fix 2b)
   const skipped = (step: ApplyStep) => draft.skip !== undefined && draft.skip(step, { steps: [...kept], conflicts: [...(draft.conflicts ?? []), ...conflicts] });
   for (const step of draft.steps ?? []) {
@@ -304,19 +303,9 @@ async function buildPlan(
           virtual.set(step.path, step.contents);
           break;
         }
+        if (digest === sha256(step.contents)) break; // identical: nothing to do
         // kit only by a spelled name no link redirects (round 8, R7-1)
         const recorded = own.classify(step.path) === 'kit' && (await kitPathTrusted(root, step.path)) ? knownFile(step.path) : undefined;
-        if (digest === sha256(step.contents)) {
-          // identical: nothing to write. But a kit file recorded at another digest (a team changed it by hand into what the
-          // kit writes now) would read as modified locally at its next change: the step stays, so apply records the digest of
-          // these bytes, and writes none of them. A path an earlier step of this plan writes is recorded by that step.
-          if (step.owner === 'kit' && recorded !== undefined && recorded.digest !== digest && !virtual.has(step.path) && !skipped(step)) {
-            keep();
-            virtual.set(step.path, step.contents);
-            recordedAgain.push(`nothing is written to ${step.path}: it already holds what izzy-ds would write, and apply records it as izzy-ds's own file again`);
-          }
-          break;
-        }
         // a consumer's copy of a home file, at the root or beside packageDir (consumerCopies: Codex review A1-4, A3-10,
         // A4-3), compared with the mirror of the file it copies
         const copyOf = own.role === 'consumer' ? consumerCopies({ packageDir: own.packageDir }).find((c) => c.at === step.path)?.from : undefined;
@@ -521,7 +510,7 @@ async function buildPlan(
     steps: kept,
     conflicts: allConflicts,
     hooks,
-    notes: [...(draft.notes ?? []), ...recordedAgain],
+    notes: draft.notes ?? [],
     next: draft.next ?? [],
     base: Object.fromEntries(base), // defines each key, so a path named __proto__ can't become a prototype
     ...(draft.drafted === undefined ? {} : { drafted: draft.drafted }), // review 1, R02

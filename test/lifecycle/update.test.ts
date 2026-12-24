@@ -26,7 +26,6 @@ import { impeccableInstall } from '../../src/lifecycle/impeccable.js';
 import { neutralNpx } from '../../src/lifecycle/package.js';
 import { applyPlan } from '../../src/lifecycle/plan/apply.js';
 import { recordPlan } from '../../src/lifecycle/plan/consent.js';
-import { sha256 } from '../../src/core/safe-fs.js';
 import { blockKey, loadManifest, saveManifest } from '../../src/lifecycle/plan/manifest.js';
 import { readPlan, writePlan } from '../../src/lifecycle/plan/plan-file.js';
 import { PM_COMMANDS } from '../../src/lifecycle/plan/run.js';
@@ -133,23 +132,6 @@ const update = (r: Repo, pkgRoot: string, stub: StubOpts = {}) => planUpdate(r.r
 const fileStep = (plan: Plan, p: string) => plan.steps.find((s) => s.kind !== 'run' && s.kind !== 'set-platform-config' && s.path === p);
 const runs = (plan: Plan) => plan.steps.flatMap((s) => (s.kind === 'run' ? [s.command] : []));
 const treeDigest = async (root: string) => createHash('sha256').update(JSON.stringify(await readTreeAndFolders(root))).digest('hex');
-
-describe('update and a kit file that already holds the new text (review 1 of #201)', { timeout: SLOW }, () => {
-  it('prints that nothing is written to it, and says up to date once that plan is applied', async () => {
-    const r = await setUp();
-    const skill = '.claude/skills/izzy-ds/SKILL.md';
-    const next = pkgRootAt(VERSION);
-    const m = await loadManifest(r.root);
-    expect(m.files[skill]?.digest).toBe(sha256(read(r.root, skill)));
-    await saveManifest(r.root, { ...m, files: { ...m.files, [skill]: { ...m.files[skill]!, digest: sha256('an earlier text (test input)') } } });
-    const io = fakeIO(r.root, r.env);
-    expect(await updateCommand({}, io, { adapters: [webStub()], pkgRoot: next })).toBe(0);
-    const told = `nothing is written to ${skill}: it already holds what izzy-ds would write, and apply records it as izzy-ds's own file again`;
-    expect(io.stdout.join('') + io.stderr.join('')).toContain(`  note: ${told}\n`);
-    await applied(r, await readPlan(r.root));
-    expect((await update(r, next)).notes).toEqual(['up to date']);
-  });
-});
 
 describe('planUpdate', { timeout: SLOW }, () => {
   it('replaces an unmodified kit file with the installed template, and keeps a locally edited one as a conflict', async () => {
