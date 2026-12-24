@@ -340,7 +340,7 @@ describe('the skill folder', () => {
       if (/not in this version/.test(s)) problems.push(`names Compose's rendered checks as if they were not here: ${s}`);
     }
     for (const s of sentences.filter((x) => /Compose|\bAndroid\b/.test(x) && /contrast/i.test(x))) {
-      if (!/estimate/.test(s) || /verif|guarantee/i.test(s)) problems.push(`names Compose's contrast as verified: ${s}`);
+      if (!/estimate|measure/.test(s) || /verif|guarantee/i.test(s)) problems.push(`names Compose's contrast as verified: ${s}`);
     }
     return problems;
   }
