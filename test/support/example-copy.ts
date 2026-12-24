@@ -324,7 +324,7 @@ const KOTLIN_PLACES: Place[] = [
   { after: /\bval language = if \(LocalConfiguration\.current\.locales\[0\]\.language == (?:"fr"\) )?$/, is: (v) => v === 'fr', files: /\/(?:ServicesScreen|NavigationPreviews)\.kt$/ },
   { after: /\bval language = if \(LocalConfiguration\.current\.locales\[0\]\.language == "fr"\) "fr" else $/, is: (v) => v === 'en', files: /\/(?:ServicesScreen|NavigationPreviews)\.kt$/ },
   { after: /(?<![\w.`])Language\($/, is: (v) => v === 'en' || v === 'fr', files: /\/components\/DsTopBar\.kt$/ },
-  { after: /\bmodifier = (?:Modifier|gutter)(?:\.\w+\([^()"\n]*\))*\.testTag\($/, is: (v) => v === 'services.list' || v === 'services.card', files: /\/services\/ServicesScreen\.kt$/ },
+  { after: /\bmodifier = Modifier(?:\.\w+\([^()"\n]*\))*\.testTag\($/, is: (v) => v === 'services.list' || v === 'services.card', files: /\/services\/ServicesScreen\.kt$/ },
   { after: /\bval \w+ by animate(?:Color|Float)AsState\(\s*targetValue = [^"\n]*,\s*animationSpec = [^"\n]*,\s*label = $/, is: (v) => /^(?:alpha|border|color|link|scale|title)$/.test(v), files: /\/components\/Ds\w+\.kt$/ },
 ];
 
@@ -381,6 +381,11 @@ const KOTLIN_ALLOWED: [string, RegExp][] = [
   [`${KOTLIN}/components/DsEmptyState.kt`, /\{\s+text = AnnotatedString\(title\)\s+heading\(\)\s+\}/],
   [`${KOTLIN}/theme/DsFocusRing.kt`, /\bval outset = offset\.toPx\(\) \+ stroke \/ 2\n/],
   [`${KOTLIN}/theme/DsFocusRing.kt`, /\bsize = Size\(size\.width \+ 2 \* outset, size\.height \+ 2 \* outset\),\n/],
+  // the bars' insets and the screen's own spacing: sums of Dp
+  [
+    `${KOTLIN}/services/ServicesScreen.kt`,
+    /\bval room = PaddingValues\(\s*start = bars\.calculateStartPadding\(direction\) \+ DsSpace\.\w+,\s*top = bars\.calculateTopPadding\(\) \+ DsSpace\.\w+,\s*end = bars\.calculateEndPadding\(direction\) \+ DsSpace\.\w+,\s*bottom = bars\.calculateBottomPadding\(\) \+ DsSpace\.\w+,\s*\)\n/,
+  ],
   [`${ANDROID}/debug/kotlin/agency/izzy/ds/example/gallery/ExampleGallery.kt`, /\boverride val entries: List<DsGalleryEntry> =\s+\w+Entries(?: \+ \w+Entries)+\n/],
 ];
 

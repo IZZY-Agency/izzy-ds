@@ -118,6 +118,12 @@ export interface AtfResult {
   // screen; null when not exactly one Compose node matches ATF's element
   elementFullSize: { width: number; height: number; cut: boolean } | null;
   message: string;
+  // the element's own name (its test tag, or a View's resource name) and how many elements of the unit's windows have it;
+  // null when it has none, absent from a kit older than this (exception-rules.ts, exceptable)
+  elementName?: { name: string; count: number } | null | undefined;
+  // for an element printed by its resource name: which of the elements of its window with that name it is, from 1, in the
+  // tree's own order, failing or not; null for one printed by its class and place; absent from a kit older than this
+  elementPlace?: number | null | undefined;
 }
 /** Roborazzi's verdict for the capture, copied by the kit from its CaptureResult (Roborazzi 1.77.0). */
 export interface RoborazziVerdict {
@@ -157,6 +163,8 @@ export interface GalleryList {
   entries: { component: string; state: string }[];
 }
 
+const KOTLIN_INT = 2 ** 31 - 1; // the kit's numbers
+
 export const atfResultSchema = z.strictObject({
   check: z.string().regex(ATF_CHECK),
   type: z.enum(['ERROR', 'WARNING', 'INFO', 'NOT_RUN', 'RESOLVED', 'SUPPRESSED']),
@@ -166,7 +174,13 @@ export const atfResultSchema = z.strictObject({
   elementAgainstScrollableEdge: z.boolean(),
   elementFullSize: z.strictObject({ width: z.number().int().min(0), height: z.number().int().min(0), cut: z.boolean() }).nullable(),
   message: z.string(),
-}) satisfies z.ZodType<AtfResult>;
+  elementName: z.strictObject({ name: z.string(), count: z.number().int().min(0).max(KOTLIN_INT) }).nullable().optional(),
+  elementPlace: z.number().int().min(1).max(KOTLIN_INT).nullable().optional(),
+}).refine((a) => {
+  // the count of a name covers every element the place is counted among, where the name is the printed one
+  const named = a.elementName;
+  return named == null || a.elementPlace == null || named.name !== a.element.replace(/^window \d+: /, '') || a.elementPlace <= named.count;
+}, { message: 'a place larger than the count of elements with that name', path: ['elementPlace'] }) satisfies z.ZodType<AtfResult>;
 
 const verdictSchema = z.strictObject({
   type: z.enum(['added', 'changed', 'unchanged', 'recorded']),

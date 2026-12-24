@@ -2,10 +2,11 @@ import { ownOf } from '../../../../src/adapters/ios/tool-output.js';
 import { existsSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
-import { readSummary, summaryProblem, withResultBundle } from '../../../../src/adapters/ios/rendered/result-bundle.js';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { readSummary, runPlanTestProblem, summaryProblem, withResultBundle } from '../../../../src/adapters/ios/rendered/result-bundle.js';
 import { bootIfNeeded, findSimulator, shutdownSimulator } from '../../../../src/adapters/ios/rendered/simulator.js';
 import { IosToolError } from '../../../../src/adapters/ios/toolchain.js';
+import { simulatorOrSkip } from '../../../helpers/ios-simulator.js';
 import { fakeExec, done } from './support.js';
 
 // Recorded on this Mac (Xcode 27.0, 2026-12-08) with `xcrun simctl list devices available --json`; the device ids,
@@ -182,5 +183,63 @@ describe('withResultBundle (the one write outside the repository)', () => {
       const { [key]: _gone, ...rest } = passed;
       expect(await readSummary('/b', ENV, fakeExec(() => done(0, JSON.stringify(rest))).exec)).toHaveProperty('problem');
     }
+  });
+});
+
+// review 1 of #206, finding 2; both lists are recorded (fixtures/README.md)
+describe('runPlanTestProblem', () => {
+  const PASSED = readFileSync('test/adapters/ios/rendered/fixtures/xcresult-tests-passed.json', 'utf8');
+  const SKIPPED = readFileSync('test/adapters/ios/rendered/fixtures/xcresult-tests-skipped-beside-a-pass.json', 'utf8');
+  const problem = (stdout: string) => runPlanTestProblem('/test-input/result.xcresult', ENV, fakeExec(() => done(0, stdout)).exec);
+
+  it('null when the run-plan test passed; it asks the bundle for its tests', async () => {
+    const { exec, calls } = fakeExec(() => done(0, PASSED));
+    expect(await runPlanTestProblem('/test-input/result.xcresult', ENV, exec)).toBeNull();
+    expect(calls.map((c) => c.args)).toEqual([['xcresulttool', 'get', 'test-results', 'tests', '--path', '/test-input/result.xcresult', '--compact']]);
+  });
+
+  it('says how it ended when it did not pass, also when it passed only in another configuration', async () => {
+    expect(await problem(SKIPPED)).toBe('the runner\'s own test RunPlanUITests/testRunPlan() was not passed: Skipped');
+    // test input: the two lists as one, as a test plan with two configurations nests them
+    const both = { ...JSON.parse(PASSED), testNodes: [...(JSON.parse(PASSED) as { testNodes: unknown[] }).testNodes, ...(JSON.parse(SKIPPED) as { testNodes: unknown[] }).testNodes] } as unknown;
+    expect(await problem(JSON.stringify(both))).toMatch(/was not passed: Skipped/);
+    expect(await problem(PASSED.replace('"nodeType":"Test Case","result":"Passed"', '"nodeType":"Test Case"'))).toMatch(/was not passed: no result/);
+  });
+
+  it('says so when the bundle has no such test, or its list can\'t be read', async () => {
+    expect(await problem('{"testNodes":[]}')).toBe('it holds no RunPlanUITests/testRunPlan(), the test that runs the plan');
+    expect(await problem('not json')).toMatch(/a test list izzy-ds can't read/);
+    expect(await runPlanTestProblem('/b', ENV, fakeExec(() => done(1, '', 'boom')).exec)).toBe('xcrun xcresulttool exited 1: boom');
+  });
+});
+
+// an end-to-end suite's own lookup (review 1 of #206, finding 4)
+describe('simulatorOrSkip', () => {
+  afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks(); });
+  const absent = () => simulatorOrSkip('some.e2e', 'iPhone 17', 'iOS 26.0', ENV, fakeExec(() => done(0, LIST)).exec); // that runtime is not in the recorded list
+
+  it('the simulator is there: the device', async () => {
+    vi.stubEnv('IZZY_DS_REQUIRE_MAC_TESTS', '1');
+    expect(await simulatorOrSkip('some.e2e', 'iPhone 17', 'iOS 27.0', ENV, fakeExec(() => done(0, LIST)).exec)).toEqual({ udid: IPHONE_17, state: 'Shutdown' });
+  });
+
+  it('it is not: null, and a warning that names the suite, the device and the runtime', async () => {
+    vi.stubEnv('IZZY_DS_REQUIRE_MAC_TESTS', '');
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    expect(await absent()).toBeNull();
+    expect(warn.mock.calls).toEqual([[expect.stringMatching(/^some\.e2e: skipped, no available simulator "iPhone 17" on iOS 26\.0/)]]);
+  });
+
+  it('it is not, where the Mac tests must run: a failure that names both', async () => {
+    vi.stubEnv('IZZY_DS_REQUIRE_MAC_TESTS', '1');
+    await expect(absent()).rejects.toThrow(/IZZY_DS_REQUIRE_MAC_TESTS=1, but no available simulator "iPhone 17" on iOS 26\.0/);
+  });
+
+  it.each([
+    ['simctl failed', () => done(1, '', 'boom'), /boom/],
+    ['simctl printed something else', () => done(0, 'not json'), /something other than its device list/],
+  ])('%s: thrown, never a skip', async (_name, answer, why) => {
+    vi.stubEnv('IZZY_DS_REQUIRE_MAC_TESTS', '');
+    await expect(simulatorOrSkip('some.e2e', 'iPhone 17', 'iOS 27.0', ENV, fakeExec(answer).exec)).rejects.toThrow(why);
   });
 });

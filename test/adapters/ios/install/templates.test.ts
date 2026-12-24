@@ -256,17 +256,17 @@ describe('iosWorkflowYaml', () => {
 
   it("the job's limit says what it is the sum of, beside the number: a team pays for a Mac's minutes", () => {
     expect(iosWorkflowYaml('npm', 'web', exampleOptions())).toContain(
-      '\n    timeout-minutes: 182 # setup 15 + checker and SwiftLint 20 + 4 builds and syncs x 10 + rendered stage tools 62 + runner 40 + upload 5\n',
+      '\n    timeout-minutes: 184 # setup 15 + checker and SwiftLint 20 + 4 builds and syncs x 10 + rendered stage tools 64 + runner 40 + upload 5\n',
     );
     const own = iosWorkflowYaml('npm', '.', { ...OPTIONS, catalogBuilds: [], timeouts: { buildMinutes: 5, testMinutes: 200 } });
-    expect(own).toContain('\n    timeout-minutes: 312 # setup 15 + checker and SwiftLint 20 + 2 builds and syncs x 5 + rendered stage tools 62 + runner 200 + upload 5\n');
+    expect(own).toContain('\n    timeout-minutes: 314 # setup 15 + checker and SwiftLint 20 + 2 builds and syncs x 5 + rendered stage tools 64 + runner 200 + upload 5\n');
   });
 
   it('says beside the limit what a longer run gets, and that what it counts was counted when it was written', () => {
     expect(iosWorkflowYaml('npm', 'web', exampleOptions())).toContain(
       '\n    # A check that runs past this limit, or past the 6 hours GitHub gives a job, is cancelled and leaves no report: izzy-ds has no deadline for the whole run yet (izzy-ds issue #195).\n'
       + '    # Catalog syncs and SwiftLint runs are counted from the String Catalogs and Swift files here when izzy-ds wrote this file.\n'
-      + '    timeout-minutes: 182 #',
+      + '    timeout-minutes: 184 #',
     );
   });
 

@@ -126,11 +126,26 @@ public func reportsAuditIssue(
     return true
 }
 
+/// An audit issue as the report holds it: `element` is the snapshot of the issue's element, `nil` when it can't be read,
+/// and `infos` the app's tree as it was when the audit call had returned.
+@MainActor
+func auditIssue(
+    _ type: XCUIAccessibilityAuditType, message: String, element: (any XCUIElementSnapshot)?, in infos: [ElementInfo]
+) -> Issue {
+    let identifier = element?.identifier ?? ""
+    return Issue(
+        rule: auditRuleName(type), message: message,
+        element: element.map { elementName(identifier: identifier, type: $0.elementType, label: $0.label) } ?? "",
+        identifier: identifier, identifierCount: identifier.isEmpty ? 0 : infos.filter { $0.identifier == identifier }.count
+    )
+}
+
 /// Turns XCTest's audit issues into report issues.
 @MainActor
 enum AuditRecorder {
-    static func issue(_ issue: XCUIAccessibilityAuditIssue) -> Issue {
-        Issue(rule: auditRuleName(issue.auditType), message: issue.compactDescription, element: name(issue.element))
+    static func issue(_ issue: XCUIAccessibilityAuditIssue, in infos: [ElementInfo]) -> Issue {
+        // snapshot() throws instead of failing the test when the element is gone
+        auditIssue(issue.auditType, message: issue.compactDescription, element: try? issue.element?.snapshot(), in: infos)
     }
 
     /// Whether the issue's element is enabled, from its snapshot. XCTest reports a disabled SwiftUI button's contrast
@@ -155,11 +170,5 @@ enum AuditRecorder {
     static func elementType(_ element: XCUIElement?) -> XCUIElement.ElementType? {
         guard let element, let snapshot = try? element.snapshot() else { return nil }
         return snapshot.elementType
-    }
-
-    private static func name(_ element: XCUIElement?) -> String {
-        // snapshot() throws instead of failing the test when the element is gone
-        guard let element, let snapshot = try? element.snapshot() else { return "" }
-        return elementName(identifier: snapshot.identifier, type: snapshot.elementType, label: snapshot.label)
     }
 }

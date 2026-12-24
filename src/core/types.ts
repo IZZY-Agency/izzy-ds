@@ -31,6 +31,9 @@ export interface Finding {
     config: RenderConfig;
     element?: string;
     check?: string; // which rendered check produced it ('a11y', 'targets', 'snapshot', 'pseudo', …)
+    // What a spec's exception calls this element, where `element` could be another one's on the next run: the one name
+    // that is its alone in what was judged, or why it has none (then only `elements: all` covers it). Absent: `element`.
+    exceptable?: { name: string } | { refused: string };
   };
   // an inline suppression was observed here, or (rendered findings) a spec's reasoned exception covers it (issue #160)
   suppression?: { marker: string; reason?: string; exception?: { file: string; index: number; evidence: string[] } };
@@ -45,7 +48,7 @@ export interface CheckUnitResult {
   // 'fail' (splitSuppressions says why); evaluate() judges the findings of any unit, and its outcome too.
   findings: Finding[];
   detail?: string; // why 'error' or 'not-run'
-  advice?: string; // a sentence for a person, only when a passing unit asks for something; formatHuman prints it
+  advice?: string; // a sentence for a person, when a passing unit asks for something, or a failing one would once it passes; formatHuman prints it for a pass
   // 'ci-environment': can only run faithfully in the pinned CI image. 'build': needs a build of the project, and this run
   // starts none (AdapterContext.readOnly). 'temp-folder': this run keeps a tool's files in the system temp folder, whose
   // path the tool can't be given. Only a `not-run` unit of a read-only run has one of the last two, so no stored report does

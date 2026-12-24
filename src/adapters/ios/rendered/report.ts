@@ -4,6 +4,7 @@
 import { renderedUnitId } from '../../../check/units.js';
 import type { CheckUnitResult, Finding, RenderConfig } from '../../../core/types.js';
 import { PINNED_XCODE } from '../toolchain.js';
+import { iosExceptionRules } from './exception-rules.js';
 import type { Issue, RunReport, UnitReport } from './run-plan.js';
 
 export interface PlannedUnit { id: string; component: string; state: string; config: RenderConfig }
@@ -13,12 +14,14 @@ export interface ReportContext {
   record: 'never' | 'missing' | 'all'; // the plan's snapshot.record
   xcode: string; // this machine's Xcode version
   simulator: { device: string; runtime: string };
+  cli: string; // cliCommand's form, for the command a reason names
 }
 
 export const REPORT_UNIT = 'ios:rendered:report';
 export const NOT_REPORTED = 'runner did not report this unit';
 export const STOPPED = 'the runner stopped during this unit';
 const SNAPSHOT = 'snapshot';
+const CANVAS = 'izzy-ds.canvas'; // how the identifier starts that the gallery gives its canvas (CanvasIdentifier.swift)
 
 // The audit types a unit at each size must have judged (Task 7: `largest` pins the size, so dynamic-type is left out).
 const AUDITS = ['contrast', 'element-detection', 'hit-region', 'sufficient-element-description', 'dynamic-type', 'text-clipped', 'trait'];
@@ -48,15 +51,15 @@ export function snapshotUnitId(u: PlannedUnit): string {
  *
  * Two elements can have one name (buttons without identifier or label are all `button:`): `distinctNames`.
  */
-function componentFindings(u: PlannedUnit, issues: Issue[]): Finding[] {
+function componentFindings(u: PlannedUnit, issues: Issue[], cli: string): Finding[] {
   const own = distinctNames(issues.filter((i) => !isSnap(i)));
   const unnamed = (rule: string) => own.filter((i) => i.element === '' && i.rule === rule);
   return own.flatMap((i) => {
-    if (i.element !== '') return [finding(u, i, false)];
+    if (i.element !== '') return [finding(u, i, cli)];
     const all = unnamed(i.rule);
     if (all[0] !== i) return []; // said with the first
-    if (all.length === 1) return [finding(u, i, false)];
-    return [finding(u, { ...i, message: `${all.length} elements that could not be named: ${all.map((x) => x.message).sort().join('; ')}` }, false)];
+    if (all.length === 1) return [finding(u, i, cli)];
+    return [finding(u, { ...i, message: `${all.length} elements that could not be named: ${all.map((x) => x.message).sort().join('; ')}` }, cli)];
   });
 }
 
@@ -79,12 +82,32 @@ function distinctNames(issues: Issue[]): Issue[] {
   });
 }
 
-function finding(u: PlannedUnit, i: Issue, snapshot: boolean): Finding {
-  const render: NonNullable<Finding['render']> = snapshot
-    ? { component: u.component, state: u.state, config: u.config, element: SNAPSHOT, check: SNAPSHOT }
-    : { component: u.component, state: u.state, config: u.config, element: i.element };
-  return { rule: i.rule, scope: 'ios', stage: 'rendered', message: i.message, render };
+/**
+ * What a spec's exception may call the element of an audit's finding (review 1 of #206). A label, or a number among equal
+ * names, can be another control's on the next run, and the exception would then cover what nobody looked at. So only the
+ * element's own accessibility identifier will do, when it was the only one with it in the tree of that audit call: each
+ * unit is judged by its own tree, and what a tree did not show is refused.
+ */
+function exceptable(i: Issue, cli: string): NonNullable<NonNullable<Finding['render']>['exceptable']> {
+  const { identifier, identifierCount: n } = i;
+  if (i.element === '') return { refused: 'the runner could not read which element it is' };
+  if (identifier === undefined || n === undefined) return { refused: `this project's copy of the test kit is older than this izzy-ds and reports no accessibilityIdentifier; run ${cli} update` };
+  if (identifier === '') return { refused: 'it has no accessibilityIdentifier; give it one that no other element of the screen has' };
+  if (identifier.trim() === '') return { refused: 'its accessibilityIdentifier is only white space; give it one that no other element of the screen has' };
+  if (identifier.startsWith(CANVAS)) return { refused: "it is the gallery's canvas, the whole screen" };
+  if (n === 0) return { refused: "its accessibilityIdentifier was not in the screen's tree when it was judged" };
+  if (n > 1) return { refused: `${n} elements of the screen have its accessibilityIdentifier; give each one of its own` };
+  return { name: identifier };
 }
+
+function finding(u: PlannedUnit, i: Issue, cli: string): Finding {
+  const names = iosExceptionRules(i.rule).allowed ? { exceptable: exceptable(i, cli) } : {}; // no other rule has an exception to name it
+  return { rule: i.rule, scope: 'ios', stage: 'rendered', message: i.message, render: { component: u.component, state: u.state, config: u.config, element: i.element, ...names } };
+}
+
+const snapshotFinding = (u: PlannedUnit, i: Issue): Finding => ({
+  rule: i.rule, scope: 'ios', stage: 'rendered', message: i.message, render: { component: u.component, state: u.state, config: u.config, element: SNAPSHOT, check: SNAPSHOT },
+});
 
 // The runner launches a state again when its picture misses the reference by a hair, and records what launches 1 and 2
 // both drew, or else the rendering seen most often in five (SnapshotLaunches.swift): a unit that took more launches than
@@ -110,24 +133,30 @@ const notOurRule = (i: Issue) => `the runner reported an issue with rule ${JSON.
 /** What the runner notes about a unit (a text field judged through its container), after the detail it already has. */
 const withNotes = (r: UnitReport, detail?: string) => (r.notes.length === 0 ? detail : [detail, ...r.notes].filter((t) => t !== undefined).join('; '));
 
-/** A unit the runner ended with an error: both units say so, each with the findings of what ran before (an audit call that threw does not undo the other's). */
-function erredUnits(u: PlannedUnit, r: UnitReport, detail: string): CheckUnitResult[] {
+const nobodysRule = (r: UnitReport): string | undefined => {
   const bad = r.issues.find((i) => !RULE.test(i.rule));
-  const text = bad === undefined ? detail : `${detail}; ${notOurRule(bad)}`;
+  return bad === undefined ? undefined : notOurRule(bad);
+};
+
+/**
+ * A unit that is an error whatever it found: the runner ended it with one, or its answer can't be right. Both units say
+ * so, each with the findings it reported all the same (an audit call that threw, or a type not judged, undoes no other's).
+ */
+function erredUnits(u: PlannedUnit, r: UnitReport, cli: string, detail?: string): CheckUnitResult[] {
+  const text = [detail, nobodysRule(r)].filter((t) => t !== undefined).join('; ');
   const known = r.issues.filter((i) => RULE.test(i.rule));
   return [
-    result(u.id, 'error', componentFindings(u, known), withNotes(r, text)),
-    result(snapshotUnitId(u), 'error', known.filter(isSnap).map((i) => finding(u, i, true)), text),
+    result(u.id, 'error', componentFindings(u, known, cli), withNotes(r, text)),
+    result(snapshotUnitId(u), 'error', known.filter(isSnap).map((i) => snapshotFinding(u, i)), text),
   ];
 }
 
 function ranUnits(u: PlannedUnit, r: UnitReport, ctx: ReportContext): CheckUnitResult[] {
-  const bad = r.issues.find((i) => !RULE.test(i.rule));
-  if (bad !== undefined) return bothError(u, notOurRule(bad));
   const missing = auditsFor(u.config).filter((a) => !r.audits.includes(a));
-  if (missing.length > 0) return bothError(u, `the runner says this unit ran, but these audit types were not judged: ${missing.join(', ')}`);
-  const component = componentFindings(u, r.issues);
-  const snaps = r.issues.filter(isSnap).map((i) => finding(u, i, true));
+  if (missing.length > 0) return erredUnits(u, r, ctx.cli, `the runner says this unit ran, but these audit types were not judged: ${missing.join(', ')}`);
+  if (nobodysRule(r) !== undefined) return erredUnits(u, r, ctx.cli);
+  const component = componentFindings(u, r.issues, ctx.cli);
+  const snaps = r.issues.filter(isSnap).map((i) => snapshotFinding(u, i));
   const first = result(u.id, component.length > 0 ? 'fail' : 'pass', component, withNotes(r));
   const id = snapshotUnitId(u);
   let snap: CheckUnitResult;
@@ -167,7 +196,7 @@ export function reportToResults(units: PlannedUnit[], report: RunReport | null, 
       const detail = entries[0]!.detail ?? 'the runner reported an error without a detail';
       const { launches } = entries[0]!;
       const stopped = launches > 0 ? `${STOPPED}, in launch ${launches}` : STOPPED; // 0: before the first
-      out.push(...erredUnits(u, entries[0]!, detail === STOPPED ? withCrash(stopped, crashDetail) : detail));
+      out.push(...erredUnits(u, entries[0]!, ctx.cli, detail === STOPPED ? withCrash(stopped, crashDetail) : detail));
     } else {
       out.push(...ranUnits(u, entries[0]!, ctx));
     }

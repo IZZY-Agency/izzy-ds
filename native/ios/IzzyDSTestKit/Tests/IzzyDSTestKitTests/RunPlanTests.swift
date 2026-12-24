@@ -44,7 +44,8 @@ private func fixture(_ name: String) throws -> Data {
                 audits: auditNames(.all),
                 issues: [
                     IzzyDSUITestKit.Issue(rule: "ios/target-size", message: "40×40 pt is under 44×44 pt", element: "ds.control.chip"),
-                    IzzyDSUITestKit.Issue(rule: "ios/a11y-contrast", message: "test input: audit message", element: "button:test input"),
+                    IzzyDSUITestKit.Issue(rule: "ios/a11y-contrast", message: "test input: audit message", element: "button:test input", identifier: "", identifierCount: 0),
+                    IzzyDSUITestKit.Issue(rule: "ios/a11y-contrast", message: "test input: audit message", element: "test-input.link", identifier: "test-input.link", identifierCount: 1),
                 ],
                 snapshot: "compared",
                 launches: 1,

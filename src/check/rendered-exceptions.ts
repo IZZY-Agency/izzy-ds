@@ -13,7 +13,8 @@
 //   without it allows none). It never applies, and the spec stage reports `<p>/rendered-exception-rule`;
 // - unverified: a repo path it gives as evidence is missing (or not a regular file inside the repo). It doesn't apply,
 //   and the spec stage reports `<p>/rendered-exception-evidence`, or an error unit when the path couldn't be read;
-// - matched: it suppressed at least one finding in this run. States it lists that matched nothing are printed beside it;
+// - matched: it suppressed at least one finding in this run. States it lists that matched nothing are printed beside it, as
+//   (in every status from here on) are the printed names it lists by which no exception can name an element (`misnamed`);
 // - unmatched: it suppressed nothing, and every unit it selects was judged in this run. Only a nightly run renders
 //   every configuration of every component (rendered.ts), so only a nightly run can show that; the run reports
 //   `<p>/rendered-exception-unmatched`;
@@ -77,12 +78,50 @@ function selectsConfig(e: RenderedException, c: RenderConfig): boolean {
   });
 }
 
+/** Whether `e` (in `spec`) speaks of `f`'s place, whatever its element: its rule, platform, component, a listed state and config. */
+function placed(spec: Spec, e: RenderedException, f: Finding): f is Finding & { render: NonNullable<Finding['render']> } {
+  if (f.stage !== 'rendered' || f.render === undefined || f.scope !== e.platform || f.rule !== e.rule) return false;
+  return f.render.component === spec.name && e.states.includes(f.render.state) && selectsConfig(e, f.render.config);
+}
+
+/** What an exception calls the element: the name its adapter gives it, else the printed one; undefined when it has none. */
+function exceptionName({ element, exceptable }: NonNullable<Finding['render']>): string | undefined {
+  if (exceptable === undefined) return element;
+  return 'name' in exceptable ? exceptable.name : undefined;
+}
+
 /** Whether `e` (in `spec`) covers `f`: a rendered finding of its rule, platform, component, a listed state, config and element. */
 export function covers(spec: Spec, e: RenderedException, f: Finding): boolean {
-  if (f.stage !== 'rendered' || f.render === undefined || f.scope !== e.platform || f.rule !== e.rule) return false;
-  const { component, state, config, element } = f.render;
-  if (component !== spec.name || !e.states.includes(state) || !selectsConfig(e, config)) return false;
-  return e.elements === 'all' || (element !== undefined && e.elements.includes(element));
+  if (!placed(spec, e, f)) return false;
+  if (e.elements === 'all') return true;
+  const name = exceptionName(f.render);
+  return name !== undefined && e.elements.includes(name);
+}
+
+/** What a failing finding says of its element's name in an exception, when that is not the printed one; else undefined. */
+export function exceptionNameNote(f: Finding): string | undefined {
+  const exceptable = f.render?.exceptable;
+  if (exceptable === undefined) return undefined;
+  if ('refused' in exceptable) return `no exception can name this element: ${exceptable.refused}`;
+  return exceptable.name === f.render!.element ? undefined : `an exception names this element ${exceptable.name}`;
+}
+
+/**
+ * The printed names `x` lists that are no names for an exception, each with why: someone copied them from a finding, and
+ * nothing else would say why the exception does not cover it. Undefined when there are none.
+ */
+export function misnamed(x: InForce, results: readonly CheckUnitResult[]): string | undefined {
+  const { exception: e, spec } = x;
+  if (e.elements === 'all') return undefined;
+  const said = new Set<string>();
+  for (const r of results) {
+    for (const f of r.findings) {
+      if (!placed(spec, e, f) || covers(spec, e, f) || f.render.element === undefined || !e.elements.includes(f.render.element)) continue;
+      const { element, exceptable } = f.render;
+      if (exceptable !== undefined) said.add(`${element}: ${'refused' in exceptable ? exceptable.refused : `an exception names this element ${exceptable.name}`}`);
+    }
+  }
+  return said.size === 0 ? undefined : `it can't name ${[...said].sort().join('; ')}`;
 }
 
 /** Every exception of `specs` on `platforms`, in spec file order, then list order. */
@@ -265,8 +304,8 @@ export function notJudgedBecause(x: InForce, input: JudgeInput): string | null {
   return null;
 }
 
-/** The failing unit for an exception that matched nothing in a run that judged all it selects. */
-export function unmatchedUnit(x: InForce): CheckUnitResult {
+/** The failing unit for an exception that matched nothing in a run that judged all it selects; `wrongNames` as `misnamed` says it. */
+export function unmatchedUnit(x: InForce, wrongNames?: string): CheckUnitResult {
   const { platform, rule, states } = x.exception;
   const finding: Finding = {
     rule: exceptionRule(platform, 'unmatched'),
@@ -275,7 +314,7 @@ export function unmatchedUnit(x: InForce): CheckUnitResult {
     file: x.spec.file,
     symbol: `rendered-exceptions.${x.index}`,
     snippet: `${platform} ${rule} ${states.join(',')}`,
-    message: `${x.spec.name}: the ${platform} exception for ${rule} at ${states.join(', ')} matched no finding in a run that rendered all it selects; remove it, or narrow it to what still fails`,
+    message: `${x.spec.name}: the ${platform} exception for ${rule} at ${states.join(', ')} matched no finding in a run that rendered all it selects; ${wrongNames ?? 'remove it, or narrow it to what still fails'}`,
   };
   return { unit: `${platform}:rendered-exception:${x.spec.name}/${x.index}`, scope: platform, stage: 'rendered', outcome: 'fail', findings: [finding] };
 }

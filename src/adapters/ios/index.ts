@@ -10,6 +10,7 @@ import { defaultIosDeps, type IosDeps } from './deps.js';
 import { detectIos } from './detect.js';
 import { iosInstallSteps } from './install/steps.js';
 import { iosOptionsSchema, iosOutputOptionsSchema, type IosOptions } from './options.js';
+import { iosExceptionRules } from './rendered/exception-rules.js';
 import { runIosRendered } from './rendered/run-rendered.js';
 import { scanIos } from './scan.js';
 import { runIosSource } from './source/run-source.js';
@@ -51,6 +52,7 @@ export function createIosAdapter(deps: () => IosDeps = defaultIosDeps) {
     hosts: ['darwin'],
     // the copy units read the String Catalogs (`translations`), so an edited catalog runs the source stage at edit (R14)
     sourceReadsTranslations: true,
+    renderedExceptionRules: iosExceptionRules,
     tokenOutput: iosTokenOutput,
     detect: detectIos,
     // only the tools compat.json pins: runCheck makes any other key an error that stops the platform (src/check/run.ts

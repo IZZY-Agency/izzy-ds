@@ -2,12 +2,15 @@ import { spawnSync } from 'node:child_process';
 import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import type { AdapterContext } from '../../../src/core/adapter.js';
+import type { Adapter, AdapterContext } from '../../../src/core/adapter.js';
 import type { Config } from '../../../src/core/config.js';
 import type { Registry } from '../../../src/core/registry.js';
 import type { CheckScope, Spec } from '../../../src/core/seams.js';
 import type { CheckUnitResult, Tier } from '../../../src/core/types.js';
+import { formatHuman } from '../../../src/check/format.js';
+import { runCheck } from '../../../src/check/run.js';
 import { renderedUnitId } from '../../../src/check/units.js';
+import { androidAdapter } from '../../../src/adapters/android/index.js';
 import { ADDITIONAL_OUTPUT } from '../../../src/adapters/android/emulator.js';
 import type { ProcessResult, Runner } from '../../../src/adapters/android/exec.js';
 import { androidOptionsSchema, androidOutputOptionsSchema, type AndroidOptions } from '../../../src/adapters/android/options.js';
@@ -17,6 +20,9 @@ import { buildRenderMatrix, type MatrixConfig, type RenderMatrix } from '../../.
 import { SOURCE_ONLY_STAGES } from '../../../src/adapters/android/workflow.js';
 import { kitVersion } from '../../../src/lifecycle/package.js';
 import { tempDir } from '../../helpers/temp.js';
+import { testRegistry } from '../../support/fixtures.js';
+import { makeRepo } from '../../support/repo.js';
+import { stubAdapter } from '../../support/stub-adapter.js';
 import { atfTsv } from './atf-fixtures.js';
 import { androidConfig, fixtureSet } from './fixtures.js';
 
@@ -501,7 +507,7 @@ describe('runAndroidRendered', () => {
           {
             rule: 'android/a11y.TextContrastCheck', scope: 'android', stage: 'rendered',
             message: expect.stringContaining('TextContrastCheck WARNING at ds.button: test input: low contrast'),
-            render: { component: 'Button', state: 'disabled', config: cfg(MATRIX, PR_KEY).config, element: 'ds.button', check: 'a11y' },
+            render: { component: 'Button', state: 'disabled', config: cfg(MATRIX, PR_KEY).config, element: 'ds.button', check: 'a11y', exceptable: { refused: expect.stringContaining('older than this izzy-ds') } },
           },
         ]);
       }
@@ -525,11 +531,13 @@ describe('runAndroidRendered', () => {
     const results = [warn('TextContrastCheck', 'ds.a'), warn('TextContrastCheck', 'ds.b'), warn('SpeakableTextPresentCheck', 'ds.a')];
     const { ci } = await judged(results, 'error');
     expect(ci).toMatchObject({ outcome: 'pass', findings: [] });
-    expect(ci.advice).toBe('passes with 3 accessibility warnings (1 SpeakableTextPresentCheck, 2 TextContrastCheck), which platforms.android.options.a11yFailOn "error" does not fail on; at "warning" each one is a finding');
+    expect(ci.advice).toBe('3 accessibility warnings below the threshold (1 SpeakableTextPresentCheck, 2 TextContrastCheck): platforms.android.options.a11yFailOn "error" makes no finding of a warning, "warning" does');
     // the framework's own order of the results is not part of the text
     for (const order of [[2, 0, 1], [1, 2, 0], [2, 1, 0]]) expect((await judged(order.map((i) => results[i]!), 'error')).ci.advice).toBe(ci.advice);
-    expect((await judged(results.slice(0, 1), 'error')).ci.advice).toContain('passes with 1 accessibility warning (1 TextContrastCheck)');
-    // a unit that fails lists its findings, and one without a warning asks for nothing
+    expect((await judged(results.slice(0, 1), 'error')).ci.advice).toContain('1 accessibility warning below the threshold (1 TextContrastCheck)');
+    // a unit that fails for another finding carries it too: an exception of that finding makes the unit a pass (issue #173)
+    expect((await judged([...results, { ...results[0]!, check: 'TouchTargetSizeCheck', type: 'ERROR' }], 'error')).ci).toMatchObject({ outcome: 'fail', advice: ci.advice });
+    // at warning each one is a finding, and a unit without a warning asks for nothing
     expect((await judged(results)).ci).not.toHaveProperty('advice');
     expect((await judged([], 'error')).ci).not.toHaveProperty('advice');
     // contrast on an inactive control is set aside by the judge at any setting: the detail names it, and it is no advice
@@ -647,6 +655,16 @@ describe('runAndroidRendered', () => {
     ]);
     expect(u.ci).toMatchObject({ outcome: 'error', requires: 'ci-environment', detail: expect.stringMatching(/NOT_RUN for TextContrastCheck 9/) });
     expect(u.ci.findings.map((f) => [f.rule, f.render?.element])).toEqual([['android/a11y.TouchTargetSizeCheck', 'ds.button']]);
+  });
+
+  it('a capture that failed after ATF had read the screen: an error that keeps what ATF found', async () => {
+    const small: AtfResult = { check: 'TouchTargetSizeCheck', type: 'ERROR', id: 3, element: 'ds.button', elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: false, elementFullSize: null, message: 'test input' };
+    const late = { error: 'java.lang.IllegalStateException: test input: no capture' };
+    const { ci } = await judged([small], 'warning', late);
+    expect(ci).toMatchObject({ outcome: 'error', detail: expect.stringContaining('rendering failed: java.lang.IllegalStateException') });
+    expect(ci.findings.map((f) => [f.rule, f.render?.element])).toEqual([['android/a11y.TouchTargetSizeCheck', 'ds.button']]);
+    // found on a screen that was not the one asked for (its pseudo-locale was not applied): nothing to report of this unit
+    expect((await judged([small], 'warning', { ...late, pseudoApplied: false })).ci).toMatchObject({ outcome: 'error', findings: [] });
   });
 
   // test input: exempt NOT_RUNs add no evidence; a result that says something does
@@ -1747,5 +1765,208 @@ describe('runAndroidRendered', () => {
       const out = byId(await runAndroidRendered(ctx(root), { run: f.run, env: CI, runId: 'r1' }));
       expect(out.get(id('Button', 'default', PR_KEY, 'a11y'))).toMatchObject({ outcome: 'error', detail: expect.stringMatching(/2 device folders/) });
     });
+  });
+});
+
+// Issue #173. The core turns a `fail` unit whose findings are all excepted into `pass`, so a unit with another reason not
+// to pass must not be a `fail` by its findings alone. Each case goes through runCheck, with a spec's own exception.
+describe('a rendered finding a spec excepts (#173)', () => {
+  const UNIT = id('Button', 'default', PR_KEY, 'a11y');
+  const SHOT = id('Button', 'default', PR_KEY, 'screenshot');
+  // test input: one too small target, as ATF reports it
+  const SMALL: AtfResult = { check: 'TouchTargetSizeCheck', type: 'ERROR', id: 3, element: 'ds.button', elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: false, elementFullSize: null, message: 'test input: 30dp x 30dp', elementName: { name: 'open-link', count: 1 } };
+  const UNDONE: AtfResult = { ...SMALL, check: 'TextContrastCheck', type: 'NOT_RUN', id: 9, element: 'class:android.view.View#5', message: 'test input: no capture' };
+  const UNREAD: AtfResult = { ...UNDONE, check: 'WindowNotRead', id: 0, element: 'window 2' };
+  const units = fullUnits('pr');
+  const isIt = (u: Unit) => u.state === 'default' && u.key === PR_KEY;
+  const having = (over: Partial<RenderUnitResult>) => units.map((u) => (isIt(u) ? { ...u, over } : u));
+  /** Both runs whole; the emulator's result of the unit is [over]. */
+  const scene = (over: Partial<RenderUnitResult> = { a11y: [SMALL] }, more: Partial<Scenario> = {}): Scenario => ({ jvm: { units, gallery: galleryOf() }, emu: { units: having(over) }, ...more });
+
+  const entry = (rule: string, elements: string) => [
+    'rendered-exceptions: # test input', '  - platform: android', `    rule: ${rule}`, '    states: [default, disabled]', '    configurations: all', `    elements: ${elements}`,
+    "    reason: 'IZZY (2026-12-24): test input'", '    evidence: [https://example.com/test-input]',
+  ];
+  async function check(s: Scenario, exception: string[] = entry('android/a11y.TouchTargetSizeCheck', 'all'), how: { env?: NodeJS.ProcessEnv; deps?: Partial<Parameters<typeof runAndroidRendered>[1]> } = {}) {
+    const project_ = project();
+    const rendered = await runAndroidRendered(ctx(project_), { run: fakeRunner(project_, s).run, env: how.env ?? CI, runId: 'r1', ...how.deps });
+    const button = readFileSync('test/fixtures/specs/components/button.md', 'utf8').replace(/^states: .*$/m, 'states: [default, disabled]');
+    const root = await makeRepo({
+      '.izzy-ds/config.json': JSON.stringify({
+        version: 1, role: 'both', prefix: 'izzy', sourceLocale: 'en', locales: ['en'], a11yLevel: 'AA', core: { level: 'observe' },
+        platforms: { android: { level: 'strict', source: ['app/**/*.kt'] } }, outputs: ['android'],
+      }),
+      'tokens-dist/registry.json': JSON.stringify(testRegistry(['color.action.primary', 'space.inline.md'])),
+      'specs/components/button.md': button.replace(/^fixtures: /m, [...exception, 'fixtures: '].join('\n')),
+    });
+    const adapter: Adapter = { ...stubAdapter('android', { run: (stage) => (stage === 'rendered' ? rendered : []) }), renderedExceptionRules: androidAdapter.renderedExceptionRules! };
+    const report = await runCheck({ root, tier: 'pr', scope: { all: true }, stages: ['rendered'] }, {
+      readOnly: true, builds: true, host: 'linux', env: {}, deps: { adapters: [adapter], coreChecks: [], compat: { izzyDs: '0.0.0', tools: {} } },
+    });
+    const unit = (u: string) => report.results.find((x) => x.unit === u)!;
+    return { report, unit, text: formatHuman(report), before: byId(rendered) };
+  }
+
+  it('passes when the excepted finding was its only reason to fail', async () => {
+    const { report, unit, before } = await check(scene());
+    expect(before.get(UNIT)!.outcome).toBe('fail');
+    expect(unit(UNIT)).toMatchObject({ outcome: 'pass', findings: [] });
+    expect(report.suppressions.map((f) => [f.rule, f.render?.element])).toEqual([['android/a11y.TouchTargetSizeCheck', 'ds.button']]);
+    expect(report.exceptions).toEqual([expect.objectContaining({ status: 'matched' })]);
+  });
+
+  const twice = (dir: string) => cpSync(path.join(dir, resultFile('Button', 'default', PR_KEY)), path.join(dir, 'results/again.json'));
+  const limits = { ...RUN_LIMITS };
+  // set while the emulator runs: the JVM's files are read by then, and of its own only the plan and a few more
+  const cut = (runDir: string) => { limits.entries = readdirSync(runDir, { recursive: true }).length + 3; };
+  it.each<{ why: string; s: Scenario; says: RegExp; kept: boolean; deps?: Partial<Parameters<typeof runAndroidRendered>[1]> }>([
+    { why: 'a check that could not be done', s: scene({ a11y: [UNDONE, SMALL] }), says: /NOT_RUN for TextContrastCheck 9/, kept: true },
+    { why: 'a window ATF could not read', s: scene({ a11y: [SMALL, UNREAD], a11yCompleted: false }), says: /window 2 could not be read/, kept: true },
+    { why: 'an ATF run that did not complete', s: scene({ a11y: [SMALL], a11yCompleted: false }), says: /ATF did not complete/, kept: true },
+    { why: 'no check run', s: scene({ a11y: [SMALL], a11yChecksRun: 0 }), says: /ATF ran no check/, kept: true },
+    { why: 'a capture that failed after the audit', s: scene({ a11y: [SMALL], error: 'test input: no capture' }), says: /rendering failed: test input/, kept: true },
+    { why: 'a pseudo-locale that was not applied', s: scene({ a11y: [SMALL], pseudoApplied: false }), says: /pseudo-locale ar-XB was not applied/, kept: false },
+    { why: 'an emulator run that failed after it wrote every result', s: scene(undefined, { emuEnds: { code: 1, timedOut: false } }), says: /emulator accessibility run failed.*exited with 1/, kept: false },
+    { why: 'an emulator run that timed out', s: scene(undefined, { emuEnds: { code: null, timedOut: true } }), says: /timed out/, kept: false },
+    { why: 'a JVM run that failed', s: scene(undefined, { jvmExit: 1 }), says: /the JVM render run failed/, kept: false },
+    { why: 'a planned unit without a result', s: scene(undefined, { emu: { units: units.filter((u) => !isIt(u)), planned: units } }), says: /planned it, but this run wrote no result/, kept: false },
+    { why: 'a result nobody planned', s: scene(undefined, { emu: { units: having({ a11y: [SMALL] }), planned: units.filter((u) => !isIt(u)) } }), says: /without planning it/, kept: false },
+    { why: 'a second result file for the unit', s: scene(undefined, { emuExtra: twice }), says: /not where the kit writes this unit's result/, kept: false },
+    { why: 'a run cut by its read budget', s: scene(undefined, { onConnected: cut }), says: /read budget stopped the scan of the emulator run/, kept: false, deps: { limits } },
+  ])('never passes with another reason not to: $why', async ({ s, says, kept, deps }) => {
+    const { report, unit, text, before } = await check(s, undefined, { ...(deps === undefined ? {} : { deps }) });
+    expect(before.get(UNIT)).toMatchObject({ outcome: 'error', detail: expect.stringMatching(new RegExp(says.source, 's')) });
+    expect(unit(UNIT)).toMatchObject({ outcome: 'error', findings: [] });
+    expect(report.evaluation.exitCode).toBe(2);
+    expect(report.suppressions.map((f) => f.rule)).toEqual(kept ? ['android/a11y.TouchTargetSizeCheck'] : []);
+    expect(/^SUPPRESS android\/a11y\.TouchTargetSizeCheck /m.test(text)).toBe(kept);
+  });
+
+  const RULE = 'android/a11y.TouchTargetSizeCheck';
+  // test input: three too small targets with one label. One has a name of its own, one shares its name, one has none
+  const TWIN: AtfResult = { ...SMALL, element: 'class:android.view.View#6', elementName: { name: 'row', count: 3 } };
+  const NAMELESS: AtfResult = { ...SMALL, element: 'class:android.view.View#7', elementName: null };
+
+  it('covers the one element it names and nothing else; each other finding says why no exception can name it', async () => {
+    const { report, unit, text } = await check(scene({ a11y: [{ ...SMALL, element: 'class:android.view.View#5' }, TWIN, NAMELESS] }), entry(RULE, '[open-link]'));
+    expect(report.suppressions.map((f) => f.render)).toEqual([expect.objectContaining({ element: 'class:android.view.View#5', exceptable: { name: 'open-link' } })]);
+    expect(unit(UNIT)).toMatchObject({ outcome: 'fail' });
+    expect(unit(UNIT).findings.map((f) => f.render?.element)).toEqual(['class:android.view.View#6', 'class:android.view.View#7']);
+    expect(text).toMatch(/^SUPPRESS android\/a11y\.TouchTargetSizeCheck .*an exception names this element open-link/m);
+    expect(text).toMatch(/^FAIL .*View#6.*no exception can name this element: 3 elements of the screen have the name row/m);
+    expect(text).toMatch(/^FAIL .*View#7.*no exception can name this element: it has no test tag/m);
+  });
+
+  // Seen on an emulator: a test tag is also the printed name, so rows that share one gave findings of one id, and the core
+  // makes such a unit an error that says nothing of the tag
+  // test input: the [place]th element of the screen printed as `row`, as the kit counts them
+  const ROW = (elementPlace: number, over: Partial<AtfResult> = {}): AtfResult => ({ ...SMALL, element: 'row', elementName: { name: 'row', count: Math.max(2, elementPlace) }, elementPlace, ...over });
+  const printed = async (a11y: AtfResult[], rule = RULE) => (await check(scene({ a11y }), entry(rule, '[nothing]'))).before.get(UNIT)!.findings.map((f) => f.render?.element);
+
+  it('elements that share their printed name give findings of their own, numbered, each saying that the name is shared', async () => {
+    const { unit, text, before } = await check(scene({ a11y: [ROW(1), ROW(2), ROW(1, { check: 'SpeakableTextPresentCheck', id: 4 })] }), entry(RULE, '[row]'));
+    expect(before.get(UNIT)!.findings.map((f) => [f.rule, f.render?.element])).toEqual([[RULE, 'row'], [RULE, 'row (2)'], ['android/a11y.SpeakableTextPresentCheck', 'row']]);
+    expect(unit(UNIT)).toMatchObject({ outcome: 'fail' });
+    expect(text.match(/^FAIL .*TouchTargetSizeCheck .*2 elements of the screen have the name row; give each one a Modifier\.testTag of its own/gm)).toHaveLength(2);
+    expect(text).toMatch(/^EXCEPT .*it can't name row: 2 elements of the screen have the name row/m);
+  });
+
+  // review 1 of #212, finding 3: the number was the turn among the failing results, so a baseline moved to another element
+  it("the number of a shared name is the element's place on the screen, whichever of them fail", async () => {
+    expect(await printed([ROW(2)])).toEqual(['row (2)']); // the first one stopped failing
+    expect(await printed([ROW(1, { type: 'INFO' }), ROW(2)])).toEqual(['row (2)']);
+    expect(await printed([ROW(2), ROW(1)])).toEqual(['row (2)', 'row']); // reported in another order
+    expect(await printed([ROW(3, { element: 'window 2: row' })])).toEqual(['window 2: row (3)']);
+    // a screen and its dialog that both hold `row`: the window is in the name already, so each is the first of its own
+    expect(await printed([ROW(1), ROW(1, { element: 'window 2: row' })])).toEqual(['row', 'window 2: row']);
+    // the count is over both windows, so no exception can name either
+    const both = await check(scene({ a11y: [ROW(1), ROW(1, { element: 'window 2: row' })] }), entry(RULE, '[row]'));
+    expect(both.report.suppressions).toEqual([]);
+  });
+
+  // review 1 of #212, finding 6
+  it("a made number is never another element's own name, failing or not", async () => {
+    const literal: AtfResult = { ...SMALL, element: 'row (2)', elementName: { name: 'row (2)', count: 1 }, elementPlace: 1 };
+    expect(await printed([ROW(1), ROW(2), literal])).toEqual(['row', 'row (3)', 'row (2)']);
+    expect(await printed([ROW(2), ROW(3), { ...literal, type: 'INFO' }])).toEqual(['row (3)', 'row (4)']);
+  });
+
+  // review 2 of #212, finding 5: the adapter walked every number up to the place, so one small file could stall the check
+  it('the number for a place is computed, however large the place is', async () => {
+    const own = (n: number): AtfResult => ({ ...SMALL, type: 'INFO', element: `row (${n})`, elementName: { name: `row (${n})`, count: 1 }, elementPlace: 1 });
+    expect(await printed([ROW(2147483647), own(2)])).toEqual(['row (2147483648)']);
+    expect(await printed([ROW(2), ROW(3), ROW(4), own(2), own(3), own(5)])).toEqual(['row (4)', 'row (6)', 'row (7)']);
+  });
+
+  it('two results of one check on one element are one finding with both messages, in either order', async () => {
+    const two = [ROW(2, { message: 'test input: b' }), ROW(2, { message: 'test input: a' })];
+    for (const a11y of [two, [...two].reverse()]) {
+      const { before } = await check(scene({ a11y }), entry(RULE, '[nothing]'));
+      expect(before.get(UNIT)!.findings.map((f) => [f.render?.element, f.message.replace(/^.*?: /, '')])).toEqual([
+        ['row (2)', 'TouchTargetSizeCheck ERROR at row (2): test input: a; ERROR at row (2): test input: b'],
+      ]);
+    }
+  });
+
+  // as on main: without the element's place no number would stay with its element, so none is made
+  it('an older kit, which reports no place, gives shared names no number: the unit stays an error', async () => {
+    const { elementPlace: _, elementName: __, ...old } = ROW(1);
+    const { unit, report } = await check(scene({ a11y: [old, old] }));
+    expect(unit(UNIT)).toMatchObject({ outcome: 'error', detail: expect.stringMatching(/same id/) });
+    expect(report.evaluation.exitCode).toBe(2);
+  });
+
+  it('does not follow a name to another element: a shared name, or one printed by place, covers nothing', async () => {
+    const { report, text } = await check(scene({ a11y: [TWIN, NAMELESS] }), entry(RULE, "[row, 'class:android.view.View#7']"));
+    expect(report.suppressions).toEqual([]);
+    expect(report.findings.filter((f) => f.rule === RULE)).toHaveLength(2);
+    expect(text).toMatch(/^EXCEPT .*class:android\.view\.View#7: it has no test tag/m);
+  });
+
+  it('the result of an older kit has no name to except by; elements: all still covers it', async () => {
+    const { elementName: _, ...old } = SMALL;
+    const named = await check(scene({ a11y: [old] }), entry(RULE, '[ds.button]'));
+    expect(named.report.suppressions).toEqual([]);
+    expect(named.text).toMatch(/^FAIL .*this project's copy of the kit is older than this izzy-ds and reports no test tag; run .* update/m);
+    expect((await check(scene({ a11y: [old] }))).unit(UNIT).outcome).toBe('pass');
+  });
+
+  it("a target izzy-ds judged by its full size at a scrollable edge is ATF's rule, and the same exception covers it", async () => {
+    const cut: AtfResult = { ...SMALL, type: 'NOT_RUN', elementAgainstScrollableEdge: true, elementFullSize: { width: 30, height: 30, cut: true } };
+    const { unit, report } = await check(scene({ a11y: [cut] }), entry(RULE, '[open-link]'));
+    expect(unit(UNIT).outcome).toBe('pass');
+    expect(report.suppressions.map((f) => f.message)).toEqual([expect.stringContaining('full size is 30×30 dp')]);
+  });
+
+  it.each(['android/screenshot-changed', 'android/a11y.ClickableSpanCheck', 'android/a11y.TouchTargetSize'])('an exception for %s is refused with why, and covers nothing', async (rule) => {
+    const changed = { screenshot: { path: `shots/Button/default/${PR_KEY}.png`, roborazzi: robo('changed', 2) } };
+    const { report, text } = await check(scene(undefined, { jvm: { units: having(changed), gallery: galleryOf() } }), entry(rule, 'all'));
+    expect(report.exceptions).toEqual([expect.objectContaining({ status: 'refused' })]);
+    const verdict = androidAdapter.renderedExceptionRules!(rule);
+    expect(text).toContain(verdict.allowed ? 'allowed' : verdict.why);
+    expect(report.suppressions).toEqual([]);
+  });
+
+  // The adapter resolves no dependencies, so nothing of a run comes back later. Results from before this change carry no
+  // `exceptable`, and an exception would match them by their printed name: the day this changes, they need a version.
+  it('no Android rendered result is ever stored', async () => {
+    expect(await androidAdapter.dependencies({} as Parameters<typeof androidAdapter.dependencies>[0], [])).toBeNull();
+  });
+
+  it('a screenshot that differs beside it still fails, in its own unit', async () => {
+    const changed = { screenshot: { path: `shots/Button/default/${PR_KEY}.png`, roborazzi: robo('changed', 2) } };
+    const { unit } = await check(scene(undefined, { jvm: { units: having(changed), gallery: galleryOf() } }));
+    expect([unit(UNIT).outcome, unit(SHOT).outcome, unit(SHOT).findings.map((f) => f.rule)]).toEqual(['pass', 'fail', ['android/screenshot-changed']]);
+  });
+
+  it('another finding beside it still fails the unit', async () => {
+    const { unit } = await check(scene({ a11y: [SMALL, { ...SMALL, check: 'SpeakableTextPresentCheck', id: 4 }] }));
+    expect(unit(UNIT)).toMatchObject({ outcome: 'fail', findings: [{ rule: 'android/a11y.SpeakableTextPresentCheck' }] });
+  });
+
+  it('on a developer\'s machine the unit stays not run, whatever the JVM found', async () => {
+    const { unit, report } = await check({ jvm: { units: having({ a11y: [SMALL] }), gallery: galleryOf() } }, undefined, { env: LOCAL });
+    expect(unit(UNIT)).toMatchObject({ outcome: 'not-run', requires: 'ci-environment' });
+    expect(report.suppressions).toEqual([]);
   });
 });

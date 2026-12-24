@@ -53,6 +53,16 @@ describe('the run plan and report contract', () => {
     expect(report.units.map(({ launches: _l, notes: _n, ...rest }) => rest)).toEqual(older.units);
   });
 
+  it('an audit issue carries its element\'s identifier and how many elements have it; one from an older runner has neither', () => {
+    const issues = runReportSchema.parse(JSON.parse(readFileSync(`${FIXTURES}/run-report.json`, 'utf8'))).units[0]!.issues;
+    expect(issues.map((i) => [i.element, i.identifier, i.identifierCount])).toEqual([['ds.control.chip', undefined, undefined], ['button:test input', '', 0], ['test-input.link', 'test-input.link', 1]]);
+    const older = { version: 1, units: [{ id: 'x', status: 'ran', audits: [], issues: [{ rule: 'ios/a11y-contrast', message: 'm', element: 'button:x' }], snapshot: 'skipped' }] };
+    expect(runReportSchema.parse(older).units[0]!.issues).toEqual(older.units[0]!.issues);
+    for (const bad of [{ identifier: 1 }, { identifierCount: -1 }, { identifierCount: 1.5 }]) {
+      expect(runReportSchema.safeParse({ ...older, units: [{ ...older.units[0], issues: [{ ...older.units[0]!.issues[0], ...bad }] }] }).success, JSON.stringify(bad)).toBe(false);
+    }
+  });
+
   it('runReportSchema is strict: an unknown key, a wrong status, a missing audits list, a launch count or notes of a wrong type does not parse', () => {
     const good = { version: 1, units: [{ id: 'x', status: 'ran', audits: [], issues: [], snapshot: 'skipped', launches: 1, notes: ['test input'] }] };
     expect(runReportSchema.safeParse(good).success).toBe(true);

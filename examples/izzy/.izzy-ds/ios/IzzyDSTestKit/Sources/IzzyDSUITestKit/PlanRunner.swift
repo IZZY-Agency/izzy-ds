@@ -84,7 +84,7 @@ public enum IzzyDSPlanRunner {
                 issue.auditType, elementEnabled: AuditRecorder.isEnabled(issue.element),
                 elementType: AuditRecorder.elementType(issue.element),
                 elementInSystemBar: AuditRecorder.isInSystemBar(issue.element, in: infos)
-            ) ? AuditRecorder.issue(issue) : nil
+            ) ? AuditRecorder.issue(issue, in: infos) : nil
         }
         issues += audit.issues
         if let failure = audit.failure { return failed(failure, issues, audits: audit.audits) }

@@ -11,6 +11,7 @@ import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtFile
 import org.jetbrains.kotlin.psi.KtForExpression
 import org.jetbrains.kotlin.psi.KtFunctionLiteral
+import org.jetbrains.kotlin.psi.KtLabeledExpression
 import org.jetbrains.kotlin.psi.KtLambdaExpression
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
 import org.jetbrains.kotlin.psi.KtNamedDeclaration
@@ -20,7 +21,11 @@ import org.jetbrains.kotlin.psi.KtParenthesizedExpression
 import org.jetbrains.kotlin.psi.KtPrimaryConstructor
 import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.KtQualifiedExpression
+import org.jetbrains.kotlin.psi.KtReturnExpression
 import org.jetbrains.kotlin.psi.KtSafeQualifiedExpression
+import org.jetbrains.kotlin.psi.KtThisExpression
+import org.jetbrains.kotlin.psi.KtValueArgument
+import org.jetbrains.kotlin.psi.KtValueArgumentList
 
 /**
  * What a receiver or qualifier path is, as Kotlin reads it without types:
@@ -65,6 +70,10 @@ internal data class Callee(val name: String, val exact: Boolean, val receiver: P
             simpleName == member && (receiver as? Path.Static)?.names(pkg, owner) == true
         }
 
+    /** True when this is the top-level [declaration], as (package, name): bare, imported or written with its package. */
+    fun isTopLevel(declaration: Pair<String, String>): Boolean =
+        (receiver == null || (receiver is Path.Static && receiver.isPackage)) && names(declaration.first, declaration.second)
+
     /** True when this is not an import or qualifier from a package other than one under [prefix]. */
     fun isUnder(prefix: String): Boolean = !exact || name.startsWith(prefix)
 }
@@ -82,7 +91,7 @@ internal data class Callee(val name: String, val exact: Boolean, val receiver: P
  *    lower-case path with no package in evidence (see [Path.Static]).
  * Bindings are indexed once per file; a lookup compares text ranges, so nothing walks the tree again.
  */
-internal class Names(file: KtFile) {
+internal class Names(private val file: KtFile) {
     /** Explicit, non-star imports by the name they bring into the file (the alias, if any) → their full name. */
     val imports: Map<String, String> = file.importDirectives
         .filter { !it.isAllUnder && it.importedFqName != null }
@@ -159,6 +168,68 @@ internal class Names(file: KtFile) {
     }
 
     /**
+     * The property a qualified read names, walked from the same-file classes or objects [owners] through nested
+     * classes and objects (`Outer.Inner.gap`); a class's companion members are its own (`Theme.edge`). Null when no
+     * segment is a property of the owner it is read on.
+     */
+    fun memberRead(owners: List<KtNamedDeclaration>, segments: List<String>): List<KtProperty>? {
+        var current: List<KtClassOrObject> = owners.filterIsInstance<KtClassOrObject>()
+        for (segment in segments) {
+            val scopes = current.flatMap { owner -> listOf(owner) + owner.companionObjects }
+            val properties = scopes.flatMap { memberIndex(it)[segment].orEmpty() }.filterIsInstance<KtProperty>()
+            if (properties.isNotEmpty()) return properties
+            current = scopes.flatMap { memberIndex(it)[segment].orEmpty() }.filterIsInstance<KtClassOrObject>()
+            if (current.isEmpty()) return null
+        }
+        return null
+    }
+
+    private val memberIndexes = HashMap<KtClassOrObject, Map<String, List<KtNamedDeclaration>>>()
+
+    /** [owner]'s own properties, classes and objects by name, indexed once per class. */
+    private fun memberIndex(owner: KtClassOrObject): Map<String, List<KtNamedDeclaration>> =
+        memberIndexes.getOrPut(owner) {
+            owner.declarations.filter { it is KtProperty || it is KtClassOrObject }
+                .filterIsInstance<KtNamedDeclaration>()
+                .filter { it.name != null }
+                .groupBy { it.name!! }
+        }
+
+    /** Every property and class of the file that is no local, by name, for a name no [binding] in scope explains. */
+    private val members: Map<String, List<KtNamedDeclaration>> by lazy {
+        val byName = HashMap<String, MutableList<KtNamedDeclaration>>()
+        forEachCodeElement(file) { element ->
+            if ((element is KtProperty && !element.isLocal) || element is KtClassOrObject) {
+                (element as KtNamedDeclaration).name?.let { byName.getOrPut(it) { mutableListOf() } += element }
+            }
+        }
+        byName
+    }
+
+    /**
+     * The same-file properties [read] names: `percent` (the one in scope, else an inherited one), `this.percent`, or a
+     * class's or object's (`Theme.percent`). Empty when the file does not declare what it reads.
+     */
+    fun propertiesOf(read: KtExpression): List<KtProperty> {
+        val segments = ArrayList<String>()
+        var root = read
+        while (root is KtQualifiedExpression) {
+            segments.add((root.selectorExpression as? KtNameReferenceExpression)?.getReferencedName() ?: return emptyList())
+            root = root.receiverExpression
+        }
+        if (root is KtNameReferenceExpression) segments.add(root.getReferencedName())
+        else if (root !is KtThisExpression) return emptyList()
+        segments.reverse()
+        val name = segments.firstOrNull() ?: return emptyList()
+        val inScope = binding(name, read)
+        if (segments.size == 1) {
+            return if (inScope != null) listOfNotNull(inScope as? KtProperty) else members[name].orEmpty().filterIsInstance<KtProperty>()
+        }
+        if (inScope != null) return emptyList()
+        return memberRead(members[name].orEmpty().filterIsInstance<KtClassOrObject>(), segments.drop(1)).orEmpty()
+    }
+
+    /**
      * What [expression], a receiver or qualifier, is; walked iteratively, through `.` and `?.`. [upperSelector] is
      * true when the receiver is followed by an upper-case name (the call `a.b.Text(…)`), which a qualified name has.
      */
@@ -210,6 +281,28 @@ internal class Names(file: KtFile) {
         return imports[name]?.let { Callee(it, true, receiver) } ?: Callee(name, false, receiver)
     }
 
+    /** True when [call] is one of [SHAPE_CONSTRUCTORS], under its own name or an import alias. */
+    fun isShapeConstructor(call: KtCallExpression): Boolean {
+        val callee = callee(call) ?: return false
+        return callee.simpleName in SHAPE_CONSTRUCTORS && callee.isTopLevel(SHAPE_PACKAGE to callee.simpleName)
+    }
+
+    /**
+     * The target value of a Compose `animate*AsState(…)` call (`targetValue =` or the first positional argument),
+     * bare, under an import alias or fully qualified.
+     */
+    fun animationTarget(call: KtCallExpression?): KtExpression? {
+        val callee = call?.let(::callee) ?: return null
+        if (!ANIMATE_AS_STATE.matches(callee.simpleName) || !callee.isUnder("$ANIMATION_PACKAGE.")) return null
+        val arguments = call.valueArguments
+        val argument = arguments.firstOrNull { it.getArgumentName()?.asName?.asString() == TARGET_VALUE }
+            ?: arguments.firstOrNull()?.takeIf { it.getArgumentName() == null }
+        return argument?.getArgumentExpression()
+    }
+
+    /** What the state [call] makes holds, when the call shows it: an animation's target or a remembered result. */
+    fun stateContent(call: KtCallExpression?): KtExpression? = animationTarget(call) ?: rememberedResult(call)
+
     /**
      * True when [call] is Compose's `remember` or `derivedStateOf` (bare, aliased or fully qualified, not on a value):
      * its value is its calculation's result ([rememberedResult]).
@@ -224,7 +317,7 @@ internal class Names(file: KtFile) {
     /**
      * The last expression of a remembering [call]'s calculation: the argument named `calculation`, else the trailing
      * lambda, else the last positional lambda. Null when [call] is not remembering or its calculation cannot be read
-     * (a function value, an empty lambda): the value is then opaque. Shared by `DsTokenUse` and `DsRawValue`.
+     * (a function value, an empty lambda, one that [returnsEarly]): the value is then opaque. Shared by `DsTokenUse` and `DsRawValue`.
      */
     fun rememberedResult(call: KtCallExpression?): KtExpression? {
         if (call == null || !isRemembering(call)) return null
@@ -237,7 +330,41 @@ internal class Names(file: KtFile) {
                 ?: arguments.lastOrNull { it.getArgumentName() == null && lambdaIn(it.getArgumentExpression()) != null }
                     ?.let { lambdaIn(it.getArgumentExpression()) }
         }
-        return lambda?.bodyExpression?.statements?.lastOrNull()
+        return lambda?.let(::onlyResult)
+    }
+
+    /** The last expression of [lambda], when that is the only value it can give; null when it [returnsEarly]. */
+    fun onlyResult(lambda: KtLambdaExpression): KtExpression? =
+        if (returnsEarly(lambda)) null else lambda.bodyExpression?.statements?.lastOrNull()
+
+    /** True when a labelled return (`return@with 24.toDp()`) gives [lambda] another value than its last expression. */
+    private fun returnsEarly(lambda: KtLambdaExpression): Boolean = lambda in earlyReturns
+
+    private val earlyReturns: Set<KtLambdaExpression> by lazy {
+        val found = HashSet<KtLambdaExpression>()
+        forEachCodeElement(file) { element ->
+            val label = (element as? KtReturnExpression)?.getLabelName() ?: return@forEachCodeElement
+            generateSequence(element.parent) { it.parent }.filterIsInstance<KtLambdaExpression>()
+                .firstOrNull { label in labelsOf(it) }?.let(found::add)
+        }
+        found
+    }
+
+    /** The labels a lambda answers to: its own (`here@{ … }`) and the name of the function it is passed to. */
+    fun labelsOf(lambda: KtLambdaExpression): Set<String> = buildSet {
+        wrappers(lambda).forEach { (it as? KtLabeledExpression)?.getLabelName()?.let(::add) }
+        calleeName(ownerOf(lambda))?.let(::add)
+    }
+
+    /** The call [lambda] is passed to, in parentheses or under a label too. */
+    fun ownerOf(lambda: KtLambdaExpression): KtCallExpression? {
+        val argument = wrappers(lambda).last().parent as? KtValueArgument ?: return null
+        val owner = argument.parent
+        return (if (owner is KtValueArgumentList) owner.parent else owner) as? KtCallExpression
+    }
+
+    private fun wrappers(lambda: KtLambdaExpression): Sequence<PsiElement> = generateSequence<PsiElement>(lambda) { inner ->
+        inner.parent.takeIf { it is KtParenthesizedExpression || it is KtLabeledExpression }
     }
 
     private fun lambdaIn(expression: KtExpression?): KtLambdaExpression? {

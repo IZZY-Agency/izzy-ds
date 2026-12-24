@@ -19,6 +19,15 @@
         },
         {
           "element" : "button:test input",
+          "identifier" : "",
+          "identifierCount" : 0,
+          "message" : "test input: audit message",
+          "rule" : "ios/a11y-contrast"
+        },
+        {
+          "element" : "test-input.link",
+          "identifier" : "test-input.link",
+          "identifierCount" : 1,
           "message" : "test input: audit message",
           "rule" : "ios/a11y-contrast"
         }

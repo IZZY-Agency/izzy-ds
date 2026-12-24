@@ -411,6 +411,42 @@ private final class FakeSnapshot: NSObject, XCUIElementSnapshot {
     private let contentFrame = CGRect(x: 16, y: 200, width: 20, height: 20)
 }
 
+/// An audit issue says which identifier its element has and how many elements of the tree read after that audit call
+/// have it: a spec's exception can name an element only by one that is its own (review 1 of #206). The trees are shaped
+/// as SwiftUI gave them on iOS 27.0: an identifier on a plain stack lands on each child, and a contrast issue is raised
+/// on the text inside a combined element, which has none.
+@Suite struct AuditIssueIdentifiers {
+    @MainActor private func issue(_ element: FakeSnapshot?, in children: [FakeSnapshot]) -> IzzyDSUITestKit.Issue {
+        auditIssue(.contrast, message: "test input", element: element, in: elementInfos(FakeSnapshot(.application, size: 400, children)))
+    }
+
+    @Test @MainActor func anIdentifierOfItsOwnIsCountedOnce() {
+        let link = FakeSnapshot(.link, id: "test-input.link", label: "Open")
+        #expect(issue(link, in: [FakeSnapshot(.other, [link]), FakeSnapshot(.link, id: "test-input.other", label: "Open")])
+            == IzzyDSUITestKit.Issue(rule: "ios/a11y-contrast", message: "test input", element: "test-input.link", identifier: "test-input.link", identifierCount: 1))
+    }
+
+    @Test @MainActor func twoButtonsOfOneLabelHaveNone() {
+        let one = FakeSnapshot(.button, label: "Open"), two = FakeSnapshot(.button, label: "Open", at: CGPoint(x: 0, y: 50))
+        for button in [one, two] {
+            #expect(issue(button, in: [one, two])
+                == IzzyDSUITestKit.Issue(rule: "ios/a11y-contrast", message: "test input", element: "button:Open", identifier: "", identifierCount: 0))
+        }
+    }
+
+    @Test @MainActor func aSharedOneIsCountedOnEveryElementAlsoNested() {
+        let inner = FakeSnapshot(.staticText, id: "test-input.card", label: "a")
+        let outer = FakeSnapshot(.other, id: "test-input.card", [inner, FakeSnapshot(.staticText, id: "test-input.card", label: "b")])
+        #expect(issue(inner, in: [outer]).identifierCount == 3)
+    }
+
+    @Test @MainActor func anElementOrATreeThatCouldNotBeReadProvesNothing() {
+        #expect(issue(nil, in: []) == IzzyDSUITestKit.Issue(rule: "ios/a11y-contrast", message: "test input", element: "", identifier: "", identifierCount: 0))
+        let link = FakeSnapshot(.link, id: "test-input.link")
+        #expect(auditIssue(.contrast, message: "test input", element: link, in: []).identifierCount == 0)
+    }
+}
+
 @Suite struct AuditRuleNames {
     @Test func namesEveryDocumentedAuditType() {
         #expect(auditRuleName(.contrast) == "ios/a11y-contrast")

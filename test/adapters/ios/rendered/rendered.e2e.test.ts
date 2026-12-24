@@ -1,6 +1,8 @@
 // The rendered stage for real, at the `pr` tier: the example's generated DSTokens package (examples/izzy), the test
 // kit's sample app (native/ios/IzzyDSTestKit/Tests/SampleApp, a test input) as the app, the kit's runner, the real Swift
-// checker, and the pinned simulator (iPhone 17, iOS 27.0), which must exist; nothing creates one.
+// checker, and the pinned simulator (iPhone 17, iOS 27.0): nothing creates one, and a Mac without it skips the suite. It
+// runs inside runCheck, with a spec for the sample states that holds two reasoned exceptions (test inputs, issue #173):
+// `units` is what the stage answered, before any exception, and `report` what the check made of it.
 // Mac only, on request: IZZY_DS_IOS_E2E=1, DEVELOPER_DIR naming Xcode 27.0, and the checker as in source.e2e.test.ts
 // (native-dist/ios/izzy-ds-swift-check, else IZZY_DS_IOS_CHECKER). The units and each spawn's exit always go to a file:
 // IZZY_DS_IOS_E2E_OUT when set, else one in the system temp folder named by the run's time; a failing case prints its path,
@@ -11,25 +13,94 @@ import path from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { defaultIosDeps, type IosDeps } from '../../../../src/adapters/ios/deps.js';
 import type { Exec } from '../../../../src/adapters/ios/exec.js';
-import { PUBLISHED_DIR, RUNS_DIR, runIosRendered } from '../../../../src/adapters/ios/rendered/run-rendered.js';
-import { findSimulator } from '../../../../src/adapters/ios/rendered/simulator.js';
+import { createIosAdapter } from '../../../../src/adapters/ios/index.js';
+import { PUBLISHED_DIR, RUNS_DIR } from '../../../../src/adapters/ios/rendered/run-rendered.js';
 import { CHECKER_BIN, toolEnv } from '../../../../src/adapters/ios/toolchain.js';
 import { iosTokenOutput } from '../../../../src/adapters/ios/tokens/output.js';
+import { formatHuman } from '../../../../src/check/format.js';
+import type { CheckReport } from '../../../../src/check/report.js';
+import { runCheck } from '../../../../src/check/run.js';
 import { sha256 } from '../../../../src/core/safe-fs.js';
 import type { CheckUnitResult } from '../../../../src/core/types.js';
 import { loadTokenSource } from '../../../../src/tokens/resolve.js';
+import { simulatorOrSkip } from '../../../helpers/ios-simulator.js';
 import { canRun } from '../../../helpers/mac-only.js';
 import { removeFileTemps, tempDir } from '../../../helpers/temp.js';
-import { CHECKER, ctx, RULES } from '../source/support.js';
+import { CHECKER, RULES } from '../source/support.js';
 import { config } from '../tokens/sets.js';
 
 const E2E = process.env.IZZY_DS_IOS_E2E === '1';
 const checkerSource = existsSync(CHECKER_BIN) ? path.resolve(CHECKER_BIN) : process.env.IZZY_DS_IOS_CHECKER;
 const ready = canRun(E2E && process.platform === 'darwin' && checkerSource !== undefined && existsSync(checkerSource), `there is no checker (${CHECKER_BIN} or IZZY_DS_IOS_CHECKER)`);
 if (E2E && !ready) console.warn('rendered.e2e: skipped, no checker binary (build one and set IZZY_DS_IOS_CHECKER)');
+const base = defaultIosDeps();
+// looked up before the suite's setup: without the device the suite is skipped, saying which one
+const sim = ready ? await simulatorOrSkip('rendered.e2e', 'iPhone 17', 'iOS 27.0', toolEnv(base.env.DEVELOPER_DIR ?? base.defaultDeveloperDir, base.env), base.exec) : null;
 const MINUTES = 60_000;
 const KIT = 'kit/IzzyDSTestKit';
 const SAMPLE = `${KIT}/Tests/SampleApp`;
+// A spec for the sample app's states, with two exceptions of findings those states have on purpose (test inputs): the
+// low-contrast texts, by their accessibility identifiers, in light at the default text size, left to right, in English;
+// and the bar item without a description, there too. The first also lists the printed name of a text without an identifier,
+// the twin of an excepted one: an exception can't name it (review 1 of #206).
+const LIGHT = 'izzy,light,ltr,default,en';
+const LOW = ['test-input.low-contrast', 'test-input.contact'];
+const TWIN = 'staticText:test input: low contrast';
+const NO_ID = 'it has no accessibilityIdentifier; give it one that no other element of the screen has';
+const REASON = 'IZZY (2026-12-24): test input, the sample app draws this on purpose';
+const EVIDENCE = 'https://github.com/IZZY-Agency/izzy-ds/issues/173';
+const SPEC = 'specs/components/sample.md';
+const exceptionOf = (rule: string, states: string, elements: string) => `  - platform: ios
+    rule: ${rule}
+    states: [${states}]
+    configurations: ['${LIGHT}']
+    elements: ${elements}
+    reason: '${REASON}'
+    evidence: ['${EVIDENCE}']
+`;
+const SAMPLE_SPEC = `---
+spec: izzy-ds/component@1
+name: Sample
+status: stable
+platforms: [ios]
+tokens: { ios: [] }
+states: [passing, failing, type-sizes, direction, two-canvases, bar]
+a11y: { role: button, min-target: { ios: 44pt } }
+i18n: { expansion: 0%, rtl: none }
+implementations: { ios: ${SAMPLE}/Sources/IzzyDSSampleApp.swift }
+rendered-exceptions:
+${exceptionOf('ios/a11y-contrast', 'failing, bar', `['${[...LOW, TWIN].join("', '")}']`)}${exceptionOf('ios/a11y-sufficient-element-description', 'bar', 'all')}---
+
+# Sample
+
+## Purpose
+
+Test input: the states of the test kit's sample app.
+
+## Anatomy
+
+Test input.
+
+## Variants and states
+
+- `+"`passing`, `failing`, `type-sizes`, `direction`, `two-canvases`, `bar`"+`: test inputs.
+
+## Accessibility
+
+Test input.
+
+## Internationalisation
+
+Test input.
+
+## Platform mapping
+
+Test input.
+
+## Do's and don'ts
+
+Test input.
+`;
 const SKIP = new Set(['.build', '.swiftpm', 'xcuserdata']);
 // Bytes under `dir` (files only, links not followed): how large the stage's cache folders get after one run.
 // What a unit said, for an assertion's message.
@@ -41,13 +112,12 @@ const sizeOf = (dir: string): number => (existsSync(dir) ? readdirSync(dir, { wi
   return n + (e.isDirectory() ? sizeOf(p) : e.isFile() ? lstatSync(p).size : 0);
 }, 0) : 0);
 
-describe.runIf(ready)('runIosRendered on the pinned simulator (pr tier)', () => {
+describe.runIf(sim !== null)('the rendered stage on the pinned simulator (pr tier)', () => {
   let root: string;
   let deps: IosDeps;
   const spawns: { file: string; args: string[]; code?: number | null; signal?: string | null }[] = [];
   let units: CheckUnitResult[];
-  let bootedBefore: boolean;
-  let udid: string;
+  let report: CheckReport;
   const outFile = process.env.IZZY_DS_IOS_E2E_OUT || path.join(tmpdir(), `izzy-ds-ios-e2e-units-${new Date().toISOString().replace(/[:.]/g, '-')}.json`);
   const told = () => console.error(`rendered.e2e: the units and each spawn's exit are in ${outFile}`);
   beforeEach(({ onTestFailed }) => onTestFailed(told));
@@ -66,7 +136,6 @@ describe.runIf(ready)('runIosRendered on the pinned simulator (pr tier)', () => 
     cpSync('native/ios/rules.json', path.join(pkg, RULES));
     const digest = (rel: string) => sha256(readFileSync(path.join(pkg, rel)));
     writeFileSync(path.join(pkg, 'native-dist/manifest.json'), JSON.stringify({ version: 1, files: { [CHECKER]: digest(CHECKER), [RULES]: digest(RULES) } }));
-    const base = defaultIosDeps();
     // each spawn's exit is recorded too: what a tool really ends with is what a pass is judged on (review D01)
     const exec: Exec = async (file, args, opts) => {
       const s: (typeof spawns)[number] = { file, args: [...args] };
@@ -77,27 +146,43 @@ describe.runIf(ready)('runIosRendered on the pinned simulator (pr tier)', () => 
       return r;
     };
     deps = { ...base, exec, pkgRoot: pkg };
-    const env = toolEnv(deps.env.DEVELOPER_DIR ?? deps.defaultDeveloperDir, deps.env);
-    const sim = await findSimulator('iPhone 17', 'iOS 27.0', env, base.exec);
-    udid = sim.udid;
-    bootedBefore = sim.state === 'Booted';
-    const c = ctx(root, {
-      tier: 'pr', locales: ['en'], source: [`${SAMPLE}/Sources/**/*.swift`],
-      options: {
-        project: `${SAMPLE}/IzzyDSSample.xcodeproj`, scheme: 'IzzyDSSample', appTarget: 'IzzyDSSample', bundleId: 'agency.izzy.izzy-ds.testkit-sample',
-        testKit: KIT, snapshots: 'snapshots',
-      },
-    });
+    const put = (rel: string, text: string) => {
+      mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
+      writeFileSync(path.join(root, rel), text);
+    };
+    put('.izzy-ds/config.json', JSON.stringify({
+      version: 1, role: 'both', prefix: 'izzy', sourceLocale: 'en', locales: ['en'], a11yLevel: 'AA', core: { level: 'observe' }, outputs: ['ios'],
+      platforms: { ios: {
+        level: 'strict', source: [`${SAMPLE}/Sources/**/*.swift`],
+        options: {
+          project: `${SAMPLE}/IzzyDSSample.xcodeproj`, scheme: 'IzzyDSSample', appTarget: 'IzzyDSSample', bundleId: 'agency.izzy.izzy-ds.testkit-sample',
+          testKit: KIT, snapshots: 'snapshots', catalogBuilds: [{ scheme: 'IzzyDSSample', destination: 'generic/platform=iOS Simulator' }],
+        },
+      } },
+    }));
+    put('tokens-dist/registry.json', readFileSync('examples/izzy/tokens-dist/registry.json', 'utf8'));
+    put(SPEC, SAMPLE_SPEC);
+    const real = createIosAdapter(() => deps);
+    // no tool versions: the check would ask for SwiftLint, a download, which only the source stage runs
+    const adapter: typeof real = { ...real, toolVersions: async () => ({}), run: async (c, stage) => {
+      const said = await real.run(c, stage);
+      units = said;
+      return said;
+    } };
     let thrown: unknown;
     try {
-      units = await runIosRendered(c, deps);
+      report = await runCheck(
+        { root, tier: 'pr', scope: { all: true }, stages: ['rendered'], platforms: ['ios'] },
+        { readOnly: true, builds: true, env: deps.env, deps: { adapters: [adapter], coreChecks: [] } },
+      );
+      if (units === undefined) throw new Error(`the check never ran the rendered stage:\n${formatHuman(report)}`);
     } catch (err) {
       thrown = err;
       throw err;
     } finally {
       const cacheMiB = Object.fromEntries(['DerivedData', 'RunnerDerivedData', 'TokensDerivedData'].map((d) => [d, Math.round(sizeOf(path.join(root, '.izzy-ds/cache/ios', d)) / 2 ** 20)]));
       writeFileSync(outFile, `${JSON.stringify({
-        cacheMiB, ...(thrown === undefined ? {} : { thrown: String(thrown) }), units, spawns: spawns.map((s) => [path.basename(s.file), ...s.args.slice(0, 3), `exit ${s.code} ${s.signal}`]),
+        cacheMiB, ...(thrown === undefined ? {} : { thrown: String(thrown) }), units, ...(report === undefined ? {} : { text: formatHuman(report).split('\n'), exceptions: report.exceptions }), spawns: spawns.map((s) => [path.basename(s.file), ...s.args.slice(0, 3), `exit ${s.code} ${s.signal}`]),
       }, null, 2)}\n`);
       if (thrown !== undefined) told();
     }
@@ -106,7 +191,6 @@ describe.runIf(ready)('runIosRendered on the pinned simulator (pr tier)', () => 
   afterAll(() => removeFileTemps(), 10 * MINUTES);
 
   const unit = (id: string) => units.find((u) => u.unit === id);
-  const LIGHT = 'izzy,light,ltr,default,en';
 
   it('answers every planned unit: the six sample states × nine configs, two units each, plus the tokens test', () => {
     const rendered = units.filter((u) => u.unit.startsWith('ios:rendered:Sample/'));
@@ -136,8 +220,39 @@ describe.runIf(ready)('runIosRendered on the pinned simulator (pr tier)', () => 
     expect(rules, about(u)).not.toContain('ios/target-size');
     expect(rules, about(u)).not.toContain('ios/a11y-dynamic-type');
     const contrast = u.findings.filter((f) => f.rule === 'ios/a11y-contrast');
-    expect(contrast.map((f) => f.render?.element), about(u)).toEqual(['button:test input: CONTACT US']);
+    expect(contrast.map((f) => f.render?.element), about(u)).toEqual(['test-input.contact']);
     expect(rules, about(u)).toContain('ios/a11y-sufficient-element-description');
+  });
+
+  // issue #173, end to end: the check's own verdict on the same units
+  const judged = (state: string, config = LIGHT) => report.results.find((u) => u.unit === `ios:rendered:Sample/${state}@${config}`);
+  const at = (f: { render?: { state: string; config: { brand: string; appearance: string; direction: string; textSize: string; locale: string } } }) =>
+    `${f.render!.state}@${Object.values({ b: f.render!.config.brand, a: f.render!.config.appearance, d: f.render!.config.direction, s: f.render!.config.textSize, l: f.render!.config.locale }).join(',')}`;
+
+  it('an excepted contrast finding is suppressed with its reason; the target size beside it still fails the unit', () => {
+    const contrast = report.suppressions.filter((f) => f.rule === 'ios/a11y-contrast');
+    expect(contrast.map((f) => [at(f), f.render?.element]).sort()).toEqual([[`bar@${LIGHT}`, LOW[1]], [`failing@${LIGHT}`, LOW[0]]]);
+    for (const f of contrast) {
+      expect(f.suppression).toEqual({ marker: `rendered-exceptions[0] in ${SPEC}`, reason: REASON, exception: { file: SPEC, index: 0, evidence: [EVIDENCE] } });
+    }
+    expect(judged('failing')?.outcome, about(judged('failing'))).toBe('fail');
+    const left = judged('failing')!.findings;
+    expect(new Set(left.map((f) => f.rule))).toEqual(new Set(['ios/target-size', 'ios/a11y-contrast']));
+    // the text of the same label beside it has no identifier: its finding fails, though the exception lists the name it prints
+    expect(left.filter((f) => f.rule === 'ios/a11y-contrast').map((f) => f.render)).toEqual([expect.objectContaining({ element: TWIN, exceptable: { refused: NO_ID } })]);
+    expect(contrast.map((f) => f.render?.exceptable)).toEqual(expect.arrayContaining(LOW.map((name) => ({ name }))));
+    // the same text in a configuration the exception does not name fails as before
+    expect(report.findings.filter((f) => f.rule === 'ios/a11y-contrast' && f.render?.element === LOW[0]).map(at)).not.toEqual([]);
+  });
+
+  it('a unit whose every finding is excepted passes, and its missing snapshot still fails beside it', () => {
+    expect(judged('bar')?.outcome, about(judged('bar'))).toBe('pass');
+    expect(judged('bar', `${LIGHT}#snapshot`)?.findings.map((f) => f.rule)).toEqual(['ios/snapshot-missing']);
+    expect(report.exceptions.map((e) => [e.rule, e.status, e.unmatchedStates])).toEqual([['ios/a11y-contrast', 'matched', []], ['ios/a11y-sufficient-element-description', 'matched', []]]);
+    const text = formatHuman(report);
+    expect(text).toMatch(/^SUPPRESS ios\/a11y-contrast +ios Sample\/failing @izzy,light,ltr,default,en test-input\.low-contrast .*\(exception rendered-exceptions\[0\] in specs\/components\/sample\.md; evidence https:/m);
+    expect(text).toContain(`${TWIN}  Contrast failed  (no exception can name this element: ${NO_ID})`);
+    expect(text).toContain(`it can't name ${TWIN}: ${NO_ID}`);
   });
 
   it('the state with two canvases is an error, never a pass', () => {
@@ -163,7 +278,7 @@ describe.runIf(ready)('runIosRendered on the pinned simulator (pr tier)', () => 
 
   it('shut down the simulator only if this run booted it', () => {
     const shut = spawns.filter((s) => s.args[0] === 'simctl' && s.args[1] === 'shutdown');
-    expect(shut.map((s) => s.args[2])).toEqual(bootedBefore ? [] : [udid]);
+    expect(shut.map((s) => s.args[2])).toEqual(sim!.state === 'Booted' ? [] : [sim!.udid]);
   });
 
   it('removed its result bundle', () => {
