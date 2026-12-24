@@ -416,12 +416,23 @@ describe("ci.yml's android-native job", () => {
       'node scripts/write-native-manifest.mjs',
       'node scripts/write-native-manifest.mjs --check',
       'IZZY_DS_ANDROID_E2E=1 IZZY_DS_ANDROID_PAYLOAD=1 npx vitest run test/scripts/build-native-android.e2e.test.ts',
-      SLOW, // before the first build with a Gradle daemon: gradle.slow watches a Kotlin compiler daemon that its own build must start
+      SLOW,
       'native/android/gradlew -p native/android check',
       'node dist/cli/index.js tools fetch android --all',
       'IZZY_DS_REQUIRE_ANDROID_TOOLS=1 npx vitest run test/adapters/android/detekt.real.test.ts test/adapters/android/source.real.test.ts',
       'IZZY_DS_ANDROID_INTEGRATION=1 IZZY_DS_ANDROID_PAYLOAD=1 npx vitest run test/integration/android',
     ]);
+  });
+
+  // Issue #205: a Gradle daemon keeps a Kotlin compiler daemon beside it, which would serve the build of gradle.slow, and that
+  // test watches for one its own build starts. build-native-android.mjs runs Gradle with --no-daemon.
+  it('runs the two slow suites before any command that leaves a Gradle daemon', () => {
+    const all = runs(native);
+    const leaves = all.findIndex((r) => r.includes('gradlew') && !r.includes('--no-daemon'));
+    expect(all).toContain(SLOW);
+    expect(leaves).toBeGreaterThan(-1);
+    expect(all.indexOf(SLOW)).toBeLessThan(leaves);
+    expect(readFileSync('scripts/build-native-android.mjs', 'utf8')).toMatch(/^ *run\(.*'gradlew'\).*'--no-daemon'\]/m);
   });
 
   it("has no condition but the save's, and nothing that may fail, on the job or a step", () => {
