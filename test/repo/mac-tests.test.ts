@@ -74,6 +74,7 @@ const NAMES_THE_PLATFORM: Record<string, string[]> = {
     'test/adapters/ios/catalog/gate.test.ts',
     'test/adapters/ios/install/entry.test.ts',
     'test/adapters/ios/install/steps.test.ts',
+    'test/adapters/ios/rendered/run-rendered.test.ts',
     'test/adapters/ios/source/check-edit.test.ts',
     'test/adapters/ios/source/support.ts',
     'test/adapters/ios/toolchain.test.ts',
