@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { readSummary, summaryProblem, withResultBundle } from '../../../../src/adapters/ios/rendered/result-bundle.js';
+import { readSummary, runPlanTestProblem, summaryProblem, withResultBundle } from '../../../../src/adapters/ios/rendered/result-bundle.js';
 import { bootIfNeeded, findSimulator, shutdownSimulator } from '../../../../src/adapters/ios/rendered/simulator.js';
 import { IosToolError } from '../../../../src/adapters/ios/toolchain.js';
 import { simulatorOrSkip } from '../../../helpers/ios-simulator.js';
@@ -183,6 +183,33 @@ describe('withResultBundle (the one write outside the repository)', () => {
       const { [key]: _gone, ...rest } = passed;
       expect(await readSummary('/b', ENV, fakeExec(() => done(0, JSON.stringify(rest))).exec)).toHaveProperty('problem');
     }
+  });
+});
+
+// review 1 of #206, finding 2; both lists are recorded (fixtures/README.md)
+describe('runPlanTestProblem', () => {
+  const PASSED = readFileSync('test/adapters/ios/rendered/fixtures/xcresult-tests-passed.json', 'utf8');
+  const SKIPPED = readFileSync('test/adapters/ios/rendered/fixtures/xcresult-tests-skipped-beside-a-pass.json', 'utf8');
+  const problem = (stdout: string) => runPlanTestProblem('/test-input/result.xcresult', ENV, fakeExec(() => done(0, stdout)).exec);
+
+  it('null when the run-plan test passed; it asks the bundle for its tests', async () => {
+    const { exec, calls } = fakeExec(() => done(0, PASSED));
+    expect(await runPlanTestProblem('/test-input/result.xcresult', ENV, exec)).toBeNull();
+    expect(calls.map((c) => c.args)).toEqual([['xcresulttool', 'get', 'test-results', 'tests', '--path', '/test-input/result.xcresult', '--compact']]);
+  });
+
+  it('says how it ended when it did not pass, also when it passed only in another configuration', async () => {
+    expect(await problem(SKIPPED)).toBe('the runner\'s own test RunPlanUITests/testRunPlan() was not passed: Skipped');
+    // test input: the two lists as one, as a test plan with two configurations nests them
+    const both = { ...JSON.parse(PASSED), testNodes: [...(JSON.parse(PASSED) as { testNodes: unknown[] }).testNodes, ...(JSON.parse(SKIPPED) as { testNodes: unknown[] }).testNodes] } as unknown;
+    expect(await problem(JSON.stringify(both))).toMatch(/was not passed: Skipped/);
+    expect(await problem(PASSED.replace('"nodeType":"Test Case","result":"Passed"', '"nodeType":"Test Case"'))).toMatch(/was not passed: no result/);
+  });
+
+  it('says so when the bundle has no such test, or its list can\'t be read', async () => {
+    expect(await problem('{"testNodes":[]}')).toBe('it holds no RunPlanUITests/testRunPlan(), the test that runs the plan');
+    expect(await problem('not json')).toMatch(/a test list izzy-ds can't read/);
+    expect(await runPlanTestProblem('/b', ENV, fakeExec(() => done(1, '', 'boom')).exec)).toBe('xcrun xcresulttool exited 1: boom');
   });
 });
 

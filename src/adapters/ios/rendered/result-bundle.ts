@@ -3,7 +3,9 @@
 // temp folder, and the folder is removed in `finally`, whatever the runner did.
 //
 // The bundle is evidence, not decoration (review D02, D04; review 2 F01, F02): a pass needs this invocation's summary to
-// say the run passed, with at least one passed test and none failed, and to name only the device this run selected.
+// say the run passed, with at least one passed test and none failed, and to name only the device this run selected. The
+// runner's bundle must also show that the test which runs the plan passed itself: a summary says `Passed` for a run in
+// which that test skipped and another passed (review 1 of #206).
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -13,7 +15,7 @@ import { failureText, type Own } from '../tool-output.js';
 import { XCRUN } from './simulator.js';
 import { errorText, succeeded } from './tool.js';
 
-const SUMMARY_TIMEOUT_MS = 120_000;
+const READ_TIMEOUT_MS = 120_000;
 
 export async function withResultBundle<T>(fn: (bundlePath: string) => Promise<T>): Promise<T> {
   const dir = await mkdtemp(path.join(tmpdir(), 'izzy-ds-ios-run-'));
@@ -38,18 +40,23 @@ const summarySchema = z.object({
 
 export interface Summary { result: string; totalTestCount: number; passed: number; failed: number; skipped: number; failures: string[]; deviceIds: string[] }
 
-/** The bundle's summary as xcresulttool prints it, or why it can't be read. */
-export async function readSummary(bundlePath: string, env: Record<string, string>, exec: Exec): Promise<{ json: string; summary: Summary } | { problem: string }> {
+/** What `xcresulttool get test-results <what>` prints of the bundle, or why it can't be read. */
+async function testResults(what: 'summary' | 'tests', bundlePath: string, env: Record<string, string>, exec: Exec): Promise<{ stdout: string } | { problem: string }> {
   let r;
   try {
-    r = await exec(XCRUN, ['xcresulttool', 'get', 'test-results', 'summary', '--path', bundlePath, '--compact'], { cwd: '/', env, timeoutMs: SUMMARY_TIMEOUT_MS });
+    r = await exec(XCRUN, ['xcresulttool', 'get', 'test-results', what, '--path', bundlePath, '--compact'], { cwd: '/', env, timeoutMs: READ_TIMEOUT_MS });
   } catch (err) {
     return { problem: `xcrun xcresulttool could not run: ${errorText(err)}` };
   }
-  if (!succeeded(r)) {
-    const how = r.timedOut ? 'timed out' : r.overflowed ? 'printed more output than izzy-ds keeps' : r.signal !== null ? `was ended by ${r.signal}` : `exited ${r.code}`;
-    return { problem: `xcrun xcresulttool ${how}${r.stderr.trim() === '' ? '' : `: ${r.stderr.trim().split('\n').slice(-2).join(' ')}`}` };
-  }
+  if (succeeded(r)) return { stdout: r.stdout };
+  const how = r.timedOut ? 'timed out' : r.overflowed ? 'printed more output than izzy-ds keeps' : r.signal !== null ? `was ended by ${r.signal}` : `exited ${r.code}`;
+  return { problem: `xcrun xcresulttool ${how}${r.stderr.trim() === '' ? '' : `: ${r.stderr.trim().split('\n').slice(-2).join(' ')}`}` };
+}
+
+/** The bundle's summary as xcresulttool prints it, or why it can't be read. */
+export async function readSummary(bundlePath: string, env: Record<string, string>, exec: Exec): Promise<{ json: string; summary: Summary } | { problem: string }> {
+  const r = await testResults('summary', bundlePath, env, exec);
+  if ('problem' in r) return r;
   let parsed: z.infer<typeof summarySchema>;
   try {
     parsed = summarySchema.parse(JSON.parse(r.stdout));
@@ -76,4 +83,30 @@ export function summaryProblem(s: Summary, udid: string, own: Own): string | nul
   if (s.failed > 0) return `the result bundle says Passed but counts ${s.failed} failed`;
   if (s.failures.length > 0) return `the result bundle lists a failure the report does not explain: ${failureText(s.failures[0]!, own)}`;
   return null;
+}
+
+// `xcresulttool get test-results tests`, the same schema: the test plan's tree, of which only the test cases matter here.
+interface TestNode { nodeType: string; nodeIdentifier?: string | undefined; result?: string | undefined; children?: TestNode[] | undefined }
+const testNode: z.ZodType<TestNode> = z.lazy(() => z.object({
+  nodeType: z.string(), nodeIdentifier: z.string().optional(), result: z.string().optional(), children: z.array(testNode).optional(),
+}));
+const testsSchema = z.object({ testNodes: z.array(testNode) });
+// The one test of the runner's project that runs the plan and writes the report (Runner/UITests/RunPlanUITests.swift).
+const RUN_PLAN_TEST = 'RunPlanUITests/testRunPlan()';
+
+/** Why the runner's bundle does not show that the test which runs the plan passed; null when it does. */
+export async function runPlanTestProblem(bundlePath: string, env: Record<string, string>, exec: Exec): Promise<string | null> {
+  const r = await testResults('tests', bundlePath, env, exec);
+  if ('problem' in r) return r.problem;
+  let nodes: TestNode[];
+  try {
+    nodes = testsSchema.parse(JSON.parse(r.stdout)).testNodes;
+  } catch {
+    return 'xcrun xcresulttool printed a test list izzy-ds can\'t read (not the schema 0.4.0 shape)';
+  }
+  const all = (of: TestNode[]): TestNode[] => of.flatMap((n) => [n, ...all(n.children ?? [])]);
+  const runs = all(nodes).filter((n) => n.nodeType === 'Test Case' && n.nodeIdentifier === RUN_PLAN_TEST);
+  if (runs.length === 0) return `it holds no ${RUN_PLAN_TEST}, the test that runs the plan`;
+  const other = runs.find((n) => n.result !== 'Passed'); // one per configuration of a test plan
+  return other === undefined ? null : `the runner's own test ${RUN_PLAN_TEST} was not passed: ${other.result ?? 'no result'}`;
 }

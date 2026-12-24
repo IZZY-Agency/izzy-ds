@@ -30,6 +30,10 @@ const UDID = '00000000-0000-4000-8000-000000000007';
 const FAILED_SUMMARY = readFileSync('test/adapters/ios/rendered/fixtures/xcresult-summary-failed.json', 'utf8');
 const PASSED_SUMMARY = readFileSync('test/adapters/ios/rendered/fixtures/xcresult-summary-passed.json', 'utf8');
 const TOKENS_SUMMARY = readFileSync('test/adapters/ios/rendered/fixtures/xcresult-summary-dstokens-passed.json', 'utf8');
+const PASSED_TESTS = readFileSync('test/adapters/ios/rendered/fixtures/xcresult-tests-passed.json', 'utf8');
+// one real run of a changed runner: its run-plan test skipped itself after writing the report, another test passed, exit 0
+const SKIPPED_SUMMARY = readFileSync('test/adapters/ios/rendered/fixtures/xcresult-summary-skipped-beside-a-pass.json', 'utf8');
+const SKIPPED_TESTS = readFileSync('test/adapters/ios/rendered/fixtures/xcresult-tests-skipped-beside-a-pass.json', 'utf8');
 const FIRST_FAILURE = (JSON.parse(FAILED_SUMMARY) as { testFailures: { failureText: string }[] }).testFailures[0]!.failureText;
 const ALL7 = ['contrast', 'element-detection', 'hit-region', 'sufficient-element-description', 'dynamic-type', 'text-clipped', 'trait'];
 const BUNDLE = 'agency.izzy.test';
@@ -53,7 +57,7 @@ const BUTTON = { name: 'Button', kind: 'component', platforms: ['ios'], states: 
 interface Setup {
   tier?: Tier; scope?: CheckScope; specs?: Spec[]; gallery?: Gallery[]; state?: 'Shutdown' | 'Booted'; xcode?: string;
   env?: Record<string, string>; consumer?: boolean; brand?: string; options?: Partial<IosOptions>; appearances?: string[];
-  runner?: (plan: RunPlan, call: Call) => ExecResult | Promise<ExecResult>; tokens?: () => ExecResult; summary?: () => ExecResult; tokensSummary?: () => ExecResult;
+  runner?: (plan: RunPlan, call: Call) => ExecResult | Promise<ExecResult>; tokens?: () => ExecResult; summary?: () => ExecResult; tests?: () => ExecResult; tokensSummary?: () => ExecResult;
   plutil?: Record<string, string>; noRunner?: boolean;
   settings?: (root: string) => unknown; // what `xcodebuild -showBuildSettings -json` prints (test input)
 }
@@ -132,6 +136,7 @@ async function setup(s: Setup = {}) {
       return (s.runner ?? cleanRunner)(plan, calls.at(-1)!);
     }
     if (cmd === 'xcrun xcresulttool get' && tokenBundles.has(args[args.indexOf('--path') + 1]!)) return s.tokensSummary?.() ?? done(0, TOKENS_SUMMARY);
+    if (cmd === 'xcrun xcresulttool get' && args[3] === 'tests') return s.tests?.() ?? done(0, PASSED_TESTS);
     if (cmd === 'xcrun xcresulttool get') return s.summary?.() ?? done(0, PASSED_SUMMARY);
     throw new Error(`unexpected spawn: ${file} ${args.join(' ')}`);
   });
@@ -175,7 +180,7 @@ describe('runIosRendered', () => {
     const r = await t.run();
     expect(kinds(t.calls)).toEqual([
       'checker check', 'xcrun simctl list', 'xcrun simctl boot', 'xcrun simctl bootstatus', 'app build', 'app settings', 'plutil',
-      'xcrun simctl install', 'tokens test', 'xcrun xcresulttool get', 'runner test', 'xcrun xcresulttool get', 'xcrun simctl shutdown',
+      'xcrun simctl install', 'tokens test', 'xcrun xcresulttool get', 'runner test', 'xcrun xcresulttool get', 'xcrun xcresulttool get', 'xcrun simctl shutdown',
     ]);
     expect(t.calls.find((c) => c.args[1] === 'install')!.args).toEqual(['simctl', 'install', UDID, path.join(await realRoot(t.root), PRODUCTS, 'App.app')]);
     expect(t.calls.at(-1)!.args).toEqual(['simctl', 'shutdown', UDID]);
@@ -198,7 +203,7 @@ describe('runIosRendered', () => {
     const t = await setup({ state: 'Booted' });
     await t.run();
     expect(kinds(t.calls)).toEqual([
-      'checker check', 'xcrun simctl list', 'app build', 'app settings', 'plutil', 'xcrun simctl install', 'tokens test', 'xcrun xcresulttool get', 'runner test', 'xcrun xcresulttool get',
+      'checker check', 'xcrun simctl list', 'app build', 'app settings', 'plutil', 'xcrun simctl install', 'tokens test', 'xcrun xcresulttool get', 'runner test', 'xcrun xcresulttool get', 'xcrun xcresulttool get',
     ]);
   });
 
@@ -372,6 +377,21 @@ describe('runIosRendered', () => {
       expect(suppressed).toHaveLength(1);
       const u = results.find((x) => x.unit === FIRST)!;
       expect([u.outcome, u.detail]).toEqual(['error', expect.stringMatching(why)]);
+      expect(rendered(results).filter((x) => x.outcome === 'pass')).toEqual([]);
+    });
+
+    // review 1 of #206, finding 2: `Passed` with one test passed says nothing about the run-plan test
+    it.each([
+      ['skipped itself after its report, beside a test that passed', () => done(0, SKIPPED_SUMMARY), () => done(0, SKIPPED_TESTS), /RunPlanUITests\/testRunPlan\(\) was not passed: Skipped/],
+      ['is not in the bundle', undefined, () => done(0, PASSED_TESTS.replaceAll('RunPlanUITests', 'OtherUITests')), /holds no RunPlanUITests\/testRunPlan\(\)/],
+      ['can\'t be looked up', undefined, () => done(1, '', 'test input: no bundle'), /xcrun xcresulttool exited 1: test input: no bundle/],
+    ])('is an error when the run-plan test %s, though the runner exited 0', async (_name, summary, tests, why) => {
+      const units = await (await setup({ runner: (plan) => { firstFails(plan); return done(0); }, tests, ...(summary === undefined ? {} : { summary }) })).run();
+      expect(units.filter((u) => u.unit === 'ios:rendered:run').map((u) => u.detail)).toEqual([expect.stringMatching(why)]);
+      expect(outcome(units, 'ios:rendered:tokens-test')!.outcome).toBe('pass'); // its own bundle, judged by its own rule
+      const { results, suppressed } = excepted(units);
+      expect(suppressed).toHaveLength(1);
+      expect(results.find((x) => x.unit === FIRST)).toMatchObject({ outcome: 'error', detail: expect.stringMatching(/not proven by this run's result bundle/) as string });
       expect(rendered(results).filter((x) => x.outcome === 'pass')).toEqual([]);
     });
 

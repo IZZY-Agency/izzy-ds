@@ -36,7 +36,7 @@ import { iosSourceFiles } from '../source/files.js';
 import { readySwiftFiles } from '../source/inputs.js';
 import { configKey, expectedCanvas, launchArguments, parseMinTarget, renderMatrix, snapshotRelativePath } from './matrix.js';
 import { bothError, renderedError, reportToResults, snapshotUnitId, type PlannedUnit } from './report.js';
-import { readSummary, summaryProblem, withResultBundle } from './result-bundle.js';
+import { readSummary, runPlanTestProblem, summaryProblem, withResultBundle } from './result-bundle.js';
 import { linkedSegment, recordFolderProblem, regularFile, replacePath, snapshotRootProblem } from './paths.js';
 import { encodeRunPlan, runReportSchema, SNAPSHOT_PERCEPTUAL_PRECISION, SNAPSHOT_PRECISION, type RunPlan, type RunReport, type RunUnit } from './run-plan.js';
 import { bootIfNeeded, findSimulator, shutdownSimulator, XCRUN } from './simulator.js';
@@ -58,11 +58,11 @@ const MINUTE_MS = 60_000;
 const SHORT_MS = 120_000;
 /**
  * The deadlines of the stage's own tools, added up: the gallery's checker 5, simctl's list 1, boot 10 and bootstatus 10,
- * the build settings 10, plutil 2, the install 10, two result summaries 2 each, the shutdown 10. The app's build, the
- * tokens test (buildMinutes each) and the runner (testMinutes) are not in it. The CI job's limit is made of it
- * (install/templates.ts), and run-rendered.test.ts holds it to the deadlines of a whole run.
+ * the build settings 10, plutil 2, the install 10, two result summaries and the runner's test list 2 each, the shutdown
+ * 10. The app's build, the tokens test (buildMinutes each) and the runner (testMinutes) are not in it. The CI job's limit
+ * is made of it (install/templates.ts), and run-rendered.test.ts holds it to the deadlines of a whole run.
  */
-export const STAGE_TOOLS_MINUTES = 62;
+export const STAGE_TOOLS_MINUTES = 64;
 const MIB = 1024 * 1024;
 // No limit on the runner's PNGs is implied by the test kit (its fixtures are under 13 KB, and it sets no cap): 64 MiB.
 const FAILED_IMAGE_MAX_BYTES = 64 * MIB;
@@ -503,6 +503,8 @@ async function onDevice(
       } else {
         got.summaryJson = sum.json;
         got.proof = summaryProblem(sum.summary, udid, own);
+        // the summary counts tests without naming them; a runner that failed is said by itself
+        if (got.proof === null && succeeded(r)) got.proof = await runPlanTestProblem(bundlePath, i.env, deps.exec);
         const first = sum.summary.failures[0];
         if (first !== undefined) failure = failureText(first, own);
       }
