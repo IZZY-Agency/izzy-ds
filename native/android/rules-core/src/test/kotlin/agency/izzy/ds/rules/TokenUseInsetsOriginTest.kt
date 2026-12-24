@@ -89,6 +89,39 @@ class TokenUseInsetsOriginTest {
     }
 
     @Test
+    fun `asPaddingValues is Compose's in a direct and in a chained call, or it is no inset`() {
+        // test input
+        val imported = """
+            import com.example.layout.asPaddingValues
+
+            fun a(insets: WindowInsets) = Modifier.padding(insets.asPaddingValues())
+            fun b(insets: WindowInsets) = Modifier.padding(insets.asPaddingValues().calculateTopPadding())
+        """
+        val declared = """
+            fun WindowInsets.asPaddingValues(): PaddingValues = brandPadding()
+            fun a(insets: WindowInsets) = Modifier.padding(insets.asPaddingValues())
+            fun b(insets: WindowInsets) = Modifier.padding(insets.asPaddingValues().calculateTopPadding())
+        """
+        val arity = """
+            fun a(insets: WindowInsets, d: Density) = Modifier.padding(insets.asPaddingValues(d, brandGap()))
+            fun b(insets: WindowInsets, d: Density) = Modifier.padding(insets.asPaddingValues(d, brandGap()).calculateTopPadding())
+        """
+        val operator = """
+            fun WindowInsets.only(sides: Sides): WindowInsets = brandInsets()
+            fun a(insets: WindowInsets) = Modifier.padding(insets.only(sides).asPaddingValues())
+        """
+        val direct = "insets.asPaddingValues()"
+
+        assertEquals(listOf(direct, "$direct.calculateTopPadding()"), flagged(imported))
+        assertEquals(listOf(direct, "$direct.calculateTopPadding()"), flagged(declared))
+        assertEquals(
+            listOf("insets.asPaddingValues(d, brandGap())", "insets.asPaddingValues(d, brandGap()).calculateTopPadding()"),
+            flagged(arity),
+        )
+        assertEquals(listOf("insets.only(sides).asPaddingValues()"), flagged(operator))
+    }
+
+    @Test
     fun `a density scope or a remember that can return early is opaque`() {
         // test input
         val code = """

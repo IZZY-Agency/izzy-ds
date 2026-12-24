@@ -271,9 +271,15 @@ internal class Insets(private val names: Names, private val declarations: () -> 
         }
     }
 
-    /** [call] is Compose's: an extension under its name, or imported (an alias too) from the layout package. */
-    private fun isComposes(call: KtCallExpression, callee: Callee, known: InsetCall): Boolean =
-        if (known.extension) callee.names(WINDOW_INSETS_PACKAGE, callee.simpleName) else !callee.exact
+    /**
+     * [call] is Compose's: an extension under its name, or imported (an alias too) from the layout package, or a member,
+     * which no import names. An extension the file declares under the written name is the project's.
+     */
+    private fun isComposes(call: KtCallExpression, callee: Callee, known: InsetCall): Boolean {
+        val own = declarations()[calleeName(call)].orEmpty()
+        if (own.any { it is KtNamedFunction && it.receiverTypeReference != null }) return false
+        return if (known.extension) callee.names(WINDOW_INSETS_PACKAGE, callee.simpleName) else !callee.exact
+    }
 
     /** `WindowInsets(…)`, `PaddingValues.Absolute(…)`: a call that builds amounts of the app's own. */
     private fun isBuilder(callee: Callee): Boolean {
