@@ -22,6 +22,19 @@ describe('the checkout\'s and the home folder\'s own paths', () => {
     expect(clean('/opt/a/app-two/x /opt/a/app/x', ownOf(['/opt/a/app'], {}))).toBe('/opt/a/app-two/x x');
   });
 
+  // review 2, 4: only a whole part of a path is one of these; what a file name may hold goes on with the name
+  it.each(['+', '-', '.', '_', '~', '@', 'x', '7'])('are not cut before %s and more of a name, for the checkout, the home folder or the user', (mark) => {
+    const line = `/work/app${mark}demo/View.swift /home/ci${mark}old/x /tmp/runner${mark}backup`;
+    expect(clean(line, ownOf(['/work/app'], { HOME: '/home/ci', USER: 'runner' }))).toBe(line);
+  });
+
+  it('are cut before what no name holds, and before the mark that ends a sentence', () => {
+    expect(cleaned(`<${HOME}> [${HOME}] {${HOME}} ${HOME}|x ${HOME}; \`${HOME}\` \u201C${HOME}\u201D`)).toBe('<~> [~] {~} ~|x ~; `~` \u201C~\u201D');
+    expect(cleaned(`Is it in ${HOME}? See '${HOME}/code/app.' Stop at ${HOME}!\nnext`)).toBe('Is it in ~? See \'..\' Stop at ~!\nnext');
+    expect(clean('/work/app+demo /work/app, /tmp/runner+backup /tmp/runner', ownOf(['/work/app'], { USER: 'runner' })))
+      .toBe('/work/app+demo ., /tmp/runner+backup /tmp/<user>');
+  });
+
   it('are not cut out of the middle of another path, where the user\'s name is still taken out', () => {
     expect(cleaned(`/copy${HOME}/code/app/x, /System/Volumes/Data${HOME}/y`)).toBe('/copy/Users/<user>/code/app/x, /System/Volumes/Data/Users/<user>/y');
   });

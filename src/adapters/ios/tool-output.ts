@@ -28,9 +28,11 @@ const USERINFO = /:\/\/[^/\s"'`<>]*@/g;
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 // The ways a path is spelt in what tools print: as it is, escaped for a shell, and inside a file URL.
 const spellings = (p: string) => [...new Set([p, p.replace(/[^\p{L}\p{N}_\-./]/gu, '\\$&'), encodeURI(p)])];
-// Where a path, or a name in one, ends without a slash: not before what would make it a longer name. A full stop ends a
-// sentence unless a letter or a digit follows it.
-const NAME_END = String.raw`(?![\p{L}\p{N}_\\-]|\.[\p{L}\p{N}_])`;
+// Where a path, or a name in one, ends without a slash: only before what no file's name holds in a line of output (the
+// end, white space, a quote, a list's mark, a closing bracket), so `app+demo` and `runner~1` stay whole. A full stop, `!`
+// and `?` end it only as the end of a sentence, with nothing of a name after them.
+const ENDS = '$|[\\s"\'`:,;)\\]}>|\\u2018\\u2019\\u201C\\u201D]';
+const NAME_END = `(?=${ENDS}|[.!?](?=${ENDS}))`;
 // What ends a path in a line of output, so that the next `/` starts another one.
 const BETWEEN = /[\s"'`=:,;()[\]{}<>|]/;
 
@@ -59,7 +61,7 @@ function cutPaths(text: string, own: Own): string {
       insideLonger(all, at) ? found : found.length > p.length ? inside : itself));
   }
   for (const user of own.users) {
-    if (out.includes(user)) out = out.replace(new RegExp(`(?<=/)${escapeRe(user)}${NAME_END}`, 'gu'), '<user>');
+    if (out.includes(user)) out = out.replace(new RegExp(`(?<=/)${escapeRe(user)}(?:(?=/)|${NAME_END})`, 'gu'), '<user>');
   }
   return out;
 }
