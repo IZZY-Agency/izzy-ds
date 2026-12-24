@@ -12,7 +12,7 @@ import type { AtfResult } from './render-results.js';
 // until it is named here. A target at a scrollable edge that izzy-ds judges by its full size (judgedAtEdge) is
 // TouchTargetSizeCheck too: ATF's rule and minimum, with the size ATF can't see, so one exception covers a target wherever
 // the list is scrolled to.
-const CHECKS: ReadonlyMap<string, { mayBeWrong: string } | { refused: string }> = new Map([
+export const ANDROID_CHECKS: ReadonlyMap<string, { mayBeWrong: string } | { refused: string }> = new Map([
   ['SpeakableTextPresentCheck', { mayBeWrong: 'whether an item needs a label of its own; the one beside it can say it' }],
   ['EditableContentDescCheck', { mayBeWrong: "whether a field's description hides what is typed" }],
   ['TouchTargetSizeCheck', { mayBeWrong: 'the size of an area to touch, which something around the element can extend' }],
@@ -34,7 +34,7 @@ export function androidExceptionRules(rule: string): RuleVerdict {
   // another rule than the framework's joins here, beside this pattern, with its reason (android/text-contrast, #167)
   const check = /^android\/a11y\.([^/]+)$/.exec(rule)?.[1];
   if (check === undefined) return { allowed: false, why: "only the accessibility framework's checks, android/a11y.<Check>, can be excepted on android" };
-  const known = CHECKS.get(check);
+  const known = ANDROID_CHECKS.get(check);
   if (known === undefined) return { allowed: false, why: `${check} is not one of the checks izzy-ds knows of the accessibility framework ${ATF_NOT_RUN_TABLE_VERSION}` };
   return 'refused' in known ? { allowed: false, why: `${check} ${known.refused}` } : { allowed: true };
 }

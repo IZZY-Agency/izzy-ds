@@ -3,11 +3,10 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { ATF_NOT_RUN_TABLE_VERSION } from '../../../src/adapters/android/atf-not-run.js';
-import { exceptable } from '../../../src/adapters/android/exception-rules.js';
+import { ANDROID_CHECKS, exceptable } from '../../../src/adapters/android/exception-rules.js';
 import { androidAdapter } from '../../../src/adapters/android/index.js';
 import type { AtfResult } from '../../../src/adapters/android/render-results.js';
 import { parseVersionCatalog } from '../../../src/adapters/android/versions.js';
-import { atfTsv } from './atf-fixtures.js';
 
 const verdict = (rule: string) => androidAdapter.renderedExceptionRules?.(rule);
 const REFUSED = ['ClickableSpanCheck'];
@@ -21,8 +20,10 @@ describe('android renderedExceptionRules', () => {
     expect(catalog['accessibility-test-framework']).toBe(ATF_NOT_RUN_TABLE_VERSION);
     const test = readFileSync(path.join(kit, 'sources/test/kotlin/agency/izzy/ds/kit/IzzyDsJvmCapabilityTest.kt'), 'utf8');
     const checks = [...(/fun jvmAtfHasTheChecksIzzyDsKnows\(\)[\s\S]*?atfChecks\(\)/.exec(test)?.[0] ?? '').matchAll(/"(\w+)"/g)].map((m) => m[1]!);
-    expect(checks).toHaveLength(13);
-    expect(checks).toEqual(expect.arrayContaining([...new Set(atfTsv('box-jvm.tsv').map((a) => a.check))])); // recorded from it
+    expect(new Set(checks).size).toBe(checks.length); // the kit's test compares a sorted list, so no name stands twice
+    expect([...ANDROID_CHECKS].filter(([, v]) => 'mayBeWrong' in v).map(([check]) => check).sort()).toEqual(checks.filter((c) => !REFUSED.includes(c)).sort());
+    // every refusal is an entry of its own: a check of ATF's that is only missing from the table would be refused too
+    expect([...ANDROID_CHECKS].filter(([, v]) => 'refused' in v).map(([check]) => check).sort()).toEqual([...REFUSED, 'WindowNotRead'].sort());
     for (const check of checks) expect([check, verdict(`android/a11y.${check}`)?.allowed]).toEqual([check, !REFUSED.includes(check)]);
   });
 
