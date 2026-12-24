@@ -96,6 +96,19 @@ describe('android:supportsRtl (issue #170)', () => {
     expect(await rtl(root)).toMatchObject([{ status: 'problem', message: expect.stringContaining(`${DEBUG_MANIFEST}, line 2: `) }]);
   });
 
+  it.each([['../../../../outside/Debug'], ['free/../../Debug'], ['..'], ['a\\b']])('a configured variant %s is no variant name: one info, and no path is made of it (review 2)', async (variant) => {
+    const root = copyFixture();
+    withRtl(root, 'false');
+    const text = vi.spyOn(ProjectFiles.prototype, 'text');
+    const list = vi.spyOn(ProjectFiles.prototype, 'list');
+    const said = await rtl(root, { ...OPTIONS, variant });
+    const asked = [...text.mock.calls, ...list.mock.calls].map(([rel]) => rel);
+    vi.restoreAllMocks();
+    expect(said.map((n) => n.status)).toEqual(['info']);
+    expect(said[0]!.message).toContain(`platforms.android.options.variant ${JSON.stringify(variant)} is not a variant's name`);
+    expect(asked.filter((rel) => rel.includes('/src'))).toEqual([]);
+  });
+
   const ROOT_BUILD = 'android/build.gradle.kts';
   const plugged = (line: string) => (r: string) => edit(r, BUILD, (t) => t.replace('plugins {\n', `plugins {\n    ${line}\n`));
   const ending = (file: string, text: string) => (r: string) => edit(r, file, (t) => `${t}\n${text}\n`);

@@ -146,6 +146,9 @@ export async function rtlNote(files: ProjectFiles, app: AppModule): Promise<Setu
   const unsure = (why: string) =>
     info(`could not tell whether ${module} mirrors its layout right to left, which the right-to-left configurations of the rendered checks need: ${why}. If the app's merged manifest does not set it to true, write \`${insert}\` on the <application> of ${main}.`);
 
+  // the options take any text here, and paths are made of it below
+  if (!/^[A-Za-z_][A-Za-z0-9_-]*$/.test(variant)) return unsure(`platforms.android.options.variant ${JSON.stringify(variant)} is not a variant's name`);
+
   // a variant of several flavours ('freeStagingDebug'): its name does not tell its flavours, so a folder whose name is in
   // it may be one, ranked between the build type's and the main one in an order only the build file gives
   const certain = [...new Set(flavors === '' ? [variant, 'main'] : [variant, 'debug', flavors, 'main'])];
