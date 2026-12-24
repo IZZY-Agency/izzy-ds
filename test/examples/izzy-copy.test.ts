@@ -96,6 +96,17 @@ describe('the IZZY example copy', () => {
     });
   }
 
+  it("the Button spec says on Android that its disabled and loading labels' text contrast is not judged", () => {
+    // Task 22's run: ATF's estimate warned on those labels only (TextContrastCheck 11 and 12), never on enabled text; the
+    // judge sets those warnings aside on an inactive control (atf-not-run.ts, contrastOnInactive)
+    const android = readFileSync(path.join(EXAMPLE, 'specs/components/button.md'), 'utf8').split('\n').find((l) => l.startsWith('On Android,'));
+    expect(android).toMatch(/disabled and loading labels/);
+    expect(android).toMatch(/`TextContrastCheck` `WARNING`/);
+    expect(android).toMatch(/WCAG 1\.4\.3/);
+    expect(android).toMatch(/text contrast is not judged on an inactive control/);
+    expect(android).not.toMatch(/a11yFailOn/);
+  });
+
   it('EmptyState and Card (its iOS link) are built from Button; the other components from nothing', () => {
     const spec = (p: string) => parseSpec(readFileSync(path.join(EXAMPLE, p), 'utf8'), p);
     for (const p of ['patterns/empty-state', 'components/card']) expect(spec(`specs/${p}.md`).builtFrom, p).toEqual(['Button']);

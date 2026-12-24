@@ -1,10 +1,11 @@
 // Helpers of the Android install tests: a copy of the fixture app (test/fixtures/android/install-app) in a temp folder,
 // edited by a test to the shape it needs. Every project here is a test input.
-import { cpSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { packageRoot } from '../../../src/core/package-root.js';
 import type { Config } from '../../../src/core/config.js';
 import type { InstallContext, PackageManager, PlanStep } from '../../../src/core/seams.js';
+import { upsertBlock } from '../../../src/lifecycle/plan/blocks.js';
 import { tempDir as makeTemp } from '../../helpers/temp.js';
 import { androidConfig } from './fixtures.js';
 
@@ -64,6 +65,8 @@ export function applyFileSteps(root: string, steps: PlanStep[]): void {
     } else if (s.kind === 'integrate') {
       if (read(root, s.path) !== s.before) throw new Error(`test apply: ${s.path} changed since the plan`);
       write(root, s.path, s.after);
+    } else if (s.kind === 'managed-block') {
+      write(root, s.path, upsertBlock(existsSync(path.join(root, s.path)) ? read(root, s.path) : '', s.path, s.marker, s.block));
     }
   }
 }

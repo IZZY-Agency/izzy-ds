@@ -1,7 +1,7 @@
 {
   "version": 1,
   "spec": "EmptyState",
-  "date": "2026-12-22",
+  "date": "2026-12-23",
   "impeccable": "4.8.0",
   "commands": [
     "harden",
@@ -17,10 +17,12 @@
     "p1": 0
   },
   "context": {
-    "digest": "sha256:8263f0c78fb1b60d6c73b70827274cf5fbb9fbdc0f2059ca4ec155631e02c697",
+    "digest": "sha256:883eaa4fd25efc5e0be1ce1a1c35c3ac9e7263029e8cc7dac70552782e63ab65",
     "files": {
       "DESIGN.md": "sha256:89f2ef386fa65a73692fe9c55b492dbf4ff3501d1f368c43f42310f466dfa5b4",
-      "PRODUCT.md": "sha256:ba7248b303444fda59a9239e5e664855536a885302f11e12ceb597a5152530a9",
+      "PRODUCT.md": "sha256:035d397e8b88945aac3c0da976a4df9ca53ed231f24b60af6993aa539459a39f",
+      "android/app/src/debug/kotlin/agency/izzy/ds/example/gallery/EmptyStatePreviews.kt": "sha256:0cf6e3cb1253e31e96a64f6d698cf2208a669949a04d362480581eff2a63d227",
+      "android/app/src/main/kotlin/agency/izzy/ds/example/ui/components/DsEmptyState.kt": "sha256:51d380fcfd058e05aaaec5c01071704662ab59d84088a30a3c46d43d7735242f",
       "fonts/fonts.css": "sha256:1b817abf48e0360a4efc6534f227239ed370d49ed22fc8d1bc6cd964fb89ce21",
       "ios/IzzyExample/Components/DSEmptyState.swift": "sha256:8d2afb4dcf2dd0309ce2310afb2624a81d4774e12873737cc8d94127b9c34232",
       "ios/IzzyExample/Gallery/EmptyStateGallery.swift": "sha256:8c4d3182049ce87212d4c3ffdd4a5fb7e3905e068a0477cfbb7bd27cb6e361a5",
@@ -31,7 +33,7 @@
       "specs/foundations/motion.md": "sha256:c8ec3809ca35f2c5217febf615ea959f930ce62997829447dbf255e0da7470c0",
       "specs/foundations/spacing.md": "sha256:3023e0a102b47c6e9164c120750c3330d952dd8aba5149faa9333cee5650356a",
       "specs/foundations/typography.md": "sha256:33cf0ad30e282be1618c716fb98d564aa70c0611ce2081009208f4dcac3d7cc1",
-      "specs/patterns/empty-state.md": "sha256:0d727a5e91335b56bf10b0a282bcb73401badd9cf39f58523077784194854662",
+      "specs/patterns/empty-state.md": "sha256:f7c2ca44194d814b1d47c4b87d5f32ddc7cb8207136c75c5ca70511c784a9e5b",
       "web/src/components/Button.astro": "sha256:9dffaeee9bb0e5364191b5b3a7095fba166662f4d02d44b6b987e3839c52ae81",
       "web/src/components/EmptyState.astro": "sha256:615d293762d051a8d7bf03354ded221357cb215c3a3fcbe3752a32cb8897dfe1",
       "web/src/components/button.ts": "sha256:4bf8cfc389e548d76285a61f8c4f85f89a7aff77435a85a32ca0d46431e70961",
@@ -54,7 +56,7 @@
       "typography.eyebrow": "sha256:289800c586e202270aac2a107c757b2ff7f5f0f778ca8830b871015a82abd7f2"
     },
     "children": {
-      "Button": "sha256:377acfdde90dcbfbc1b954d27b41659da2a1f7813f49f09c274869b9e604033b"
+      "Button": "sha256:777702b8f77de9a30595082ff914d862c6cff4792b4e62e36be609ed6f5a4f00"
     }
   }
 }

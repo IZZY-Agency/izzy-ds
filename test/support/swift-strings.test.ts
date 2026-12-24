@@ -40,7 +40,14 @@ describe('scanSwift', () => {
     ['a regex literal that ends like a line comment', 'let _ = /a\\//; Text("Everything")', 'Test.swift:1: a slash that may open a regex literal'],
     ['a regex literal holding a quote', 'let _ = /"/; Text("Everything"); let _ = /"/', 'Test.swift:1: a slash that may open a regex literal'],
     ['an unknown escape', 'Text("a\\q")', 'Test.swift:1: an unknown escape'],
+    // review 1 of the Compose proof, 4: Swift too ends a line comment at a bare carriage return
+    ['a text after a carriage return in a comment', 'let x = 1\n// note\rText("Everything")\n', 'Test.swift:2: a carriage return with no line feed'],
   ])('refuses %s, with its file and line', (_what, text, message) => {
     expect(() => scanSwift(text, 'Test.swift')).toThrow(message);
+  });
+
+  it('reads Windows line ends as one line end each', () => {
+    const { literals } = scanSwift('// note\r\nText("BLOG") // one\r\nText("ABOUT")\r\n', 'Test.swift');
+    expect(literals.map((l) => [l.value, l.line])).toEqual([['BLOG', 2], ['ABOUT', 3]]);
   });
 });

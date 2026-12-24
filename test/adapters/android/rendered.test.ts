@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { AdapterContext } from '../../../src/core/adapter.js';
@@ -11,12 +11,13 @@ import { renderedUnitId } from '../../../src/check/units.js';
 import { ADDITIONAL_OUTPUT } from '../../../src/adapters/android/emulator.js';
 import type { ProcessResult, Runner } from '../../../src/adapters/android/exec.js';
 import { androidOptionsSchema, androidOutputOptionsSchema, type AndroidOptions } from '../../../src/adapters/android/options.js';
-import { RUN_ID, RUN_LIMITS, resultFile, type RenderUnitResult } from '../../../src/adapters/android/render-results.js';
-import { BUDGET_UNIT, EMULATOR_UNIT, JVM_UNIT, MATRIX_UNIT, RENDERED_CACHE, RUN_FOLDER_UNIT, newRunId, runAndroidRendered } from '../../../src/adapters/android/rendered.js';
+import { RUN_ID, RUN_LIMITS, resultFile, type AtfResult, type RenderUnitResult } from '../../../src/adapters/android/render-results.js';
+import { BUDGET_UNIT, EMULATOR_UNIT, JVM_UNIT, MATRIX_UNIT, PUBLISHED_DIR, RENDERED_CACHE, RUN_FOLDER_UNIT, newRunId, runAndroidRendered } from '../../../src/adapters/android/rendered.js';
 import { buildRenderMatrix, type MatrixConfig, type RenderMatrix } from '../../../src/adapters/android/tokens/matrix.js';
 import { SOURCE_ONLY_STAGES } from '../../../src/adapters/android/workflow.js';
 import { kitVersion } from '../../../src/lifecycle/package.js';
 import { tempDir } from '../../helpers/temp.js';
+import { atfTsv } from './atf-fixtures.js';
 import { androidConfig, fixtureSet } from './fixtures.js';
 
 // test input: two specs
@@ -48,6 +49,7 @@ interface Scenario {
   emuRecord?: { module?: string; projectDir?: string; buildDir?: string } | null;
   emuExit?: number;
   emuTimedOut?: boolean;
+  emuEnds?: { code: number | null; timedOut: boolean }; // how the connected run ends after it wrote everything
   devices?: string;
   devicesStderr?: string;
 }
@@ -120,6 +122,8 @@ function fakeRunner(root: string, s: Scenario) {
       const emuDir = path.join(root, record?.buildDir ?? 'app/build', ADDITIONAL_OUTPUT, 'debugAndroidTest/connected/emulator-5554/izzy-ds', runId);
       if (s.emu !== undefined) writeRun(root, emuDir, runId, 'emulator', s.emu.units, s.emu.planned);
       s.emuExtra?.(emuDir, runId);
+      // Gradle's words when the test class's teardown failed after the last unit (seen on an emulator, review 3, finding 3)
+      if (s.emuEnds !== undefined) return { ...s.emuEnds, stdout: '', stderr: "Execution failed for task ':app:connectedDebugAndroidTest'.\n> There were failing tests." };
       return ok('BUILD SUCCESSFUL');
     }
     throw new Error(`unexpected call ${cmd} ${args.join(' ')}`);
@@ -224,7 +228,9 @@ describe('runAndroidRendered: the kit test sources it renders with (Tasks 22 and
     const f = fakeRunner(root, {});
     const out = await runAndroidRendered(ctx(root), { run: f.run, env: CI, kitShips: never });
     expect(out.map((u) => [u.unit, u.outcome, u.requires])).toEqual([[JVM_UNIT, 'not-run', undefined]]);
-    expect(out[0]!.detail).toContain('IzzyDsGalleryA11yTest.kt');
+    expect(out[0]!.detail).toBe(
+      `in CI, the rendered checks of Compose need the kit's emulator test, which is not in this version of izzy-ds (its kit has no IzzyDsGalleryA11yTest.kt); on a developer's machine the kit's JVM preview tester gives the screenshots and the accessibility results; in CI npx izzy-ds@${kitVersion()} check --platform android --stage freshness spec source checks the rest`,
+    );
     expect(f.calls).toEqual([]);
     const local = project({ kitTests: 'tester' });
     const g = fakeRunner(local, { jvm: { units: fullUnits('pr'), gallery: galleryOf() } });
@@ -288,7 +294,7 @@ describe('runAndroidRendered', () => {
   it.each<[string, Partial<Scenario>, string]>([
     ['pass', {}, 'pass'],
     ['are errors of the screen', { emu: { units: fullUnits('pr').map(a11yError) } }, 'error'],
-    ['fail with findings', { emu: { units: fullUnits('pr').map((u) => ({ ...u, over: { a11y: [{ check: 'TouchTargetSizeCheck', type: 'ERROR' as const, element: 'x', message: 'm' }] } })) } }, 'fail'],
+    ['fail with findings', { emu: { units: fullUnits('pr').map((u) => ({ ...u, over: { a11y: [{ check: 'TouchTargetSizeCheck', type: 'ERROR' as const, id: 3, element: 'x', elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: false, elementFullSize: null, message: 'm' }] } })) } }, 'fail'],
     ['lose their run', { emuExit: 1 }, 'error'],
     ['have no device', { devices: 'List of devices attached\n\n' }, 'error'],
     ['have a physical device', { devices: physical }, 'not-run'],
@@ -401,7 +407,7 @@ describe('runAndroidRendered', () => {
       '-Pandroid.testInstrumentationRunnerArguments.class=agency.izzy.ds.kit.IzzyDsGalleryA11yTest',
       '-Pandroid.testInstrumentationRunnerArguments.izzyds.tier=pr',
       '-Pandroid.testInstrumentationRunnerArguments.izzyds.components=Button',
-      '-Pandroid.testInstrumentationRunnerArguments.izzyds.brands=izzy,beta',
+      '-Pandroid.testInstrumentationRunnerArguments.izzyds.brands=izzy:beta', // AGP cuts a runner argument at its first comma
       '-Pandroid.testInstrumentationRunnerArguments.izzyds.run=r1',
       '-Pizzyds.run=r1',
       `-Pizzyds.out=${path.join(root, RENDERED_CACHE)}`,
@@ -414,7 +420,7 @@ describe('runAndroidRendered', () => {
     const root = project();
     const units = fullUnits('pr').map((u) =>
       u.state === 'disabled' && u.key === PR_KEY
-        ? { ...u, over: { a11y: [{ check: 'TouchTargetSizeCheck', type: 'ERROR' as const, element: 'ds.topbar.lang', message: 'test input' }] } }
+        ? { ...u, over: { a11y: [{ check: 'TouchTargetSizeCheck', type: 'ERROR' as const, id: 3, element: 'ds.topbar.lang', elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: false, elementFullSize: null, message: 'test input' }] } }
         : u,
     );
     const f = fakeRunner(root, { jvm: { units, gallery: galleryOf() } });
@@ -438,7 +444,7 @@ describe('runAndroidRendered', () => {
     const out = byId(await runAndroidRendered(ctx(root), { run: f.run, env: LOCAL, runId: 'r1' }));
     expect(out.get(id('Button', 'default', PR_KEY, 'screenshot'))?.detail).toBe('local preview: changed 1.25%');
     expect(out.get(id('Button', 'disabled', PR_KEY, 'screenshot'))?.detail).toBe('local preview: no golden');
-    expect(out.get(id('Button', 'default', PR_KEY, 'a11y'))?.detail).toBe('local JVM ATF: unavailable');
+    expect(out.get(id('Button', 'default', PR_KEY, 'a11y'))?.detail).toBe('local JVM ATF: unavailable (the JVM run wrote no ATF results (a11y is null), so nothing was checked)');
   });
 
   it('a missing preview is not-run without requires, both in and outside CI', async () => {
@@ -449,6 +455,26 @@ describe('runAndroidRendered', () => {
       const u = byId(await runAndroidRendered(ctx(root), { run: f.run, env, runId: 'r1' })).get(id('Button', 'disabled', PR_KEY, 'screenshot'))!;
       expect(u).toEqual({ unit: u.unit, scope: 'android', stage: 'rendered', outcome: 'not-run', findings: [], detail: 'no @Preview with @DsState("Button","disabled") and @DsMatrix' });
     }
+  });
+
+  it('locally, a state with no preview: its a11y unit is not run and names the missing preview, as its screenshot does', async () => {
+    for (const planned of [undefined, []]) {
+      const root = project();
+      const units = planned === undefined ? fullUnits('pr').filter((u) => u.state !== 'disabled') : [];
+      const f = fakeRunner(root, { jvm: { units, planned, gallery: galleryOf() } });
+      const out = byId(await runAndroidRendered(ctx(root), { run: f.run, env: LOCAL, runId: 'r1' }));
+      const missing = 'no @Preview with @DsState("Button","disabled") and @DsMatrix';
+      expect(out.get(id('Button', 'disabled', PR_KEY, 'screenshot'))?.detail).toBe(missing);
+      expect(out.get(id('Button', 'disabled', PR_KEY, 'a11y'))).toMatchObject({ outcome: 'not-run', requires: 'ci-environment', detail: `local JVM ATF: not run, ${missing}` });
+    }
+  });
+
+  it('locally, a result that carries an error: its a11y unit says ATF is unavailable', async () => {
+    const root = project();
+    const units = fullUnits('pr').map((u) => (u.key === PR_KEY && u.state === 'default' ? { ...u, over: { error: 'boom' } } : u));
+    const f = fakeRunner(root, { jvm: { units, gallery: galleryOf() } });
+    const out = byId(await runAndroidRendered(ctx(root), { run: f.run, env: LOCAL, runId: 'r1' }));
+    expect(out.get(id('Button', 'default', PR_KEY, 'a11y'))?.detail).toBe('local JVM ATF: unavailable (rendering failed: boom)');
   });
 
   it('a state missing from the gallery: its a11y unit is not-run without requires', async () => {
@@ -462,7 +488,7 @@ describe('runAndroidRendered', () => {
   });
 
   it('a WARNING fails at a11yFailOn warning and passes at error (CI); an ERROR always fails', async () => {
-    const warn = { check: 'TextContrastCheck', type: 'WARNING' as const, element: 'ds.button', message: 'test input: low contrast' };
+    const warn = { check: 'TextContrastCheck', type: 'WARNING' as const, id: 11, element: 'ds.button', elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: false, elementFullSize: null, message: 'test input: low contrast' };
     for (const [failOn, outcome] of [['warning', 'fail'], ['error', 'pass']] as const) {
       const root = project();
       const units = fullUnits('pr');
@@ -482,14 +508,300 @@ describe('runAndroidRendered', () => {
     }
   });
 
-  it('NOT_RUN for a unit that should have been checked is an error, not a pass (CI)', async () => {
+  // The NOT_RUN ruling (Task 22): one a11y unit judged with the given ATF results, in CI (emulator) and locally (JVM)
+  const judged = async (a11y: AtfResult[], failOn: 'error' | 'warning' = 'warning', over: Partial<RenderUnitResult> = {}) => {
+    const pick = (u: Unit) => (u.state === 'default' && u.key === PR_KEY ? { ...u, over: { a11y, ...over } } : u);
+    const [ci, local] = await Promise.all([CI, LOCAL].map(async (env) => {
+      const root = project();
+      const units = fullUnits('pr');
+      const f = fakeRunner(root, { jvm: { units: units.map(pick), gallery: galleryOf() }, emu: { units: units.map(pick) } });
+      return byId(await runAndroidRendered(ctx(root, { options: { a11yFailOn: failOn } }), { run: f.run, env, runId: 'r1' })).get(id('Button', 'default', PR_KEY, 'a11y'))!;
+    }));
+    return { ci: ci!, local: local! };
+  };
+
+  it("a NOT_RUN the table calls \"does not apply\" neither fails the unit nor shows in its detail (the real box's 53)", async () => {
+    const notApplying = atfTsv('box-jvm.tsv').filter((a) => a.type === 'NOT_RUN');
+    expect(notApplying).toHaveLength(53);
+    const u = await judged(notApplying);
+    expect(u.ci).toMatchObject({ outcome: 'pass' });
+    expect(u.local).toMatchObject({ outcome: 'not-run', detail: 'local JVM ATF: no issues' });
+  });
+
+  it("the real box's two ERRORs fail it, with none of its 53 NOT_RUNs in the findings or the detail", async () => {
+    const u = await judged(atfTsv('box-jvm.tsv'));
+    expect(u.ci.outcome).toBe('fail');
+    expect(u.ci.findings.map((f) => f.rule)).toEqual(['android/a11y.SpeakableTextPresentCheck', 'android/a11y.TouchTargetSizeCheck']);
+    expect(u.local.detail).toBe('local JVM ATF: 1 ERROR SpeakableTextPresentCheck at class:android.view.View#5; 1 ERROR TouchTargetSizeCheck at class:android.view.View#5');
+  });
+
+  it('a NOT_RUN the table does not hold (the check could not be done) fails the unit, naming the check and the id', async () => {
+    // test input: TextContrastCheck 9, RESULT_ID_HEURISTIC_COULD_NOT_GET_SCREENCAPTURE, beside a NOT_RUN that does not apply
+    const a11y: AtfResult[] = [
+      { check: 'TextContrastCheck', type: 'NOT_RUN', id: 9, element: 'class:android.view.View#5', elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: false, elementFullSize: null, message: 'test input' },
+      { check: 'TouchTargetSizeCheck', type: 'NOT_RUN', id: 1, element: 'class:android.view.View#5', elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: false, elementFullSize: null, message: 'test input' },
+    ];
+    const u = await judged(a11y);
+    expect(u.ci.outcome).toBe('error');
+    expect(u.ci.detail).toBe(`Button/default at ${PR_KEY}: ATF reported NOT_RUN for TextContrastCheck 9: a check that should have run did not, so this unit is not verified`);
+    expect(u.local.detail).toBe('local JVM ATF: 1 NOT_RUN TextContrastCheck 9 at class:android.view.View#5');
+  });
+
+  it('a NOT_RUN id the table does not know (a newer ATF) fails closed', async () => {
+    const u = await judged([
+      { check: 'TouchTargetSizeCheck', type: 'NOT_RUN', id: 42, element: 'ds.button', elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: false, elementFullSize: null, message: 'test input' },
+      { check: 'UnexposedTextCheck', type: 'NOT_RUN', id: 1, element: 'ds.button', elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: false, elementFullSize: null, message: 'test input' },
+    ]);
+    expect(u.ci.outcome).toBe('error');
+    expect(u.ci.detail).toMatch(/: ATF reported NOT_RUN for TouchTargetSizeCheck 42, UnexposedTextCheck 1: /);
+  });
+
+  it("a blind ATF (no Compose nodes read) is caught by UNSUPPORTED_COMPOSE_CONTENT, though its other ids look harmless", async () => {
+    const u = await judged(atfTsv('box-jvm-blind.tsv'));
+    expect(u.ci.outcome).toBe('error');
+    expect(u.ci.detail).toMatch(/: ATF reported NOT_RUN for SpeakableTextPresentCheck 6: /);
+    expect(u.local.detail).toBe('local JVM ATF: 1 NOT_RUN SpeakableTextPresentCheck 6 at class:androidx.compose.ui.platform.AndroidComposeView#4');
+  });
+
+  const COMPOSE_TEXT_NOTES =
+    "text contrast on Compose text is ATF's estimate from the screen capture's pixels, which can only warn; text size not judged by ATF on Compose text";
+
+  it("a real French Card (Task 22's run): what Compose text never gives ATF fails nothing, and the detail names it once", async () => {
+    const a11y = atfTsv('card-default-fr-jvm.tsv');
+    expect(a11y.filter((a) => a.check === 'TextContrastCheck' && a.id === 4)).toHaveLength(3);
+    expect(a11y.filter((a) => a.check === 'TextSizeCheck' && a.id === 6)).toHaveLength(3);
+    expect(a11y.filter((a) => a.check === 'LinkPurposeUnclearCheck').map((a) => [a.id, a.element])).toEqual([[1, 'none']]);
+    expect(a11y.every((a) => a.type === 'NOT_RUN')).toBe(true);
+    const u = await judged(a11y);
+    expect(u.ci).toMatchObject({ outcome: 'pass', detail: COMPOSE_TEXT_NOTES });
+    expect(u.local).toMatchObject({ outcome: 'not-run', detail: `local JVM ATF: no issues; ${COMPOSE_TEXT_NOTES}` });
+  });
+
+  it.each([9, 10, 14, 16])("TextContrastCheck 4 with the estimate's own could-not-be-done id %i on the same element fails the unit, naming that id", async (id) => {
+    const at = 'class:android.widget.TextView#7';
+    const estimate = "text contrast on Compose text is ATF's estimate from the screen capture's pixels, which can only warn";
+    const u = await judged([
+      { check: 'TextContrastCheck', type: 'NOT_RUN', id: 4, element: at, elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: false, elementFullSize: null, message: 'test input' },
+      { check: 'TextContrastCheck', type: 'NOT_RUN', id, element: at, elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: false, elementFullSize: null, message: 'test input' },
+    ]);
+    expect(u.ci.outcome).toBe('error');
+    expect(u.ci.detail).toBe(
+      `Button/default at ${PR_KEY}: ATF reported NOT_RUN for TextContrastCheck ${id}: a check that should have run did not, so this unit is not verified; ${estimate}`,
+    );
+    expect(u.local.detail).toBe(`local JVM ATF: 1 NOT_RUN TextContrastCheck ${id} at ${at}; ${estimate}`);
+  });
+
+  const INACTIVE_NOTE = 'text contrast not judged on an inactive control (WCAG 1.4.3)';
+
+  it("real disabled and loading Buttons (Task 22's run): the label's estimated contrast WARNING on an inactive control fails nothing, and the detail says so once", async () => {
+    for (const fixture of ['button-disabled-en-jvm.tsv', 'button-loading-en-jvm.tsv'] as const) {
+      const a11y = atfTsv(fixture);
+      const warnings = a11y.filter((a) => a.type === 'WARNING');
+      expect(warnings.map((a) => [a.check, a.elementOrAncestorNotEnabled]), fixture).toEqual([['TextContrastCheck', true]]);
+      const u = await judged(a11y); // a11yFailOn: the default, warning
+      expect(u.ci, fixture).toMatchObject({ outcome: 'pass', detail: `${INACTIVE_NOTE}; ${COMPOSE_TEXT_NOTES}` });
+      expect(u.local.detail, fixture).toBe(`local JVM ATF: no issues; ${INACTIVE_NOTE}; ${COMPOSE_TEXT_NOTES}`);
+    }
+  });
+
+  it('the same WARNING on an enabled element still fails at a11yFailOn warning', async () => {
+    // test input: the real disabled result with its WARNING's element marked enabled
+    const a11y = atfTsv('button-disabled-en-jvm.tsv').map((a) => (a.type === 'WARNING' ? { ...a, elementOrAncestorNotEnabled: false } : a));
+    const u = await judged(a11y);
+    expect(u.ci.outcome).toBe('fail');
+    expect(u.ci.findings.map((f) => f.rule)).toEqual(['android/a11y.TextContrastCheck']);
+    expect(u.ci.detail).toBe(COMPOSE_TEXT_NOTES);
+    expect(u.local.detail).toBe(`local JVM ATF: 1 WARNING TextContrastCheck at class:android.widget.TextView#7; ${COMPOSE_TEXT_NOTES}`);
+  });
+
+  it("another check's finding on an inactive element still fails (a target size ERROR)", async () => {
+    const u = await judged([
+      { check: 'TouchTargetSizeCheck', type: 'ERROR', id: 3, element: 'class:android.view.View#6', elementOrAncestorNotEnabled: true, elementAgainstScrollableEdge: false, elementFullSize: null, message: 'test input' },
+    ]);
+    expect(u.ci.outcome).toBe('fail');
+    expect(u.ci.findings.map((f) => f.rule)).toEqual(['android/a11y.TouchTargetSizeCheck']);
+  });
+
+  it('a check that could not be done beside a real finding: still an error, with the finding attached (review 1, item 1)', async () => {
+    // test input: TextContrastCheck 9 (no screen capture) and an undersized target on the same screen
+    const u = await judged([
+      { check: 'TextContrastCheck', type: 'NOT_RUN', id: 9, element: 'class:android.view.View#5', elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: false, elementFullSize: null, message: 'test input' },
+      { check: 'TouchTargetSizeCheck', type: 'ERROR', id: 3, element: 'ds.button', elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: false, elementFullSize: null, message: 'test input' },
+    ]);
+    expect(u.ci).toMatchObject({ outcome: 'error', requires: 'ci-environment', detail: expect.stringMatching(/NOT_RUN for TextContrastCheck 9/) });
+    expect(u.ci.findings.map((f) => [f.rule, f.render?.element])).toEqual([['android/a11y.TouchTargetSizeCheck', 'ds.button']]);
+  });
+
+  // test input: exempt NOT_RUNs add no evidence; a result that says something does
+  const SUPPRESSED: AtfResult = { check: 'TouchTargetSizeCheck', type: 'SUPPRESSED', id: 3, element: 'ds.button', elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: false, elementFullSize: null, message: 'test input' };
+  const DOES_NOT_APPLY: AtfResult = { ...SUPPRESSED, type: 'NOT_RUN', id: 1, element: 'ds.label' };
+  const NOT_AVAILABLE: AtfResult = { ...SUPPRESSED, check: 'TextSizeCheck', type: 'NOT_RUN', id: 6, element: 'none' };
+
+  it.each([
+    { beside: 'one that does not apply', a11y: [SUPPRESSED, DOES_NOT_APPLY] },
+    { beside: 'one not available on Compose text', a11y: [SUPPRESSED, NOT_AVAILABLE] },
+    { beside: 'both', a11y: [SUPPRESSED, DOES_NOT_APPLY, NOT_AVAILABLE] },
+  ])('suppressed results beside NOT_RUNs that say nothing are still unverified (review 1, item 2): $beside', async ({ a11y }) => {
+    const u = await judged(a11y);
+    expect(u.ci).toMatchObject({ outcome: 'not-run', requires: 'ci-environment', detail: expect.stringMatching(/every result ATF reported on the screen was suppressed \(1\)/) });
+    expect(u.local.detail).toMatch(/^local JVM ATF: every result ATF reported on the screen was suppressed \(1\)/);
+  });
+
+  it.each([{ what: 'a NOT_RUN that does not apply', a11y: [DOES_NOT_APPLY] }, { what: 'nothing', a11y: [] }])('ATF that gave only $what is a clean run', async ({ a11y }) => {
+    expect((await judged(a11y)).ci).toMatchObject({ outcome: 'pass' });
+  });
+
+  it('an ERROR with an estimate id on an inactive element fails: only a WARNING is set aside (review 1, item 8)', async () => {
+    const u = await judged([
+      { check: 'TextContrastCheck', type: 'ERROR', id: 11, element: 'class:android.widget.TextView#7', elementOrAncestorNotEnabled: true, elementAgainstScrollableEdge: false, elementFullSize: null, message: 'test input' },
+    ]);
+    expect(u.ci.outcome).toBe('fail');
+    expect(u.ci.findings.map((f) => f.rule)).toEqual(['android/a11y.TextContrastCheck']);
+    expect(u.local.detail).toBe('local JVM ATF: 1 ERROR TextContrastCheck at class:android.widget.TextView#7');
+  });
+
+  it('a WARNING of the contrast check with another id on an inactive element is not set aside (review 1, item 8)', async () => {
+    const u = await judged([
+      { check: 'TextContrastCheck', type: 'WARNING', id: 2, element: 'class:android.widget.TextView#7', elementOrAncestorNotEnabled: true, elementAgainstScrollableEdge: false, elementFullSize: null, message: 'test input' },
+    ]);
+    expect(u.ci.outcome).toBe('fail');
+  });
+
+  const CUT = { width: 101, height: 48, cut: true };
+  const edgeNote = (what: string, at: string) => `${what} not judged in this configuration: cut by a scrollable edge at ${at}`;
+  const atEdge = (check: string, id: number, element: string, over: Partial<AtfResult> = {}): AtfResult =>
+    ({ check, type: 'NOT_RUN', id, element, elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: true, elementFullSize: CUT, message: 'test input', ...over });
+  const EDGE_IDS = [['TouchTargetSizeCheck', 3], ['TouchTargetSizeCheck', 4], ['TouchTargetSizeCheck', 5], ['TextContrastCheck', 16]] as const;
+
+  it.each(EDGE_IDS)('an element a scrollable edge cuts: %s %i fails nothing, and the detail names the element, its full size and what was not judged', async (check, id) => {
+    const note = edgeNote(check === 'TextContrastCheck' ? 'text contrast' : 'target size', 'ds.row (its full size is 101×48 dp)');
+    const u = await judged([atEdge(check, id, 'ds.row')]);
+    expect(u.ci).toMatchObject({ outcome: 'pass', detail: note });
+    expect(u.local.detail).toBe(`local JVM ATF: no issues; ${note}`);
+  });
+
+  it('several elements a scrollable edge cuts: one note for the target sizes and one for the contrast, each element once', async () => {
+    const u = await judged([
+      atEdge('TextContrastCheck', 16, 'ds.text', { elementFullSize: { width: 281, height: 44, cut: true } }),
+      atEdge('TouchTargetSizeCheck', 4, 'ds.row'), atEdge('TouchTargetSizeCheck', 4, 'ds.other'), atEdge('TouchTargetSizeCheck', 5, 'ds.row'),
+    ]);
+    const notes = `${edgeNote('target size', 'ds.row (its full size is 101×48 dp), ds.other (its full size is 101×48 dp)')}; ` +
+      edgeNote('text contrast', 'ds.text (its full size is 281×44 dp)');
+    expect(u.ci).toMatchObject({ outcome: 'pass', detail: notes });
+    expect(u.local.detail).toBe(`local JVM ATF: no issues; ${notes}`);
+  });
+
+  const SMALL = [{ width: 101, height: 47, cut: true }, { width: 47, height: 48, cut: true }, { width: 101, height: 47, cut: false }];
+  it.each([3, 4, 5].flatMap((id) => SMALL.map((size) => ({ id, size, ...size }))))(
+    'a target whose full size is below 48 dp is a finding at any a11yFailOn, as an ERROR of its id would be: $id, $width x $height, cut $cut', async ({ id, size }) => {
+      const u = await judged([atEdge('TouchTargetSizeCheck', id, 'ds.row', { elementFullSize: size })], 'error');
+      expect(u.ci.outcome).toBe('fail');
+      expect(u.ci.findings).toEqual([expect.objectContaining({
+        rule: 'android/a11y.TouchTargetSizeCheck',
+        message: expect.stringContaining(`TouchTargetSizeCheck ERROR at ds.row: this item's full size is ${size.width}×${size.height} dp, below 48×48 dp`),
+      })]);
+      expect(u.local.detail).toBe('local JVM ATF: 1 ERROR TouchTargetSizeCheck at ds.row');
+    });
+
+  it.each([
+    ...EDGE_IDS.map(([check, id]) => ({ why: 'no flag', a: atEdge(check, id, 'ds.row', { elementAgainstScrollableEdge: false }) })),
+    ...EDGE_IDS.map(([check, id]) => ({ why: 'no known size', a: atEdge(check, id, 'ds.row', { elementFullSize: null }) })),
+    ...EDGE_IDS.map(([check, id]) => ({ why: 'not cut', a: atEdge(check, id, 'ds.row', { elementFullSize: { ...CUT, cut: false } }) })),
+    ...[9, 10, 14].map((id) => ({ why: 'another id', a: atEdge('TextContrastCheck', id, 'ds.row') })),
+    { why: 'another id', a: atEdge('TouchTargetSizeCheck', 42, 'ds.row') },
+    { why: 'another check', a: atEdge('ImageContrastCheck', 9, 'ds.row') },
+  ])('at a scrollable edge a NOT_RUN the rule does not cover still fails the unit: $why, $a.check $a.id', async ({ a }) => {
+    const u = await judged([a]);
+    expect(u.ci.outcome).toBe('error');
+    expect(u.ci.detail).toContain(`ATF reported NOT_RUN for ${a.check} ${a.id}: `);
+    expect(u.local.detail).toBe(`local JVM ATF: 1 NOT_RUN ${a.check} ${a.id} at ds.row`);
+  });
+
+  // what the kit records of it: IzzyDsJvmCapabilityTest `jvmAtfOfACutSelectedTab` (the coordinator's ruling: it stays an error)
+  it('a selected tab that is its own label, cut by the edge, has no known size: the unit is not verified, and says which check', async () => {
+    const u = await judged([atEdge('TextContrastCheck', 16, 'class:android.widget.TextView#6', { elementFullSize: null })]);
+    expect(u.ci).toMatchObject({
+      outcome: 'error', findings: [],
+      detail: `Button/default at ${PR_KEY}: ATF reported NOT_RUN for TextContrastCheck 16: a check that should have run did not, so this unit is not verified`,
+    });
+    expect(u.local).toMatchObject({ outcome: 'not-run', detail: 'local JVM ATF: 1 NOT_RUN TextContrastCheck 16 at class:android.widget.TextView#6' });
+  });
+
+  it.each((['ERROR', 'WARNING'] as const).flatMap((type) => EDGE_IDS.map(([check, id]) => ({ type, check, id }))))(
+    'at a scrollable edge an $type of $check $id is a finding as anywhere', async ({ type, check, id }) => {
+      const u = await judged([atEdge(check, id, 'ds.row', { type })]);
+      expect(u.ci.outcome).toBe('fail');
+      expect(u.ci.findings.map((f) => f.rule)).toEqual([`android/a11y.${check}`]);
+      expect(u.local.detail).toBe(`local JVM ATF: 1 ${type} ${check} at ds.row`);
+    });
+
+  // what a rule set aside is named whatever else the unit holds (review 3, finding 4)
+  const INACTIVE: AtfResult = { check: 'TextContrastCheck', type: 'WARNING', id: 11, element: 'ds.label', elementOrAncestorNotEnabled: true, elementAgainstScrollableEdge: false, elementFullSize: null, message: 'test input' };
+  const SET_ASIDE = [
+    { rule: 'the edge rule', a: atEdge('TouchTargetSizeCheck', 4, 'ds.row'), note: edgeNote('target size', 'ds.row (its full size is 101×48 dp)') },
+    { rule: 'the not-enabled rule', a: INACTIVE, note: 'text contrast not judged on an inactive control (WCAG 1.4.3)' },
+  ];
+
+  it.each(SET_ASIDE)('what $rule set aside is named beside an unrelated NOT_RUN that fails the unit', async ({ a, note }) => {
+    const u = await judged([a, atEdge('TextContrastCheck', 9, 'ds.text')]);
+    expect(u.ci).toMatchObject({ outcome: 'error', detail: expect.stringMatching(/ATF reported NOT_RUN for TextContrastCheck 9: /) });
+    expect(u.ci.detail).toContain(`; ${note}`);
+    expect(u.local.detail).toBe(`local JVM ATF: 1 NOT_RUN TextContrastCheck 9 at ds.text; ${note}`);
+  });
+
+  it.each(SET_ASIDE)('what $rule set aside is named when ATF did not complete', async ({ a, note }) => {
+    const u = await judged([a], 'warning', { a11yCompleted: false });
+    expect(u.ci).toMatchObject({ outcome: 'error', detail: expect.stringMatching(/ATF did not complete/) });
+    expect(u.ci.detail).toContain(`; ${note}`);
+    expect(u.local.detail).toMatch(/^local JVM ATF: unavailable \(ATF did not complete/);
+    expect(u.local.detail).toContain(`; ${note}`);
+  });
+
+  it.each(SET_ASIDE)('what $rule set aside is named when every other result was suppressed', async ({ a, note }) => {
+    const u = await judged([a, SUPPRESSED]);
+    expect(u.ci).toMatchObject({ outcome: 'not-run', detail: expect.stringMatching(/every result ATF reported on the screen was suppressed \(1\)/) });
+    expect(u.ci.detail).toContain(`; ${note}`);
+    expect(u.local.detail).toMatch(/^local JVM ATF: every result ATF reported/);
+    expect(u.local.detail).toContain(`; ${note}`);
+  });
+
+  it('what was set aside at a scrollable edge is no evidence: suppressed results beside it stay unverified', async () => {
+    const u = await judged([atEdge('TouchTargetSizeCheck', 4, 'ds.row'), atEdge('TouchTargetSizeCheck', 3, 'ds.button', { type: 'SUPPRESSED' })]);
+    expect(u.ci).toMatchObject({ outcome: 'not-run', detail: expect.stringMatching(/every result ATF reported on the screen was suppressed \(1\)/) });
+  });
+
+  const at = (over: Partial<RenderUnitResult>) => fullUnits('pr').map((u) => (u.key === PR_KEY && u.state === 'default' ? { ...u, over } : u));
+  const twice = (dir: string) => writeFileSync(path.join(dir, 'results/copy.json'), readFileSync(path.join(dir, resultFile('Button', 'default', PR_KEY))));
+  it.each<{ name: string; jvm: () => Scenario['jvm'] & object; why: RegExp }>([
+    { name: 'ATF did not complete', jvm: () => ({ units: at({ a11yCompleted: false }) }), why: /ATF did not complete/ },
+    { name: 'ATF ran no check', jvm: () => ({ units: at({ a11yChecksRun: 0 }) }), why: /ATF ran no check/ },
+    { name: 'the pseudo-locale was not applied', jvm: () => ({ units: at({ pseudoApplied: false }) }), why: /pseudo-locale ar-XB was not applied/ },
+    { name: 'a second file for the unit', jvm: () => ({ units: fullUnits('pr'), extra: twice }), why: /results\/copy\.json/ },
+    { name: 'a result nobody planned', jvm: () => ({ units: fullUnits('pr'), planned: fullUnits('pr').filter((u) => u.key !== PR_KEY || u.state !== 'default') }), why: /without planning it/ },
+  ])('locally, an incomplete or contradictory result never reads "no issues" (review 1, item 3): $name', async ({ jvm, why }) => {
     const root = project();
-    const units = fullUnits('pr');
-    const emu = units.map((u) => (u.state === 'default' && u.key === PR_KEY ? { ...u, over: { a11y: [{ check: 'TouchTargetSizeCheck', type: 'NOT_RUN' as const, element: 'ds.button', message: 'test input' }] } } : u));
-    const f = fakeRunner(root, { jvm: { units, gallery: galleryOf() }, emu: { units: emu } });
-    const u = byId(await runAndroidRendered(ctx(root), { run: f.run, env: CI, runId: 'r1' })).get(id('Button', 'default', PR_KEY, 'a11y'))!;
-    expect(u.outcome).toBe('error');
-    expect(u.detail).toMatch(/NOT_RUN.*TouchTargetSizeCheck/);
+    const f = fakeRunner(root, { jvm: { gallery: galleryOf(), ...jvm() } });
+    const u = byId(await runAndroidRendered(ctx(root), { run: f.run, env: LOCAL, runId: 'r1' })).get(id('Button', 'default', PR_KEY, 'a11y'))!;
+    expect(u).toMatchObject({ outcome: 'not-run', requires: 'ci-environment' });
+    expect(u.detail).toMatch(/^local JVM ATF: unavailable \(/);
+    expect(u.detail).toMatch(why);
+  });
+
+  it('locally, a window ATF could not read is named with the reason, beside what the other windows gave (review 2, item 4)', async () => {
+    const root = project();
+    const a11y: AtfResult[] = [
+      { check: 'TouchTargetSizeCheck', type: 'ERROR', id: 5, element: 'class:android.view.View#4', elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: false, elementFullSize: null, message: 'too small' },
+      { check: 'WindowNotRead', type: 'NOT_RUN', id: 0, element: 'window 2', elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: false, elementFullSize: null, message: 'java.lang.IllegalStateException: no node' },
+    ];
+    const units = fullUnits('pr').map((u) => (u.key === PR_KEY && u.state === 'default' ? { ...u, over: { a11y, a11yCompleted: false } } : u));
+    const f = fakeRunner(root, { jvm: { gallery: galleryOf(), units } });
+    const out = byId(await runAndroidRendered(ctx(root), { run: f.run, env: LOCAL, runId: 'r1' }));
+    expect(out.get(id('Button', 'default', PR_KEY, 'a11y'))).toMatchObject({
+      outcome: 'not-run', requires: 'ci-environment',
+      detail: 'local JVM ATF: unavailable (ATF did not complete on the screen (a11yCompleted is false; window 2 could not be read: ' +
+        'java.lang.IllegalStateException: no node), so this unit is not verified); it did find 1 ERROR TouchTargetSizeCheck at class:android.view.View#4',
+    });
+    expect(out.get(id('Button', 'default', PR_KEY, 'screenshot'))!.detail).toMatch(/^local preview: /);
   });
 
   it('changed → android/screenshot-changed with render.check screenshot and the full RenderConfig (CI)', async () => {
@@ -512,6 +824,87 @@ describe('runAndroidRendered', () => {
     });
     expect(u.findings[0]!.message).toMatch(/3\.5%.*app\/build\/outputs\/roborazzi\/Button\.disabled\.png.*Button\.disabled_actual\.png.*Button\.disabled_compare\.png/s);
     expect(u.findings[0]!.file).toBe('app/build/outputs/roborazzi/Button.disabled.png');
+  });
+
+  describe('the pictures of a changed or added screenshot outlive the run (review 1, item 6)', () => {
+    // test input: the run writes them inside its own folder, which check removes at its end
+    const shotsIn = (root: string, type: 'changed' | 'added'): Scenario => {
+      const files = (run: string) => ({
+        golden: goldenOf({ component: 'Button', state: 'disabled', key: PR_KEY }),
+        actual: path.join(root, RENDERED_CACHE, run, 'compare/x_actual.png'),
+        compare: path.join(root, RENDERED_CACHE, run, 'compare/x_compare.png'),
+      });
+      const units = fullUnits('pr').map((u) => (u.state === 'disabled' && u.key === PR_KEY
+        ? { ...u, over: { screenshot: { path: `shots/Button/disabled/${PR_KEY}.png`, roborazzi: robo(type, type === 'changed' ? 1.25 : null, files('r1')) } } }
+        : u));
+      const extra = (dir: string) => {
+        mkdirSync(path.join(dir, 'compare'), { recursive: true });
+        for (const f of ['x_actual.png', 'x_compare.png']) writeFileSync(path.join(dir, 'compare', f), PNG);
+      };
+      return { jvm: { units, gallery: galleryOf(), extra }, emu: { units: fullUnits('pr') } };
+    };
+    const kept = `${PUBLISHED_DIR}/failed-snapshots/Button/disabled/${PR_KEY}`;
+
+    it.each([['changed', CI], ['added', CI], ['changed', LOCAL]] as const)('%s, %j: every picture the text names exists after check ends', async (type, env) => {
+      const root = project();
+      const f = fakeRunner(root, shotsIn(root, type));
+      const u = byId(await runAndroidRendered(ctx(root), { run: f.run, env, runId: 'r1' })).get(id('Button', 'disabled', PR_KEY, 'screenshot'))!;
+      const said = env === CI ? u.findings[0]!.message : u.detail!;
+      expect(said).toContain(`${kept}_actual.png`);
+      expect(said).toContain(`${kept}_compare.png`);
+      expect(said).not.toContain(root); // relative to the project root
+      expect(said).not.toContain(`${RENDERED_CACHE}/r1`);
+      expect(existsSync(path.join(root, RENDERED_CACHE, 'r1'))).toBe(false);
+      for (const which of ['actual', 'compare']) expect(readFileSync(path.join(root, `${kept}_${which}.png`)).equals(PNG)).toBe(true);
+    });
+
+    it("an earlier run's pictures are gone once a run compares, also one that changes nothing", async () => {
+      const root = project();
+      const stale = path.join(root, PUBLISHED_DIR, 'failed-snapshots/Button/default/old_actual.png');
+      mkdirSync(path.dirname(stale), { recursive: true });
+      writeFileSync(stale, PNG);
+      const f = fakeRunner(root, { jvm: { units: fullUnits('pr'), gallery: galleryOf() } });
+      await runAndroidRendered(ctx(root), { run: f.run, env: LOCAL, runId: 'r1' });
+      expect(existsSync(stale)).toBe(false);
+    });
+
+    // review 1, 9: a run that ended early left them, and the CI job uploaded them as its own
+    it.each([
+      ['has no render matrix', { matrix: null }, {}, 'android:rendered:matrix', /no render matrix/],
+      ['names an unknown brand', {}, { options: { brands: ['gamma'] } }, 'android:rendered:matrix', /names "gamma"/],
+      ['names no module', {}, { options: { module: 'app' } }, 'android:rendered:jvm', /module "app"/],
+    ] as const)("an earlier run's pictures are gone when a run %s", async (_what, made, asked, unit, detail) => {
+      const root = project(made);
+      const stale = path.join(root, PUBLISHED_DIR, 'failed-snapshots/Button/default/old_actual.png');
+      mkdirSync(path.dirname(stale), { recursive: true });
+      writeFileSync(stale, PNG);
+      const out = await runAndroidRendered(ctx(root, asked as Parameters<typeof ctx>[1]), { run: fakeRunner(root, {}).run, env: CI, runId: 'r1' });
+      expect(out).toEqual([expect.objectContaining({ unit, outcome: 'error', detail: expect.stringMatching(detail) })]);
+      expect(existsSync(stale)).toBe(false);
+    });
+
+    // review 2, 5: the folder is emptied through folders of the project's own only
+    it.each(['.izzy-ds/cache/android/run', '.izzy-ds/cache/android', '.izzy-ds/cache'])('a link on the way to the pictures, %s, is refused, and what it points at survives', async (link) => {
+      const root = project({ matrix: null });
+      const theirs = path.join(root, 'theirs'); // test input: another folder of the project
+      const below = path.posix.relative(link, `${PUBLISHED_DIR}/failed-snapshots`);
+      mkdirSync(path.join(theirs, below), { recursive: true });
+      writeFileSync(path.join(theirs, below, 'mine.png'), PNG);
+      rmSync(path.join(root, link), { recursive: true, force: true });
+      mkdirSync(path.dirname(path.join(root, link)), { recursive: true });
+      symlinkSync(theirs, path.join(root, link));
+      const out = await runAndroidRendered(ctx(root), { run: fakeRunner(root, {}).run, env: CI, runId: 'r1' });
+      expect(out).toEqual([expect.objectContaining({ unit: 'android:rendered:jvm', outcome: 'error', detail: expect.stringContaining(`${link} is not a plain folder`) })]);
+      expect(readFileSync(path.join(theirs, below, 'mine.png')).equals(PNG)).toBe(true);
+    });
+
+    it('locally a missing golden keeps no picture: every unit of a project without goldens has none', async () => {
+      const root = project();
+      const f = fakeRunner(root, shotsIn(root, 'added'));
+      const u = byId(await runAndroidRendered(ctx(root), { run: f.run, env: LOCAL, runId: 'r1' })).get(id('Button', 'disabled', PR_KEY, 'screenshot'))!;
+      expect(u.detail).toBe('local preview: no golden');
+      expect(existsSync(path.join(root, PUBLISHED_DIR, 'failed-snapshots'))).toBe(false);
+    });
   });
 
   it('added → android/screenshot-missing-golden (CI)', async () => {
@@ -697,12 +1090,53 @@ describe('runAndroidRendered', () => {
     expect(some.some((u) => u.unit.includes('ServicesList'))).toBe(false);
   });
 
+  // Plan 6 Task 24's first emulator run: AGP cut the device's component list, so its plan was cut too. What a check asks
+  // for is held against the answers, never against the plan the device wrote from what reached it.
+  it.each([
+    ['a component', { all: false, files: [], components: ['Button', 'Card'] }, [BUTTON, CARD], (u: Unit) => u.component === 'Card'],
+    ['a screen without a spec', { all: true, files: [], components: [] }, [BUTTON], (u: Unit) => u.component === 'Card'],
+    ['a brand', { all: false, files: [], components: ['Button', 'Card'] }, [BUTTON, CARD], (u: Unit) => u.key.startsWith('beta.')],
+  ])('in CI, %s the emulator neither planned nor answered is an error for each of its units, never a pass', async (_what, scope, specs, cut) => {
+    const root = project();
+    const units = fullUnits('nightly', [BUTTON, CARD]);
+    const kept = units.filter((u) => !cut(u));
+    const f = fakeRunner(root, { jvm: { units, gallery: galleryOf([BUTTON, CARD]) }, emu: { units: kept, planned: kept } });
+    const out = await runAndroidRendered(ctx(root, { specs, scope, tier: 'nightly' }), { run: f.run, env: CI, runId: 'r1' });
+    const a11y = out.filter((u) => u.unit.endsWith('#a11y'));
+    const failed = a11y.filter((u) => u.outcome !== 'pass');
+    expect(a11y).toHaveLength(units.length);
+    expect(failed).toHaveLength(units.length - kept.length);
+    expect(failed.length).toBeGreaterThan(0);
+    for (const u of failed) expect(u).toMatchObject({ outcome: 'error', detail: expect.stringContaining('the emulator run neither planned it nor wrote a result for it') });
+  });
+
+  it('a run of the whole gallery gives the emulator no empty argument: `am instrument` then starts no test, and Gradle succeeds', async () => {
+    const root = project();
+    const units = fullUnits('pr');
+    const f = fakeRunner(root, { jvm: { units, gallery: galleryOf() }, emu: { units } });
+    await runAndroidRendered(ctx(root), { run: f.run, env: CI, runId: 'r1' });
+    const emulator = f.calls.filter((c) => c.cmd.endsWith('gradlew'))[1]!.args.filter((a) => a.startsWith('-Pandroid.testInstrumentationRunnerArguments.'));
+    expect(emulator.length).toBeGreaterThan(0);
+    expect(emulator.filter((a) => a.endsWith('='))).toEqual([]);
+    expect(emulator.some((a) => a.includes('izzyds.components'))).toBe(false);
+  });
+
   it('scope.components is honoured and passed as -Pizzyds.components=Button', async () => {
     const root = project();
     const f = fakeRunner(root, { jvm: { units: fullUnits('pr'), gallery: galleryOf() } });
     const out = await runAndroidRendered(ctx(root, { specs: [BUTTON, CARD], scope: { all: false, files: [], components: ['Button'] } }), { run: f.run, env: LOCAL, runId: 'r1' });
     expect(out.some((u) => u.unit.includes(':rendered:Card/'))).toBe(false);
     expect(f.calls[0]!.args).toContain('-Pizzyds.components=Button');
+  });
+
+  it("the JVM run's component list is joined with commas, the emulator's with colons", async () => {
+    const root = project();
+    const units = fullUnits('pr', [BUTTON, CARD]);
+    const f = fakeRunner(root, { jvm: { units, gallery: galleryOf([BUTTON, CARD]) }, emu: { units } });
+    await runAndroidRendered(ctx(root, { specs: [BUTTON, CARD], scope: { all: false, files: [], components: ['Button', 'Card'] } }), { run: f.run, env: CI, runId: 'r1' });
+    const args = f.calls.filter((c) => c.cmd.endsWith('gradlew')).map((c) => c.args);
+    expect(args[0]).toContain('-Pizzyds.components=Button,Card');
+    expect(args[1]).toContain('-Pandroid.testInstrumentationRunnerArguments.izzyds.components=Button:Card');
   });
 
   it('a scope with no android component runs nothing', async () => {
@@ -788,6 +1222,23 @@ describe('runAndroidRendered', () => {
       expect(f.calls.some((c) => c.args.some((a) => a.includes(':connected')))).toBe(true);
       expect(errors(out)).toHaveLength(selected(MATRIX, 'pr').length); // one a11y unit per configuration of the screen
       for (const u of errors(out)) expect(u).toMatchObject({ requires: 'ci-environment', detail: expect.stringMatching(detail) });
+    });
+
+    // the test class's teardown fails after the last unit wrote its file: Gradle exits 1 beside a complete set (review 3, finding 3)
+    it.each([
+      ['fails', { code: 1, timedOut: false }, /the emulator accessibility run failed: .* exited with 1\.[\s\S]*There were failing tests/],
+      ['times out', { code: null, timedOut: true }, /the emulator accessibility run failed: .* timed out after/],
+    ] as const)('a complete set of unit files is never a pass when the emulator run then %s', async (_name, emuEnds, detail) => {
+      const units = fullUnits('pr');
+      const a11y = async (scenario: Scenario) => {
+        const root = project();
+        const f = fakeRunner(root, { jvm: { units, gallery: galleryOf() }, emu: { units }, ...scenario });
+        return (await runAndroidRendered(ctx(root), { run: f.run, env: CI, runId: 'r1' })).filter((u) => u.unit.endsWith('#a11y'));
+      };
+      const [clean, failed] = await Promise.all([a11y({}), a11y({ emuEnds })]);
+      expect(new Set(clean.map((u) => u.outcome))).toEqual(new Set(['pass'])); // the same files, but for how the run ended
+      expect(failed.map((u) => u.unit)).toEqual(clean.map((u) => u.unit));
+      for (const u of failed) expect(u).toMatchObject({ outcome: 'error', requires: 'ci-environment', detail: expect.stringMatching(detail) });
     });
 
     it('whenever the stage started Gradle and the run did not complete, the result holds an error unit', async () => {
@@ -1038,7 +1489,7 @@ describe('runAndroidRendered', () => {
       const cases: [Partial<RenderUnitResult>, Record<string, unknown>][] = [
         [{ a11y: [], a11yChecksRun: 0 }, { outcome: 'error', detail: expect.stringMatching(/ran no check/) }],
         [{ a11y: [], a11yCompleted: false }, { outcome: 'error', detail: expect.stringMatching(/did not complete/) }],
-        [{ a11y: [{ check: 'TouchTargetSizeCheck', type: 'SUPPRESSED', element: 'ds.button', message: 'test input' }] }, { outcome: 'not-run', requires: 'ci-environment', detail: expect.stringMatching(/suppressed/) }],
+        [{ a11y: [{ check: 'TouchTargetSizeCheck', type: 'SUPPRESSED', id: 3, element: 'ds.button', elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: false, elementFullSize: null, message: 'test input' }] }, { outcome: 'not-run', requires: 'ci-environment', detail: expect.stringMatching(/suppressed/) }],
         [{ a11y: [], a11yCompleted: true, a11yChecksRun: 7 }, { outcome: 'pass' }],
       ];
       for (const [over, want] of cases) {

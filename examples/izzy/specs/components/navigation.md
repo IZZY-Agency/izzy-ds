@@ -2,21 +2,23 @@
 spec: izzy-ds/component@1
 name: Navigation
 status: stable
-platforms: [web, ios]
+platforms: [web, ios, android]
 built-from: []
 tokens:
   web: [border.width.default, color.action.primary, color.border.divider, color.focus.ring, color.surface.page, color.text.link, color.text.muted, color.text.on-action, focus.ring.offset, focus.ring.width, letter-spacing.nav, motion.duration.color, motion.easing.standard, size.nav.height, size.target.web, space.inline.lg, space.inline.md, space.inline.sm, space.page.gutter, space.stack.xs, typography.label]
   ios: [color.surface.page, color.text.link]
+  android: [border.width.default, color.border.control, color.border.divider, color.focus.ring, color.surface.page, color.text.default, color.text.link, color.text.muted, focus.ring.offset, focus.ring.width, letter-spacing.nav, radius.control, size.target.android, space.inline.md, space.inline.xs, space.page.gutter, space.stack.xs, typography.label, typography.title]
 states: [default, focus]
 a11y:
   role: navigation
-  min-target: { web: 24px, ios: 44pt }
+  min-target: { web: 24px, ios: 44pt, android: 48dp }
 i18n:
   expansion: 40%
   rtl: none
 implementations:
   web: web/src/components/Navigation.astro
   ios: ios/IzzyExample/Components/DSNavigation.swift
+  android: android/app/src/main/kotlin/agency/izzy/ds/example/ui/components/DsTopBar.kt
 fixtures: [pseudo-long, pseudo-rtl, real-locales, largest-text, dark]
 ---
 
@@ -46,6 +48,8 @@ Role `navigation`, named "Main navigation" / "Navigation principale". The logo i
 
 iOS: the bar is the system's and takes its accessibility from it: the title is read as a header, the contact link is the system's `Link`, announced as a link and named by its text, and `nav.mainNavLabel` is not used, since the bar holds no main links. The bar is the system's, so izzy-ds reports none of the three (44 pt, text size, contrast) for items inside a navigation bar, toolbar or tab bar; what is lost: a team's own colours on a bar item are not contrast-checked in the rendered stage, and that includes the contact link's tint. Every other audit still judges the bar's items.
 
+On Android, the title is a heading. Each language segment is named by its code, EN or FR (WCAG 2.5.3), and carries the site's "Switch to English" / "Passer en anglais" as its click label, so TalkBack says "double tap to Switch to English". Each segment is at least `size.target.android` in each direction. A focused segment shows the focus ring alone: Material's tint and ripple are off, as on the Button.
+
 ## Internationalisation
 
 Every label comes from `src/i18n/{locale}.json`. EN and FR are language codes, not copy: each carries `translate="no"`, its own `lang` and `hreflang`. The header wraps onto more lines when the labels grow (French and the pseudo-locale), rather than clipping or scrolling. In right-to-left the logo moves to the right edge and the links follow; nothing flips, since there is no icon.
@@ -57,6 +61,8 @@ iOS: the title comes from the String Catalog, and the app follows the system's l
 Web: a `<header>` with a `<nav>` landmark and lists of native `<a>` links.
 
 iOS: the system's `NavigationStack` with a large title on `color.surface.page`, tinted `color.text.link`. The title is in the system's font and label colour and collapses into the bar when the screen scrolls; the screen fills the space under it. The bar shows no logo, main links or language switch; it holds the contact link (`nav.contact`, opening the site's contact page in the app's language) as the system's own `Link` at the trailing edge, with no style of ours, only the stack's tint. The bar's own insets are the system's, and the content keeps `space.page.gutter`. iOS draws a bar item's focus itself, under Full Keyboard Access, which a UI test could not drive (with it on, the Tab key moved no focus on Button or Card): the gallery's `focus` entry shows the bar as it is, so its 13 reference pictures are pictures of the default bar and prove nothing about the focus look (issue #179).
+
+Android: a Material `TopAppBar` with the title and an EN/FR `SingleChoiceSegmentedButtonRow`, over a `border.width.default` divider of `color.border.divider`. The current language is `color.text.link` and underlined. The language switch stands beside the title when both fit on one line with at least `space.inline.md` between them; when they don't, as at the largest text sizes or on a narrow phone, it moves to a row of its own below the title (`space.stack.xs` between them), so no word of the title is broken and both segments keep their target. There is no logo and no main links, as on iOS, and no contact link, which on iOS the bar holds. The title starts on `space.page.gutter`, as the content under the bar does: Material's 16dp and `space.inline.xs`. The `focus` state puts the focus ring on EN. The labels are `typography.label` at its token weight (700).
 
 ## Do's and don'ts
 

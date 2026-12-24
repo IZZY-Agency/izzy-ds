@@ -556,12 +556,30 @@ describe('androidInstallSteps: running the steps twice changes nothing', () => {
     const second = await steps(root);
     expect(integrates(second)).toEqual([]);
     for (const s of second) if (s.kind === 'create') expect(read(root, s.path), s.path).toBe(s.contents);
-    // the steps a second run always emits: the creates above, the config patch, the run step and the ignore block
-    expect(second.map((s) => s.kind).filter((k, i, all) => k !== all[i - 1])).toEqual(['create', 'set-platform-config', 'run', 'managed-block']);
+    // the steps a second run always emits: the creates above, the config patch and the run step
+    expect(second.map((s) => s.kind).filter((k, i, all) => k !== all[i - 1])).toEqual(['create', 'set-platform-config', 'run']);
     // and applying them again leaves every byte
     const before = read(root, APP);
     applyFileSteps(root, second);
     expect(read(root, APP)).toBe(before);
+  });
+
+  it('the ignore block is planned until the file holds it whole, as the iOS install plans its own', async () => {
+    const root = copyFixture();
+    applyFileSteps(root, await steps(root));
+    const whole = read(root, '.gitignore');
+    const planned = async () => (await steps(root)).filter((s) => s.kind === 'managed-block').length;
+    expect(await planned()).toBe(0);
+    write(root, '.gitignore', whole.replaceAll('\n', '\r\n')); // a checkout with Windows line ends
+    expect(await planned()).toBe(0);
+    write(root, '.gitignore', whole.replace('.izzy-ds/android/.kotlin/\n', '')); // a block of an older kit
+    expect(await planned()).toBe(1);
+    write(root, '.gitignore', 'node_modules/\n');
+    expect(await planned()).toBe(1);
+    // a broken block: the plan still says so, as a conflict, so the step stays
+    write(root, '.gitignore', whole.replace(/^# izzy-ds.*end.*$/m, ''));
+    expect(read(root, '.gitignore')).not.toBe(whole);
+    expect(await planned()).toBe(1);
   });
 
   it('the first plan leaves nothing half done: the installed module applies the plugin the kit provides', async () => {

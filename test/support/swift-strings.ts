@@ -4,7 +4,8 @@
 // literal with interpolation. The last is stricter than checking each part: a text put together at run time is not one
 // text of the site, whatever its parts are. A block comment and a regex literal are refused too, because a comment sign
 // in a regex (`#/a*/#`, or `/a\//`, whose end looks like a line comment) would hide the text after it. A bare regex opens
-// with a slash that no space follows, so such a slash is refused and `a / b` is not. The example has none of these.
+// with a slash that no space follows, so such a slash is refused and `a / b` is not. A bare carriage return is
+// refused, because it ends a line comment and most editors do not show it. The example has none of these.
 
 export interface SwiftLiteral {
   /** The text, its escapes decoded. */
@@ -14,7 +15,7 @@ export interface SwiftLiteral {
   line: number;
 }
 export interface SwiftSource {
-  /** The source with every line comment replaced by spaces, so positions and lines stay. */
+  /** The source with every line comment replaced by spaces, so positions and lines stay. Windows line ends are `\n`. */
   code: string;
   /** `code` with the content of every literal replaced by spaces too. */
   masked: string;
@@ -24,7 +25,8 @@ export interface SwiftSource {
 const ESCAPES: Record<string, string> = { '0': '\0', '\\': '\\', t: '\t', n: '\n', r: '\r', '"': '"', "'": "'" };
 const blank = (s: string) => s.replace(/[^\n]/g, ' ');
 
-export function scanSwift(text: string, file: string): SwiftSource {
+export function scanSwift(source: string, file: string): SwiftSource {
+  const text = source.replaceAll('\r\n', '\n');
   let code = '';
   let masked = '';
   const literals: SwiftLiteral[] = [];
@@ -44,6 +46,7 @@ export function scanSwift(text: string, file: string): SwiftSource {
     i = end;
   };
 
+  if (text.includes('\r')) refuse('a carriage return with no line feed', text.indexOf('\r'));
   while (i < text.length) {
     if (text.startsWith('//', i)) {
       const end = text.indexOf('\n', i);

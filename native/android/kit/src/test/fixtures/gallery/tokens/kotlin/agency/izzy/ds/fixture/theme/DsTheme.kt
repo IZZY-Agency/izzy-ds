@@ -16,6 +16,7 @@ enum class DsBrand(val id: String) {
 
 enum class DsAppearance(val id: String) {
     Light("light"),
+    Dark("dark"),
     ;
 
     companion object {

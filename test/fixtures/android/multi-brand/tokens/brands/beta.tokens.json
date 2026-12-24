@@ -1,0 +1,17 @@
+{
+  "$description": "Test input for izzy-ds tests (Plan 6 Task 23). Not a real brand: colours chosen only to be told apart in a capture.",
+  "palette": {
+    "$type": "color",
+    "$extensions": { "agency.izzy.ds": { "tier": "primitive" } },
+    "surface": {
+      "light": { "$value": { "colorSpace": "srgb", "components": [1, 0.8, 0.6], "hex": "#ffcc99" } },
+      "dark": { "$value": { "colorSpace": "srgb", "components": [0.2, 0, 0], "hex": "#330000" } },
+      "high-contrast": { "$value": { "colorSpace": "srgb", "components": [1, 1, 0], "hex": "#ffff00" } }
+    },
+    "ink": {
+      "light": { "$value": { "colorSpace": "srgb", "components": [0.2, 0, 0], "hex": "#330000" } },
+      "dark": { "$value": { "colorSpace": "srgb", "components": [1, 0.8, 0.6], "hex": "#ffcc99" } },
+      "high-contrast": { "$value": { "colorSpace": "srgb", "components": [0, 0, 0], "hex": "#000000" } }
+    }
+  }
+}

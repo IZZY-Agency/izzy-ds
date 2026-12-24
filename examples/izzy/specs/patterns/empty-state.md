@@ -2,20 +2,22 @@
 spec: izzy-ds/pattern@1
 name: EmptyState
 status: stable
-platforms: [web, ios]
+platforms: [web, ios, android]
 built-from: [Button]
 tokens:
   web: [color.text.body, color.text.muted, letter-spacing.eyebrow, space.inline.md, space.page.gutter, space.stack.md, space.stack.xl, typography.eyebrow]
   ios: [color.text.body, color.text.muted, letter-spacing.eyebrow, space.page.gutter, space.stack.md, space.stack.xl, typography.body, typography.eyebrow]
+  android: [color.text.body, color.text.muted, letter-spacing.eyebrow, space.page.gutter, space.stack.md, space.stack.xl, typography.body, typography.eyebrow]
 states: [default]
 a11y:
-  min-target: { web: 24px, ios: 44pt }
+  min-target: { web: 24px, ios: 44pt, android: 48dp }
 i18n:
   expansion: 40%
   rtl: none
 implementations:
   web: web/src/components/EmptyState.astro
   ios: ios/IzzyExample/Components/DSEmptyState.swift
+  android: android/app/src/main/kotlin/agency/izzy/ds/example/ui/components/DsEmptyState.kt
 fixtures: [pseudo-long, pseudo-rtl, real-locales, largest-text, dark]
 ---
 
@@ -48,6 +50,8 @@ The texts come from `src/i18n/{locale}.json` (`error.404.label`, `error.404.desc
 Web: a `<section>` with a heading, a paragraph and the Buttons' native links.
 
 iOS: `DSEmptyState`, a `VStack` of the label (a header for VoiceOver; it has no `h1`/`h2` level), the description and one primary `DSButton`; it takes no secondary action. Its action moves inside the app, so it is a Button, not a `Link`; a next step that only opens a web page would be a `Link` with `DSButtonStyle` (Button spec). It always sits in a `ScrollView`, centred while it is shorter than the screen, so a large text size or a long translation scrolls. The description takes the column's width: in portrait an iPhone is narrower than the 60-character measure, in landscape the line runs longer than it, because SwiftUI has no character-width unit and the tokens hold no measure.
+
+Android: a `Column` of the label, a heading that shows in upper case and that TalkBack reads as the catalog has it, the description and one primary DsButton; there is no secondary, as on iOS. The description has no 60-character measure, and the caller scrolls the column.
 
 ## Do's and don'ts
 

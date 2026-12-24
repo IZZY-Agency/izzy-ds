@@ -2,3 +2,9 @@
 .izzy-ds/ios/tools/.build/
 .izzy-ds/ios/IzzyDSTestKit/.build/
 # izzy-ds:end izzy-ds-ios
+
+# izzy-ds:begin izzy-ds-android
+.izzy-ds/android/build/
+.izzy-ds/android/.gradle/
+.izzy-ds/android/.kotlin/
+# izzy-ds:end izzy-ds-android

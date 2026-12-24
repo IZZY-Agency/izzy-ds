@@ -1,0 +1,79 @@
+{
+  "site": "izzy.agency",
+  "commit": "b078e5c0d93ff3f1ab3dd4ccf4278a8d1e6ed1c7",
+  "files": [
+    "src/i18n/en.json",
+    "src/i18n/fr.json",
+    "src/content/services/en.json",
+    "src/content/services/fr.json",
+    "src/components/LangSwitcher.astro",
+    "src/components/Nav.astro",
+    "src/pages/en/services/[slug].astro",
+    "src/pages/fr/services/[slug].astro"
+  ],
+  "strings": {
+    "capabilities_section_label": "capabilities.sectionLabel",
+    "services_heading": "services.heading1",
+    "services_intro": "services.heroDesc",
+    "nav_switch_to_english": "nav.switchToEnglish",
+    "nav_switch_to_french": "nav.switchToFrench",
+    "newsletter_email_label": "footer.newsletter.emailLabel",
+    "newsletter_email_placeholder": "footer.newsletter.placeholder",
+    "newsletter_note": "footer.newsletter.note",
+    "newsletter_error": "footer.newsletter.error",
+    "newsletter_subscribe": "footer.newsletter.button",
+    "not_found_title": "error.404.label",
+    "not_found_message": "error.404.desc",
+    "not_found_action": "error.404.goHome",
+    "cta_book_scoping_call": "hero.ctaPrimary",
+    "card_view_details": "accordion.viewDetails",
+    "button_sending": "contactPage.formSending"
+  },
+  "keys": [
+    "capabilities.sectionLabel",
+    "services.heading1",
+    "services.heroDesc",
+    "nav.switchToEnglish",
+    "nav.switchToFrench",
+    "footer.newsletter.emailLabel",
+    "footer.newsletter.placeholder",
+    "footer.newsletter.note",
+    "footer.newsletter.error",
+    "footer.newsletter.button",
+    "error.404.label",
+    "error.404.desc",
+    "error.404.goHome",
+    "hero.ctaPrimary",
+    "accordion.viewDetails",
+    "contactPage.formSending"
+  ],
+  "appName": { "name": "app_name", "file": "src/components/Nav.astro", "from": "img alt" },
+  "servicePages": { "file": "src/pages/{locale}/services/[slug].astro", "from": "template ${service.slug}" },
+  "labels": {
+    "lang_option_en": "nav.switchToEnglish",
+    "lang_option_fr": "nav.switchToFrench"
+  },
+  "patterns": {
+    "card_link_name": {
+      "note": "not from the site: how TalkBack names the card link, the link text (%1$s) then the service title (%2$s); a locale may order them",
+      "locales": {
+        "en": "%1$s, %2$s",
+        "fr": "%1$s, %2$s"
+      }
+    }
+  },
+  "services": [
+    { "num": "001", "slug": "ai-training" },
+    { "num": "002", "slug": "agent-readiness-audit" },
+    { "num": "003", "slug": "ai-security" },
+    { "num": "004", "slug": "automatisation-ia-n8n" },
+    { "num": "005", "slug": "ai-visibility-audit" },
+    { "num": "006", "slug": "ai-integration" },
+    { "num": "007", "slug": "product-engineering" },
+    { "num": "008", "slug": "rescue-scale" },
+    { "num": "009", "slug": "product-design" },
+    { "num": "012", "slug": "fractional-cto" },
+    { "num": "014", "slug": "branding" },
+    { "num": "016", "slug": "long-term-support" }
+  ]
+}

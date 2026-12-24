@@ -12,7 +12,8 @@ import org.junit.Test
  * The plugin's modes. Ordinary (no izzy-ds run property): only the tokens, the debug gallery and its dependency, the
  * extension, the diagnostics task and the detekt wiring. JVM run mode (`-Pizzyds.run`): Roborazzi, the preview tests,
  * Robolectric and the test dependencies, for the debug unit test only. Emulator run mode
- * (`-Pandroid.testInstrumentationRunnerArguments.izzyds.run`): the androidTest additions, for the debug androidTest only.
+ * (`-Pandroid.testInstrumentationRunnerArguments.izzyds.run`): the androidTest additions, for the debug androidTest only,
+ * and ui-test-manifest on the debug app (the activity a Compose rule on ComponentActivity starts).
  */
 class IzzyDsModesTest : KitFixtureTest() {
     // The fixture as it would be without the kit: no plugin, no izzyDs { }, no debug gallery (it needs the kit's API).
@@ -124,7 +125,7 @@ class IzzyDsModesTest : KitFixtureTest() {
         assertEquals(TaskOutcome.SUCCESS, run("r1", "-Pizzyds.lintChecks=HardcodedText").task(test)?.outcome)
         val seen = seen(app)
         assertEquals(
-            setOf("izzyds.run", "izzyds.out", "izzyds.tier", "izzyds.components", "izzyds.brands", "izzyds.a11y", "izzyds.matrix", "izzyds.screenshots"),
+            setOf("izzyds.run", "izzyds.out", "izzyds.tier", "izzyds.components", "izzyds.brands", "izzyds.a11y", "izzyds.matrix", "izzyds.screenshots", "izzyds.previewPackages"),
             seen.keys,
         )
         assertEquals("r1", seen["izzyds.run"])
@@ -135,6 +136,7 @@ class IzzyDsModesTest : KitFixtureTest() {
         assertEquals("jvm", seen["izzyds.a11y"])
         assertEquals(File(app, "../tokens/izzy-ds-render-matrix.json").canonicalPath, File(seen["izzyds.matrix"]!!).canonicalPath)
         assertEquals(File(app, "src/test/screenshots").canonicalPath, File(seen["izzyds.screenshots"]!!).canonicalPath)
+        assertEquals("agency.izzy.ds.fixture", seen["izzyds.previewPackages"])
 
         // P09: the same run again is neither up to date nor taken from the cache
         assertEquals(TaskOutcome.SUCCESS, run("r1", "--build-cache").task(test)?.outcome)
@@ -178,8 +180,21 @@ class IzzyDsModesTest : KitFixtureTest() {
         )) {
             assertTrue(m, android.contains(m))
         }
+        // Task 24: ATF at the kit catalog's version, asked for by the kit itself as in a JVM run. Compose's own test library
+        // brings one too, whose version the catalog, and so the judge's table of result ids, has no say in.
+        val atf = "com.google.android.apps.common.testing.accessibility.framework:accessibility-test-framework:4.1.1"
+        assertTrue(atf, android.contains(atf))
+        val declared = build(app, "dependencies", "--configuration", "androidTestDebugImplementation", run).output
+        assertTrue(declared, declared.contains("$atf (n)"))
         assertTrue(resolved(app, "androidTestUtil", run).contains("androidx.test.services:test-services:1.6.0"))
-        assertEquals(resolved(app, "debugUnitTestRuntimeClasspath"), resolved(app, "debugUnitTestRuntimeClasspath", run))
+        // Task 20: the debug app declares ComponentActivity (ui-test-manifest) in an emulator run, for a Compose rule on
+        // it; it is the only addition the debug unit test sees, and the release app and an ordinary build get nothing
+        val manifest = "androidx.compose.ui:ui-test-manifest:1.12.1"
+        assertTrue(resolved(app, "debugRuntimeClasspath", run).contains(manifest))
+        assertFalse(resolved(app, "debugRuntimeClasspath").contains(manifest))
+        assertEquals(resolved(app, "releaseRuntimeClasspath"), resolved(app, "releaseRuntimeClasspath", run))
+        val plainUnit = resolved(app, "debugUnitTestRuntimeClasspath")
+        assertEquals(plainUnit + manifest, resolved(app, "debugUnitTestRuntimeClasspath", run))
 
         val withRun = build(app, "izzyFixturePrintRunnerArgs", run).output
         assertTrue(withRun, withRun.contains("runner-args debug={useTestStorageService=true}"))

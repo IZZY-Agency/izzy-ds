@@ -1,0 +1,26 @@
+{
+  "$description": "Test input for izzy-ds tests (Plan 6 Task 23). Not a real brand.",
+  "radius": {
+    "$type": "dimension",
+    "$extensions": { "agency.izzy.ds": { "tier": "semantic" } },
+    "control": { "$value": { "value": 8, "unit": "px" } }
+  },
+  "space": {
+    "$type": "dimension",
+    "$extensions": { "agency.izzy.ds": { "tier": "semantic" } },
+    "inset": { "$value": { "value": 32, "unit": "px" } }
+  },
+  "typography": {
+    "$type": "typography",
+    "$extensions": { "agency.izzy.ds": { "tier": "semantic" } },
+    "body": {
+      "$value": {
+        "fontFamily": ["system-ui"],
+        "fontWeight": 400,
+        "fontSize": { "value": 16, "unit": "px" },
+        "letterSpacing": { "value": 0, "unit": "px" },
+        "lineHeight": 1.5
+      }
+    }
+  }
+}

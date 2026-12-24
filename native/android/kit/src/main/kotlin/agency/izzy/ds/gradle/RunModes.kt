@@ -19,6 +19,7 @@ import org.gradle.api.GradleException
 import org.gradle.api.Project
 import org.gradle.api.artifacts.result.UnresolvedDependencyResult
 import org.gradle.api.file.RegularFileProperty
+import org.gradle.api.provider.ListProperty
 import org.gradle.api.provider.Property
 import org.gradle.api.tasks.Input
 import org.gradle.api.tasks.InputFile
@@ -90,6 +91,11 @@ internal fun configureJvmRun(project: Project, ext: IzzyDsExtension, kit: KitPro
     deps.add("testDebugImplementation", "androidx.compose.ui:ui-test-junit4")
     // The activity Roborazzi's compose capture hosts a preview in, merged into the debug manifest Robolectric reads.
     deps.add("debugImplementation", "androidx.compose.ui:ui-test-manifest")
+    // The preview scanner loads @Preview to read DsMatrix's previews: without the library on the unit test's runtime
+    // classpath it finds none. The kit gives the tokens it compile-only, so the run adds it, again with no version: the
+    // app's Compose BOM or Compose UI decides it, as for the compile classpath, whose check of the same unit test resolves
+    // first and gives the kit's message when nothing does. An app that has it already gets the one version Gradle picks.
+    deps.add("testDebugRuntimeOnly", IzzyDsAndroidPlugin.PREVIEW_LIBRARY)
 
     components.beforeVariants(components.selector().withBuildType("debug")) { builder ->
         (builder as? HasHostTestsBuilder)?.hostTests?.get(HostTestBuilder.UNIT_TEST_TYPE)?.includeAndroidResources = true
@@ -124,6 +130,7 @@ internal fun configureJvmRun(project: Project, ext: IzzyDsExtension, kit: KitPro
                 project.objects.newInstance(KitPathsArguments::class.java).also {
                     it.renderMatrix.set(ext.renderMatrix)
                     it.screenshotsDir.set(ext.screenshotsDir.map { d -> d.asFile.absolutePath })
+                    it.previewPackages.set(ext.previewPackages)
                 },
             )
             // The run's results are written outside the build (izzyds.out) and the goldens are read from the module:
@@ -172,7 +179,10 @@ private fun configurePreviewTests(roborazzi: RoborazziExtension, ext: IzzyDsExte
     }
 }
 
-/** Emulator run mode: the androidTest libraries, sources, assets and runner argument, for the debug androidTest only. */
+/**
+ * Emulator run mode: the androidTest libraries, sources, assets and runner argument, for the debug androidTest only, and
+ * ui-test-manifest on the debug app.
+ */
 internal fun configureEmulatorRun(project: Project, ext: IzzyDsExtension, kit: KitProperties, components: Components, runs: RunProperties) {
     val deps = project.dependencies
     // No version: the app's Compose BOM on androidTest decides it (C1 below).
@@ -180,7 +190,14 @@ internal fun configureEmulatorRun(project: Project, ext: IzzyDsExtension, kit: K
     deps.add("androidTestDebugImplementation", "androidx.compose.ui:ui-test-junit4-accessibility")
     deps.add("androidTestDebugImplementation", kit.library("androidx-test-runner"))
     deps.add("androidTestDebugImplementation", kit.library("androidx-test-ext-junit"))
+    // The kit's own ATF, as in a JVM run: izzy-ds's judge reads result ids by a table made from the catalog's version, and
+    // Compose's test library brings ATF at a version of its own. Gradle takes the higher of the two.
+    deps.add("androidTestDebugImplementation", kit.library("accessibility-test-framework"))
     deps.add("androidTestUtil", kit.library("androidx-test-services"))
+    // The kit's IzzyDsEmulatorCapabilityTest (Task 20) runs a Compose rule on ComponentActivity, which only this manifest
+    // declares, and it must be in the app's APK: declared in the test APK, the activity resolves to another process.
+    // Unversioned: the app's Compose BOM decides it. Task 24's emulator gallery test runs on the kit's own activity.
+    deps.add("debugImplementation", "androidx.compose.ui:ui-test-manifest")
 
     val record = runRecord(project, runs)
     val sources = File(kit.kitDir, "sources")
@@ -262,7 +279,10 @@ abstract class IzzyDsRunRecordTask : DefaultTask() {
     }
 }
 
-/** The render matrix and the screenshots folder, as test JVM system properties; the matrix is a relocatable input. */
+/**
+ * The render matrix, the screenshots folder and the preview packages (the kit's run-start test scans them for the run's
+ * plan, as Roborazzi's generated test does), as test JVM system properties; the matrix is a relocatable input.
+ */
 abstract class KitPathsArguments : CommandLineArgumentProvider {
     @get:InputFile
     @get:PathSensitive(PathSensitivity.RELATIVE)
@@ -272,8 +292,12 @@ abstract class KitPathsArguments : CommandLineArgumentProvider {
     @get:Internal
     abstract val screenshotsDir: Property<String>
 
+    @get:Input
+    abstract val previewPackages: ListProperty<String>
+
     override fun asArguments(): Iterable<String> = listOf(
         "-Dizzyds.matrix=${renderMatrix.get().asFile.absolutePath}",
         "-Dizzyds.screenshots=${screenshotsDir.get()}",
+        "-Dizzyds.previewPackages=${previewPackages.get().joinToString(",")}",
     )
 }
