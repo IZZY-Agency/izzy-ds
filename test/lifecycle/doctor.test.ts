@@ -16,7 +16,7 @@ import { ConfigError, parseConfig, policiesOf, type Config } from '../../src/cor
 import { evaluate } from '../../src/core/outcomes.js';
 import { requiredStandardTokens, STANDARD_TOKENS } from '../../src/core/standard-tokens.js';
 import { adapters as registeredAdapters } from '../../src/adapters/index.js';
-import type { Adapter } from '../../src/core/adapter.js';
+import type { Adapter, SetupNote } from '../../src/core/adapter.js';
 import type { CheckUnitResult, Platform, Stage } from '../../src/core/types.js';
 import { readiness, renderedBlockers, runDoctor, type DoctorItem } from '../../src/lifecycle/doctor.js';
 import { kitVersion, printedCli } from '../../src/lifecycle/package.js';
@@ -989,6 +989,20 @@ describe("an adapter's setup notes", () => {
       { area: 'platforms', status: 'info', message: 'ios: test input: still here' },
     ]);
     for (const a of ['tokens', 'styling', 'readiness', 'product'] as const) expect(area(items, a), a).not.toEqual([]);
+  });
+
+  it('a platform with a setup problem is not called ready, and an info changes nothing', async () => {
+    const r = await setUp({ config: configJson({ outputs: ['android', 'ios'], platforms: { android: { level: 'observe', source: [] }, ios: { level: 'observe', source: [] } } }) });
+    await writeRepoFile(r.root, '.izzy-ds/baseline.json', JSON.stringify({ version: 1, entries: [] }));
+    const lines = async (...notes: SetupNote[]) => {
+      const passing = report([unit('core:registry', 'core', 'freshness', 'pass'), unit('android:source', 'android', 'source', 'pass'), unit('ios:source', 'ios', 'source', 'pass')], r.config);
+      return area(await doctor(r, passing, {}, { adapters: [noted('android', async () => notes)] }), 'readiness').map((i) => i.message).filter((m) => !m.startsWith('core'));
+    };
+    const problem: SetupNote = { status: 'problem', message: 'test input: a' };
+    const info: SetupNote = { status: 'info', message: 'test input: b' };
+    expect(await lines(info)).toEqual(['ios: observe → baseline ready', 'android: observe → baseline ready']);
+    expect(await lines(problem, info)).toEqual(['ios: observe → baseline ready', 'android: observe → baseline not ready: 1 setup problem (see platforms)']);
+    expect(await lines(problem, problem)).toContain('android: observe → baseline not ready: 2 setup problems (see platforms)');
   });
 
   it('an adapter whose platform the config does not have is not asked', async () => {
