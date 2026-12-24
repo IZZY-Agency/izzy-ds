@@ -363,9 +363,16 @@ describe('the skill folder', () => {
     const text = read('playbooks/new-component.md');
     // the local detail never knows a11yFailOn (rendered.ts, localAtf): the warning is printed whatever it is
     expect(text).toMatch(/`1 WARNING TextContrastCheck at …`\), whatever `a11yFailOn` is, and fails nothing there/);
-    expect(text).toMatch(/In CI, [^.]*`a11yFailOn: warning`, the default,[^.]*fails the unit[^.]*`error`[^.]*fails nothing and is not printed/);
+    expect(text).toMatch(/In CI, [^.]*`a11yFailOn: warning`, the default,[^.]*fails the unit[^.]*`error`[^.]*passes, and an `ADVICE` line of the unit counts its warnings by check/);
     expect(text).not.toMatch(/in every configuration of the render matrix/);
     expect(text).toMatch(/renders each preview in the configurations of the render matrix that the check's tier selects[^.]*`--tier nightly`/);
+  });
+  it("the doctor row says what it reads in an Android app's own files, and what `could not tell` means", () => {
+    const row = read('SKILL.md').split('\n').find((l) => l.startsWith('| `doctor` |'))!;
+    expect(row).toMatch(/For Android[^.]*own manifests, build file and version catalog/);
+    expect(row).toMatch(/`android:supportsRtl="false"`[^.]*is a problem/);
+    expect(row).toMatch(/`could not tell`[^.]*not a problem[^.]*what was read[^.]*the line to add/);
+    expect(row).toMatch(/Material 3[^.]*only where the app applies the kit's plugin[^.]*never a problem/);
   });
   it("names Gradle for its terms and the cache's option only, never as a step", () => {
     expect(platformProblems('Set `"gradleCache": "enhanced"`.')).toEqual([]);

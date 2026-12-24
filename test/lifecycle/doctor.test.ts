@@ -16,7 +16,7 @@ import { ConfigError, parseConfig, policiesOf, type Config } from '../../src/cor
 import { evaluate } from '../../src/core/outcomes.js';
 import { requiredStandardTokens, STANDARD_TOKENS } from '../../src/core/standard-tokens.js';
 import { adapters as registeredAdapters } from '../../src/adapters/index.js';
-import type { Adapter } from '../../src/core/adapter.js';
+import type { Adapter, SetupNote } from '../../src/core/adapter.js';
 import type { CheckUnitResult, Platform, Stage } from '../../src/core/types.js';
 import { readiness, renderedBlockers, runDoctor, type DoctorItem } from '../../src/lifecycle/doctor.js';
 import { kitVersion, printedCli } from '../../src/lifecycle/package.js';
@@ -948,6 +948,68 @@ describe('read-only with the real runCheck', () => {
     // a copy of the example, a git commit, the real check and two whole-tree digests: about 1.5 s alone, and past the
     // default 5 s when the whole suite runs beside it (the merge gate of PR #81)
   }, limit(30_000));
+});
+
+// Issues #170, #161: what an adapter reads in the project's own files that its generated code or checks need (setupNotes)
+describe("an adapter's setup notes", () => {
+  const android = { config: configJson({ outputs: ['android'], platforms: { android: { level: 'observe', source: ['android/app/src/**/*.kt'], options: { gradleRoot: 'android', module: ':app', variant: 'debug' } } } }) };
+  const noted = (platform: 'web' | 'ios' | 'android', setupNotes: NonNullable<Adapter['setupNotes']>): Adapter => ({ ...scanNotBuiltStub(platform), setupNotes });
+
+  it('android: an app without supportsRtl or Material 3 gets an info for each, in the platforms area', async () => {
+    const r = await setUp(android);
+    // test input: the install tests' fixture app with the kit's plugin applied, its Material 3 line removed
+    fs.cpSync(path.join(import.meta.dirname, '../fixtures/android/install-app/android'), path.join(r.root, 'android'), { recursive: true });
+    const build = path.join(r.root, 'android/app/build.gradle.kts');
+    fs.writeFileSync(build, fs.readFileSync(build, 'utf8').replace('plugins {\n', 'plugins {\n    id("agency.izzy.ds.android")\n').replace('    implementation(libs.androidx.compose.material3)\n', ''));
+    const before = digestTree(r.root);
+    const items = await doctor(r, clean(r.config), {}, { adapters: [androidAdapter] });
+    expect(area(items, 'platforms')).toEqual([
+      { area: 'platforms', status: 'info', message: expect.stringMatching(/^android: could not tell whether :app mirrors its layout right to left.*write `android:supportsRtl="true"` on the <application> of android\/app\/src\/main\/AndroidManifest\.xml/) },
+      { area: 'platforms', status: 'info', message: expect.stringMatching(/^android: could not tell whether :app has Material 3 .*add `implementation\(libs\.androidx\.compose\.material3\)` to the dependencies block of android\/app\/build\.gradle\.kts/) },
+    ]);
+    expect(digestTree(r.root)).toEqual(before);
+  });
+
+  it('a problem is a problem and an info is an info, each named by its platform', async () => {
+    const r = await setUp(android);
+    const items = await doctor(r, clean(r.config), {}, { adapters: [noted('android', async () => [{ status: 'problem', message: 'test input: a' }, { status: 'info', message: 'test input: b' }])] });
+    expect(area(items, 'platforms')).toEqual([
+      { area: 'platforms', status: 'problem', message: 'android: test input: a' },
+      { area: 'platforms', status: 'info', message: 'android: test input: b' },
+    ]);
+  });
+
+  it('one that throws is a problem that names its platform, and every other platform and area still reports', async () => {
+    const r = await setUp({ config: configJson({ platforms: { android: { level: 'observe', source: [] }, ios: { level: 'observe', source: [] } }, outputs: ['android', 'ios'] }) });
+    const items = await doctor(r, clean(r.config), {}, {
+      adapters: [noted('android', async () => { throw new Error('test input: unreadable'); }), noted('ios', async () => [{ status: 'info', message: 'test input: still here' }])],
+    });
+    expect(area(items, 'platforms')).toEqual([
+      { area: 'platforms', status: 'problem', message: "android: what its project files must hold couldn't be checked: test input: unreadable" },
+      { area: 'platforms', status: 'info', message: 'ios: test input: still here' },
+    ]);
+    for (const a of ['tokens', 'styling', 'readiness', 'product'] as const) expect(area(items, a), a).not.toEqual([]);
+  });
+
+  it('a platform with a setup problem is not called ready, and an info changes nothing', async () => {
+    const r = await setUp({ config: configJson({ outputs: ['android', 'ios'], platforms: { android: { level: 'observe', source: [] }, ios: { level: 'observe', source: [] } } }) });
+    await writeRepoFile(r.root, '.izzy-ds/baseline.json', JSON.stringify({ version: 1, entries: [] }));
+    const lines = async (...notes: SetupNote[]) => {
+      const passing = report([unit('core:registry', 'core', 'freshness', 'pass'), unit('android:source', 'android', 'source', 'pass'), unit('ios:source', 'ios', 'source', 'pass')], r.config);
+      return area(await doctor(r, passing, {}, { adapters: [noted('android', async () => notes)] }), 'readiness').map((i) => i.message).filter((m) => !m.startsWith('core'));
+    };
+    const problem: SetupNote = { status: 'problem', message: 'test input: a' };
+    const info: SetupNote = { status: 'info', message: 'test input: b' };
+    expect(await lines(info)).toEqual(['ios: observe → baseline ready', 'android: observe → baseline ready']);
+    expect(await lines(problem, info)).toEqual(['ios: observe → baseline ready', 'android: observe → baseline not ready: 1 setup problem (see platforms)']);
+    expect(await lines(problem, problem)).toContain('android: observe → baseline not ready: 2 setup problems (see platforms)');
+  });
+
+  it('an adapter whose platform the config does not have is not asked', async () => {
+    const r = await setUp(android);
+    const items = await doctor(r, clean(r.config), {}, { adapters: [noted('ios', async () => [{ status: 'problem', message: 'test input' }])] });
+    expect(area(items, 'platforms')).toEqual([]);
+  });
 });
 
 // Issue #172: a read-only run starts no build, so a check that needs one is not looked at: doctor says so and counts them,
