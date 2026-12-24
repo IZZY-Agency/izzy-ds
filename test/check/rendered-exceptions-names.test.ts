@@ -1,11 +1,14 @@
 // What an exception calls an element when the adapter says so (Finding.render.exceptable, review 1 of #206): a printed
 // name can belong to another element on the next run, so an adapter that knows better gives the one name that can't, or
 // says why there is none. Every finding, spec entry and unit here is a test input.
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { Adapter } from '../../src/core/adapter.js';
 import type { RenderedException, Spec } from '../../src/core/seams.js';
 import type { CheckUnitResult, Finding, RenderConfig, Tier } from '../../src/core/types.js';
+import { iosAdapter } from '../../src/adapters/ios/index.js';
+import { CACHE_DIR } from '../../src/check/cache.js';
 import { formatHuman } from '../../src/check/format.js';
 import { covers } from '../../src/check/rendered-exceptions.js';
 import { runCheck } from '../../src/check/run.js';
@@ -48,7 +51,7 @@ describe('in the check', () => {
   afterEach(async () => { await Promise.all(roots.splice(0).map(removeRepo)); });
   const BUTTON = readFileSync('test/fixtures/specs/components/button.md', 'utf8');
   const STATES = ['default', 'hover', 'focus', 'pressed', 'disabled', 'loading'];
-  async function check(elements: string, findings: Finding[], tier: Tier = 'pr', extras: { readOnly?: boolean; root?: string; empty?: boolean } = {}) {
+  async function check(elements: string, findings: Finding[], tier: Tier = 'pr', extras: { readOnly?: boolean; root?: string; empty?: boolean; dependencies?: Adapter['dependencies'] } = {}) {
     const entry = [
       'rendered-exceptions: # test input', '  - platform: ios', `    rule: ${RULE}`, '    states: [default, hover]', '    configurations: all', `    elements: ${elements}`,
       "    reason: 'IZZY (2026-12-24): test input'", '    evidence: [https://example.com/test-input]', 'fixtures: [',
@@ -67,6 +70,7 @@ describe('in the check', () => {
       return { unit: `ios:rendered:Button/${state}@izzy,light,ltr,default,en`, scope: 'ios', stage: 'rendered', outcome: here.length > 0 ? 'fail' : 'pass', findings: here };
     });
     const adapter: Adapter = { ...stubAdapter('ios', { run: (stage) => (stage === 'rendered' && extras.empty !== true ? units : []) }), renderedExceptionRules: () => ({ allowed: true }) };
+    if (extras.dependencies !== undefined) adapter.dependencies = extras.dependencies;
     const report = await runCheck({ root, tier, scope: { all: true }, stages: ['rendered'] }, {
       readOnly: extras.readOnly ?? true, builds: true, host: 'darwin', env: {}, deps: { adapters: [adapter], coreChecks: [], compat: { izzyDs: '0.0.0', tools: {} } },
     });
@@ -140,5 +144,23 @@ describe('in the check', () => {
     expect(again.report.coverage.platforms.ios?.cached.length).toBeGreaterThan(0);
     expect(again.report.findings.map((x) => x.render!.exceptable)).toEqual(first.report.findings.map((x) => x.render!.exceptable));
     expect(again.report.findings).toHaveLength(2);
+  });
+
+  // Review 2 of #206, finding 2. This guards the day Swift's dependencies are resolved: cached iOS results need a version
+  // then, because results of before carry no `exceptable` and an exception would match them by their printed name. Until
+  // then no result of before can come back, since the iOS adapter resolves no dependencies and nothing of it is cached.
+  it('with the iOS adapter\'s own dependencies a run stores no rendered entry, and a second run renders again', async () => {
+    const { dependencies } = iosAdapter;
+    const f = [finding('button:Open')];
+    const first = await check("['x']", f, 'pr', { readOnly: false, dependencies });
+    expect(first.report.findings).toHaveLength(1);
+    expect(existsSync(path.join(first.root, CACHE_DIR, 'rendered'))).toBe(false);
+    // the second run's adapter answers with nothing, so a finding could only come from a stored entry
+    const again = await check("['x']", [], 'pr', { readOnly: false, root: first.root, empty: true, dependencies });
+    expect(again.report.findings).toEqual([]);
+    expect(again.report.coverage.platforms.ios?.cached).toEqual([]);
+    // the same run with dependencies resolved does store: the two lines above can fail
+    const resolved = await check("['x']", f, 'pr', { readOnly: false });
+    expect(existsSync(path.join(resolved.root, CACHE_DIR, 'rendered'))).toBe(true);
   });
 });
