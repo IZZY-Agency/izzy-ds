@@ -178,7 +178,7 @@ describe("Robolectric's Android runtime", () => {
   describe.skipIf(process.platform === 'win32')('is fetched by the script', () => {
     const body = 'test input';
     const sha512 = createHash('sha512').update(body).digest('hex');
-    const fetchWith = async (answer: RequestListener, before?: string) => {
+    const fetchWith = async (answer: RequestListener, before?: string, edit = (text: string) => text) => {
       const home = tempDir('izzy-ds-runtime-');
       const name = `android-all-instrumented-${value('VERSION')}.jar`;
       const folder = path.join(home, '.m2/repository/org/robolectric/android-all-instrumented', value('VERSION') ?? 'none');
@@ -190,7 +190,7 @@ describe("Robolectric's Android runtime", () => {
       const server = createServer((req, res) => { asked.push(req.url!); answer(req, res); });
       await new Promise<void>((done) => { server.listen(0, '127.0.0.1', done); });
       try {
-        const local = script.replace(CENTRAL, `http://127.0.0.1:${(server.address() as AddressInfo).port}`).replace(value('SHA512') ?? 'none', sha512);
+        const local = edit(script).replace(CENTRAL, `http://127.0.0.1:${(server.address() as AddressInfo).port}`).replace(value('SHA512') ?? 'none', sha512);
         const start = Date.now();
         const child = spawn('bash', ['-c', local], { env: { PATH: process.env.PATH, HOME: home } });
         let output = '';
@@ -212,10 +212,29 @@ describe("Robolectric's Android runtime", () => {
     });
 
     // Maven Central sends some requests to another host (run 51512650321); without following, the 302 page passes for the file
-    it('from where Maven Central sends the request', async () => {
-      const r = await fetchWith((req, res) => (req.url === '/elsewhere.jar' ? res.end(body) : res.writeHead(302, { Location: '/elsewhere.jar' }).end('302 Found')));
+    const HTTPS_ONLY = "--proto-redir '=https'";
+    const elsewhere: RequestListener = (req, res) => {
+      if (req.url!.startsWith('/elsewhere.jar')) res.end(body);
+      else res.writeHead(302, { Location: `http://localhost:${String(req.socket.localPort)}/elsewhere.jar?signature=test-input` }).end('302 Found');
+    };
+
+    it('from where Maven Central sends the request, and says which host that was, without the signature in the address', async () => {
+      expect(script.split(HTTPS_ONLY)).toHaveLength(2);
+      const r = await fetchWith(elsewhere, undefined, (text) => text.replace(HTTPS_ONLY, "--proto-redir '=http'")); // the test's server has no https
       expect(r).toMatchObject({ status: 0, held: body, files: [r.name] });
       expect(r.asked).toHaveLength(2);
+      expect(r.output).toMatch(/^fetched .*HTTP 200, 10 bytes, .*1 redirects, from http:\/\/localhost:\d+\/elsewhere\.jar$/m);
+      expect(r.output).not.toContain('signature');
+    });
+
+    it('but not over a redirect to plain http, nor over many', async () => {
+      const once = (text: string) => text.replace('--retry 7', '--retry 0');
+      const plain = await fetchWith(elsewhere, undefined, once);
+      expect(plain).toMatchObject({ status: 1, files: [] });
+      expect(plain.asked).toHaveLength(1);
+      const loop = await fetchWith((_, res) => res.writeHead(302, { Location: '/again' }).end(), undefined, (text) => once(text).replace(HTTPS_ONLY, "--proto-redir '=http'"));
+      expect(loop).toMatchObject({ status: 1, files: [] });
+      expect(loop.asked).toHaveLength(4);
     });
 
     it('not at all when it is there', async () => {
