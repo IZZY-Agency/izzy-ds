@@ -91,7 +91,7 @@ jobs:
   native-ios:
     needs: [verify]
     runs-on: xcode-27
-    timeout-minutes: 50
+    timeout-minutes: 31
     permissions:
       contents: read
     env:
