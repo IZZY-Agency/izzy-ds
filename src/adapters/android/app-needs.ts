@@ -39,34 +39,57 @@ const info = (message: string): SetupNote => ({ status: 'info', message });
 // ---------------------------------------------------------------------------------------------------------------------
 // right-to-left
 
-const RTL = 'android:supportsRtl="true"';
+const ATTR = 'supportsRtl';
 
-/** What one manifest says of the attribute: its value, nothing (null), or why that can't be told. */
-type RtlSaid = { value: string; line: number } | { unsure: string } | null;
+/** What one manifest sets, and how it names the attribute: its own prefix, or what an insertion must add. */
+interface Declared {
+  file: string;
+  line: number;
+  name: string; // 'android:supportsRtl', by the prefix the file binds
+  value: string;
+  replaces: boolean; // tools:replace names it: a different value of a lower-priority manifest is no conflict
+}
+interface ManifestRead {
+  insert: string; // the attribute set to true, as this file must write it
+  declared: Declared | null;
+  unsure: string | null; // why what this manifest does to the attribute can't be told
+}
 
-function rtlIn(file: string, text: string): RtlSaid {
-  if (XMLValidator.validate(text) !== true) return { unsure: `${file} can't be read as XML` };
-  const root = (RES_PARSER.parse(text) as XmlNode[]).find((n) => tagOf(n) === 'manifest');
-  if (root === undefined) return { unsure: `${file} has no <manifest> root element` };
+function manifestSays(file: string, text: string): ManifestRead {
+  const unsure = (why: string): ManifestRead => ({ insert: `android:${ATTR}="true"`, declared: null, unsure: why });
+  if (XMLValidator.validate(text) !== true) return unsure(`${file} can't be read as XML`);
+  const elements = (RES_PARSER.parse(text) as XmlNode[]).filter((n) => tagOf(n) !== undefined && !/^[?!#]/.test(tagOf(n)!));
+  const root = elements[0];
+  if (root === undefined || elements.length > 1 || tagOf(root) !== 'manifest') return unsure(`${file} is not one <manifest> element`);
   const apps = childrenOf(root, 'manifest').filter((n) => tagOf(n) === 'application');
-  if (apps.length === 0) return null;
-  if (apps.length > 1) return { unsure: `${file} has ${apps.length} <application> elements` };
-  const app = apps[0]!;
-  const scope = scopeOf(app, scopeOf(root, new Map()));
+  if (apps.length > 1) return unsure(`${file} has ${apps.length} <application> elements`);
+  const rootScope = scopeOf(root, new Map());
+  const app = apps[0];
+  const scope = app === undefined ? rootScope : scopeOf(app, rootScope);
+  const bound = [...scope].find(([, ns]) => ns === ANDROID_NS)?.[0];
+  const free = scope.has('android') ? 'androidRes' : 'android';
+  const insert = bound !== undefined ? `${bound}:${ATTR}="true"` : `xmlns:${free}="${ANDROID_NS}" ${free}:${ATTR}="true"`;
+  if (app === undefined) return { insert, declared: null, unsure: null };
+
+  // The merge directives come first: one this reader does not model may drop what the element says, or what another
+  // manifest does. tools:replace is the one it models (developer.android.com, "Manage manifest files").
   const line = lineOf(text, startOf(app));
-  const value = nsAttr(file, text, app, scope, ANDROID_NS, 'supportsRtl');
-  if (value !== undefined) return { value, line };
-  // the merge rules by which this manifest drops what one of a lower priority says
-  const node = nsAttr(file, text, app, scope, TOOLS_NS, 'node');
-  if (node !== undefined && node !== 'merge') return { unsure: `${file}, line ${line}: the <application> has tools:node="${node}", which changes what the merge keeps` };
-  if (/(^|[\s,:])supportsRtl([\s,]|$)/.test(nsAttr(file, text, app, scope, TOOLS_NS, 'remove') ?? '')) return { unsure: `${file}, line ${line}: the <application> has tools:remove for that attribute` };
-  return null;
+  const directive = (name: string) => nsAttr(file, text, app, scope, TOOLS_NS, name);
+  const names = (list: string | undefined) => (list ?? '').split(',').some((n) => n.trim().replace(/^.*:/, '') === ATTR);
+  const at = `${file}, line ${line}: the <application> has`;
+  const node = directive('node');
+  if (node !== undefined && node !== 'merge') return { insert, declared: null, unsure: `${at} tools:node="${node}", which changes what the merge keeps` };
+  if (directive('selector') !== undefined) return { insert, declared: null, unsure: `${at} tools:selector, which limits its merge rules to some libraries` };
+  for (const name of ['remove', 'strict']) if (names(directive(name))) return { insert, declared: null, unsure: `${at} tools:${name} for ${ATTR}` };
+  const value = nsAttr(file, text, app, scope, ANDROID_NS, ATTR);
+  return { insert, declared: value === undefined ? null : { file, line, name: `${bound}:${ATTR}`, value, replaces: names(directive('replace')) }, unsure: null };
 }
 
 /**
- * The note on `android:supportsRtl`, or null when the module's manifests set it to true. They are read in the order the
- * manifest merger ranks them (developer.android.com, "Manage manifest files"): the variant's, the build type's, the
- * flavour's, the main one; the first that has the attribute decides.
+ * The note on `android:supportsRtl`, or null when the module's manifests set it to true. Every manifest of the variant is
+ * read before any decides, ranked as the manifest merger ranks them (developer.android.com, "Manage manifest files"):
+ * the variant's, the build type's, the flavours', the main one. The one `problem` is a "false" that nothing read
+ * contradicts; all else a build must settle.
  */
 export async function rtlNote(files: ProjectFiles, app: AppModule): Promise<SetupNote | null> {
   const { module, moduleDir, moduleFile, moduleTokens, variant } = app;
@@ -74,43 +97,58 @@ export async function rtlNote(files: ProjectFiles, app: AppModule): Promise<Setu
   const manifestOf = (set: string) => join(moduleDir, `src/${set}/AndroidManifest.xml`);
   const main = manifestOf('main');
   const read: string[] = [];
+  let insert = `android:${ATTR}="true"`;
   const unsure = (why: string) =>
-    info(`could not tell whether ${module} mirrors its layout right to left, which the rendered checks need: ${why}. If no manifest of the app sets it, add \`${RTL}\` to the <application> of ${main}.`);
+    info(`could not tell whether ${module} mirrors its layout right to left, which the right-to-left configurations of the rendered checks need: ${why}. If the app's merged manifest does not set it to true, write \`${insert}\` on the <application> of ${main}.`);
+
+  // a variant of several flavours ('freeStagingDebug'): its name does not tell its flavours, so a folder whose name is in
+  // it may be one, ranked between the build type's and the main one in an order only the build file gives
+  const certain = [...new Set(flavors === '' ? [variant, 'main'] : [variant, 'debug', flavors, 'main'])];
+  const maybe = /[A-Z]/.test(flavors)
+    ? (await files.list(join(moduleDir, 'src'))).filter((e) => e.dir && !certain.includes(e.name) && flavors.toLowerCase().includes(e.name.toLowerCase())).map((e) => e.name)
+    : [];
+  const said: (Declared & { certain: boolean })[] = []; // highest rank first
+  const doubts: string[] = [];
+  for (const set of [...certain.slice(0, -1), ...maybe, 'main']) {
+    const file = manifestOf(set);
+    let text: string | null;
+    try {
+      text = await files.text(file);
+    } catch (err) {
+      if (!(err instanceof AndroidInstallError)) throw err;
+      doubts.push(`${file} was not read for certain (${err.message.split(': ')[0]})`);
+      continue;
+    }
+    if (text === null) continue;
+    read.push(file);
+    const says = manifestSays(file, text);
+    if (set === 'main') insert = says.insert;
+    if (says.unsure !== null) doubts.push(says.unsure);
+    if (says.declared !== null) said.push({ ...says.declared, certain: !maybe.includes(set) });
+  }
+  if (doubts.length > 0) return unsure(doubts.join('; '));
   const moved = [...mentions(moduleTokens, 'manifest'), ...mentions(moduleTokens, 'setRoot')].sort((a, b) => a - b)[0];
   if (moved !== undefined) return unsure(`${moduleFile}, line ${moduleTokens[moved]!.line} sets where a manifest is, which izzy-ds does not follow`);
-  const saidIn = async (file: string): Promise<RtlSaid> => {
-    try {
-      const text = await files.text(file);
-      if (text === null) return null;
-      read.push(file);
-      return rtlIn(file, text);
-    } catch (err) {
-      if (err instanceof AndroidInstallError) return { unsure: `${file} was not read for certain (${err.message.split(': ')[0]})` };
-      throw err;
-    }
-  };
-  for (const set of flavors === '' ? [variant, 'main'] : [variant, 'debug', flavors, 'main']) {
-    const file = manifestOf(set);
-    const said = await saidIn(file);
-    if (said === null) continue;
-    if ('unsure' in said) return unsure(said.unsure);
-    if (/^(true|True|TRUE)$/.test(said.value)) return null;
-    if (!/^(false|False|FALSE)$/.test(said.value)) return unsure(`${file}, line ${said.line} has android:supportsRtl="${said.value}", whose value only a build resolves`);
-    return problem(`${file}, line ${said.line}: its <application> sets android:supportsRtl="${said.value}", so Android never mirrors this app's layout, and every right-to-left configuration of the rendered checks would show it left to right. Write \`${RTL}\` there.`);
-  }
   if (read.length === 0) return unsure(`izzy-ds looked for the module's own manifest at ${main}, and there is none`);
-  // a variant of several flavours ('freeStagingDebug'): each flavour's own folder is not told apart from its name
-  if (/[A-Z]/.test(flavors)) {
-    for (const e of await files.list(join(moduleDir, 'src'))) {
-      const file = manifestOf(e.name);
-      if (!e.dir || read.includes(file) || !flavors.toLowerCase().includes(e.name.toLowerCase())) continue;
-      if ((await saidIn(file)) !== null) return unsure(`${file} may be a flavour of ${variant}, and izzy-ds cannot tell the flavours of a combined variant apart`);
-    }
+
+  const sets = (d: Declared) => `${d.file}, line ${d.line} sets ${d.name}="${d.value}"`;
+  const literal = (d: Declared) => (/^(true|True|TRUE)$/.test(d.value) ? true : /^(false|False|FALSE)$/.test(d.value) ? false : null);
+  const top = said[0];
+  if (top === undefined) return unsure(`no manifest izzy-ds read for ${variant} (${read.join(', ')}) sets ${insert.split(' ').at(-1)!.split('=')[0]}, and a library's manifest, which only a build merges in, may`);
+  const open = said.find((d) => literal(d) === null);
+  if (open !== undefined) return unsure(`${sets(open)}, whose value only a build resolves`);
+  if (said.some((d) => literal(d) !== literal(top))) {
+    if (top.certain && top.replaces && literal(top) === true) return null;
+    return unsure(`${said.map(sets).join(' and ')}, and only a build tells what they merge to`);
   }
-  const at = read.includes(main) ? `${main}: its <application>` : `${read.join(', ')}: the <application>`;
+  const deciding = said.find((d) => d.certain);
+  if (deciding === undefined) return unsure(`${said.map(sets).join(' and ')}, which may be a flavour of ${variant}: izzy-ds cannot tell the flavours of a combined variant apart`);
+  if (literal(deciding) === true) return null;
+  const script = mentions(moduleTokens, 'apply').find((k) => isIdent(moduleTokens[moduleTokens[k + 1]?.text === '(' ? k + 2 : k + 1], 'from'));
+  if (script !== undefined) return unsure(`${sets(deciding)}, but ${moduleFile}, line ${moduleTokens[script]!.line} applies a script, which may name another manifest`);
   return problem(
-    `${at} has no ${RTL}, so Android never mirrors this app's layout, and every right-to-left configuration of the rendered checks would show it left to right. ` +
-      `Add \`${RTL}\` to that <application>. izzy-ds read the module's own manifests for ${variant} (${read.join(', ')}); a library's manifest is merged in only by a build and was not read.`,
+    `${deciding.file}, line ${deciding.line}: its <application> sets ${deciding.name}="${deciding.value}", so Android never mirrors this app's layout, and every right-to-left configuration of the rendered checks would show it left to right. ` +
+      `Write \`${deciding.name}="true"\` there.`,
   );
 }
 

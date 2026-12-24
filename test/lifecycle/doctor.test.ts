@@ -964,7 +964,7 @@ describe("an adapter's setup notes", () => {
     const before = digestTree(r.root);
     const items = await doctor(r, clean(r.config), {}, { adapters: [androidAdapter] });
     expect(area(items, 'platforms')).toEqual([
-      { area: 'platforms', status: 'problem', message: expect.stringMatching(/^android: android\/app\/src\/main\/AndroidManifest\.xml: .*Add `android:supportsRtl="true"` to that <application>/) },
+      { area: 'platforms', status: 'info', message: expect.stringMatching(/^android: could not tell whether :app mirrors its layout right to left.*write `android:supportsRtl="true"` on the <application> of android\/app\/src\/main\/AndroidManifest\.xml/) },
       { area: 'platforms', status: 'problem', message: expect.stringMatching(/^android: android\/app\/build\.gradle\.kts: .*Add `implementation\(libs\.androidx\.compose\.material3\)` to its dependencies block/) },
     ]);
     expect(digestTree(r.root)).toEqual(before);

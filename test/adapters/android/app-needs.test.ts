@@ -34,13 +34,19 @@ describe('the Compose example', () => {
 });
 
 describe('android:supportsRtl (issue #170)', () => {
-  it('an app without it: a problem that names the file, the attribute to add, what was read and what was not', async () => {
+  const FREE = 'android/app/src/free/AndroidManifest.xml';
+  const STAGING = 'android/app/src/staging/AndroidManifest.xml';
+  const REPLACE = 'tools:replace="android:supportsRtl"';
+  const COMBINED = { ...OPTIONS, variant: 'freeStagingDebug' };
+
+  it('an app without it: could not tell, for a library may supply it; it names what was read and the line to add', async () => {
     expect(await rtl(copyFixture())).toEqual([
       {
-        status: 'problem',
+        status: 'info',
         message:
-          `${MANIFEST}: its <application> has no android:supportsRtl="true", so Android never mirrors this app's layout, and every right-to-left configuration of the rendered checks would show it left to right. ` +
-          `Add \`android:supportsRtl="true"\` to that <application>. izzy-ds read the module's own manifests for debug (${MANIFEST}); a library's manifest is merged in only by a build and was not read.`,
+          'could not tell whether :app mirrors its layout right to left, which the right-to-left configurations of the rendered checks need: ' +
+          `no manifest izzy-ds read for debug (${MANIFEST}) sets android:supportsRtl, and a library's manifest, which only a build merges in, may. ` +
+          `If the app's merged manifest does not set it to true, write \`android:supportsRtl="true"\` on the <application> of ${MANIFEST}.`,
       },
     ]);
   });
@@ -51,44 +57,53 @@ describe('android:supportsRtl (issue #170)', () => {
     expect(matrix.configs.some((c) => c.config.direction === 'rtl' && c.tiers.includes('pr'))).toBe(true);
   });
 
-  it('"true" in the main manifest, or in the debug one, is enough', async () => {
-    const main = copyFixture();
-    withRtl(main);
-    expect(await rtl(main)).toEqual([]);
-    const debug = copyFixture();
-    write(debug, DEBUG_MANIFEST, debugManifest('android:supportsRtl="true"'));
-    expect(await rtl(debug)).toEqual([]);
+  it.each([
+    ['the main manifest', (r: string) => withRtl(r)],
+    ['the debug manifest', (r: string) => write(r, DEBUG_MANIFEST, debugManifest('android:supportsRtl="true"'))],
+    ['the main manifest, under another prefix', (r: string) => edit(r, MANIFEST, (t) => t.replaceAll('android:', 'a:').replace('xmlns:android', 'xmlns:a').replace('<application', '<application a:supportsRtl="true"'))],
+    ['the main manifest, which replaces what a library says', (r: string) => { withRtl(r); edit(r, MANIFEST, (t) => t.replace('<application', `<application xmlns:tools="http://schemas.android.com/tools" ${REPLACE}`)); }],
+    ['both', (r: string) => { withRtl(r); write(r, DEBUG_MANIFEST, debugManifest('android:supportsRtl="true"')); }],
+    ['the debug manifest, whose tools:replace settles the main one\'s "false"', (r: string) => { withRtl(r, 'false'); write(r, DEBUG_MANIFEST, debugManifest(`android:supportsRtl="true" ${REPLACE}`)); }],
+    ["the flavour's manifest", (r: string) => write(r, FREE, debugManifest('android:supportsRtl="true"')), { ...OPTIONS, variant: 'freeDebug' }],
+  ] as [string, (r: string) => void, Record<string, unknown>?][])('"true" in %s: nothing to say', async (_n, change, options) => {
+    const root = copyFixture();
+    change(root);
+    expect(await rtl(root, options)).toEqual([]);
   });
 
-  it('the attribute is read by its namespace, and one in a comment is not there', async () => {
-    const other = copyFixture();
-    edit(other, MANIFEST, (t) => t.replaceAll('android:', 'a:').replace('xmlns:android', 'xmlns:a').replace('<application', '<application a:supportsRtl="true"'));
-    expect(await rtl(other)).toEqual([]);
-    const comment = copyFixture();
-    edit(comment, MANIFEST, (t) => t.replace('<application', '<!-- android:supportsRtl="true" -->\n    <application'));
-    expect((await rtl(comment)).map((n) => n.status)).toEqual(['problem']);
+  it('one in a comment is not there', async () => {
+    const root = copyFixture();
+    edit(root, MANIFEST, (t) => t.replace('<application', '<!-- android:supportsRtl="true" -->\n    <application'));
+    expect((await rtl(root)).map((n) => n.status)).toEqual(['info']);
   });
 
-  it('"false" is a problem at its line, and the debug manifest decides over the main one', async () => {
+  it('an explicit "false" that nothing read contradicts is the one problem, at its line', async () => {
     const root = copyFixture();
     withRtl(root, 'false');
-    const [said] = await rtl(root);
-    expect(said).toMatchObject({ status: 'problem' });
-    expect(said!.message).toContain(`${MANIFEST}, line 4: its <application> sets android:supportsRtl="false"`);
-    expect(said!.message).toContain('Write `android:supportsRtl="true"` there');
-    const both = copyFixture();
-    withRtl(both);
-    write(both, DEBUG_MANIFEST, debugManifest('android:supportsRtl="false" tools:replace="android:supportsRtl"'));
-    expect((await rtl(both))[0]!.message).toContain(`${DEBUG_MANIFEST}, line 2: `);
+    expect(await rtl(root)).toEqual([
+      {
+        status: 'problem',
+        message:
+          `${MANIFEST}, line 4: its <application> sets android:supportsRtl="false", so Android never mirrors this app's layout, and every right-to-left configuration of the rendered checks would show it left to right. ` +
+          'Write `android:supportsRtl="true"` there.',
+      },
+    ]);
+    // the manifest that decides says it, and the other one read says the same
+    write(root, DEBUG_MANIFEST, debugManifest(`android:supportsRtl="false" ${REPLACE}`));
+    expect(await rtl(root)).toMatchObject([{ status: 'problem', message: expect.stringContaining(`${DEBUG_MANIFEST}, line 2: `) }]);
   });
 
-  it("a flavour's variant reads the flavour's manifests too, and names what it read", async () => {
-    const options = { ...OPTIONS, variant: 'freeDebug' };
+  it("the attribute is named as the manifest binds Android's namespace, in a replacement and in an insertion", async () => {
+    // the review's input
     const root = copyFixture();
-    expect((await rtl(root, options))[0]!.message).toContain('manifests for freeDebug');
-    write(root, 'android/app/src/free/AndroidManifest.xml', debugManifest('android:supportsRtl="true"'));
-    expect(await rtl(root, options)).toEqual([]);
-    expect((await rtl(root))[0]!.status).toBe('problem');
+    write(root, MANIFEST, '<manifest xmlns:a="http://schemas.android.com/apk/res/android"><application a:supportsRtl="false"/></manifest>');
+    const [said] = await rtl(root);
+    expect(said).toMatchObject({ status: 'problem', message: expect.stringContaining('sets a:supportsRtl="false"') });
+    expect(said!.message).toContain('Write `a:supportsRtl="true"` there.');
+    write(root, MANIFEST, '<manifest xmlns:a="http://schemas.android.com/apk/res/android"><application/></manifest>');
+    expect((await rtl(root))[0]!.message).toContain('write `a:supportsRtl="true"` on');
+    write(root, MANIFEST, '<manifest><application/></manifest>');
+    expect((await rtl(root))[0]!.message).toContain('write `xmlns:android="http://schemas.android.com/apk/res/android" android:supportsRtl="true"` on');
   });
 
   it.each([
@@ -96,11 +111,23 @@ describe('android:supportsRtl (issue #170)', () => {
     ['a placeholder', (r: string) => withRtl(r, '${rtl}'), /android:supportsRtl="\$\{rtl\}"/],
     ['tools:remove in the debug manifest', (r: string) => { withRtl(r); write(r, DEBUG_MANIFEST, debugManifest('tools:remove="android:supportsRtl"')); }, /tools:remove/],
     ['tools:node replace in the debug manifest', (r: string) => { withRtl(r); write(r, DEBUG_MANIFEST, debugManifest('tools:node="replace"')); }, /tools:node/],
+    ['"true" on an element that is a removal marker (review)', (r: string) => write(r, DEBUG_MANIFEST, debugManifest('android:supportsRtl="true" tools:node="remove"')), /tools:node="remove"/],
+    ['"false" on an element that is a removal marker', (r: string) => write(r, DEBUG_MANIFEST, debugManifest('android:supportsRtl="false" tools:node="remove"')), /tools:node="remove"/],
+    ['tools:strict for the attribute', (r: string) => { withRtl(r, 'false'); edit(r, MANIFEST, (t) => t.replace('<application', '<application xmlns:tools="http://schemas.android.com/tools" tools:strict="android:supportsRtl"')); }, /tools:strict/],
+    ['a tools:selector, which narrows the directives beside it', (r: string) => write(r, DEBUG_MANIFEST, debugManifest(`android:supportsRtl="true" ${REPLACE} tools:selector="com.example.lib"`)), /tools:selector/],
+    ['a debug "true" over a main "false" that no directive settles (review)', (r: string) => { withRtl(r, 'false'); write(r, DEBUG_MANIFEST, debugManifest('android:supportsRtl="true"')); }, /src\/debug\/AndroidManifest\.xml, line 2 sets android:supportsRtl="true" and .*src\/main\/AndroidManifest\.xml, line 4 sets android:supportsRtl="false"/],
+    ['a debug "false" over a main "true"', (r: string) => { withRtl(r); write(r, DEBUG_MANIFEST, debugManifest(`android:supportsRtl="false" ${REPLACE}`)); }, /src\/debug\/.* sets android:supportsRtl="false" and /],
     ['a manifest that is not XML', (r: string) => write(r, MANIFEST, '<manifest'), /can't be read as XML/],
-    ['a manifest that is a link', (r: string) => { rmSync(path.join(r, MANIFEST)); link(r, MANIFEST, '../../build.gradle.kts'); }, /is a link/],
+    ['a second document element (review)', (r: string) => write(r, MANIFEST, '<manifest/><extra/>'), /is not one <manifest> element/],
+    ['two <manifest> elements', (r: string) => write(r, MANIFEST, '<manifest/><manifest/>'), /is not one <manifest> element/],
     ['no manifest', (r: string) => rmSync(path.join(r, MANIFEST)), /there is none/],
     ['a source set with a manifest elsewhere', (r: string) => edit(r, BUILD, (t) => t.replace('    buildFeatures {', '    sourceSets { getByName("main") { manifest.srcFile("other.xml") } }\n    buildFeatures {')), /build\.gradle\.kts, line \d+ sets where a manifest is/],
-    ['a flavour of a combined variant that has it', (r: string) => write(r, 'android/app/src/free/AndroidManifest.xml', debugManifest('android:supportsRtl="true"')), /src\/free\/AndroidManifest\.xml/, { ...OPTIONS, variant: 'freeStagingDebug' }],
+    // the review's input: sources.gradle.kts sets android.sourceSets.getByName("main").manifest.srcFile("AppManifest.xml")
+    ['an applied script, which may move the manifest that says "false"', (r: string) => { withRtl(r, 'false'); edit(r, BUILD, (t) => `${t}\napply(from = "sources.gradle.kts")\n`); }, /build\.gradle\.kts, line \d+ applies a script/],
+    ['a library project (review)', (r: string) => edit(r, BUILD, (t) => t.replace('dependencies {\n', 'dependencies {\n    implementation(project(":design"))\n')), /a library's manifest, which only a build merges in, may/],
+    ['a flavour of a combined variant that has it', (r: string) => write(r, FREE, debugManifest('android:supportsRtl="true"')), /src\/free\/AndroidManifest\.xml/, COMBINED],
+    ['a flavour that replaces the main "false" (review)', (r: string) => { withRtl(r, 'false'); write(r, FREE, debugManifest(`android:supportsRtl="true" ${REPLACE}`)); }, /src\/free\/.* sets android:supportsRtl="true" and .*src\/main\//, COMBINED],
+    ['two flavours that disagree', (r: string) => { write(r, FREE, debugManifest(`android:supportsRtl="true" ${REPLACE}`)); write(r, STAGING, debugManifest('android:supportsRtl="false"')); }, /src\/free\/.* and .*src\/staging\//, COMBINED],
   ] as [string, (r: string) => void, RegExp, Record<string, unknown>?][])('%s: it could not tell, says why, and refuses nothing', async (_n, change, why, options) => {
     const root = copyFixture();
     change(root);
@@ -108,7 +135,7 @@ describe('android:supportsRtl (issue #170)', () => {
     expect(said.map((n) => n.status)).toEqual(['info']);
     expect(said[0]!.message).toMatch(/^could not tell whether :app mirrors its layout right to left/);
     expect(said[0]!.message).toMatch(why);
-    expect(said[0]!.message).toContain('add `android:supportsRtl="true"`');
+    expect(said[0]!.message).toContain('write `android:supportsRtl="true"` on');
   });
 });
 
