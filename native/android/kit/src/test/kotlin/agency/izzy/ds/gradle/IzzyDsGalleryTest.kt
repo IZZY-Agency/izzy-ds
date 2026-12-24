@@ -168,6 +168,24 @@ class IzzyDsGalleryTest : KitFixtureTest() {
     }
 
     /**
+     * The contrast of each text is in the unit's result, also in CI's run, which leaves ATF to the emulator (issue #167).
+     * What one text gives is the fixture's TextContrastTest, which every run of these previews runs too.
+     */
+    @Test
+    fun theResultHoldsTheMeasuredContrastOfTheTextInEveryWindow() {
+        val app = unitsApp("text-contrast")
+        val results = compare(app, "tc1", "-Pizzyds.components=fixture-contrast", "-Pizzyds.a11y=off")
+        fun contrastOf(state: String) = results.getValue("fixture-contrast/$state/izzy.light.ltr.default.en").also { assertTrue(it, "\"a11y\":null" in it && "\"strayPixels\":0" in it) }.substringAfter("\"textContrast\":")
+        val screen = contrastOf("screen")
+        assertTrue(screen, Regex("\"text\":\"weak\",[^}]*\"window\":1,[^}]*\"foreground\":\"#999999\",\"background\":\"#ffffff\",\"ratio\":2\\.84").containsMatchIn(screen))
+        assertTrue(screen, Regex("\"text\":\"blurred\",[^}]*\"reason\":\"drawn-differently\"").containsMatchIn(screen))
+        val dialog = contrastOf("dialog")
+        assertTrue(dialog, Regex("\"text\":\"black on the scrim\",[^}]*\"window\":2,[^}]*\"foreground\":\"#000000\",\"background\":\"#666666\",\"ratio\":3\\.65").containsMatchIn(dialog))
+        val planted = File(app, "build/test-results/testDebugUnitTest/TEST-agency.izzy.ds.fixture.TextContrastTest.xml").readText()
+        assertTrue(planted.take(400), "tests=\"11\"" in planted && "failures=\"0\"" in planted && "skipped=\"0\"" in planted)
+    }
+
+    /**
      * The result's `diffPercentage` is in percent (0 to 100), as the format's README says and izzy-ds prints it; Roborazzi
      * reports the fraction of differing pixels. The golden is the preview's own capture with 100 pixels painted red.
      */

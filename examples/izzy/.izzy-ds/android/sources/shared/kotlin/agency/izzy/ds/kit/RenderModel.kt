@@ -32,8 +32,52 @@ data class RoborazziVerdict(val type: String, val diffPercentage: Double?, val g
 data class ScreenshotRecord(val path: String, val roborazzi: RoborazziVerdict?)
 
 /**
+ * One piece of text as it was painted (a line, or a part of one with its own style): the kit measures, izzy-ds judges.
+ * [ratio] is not rounded: the lowest contrast that holds over a patch of the text a quarter of an em wide, and
+ * [foreground] and [background] (`#rrggbb`) are a pair of that patch. [window] is 1 for the preview's own window, then 2
+ * and on in the order they are drawn, as in [AtfResult.element]. [inactive]: the text belongs to a disabled element.
+ * [sizeSp] is the declared size, without the user's font scale, and never larger than the truth. [bold] is false when
+ * the weight is unknown ([weightKnown] false: the text's layout is hidden from the semantics).
+ */
+data class MeasuredText(
+    val text: String,
+    val element: String,
+    val window: Int,
+    val inactive: Boolean,
+    val sizeSp: Double,
+    val bold: Boolean,
+    val weightKnown: Boolean,
+    val foreground: String,
+    val background: String,
+    val ratio: Double,
+)
+
+/** Text whose contrast could not be measured: [reason] is one of [NotMeasured]'s ids, [detail] says it in words. */
+data class UnmeasuredText(val text: String, val element: String, val window: Int, val reason: String, val detail: String)
+
+/**
+ * The contrast of a unit's text as drawn. [strayPixels] counts pixels that belong to text but lie where no measured text
+ * is: above 0 a text was measured at a wrong place, and nothing in [texts] can be relied on.
+ */
+data class TextContrast(val texts: List<MeasuredText>, val notVerified: List<UnmeasuredText>, val strayPixels: Int)
+
+/** Why a text was not measured. */
+enum class NotMeasured(val id: String) {
+    EMOJI("emoji"),
+    COLOUR_FILTER("colour-filter"),
+    SHADOW("shadow"),
+    ROTATED("rotated"),
+    PATH("text-on-path"),
+    GLYPHS("glyphs"),
+    NO_BACKGROUND("no-background"),
+    DRAWN_DIFFERENTLY("drawn-differently"),
+    NO_CAPTURE("no-capture"),
+    NOT_DRAWN("not-drawn"),
+}
+
+/**
  * One rendered unit: a component state in one matrix configuration. [a11y], [a11yCompleted] and [a11yChecksRun] are null
- * together, when ATF did not run; [error] is the throwable's text when rendering failed. Serialised by [resultJson] with
+ * together, when ATF did not run; [textContrast] is null when the text was not measured (always on the emulator); [error] is the throwable's text when rendering failed. Serialised by [resultJson] with
  * `"version": 1`.
  */
 data class RenderUnitResult(
@@ -46,6 +90,7 @@ data class RenderUnitResult(
     val a11y: List<AtfResult>?,
     val a11yCompleted: Boolean?,
     val a11yChecksRun: Int?,
+    val textContrast: TextContrast?,
     val pseudoApplied: Boolean?,
     val error: String?,
 )

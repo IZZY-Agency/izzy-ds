@@ -101,6 +101,27 @@ const identity = text.refine(identityText, 'contains NUL or a lone surrogate');
 export const resultFile = (component: string, state: string, matrixKey: string): string =>
   `results/${sha256(`${component}\u0000${state}\u0000${matrixKey}`).slice('sha256:'.length, 'sha256:'.length + 16)}.json`;
 
+/** One piece of text as it was painted. `ratio` is not rounded: the lowest contrast that holds over a quarter of an em. */
+export interface MeasuredText {
+  text: string;
+  element: string;
+  window: number; // 1: the preview's own window
+  inactive: boolean; // it belongs to a disabled element
+  sizeSp: number; // the declared size, without the user's font scale; never larger than the truth
+  bold: boolean; // 700 or more; false when the weight is unknown
+  weightKnown: boolean;
+  foreground: string; // #rrggbb, with `background` a pair of the weakest patch
+  background: string;
+  ratio: number;
+}
+
+/** What the kit measured, and what it could not (`reason`: an id of the kit's NotMeasured). */
+export interface TextContrast {
+  texts: MeasuredText[];
+  notVerified: { text: string; element: string; window: number; reason: string; detail: string }[];
+  strayPixels: number; // above 0 a text was measured at a wrong place, so no entry of `texts` can be relied on
+}
+
 export interface AtfResult {
   check: string;
   type: 'ERROR' | 'WARNING' | 'INFO' | 'NOT_RUN' | 'RESOLVED' | 'SUPPRESSED';
@@ -142,6 +163,9 @@ export interface RenderUnitResult {
   // it ran there (the applicable checks it evaluated, suppressed ones included). Both null exactly when a11y is null.
   a11yCompleted: boolean | null;
   a11yChecksRun: number | null;
+  // the contrast of the unit's text, measured by the kit's JVM run as it is drawn (the kit's RenderModel.kt). null: it was
+  // not measured (always so on the emulator); absent: a kit older than the measurement wrote the result.
+  textContrast?: TextContrast | null | undefined;
   pseudoApplied: boolean | null; // for en-XA / ar-XB configs: whether the pseudo-locale canary resolved; null otherwise
   error: string | null; // the throwable's text when rendering this unit failed
 }
@@ -179,6 +203,17 @@ const verdictSchema = z.strictObject({
 const engineSchema = z.enum(['jvm', 'emulator']);
 const runSchema = z.string().regex(RUN_ID);
 
+const colourSchema = z.string().regex(/^#[0-9a-f]{6}$/);
+const windowSchema = z.number().int().min(1);
+const textContrastSchema = z.strictObject({
+  texts: z.array(z.strictObject({
+    text, element: text, window: windowSchema, inactive: z.boolean(), sizeSp: z.number().min(0), bold: z.boolean(), weightKnown: z.boolean(),
+    foreground: colourSchema, background: colourSchema, ratio: z.number().min(1).max(21),
+  })),
+  notVerified: z.array(z.strictObject({ text: z.string(), element: text, window: windowSchema, reason: text, detail: text })),
+  strayPixels: z.number().int().min(0),
+});
+
 export const renderUnitResultSchema = z.strictObject({
   version: z.literal(1),
   run: runSchema,
@@ -190,6 +225,7 @@ export const renderUnitResultSchema = z.strictObject({
   a11y: z.array(atfResultSchema).nullable(),
   a11yCompleted: z.boolean().nullable(),
   a11yChecksRun: z.number().int().min(0).nullable(),
+  textContrast: textContrastSchema.nullable().optional(),
   pseudoApplied: z.boolean().nullable(),
   error: z.string().nullable(),
 }).refine((r) => (r.a11y === null) === (r.a11yCompleted === null) && (r.a11y === null) === (r.a11yChecksRun === null), {

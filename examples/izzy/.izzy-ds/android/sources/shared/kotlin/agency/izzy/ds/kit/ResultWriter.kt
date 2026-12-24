@@ -44,6 +44,13 @@ fun resultJson(result: RenderUnitResult): String = jsonValue(
         "a11y" to result.a11y?.map { a -> linkedMapOf("check" to a.check, "type" to a.type, "id" to a.id, "element" to a.element, "elementOrAncestorNotEnabled" to a.elementOrAncestorNotEnabled, "elementAgainstScrollableEdge" to a.elementAgainstScrollableEdge, "elementFullSize" to a.elementFullSize?.let { linkedMapOf("width" to it.width, "height" to it.height, "cut" to it.cut) }, "message" to a.message) },
         "a11yCompleted" to result.a11yCompleted,
         "a11yChecksRun" to result.a11yChecksRun,
+        "textContrast" to result.textContrast?.let { c ->
+            linkedMapOf(
+                "texts" to c.texts.map { t -> linkedMapOf("text" to t.text, "element" to t.element, "window" to t.window, "inactive" to t.inactive, "sizeSp" to t.sizeSp, "bold" to t.bold, "weightKnown" to t.weightKnown, "foreground" to t.foreground, "background" to t.background, "ratio" to t.ratio) },
+                "notVerified" to c.notVerified.map { t -> linkedMapOf("text" to t.text, "element" to t.element, "window" to t.window, "reason" to t.reason, "detail" to t.detail) },
+                "strayPixels" to c.strayPixels,
+            )
+        },
         "pseudoApplied" to result.pseudoApplied,
         "error" to result.error,
     ),
@@ -71,6 +78,19 @@ fun resultFrom(json: Map<*, *>): RenderUnitResult {
         },
         a11yCompleted = json["a11yCompleted"] as Boolean?,
         a11yChecksRun = (json["a11yChecksRun"] as Long?)?.toInt(),
+        textContrast = (json["textContrast"] as Map<*, *>?)?.let { c ->
+            TextContrast(
+                texts = (c["texts"] as List<*>).map { e ->
+                    val t = e as Map<*, *>
+                    MeasuredText(str(t, "text"), str(t, "element"), (t["window"] as Long).toInt(), t["inactive"] as Boolean, (t["sizeSp"] as Number).toDouble(), t["bold"] as Boolean, t["weightKnown"] as Boolean, str(t, "foreground"), str(t, "background"), (t["ratio"] as Number).toDouble())
+                },
+                notVerified = (c["notVerified"] as List<*>).map { e ->
+                    val t = e as Map<*, *>
+                    UnmeasuredText(str(t, "text"), str(t, "element"), (t["window"] as Long).toInt(), str(t, "reason"), str(t, "detail"))
+                },
+                strayPixels = (c["strayPixels"] as Long).toInt(),
+            )
+        },
         pseudoApplied = json["pseudoApplied"] as Boolean?,
         error = strOrNull(json, "error"),
     )

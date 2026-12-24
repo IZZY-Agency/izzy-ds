@@ -32,13 +32,19 @@ class IzzyDsKitSelfTest {
             AtfResult("TextContrastCheck", "WARNING", 11, "class:android.widget.TextView#7", true, false, null, "test input"),
             AtfResult("ClickableSpanCheck", "NOT_RUN", 6, "none", false, false, null, "test input"),
         ),
-        a11yCompleted = true, a11yChecksRun = 13, pseudoApplied = true, error = null,
+        a11yCompleted = true, a11yChecksRun = 13,
+        textContrast = TextContrast(
+            texts = listOf(MeasuredText("Pay \"now\"", "Button at 44,120 (264x132 px)", 1, false, 14.0, true, true, "#777777", "#ffffff", 4.478089453577214)),
+            notVerified = listOf(UnmeasuredText("\uD83C\uDF89", "none", 2, NotMeasured.EMOJI.id, "test input")),
+            strayPixels = 0,
+        ),
+        pseudoApplied = true, error = null,
     ) // test input
 
     @Test
     fun aWrittenResultReadsBackFieldForField() {
         val dir = temp.newFolder("run")
-        val failed = shot.copy(state = "default", screenshot = null, a11y = null, a11yCompleted = null, a11yChecksRun = null, pseudoApplied = null, error = "java.lang.IllegalStateException: test input")
+        val failed = shot.copy(state = "default", screenshot = null, a11y = null, a11yCompleted = null, a11yChecksRun = null, textContrast = null, pseudoApplied = null, error = "java.lang.IllegalStateException: test input")
         for (r in listOf(shot, failed)) {
             writeResult(dir, r)
             val file = File(dir, resultFileName(r.component, r.state, r.matrixKey))

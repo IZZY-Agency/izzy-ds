@@ -71,7 +71,7 @@ class IzzyDsGalleryA11yTest(@Suppress("unused") private val name: String, privat
         }
         val result = RenderUnitResult(
             run = run.id, engine = "emulator", component = unit.component, state = unit.state, matrixKey = unit.config.key,
-            screenshot = shot, a11y = a11y?.results, a11yCompleted = a11y?.completed, a11yChecksRun = a11y?.checksRun,
+            screenshot = shot, a11y = a11y?.results, a11yCompleted = a11y?.completed, a11yChecksRun = a11y?.checksRun, textContrast = null,
             pseudoApplied = pseudo, error = error,
         )
         write(resultFileName(unit.component, unit.state, unit.config.key), resultJson(result).toByteArray(Charsets.UTF_8))

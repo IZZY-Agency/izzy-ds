@@ -108,6 +108,18 @@ describe('the result file format (the fixture Tasks 22 and 24 test their Kotlin 
     }
   });
 
+  it('reads what the kit measured of the text, and its absence, which is an older kit, apart from null, which is not measured', () => {
+    // test input
+    const text = { text: 'Pay', element: 'Button at 44,120 (264x132 px)', window: 1, inactive: false, sizeSp: 14, bold: false, weightKnown: false, foreground: '#777777', background: '#ffffff', ratio: 4.478089453577214 };
+    const textContrast = { texts: [text], notVerified: [{ text: 'Go', element: 'none', window: 2, reason: 'emoji', detail: 'test input' }], strayPixels: 0 };
+    expect(renderUnitResultSchema.parse(result({ textContrast })).textContrast).toEqual(textContrast);
+    expect(renderUnitResultSchema.parse(result({ textContrast: null })).textContrast).toBeNull();
+    expect(renderUnitResultSchema.parse(result()).textContrast).toBeUndefined();
+    for (const wrong of [{ ...text, ratio: 0.9 }, { ...text, ratio: 21.5 }, { ...text, foreground: 'grey' }, { ...text, window: 0 }, { ...text, more: 1 }]) {
+      expect(renderUnitResultSchema.safeParse(result({ textContrast: { ...textContrast, texts: [wrong as typeof text] } })).success).toBe(false);
+    }
+  });
+
   it('run ids are letters, digits and dashes', () => {
     expect(RUN_ID.test('1765200000000-a1b2')).toBe(true);
     for (const bad of ['', '-x', 'a/b', 'a b', '..', 'a'.repeat(65)]) expect(RUN_ID.test(bad)).toBe(false);

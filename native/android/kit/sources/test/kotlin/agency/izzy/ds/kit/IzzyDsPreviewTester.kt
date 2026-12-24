@@ -86,7 +86,8 @@ class IzzyDsPreviewTester : ComposePreviewTester<AndroidPreviewJUnit4TestParamet
             RenderUnitResult(
                 run = run.run!!, engine = "jvm", component = component, state = state, matrixKey = key,
                 screenshot = shot, a11y = unit.a11y, a11yCompleted = unit.a11y?.let { unit.a11yCompleted },
-                a11yChecksRun = unit.a11y?.let { unit.a11yChecksRun }, pseudoApplied = unit.pseudoApplied, error = unit.error,
+                a11yChecksRun = unit.a11y?.let { unit.a11yChecksRun },
+                textContrast = unit.drawn?.against(shot?.let { File(dir, it.path) }), pseudoApplied = unit.pseudoApplied, error = unit.error,
             ),
         )
     }
@@ -128,6 +129,8 @@ class IzzyDsPreviewTester : ComposePreviewTester<AndroidPreviewJUnit4TestParamet
                 if (seenSettings != settingsOf(unit.config)) return // refused before the capture
                 val root = checkNotNull(view) { "izzy-ds: the preview's view was not seen" }.rootView
                 unit.pseudoApplied = pseudoApplied(root.context.resources, root.context.packageName, unit.config.config.locale)
+                // Measured in every run that keeps results, CI's with `izzyds.a11y=off` too: no emulator answers this one.
+                if (run.runDir != null) unit.drawn = drawnText(windowRoots().ifEmpty { listOf(root) }, checkNotNull(view))
                 if (run.a11y == "jvm") {
                     val atf = runJvmAtfInWindows(root, windowRoots())
                     unit.a11y = atf.results
@@ -156,6 +159,7 @@ class IzzyDsPreviewTester : ComposePreviewTester<AndroidPreviewJUnit4TestParamet
         var a11y: List<AtfResult>? = null
         var a11yCompleted: Boolean? = null
         var a11yChecksRun: Int? = null
+        var drawn: DrawnText? = null
         var pseudoApplied: Boolean? = null
         var error: String? = null
     }
