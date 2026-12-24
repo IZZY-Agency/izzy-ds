@@ -135,7 +135,8 @@ These are still open. Each must be settled before the first tag is pushed.
    `ci.yml`: its `web` and `example-web` jobs, `android-native` for Android, and `ios-checker`, `ios-testkit` and
    `macos-suites` for iOS, on GitHub's Mac. No job runs the iOS example's own rendered check, nor the generated tokens
    package's own tests on the simulator: on GitHub's current `xcode-27` image a booted simulator alone overloads the
-   machine and neither finishes there. Both are measured again once the image is fixed
+   machine, so the first does not finish there and the second finishes only sometimes. Both are measured again once the
+   image is fixed
    ([#192](https://github.com/IZZY-Agency/izzy-ds/issues/192)).
    A pull request may skip `ios-testkit` when it changes no file that job tests, but the run `verify` reads
    is the one of the tagged commit on `main`, where every job runs. GitHub sometimes gives a job no Mac ("The job was not

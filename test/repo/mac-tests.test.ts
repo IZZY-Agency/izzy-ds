@@ -44,7 +44,8 @@ const JOBS: Record<string, string[]> = {
 };
 // Run by no job until GitHub's image is fixed (#192), each needing a booted simulator, which overloads that image: the
 // whole rendered stage takes hours or loses the machine, and the tokens package's own tests, two short runs on a
-// developer's Mac, did not end within 20 minutes (ios-testkit of run 51466846269, 2026-12-24).
+// developer's Mac, are not to be relied on: 453 s in one run of ios-testkit (51474986245) and not ended within their 20
+// minutes in another (51466846269), both 2026-12-24. A job that fails by chance would hold up a release.
 const WAITS_FOR_192 = ['test/adapters/ios/rendered/rendered.e2e.test.ts', 'test/adapters/ios/tokens/package.e2e.test.ts'];
 // One test of this file runs only off Linux (the screenshot units are not-run there). It needs the web job's browsers and
 // IZZY_DS_SLOW_TESTS, and no Mac job has them, a Mac being the scarce machine: it runs on a developer's Mac only (#135).
