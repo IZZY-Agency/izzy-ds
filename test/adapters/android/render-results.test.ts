@@ -183,6 +183,12 @@ describe('readRunFolder', () => {
     const row = (elementPlace: number, over: object = {}) => ({ element: 'row', elementName: { name: 'row', count: 2 }, elementPlace, ...over });
     expect(await read(row(2))).toEqual(expect.objectContaining(row(2)));
     for (const bad of [row(3), row(2147483647), row(3, { element: 'window 2: row' })]) expect(await read(bad)).toBeUndefined();
+    // what the unit then says, as its error
+    const root = tempDir('izzy-rr-');
+    put(root, at(), JSON.stringify(result({ a11y: [{ check: 'TouchTargetSizeCheck', type: 'ERROR', id: 3, elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: false, elementFullSize: null, message: 'test input', ...row(3) }], a11yCompleted: true, a11yChecksRun: 13 })));
+    expect([...(await readRunFolder(root, 'run', 'r1', 'jvm')).unitProblems.values()]).toEqual([[
+      expect.stringContaining('not an izzy-ds render result of version 1 (a11y.0.elementPlace: a place larger than the count of elements with that name)'),
+    ]]);
     // the count of another name says nothing of the place: a tag that is not the resource name the element is printed by
     const tagged = row(3, { elementName: { name: 'tag', count: 1 } });
     expect(await read(tagged)).toEqual(expect.objectContaining(tagged));
