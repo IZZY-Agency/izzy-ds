@@ -117,7 +117,7 @@ const NOT_AVAILABLE_ON_COMPOSE_TEXT: readonly { check: string; id: number; note:
     // in this group, so they fail the unit (16 except on a text a scrollable edge cuts, below).
     check: 'TextContrastCheck',
     id: 4,
-    note: "text contrast on Compose text is ATF's estimate from the screen capture's pixels, which can only warn",
+    note: "ATF only estimates the contrast of Compose text from the screen capture's pixels; the contrast unit measures it",
   },
   {
     // RESULT_ID_TEXT_SIZE_NOT_AVAILABLE, element `none` (TextSizeCheck L278-286)
@@ -159,7 +159,25 @@ const INACTIVE_NOTE = 'text contrast not judged on an inactive control (WCAG 1.4
 
 /** Whether [a] is a text contrast finding on an inactive control: one the judge neither fails on nor lists. */
 export const contrastOnInactive = (a: AtfResult): boolean =>
-  a.type === 'WARNING' && a.check === 'TextContrastCheck' && CONTRAST_ESTIMATE_IDS.has(a.id) && a.elementOrAncestorNotEnabled;
+  isEstimate(a) && a.elementOrAncestorNotEnabled;
+
+const isEstimate = (a: AtfResult): boolean => a.type === 'WARNING' && a.check === 'TextContrastCheck' && CONTRAST_ESTIMATE_IDS.has(a.id);
+
+/**
+ * What a unit says of ATF's estimates of too low a contrast where the kit measured every text of it (issue #167), or null
+ * without one. The measurement reads the drawing and the estimate guesses from its pixels, so there the estimate decides
+ * nothing; anywhere else it is the only judge, and `a11yFailOn` decides on it.
+ */
+export function estimateAdvice(results: readonly AtfResult[]): string | null {
+  const at = [...new Set(results.filter(estimatedLow).map((a) => a.element))];
+  if (at.length === 0) return null;
+  const more = at.length > MAX_NAMED ? ` and ${at.length - MAX_NAMED} more` : '';
+  return `ATF's estimate finds too low a contrast at ${at.slice(0, MAX_NAMED).join(', ')}${more}, which decides nothing: the contrast unit measured every text here`;
+}
+const MAX_NAMED = 5;
+
+/** Whether [a] is ATF's estimate that an active text has too low a contrast. */
+export const estimatedLow = (a: AtfResult): boolean => isEstimate(a) && !contrastOnInactive(a);
 
 /**
  * What the judge does with ATF's `NOT_RUN`s of an element at a scrollable edge, such as a list's last row cut by the edge

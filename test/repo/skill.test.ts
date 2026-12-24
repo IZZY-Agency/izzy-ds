@@ -362,6 +362,9 @@ describe('the skill folder', () => {
     // the local detail never knows a11yFailOn (rendered.ts, localAtf): the warning is printed whatever it is
     expect(text).toMatch(/`1 WARNING TextContrastCheck at …`\), whatever `a11yFailOn` is, and fails nothing there/);
     expect(text).toMatch(/In CI, [^.]*`a11yFailOn: warning`, the default,[^.]*fails the unit[^.]*`error`[^.]*passes, and an `ADVICE` line of the unit counts its warnings by check/);
+    // the measurement judges, and the estimate only where it did not measure every text (rendered.ts, measured; #167)
+    expect(text).toMatch(/the `contrast` unit[^.]* judges it, in CI and on a developer's machine alike/);
+    expect(text).toMatch(/Where the kit measured every text of the unit, that estimate decides nothing and is only told\. Where it did not, the estimate is a warning:/);
     expect(text).not.toMatch(/in every configuration of the render matrix/);
     expect(text).toMatch(/renders each preview in the configurations of the render matrix that the check's tier selects[^.]*`--tier nightly`/);
   });
@@ -379,7 +382,7 @@ describe('the skill folder', () => {
   it('passes a skill text that names iOS, SwiftUI, Xcode, Compose, Android and the native review', () => {
     expect(platformProblems('A SwiftUI app is checked on macOS with a full Xcode. The iOS units run there. `audit.native` reads its native reference.')).toEqual([]);
     expect(platformProblems('A Jetpack Compose app is set up and its source is checked. The rendered checks of Android judge in CI.')).toEqual([]);
-    expect(platformProblems("On a developer's machine a Compose app's rendered checks run on the JVM. On Compose, text contrast is an estimate.")).toEqual([]);
+    expect(platformProblems("On a developer's machine a Compose app's rendered checks run on the JVM. On Compose, text contrast is measured.")).toEqual([]);
   });
 
   it("the Compose playbook says how to get a failed CI run's pictures, how to make goldens of them, and what the workflow's cache is", () => {

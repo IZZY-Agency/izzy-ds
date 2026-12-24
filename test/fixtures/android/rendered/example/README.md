@@ -174,12 +174,13 @@ result id tells them apart, so:
   `android.widget.TextView` behind it, so ATF has no text colour and no text size for it. `TextSizeCheck` 6
   (`RESULT_ID_TEXT_SIZE_NOT_AVAILABLE`) and `TextContrastCheck` 4 (`RESULT_ID_COULD_NOT_GET_TEXT_COLOR`) neither fail
   the unit nor are listed in its detail, but the detail names each once: "text size not judged by ATF on Compose text",
-  and "text contrast on Compose text is ATF's estimate from the screen capture's pixels, which can only warn".
+  and "ATF only estimates the contrast of Compose text from the screen capture's pixels; the contrast unit measures it".
 - What ATF says of the contrast of Compose text is an estimate. After a 4, ATF crops the text's bounds
   from the screen capture and estimates both colours from the pixels. The estimate depends on the configuration's
   density (at density 1.0 a probe read a 10.98:1 body text as 3.57:1; at the example's 2.75 it passed), and it can only
   warn (`WARNING` 11, 12 or 15, never an `ERROR`), so at `a11yFailOn: error` it fails nothing. Its own "could not be
-  done" ids, 9, 10, 14 and 16, fail the unit (16 not on a text a scrollable edge cuts, below). The exact checks are the
+  done" ids, 9, 10, 14 and 16, fail the unit (16 not on a text a scrollable edge cuts, below). Where the kit measured
+  every text of the unit, the estimate decides nothing and is the unit's advice. The exact checks are the
   `contrast` unit, which judges the colours each text is drawn with, and the spec stage's token contrast check over the
   pairs declared in `tokens/contrast.json`.
 - Text contrast is not judged on an inactive control: ATF's own rule for a view that is not enabled

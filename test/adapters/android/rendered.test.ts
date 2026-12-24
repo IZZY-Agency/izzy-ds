@@ -568,13 +568,13 @@ describe('runAndroidRendered', () => {
     expect(u.detail).toBe('no gallery entry for Button/disabled');
   });
 
-  it('a WARNING fails at a11yFailOn warning and passes at error (CI); an ERROR always fails', async () => {
+  it('a WARNING fails at a11yFailOn warning and passes at error (CI), an estimated contrast too where nothing was measured; an ERROR always fails', async () => {
     const warn = { check: 'TextContrastCheck', type: 'WARNING' as const, id: 11, element: 'ds.button', elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: false, elementFullSize: null, message: 'test input: low contrast' };
     for (const [failOn, outcome] of [['warning', 'fail'], ['error', 'pass']] as const) {
       const root = project();
       const units = fullUnits('pr');
       const emu = units.map((u) => (u.state === 'disabled' && u.key === PR_KEY ? { ...u, over: { a11y: [warn] } } : u));
-      const f = fakeRunner(root, { jvm: { units, gallery: galleryOf() }, emu: { units: emu } });
+      const f = fakeRunner(root, { jvm: { units: units.map((u) => ({ ...u, over: { textContrast: null } })), gallery: galleryOf() }, emu: { units: emu } });
       const u = byId(await runAndroidRendered(ctx(root, { options: { a11yFailOn: failOn } }), { run: f.run, env: CI, runId: 'r1' })).get(id('Button', 'disabled', PR_KEY, 'a11y'))!;
       expect(u.outcome).toBe(outcome);
       if (outcome === 'fail') {
@@ -601,19 +601,83 @@ describe('runAndroidRendered', () => {
     return { ci: ci!, local: local! };
   };
 
+  describe("ATF's estimate of text contrast, beside the measurement (issue #167)", () => {
+    const low = (over: Partial<AtfResult> = {}): AtfResult => ({ check: 'TextContrastCheck', type: 'WARNING', id: 11, element: 'ds.a', elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: false, elementFullSize: null, message: 'test input: low contrast', ...over });
+    const unverified = (reason: string, text: string) => ({ ...MEASURED, notVerified: [{ text, element: MEASURED.texts[0]!.element, window: MEASURED.texts[0]!.window, reason, detail: 'test input' }] });
+    const SAID = "ATF's estimate finds too low a contrast at ds.a, which decides nothing: the contrast unit measured every text here";
+
+    it.each([11, 12, 15])('is advice where every text was measured, at either a11yFailOn: %i', async (id_) => {
+      for (const failOn of ['warning', 'error'] as const) {
+        const { ci, local } = await judged([low({ id: id_ }), low({ id: id_ })], failOn);
+        expect(ci).toMatchObject({ outcome: 'pass', findings: [], advice: SAID });
+        expect(local).toMatchObject({ outcome: 'not-run', detail: `local JVM ATF: ${SAID}` });
+      }
+    });
+
+    it('an emoji beside measured letters leaves it advice', async () => {
+      expect((await judged([low()], 'warning', { textContrast: unverified('emoji', MEASURED.texts[0]!.text) })).ci).toMatchObject({ outcome: 'pass', advice: SAID });
+    });
+
+    it('a weak text that was measured leaves it advice: the contrast unit fails', async () => {
+      expect((await judged([low()], 'warning', { textContrast: { ...MEASURED, texts: [{ ...MEASURED.texts[0]!, ratio: 2 }] } })).ci).toMatchObject({ outcome: 'pass', advice: SAID });
+    });
+
+    it.each<[string, Partial<RenderUnitResult>]>([
+      ['an older kit', { textContrast: undefined }],
+      ['no measurement', { textContrast: null }],
+      ['stray pixels', { textContrast: { ...MEASURED, strayPixels: 1 } }],
+      ['a text not verified', { textContrast: unverified('shadow', 'Other') }],
+      ['an emoji alone', { textContrast: unverified('emoji', '\u{1F389}') }],
+    ])('keeps the force a11yFailOn gives it with %s', async (_why, over) => {
+      expect((await judged([low()], 'warning', over)).ci).toMatchObject({ outcome: 'fail', findings: [{ rule: 'android/a11y.TextContrastCheck' }] });
+      const { ci, local } = await judged([low()], 'error', over);
+      expect(ci).toMatchObject({ outcome: 'pass', advice: expect.stringContaining('1 accessibility warning below the threshold (1 TextContrastCheck)') });
+      expect(local.detail).toBe('local JVM ATF: 1 WARNING TextContrastCheck at ds.a');
+    });
+
+    it('keeps it when the JVM result cannot be believed, and in a configuration drawn only on the emulator', async () => {
+      const broken = fullUnits('pr');
+      const hit = (u: Unit) => u.state === 'default' && u.key === PR_KEY;
+      const emu = { units: broken.map((u) => (hit(u) ? { ...u, over: { a11y: [low()] } } : u)) };
+      const answer = async (root: string, jvm: Scenario['jvm']) =>
+        byId(await runAndroidRendered(ctx(root), { run: fakeRunner(root, { jvm, emu }).run, env: CI, runId: 'r1' })).get(id('Button', 'default', PR_KEY, 'a11y'))!;
+      const failed = await answer(project(), { units: broken.map((u) => (hit(u) ? { ...u, over: { error: 'test input: it threw' } } : u)), gallery: galleryOf() });
+      expect(failed).toMatchObject({ outcome: 'fail', findings: [{ rule: 'android/a11y.TextContrastCheck' }] });
+      const emulatorOnly = project({ matrix: { ...MATRIX, configs: MATRIX.configs.map((c) => (c.key === PR_KEY ? { ...c, screenshotEngine: 'emulator' as const } : c)) } });
+      expect(await answer(emulatorOnly, { units: broken.filter((u) => u.key !== PR_KEY), gallery: galleryOf() })).toMatchObject({ outcome: 'fail', findings: [{ rule: 'android/a11y.TextContrastCheck' }] });
+    });
+
+    it('nothing else loses its force: an ERROR, another check, and a check that could not be done', async () => {
+      const others = [low({ type: 'ERROR' }), low({ check: 'ImageContrastCheck', element: 'ds.b' }), low({ id: 1, element: 'ds.c' })];
+      expect((await judged(others)).ci.findings).toHaveLength(3);
+      expect((await judged([low({ type: 'NOT_RUN', id: 9 })])).ci.outcome).toBe('error');
+      const { ci } = await judged([low(), low({ check: 'SpeakableTextPresentCheck', id: 4 })], 'error');
+      expect(ci.advice).toBe(`1 accessibility warning below the threshold (1 SpeakableTextPresentCheck): platforms.android.options.a11yFailOn "error" makes no finding of a warning, "warning" does; ${SAID}`);
+      const both = (await judged([low(), low({ check: 'TouchTargetSizeCheck', type: 'ERROR', element: 'ds.b' })])).ci;
+      expect(both).toMatchObject({ outcome: 'fail', findings: [{ rule: 'android/a11y.TouchTargetSizeCheck' }], advice: SAID });
+    });
+
+    it('on an inactive control it stays set aside, as before', async () => {
+      const { ci } = await judged([low({ elementOrAncestorNotEnabled: true })]);
+      expect(ci).toMatchObject({ outcome: 'pass', detail: 'text contrast not judged on an inactive control (WCAG 1.4.3)' });
+      expect(ci).not.toHaveProperty('advice');
+    });
+  });
+
   it('at a11yFailOn error a passing unit says which framework warnings it carries, counted by check (issue #169)', async () => {
     const warn = (check: string, element: string): AtfResult => ({ check, type: 'WARNING', id: 11, element, elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: false, elementFullSize: null, message: 'test input: a warning' });
     const results = [warn('TextContrastCheck', 'ds.a'), warn('TextContrastCheck', 'ds.b'), warn('SpeakableTextPresentCheck', 'ds.a')];
-    const { ci } = await judged(results, 'error');
+    const unmeasured = { textContrast: null }; // where it was measured the estimate is told apart (issue #167, above)
+    const { ci } = await judged(results, 'error', unmeasured);
     expect(ci).toMatchObject({ outcome: 'pass', findings: [] });
     expect(ci.advice).toBe('3 accessibility warnings below the threshold (1 SpeakableTextPresentCheck, 2 TextContrastCheck): platforms.android.options.a11yFailOn "error" makes no finding of a warning, "warning" does');
     // the framework's own order of the results is not part of the text
-    for (const order of [[2, 0, 1], [1, 2, 0], [2, 1, 0]]) expect((await judged(order.map((i) => results[i]!), 'error')).ci.advice).toBe(ci.advice);
-    expect((await judged(results.slice(0, 1), 'error')).ci.advice).toContain('1 accessibility warning below the threshold (1 TextContrastCheck)');
+    for (const order of [[2, 0, 1], [1, 2, 0], [2, 1, 0]]) expect((await judged(order.map((i) => results[i]!), 'error', unmeasured)).ci.advice).toBe(ci.advice);
+    expect((await judged(results.slice(0, 1), 'error', unmeasured)).ci.advice).toContain('1 accessibility warning below the threshold (1 TextContrastCheck)');
     // a unit that fails for another finding carries it too: an exception of that finding makes the unit a pass (issue #173)
-    expect((await judged([...results, { ...results[0]!, check: 'TouchTargetSizeCheck', type: 'ERROR' }], 'error')).ci).toMatchObject({ outcome: 'fail', advice: ci.advice });
+    expect((await judged([...results, { ...results[0]!, check: 'TouchTargetSizeCheck', type: 'ERROR' }], 'error', unmeasured)).ci).toMatchObject({ outcome: 'fail', advice: ci.advice });
     // at warning each one is a finding, and a unit without a warning asks for nothing
-    expect((await judged(results)).ci).not.toHaveProperty('advice');
+    expect((await judged(results, 'warning', unmeasured)).ci).not.toHaveProperty('advice');
     expect((await judged([], 'error')).ci).not.toHaveProperty('advice');
     // contrast on an inactive control is set aside by the judge at any setting: the detail names it, and it is no advice
     const inactive = { ...warn('TextContrastCheck', 'ds.a'), elementOrAncestorNotEnabled: true };
@@ -664,7 +728,7 @@ describe('runAndroidRendered', () => {
   });
 
   const COMPOSE_TEXT_NOTES =
-    "text contrast on Compose text is ATF's estimate from the screen capture's pixels, which can only warn; text size not judged by ATF on Compose text";
+    "ATF only estimates the contrast of Compose text from the screen capture's pixels; the contrast unit measures it; text size not judged by ATF on Compose text";
 
   it("a real French Card (Task 22's run): what Compose text never gives ATF fails nothing, and the detail names it once", async () => {
     const a11y = atfTsv('card-default-fr-jvm.tsv');
@@ -679,7 +743,7 @@ describe('runAndroidRendered', () => {
 
   it.each([9, 10, 14, 16])("TextContrastCheck 4 with the estimate's own could-not-be-done id %i on the same element fails the unit, naming that id", async (id) => {
     const at = 'class:android.widget.TextView#7';
-    const estimate = "text contrast on Compose text is ATF's estimate from the screen capture's pixels, which can only warn";
+    const estimate = "ATF only estimates the contrast of Compose text from the screen capture's pixels; the contrast unit measures it";
     const u = await judged([
       { check: 'TextContrastCheck', type: 'NOT_RUN', id: 4, element: at, elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: false, elementFullSize: null, message: 'test input' },
       { check: 'TextContrastCheck', type: 'NOT_RUN', id, element: at, elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: false, elementFullSize: null, message: 'test input' },
@@ -707,7 +771,7 @@ describe('runAndroidRendered', () => {
   it('the same WARNING on an enabled element still fails at a11yFailOn warning', async () => {
     // test input: the real disabled result with its WARNING's element marked enabled
     const a11y = atfTsv('button-disabled-en-jvm.tsv').map((a) => (a.type === 'WARNING' ? { ...a, elementOrAncestorNotEnabled: false } : a));
-    const u = await judged(a11y);
+    const u = await judged(a11y, 'warning', { textContrast: null }); // no measurement, so the estimate decides
     expect(u.ci.outcome).toBe('fail');
     expect(u.ci.findings.map((f) => f.rule)).toEqual(['android/a11y.TextContrastCheck']);
     expect(u.ci.detail).toBe(COMPOSE_TEXT_NOTES);

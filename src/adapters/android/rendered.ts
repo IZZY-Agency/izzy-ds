@@ -17,7 +17,7 @@ import type { CheckUnitResult, Finding, RenderConfig, Tier } from '../../core/ty
 import { renderedUnitId } from '../../check/units.js';
 import { withHint } from '../../check/hints.js';
 import { SPEC_NAME } from '../../spec/parse.js';
-import { contrastOnInactive, judgedAtEdge, judgeNotes, notRunAtScrollableEdge, notRunDoesNotApply, notRunNotAvailable } from './atf-not-run.js';
+import { contrastOnInactive, estimateAdvice, estimatedLow, judgedAtEdge, judgeNotes, notRunAtScrollableEdge, notRunDoesNotApply, notRunNotAvailable } from './atf-not-run.js';
 import { ADDITIONAL_OUTPUT, chooseEmulator, collectEmulatorResults, type EmulatorChoice, type EmulatorRead } from './emulator.js';
 import type { ProcessResult, Runner } from './exec.js';
 import { androidExceptionRules, exceptable } from './exception-rules.js';
@@ -43,7 +43,7 @@ import {
   type RenderUnitResult,
   type RunFolderRead,
 } from './render-results.js';
-import { judgeTextContrast, outsideCi } from './text-contrast.js';
+import { judgeTextContrast, measuredEveryText, outsideCi } from './text-contrast.js';
 import { RENDER_MATRIX_FILE, loadRenderMatrix } from './tokens/output.js';
 import type { MatrixConfig, RenderMatrix } from './tokens/matrix.js';
 import { CI_RENDERED_SOURCES, KIT_DIR, PREVIEW_TESTER_SOURCE } from './versions.js';
@@ -261,30 +261,34 @@ function suppressedOnly(results: readonly AtfResult[]): string | null {
   return `every result ATF reported on the screen was suppressed (${telling.length}), so nothing on it is verified; review the kit's ATF suppressions`;
 }
 
-/** The local ATF summary of a unit: of the result the judge believes, or why there is none (the same rules as in CI). */
-function localAtf(r: RenderUnitResult | string): string {
+/**
+ * The local ATF summary of a unit: of the result the judge believes, or why there is none (the same rules as in CI).
+ * [measured]: the kit measured every text of the unit, so ATF's estimate of their contrast is only told.
+ */
+function localAtf(r: RenderUnitResult | string, measured: boolean): string {
   const why = typeof r === 'string' ? r : atfGap(r, 'JVM');
   if (typeof r === 'string' || r.a11y === null) return `local JVM ATF: unavailable (${why})`;
-  const notes = judgeNotes(r.a11y); // on every path: what a rule set aside is in no other list
+  const estimate = measured ? estimateAdvice(r.a11y) : null;
+  const notes = [...(estimate === null ? [] : [estimate]), ...judgeNotes(r.a11y)]; // on every path: what a rule set aside is in no other list
   if (why !== null) {
     // what ATF did find before or beside the gap is still said, and nothing found is not
-    const found = localItems(r.a11y);
+    const found = localItems(r.a11y, measured);
     return [`local JVM ATF: unavailable (${why})`, ...(found.length === 0 ? [] : [`it did find ${found.join('; ')}`]), ...notes].join('; ');
   }
   const suppressed = suppressedOnly(r.a11y);
   if (suppressed !== null) return `local JVM ATF: ${[suppressed, ...notes].join('; ')}`;
-  const items = localItems(r.a11y);
-  return `local JVM ATF: ${[...(items.length === 0 ? ['no issues'] : items), ...notes].join('; ')}`;
+  const items = localItems(r.a11y, measured);
+  return `local JVM ATF: ${[...(items.length === 0 && estimate === null ? ['no issues'] : items), ...notes].join('; ')}`;
 }
 
 /** The results a local summary lists, counted: at most five, then how many more. */
-function localItems(results: readonly AtfResult[]): string[] {
+function localItems(results: readonly AtfResult[], measured: boolean): string[] {
   const counts = new Map<string, number>();
   for (const a of results) {
     if (a.type !== 'ERROR' && a.type !== 'WARNING' && a.type !== 'NOT_RUN') continue;
     if (windowNotRead(a)) continue; // the reason the run is not a completed one (atfGap)
     if (notRunDoesNotApply(a)) continue; // the check does not apply here: neither a problem nor news
-    if (namedByNote(a)) continue; // named once below, by its note
+    if (namedByNote(a) || (measured && estimatedLow(a))) continue; // named once below, by its note
     const k = a.type === 'NOT_RUN' ? `NOT_RUN ${a.check} ${a.id} at ${a.element}` : `${a.type} ${a.check} at ${a.element}`;
     counts.set(k, (counts.get(k) ?? 0) + 1);
   }
@@ -293,20 +297,27 @@ function localItems(results: readonly AtfResult[]): string[] {
   return items;
 }
 
-// the warnings a11yFailOn decides on: contrast on an inactive control is set aside before it, at either setting
-const countedWarning = (a: AtfResult): boolean => a.type === 'WARNING' && !contrastOnInactive(a);
+// the warnings a11yFailOn decides on: contrast on an inactive control is set aside before it, at either setting, and so is
+// an estimated contrast where every text was measured
+const countedWarning = (a: AtfResult, measured: boolean): boolean => a.type === 'WARNING' && !contrastOnInactive(a) && !(measured && estimatedLow(a));
 
 /**
- * What an a11y unit says of the framework warnings it carries at a11yFailOn error (issue #169), or nothing. A failing unit
- * carries it too, for when an exception covers its findings and makes it pass, so it says nothing of the outcome.
+ * What an a11y unit says of the framework warnings it carries at a11yFailOn error (issue #169), and at either setting of an
+ * estimated contrast where every text was [measured], or nothing. A failing unit carries it too, for when an exception
+ * covers its findings and makes it pass, so it says nothing of the outcome.
  */
-function warningAdvice(results: readonly AtfResult[]): { advice?: string } {
+function warningAdvice(results: readonly AtfResult[], failOn: AndroidOptions['a11yFailOn'], measured: boolean): { advice?: string } {
+  const said = [failOn === 'error' ? belowThreshold(results, measured) : null, measured ? estimateAdvice(results) : null].filter((s) => s !== null);
+  return said.length === 0 ? {} : { advice: said.join('; ') };
+}
+
+function belowThreshold(results: readonly AtfResult[], measured: boolean): string | null {
   const counts = new Map<string, number>();
-  for (const a of results) if (countedWarning(a)) counts.set(a.check, (counts.get(a.check) ?? 0) + 1);
-  if (counts.size === 0) return {};
+  for (const a of results) if (countedWarning(a, measured)) counts.set(a.check, (counts.get(a.check) ?? 0) + 1);
+  if (counts.size === 0) return null;
   const total = [...counts.values()].reduce((n, m) => n + m, 0);
   const named = [...counts.keys()].sort().map((check) => `${counts.get(check)} ${check}`).join(', '); // the same text for any order of the results
-  return { advice: `${total} accessibility warning${total === 1 ? '' : 's'} below the threshold (${named}): platforms.android.options.a11yFailOn "error" makes no finding of a warning, "warning" does` };
+  return `${total} accessibility warning${total === 1 ? '' : 's'} below the threshold (${named}): platforms.android.options.a11yFailOn "error" makes no finding of a warning, "warning" does`;
 }
 
 /**
@@ -330,8 +341,8 @@ function printedElements(results: readonly AtfResult[]): (a: AtfResult) => strin
   };
 }
 
-function atfFindings(r: RenderUnitResult, e: Expected, failOn: AndroidOptions['a11yFailOn'], cli: string): Finding[] {
-  const failing = (a: AtfResult) => a.type === 'ERROR' || (failOn === 'warning' && countedWarning(a));
+function atfFindings(r: RenderUnitResult, e: Expected, failOn: AndroidOptions['a11yFailOn'], measured: boolean, cli: string): Finding[] {
+  const failing = (a: AtfResult) => a.type === 'ERROR' || (failOn === 'warning' && countedWarning(a, measured));
   const printed = printedElements(r.a11y ?? []);
   // one finding per check and element, with every message ATF gave of it: two of one id would make the unit an error. A
   // kit that reports no place says nothing of which element of a name a result is about, so those stay apart
@@ -785,12 +796,15 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
 
       // the measurement needs the JVM's own drawing
       if (check === 'contrast') return gap(`text contrast is not verified: ${e.config.key} is drawn only on the emulator, and the kit measures text in its JVM run`);
+      // whether the kit's measurement judged every text of this unit, so that ATF's estimate of their contrast decides nothing
+      const drawn = e.config.screenshotEngine === 'jvm' ? resultFrom(jvm, 'JVM') : null;
+      const measured = drawn !== null && typeof drawn !== 'string' && measuredEveryText(drawn.textContrast);
       // the gallery decides a11y units and emulator-engine screenshots
       if (!inGallery()) return gap(`no gallery entry for ${e.component}/${e.state}`);
       if (!inCi) {
         if (check !== 'a11y') return notRun('emulator-only configuration');
         // the same words as the screenshot unit: ATF had nothing to run on
-        return notRun(unrendered && !plannedEntries.has(entryKey(e.component, e.state)) ? `local JVM ATF: not run, ${noPreview}` : localAtf(resultFrom(jvm, 'JVM')));
+        return notRun(unrendered && !plannedEntries.has(entryKey(e.component, e.state)) ? `local JVM ATF: not run, ${noPreview}` : localAtf(resultFrom(jvm, 'JVM'), measured));
       }
       emulatorUnits.add(unit);
       if (choice?.kind === 'none') return err(choice.detail);
@@ -800,7 +814,7 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
       if (typeof r === 'string') {
         // what ATF found before the unit failed (its capture did) is still reported, beside the error
         const late = written(emu, 'emulator');
-        const kept = check === 'a11y' && typeof late !== 'string' && asAsked(late) ? atfFindings(late, e, options.a11yFailOn, cli) : [];
+        const kept = check === 'a11y' && typeof late !== 'string' && asAsked(late) ? atfFindings(late, e, options.a11yFailOn, measured, cli) : [];
         return { ...err(r), findings: kept };
       }
       if (check === 'screenshot') {
@@ -811,7 +825,7 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
       }
       // a pass needs ATF's own evidence: it completed on the screen and ran at least one check (R01)
       // where a check could not be done the unit stays an error, and what ATF did find on the screen is still reported
-      const findings = atfFindings(r, e, options.a11yFailOn, cli);
+      const findings = atfFindings(r, e, options.a11yFailOn, measured, cli);
       const gapInAtf = atfGap(r, 'emulator');
       if (r.a11y === null) return { ...err(gapInAtf!), findings };
       // the notes are in the detail whatever the outcome: what a rule set aside is in no other list
@@ -826,10 +840,10 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
         .map((a) => `${a.check} ${a.id}`))];
       if (skipped.length > 0) return { ...err(withNotes(`ATF reported NOT_RUN for ${skipped.join(', ')}: a check that should have run did not, so this unit is not verified`)), findings };
       const noted = notes.length === 0 ? {} : { detail: notes.join('; ') };
-      if (findings.length > 0) return { ...base(unit), outcome: 'fail', findings, requires: 'ci-environment', ...noted, ...(options.a11yFailOn === 'error' ? warningAdvice(r.a11y) : {}) };
+      if (findings.length > 0) return { ...base(unit), outcome: 'fail', findings, requires: 'ci-environment', ...noted, ...warningAdvice(r.a11y, options.a11yFailOn, measured) };
       const suppressed = suppressedOnly(r.a11y);
       if (suppressed !== null) return notRun(withNotes(suppressed));
-      return { ...pass(), ...noted, ...warningAdvice(r.a11y) };
+      return { ...pass(), ...noted, ...warningAdvice(r.a11y, options.a11yFailOn, measured) };
     };
 
     const out: CheckUnitResult[] = [];
