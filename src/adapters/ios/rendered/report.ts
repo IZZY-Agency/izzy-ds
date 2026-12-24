@@ -93,6 +93,7 @@ function exceptable(i: Issue, cli: string): NonNullable<NonNullable<Finding['ren
   if (i.element === '') return { refused: 'the runner could not read which element it is' };
   if (identifier === undefined || n === undefined) return { refused: `this project's copy of the test kit is older than this izzy-ds and reports no accessibilityIdentifier; run ${cli} update` };
   if (identifier === '') return { refused: 'it has no accessibilityIdentifier; give it one that no other element of the screen has' };
+  if (identifier.trim() === '') return { refused: 'its accessibilityIdentifier is only white space; give it one that no other element of the screen has' };
   if (identifier.startsWith(CANVAS)) return { refused: "it is the gallery's canvas, the whole screen" };
   if (n === 0) return { refused: "its accessibilityIdentifier was not in the screen's tree when it was judged" };
   if (n > 1) return { refused: `${n} elements of the screen have its accessibilityIdentifier; give each one of its own` };

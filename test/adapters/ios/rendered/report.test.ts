@@ -186,6 +186,17 @@ describe('reportToResults', () => {
       expect(called(audit('', { identifier: '', identifierCount: 0 }), audit('', { identifier: '', identifierCount: 0 }))).toEqual([{ refused: 'the runner could not read which element it is' }]);
     });
 
+    // review 2 of #206, finding 4: nobody can see such a name in a report, or tell it from another
+    it('nothing when the identifier is only white space; a name with spaces in or around it stays as it is', () => {
+      for (const blank of [' ', '   ', '\t\n', '\u00A0']) {
+        expect(called(own(blank))).toEqual([{ refused: 'its accessibilityIdentifier is only white space; give it one that no other element of the screen has' }]);
+        expect(covered(read([own(blank)]), [blank])).toEqual([false]);
+      }
+      expect(called(own(' contact link '))).toEqual([{ name: ' contact link ' }]);
+      expect(covered(read([own(' contact link ')]), [' contact link '])).toEqual([true]);
+      expect(covered(read([own(' contact link ')]), ['contact link'])).toEqual([false]);
+    });
+
     it('nothing when the project\'s copy of the test kit reports no identifiers: the reason names the update', () => {
       expect(called(audit('contact-link'), audit('button:Open'))).toEqual(Array(2).fill({ refused: 'this project\'s copy of the test kit is older than this izzy-ds and reports no accessibilityIdentifier; run npx izzy-ds@0.0.0 update' }));
       expect(covered(read([audit('contact-link')]), ['contact-link'])).toEqual([false]);
