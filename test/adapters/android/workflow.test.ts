@@ -11,6 +11,7 @@ import { ciInstallSteps } from '../../../src/lifecycle/ci/workflow.js';
 import { workflowHygieneProblems } from '../../../src/lifecycle/ci/hygiene.js';
 import { ANDROID_ACTION_PINS, ANDROID_WORKFLOW_PATH, KVM_STEP, SOURCE_ONLY_STEP_NAME, renderAndroidWorkflow } from '../../../src/adapters/android/workflow.js';
 import { PUBLISHED_DIR } from '../../../src/adapters/android/rendered.js';
+import { RENDER_TIERS } from '../../../src/adapters/android/tokens/matrix.js';
 import { packageRoot } from '../../../src/core/package-root.js';
 import { ALL_STAGES, LAST_REPORT_PATH } from '../../../src/check/run.js';
 import { tempDir } from '../../helpers/temp.js';
@@ -25,6 +26,15 @@ const stepsOf = (text: string): Step[] => (parse(text) as { jobs: { android: { s
 
 // issue #188: the action's default cache is Gradle's own component, under Gradle's terms; `basic` is the action's MIT one
 const SETUP_GRADLE = { uses: ANDROID_ACTION_PINS.setupGradle.uses, with: { 'cache-provider': 'basic' } };
+
+// issue #189, point 2: the run a team starts by hand, whose default is what a pull request runs
+const TIER_INPUT = {
+  description: 'The part of the render matrix to check: pr, what a pull request renders, or nightly, all of it',
+  required: true,
+  type: 'choice',
+  default: 'pr',
+  options: ['pr', 'nightly'],
+};
 
 describe('the pins', () => {
   it('are the three commits of the plan, each with the tag it was checked against', () => {
@@ -94,7 +104,7 @@ describe.each(PMS)('renderAndroidWorkflow (%s)', (pm) => {
       expect(workflowHygieneProblems(text)).toEqual([]);
       const doc = parse(text) as Record<string, unknown>;
       expect(doc.name).toBe('izzy-ds-android');
-      expect(doc.on).toEqual({ pull_request: null, push: { branches: ['main'] } });
+      expect(doc.on).toEqual({ pull_request: null, push: { branches: ['main'] }, workflow_dispatch: { inputs: { tier: TIER_INPUT } } });
       expect(doc.permissions).toEqual({ contents: 'read' });
       const steps = stepsOf(text);
       const bin = packageDir === '.' ? './node_modules/.bin/izzy-ds' : `./${packageDir}/node_modules/.bin/izzy-ds`;
@@ -122,7 +132,7 @@ describe.each(PMS)('renderAndroidWorkflow (%s)', (pm) => {
           script: 'for part in .izzy-ds .izzy-ds/cache .izzy-ds/cache/android .izzy-ds/cache/android/run; do '
             + 'if [ -L "$part" ]; then echo "izzy-ds: $part is a link; the check step removes nothing through it: put a folder there"; exit 1; fi; done; '
             + "rm -rf .izzy-ds/cache/android/run/failed-snapshots .izzy-ds/cache/last-report.json || exit $?; "
-            + `${bin} check --platform android --tier \${{ github.event_name == 'pull_request' && 'pr' || 'nightly' }} || `
+            + `${bin} check --platform android --tier \${{ (github.event_name == 'pull_request' || inputs.tier == 'pr') && 'pr' || 'nightly' }} || `
             + '{ status=$?; case $status in 1|2) if [ -f .izzy-ds/cache/last-report.json ]; then echo \'failed=true\' >> "$GITHUB_OUTPUT"; fi ;; esac; exit $status; }',
         },
       });
@@ -233,6 +243,60 @@ describe.each(PMS)('renderAndroidWorkflow (%s)', (pm) => {
     const job = (parse(text) as { jobs: { android: Record<string, unknown> } }).jobs.android;
     expect(job['runs-on']).toBe('ubuntu-24.04');
     expect(job['timeout-minutes']).toBe(60);
+  });
+});
+
+describe('a run started by hand (issue #189)', () => {
+  type Run = { github: { event_name: string; ref: string; run_attempt: string }; inputs: { tier?: string } };
+  // GitHub's operators in these expressions (==, &&, ||, the parentheses) give what JavaScript's give for strings; an input
+  // of a run that is not started by hand is absent, which equals no word (docs.github.com, "Expressions", "Operators")
+  const evaluate = (text: string, run: Run): string =>
+    text.replace(/\$\{\{(.*?)\}\}/g, (_, expr: string) => String(new Function('github', 'inputs', `return (${expr});`)(run.github, run.inputs)));
+  const on = (event_name: string, ref: string, tier?: string): Run => ({ github: { event_name, ref, run_attempt: '1' }, inputs: tier === undefined ? {} : { tier } });
+  const PR = on('pull_request', 'refs/pull/7/merge');
+  const PUSH = on('push', 'refs/heads/main');
+  const manual = (tier: string, ref = 'refs/heads/feat') => on('workflow_dispatch', ref, tier);
+
+  const text = renderAndroidWorkflow('npm', '.', true);
+  const doc = parse(text) as { concurrency: { group: string } };
+  const script = (stepsOf(text).find((s) => s.id === 'check')!.with as { script: string }).script;
+  const tierOf = (run: Run) => /--tier (.*?) \|\| /.exec(evaluate(script, run))![1];
+
+  it('offers the tiers of the render matrix, no other: edit renders nothing', () => {
+    expect(TIER_INPUT.options).toEqual([...RENDER_TIERS]);
+  });
+
+  it('a pull request and a push run what they ran before', () => {
+    expect(tierOf(PR)).toBe('pr');
+    expect(tierOf(PUSH)).toBe('nightly');
+    expect(evaluate(doc.concurrency.group, PR)).toBe('izzy-ds-android-refs/pull/7/merge');
+    expect(evaluate(doc.concurrency.group, PUSH)).toBe('izzy-ds-android-refs/heads/main');
+  });
+
+  it('runs the tier that was chosen', () => {
+    expect(tierOf(manual('pr'))).toBe('pr');
+    expect(tierOf(manual('nightly'))).toBe('nightly');
+  });
+
+  it("never cancels the check of a push to the same branch, nor is cancelled by it", () => {
+    expect(evaluate(doc.concurrency.group, manual('pr', PUSH.github.ref))).not.toBe(evaluate(doc.concurrency.group, PUSH));
+  });
+
+  it("no expression gives the input's own text, whatever it holds: it is only compared", () => {
+    const hostile = 'pr; echo spliced #';
+    expect(text).toContain('inputs.tier');
+    expect(evaluate(text, manual(hostile))).not.toContain('spliced');
+    expect(tierOf(manual(hostile))).toBe('nightly');
+  });
+
+  it('uploads what any failed check uploads, under the same name', () => {
+    const upload = stepsOf(text).at(-1)!;
+    expect(upload.if).toBe("failure() && steps.check.outputs.failed == 'true'");
+    expect(evaluate((upload.with as { name: string }).name, manual('nightly'))).toBe('izzy-ds-android-failed-1');
+  });
+
+  it('is not offered by the job without rendered checks, where every tier reads the same', () => {
+    expect((parse(renderAndroidWorkflow('npm', '.', false)) as { on: unknown }).on).toEqual({ pull_request: null, push: { branches: ['main'] } });
   });
 });
 

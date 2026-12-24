@@ -1,5 +1,5 @@
-// The Android CI workflow (Plan 6 Task 11): `izzy-ds check --platform android` on an emulator, on pull requests (tier pr)
-// and on main (tier nightly), after Plan 3's install steps for the project's package manager. Built as an object and
+// The Android CI workflow (Plan 6 Task 11): `izzy-ds check --platform android` on an emulator, on pull requests (tier pr),
+// on main (tier nightly) and by hand at the tier that is chosen (issue #189), after Plan 3's install steps for the project's package manager. Built as an object and
 // serialised with yaml, like Plan 3's core workflow, so the hygiene gate reads what is written.
 import { stringify } from 'yaml';
 import { ALL_STAGES, type Stage } from '../../core/types.js';
@@ -8,6 +8,7 @@ import { ACTION_PINS } from '../../lifecycle/ci/pins.js';
 import { ciInstallSteps } from '../../lifecycle/ci/workflow.js';
 import { shellWord } from '../../lifecycle/shell.js';
 import type { GradleCache } from './options.js';
+import { RENDER_TIERS } from './tokens/matrix.js';
 
 export const ANDROID_WORKFLOW_PATH = '.github/workflows/izzy-ds-android.yml';
 
@@ -91,7 +92,29 @@ const checkLine = (check: string) =>
   `${LINK_GUARD}rm -rf ${FAILED_SNAPSHOTS_DIR} ${REPORT} || exit $?; ${check} || `
   + `{ status=$?; case $status in 1|2) if [ -f ${REPORT} ]; then echo 'failed=true' >> "$GITHUB_OUTPUT"; fi ;; esac; exit $status; }`;
 
-const TIER = "${{ github.event_name == 'pull_request' && 'pr' || 'nightly' }}";
+/**
+ * A run that a team starts by hand on a branch (issue #189): the pictures only the nightly tier renders can be recorded from
+ * it before the merge. Its default is what a pull request runs.
+ */
+const MANUAL_RUN = {
+  inputs: {
+    tier: {
+      description: 'The part of the render matrix to check: pr, what a pull request renders, or nightly, all of it',
+      required: true,
+      type: 'choice',
+      default: 'pr',
+      options: [...RENDER_TIERS],
+    },
+  },
+};
+
+/** The input is only compared: the expression gives one of its own two words, so no text of a run's input gets into the
+ * script. Any word but `pr` gives the whole matrix. On a push there is no input, and an absent one equals no word. */
+const TIER = "${{ (github.event_name == 'pull_request' || inputs.tier == 'pr') && 'pr' || 'nightly' }}";
+
+/** One run per ref, the newest; a run started by hand has a group of its own, or on main it and the push's check would
+ * cancel each other. */
+const GROUP = "izzy-ds-android-${{ github.ref }}${{ github.event_name == 'workflow_dispatch' && '-manual' || '' }}";
 
 /** `rendered`: whether the kit this workflow is written with ships what CI renders with (versions.ts CI_RENDERED_SOURCES:
  * the preview tester and the emulator's test class). Without them the job has no emulator to boot and nothing to run on one, so it checks the source stage only: no KVM step, no
@@ -102,9 +125,10 @@ export function renderAndroidWorkflow(pm: PackageManager, packageDir: string, re
   const bin = shellWord(packageDir === '.' ? './node_modules/.bin/izzy-ds' : `./${packageDir}/node_modules/.bin/izzy-ds`);
   const workflow = {
     name: 'izzy-ds-android',
-    on: { pull_request: null, push: { branches: ['main'] } },
+    // the job without rendered checks reads the same at every tier, so there is nothing to choose by hand
+    on: { pull_request: null, push: { branches: ['main'] }, ...(rendered ? { workflow_dispatch: MANUAL_RUN } : {}) },
     permissions: { contents: 'read' },
-    concurrency: { group: 'izzy-ds-android-${{ github.ref }}', 'cancel-in-progress': true },
+    concurrency: { group: rendered ? GROUP : 'izzy-ds-android-${{ github.ref }}', 'cancel-in-progress': true },
     jobs: {
       android: {
         'runs-on': 'ubuntu-24.04',
