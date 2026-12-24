@@ -182,14 +182,21 @@ class IzzyDsGalleryTest : KitFixtureTest() {
     fun theResultHoldsTheMeasuredContrastOfTheTextInEveryWindow() {
         val app = unitsApp("text-contrast")
         val results = compare(app, "tc1", "-Pizzyds.components=fixture-contrast", "-Pizzyds.a11y=off")
-        fun contrastOf(state: String) = results.getValue("fixture-contrast/$state/izzy.light.ltr.default.en").also { assertTrue(it, "\"a11y\":null" in it && "\"strayPixels\":0" in it) }.substringAfter("\"textContrast\":")
-        val weak = objects((parsed(results.getValue("fixture-contrast/screen/izzy.light.ltr.default.en"))["textContrast"] as Map<*, *>)["texts"]).single { it["text"] == "weak" }
+        fun contrastOf(state: String): Map<*, *> {
+            val result = results.getValue("fixture-contrast/$state/izzy.light.ltr.default.en")
+            val contrast = parsed(result).also { assertEquals(result, null, it["a11y"]) }["textContrast"] as Map<*, *>
+            return contrast.also { assertEquals(result, 0, it["strayPixels"]) }
+        }
+        fun List<Map<String, Any?>>.saying(text: String) = single { it["text"] == text }
         val screen = contrastOf("screen")
-        assertTrue(screen, Regex("\"text\":\"weak\",[^}]*\"window\":1,[^}]*\"foreground\":\"#999999\",\"background\":\"#ffffff\",\"ratio\":2\\.84").containsMatchIn(screen))
-        assertEquals(screen, listOf("weak-text", 1, 1), (weak["elementName"] as Map<*, *>).let { listOf(it["name"], it["count"], it["texts"]) })
-        assertTrue(screen, Regex("\"text\":\"blurred\",[^}]*\"reason\":\"drawn-differently\"").containsMatchIn(screen))
-        val dialog = contrastOf("dialog")
-        assertTrue(dialog, Regex("\"text\":\"black on the scrim\",[^}]*\"window\":2,[^}]*\"foreground\":\"#000000\",\"background\":\"#666666\",\"ratio\":3\\.65").containsMatchIn(dialog))
+        val weak = objects(screen["texts"]).saying("weak")
+        assertEquals("$weak", listOf(1, "#999999", "#ffffff"), listOf("window", "foreground", "background").map(weak::get))
+        assertEquals("$weak", 2.849, (weak["ratio"] as Number).toDouble(), 0.001)
+        assertEquals("$weak", mapOf("name" to "weak-text", "count" to 1, "texts" to 1), weak["elementName"])
+        assertEquals("drawn-differently", objects(screen["notVerified"]).saying("blurred")["reason"])
+        val scrim = objects(contrastOf("dialog")["texts"]).saying("black on the scrim")
+        assertEquals("$scrim", listOf(2, "#000000", "#666666"), listOf("window", "foreground", "background").map(scrim::get))
+        assertEquals("$scrim", 3.66, (scrim["ratio"] as Number).toDouble(), 0.005)
         val planted = File(app, "build/test-results/testDebugUnitTest/TEST-agency.izzy.ds.fixture.TextContrastTest.xml").readText()
         assertTrue(planted.take(400), "tests=\"38\"" in planted && "failures=\"0\"" in planted && "skipped=\"0\"" in planted)
     }
