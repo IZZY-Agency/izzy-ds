@@ -85,8 +85,8 @@ describe('iosWorkflowYaml', () => {
     const limits = all.slice(0, check).map((s) => s['timeout-minutes'] as number);
     expect(limits.filter((m) => !Number.isInteger(m) || m < 1)).toEqual([]);
     expect(limits.reduce((a, b) => a + b, 0)).toBe(15);
-    // the check's deadlines are the check's own, and the upload is the job's limit's to end
-    expect(all.slice(check).filter((s) => 'timeout-minutes' in s)).toEqual([]);
+    // the check's deadlines are the check's own; the upload ends at the five minutes the job's limit keeps for it
+    expect(all.slice(check).map((s) => s['timeout-minutes'])).toEqual([undefined, 5]);
   });
 
   it('passes the hygiene rules and pins the Xcode', () => {

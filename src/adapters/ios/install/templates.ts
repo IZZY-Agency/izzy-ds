@@ -119,6 +119,9 @@ const checkScript = (check: string) => [
   '',
 ].join('\n');
 
+/** The upload comes last: its own limit, and the job's limit keeps room for it. */
+const UPLOAD_MINUTES = 5;
+
 /**
  * The step after the check: when the check ran to its end and failed (the output its step sets), uploads the actual image
  * of each failed snapshot, from where the rendered stage publishes them, and the report. A check that failed on anything
@@ -135,6 +138,7 @@ const UPLOAD_STEP = {
     // by default the action skips every file below a folder that starts with a dot, and .izzy-ds is one
     'include-hidden-files': true,
   },
+  'timeout-minutes': UPLOAD_MINUTES,
 };
 
 // Around the check: the checkout, Node, the project's install and the two resolve steps (together under 2 minutes for
@@ -143,7 +147,6 @@ const UPLOAD_STEP = {
 // others leave of the setup's minutes.
 const SETUP_MINUTES = 15;
 const STEP_MINUTES = { checkout: 2, node: 1, corepack: 1, tools: 3, catalog: 3 };
-const UPLOAD_MINUTES = 5;
 // The checker runs for the specs and for the sources, SwiftLint once for each 200 files (two such runs are counted).
 const SOURCE_TOOLS_MINUTES = 4 * (SOURCE_TOOL_TIMEOUT_MS / 60_000);
 
