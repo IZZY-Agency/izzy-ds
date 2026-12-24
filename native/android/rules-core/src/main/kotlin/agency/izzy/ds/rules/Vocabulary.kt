@@ -255,10 +255,11 @@ val AMOUNT_BUILDERS = WINDOW_INSETS_TYPES + PADDING_VALUES
 /** Kotlin's scope functions whose lambda's parameter is the value they are called on. */
 val SUBJECT_SCOPES = setOf("let", "also", "takeIf", "takeUnless")
 
-/** Kotlin's scope functions that make a `Density` the receiver: `with(density) { … }`, `density.run { … }`. */
+/** Kotlin's scope functions that make their subject the receiver: `with(density) { … }`, `density.run { … }`. */
 const val KOTLIN = "kotlin"
 const val WITH = "with"
 const val RUN = "run"
+const val APPLY = "apply"
 
 /** A same-file `val LocalGap = compositionLocalOf { … }` makes `LocalGap.current` a runtime value. */
 val COMPOSITION_LOCAL_FACTORIES = setOf("compositionLocalOf", "staticCompositionLocalOf")

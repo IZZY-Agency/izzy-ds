@@ -122,6 +122,38 @@ class TokenUseInsetsOriginTest {
     }
 
     @Test
+    fun `a labelled this is judged by the owner its label names`() {
+        // test input: a class, an extension's receiver and a scope function; a label of an unknown call stays unknown
+        val code = """
+            class FakeBars {
+                fun calculateTopPadding(): Dp = brandGap()
+                fun a() = Modifier.padding(this@FakeBars.calculateTopPadding())
+            }
+            fun FakeBars.b() = Modifier.padding(this@b.calculateTopPadding())
+            fun c() = with(WindowInsets(top = 24)) { Modifier.padding(this@with.asPaddingValues()) }
+            fun PaddingValues.d() = Column { Modifier.padding(this@d.calculateTopPadding()) }
+            fun e() = ForeignScaffold { Modifier.padding(this@ForeignScaffold.calculateTopPadding()) }
+        """
+
+        assertEquals(
+            listOf("this@FakeBars.calculateTopPadding()", "this@b.calculateTopPadding()", "this@with.asPaddingValues()"),
+            flagged(code),
+        )
+    }
+
+    @Test
+    fun `an untyped factory of the file is an unknown receiver, which is accepted`() {
+        // test input: name resolution the rules do not do (issue 102)
+        val code = """
+            class FakeBars { fun calculateTopPadding(): Dp = brandGap() }
+            fun loadBars() = FakeBars()
+            fun a() = Modifier.padding(loadBars().calculateTopPadding())
+        """
+
+        assertEquals(emptyList(), flagged(code))
+    }
+
+    @Test
     fun `a density scope or a remember that can return early is opaque`() {
         // test input
         val code = """

@@ -328,13 +328,35 @@ internal class Insets(private val names: Names, private val declarations: () -> 
     }
 
     /**
-     * `this`: the receiver of the nearest extension or class. Inside a lambda that may bring its own receiver
-     * (`with(bars) { this.calculateTopPadding() }`) or under a label it is unknown, so it is not refused.
+     * `this`: what the extension, class or scope function around it makes it, the nearest one or the one its label
+     * names. The lambda of a call that is not known may bring its own receiver: under its label it is unknown, and
+     * without a label the next one out is judged, if there is one.
      */
     private fun thisParts(value: KtThisExpression, kind: Kind): List<Part>? {
-        if (kind == Kind.ANY || value.getLabelName() != null) return emptyList()
-        if (names.enclosingLambdas(value).any { (_, call) -> !isReceiverless(call?.let(names::callee)) }) return emptyList()
-        return emptyList<Part>().takeIf { receiverOwners(value).firstOrNull()?.let { holdsReceiver(it, kind) } == true }
+        if (kind == Kind.ANY) return emptyList()
+        val label = value.getLabelName()
+        var unknown = false
+        for (owner in generateSequence(value.parent) { it.parent }) {
+            if (owner is KtLambdaExpression) {
+                if (label != null && label !in names.labelsOf(owner)) continue
+                val call = names.ownerOf(owner)
+                scopeSubject(call)?.let { return listOf(it to kind) }
+                if (label != null) return emptyList()
+                if (!isReceiverless(call?.let(names::callee))) unknown = true
+            } else if (isReceiverOwner(owner) && (label == null || (owner as KtNamedDeclaration).name == label)) {
+                return emptyList<Part>().takeIf { holdsReceiver(owner, kind) }
+            }
+        }
+        return emptyList<Part>().takeIf { unknown }
+    }
+
+    /** What Kotlin's `with(x) { … }`, `x.run { … }` or `x.apply { … }` makes the receiver; null for another [call]. */
+    private fun scopeSubject(call: KtCallExpression?): KtExpression? {
+        val callee = call?.let(names::callee) ?: return null
+        if (declarations()[calleeName(call)] != null) return null
+        if (!isMemberCall(call)) return call.valueArguments.first().getArgumentExpression().takeIf { callee.names(KOTLIN, WITH) }
+        val scoped = callee.names(KOTLIN, RUN) || callee.names(KOTLIN, APPLY)
+        return (call.parent as KtQualifiedExpression).receiverExpression.takeIf { scoped }
     }
 
     /** A bare `calculateTopPadding()`: an enclosing extension or class must be one on a [kind]. */
@@ -344,9 +366,10 @@ internal class Insets(private val names: Names, private val declarations: () -> 
 
     /** The declarations around [element] that give it a `this`, nearest first. */
     private fun receiverOwners(element: PsiElement): Sequence<PsiElement> =
-        generateSequence(element.parent) { it.parent }.filter {
-            it is KtClassOrObject || (it is KtCallableDeclaration && it.receiverTypeReference != null)
-        }
+        generateSequence(element.parent) { it.parent }.filter(::isReceiverOwner)
+
+    private fun isReceiverOwner(element: PsiElement): Boolean =
+        element is KtClassOrObject || (element is KtCallableDeclaration && element.receiverTypeReference != null)
 
     private fun holdsReceiver(owner: PsiElement, kind: Kind): Boolean =
         if (owner is KtClassOrObject) isSubtype(owner, kind)
