@@ -379,16 +379,25 @@ describe('runIosRendered', () => {
       ['an audit call that threw', { status: 'error', detail: 'accessibility audit of contrast failed after 1 issue: test input', audits: [], snapshot: 'skipped' }, /accessibility audit of contrast failed/],
       ['a launch that stopped the unit', { status: 'error', detail: 'the runner stopped during this unit', audits: [], snapshot: 'skipped', launches: 2 }, /the runner stopped during this unit, in launch 2/],
       ['audit types that were not judged', { audits: ['contrast'] }, /these audit types were not judged/],
-    ])('stays an error that says why: %s', async (_name, over, why) => {
-      const { results } = excepted(await (await setup({ runner: (plan) => { first(over)(plan); return done(0); } })).run());
+    ])('stays an error that says why, its finding kept and suppressed: %s', async (_name, over, why) => {
+      const units = await (await setup({ runner: (plan) => { first(over)(plan); return done(0); } })).run();
+      expect(units.find((u) => u.unit === FIRST)!.findings.map((f) => f.rule)).toEqual(['ios/a11y-contrast']); // reported when nothing excepts it
+      const { results, suppressed } = excepted(units);
+      expect(suppressed.map((f) => f.rule)).toEqual(['ios/a11y-contrast']);
       const u = results.find((x) => x.unit === FIRST)!;
       expect([u.outcome, u.detail]).toEqual(['error', expect.stringMatching(why)]);
+      expect(said(results, `${FIRST}#snapshot`)).toBe('error');
     });
 
     // through runCheck itself, with the iOS adapter's own list: what D01 kept `fail` for (an established failure is reported)
     // holds on an `error` unit too, in the text report and in --json, with an exception and without one
-    it.each([false, true])('in the check: the run exits 2, the unit is an ERROR that names the runner, its finding is printed and in the report (excepted: %s)', async (withException) => {
-      const units = await (await setup({ runner: (plan) => { firstFails(plan); return done(65, '', '** TEST FAILED **'); }, summary: () => done(0, FAILED_SUMMARY) })).run();
+    const runnerFailed = { runner: (plan: RunPlan) => { firstFails(plan); return done(65, '', '** TEST FAILED **'); }, summary: () => done(0, FAILED_SUMMARY) };
+    const partialAudit = { runner: (plan: RunPlan) => { first({ audits: ['contrast'] })(plan); return done(0); } };
+    it.each([
+      ['the runner failed', runnerFailed, 'this unit ran and failed, but the runner exited 65', false], ['the runner failed', runnerFailed, 'this unit ran and failed, but the runner exited 65', true],
+      ['the audit was partial', partialAudit, 'the runner says this unit ran, but these audit types were not judged', false], ['the audit was partial', partialAudit, 'the runner says this unit ran, but these audit types were not judged', true],
+    ])('in the check, %s: the run exits 2, the unit is an ERROR that says why, its finding is printed and in the report (%#)', async (_name, how, why, withException) => {
+      const units = await (await setup(how)).run();
       const spec = readFileSync('test/fixtures/specs/components/button.md', 'utf8');
       const entry = [
         'rendered-exceptions: # test input', '  - platform: ios', '    rule: ios/a11y-contrast', '    states: [default]', '    configurations: all', '    elements: all',
@@ -407,10 +416,10 @@ describe('runIosRendered', () => {
         readOnly: true, builds: true, host: 'darwin', env: {}, deps: { adapters: [adapter], coreChecks: [], compat: { izzyDs: '0.0.0', tools: {} } },
       });
       expect(report.evaluation.exitCode).toBe(2);
-      expect(report.results.find((u) => u.unit === FIRST)).toMatchObject({ outcome: 'error', detail: expect.stringMatching(/^this unit ran and failed, but the runner exited 65/) as string });
-      expect(report.evaluation.errors.map((u) => u.unit)).toEqual(expect.arrayContaining([FIRST, 'ios:rendered:run'])); // `error` before the change too: it exited 2
+      expect(report.results.find((u) => u.unit === FIRST)).toMatchObject({ outcome: 'error', detail: expect.stringMatching(new RegExp(`^${why}`)) as string });
+      expect(report.evaluation.errors.map((u) => u.unit)).toEqual(expect.arrayContaining(how === runnerFailed ? [FIRST, 'ios:rendered:run'] : [FIRST]));
       const text = formatHuman(report);
-      expect(text).toMatch(/^ERROR +ios:rendered:Button\/default@izzy,light,ltr,default,en {2}this unit ran and failed, but the runner exited 65/m);
+      expect(text).toMatch(new RegExp(`^ERROR +ios:rendered:Button/default@izzy,light,ltr,default,en {2}${why}`, 'm'));
       const json = JSON.parse(JSON.stringify(report)) as typeof report;
       const [reported, other] = withException ? [json.suppressions, json.findings] : [json.findings, json.suppressions];
       expect(reported.filter((f) => f.rule === 'ios/a11y-contrast').map((f) => f.render?.element)).toEqual(['staticText:x']);

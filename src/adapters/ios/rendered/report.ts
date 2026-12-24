@@ -110,10 +110,17 @@ const notOurRule = (i: Issue) => `the runner reported an issue with rule ${JSON.
 /** What the runner notes about a unit (a text field judged through its container), after the detail it already has. */
 const withNotes = (r: UnitReport, detail?: string) => (r.notes.length === 0 ? detail : [detail, ...r.notes].filter((t) => t !== undefined).join('; '));
 
-/** A unit the runner ended with an error: both units say so, each with the findings of what ran before (an audit call that threw does not undo the other's). */
-function erredUnits(u: PlannedUnit, r: UnitReport, detail: string): CheckUnitResult[] {
+const nobodysRule = (r: UnitReport): string | undefined => {
   const bad = r.issues.find((i) => !RULE.test(i.rule));
-  const text = bad === undefined ? detail : `${detail}; ${notOurRule(bad)}`;
+  return bad === undefined ? undefined : notOurRule(bad);
+};
+
+/**
+ * A unit that is an error whatever it found: the runner ended it with one, or its answer can't be right. Both units say
+ * so, each with the findings it reported all the same (an audit call that threw, or a type not judged, undoes no other's).
+ */
+function erredUnits(u: PlannedUnit, r: UnitReport, detail?: string): CheckUnitResult[] {
+  const text = [detail, nobodysRule(r)].filter((t) => t !== undefined).join('; ');
   const known = r.issues.filter((i) => RULE.test(i.rule));
   return [
     result(u.id, 'error', componentFindings(u, known), withNotes(r, text)),
@@ -122,10 +129,9 @@ function erredUnits(u: PlannedUnit, r: UnitReport, detail: string): CheckUnitRes
 }
 
 function ranUnits(u: PlannedUnit, r: UnitReport, ctx: ReportContext): CheckUnitResult[] {
-  const bad = r.issues.find((i) => !RULE.test(i.rule));
-  if (bad !== undefined) return bothError(u, notOurRule(bad));
   const missing = auditsFor(u.config).filter((a) => !r.audits.includes(a));
-  if (missing.length > 0) return bothError(u, `the runner says this unit ran, but these audit types were not judged: ${missing.join(', ')}`);
+  if (missing.length > 0) return erredUnits(u, r, `the runner says this unit ran, but these audit types were not judged: ${missing.join(', ')}`);
+  if (nobodysRule(r) !== undefined) return erredUnits(u, r);
   const component = componentFindings(u, r.issues);
   const snaps = r.issues.filter(isSnap).map((i) => finding(u, i, true));
   const first = result(u.id, component.length > 0 ? 'fail' : 'pass', component, withNotes(r));

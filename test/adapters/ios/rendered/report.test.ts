@@ -229,6 +229,23 @@ describe('reportToResults', () => {
     expect(reportToResults([big], report(ran(big)), null, CTX)[0]!.outcome).toBe('pass');
   });
 
+  it('a ran unit that is wrong in itself (an audit type not judged, a rule of nobody\'s) keeps every finding it reported, each in its own unit', () => {
+    const contrast = { rule: 'ios/a11y-contrast', message: 'Contrast failed', element: 'button:Send' };
+    const mismatch = { rule: 'ios/snapshot-mismatch', message: 'm', element: 'snapshot' };
+    const stranger = { rule: 'web/x', message: 'm', element: 'e' };
+    const partial = 'the runner says this unit ran, but these audit types were not judged: dynamic-type';
+    const nobodys = 'the runner reported an issue with rule "web/x", which is not an ios/ rule';
+    for (const [over, detail] of [
+      [{ audits: NO_DT, issues: [contrast, mismatch] }, partial],
+      [{ issues: [contrast, mismatch, stranger] }, nobodys],
+      [{ audits: NO_DT, issues: [contrast, mismatch, stranger] }, `${partial}; ${nobodys}`],
+    ] as const) {
+      const r = byId(reportToResults([u], report(ran(u, { ...over, audits: 'audits' in over ? [...over.audits] : ALL7, issues: [...over.issues] })), null, CTX));
+      expect([r.get(u.id)!.outcome, r.get(u.id)!.detail, r.get(u.id)!.findings.map((f) => f.rule)]).toEqual(['error', detail, ['ios/a11y-contrast']]);
+      expect([r.get(snap)!.outcome, r.get(snap)!.detail, r.get(snap)!.findings.map((f) => f.rule)]).toEqual(['error', detail, ['ios/snapshot-mismatch']]);
+    }
+  });
+
   it('a report entry nobody planned is an error unit, not dropped; a unit reported twice is error', () => {
     const stray = { ...ran(u), id: 'ios:rendered:Ghost/default@izzy,light,ltr,default,en' };
     const r = byId(reportToResults([u], report(ran(u), stray), null, CTX));
