@@ -285,4 +285,57 @@ class TokenUseInsetsOriginTest {
         assertEquals(listOf("calculateTopPadding()", "this.calculateTopPadding()"), flagged(foreign))
         assertEquals(listOf("asPaddingValues()", "asPaddingValues()", "asPaddingValues()", "calculateTopPadding()"), flagged(own))
     }
+
+    @Test
+    fun `an inset rooted at WindowInsets is a finding where no spacing goes`() {
+        // test input: an elevation, a border's width and a shape
+        val inset = "WindowInsets.systemBars.asPaddingValues().calculateTopPadding()"
+        val code = """
+            @Composable fun A() {
+                Surface(shadowElevation = $inset) {}
+                Box(Modifier.border($inset, DsColor.surface))
+                Card(shape = RoundedCornerShape($inset)) {}
+                Box(Modifier.padding($inset))
+            }
+        """
+
+        assertEquals(listOf(inset, inset, inset), flagged(code))
+    }
+
+    @Test
+    fun `what follows WindowInsets is judged too`() {
+        // test input: a chain is no inset for its root alone
+        val code = """
+            fun a() = Modifier.padding(WindowInsets.systemBars.add(WindowInsets(top = 24)).asPaddingValues())
+            fun b() = Modifier.padding(WindowInsets.systemBars.asPaddingValues().calculateTopPadding().coerceAtLeast(brandGap()))
+        """
+
+        assertEquals(
+            listOf(
+                "WindowInsets.systemBars.add(WindowInsets(top = 24)).asPaddingValues()",
+                "WindowInsets.systemBars.asPaddingValues().calculateTopPadding().coerceAtLeast(brandGap())",
+            ),
+            flagged(code),
+        )
+    }
+
+    @Test
+    fun `a WindowInsets handed over as an object is no value this rule judges`() {
+        // test input: Compose's modifiers and parameters that take a WindowInsets, and a zero one that switches insets off
+        val code = """
+            @Composable fun A(insets: WindowInsets) {
+                Box(Modifier.windowInsetsPadding(WindowInsets.safeDrawing))
+                Box(Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top)))
+                Box(Modifier.consumeWindowInsets(WindowInsets.navigationBars).consumeWindowInsets(insets.asPaddingValues()))
+                Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBars).windowInsetsStartWidth(insets))
+                Scaffold(contentWindowInsets = WindowInsets.systemBars) {}
+                Scaffold(contentWindowInsets = WindowInsets(0, 0, 0, 0)) {}
+                TopAppBar(windowInsets = WindowInsets(0))
+                val held = WindowInsets.systemBars
+                Scaffold(contentWindowInsets = held) {}
+            }
+        """
+
+        assertEquals(emptyList(), flagged(code))
+    }
 }

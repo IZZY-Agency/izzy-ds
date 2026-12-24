@@ -249,7 +249,6 @@ private class TokenJudge(private val file: KtFile, settings: TokenSettings) {
             return emptyList<Pair<KtExpression?, String?>>().takeIf { isAllowedRead(root, segments, lookup) }
         }
         val receiver = value.receiverExpression
-        if (isWindowInsets(value)) return emptyList()
         val selector = value.selectorExpression
         if (selector is KtNameReferenceExpression && selector.getReferencedName() == STATE_VALUE) {
             // `animateDpAsState(<target>).value`, `remember { derivedStateOf { … } }.value`
@@ -351,17 +350,6 @@ private class TokenJudge(private val file: KtFile, settings: TokenSettings) {
         return COMPOSITION_LOCAL_FACTORIES.any { callee.names(COMPOSE_RUNTIME, it) }
     }
 
-    /** `WindowInsets.<…>` from Compose, bare, through an import (an alias too) or fully qualified, then any calls. */
-    private fun isWindowInsets(value: KtQualifiedExpression): Boolean {
-        var current: KtExpression = value
-        while (current is KtQualifiedExpression && current.selectorExpression !is KtNameReferenceExpression) {
-            current = current.receiverExpression
-        }
-        if (current !is KtQualifiedExpression) return false
-        val path = names.path(current)
-        return path is Path.Static && path.startsWith(WINDOW_INSETS_PACKAGE, WINDOW_INSETS)
-    }
-
     /** The arguments of a value call, a `Brush` gradient or `SolidColor(…)` to judge in its place; null for others. */
     private fun valueCallArguments(call: KtCallExpression, spacing: Boolean): List<Pair<KtExpression?, String?>>? {
         val callee = names.callee(call) ?: return null
@@ -429,21 +417,17 @@ private class TokenJudge(private val file: KtFile, settings: TokenSettings) {
     /**
      * A dotted name (`DsSpace.inlineMd`, `colors.container`): a token or alias, spelled bare, fully qualified or
      * through an import (an alias too); a property read on one (`DsTypography.bodyMd.fontSize`) or on an allowed
-     * same-file name (`state.title`, `it.gap`); a neutral value; a Material `*Defaults` member; a CompositionLocal's
-     * `current`; or system insets.
+     * same-file name (`state.title`, `it.gap`); a neutral value; a Material `*Defaults` member; or a CompositionLocal's
+     * `current`.
      */
     private fun isAllowedDotted(dotted: String, lookup: (String) -> Boolean): Boolean {
         val segments = dotted.split('.')
         val root = segments.first()
         if (segments.size > 1 && declarations[root] != null) return lookup(root)
         if (segments.size > 1 && root == IMPLICIT_LAMBDA_PARAMETER) return true
-        // The rest is read with the root as the imports resolve it: `BD.ContentPadding`, `Insets.systemBars`.
+        // The rest is read with the root as the imports resolve it: `BD.ContentPadding`.
         val imported = imports[root]
         val resolved = if (imported != null) imported.split('.') + segments.drop(1) else segments
-        val exact = imported != null || (root.firstOrNull()?.isLowerCase() == true && segments.size > 1)
-        val insets = if (exact) "$WINDOW_INSETS_PACKAGE.$WINDOW_INSETS" else WINDOW_INSETS
-        val full = resolved.joinToString(".")
-        if (full == insets || full.startsWith("$insets.")) return true
         if (resolved.dropLast(1).any { DEFAULTS_OWNER.matches(it) }) return true
         resolved.zipWithNext().forEach { (owner, member) ->
             if (COMPOSITION_LOCAL.matches(owner) && member == COMPOSITION_LOCAL_VALUE) return true
