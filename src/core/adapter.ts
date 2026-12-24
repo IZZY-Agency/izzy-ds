@@ -49,8 +49,9 @@ export interface Adapter<O = unknown> {
   dependencies(ctx: AdapterContext<O>, files: string[], onUnresolved?: (file: string) => void): Promise<Record<string, string[]> | null>;
   scan(root: string): Promise<ScanSection>; // read-only, for `adopt`
   // what the project's own files lack for this platform's generated code or checks to work, for `doctor` (its `platforms`
-  // area). It only reads files: it starts no process, runs no build and writes nothing. A `problem` is a fact it read; what
-  // it can't tell without a build is an `info` that says what was read. Absent: the platform has no such notes
+  // area). It only reads files: it starts no process, runs no build and writes nothing. A `problem` is what those files
+  // decide by themselves; what only a build can tell is an `info` that says what was read. Absent: the platform has no
+  // such notes
   setupNotes?(root: string, config: Config): Promise<SetupNote[]>;
   readonly scanNotBuilt?: true; // set only while scan() isn't built (it then throws a NotBuiltError)
   installSteps(ctx: InstallContext): Promise<PlanStep[]>;
