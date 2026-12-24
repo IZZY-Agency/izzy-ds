@@ -295,8 +295,8 @@ function localItems(results: readonly AtfResult[]): string[] {
 const countedWarning = (a: AtfResult): boolean => a.type === 'WARNING' && !contrastOnInactive(a);
 
 /**
- * What an a11y unit says of the framework warnings it carries at a11yFailOn error (issue #169), or nothing. It is said of a
- * pass; a failing unit carries it for when an exception covers its findings and makes it one.
+ * What an a11y unit says of the framework warnings it carries at a11yFailOn error (issue #169), or nothing. A failing unit
+ * carries it too, for when an exception covers its findings and makes it pass, so it says nothing of the outcome.
  */
 function warningAdvice(results: readonly AtfResult[]): { advice?: string } {
   const counts = new Map<string, number>();
@@ -304,7 +304,7 @@ function warningAdvice(results: readonly AtfResult[]): { advice?: string } {
   if (counts.size === 0) return {};
   const total = [...counts.values()].reduce((n, m) => n + m, 0);
   const named = [...counts.keys()].sort().map((check) => `${counts.get(check)} ${check}`).join(', '); // the same text for any order of the results
-  return { advice: `passes with ${total} accessibility warning${total === 1 ? '' : 's'} (${named}), which platforms.android.options.a11yFailOn "error" does not fail on; at "warning" each one is a finding` };
+  return { advice: `${total} accessibility warning${total === 1 ? '' : 's'} below the threshold (${named}): platforms.android.options.a11yFailOn "error" makes no finding of a warning, "warning" makes one of each` };
 }
 
 function atfFindings(r: RenderUnitResult, e: Expected, failOn: AndroidOptions['a11yFailOn'], cli: string): Finding[] {

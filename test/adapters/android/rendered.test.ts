@@ -531,10 +531,10 @@ describe('runAndroidRendered', () => {
     const results = [warn('TextContrastCheck', 'ds.a'), warn('TextContrastCheck', 'ds.b'), warn('SpeakableTextPresentCheck', 'ds.a')];
     const { ci } = await judged(results, 'error');
     expect(ci).toMatchObject({ outcome: 'pass', findings: [] });
-    expect(ci.advice).toBe('passes with 3 accessibility warnings (1 SpeakableTextPresentCheck, 2 TextContrastCheck), which platforms.android.options.a11yFailOn "error" does not fail on; at "warning" each one is a finding');
+    expect(ci.advice).toBe('3 accessibility warnings below the threshold (1 SpeakableTextPresentCheck, 2 TextContrastCheck): platforms.android.options.a11yFailOn "error" makes no finding of a warning, "warning" makes one of each');
     // the framework's own order of the results is not part of the text
     for (const order of [[2, 0, 1], [1, 2, 0], [2, 1, 0]]) expect((await judged(order.map((i) => results[i]!), 'error')).ci.advice).toBe(ci.advice);
-    expect((await judged(results.slice(0, 1), 'error')).ci.advice).toContain('passes with 1 accessibility warning (1 TextContrastCheck)');
+    expect((await judged(results.slice(0, 1), 'error')).ci.advice).toContain('1 accessibility warning below the threshold (1 TextContrastCheck)');
     // a unit that fails for another finding carries it too: an exception of that finding makes the unit a pass (issue #173)
     expect((await judged([...results, { ...results[0]!, check: 'TouchTargetSizeCheck', type: 'ERROR' }], 'error')).ci).toMatchObject({ outcome: 'fail', advice: ci.advice });
     // at warning each one is a finding, and a unit without a warning asks for nothing
