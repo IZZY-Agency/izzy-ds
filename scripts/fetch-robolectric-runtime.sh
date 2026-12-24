@@ -32,12 +32,15 @@ part="$jar.part"
 trap 'rm -f "$part"' EXIT
 # 8 tries, 1 to 64 seconds apart, or as long as the server's Retry-After says; no new try after 10 minutes. Any error is
 # tried again, a broken transfer too; one that stalls for a minute counts as broken
-if ! curl --fail --no-progress-meter --connect-timeout 30 --speed-limit 1024 --speed-time 60 \
-  --retry 7 --retry-all-errors --retry-max-time 600 --output "$part" "https://repo1.maven.org/maven2/$folder/$name"; then
+if ! answer="$(curl --fail --no-progress-meter --connect-timeout 30 --speed-limit 1024 --speed-time 60 \
+  --retry 7 --retry-all-errors --retry-max-time 600 --output "$part" \
+  --write-out 'HTTP %{http_code}, %{size_download} bytes, type %{content_type}, redirect to "%{redirect_url}"' \
+  "https://repo1.maven.org/maven2/$folder/$name")"; then
   echo "::error::Maven Central didn't give $what"
   exit 1
 fi
 if ! is_the_runtime "$part"; then
+  echo "the answer: $answer, starts with: $(head -c 300 "$part" | tr -s '[:space:]' ' ' | LC_ALL=C tr -cd '[:print:]')"
   echo "::error::what Maven Central gave for $what doesn't have the sha512 in scripts/fetch-robolectric-runtime.sh; it is removed"
   exit 1
 fi

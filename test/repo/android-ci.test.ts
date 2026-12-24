@@ -234,9 +234,11 @@ describe("Robolectric's Android runtime", () => {
     }, 30_000);
 
     it('and removed, failing the step, when it is not the file of the pinned sha512', async () => {
-      const r = await fetchWith((_, res) => res.end('another file'));
+      const r = await fetchWith((_, res) => res.writeHead(200, { 'Content-Type': 'text/html' }).end('another\n::error::file'));
       expect(r).toMatchObject({ status: 1, files: [] });
       expect(r.output).toMatch(/^::error::.*sha512/m);
+      // what came instead is shown, on one line: a line of the server's own could be a command to GitHub
+      expect(r.output).toMatch(/^the answer: HTTP 200, 21 bytes, type text\/html, .*another ::error::file$/m);
     });
 
     it('and the step fails, leaving no file, when the server refuses for longer than the job can wait', async () => {
