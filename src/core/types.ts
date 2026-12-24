@@ -31,6 +31,9 @@ export interface Finding {
     config: RenderConfig;
     element?: string;
     check?: string; // which rendered check produced it ('a11y', 'targets', 'snapshot', 'pseudo', …)
+    // What a spec's exception calls this element, where `element` could be another one's on the next run: the one name
+    // that is its alone in what was judged, or why it has none (then only `elements: all` covers it). Absent: `element`.
+    exceptable?: { name: string } | { refused: string };
   };
   // an inline suppression was observed here, or (rendered findings) a spec's reasoned exception covers it (issue #160)
   suppression?: { marker: string; reason?: string; exception?: { file: string; index: number; evidence: string[] } };

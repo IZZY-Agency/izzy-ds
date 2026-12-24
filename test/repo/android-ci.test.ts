@@ -1,6 +1,6 @@
 // Plan 6 Task 27: the Android pieces the package ships (native/android: two detekt rules JARs and the Gradle test kit)
-// are built and tested by ci.yml's `android-native` job, and built for the package by release.yml's `native-android`
-// job. The contract every native job of the release meets is test/repo/release.test.ts; what is held here is Android's
+// are built and tested by ci.yml's `android-native` and `android-kit` jobs, and built for the package by release.yml's
+// `native-android` job. The contract every native job of the release meets is test/repo/release.test.ts; what is held here is Android's
 // own: the JDK, no cache in a release build, and that ci.yml runs the very commands the release will run.
 // One describe per job: another Android job of ci.yml gets a describe of its own.
 import { spawn, spawnSync } from 'node:child_process';
@@ -52,16 +52,24 @@ const matching = (pattern: string) => {
   const re = new RegExp(`^${pattern.split('**/').map((p) => p.replace(/[.+()]/g, '\\$&').replaceAll('*', '[^/]*')).join('(?:.*/)?')}$`);
   return tracked.filter((f) => re.test(f));
 };
-const GRADLE_FILES = ['native/android', 'examples/izzy/android', 'examples/izzy/.izzy-ds/android'];
+const KIT_TESTS = 'native/android/gradlew -p native/android/kit test';
+const SLOW_SUITES = ['test/adapters/android/gradle.slow.test.ts', 'test/adapters/android/install.real.slow.test.ts'];
+const SLOW = `IZZY_DS_SLOW_TESTS=1 npx vitest run ${SLOW_SUITES.join(' ')}`;
+/** What the package ships builds with (the kit's own tests and their fixtures apart), and the Compose example. */
+const SHIPPED = /^native\/android\/(?!kit\/src\/)/;
+const EXAMPLE = /^examples\/izzy\/(?:\.izzy-ds\/)?android\//;
 const ROBOLECTRIC_SDK = 'native/android/kit/src/main/kotlin/agency/izzy/ds/gradle/IzzyDsAndroidPlugin.kt';
 const RUNTIME = 'scripts/fetch-robolectric-runtime.sh';
-const DOWNLOADS = ['~/.gradle/caches/modules-2', '~/.gradle/wrapper', '~/.m2/repository/org/robolectric', '~/.cache/izzy-ds/tools'];
+const EXTERNAL = 'native/android/external-tools.json';
+const DOWNLOADS = ['~/.gradle/caches/modules-2', '~/.gradle/wrapper', '~/.m2/repository/org/robolectric'];
 
-// Issue #194: what a run of these jobs downloads is kept from one run to the next, by one step per job.
+// Issue #194: what a run of these jobs downloads is kept from one run to the next, by one step per job. `builds` are the
+// folders whose Gradle files the job's builds read, `tests` the tests it runs that may name versions of their own.
 describe.each([
-  { id: 'android-native', folders: ['native/android/kit/build/testkit/caches/modules-2'], tests: ['native/android/kit/src/test/kotlin/', 'test/integration/android/'] },
-  { id: 'android-example', folders: [], tests: ['test/adapters/android/gradle.slow.test.ts', 'test/adapters/android/install.real.slow.test.ts', 'test/integration/android/kit-emulator-contract.int.test.ts'] },
-])("ci.yml's $id job keeps its downloads", ({ id, folders, tests }) => {
+  { id: 'android-kit', folders: ['native/android/kit/build/testkit/caches/modules-2'], builds: [/^native\/android\/(?:kit|gradle\/wrapper)\//], tests: ['native/android/kit/src/test/kotlin/'], others: [] },
+  { id: 'android-native', folders: ['~/.cache/izzy-ds/tools'], builds: [SHIPPED, EXAMPLE, /^test\/fixtures\/android\/(?:install-app|install-app-groovy|multi-brand)\//], tests: ['test/integration/android/', ...SLOW_SUITES], others: [EXTERNAL] },
+  { id: 'android-example', folders: ['~/.cache/izzy-ds/tools'], builds: [SHIPPED, EXAMPLE], tests: ['test/integration/android/kit-emulator-contract.int.test.ts'], others: [EXTERNAL] },
+])("ci.yml's $id job keeps its downloads", ({ id, folders, builds, tests, others }) => {
   const steps = job(ci, id).steps ?? [];
   const caches = steps.filter((s) => s.uses?.startsWith('actions/cache'));
   const step = caches[0];
@@ -71,6 +79,8 @@ describe.each([
 
   it('in one cache of its own, restored before any command', () => {
     expect(caches.map((s) => s.uses)).toEqual(OURS);
+    // at the commit of the installed workflow's cache step (#200): one action repository, updated together
+    for (const c of caches) expect(c.uses?.split('@')[1]).toBe(ANDROID_ACTION_PINS.cache.uses.split('@')[1]);
     expect(step?.id).toBe('downloads');
     expect(step).not.toHaveProperty('if');
     expect(Object.keys(step!.with!).sort()).toEqual(['key', 'path', 'restore-keys']);
@@ -85,13 +95,15 @@ describe.each([
     expect(save).toEqual({ if: SAVES, uses: SAVE, with: { path: step?.with?.path, key: '${{ steps.downloads.outputs.cache-primary-key }}' } });
   });
 
-  it("holds the folders of downloads: Gradle's, the wrapper's, Robolectric's, izzy-ds's tools, and the kit tests' Gradle home", () => {
+  it("holds the folders the job fills: Gradle's, the wrapper's, Robolectric's, and izzy-ds's tools or the kit tests' Gradle home", () => {
     expect(String(step?.with?.path).trim().split('\n').sort()).toEqual([...DOWNLOADS, ...folders].sort());
   });
 
   it("has a key of the job's own, and a changed key starts from the job's last entry", () => {
     expect(key).toMatch(new RegExp(`^${id}-\\$\\{\\{ hashFiles\\([^)]*\\) \\}\\}$`));
     expect(step?.with?.['restore-keys']).toBe(`${id}-`);
+    // a restore key is a prefix: another job's key that begins with it would give this job that job's entry
+    expect(Object.keys(ci.jobs).filter((other) => other.startsWith(`${id}-`))).toEqual([]);
   });
 
   it.skipIf(process.platform === 'win32')('ends with a list of what this run downloaded beside it, which a green job on a full cache leaves empty', () => {
@@ -132,15 +144,14 @@ describe.each([
     expect(steps.find((s) => s.run !== undefined)).toEqual({ run: RUNTIME });
   });
 
-  it('hashes every file that decides what is downloaded, and no pattern that matches nothing', () => {
+  it('hashes the files that decide what this job downloads, those only, and no pattern that matches nothing', () => {
     expect(patterns.filter((p) => matching(p).length === 0)).toEqual([]);
-    const gradle = tracked.filter((f) => GRADLE_FILES.some((d) => f.startsWith(`${d}/`)) && /(?:^|\/)(?:gradle-wrapper\.properties|libs\.versions\.toml|[^/]+\.gradle\.kts)$/.test(f));
-    expect(gradle.length).toBeGreaterThan(10);
+    const gradle = tracked.filter((f) => builds.some((b) => b.test(f)) && /(?:^|\/)(?:gradle-wrapper\.properties|libs\.versions\.toml|[^/]+\.gradle(?:\.kts)?)$/.test(f));
+    for (const b of builds) expect(gradle.some((f) => b.test(f)), String(b)).toBe(true);
     // the tests that write builds of their own name versions too
     const versions = /version \\?"\d|"\d+\.\d+\.\d+\\?"|[\w.-]+:[\w.-]+:\d+\.\d/;
     const own = tracked.filter((f) => tests.some((t) => f.startsWith(t)) && versions.test(readFileSync(f, 'utf8')));
-    const need = [...gradle, ...own, 'native/android/external-tools.json', ROBOLECTRIC_SDK, RUNTIME];
-    expect(need.filter((f) => !hashed.has(f))).toEqual([]);
+    expect([...hashed].sort()).toEqual([...new Set([...gradle, ...own, ...others, ROBOLECTRIC_SDK, RUNTIME])].sort());
     expect(readFileSync(ROBOLECTRIC_SDK, 'utf8')).toMatch(/DEFAULT_ROBOLECTRIC_SDK = \d+/);
   });
 });
@@ -279,6 +290,7 @@ describe("Robolectric's Android runtime", () => {
 // The names are internal to Gradle (read in the source of 9.7.1): a Gradle without them goes back to its 3 tries.
 describe('a failed download is tried again by Gradle itself', () => {
   it.each([
+    { file: 'ci.yml', wf: ci, id: 'android-kit' },
     { file: 'ci.yml', wf: ci, id: 'android-native' },
     { file: 'ci.yml', wf: ci, id: 'android-example' },
     { file: 'release.yml', wf: release, id: 'native-android' },
@@ -296,10 +308,10 @@ describe('a failed download is tried again by Gradle itself', () => {
 
   // GRADLE_OPTS doesn't reach the builds that TestKit starts; their Gradle home's gradle.properties does
   it.skipIf(process.platform === 'win32')("and in the builds of the kit's tests, by their own Gradle home", () => {
-    const steps = job(ci, 'android-native').steps ?? [];
+    const steps = job(ci, 'android-kit').steps ?? [];
     const at = steps.findIndex((s) => s.run?.includes('testkit/gradle.properties'));
     expect(at).toBeGreaterThan(-1);
-    expect(at).toBeLessThan(steps.findIndex((s) => s.run === 'native/android/gradlew -p native/android/kit test'));
+    expect(at).toBeLessThan(steps.findIndex((s) => s.run === KIT_TESTS));
     const cwd = tempDir('izzy-ds-testkit-');
     expect(spawnSync('bash', ['-e', '-c', steps[at]!.run!], { cwd, env: { PATH: process.env.PATH, GRADLE_OPTS: RETRY } }).status).toBe(0);
     expect(readFileSync(path.join(cwd, 'native/android/kit/build/testkit/gradle.properties'), 'utf8')).toBe(
@@ -308,50 +320,32 @@ describe('a failed download is tried again by Gradle itself', () => {
   });
 });
 
-describe("ci.yml's android-native job", () => {
-  const native = job(ci, 'android-native');
+// Issue #193: the kit's own tests took two thirds of android-native. They build the kit from this checkout and read nothing
+// of the payload, so they have a job of their own that needs no Node, no izzy-ds and no other job.
+describe("ci.yml's android-kit job", () => {
+  const kit = job(ci, 'android-kit');
 
-  it('runs on Linux with the measured limit', () => {
-    expect(native['runs-on']).toBe('ubuntu-24.04');
-    expect(native['timeout-minutes']).toBe(53);
+  it('runs on Linux with the measured limit, waiting for no job', () => {
+    expect(kit['runs-on']).toBe('ubuntu-24.04');
+    expect(kit['timeout-minutes']).toBe(38);
+    expect(kit).not.toHaveProperty('needs');
   });
 
-  it('sets up the pinned JDK, a validated Gradle wrapper, Gradle and Node, before any command', () => {
-    expect(uses(native)).toEqual([ACTION_PINS.checkout.uses, ANDROID_ACTION_PINS.setupJava.uses, WRAPPER_VALIDATION, ANDROID_ACTION_PINS.setupGradle.uses, RESTORE, ACTION_PINS.setupNode.uses, SAVE]);
-    expect((native.steps ?? []).slice(0, 6).every((s) => s.run === undefined)).toBe(true);
-    expect(withOf(native, ACTION_PINS.checkout.uses)).toEqual({ 'persist-credentials': false });
-    expect(withOf(native, ANDROID_ACTION_PINS.setupJava.uses)).toEqual({ distribution: 'temurin', 'java-version': '21' });
-    expect(compat.tools.java).toBe('21');
-    expect(withOf(native, ACTION_PINS.setupNode.uses)).toEqual({ 'node-version-file': '.nvmrc', cache: 'npm' });
+  it('sets up what android-native does, but for Node', () => {
+    const node = ACTION_PINS.setupNode.uses;
+    expect(uses(kit)).toEqual(uses(job(ci, 'android-native')).filter((u) => u !== node));
+    for (const pin of uses(kit).filter((u) => !OURS.includes(u))) expect(withOf(kit, pin), pin).toEqual(withOf(job(ci, 'android-native'), pin));
   });
 
-  // The payload the tests run on is what the release would ship: built, archived, unpacked and recorded by the release's
-  // own commands, so a JAR lost on the way, or an archive the release refuses, fails here and not on a tag.
-  it("builds the payload with the release's commands, then tests the unpacked payload", () => {
-    expect(runs(native).filter((r) => r !== sdkCheck?.run?.trim() && !r.includes('testkit/gradle.properties') && r !== steps.at(-2)?.run?.trim())).toEqual([
-      RUNTIME,
-      'npm ci',
-      'npm run build',
-      BUILD,
-      ARCHIVE,
-      'mkdir native-staging && mv native-android.tar native-staging/ && rm -r native-dist',
-      'node scripts/unpack-native.mjs native-staging android',
-      CHECK,
-      'node scripts/write-native-manifest.mjs',
-      'node scripts/write-native-manifest.mjs --check',
-      'IZZY_DS_ANDROID_E2E=1 IZZY_DS_ANDROID_PAYLOAD=1 npx vitest run test/scripts/build-native-android.e2e.test.ts',
-      'native/android/gradlew -p native/android check',
-      'native/android/gradlew -p native/android/kit test',
-      'node dist/cli/index.js tools fetch android --all',
-      'IZZY_DS_REQUIRE_ANDROID_TOOLS=1 npx vitest run test/adapters/android/detekt.real.test.ts test/adapters/android/source.real.test.ts',
-      'IZZY_DS_ANDROID_INTEGRATION=1 IZZY_DS_ANDROID_PAYLOAD=1 npx vitest run test/integration/android',
-    ]);
+  it("runs all the kit's tests, and nothing else", () => {
+    const own = runs(kit).filter((r) => r !== sdkCheck?.run?.trim() && !r.includes('testkit/gradle.properties'));
+    expect(own.slice(0, -1)).toEqual([RUNTIME, KIT_TESTS]);
   });
 
   // The kit's tests skip where there is no SDK, or not the platform their fixture apps compile against (KitFixtureTest.kt,
   // needsAndroidSdk), and Gradle still succeeds: the job must stop there instead.
-  const steps = native.steps ?? [];
-  const kitTests = steps.findIndex((s) => s.run === 'native/android/gradlew -p native/android/kit test');
+  const steps = kit.steps ?? [];
+  const kitTests = steps.findIndex((s) => s.run === KIT_TESTS);
   const sdkCheck = steps[kitTests - 1];
   it.skipIf(process.platform === 'win32')("fails, right before the kit's tests, without the SDK platform they need", () => {
     const need = /^\s*const val COMPILE_SDK = (\d+)$/m.exec(readFileSync(KIT_FIXTURE_TEST, 'utf8'))?.[1];
@@ -384,9 +378,69 @@ describe("ci.yml's android-native job", () => {
   });
 
   it("has no condition but the save's, and nothing that may fail, on the job or a step", () => {
-    expect(native.steps).toBeDefined();
-    for (const s of [native, ...steps]) {
+    expect(kit.steps).toBeDefined();
+    for (const s of [kit, ...steps]) {
       if (s !== steps.at(-1)) expect(s).not.toHaveProperty('if');
+      expect(s).not.toHaveProperty('continue-on-error');
+    }
+  });
+});
+
+describe("ci.yml's android-native job", () => {
+  const native = job(ci, 'android-native');
+
+  it('runs on Linux with the measured limit', () => {
+    expect(native['runs-on']).toBe('ubuntu-24.04');
+    expect(native['timeout-minutes']).toBe(26);
+  });
+
+  it('sets up the pinned JDK, a validated Gradle wrapper, Gradle and Node, before any command', () => {
+    expect(uses(native)).toEqual([ACTION_PINS.checkout.uses, ANDROID_ACTION_PINS.setupJava.uses, WRAPPER_VALIDATION, ANDROID_ACTION_PINS.setupGradle.uses, RESTORE, ACTION_PINS.setupNode.uses, SAVE]);
+    expect((native.steps ?? []).slice(0, 6).every((s) => s.run === undefined)).toBe(true);
+    expect(withOf(native, ACTION_PINS.checkout.uses)).toEqual({ 'persist-credentials': false });
+    expect(withOf(native, ANDROID_ACTION_PINS.setupJava.uses)).toEqual({ distribution: 'temurin', 'java-version': '21' });
+    expect(compat.tools.java).toBe('21');
+    expect(withOf(native, ACTION_PINS.setupNode.uses)).toEqual({ 'node-version-file': '.nvmrc', cache: 'npm' });
+  });
+
+  // The payload the tests run on is what the release would ship: built, archived, unpacked and recorded by the release's
+  // own commands, so a JAR lost on the way, or an archive the release refuses, fails here and not on a tag.
+  it("builds the payload with the release's commands, then tests the unpacked payload", () => {
+    expect(runs(native).slice(0, -1)).toEqual([
+      RUNTIME,
+      'npm ci',
+      'npm run build',
+      BUILD,
+      ARCHIVE,
+      'mkdir native-staging && mv native-android.tar native-staging/ && rm -r native-dist',
+      'node scripts/unpack-native.mjs native-staging android',
+      CHECK,
+      'node scripts/write-native-manifest.mjs',
+      'node scripts/write-native-manifest.mjs --check',
+      'IZZY_DS_ANDROID_E2E=1 IZZY_DS_ANDROID_PAYLOAD=1 npx vitest run test/scripts/build-native-android.e2e.test.ts',
+      SLOW,
+      'native/android/gradlew -p native/android check',
+      'node dist/cli/index.js tools fetch android --all',
+      'IZZY_DS_REQUIRE_ANDROID_TOOLS=1 npx vitest run test/adapters/android/detekt.real.test.ts test/adapters/android/source.real.test.ts',
+      'IZZY_DS_ANDROID_INTEGRATION=1 IZZY_DS_ANDROID_PAYLOAD=1 npx vitest run test/integration/android',
+    ]);
+  });
+
+  // Issue #205: a Gradle daemon keeps a Kotlin compiler daemon beside it, which would serve the build of gradle.slow, and that
+  // test watches for one its own build starts. build-native-android.mjs runs Gradle with --no-daemon.
+  it('runs the two slow suites before any command that leaves a Gradle daemon', () => {
+    const all = runs(native);
+    const leaves = all.findIndex((r) => r.includes('gradlew') && !r.includes('--no-daemon'));
+    expect(all).toContain(SLOW);
+    expect(leaves).toBeGreaterThan(-1);
+    expect(all.indexOf(SLOW)).toBeLessThan(leaves);
+    expect(readFileSync('scripts/build-native-android.mjs', 'utf8')).toMatch(/^ *run\(.*'gradlew'\).*'--no-daemon'\]/m);
+  });
+
+  it("has no condition but the save's, and nothing that may fail, on the job or a step", () => {
+    expect(native.steps).toBeDefined();
+    for (const s of [native, ...(native.steps ?? [])]) {
+      if (s !== native.steps?.at(-1)) expect(s).not.toHaveProperty('if');
       expect(s).not.toHaveProperty('continue-on-error');
     }
   });
@@ -403,7 +457,7 @@ describe("ci.yml's android-example job", () => {
 
   it('runs on Linux with the measured limit', () => {
     expect(example['runs-on']).toBe('ubuntu-24.04');
-    expect(example['timeout-minutes']).toBe(50);
+    expect(example['timeout-minutes']).toBe(38);
   });
 
   it("sets up what the installed workflow sets up, by the same pins, before any command", () => {
@@ -428,7 +482,6 @@ describe("ci.yml's android-example job", () => {
       'npm run build:native:android',
       'npm ci --prefix examples/izzy/web',
       'node dist/cli/index.js tools fetch android',
-      'IZZY_DS_SLOW_TESTS=1 npx vitest run test/adapters/android/gradle.slow.test.ts test/adapters/android/install.real.slow.test.ts',
       'examples/izzy/android/gradlew -p examples/izzy/android :app:testDebugUnitTest -Pizzyds.run=ci',
       KVM_STEP.run,
       steps.at(-2)?.run?.trim(),

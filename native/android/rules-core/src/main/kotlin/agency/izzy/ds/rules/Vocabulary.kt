@@ -81,8 +81,17 @@ const val MAX_NAME_SEGMENTS = 12
 /** An owner's companion object: `Color.Companion.Red` is `Color.Red`, and `Color.Companion` alone is no value. */
 const val COMPANION = "Companion"
 
-/** Calls whose numeric-literal arguments are raw values: `RoundedCornerShape(50)`, `tween(300)`. */
-val LITERAL_ARGUMENT_CALLS = setOf("RoundedCornerShape", "CutCornerShape", "tween", "spring", "snap")
+/** Calls whose numeric-literal arguments are raw values: `tween(300)`. */
+val LITERAL_ARGUMENT_CALLS = setOf("tween", "spring", "snap")
+
+/**
+ * Compose's corner shapes and the size of one corner, by the package they are in. Every number an argument can be is a
+ * raw value: `RoundedCornerShape(50)`, `CornerSize(if (large) 50 else 25)`.
+ */
+const val SHAPE_PACKAGE = "androidx.compose.foundation.shape"
+val SHAPE_CONSTRUCTORS = setOf(
+    "RoundedCornerShape", "CutCornerShape", "AbsoluteRoundedCornerShape", "AbsoluteCutCornerShape", "CornerSize",
+)
 
 /** The builder call whose lambda sets timings by assignment: `keyframes { durationMillis = 450 }`. */
 const val KEYFRAMES_CALL = "keyframes"
@@ -135,6 +144,9 @@ val MODIFIER_CALLS = setOf(
     "requiredHeightIn", "defaultMinSize", "offset", "absoluteOffset", "background", "border", "clip", "shadow",
 )
 
+/** The [MODIFIER_CALLS] that take a colour, a line, a shape or an elevation; the others take spacing. */
+val DECORATION_CALLS = setOf("background", "border", "clip", "shadow")
+
 /** Compose's `Modifier`, as (package, name): a bare `Modifier` in a file that imports another one is that one. */
 val COMPOSE_MODIFIER = "androidx.compose.ui" to "Modifier"
 
@@ -147,10 +159,18 @@ const val MODIFIER_PARAMETER = "modifier"
  */
 val VALUE_CALLS = mapOf(
     "PaddingValues" to ("androidx.compose.foundation.layout" to "PaddingValues"),
-    "RoundedCornerShape" to ("androidx.compose.foundation.shape" to "RoundedCornerShape"),
-    "CutCornerShape" to ("androidx.compose.foundation.shape" to "CutCornerShape"),
     "BorderStroke" to ("androidx.compose.foundation" to "BorderStroke"),
-)
+) + SHAPE_CONSTRUCTORS.associateWith { SHAPE_PACKAGE to it }
+
+/**
+ * `GenericShape { … }`: a shape drawn by code. Its builder works in pixels from the size it is given, so it is no
+ * design value to judge; what is written inside is judged as code is anywhere.
+ */
+val GENERIC_SHAPE = SHAPE_PACKAGE to "GenericShape"
+
+/** The one value call that takes spacing, and the one named argument. */
+const val PADDING_VALUES = "PaddingValues"
+const val CONTENT_PADDING = "contentPadding"
 
 /** `Arrangement.spacedBy(…)` and `Arrangement.Absolute.spacedBy(…)`, value calls on an owner. */
 const val SPACED_BY = "spacedBy"
@@ -189,6 +209,7 @@ val NEUTRAL_VALUES = mapOf(
     "TextUnit.Unspecified" to "androidx.compose.ui.unit",
     "CircleShape" to "androidx.compose.foundation.shape",
     "RectangleShape" to "androidx.compose.ui.graphics",
+    "ZeroCornerSize" to "androidx.compose.foundation.shape",
     "TextStyle.Default" to "androidx.compose.ui.text",
     "IntrinsicSize.Min" to "androidx.compose.foundation.layout",
     "IntrinsicSize.Max" to "androidx.compose.foundation.layout",
@@ -201,6 +222,63 @@ const val COMPOSITION_LOCAL_VALUE = "current"
 /** System window insets, `WindowInsets.systemBars.asPaddingValues()`: runtime values, like a parameter. */
 const val WINDOW_INSETS = "WindowInsets"
 const val WINDOW_INSETS_PACKAGE = "androidx.compose.foundation.layout"
+
+/** The types an inset is read from, by their names in [WINDOW_INSETS_PACKAGE]. */
+val WINDOW_INSETS_TYPES = setOf(WINDOW_INSETS, "MutableWindowInsets")
+val PADDING_VALUES_TYPES = setOf(PADDING_VALUES, "$PADDING_VALUES.Absolute")
+
+/**
+ * The reads of a `PaddingValues`, each with its number of arguments. They are the interface's members, except
+ * [PADDING_READ_EXTENSIONS], which are imported.
+ */
+val PADDING_READS = mapOf(
+    "calculateTopPadding" to 0, "calculateBottomPadding" to 0, "calculateLeftPadding" to 1,
+    "calculateRightPadding" to 1, "calculateStartPadding" to 1, "calculateEndPadding" to 1,
+)
+val PADDING_READ_EXTENSIONS = setOf("calculateStartPadding", "calculateEndPadding")
+
+/**
+ * A `WindowInsets` gives a `Dp` in two ways: as `PaddingValues` (`asPaddingValues()`, `asPaddingValues(density)`), or
+ * by its members, which are pixels (each with its number of arguments), through `Density.toDp()`.
+ */
+const val AS_PADDING_VALUES = "asPaddingValues"
+val PIXEL_READS = mapOf("getTop" to 1, "getBottom" to 1, "getLeft" to 2, "getRight" to 2)
+const val TO_DP = "toDp"
+
+/** The receivers that take a pixel read, which is an `Int`, and the ones that take every value. */
+val PIXEL_TYPES = setOf("Int", "kotlin.Int", "Number", "kotlin.Number")
+val ANY_TYPES = setOf("Any", "kotlin.Any")
+
+/**
+ * Functions that hold a `Dp` between others, each with its number of arguments: Compose's extensions on `Dp`, and
+ * Kotlin's on any `Comparable`. (`coerceIn(range)` hides its bounds in one argument, so it is not here.)
+ */
+val DP_CLAMPS = mapOf("coerceAtLeast" to 1, "coerceAtMost" to 1, "coerceIn" to 2)
+val CLAMP_PACKAGES = setOf("androidx.compose.ui.unit", "kotlin.ranges")
+val DP_TYPES = setOf("Dp", "androidx.compose.ui.unit.Dp", "Comparable", "kotlin.Comparable")
+
+/** Top-level functions that pick one `Dp` of two, each with its package; Kotlin's take more than two as well. */
+const val KOTLIN_COMPARISONS = "kotlin.comparisons"
+val DP_PICKS = mapOf(
+    "max" to "androidx.compose.ui.unit", "min" to "androidx.compose.ui.unit",
+    "maxOf" to KOTLIN_COMPARISONS, "minOf" to KOTLIN_COMPARISONS,
+)
+
+/** Compose's functions from one `WindowInsets` to another: some of its sides, or it and a second one. */
+const val ONLY = "only"
+val INSETS_OPERATORS = setOf("add", "union", "exclude")
+
+/** The calls that build insets from amounts of the app's own. */
+val AMOUNT_BUILDERS = WINDOW_INSETS_TYPES + PADDING_VALUES
+
+/** Kotlin's scope functions whose lambda's parameter is the value they are called on. */
+val SUBJECT_SCOPES = setOf("let", "also", "takeIf", "takeUnless")
+
+/** Kotlin's scope functions that make their subject the receiver: `with(density) { … }`, `density.run { … }`. */
+const val KOTLIN = "kotlin"
+const val WITH = "with"
+const val RUN = "run"
+const val APPLY = "apply"
 
 /** A same-file `val LocalGap = compositionLocalOf { … }` makes `LocalGap.current` a runtime value. */
 val COMPOSITION_LOCAL_FACTORIES = setOf("compositionLocalOf", "staticCompositionLocalOf")
@@ -231,7 +309,7 @@ const val PAIR_CALL = "to"
 val ANIMATE_AS_STATE = Regex("animate\\w*AsState")
 const val TARGET_VALUE = "targetValue"
 
-/** `.copy(…)` on an allowed value is allowed; its constrained named arguments are judged on their own. */
+/** `.copy(…)` on an allowed value is allowed where no spacing goes; its constrained named arguments are judged on their own. */
 const val COPY_CALL = "copy"
 
 /** A lambda's implicit parameter, a runtime value like a declared one. */

@@ -63,7 +63,7 @@ jobs:
       contents: read
     env:
       # Gradle's own retry of a failed download: 6 tries over 62 seconds instead of 3 over 3; both properties are internal to
-      # Gradle 9.7.1 and explained in ci.yml's android-native job
+      # Gradle 9.7.1 and explained in ci.yml's android-kit job
       GRADLE_OPTS: -Dorg.gradle.internal.repository.max.tentatives=6 -Dorg.gradle.internal.repository.initial.backoff=2000
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

@@ -54,7 +54,7 @@ import { CLOSURE_PLATFORMS, getGraph, type DependencyGraph, type DigestExtras } 
 import { withHint } from './hints.js';
 import { installHint } from './install-hint.js';
 import {
-  applyExceptions, exceptionsOf, isExceptionRule, judgeValidity, notJudgedBecause, unmatchedUnit, type ExceptionReport, type InForce, type Validity,
+  applyExceptions, exceptionsOf, isExceptionRule, judgeValidity, misnamed, notJudgedBecause, unmatchedUnit, type ExceptionReport, type InForce, type Validity,
 } from './rendered-exceptions.js';
 import { ToolRefusals } from './tool-refusals.js';
 import {
@@ -503,10 +503,11 @@ async function finish(input: FinishInput): Promise<CheckReport> {
   const judge = { tier, renderedRan: has('rendered'), results: distinct, fully };
   const notJudged = new Map<InForce, string>();
   const stale: CheckUnitResult[] = [];
+  const wrongNames = new Map(inForce.map((x) => [x, misnamed(x, distinct)]));
   for (const x of inForce) {
     if (taken.get(x)!.length > 0) continue;
     const why = notJudgedBecause(x, judge);
-    if (why === null) stale.push(unmatchedUnit(x));
+    if (why === null) stale.push(unmatchedUnit(x, wrongNames.get(x)));
     else notJudged.set(x, why);
   }
   // a stale unit's finding is the kit's own, about one spec entry: its identity is unique, so its id is the one it
@@ -575,14 +576,16 @@ async function finish(input: FinishInput): Promise<CheckReport> {
     const matched = found.map(idOf).sort(compare);
     if (st === 'expired' || st === 'refused' || st === 'unverified') return { ...base, status: st, detail, matched, unmatchedStates: [] };
     if (st === 'not-ready') return { ...base, status: 'not-judged', detail, matched, unmatchedStates: [] };
+    const wrong = wrongNames.get(x);
+    const say = (text: string) => withHint(text, wrong ?? '');
     if (found.length > 0) {
       const unmatchedStates = states.filter((s) => !found.some((f) => f.render?.state === s));
       const n = `matched ${found.length} finding${found.length === 1 ? '' : 's'}`;
-      return { ...base, status: 'matched', detail: unmatchedStates.length > 0 ? `${n}; nothing at ${unmatchedStates.join(', ')}` : n, matched, unmatchedStates };
+      return { ...base, status: 'matched', detail: say(unmatchedStates.length > 0 ? `${n}; nothing at ${unmatchedStates.join(', ')}` : n), matched, unmatchedStates };
     }
     const why = notJudged.get(x);
-    if (why !== undefined) return { ...base, status: 'not-judged', detail: why, matched, unmatchedStates: [] };
-    return { ...base, status: 'unmatched', detail: 'matched nothing in a nightly run that rendered every unit it selects', matched, unmatchedStates: [] };
+    if (why !== undefined) return { ...base, status: 'not-judged', detail: say(why), matched, unmatchedStates: [] };
+    return { ...base, status: 'unmatched', detail: say('matched nothing in a nightly run that rendered every unit it selects'), matched, unmatchedStates: [] };
   });
 
   const report: CheckReport = {

@@ -28,6 +28,13 @@ const UUID = /^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$/i;
 const ended = (r: ExecResult) => (r.timedOut ? 'timed out' : r.overflowed ? 'printed more output than izzy-ds keeps' : r.signal !== null ? `was ended by ${r.signal}` : `exited ${r.code}`);
 const said = (r: ExecResult) => (r.stderr.trim() === '' ? '' : `: ${r.stderr.trim().split('\n').slice(-3).join(' ')}`);
 
+/** simctl answered, and the device or its runtime is not on this Mac. */
+export class NoSimulatorError extends IosToolError {
+  constructor(message: string) {
+    super('simulator', message);
+  }
+}
+
 /** The one available `device` on `runtime`, from `xcrun simctl list devices available --json`. */
 export async function findSimulator(device: string, runtime: string, env: Record<string, string>, exec: Exec): Promise<Simulator> {
   const r = await exec(XCRUN, ['simctl', 'list', 'devices', 'available', '--json'], { cwd: '/', env, timeoutMs: LIST_TIMEOUT_MS });
@@ -40,7 +47,7 @@ export async function findSimulator(device: string, runtime: string, env: Record
   }
   const found = (doc.devices[runtimeKey(runtime)] ?? []).filter((d) => d.name === device && d.isAvailable === true && UUID.test(d.udid));
   if (found.length === 0) {
-    throw new IosToolError('simulator', `no available simulator "${device}" on ${runtime}: install the ${runtime} runtime and that device in Xcode, or set platforms.ios.options.simulator`);
+    throw new NoSimulatorError(`no available simulator "${device}" on ${runtime}: install the ${runtime} runtime and that device in Xcode, or set platforms.ios.options.simulator`);
   }
   if (found.length > 1) throw new IosToolError('simulator', `${found.length} available simulators are named "${device}" on ${runtime}: keep one, so izzy-ds knows which to use`);
   return { udid: found[0]!.udid, state: found[0]!.state };
