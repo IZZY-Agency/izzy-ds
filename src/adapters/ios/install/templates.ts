@@ -180,7 +180,7 @@ function jobLimit({ timeouts, catalogBuilds }: Pick<IosOptions, 'timeouts' | 'ca
 
 // Above the job's limit in the file: what a run that outlasts it gets today, and when its counts were taken.
 const LIMIT_NOTES = [
-  "A check that runs past this limit is cancelled by GitHub and leaves no report: izzy-ds has no deadline for the whole run yet (izzy-ds issue #195).",
+  "A check that runs past this limit, or past the 6 hours GitHub gives a job, is cancelled and leaves no report: izzy-ds has no deadline for the whole run yet (izzy-ds issue #195).",
   'Catalog syncs and SwiftLint runs are counted from the String Catalogs and Swift files here when izzy-ds wrote this file.',
 ];
 

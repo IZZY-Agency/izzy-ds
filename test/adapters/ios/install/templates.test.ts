@@ -264,7 +264,7 @@ describe('iosWorkflowYaml', () => {
 
   it('says beside the limit what a longer run gets, and that what it counts was counted when it was written', () => {
     expect(iosWorkflowYaml('npm', 'web', exampleOptions())).toContain(
-      '\n    # A check that runs past this limit is cancelled by GitHub and leaves no report: izzy-ds has no deadline for the whole run yet (izzy-ds issue #195).\n'
+      '\n    # A check that runs past this limit, or past the 6 hours GitHub gives a job, is cancelled and leaves no report: izzy-ds has no deadline for the whole run yet (izzy-ds issue #195).\n'
       + '    # Catalog syncs and SwiftLint runs are counted from the String Catalogs and Swift files here when izzy-ds wrote this file.\n'
       + '    timeout-minutes: 182 #',
     );
