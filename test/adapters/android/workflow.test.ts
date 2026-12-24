@@ -1,7 +1,7 @@
 // The Android CI workflow (Plan 6 Task 11): pinned actions, the hygiene gate, the install steps of Plan 3, the KVM step
 // the emulator runner's README gives, and the check command. Inputs are test inputs.
 import { spawnSync } from 'node:child_process';
-import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
@@ -106,7 +106,9 @@ describe.each(PMS)('renderAndroidWorkflow (%s)', (pm) => {
       expect(doc.name).toBe('izzy-ds-android');
       expect(doc.on).toEqual({ pull_request: null, push: { branches: ['main'] }, workflow_dispatch: { inputs: { tier: TIER_INPUT } } });
       expect(doc.permissions).toEqual({ contents: 'read' });
-      const steps = stepsOf(text);
+      // before the checkout: what a run started by hand was given (its script is run below)
+      const [tierStep, ...steps] = stepsOf(text);
+      expect(tierStep).toEqual({ name: 'Check the tier of a run started by hand', id: 'tier', if: "github.event_name == 'workflow_dispatch'", env: { TIER: '${{ inputs.tier }}' }, run: expect.any(String) });
       const bin = packageDir === '.' ? './node_modules/.bin/izzy-ds' : `./${packageDir}/node_modules/.bin/izzy-ds`;
       const install = ciInstallSteps(pm, packageDir);
       expect(steps.slice(0, 3)).toEqual([
@@ -132,7 +134,7 @@ describe.each(PMS)('renderAndroidWorkflow (%s)', (pm) => {
           script: 'for part in .izzy-ds .izzy-ds/cache .izzy-ds/cache/android .izzy-ds/cache/android/run; do '
             + 'if [ -L "$part" ]; then echo "izzy-ds: $part is a link; the check step removes nothing through it: put a folder there"; exit 1; fi; done; '
             + "rm -rf .izzy-ds/cache/android/run/failed-snapshots .izzy-ds/cache/last-report.json || exit $?; "
-            + `${bin} check --platform android --tier \${{ (github.event_name == 'pull_request' || inputs.tier == 'pr') && 'pr' || 'nightly' }} || `
+            + `${bin} check --platform android --tier \${{ steps.tier.outputs.tier || (github.event_name == 'pull_request' && 'pr' || 'nightly') }} || `
             + '{ status=$?; case $status in 1|2) if [ -f .izzy-ds/cache/last-report.json ]; then echo \'failed=true\' >> "$GITHUB_OUTPUT"; fi ;; esac; exit $status; }',
         },
       });
@@ -247,46 +249,70 @@ describe.each(PMS)('renderAndroidWorkflow (%s)', (pm) => {
 });
 
 describe('a run started by hand (issue #189)', () => {
-  type Run = { github: { event_name: string; ref: string; run_attempt: string }; inputs: { tier?: string } };
-  // GitHub's operators in these expressions (==, &&, ||, the parentheses) give what JavaScript's give for strings; an input
-  // of a run that is not started by hand is absent, which equals no word (docs.github.com, "Expressions", "Operators")
+  type Run = { github: { event_name: string; ref: string; run_id: string; run_attempt: string }; steps: { tier: { outputs: { tier?: string } } } };
+  // The expressions of the workflow over a run. GitHub's == ignores the case of strings and JavaScript's does not, so no
+  // expression may compare what a person typed: the evaluator knows no `inputs`, and the only == are over the event's name
+  // (docs.github.com, "Expressions", "Operators"). `format` is GitHub's function of that name.
+  const format = (text: string, ...values: string[]) => text.replace(/\{(\d+)\}/g, (_, n: string) => values[Number(n)]!);
   const evaluate = (text: string, run: Run): string =>
-    text.replace(/\$\{\{(.*?)\}\}/g, (_, expr: string) => String(new Function('github', 'inputs', `return (${expr});`)(run.github, run.inputs)));
-  const on = (event_name: string, ref: string, tier?: string): Run => ({ github: { event_name, ref, run_attempt: '1' }, inputs: tier === undefined ? {} : { tier } });
+    text.replace(/\$\{\{(.*?)\}\}/g, (_, expr: string) => String(new Function('github', 'steps', 'format', `return (${expr});`)(run.github, run.steps, format)));
+  const on = (event_name: string, ref: string, run_id = '1', tier?: string): Run => ({ github: { event_name, ref, run_id, run_attempt: '1' }, steps: { tier: { outputs: tier === undefined ? {} : { tier } } } });
   const PR = on('pull_request', 'refs/pull/7/merge');
   const PUSH = on('push', 'refs/heads/main');
-  const manual = (tier: string, ref = 'refs/heads/feat') => on('workflow_dispatch', ref, tier);
+  const manual = (tier: string, run_id = '1') => on('workflow_dispatch', PUSH.github.ref, run_id, tier);
 
   const text = renderAndroidWorkflow('npm', '.', true);
   const doc = parse(text) as { concurrency: { group: string } };
   const script = (stepsOf(text).find((s) => s.id === 'check')!.with as { script: string }).script;
   const tierOf = (run: Run) => /--tier (.*?) \|\| /.exec(evaluate(script, run))![1];
+  const groupOf = (run: Run) => evaluate(doc.concurrency.group, run);
 
   it('offers the tiers of the render matrix, no other: edit renders nothing', () => {
     expect(TIER_INPUT.options).toEqual([...RENDER_TIERS]);
   });
 
-  it('a pull request and a push run what they ran before', () => {
+  it('a pull request and a push run what they ran before, in the group they had', () => {
     expect(tierOf(PR)).toBe('pr');
     expect(tierOf(PUSH)).toBe('nightly');
-    expect(evaluate(doc.concurrency.group, PR)).toBe('izzy-ds-android-refs/pull/7/merge');
-    expect(evaluate(doc.concurrency.group, PUSH)).toBe('izzy-ds-android-refs/heads/main');
+    expect(groupOf(PR)).toBe('izzy-ds-android-refs/pull/7/merge');
+    expect(groupOf(PUSH)).toBe('izzy-ds-android-refs/heads/main');
   });
 
-  it('runs the tier that was chosen', () => {
+  it('runs the tier that its first step let through', () => {
     expect(tierOf(manual('pr'))).toBe('pr');
     expect(tierOf(manual('nightly'))).toBe('nightly');
   });
 
-  it("never cancels the check of a push to the same branch, nor is cancelled by it", () => {
-    expect(evaluate(doc.concurrency.group, manual('pr', PUSH.github.ref))).not.toBe(evaluate(doc.concurrency.group, PUSH));
+  it("the input is read once, into the first step's environment: no expression compares it and no script holds it", () => {
+    expect(text.match(/\binputs\./g)).toHaveLength(1);
+    expect(stepsOf(text)[0]!.env).toEqual({ TIER: '${{ inputs.tier }}' });
   });
 
-  it("no expression gives the input's own text, whatever it holds: it is only compared", () => {
-    const hostile = 'pr; echo spliced #';
-    expect(text).toContain('inputs.tier');
-    expect(evaluate(text, manual(hostile))).not.toContain('spliced');
-    expect(tierOf(manual(hostile))).toBe('nightly');
+  describe.skipIf(process.platform === 'win32')('the first step', () => {
+    // as GitHub runs a step with no `shell` on Linux: a file, by bash with -e
+    const validate = (tier: string) => {
+      const root = tempDir('izzy-android-tier-');
+      writeFileSync(path.join(root, 'output'), '');
+      writeFileSync(path.join(root, 'step.sh'), stepsOf(text)[0]!.run as string);
+      const run = spawnSync('bash', ['-e', path.join(root, 'step.sh')], { cwd: root, encoding: 'utf8', env: { PATH: process.env.PATH, TIER: tier, GITHUB_OUTPUT: path.join(root, 'output') } });
+      return { status: run.status, output: readFileSync(path.join(root, 'output'), 'utf8'), said: run.stdout + run.stderr, files: readdirSync(root).sort() };
+    };
+
+    it.each([...RENDER_TIERS])('lets %s through', (tier) => {
+      expect(validate(tier)).toEqual({ status: 0, output: `tier=${tier}\n`, said: '', files: ['output', 'step.sh'] });
+    });
+
+    // a start through the API can send any text to a choice input
+    it.each(['edit', 'PR', 'Nightly', 'nightly ', '', '*', 'pr|nightly', 'pr\ntier=nightly', '$(touch spliced)', '"; touch spliced; "'])('refuses %j in one line that names the two', (tier) => {
+      const r = validate(tier);
+      expect(r).toMatchObject({ status: 1, output: '', files: ['output', 'step.sh'] });
+      expect(r.said).toMatch(/^izzy-ds: [^\n]*\bpr or nightly\b[^\n]*\n$/);
+    });
+  });
+
+  it('cancels no other run and is cancelled by none: not the check of a push to its branch, not another start by hand', () => {
+    const groups = [groupOf(PUSH), groupOf(manual('nightly', '1')), groupOf(manual('nightly', '2')), groupOf(manual('', '3'))];
+    expect(new Set(groups).size).toBe(groups.length);
   });
 
   it('uploads what any failed check uploads, under the same name', () => {
@@ -296,7 +322,9 @@ describe('a run started by hand (issue #189)', () => {
   });
 
   it('is not offered by the job without rendered checks, where every tier reads the same', () => {
-    expect((parse(renderAndroidWorkflow('npm', '.', false)) as { on: unknown }).on).toEqual({ pull_request: null, push: { branches: ['main'] } });
+    const without = renderAndroidWorkflow('npm', '.', false);
+    expect((parse(without) as { on: unknown }).on).toEqual({ pull_request: null, push: { branches: ['main'] } });
+    expect(without).not.toMatch(/inputs\.|workflow_dispatch/);
   });
 });
 
@@ -307,7 +335,7 @@ describe.each([true, false])("the team's choice of Gradle cache (rendered checks
     expect(basic.split('\n').filter((l) => l.includes('cache-provider'))).toEqual(['          cache-provider: basic']);
     expect(enhanced).toBe(basic.replace('          cache-provider: basic\n', '          cache-provider: enhanced\n'));
     expect(enhanced).not.toBe(basic);
-    expect(stepsOf(enhanced)[2]).toEqual({ uses: ANDROID_ACTION_PINS.setupGradle.uses, with: { 'cache-provider': 'enhanced' } });
+    expect(stepsOf(enhanced)[rendered ? 3 : 2]).toEqual({ uses: ANDROID_ACTION_PINS.setupGradle.uses, with: { 'cache-provider': 'enhanced' } });
     expect(workflowHygieneProblems(enhanced)).toEqual([]);
     expect(renderAndroidWorkflow(pm, '.', rendered)).toBe(basic); // the default
   });

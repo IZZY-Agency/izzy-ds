@@ -108,13 +108,31 @@ const MANUAL_RUN = {
   },
 };
 
-/** The input is only compared: the expression gives one of its own two words, so no text of a run's input gets into the
- * script. Any word but `pr` gives the whole matrix. On a push there is no input, and an absent one equals no word. */
-const TIER = "${{ (github.event_name == 'pull_request' || inputs.tier == 'pr') && 'pr' || 'nightly' }}";
+/**
+ * The first step of a run started by hand: a start through the API can send any text to a choice input, so the step takes
+ * exactly the tiers the choice lists and fails the job on anything else. The text reaches the script through the environment
+ * alone, and no expression compares it: GitHub's `==` ignores case, so `PR` would pass for `pr`. `%q` keeps what it prints on
+ * one line; without `shell`, a step on the runner is run by bash.
+ */
+const TIER_STEP = {
+  name: 'Check the tier of a run started by hand',
+  id: 'tier',
+  if: "github.event_name == 'workflow_dispatch'",
+  env: { TIER: '${{ inputs.tier }}' },
+  run: [
+    'case "$TIER" in',
+    `  ${RENDER_TIERS.join('|')}) echo "tier=$TIER" >> "$GITHUB_OUTPUT" ;;`,
+    `  *) printf 'izzy-ds: the tier of a run started by hand is ${RENDER_TIERS.join(' or ')}, in small letters, not %q\\n' "$TIER"; exit 1 ;;`,
+    'esac',
+  ].join('\n'),
+} as const;
 
-/** One run per ref, the newest; a run started by hand has a group of its own, or on main it and the push's check would
- * cancel each other. */
-const GROUP = "izzy-ds-android-${{ github.ref }}${{ github.event_name == 'workflow_dispatch' && '-manual' || '' }}";
+/** The tier that step let through; on a pull request and on a push it is skipped and gives nothing. */
+const TIER = "${{ steps.tier.outputs.tier || (github.event_name == 'pull_request' && 'pr' || 'nightly') }}";
+
+/** One run per ref, the newest. A run started by hand has a group to itself, by its id: GitHub settles the group before any
+ * step runs, so a start with a wrong tier would else cancel a good one, and on main a push's check. */
+const GROUP = "izzy-ds-android-${{ github.ref }}${{ github.event_name == 'workflow_dispatch' && format('-manual-{0}', github.run_id) || '' }}";
 
 /** `rendered`: whether the kit this workflow is written with ships what CI renders with (versions.ts CI_RENDERED_SOURCES:
  * the preview tester and the emulator's test class). Without them the job has no emulator to boot and nothing to run on one, so it checks the source stage only: no KVM step, no
@@ -134,6 +152,7 @@ export function renderAndroidWorkflow(pm: PackageManager, packageDir: string, re
         'runs-on': 'ubuntu-24.04',
         'timeout-minutes': 60,
         steps: [
+          ...(rendered ? [TIER_STEP] : []),
           { uses: ACTION_PINS.checkout.uses, with: { 'persist-credentials': false } },
           { uses: ANDROID_ACTION_PINS.setupJava.uses, with: { distribution: 'temurin', 'java-version': '21' } },
           // the action's default cache, `enhanced`, is not under its MIT licence but Gradle's own component, under Gradle's terms
