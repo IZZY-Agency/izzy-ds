@@ -615,8 +615,9 @@ describe('runAndroidRendered', () => {
       }
     });
 
-    it('an emoji beside measured letters leaves it advice', async () => {
-      expect((await judged([low()], 'warning', { textContrast: unverified('emoji', MEASURED.texts[0]!.text) })).ci).toMatchObject({ outcome: 'pass', advice: SAID });
+    it('an emoji beside measured letters, which nobody judged, leaves it its force', async () => {
+      const kit = { ...unverified('emoji', MEASURED.texts[0]!.text), elements: MEASURED.elements.map((e) => ({ ...e, measured: 0 })) };
+      expect((await judged([low()], 'warning', { textContrast: kit })).ci).toMatchObject({ outcome: 'fail', findings: [{ rule: 'android/a11y.TextContrastCheck' }] });
     });
 
     // the emulator's gallery is wider than the preview, and shows a label that the preview leaves out

@@ -218,7 +218,7 @@ private val WORDS = mapOf(
     NotMeasured.DRAWN_DIFFERENTLY to "the capture shows this text otherwise than the measurement drew it (a blur or another effect of its layer)",
 )
 
-/** An element that says a text, and the runs of it that were drawn; [whole]: they are the words it says. */
+/** An element that says a text, and the runs of it that were drawn; [whole]: they are all of it that shows. */
 private class Said(val text: String, val whole: Boolean, val runs: List<Found>)
 
 /** The drawing is larger than the kit measures. */
@@ -236,7 +236,7 @@ internal class DrawnText private constructor(
         val shown = found.filter { !it.gone && !it.dimmed }
         val measured = shown.filter { it.problem == null && it.ink != null }
         val whole = said.groupBy { it.text }.map { (text, all) ->
-            ElementText(cutText(text), all.size, all.count { s -> s.runs.isNotEmpty() && s.whole && s.runs.all { it in measured && !it.inactive } })
+            ElementText(cutText(text), all.size, all.count { s -> s.runs.isNotEmpty() && s.whole && s.runs.all { it in measured && !it.inactive && !it.emoji } })
         }
         val not = shown.mapNotNull { f -> f.problem?.let(f::unmeasured) } + shown.filter { it.emoji }.map { it.unmeasured(NotMeasured.EMOJI) } + others
         if (max(whole.size, not.size) > MAX_RUNS) return tooLarge("more than $MAX_RUNS texts, or gaps in their measurement, are in the unit")
@@ -378,7 +378,7 @@ internal class DrawnText private constructor(
             for (e in elements) {
                 val text = e.text ?: continue
                 val own = here.filter { it.owner.element === e }
-                said += Said(text, e.laid != null || bare(own.joinToString("") { it.run.text }) == bare(text), own)
+                said += Said(text, e.isAllIn(own.map { it.run to it.owner.from }), own)
                 if (e.laid != null && own.isEmpty() && here.none { it.owner.element == null && e.box.contains(it.run.start.x - place.left, it.run.start.y - place.top) } && showsSomething(e, place)) {
                     others += UnmeasuredText(cutText(text), "${cutText(e.name)} at ${e.box.left.roundToInt()},${e.box.top.roundToInt()}", index + 1, NotMeasured.UNSEEN.id, WORDS.getValue(NotMeasured.UNSEEN))
                 }

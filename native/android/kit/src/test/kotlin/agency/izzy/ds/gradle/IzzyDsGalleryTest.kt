@@ -191,7 +191,7 @@ class IzzyDsGalleryTest : KitFixtureTest() {
         val dialog = contrastOf("dialog")
         assertTrue(dialog, Regex("\"text\":\"black on the scrim\",[^}]*\"window\":2,[^}]*\"foreground\":\"#000000\",\"background\":\"#666666\",\"ratio\":3\\.65").containsMatchIn(dialog))
         val planted = File(app, "build/test-results/testDebugUnitTest/TEST-agency.izzy.ds.fixture.TextContrastTest.xml").readText()
-        assertTrue(planted.take(400), "tests=\"33\"" in planted && "failures=\"0\"" in planted && "skipped=\"0\"" in planted)
+        assertTrue(planted.take(400), "tests=\"34\"" in planted && "failures=\"0\"" in planted && "skipped=\"0\"" in planted)
     }
 
     /**

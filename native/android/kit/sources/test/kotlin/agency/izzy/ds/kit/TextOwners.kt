@@ -17,6 +17,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.resolveDefaults
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.isSpecified
+import java.util.BitSet
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -27,6 +28,10 @@ internal interface LaidText {
     val lines: Int
     fun start(line: Int): Int
     fun end(line: Int): Int
+
+    /** How far [line] reaches up and down from its baseline, in the text's own pixels. */
+    fun rise(line: Int): Float
+    fun fall(line: Int): Float
 
     /** Where the left edge of the character [at] stands on the baseline of [line], in the window's pixels. */
     fun place(line: Int, at: Int): PointF
@@ -41,6 +46,8 @@ private class ComposeLaidText(private val layout: TextLayoutResult, private val 
     override val lines = layout.lineCount
     override fun start(line: Int) = layout.getLineStart(line)
     override fun end(line: Int) = layout.getLineEnd(line)
+    override fun rise(line: Int) = layout.getLineBaseline(line) - layout.getLineTop(line)
+    override fun fall(line: Int) = layout.getLineBottom(line) - layout.getLineBaseline(line)
     override fun place(line: Int, at: Int): PointF =
         node.layoutInfo.coordinates.localToRoot(Offset(layout.getBoundingBox(at).left, layout.getLineBaseline(line))).let { PointF(it.x + dx, it.y + dy) }
     private fun <T> style(at: Int, of: (androidx.compose.ui.text.SpanStyle) -> T?): T? = layout.layoutInput.text.spanStyles.lastOrNull { at in it.start until it.end && of(it.item) != null }?.let { of(it.item) }
@@ -73,6 +80,8 @@ private class ViewLaidText(private val view: TextView, private val layout: andro
     override val lines = layout.lineCount
     override fun start(line: Int) = layout.getLineStart(line)
     override fun end(line: Int) = layout.getLineEnd(line)
+    override fun rise(line: Int) = (layout.getLineBaseline(line) - layout.getLineTop(line)).toFloat()
+    override fun fall(line: Int) = (layout.getLineBottom(line) - layout.getLineBaseline(line)).toFloat()
     override fun place(line: Int, at: Int): PointF {
         val right = if (at + 1 < layout.getLineEnd(line)) layout.getPrimaryHorizontal(at + 1) else layout.getPrimaryHorizontal(at)
         val p = floatArrayOf(min(layout.getPrimaryHorizontal(at), right) + view.totalPaddingLeft - view.scrollX, layout.getLineBaseline(line).toFloat() + view.totalPaddingTop - view.scrollY)
@@ -103,6 +112,23 @@ internal fun bare(words: String) = words.filterNot { it.isWhitespace() }.lowerca
  * [places]: every element, and place in its text, that could be the run's: its size and weight are known where all agree.
  */
 internal class Owner(val element: Element?, val from: Int?, val hidden: Boolean = false, val unsure: Boolean = false, val places: List<Pair<Element, Int>> = if (element == null || from == null) emptyList() else listOf(element to from))
+
+/**
+ * Whether [runs] are all the text this element shows: every letter of each line that its clips leave, or, where it is not
+ * known which letters a run draws, the element's words.
+ */
+internal fun Element.isAllIn(runs: List<Pair<Run, Int?>>): Boolean {
+    if (bare(runs.joinToString("") { it.first.text }) == bare(text.orEmpty())) return true
+    if (laid == null || runs.any { it.second == null }) return false
+    val drawn = BitSet()
+    for ((run, from) in runs) drawn.set(from!!, from + run.text.length)
+    return (0 until laid.lines).filter { laid.start(it) < laid.end(it) }.all { line ->
+        val y = laid.place(line, laid.start(line)).y
+        // a line above or below what is seen is not drawn
+        y + laid.fall(line) <= seen.top || y - laid.rise(line) >= seen.bottom ||
+            (laid.start(line) until laid.end(line)).all { drawn[it] || laid.text[it].isWhitespace() || isMark(laid.text[it]) || laid.text[it] == '\uFFFD' } // an inline picture's place
+    }
+}
 
 /** The elements of the window [root], from the back to the front. */
 internal fun elementsOf(root: View): List<Element> {

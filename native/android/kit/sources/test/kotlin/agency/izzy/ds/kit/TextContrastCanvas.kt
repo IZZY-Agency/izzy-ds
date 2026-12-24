@@ -35,7 +35,7 @@ internal class Run(val text: String, val box: RectF, val start: PointF, val firs
 internal fun standsForCut(c: Char) = c == '\u2026' || c == '\uFEFF'
 
 /** Marks that are never drawn, such as those that turn the direction of the text around them. */
-private fun isMark(c: Char) = c.category == CharCategory.FORMAT || c.category == CharCategory.CONTROL
+internal fun isMark(c: Char) = c.category == CharCategory.FORMAT || c.category == CharCategory.CONTROL
 
 /** No character below these is an emoji; what is one is read from the drawing. */
 internal fun mayHoldEmoji(text: String) = text.any { it.code >= 0x2030 || it.code == 0xA9 || it.code == 0xAE }

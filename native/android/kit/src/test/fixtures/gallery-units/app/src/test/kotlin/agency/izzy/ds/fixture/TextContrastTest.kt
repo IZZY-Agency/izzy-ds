@@ -307,6 +307,19 @@ class TextContrastTest {
         assertTrue("two that agree keep their weight: $same", same.texts.isNotEmpty() && same.texts.all { it.bold && it.weightKnown })
     }
 
+    private fun wholly(content: @Composable () -> Unit) = measure(content).elements.map { Triple(it.text, it.count, it.measured) }
+
+    /** An estimate of the framework is about all the text of an element, so a piece of it that was not measured counts. */
+    @Test
+    fun anElementIsMeasuredOnlyWhenAllItsTextIs() {
+        val style = TextStyle(color = ink, fontSize = 16.sp)
+        fun raised(shadow: Shadow?) = buildAnnotatedString { append("10 m"); withStyle(SpanStyle(baselineShift = BaselineShift.Superscript, shadow = shadow)) { append("2") } }
+        assertEquals("a shadowed superscript", listOf(Triple("10 m2", 1, 0)), wholly { BasicText(raised(Shadow(Color.Black, Offset(1f, 1f), 2f)), style = style) })
+        assertEquals("pieces", listOf(Triple("base strong", 1, 1)), wholly { BasicText(buildAnnotatedString { append("base "); withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append("strong") } }, style = style) })
+        assertEquals("more than one line", listOf(Triple("$words $words\n$words", 1, 1)), wholly { BasicText("$words $words\n$words", Modifier.width(120.dp), style) })
+        assertEquals("cut", listOf(Triple("$words $words", 1, 1)), wholly { BasicText("$words $words", Modifier.width(120.dp), style, overflow = TextOverflow.Ellipsis, maxLines = 2) })
+    }
+
     // -- the names an exception may call a text by
 
     /** The name of each measured piece, by its words. */
@@ -570,7 +583,7 @@ class TextContrastTest {
         assertEquals("a part has a shadow", listOf(Triple("Two parts", 1, 0)), elements { BasicText(buildAnnotatedString { append("Two "); withStyle(SpanStyle(shadow = Shadow(Color.Black, Offset(1f, 1f), 2f))) { append("parts") } }, style = TextStyle(color = ink)) })
         assertEquals("an inactive text is not judged", listOf(Triple("Off", 1, 0)), elements { Box(Modifier.semantics { disabled() }) { Words("Off") } })
         assertEquals("all its lines", listOf(Triple("one two three four five six", 1, 1)), elements { Words("one two three four five six", Modifier.width(80.dp)) })
-        assertEquals("an emoji beside measured letters", listOf(Triple("Hi \uD83C\uDF89", 1, 1)), elements { Words("Hi \uD83C\uDF89") })
+        assertEquals("an emoji, which is not judged, beside measured letters", listOf(Triple("Hi \uD83C\uDF89", 1, 0)), elements { Words("Hi \uD83C\uDF89") })
         assertEquals("not a text the tree does not hold", emptyList<Any>(), elements { Words("hidden", Modifier.clearAndSetSemantics {}) })
         val upper = Modifier.clearAndSetSemantics { text = AnnotatedString("Book a call") } // a label drawn in capitals says its words as they are written
         assertEquals("a text its element says itself", listOf(Triple("Book a call", 1, 1)), elements { Words("BOOK A CALL", upper) })
