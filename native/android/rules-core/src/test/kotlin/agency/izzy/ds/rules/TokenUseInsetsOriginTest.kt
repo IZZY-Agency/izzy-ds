@@ -338,4 +338,19 @@ class TokenUseInsetsOriginTest {
 
         assertEquals(emptyList(), flagged(code))
     }
+
+    @Test
+    fun `the nearest lambda that can have an it decides what it is`() {
+        // test input: Scaffold's own `it` inside a let; remember and with have none, so the let's subject is read
+        val code = """
+            class ScreenState
+            @Composable fun Screen(state: ScreenState?) {
+                state?.let { Scaffold { Box(Modifier.padding(top = it.calculateTopPadding())) } }
+            }
+            fun a(bars: PaddingValues) = bars.let { remember { with(density) { Modifier.padding(it.calculateTopPadding()) } } }
+            fun b() = WindowInsets(top = 24).let { remember { with(density) { Modifier.padding(it.asPaddingValues()) } } }
+        """
+
+        assertEquals(listOf("it.asPaddingValues()"), flagged(code))
+    }
 }

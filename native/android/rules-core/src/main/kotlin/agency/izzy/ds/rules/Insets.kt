@@ -206,13 +206,16 @@ internal class Insets(private val names: Names, private val declarations: () -> 
         return parameterParts(parameter, Kind.ANY)
     }
 
-    /** `it`: the parameter of the nearest scope function around it, else of a call that is not known. */
+    /** `it`: the parameter of the nearest lambda that can have one; what a call that is not known hands it is unknown. */
     private fun implicitParameterParts(value: KtNameReferenceExpression, kind: Kind): List<Part> {
-        val scope = names.enclosingLambdas(value).filter { (lambda) -> lambda.valueParameters.isEmpty() }
-            .map { (lambda) -> names.ownerOf(lambda) }
-            .firstOrNull { it != null && isMemberCall(it) && isReceiverless(names.callee(it)) }
-        return lambdaParameterParts(scope, kind)
+        val lambda = names.enclosingLambdas(value).map { (lambda) -> lambda }
+            .firstOrNull { it.valueParameters.isEmpty() && !hasNoParameter(names.ownerOf(it)) }
+        return lambdaParameterParts(lambda?.let(names::ownerOf), kind)
     }
+
+    /** True for the calls whose lambda is known to take no parameter: a remembering one, `with`, `run` and `apply`. */
+    private fun hasNoParameter(call: KtCallExpression?): Boolean = names.isRemembering(call) || scopeSubject(call) != null ||
+        call?.let(names::callee)?.names(KOTLIN, RUN) == true
 
     /** `x.let { … }` hands its subject to the lambda, `list.forEach { … }` an element; any other [call] is unknown. */
     private fun lambdaParameterParts(call: KtCallExpression?, kind: Kind): List<Part> {
