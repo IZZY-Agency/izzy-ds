@@ -64,7 +64,7 @@ describe('checkOptionFlags: the platform, the key and the value', () => {
 
   it("refuses a key the adapter's options schema does not have, naming the ones it takes", () => {
     expect(refusal(() => checked(['android.modul=:app']))).toBe(
-      '--option android.modul=:app: the android adapter has no option "modul"; --option takes gradleRoot, module, variant, composeRules, composeLints, a11yFailOn, javaHome',
+      '--option android.modul=:app: the android adapter has no option "modul"; --option takes gradleRoot, module, variant, composeRules, composeLints, a11yFailOn, gradleCache, javaHome',
     );
   });
 
@@ -96,6 +96,7 @@ describe('checkOptionFlags: the platform, the key and the value', () => {
   it("refuses a value the schema refuses, with the schema's own message", () => {
     expect(refusal(() => checked(['android.module=']))).toBe('--option android.module=: platforms.android.options.module: Too small: expected string to have >=1 characters');
     expect(refusal(() => checked(['android.a11yFailOn=fatal']))).toBe('--option android.a11yFailOn=fatal: platforms.android.options.a11yFailOn: Invalid option: expected one of "error"|"warning"');
+    expect(refusal(() => checked(['android.gradleCache=external']))).toBe('--option android.gradleCache=external: platforms.android.options.gradleCache: Invalid option: expected one of "basic"|"enhanced"');
     expect(refusal(() => checked(['ios.project=App']))).toBe('--option ios.project=App: platforms.ios.options.project: must end with ".xcodeproj"');
   });
 });
