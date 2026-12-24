@@ -4,14 +4,16 @@ import { REPORT_UNIT, reportToResults, type PlannedUnit, type ReportContext } fr
 import type { RunReport, UnitReport } from '../../../../src/adapters/ios/rendered/run-plan.js';
 import { fingerprintAll, withAccepted } from '../../../../src/check/baseline.js';
 import { renderedUnitId } from '../../../../src/check/units.js';
-import type { RenderConfig } from '../../../../src/core/types.js';
+import { applyExceptions } from '../../../../src/check/rendered-exceptions.js';
+import type { Spec } from '../../../../src/core/seams.js';
+import type { CheckUnitResult, RenderConfig } from '../../../../src/core/types.js';
 
 const DEFAULT: RenderConfig = { brand: 'izzy', appearance: 'light', direction: 'ltr', textSize: 'default', locale: 'en' };
 const LARGEST: RenderConfig = { ...DEFAULT, textSize: 'largest' };
 const ALL7 = ['contrast', 'element-detection', 'hit-region', 'sufficient-element-description', 'dynamic-type', 'text-clipped', 'trait'];
 const NO_DT = ALL7.filter((a) => a !== 'dynamic-type');
 const planned = (state: string, config = DEFAULT): PlannedUnit => ({ id: renderedUnitId('ios', 'Button', state, config), component: 'Button', state, config });
-const CTX: ReportContext = { compare: true, record: 'never', xcode: '27.0', simulator: { device: 'iPhone 17', runtime: 'iOS 27.0' } };
+const CTX: ReportContext = { compare: true, record: 'never', xcode: '27.0', simulator: { device: 'iPhone 17', runtime: 'iOS 27.0' }, cli: 'npx izzy-ds@0.0.0' };
 // test input: report entries shaped as the Swift runner writes them (Fixtures/run-report.json)
 const ran = (u: PlannedUnit, over: Partial<UnitReport> = {}): UnitReport => ({
   id: u.id, status: 'ran', audits: u.config.textSize === 'default' ? ALL7 : NO_DT, issues: [], snapshot: 'compared', launches: 1, notes: [], ...over,
@@ -30,11 +32,11 @@ describe('reportToResults', () => {
   });
 
   it('an audit issue fails the component unit with the full RenderConfig; the snapshot unit passes', () => {
-    const r = byId(reportToResults([u], report(ran(u, { issues: [{ rule: 'ios/a11y-contrast', message: 'Contrast failed', element: 'staticText:low' }] })), null, CTX));
+    const r = byId(reportToResults([u], report(ran(u, { issues: [{ rule: 'ios/a11y-contrast', message: 'Contrast failed', element: 'staticText:low', identifier: 'x', identifierCount: 1 }] })), null, CTX));
     expect(r.get(u.id)!.outcome).toBe('fail');
     expect(r.get(u.id)!.findings).toEqual([{
       rule: 'ios/a11y-contrast', scope: 'ios', stage: 'rendered', message: 'Contrast failed',
-      render: { component: 'Button', state: 'default', config: DEFAULT, element: 'staticText:low' },
+      render: { component: 'Button', state: 'default', config: DEFAULT, element: 'staticText:low', exceptable: { name: 'x' } },
     }]);
     expect(r.get(snap)!.outcome).toBe('pass');
   });
@@ -153,6 +155,79 @@ describe('reportToResults', () => {
     });
   });
 
+  // review 1 of #206, finding 1: an exception names an element, and a label can be another control's on the next run
+  describe('what a spec\'s exception may call an element', () => {
+    const NO_ID = { refused: 'it has no accessibilityIdentifier; give it one that no other element of the screen has' };
+    const audit = (element: string, over: Partial<UnitReport['issues'][number]> = {}) => ({ rule: 'ios/a11y-contrast', message: 'Contrast failed', element, ...over });
+    const own = (id: string, n = 1) => audit(id, { identifier: id, identifierCount: n });
+    const labelled = (label: string) => audit(`button:${label}`, { identifier: '', identifierCount: 0 });
+    const read = (issues: UnitReport['issues'], of = u, over: Partial<UnitReport> = {}) => byId(reportToResults([of], report(ran(of, { issues, ...over })), null, CTX)).get(of.id)!;
+    const called = (...issues: UnitReport['issues']) => read(issues).findings.map((f) => f.render?.exceptable);
+    const exception = (elements: string[] | 'all', config: string[] | 'all' = 'all') => ({
+      spec: { name: 'Button', file: 'specs/components/button.md' } as Spec, index: 0,
+      exception: { platform: 'ios' as const, rule: 'ios/a11y-contrast', states: ['default'], configurations: config, elements, reason: 'IZZY (2026-12-24): test input', evidence: ['https://example.com/test-input'] },
+    });
+    const covered = (r: CheckUnitResult, elements: string[] | 'all') => applyExceptions([r], [exception(elements)]).results[0]!.findings.map((f) => f.suppression !== undefined);
+
+    it('its accessibility identifier, when no other element of that audit\'s tree has it', () => {
+      expect(called(own('contact-link'))).toEqual([{ name: 'contact-link' }]);
+      // two verdicts of one rule on one element: the second is printed with its number, and is the same element
+      const twice = read([own('contact-link'), own('contact-link')]);
+      expect(twice.findings.map((f) => [f.render?.element, f.render?.exceptable])).toEqual([['contact-link', { name: 'contact-link' }], ['contact-link (2)', { name: 'contact-link' }]]);
+      expect(covered(twice, ['contact-link'])).toEqual([true, true]);
+    });
+
+    it('nothing, with the reason, in every other case', () => {
+      expect(called(labelled('Open'))).toEqual([NO_ID]);
+      expect(called(own('card-link', 3))).toEqual([{ refused: '3 elements of the screen have its accessibilityIdentifier; give each one of its own' }]);
+      expect(called(own('gone', 0))).toEqual([{ refused: 'its accessibilityIdentifier was not in the screen\'s tree when it was judged' }]);
+      expect(called(own('izzy-ds.canvas|state=Button/default|scheme=light'))).toEqual([{ refused: 'it is the gallery\'s canvas, the whole screen' }]);
+      expect(called(audit('', { identifier: '', identifierCount: 0 }))).toEqual([{ refused: 'the runner could not read which element it is' }]);
+      expect(called(audit('', { identifier: '', identifierCount: 0 }), audit('', { identifier: '', identifierCount: 0 }))).toEqual([{ refused: 'the runner could not read which element it is' }]);
+    });
+
+    // review 2 of #206, finding 4: nobody can see such a name in a report, or tell it from another
+    it('nothing when the identifier is only white space; a name with spaces in or around it stays as it is', () => {
+      for (const blank of [' ', '   ', '\t\n', '\u00A0']) {
+        expect(called(own(blank))).toEqual([{ refused: 'its accessibilityIdentifier is only white space; give it one that no other element of the screen has' }]);
+        expect(covered(read([own(blank)]), [blank])).toEqual([false]);
+      }
+      expect(called(own(' contact link '))).toEqual([{ name: ' contact link ' }]);
+      expect(covered(read([own(' contact link ')]), [' contact link '])).toEqual([true]);
+      expect(covered(read([own(' contact link ')]), ['contact link'])).toEqual([false]);
+    });
+
+    it('nothing when the project\'s copy of the test kit reports no identifiers: the reason names the update', () => {
+      expect(called(audit('contact-link'), audit('button:Open'))).toEqual(Array(2).fill({ refused: 'this project\'s copy of the test kit is older than this izzy-ds and reports no accessibilityIdentifier; run npx izzy-ds@0.0.0 update' }));
+      expect(covered(read([audit('contact-link')]), ['contact-link'])).toEqual([false]);
+      expect(covered(read([audit('contact-link')]), 'all')).toEqual([true]);
+    });
+
+    it('two controls of one label: an exception made for the first does not cover the finding when it moves to the second', () => {
+      // the only finding, on the first control in one run and on the second in the next: the report reads the same
+      const [before, after] = [read([labelled('Open')]), read([labelled('Open')])];
+      expect([before, after].map((r) => covered(r, ['button:Open']))).toEqual([[false], [false]]);
+      // with an identifier each, the exception stays with the first
+      expect([covered(read([own('open-first')]), ['open-first']), covered(read([own('open-second')]), ['open-first'])]).toEqual([[true], [false]]);
+    });
+
+    it('is asked in each unit by itself: unique in English and shared in French, it is refused in French', () => {
+      const fr = planned('default', { ...DEFAULT, locale: 'fr' });
+      expect(read([own('contact-link')]).findings[0]!.render!.exceptable).toEqual({ name: 'contact-link' });
+      const shared = read([own('contact-link', 2)], fr);
+      expect(shared.findings[0]!.render!.exceptable).toEqual({ refused: '2 elements of the screen have its accessibilityIdentifier; give each one of its own' });
+      expect(covered(shared, ['contact-link'])).toEqual([false]);
+    });
+
+    it('is said only of a finding a spec could except, and changes no element, message or id', () => {
+      const issues = [{ rule: 'ios/target-size', message: 'm', element: 'button:x' }, { rule: 'ios/a11y-raw-4', message: 'm', element: 'button:x', identifier: '', identifierCount: 0 }];
+      expect(called(...issues)).toEqual([undefined, undefined]);
+      const [today, older] = [read([own('contact-link', 2), labelled('Open')]), read([audit('contact-link'), audit('button:Open')])];
+      expect(today.findings.map((f) => [f.render?.element, f.message])).toEqual(older.findings.map((f) => [f.render?.element, f.message]));
+      expect([...fingerprintAll(today.findings).values()].map((f) => f.id)).toEqual([...fingerprintAll(older.findings).values()].map((f) => f.id));
+    });
+  });
+
   // the same defect by another road: a name is not unique, so two buttons without identifier or label are both "button:"
   it('two findings of one rule on elements of one name both stay in the unit, with the same ids on every reading', () => {
     const small = (element: string, message = '20×20 pt is under 44×44 pt') => ({ rule: 'ios/target-size', message, element });
@@ -227,6 +302,23 @@ describe('reportToResults', () => {
     expect(r[0]!.detail).toMatch(/dynamic-type/);
     const big = planned('default', LARGEST);
     expect(reportToResults([big], report(ran(big)), null, CTX)[0]!.outcome).toBe('pass');
+  });
+
+  it('a ran unit that is wrong in itself (an audit type not judged, a rule of nobody\'s) keeps every finding it reported, each in its own unit', () => {
+    const contrast = { rule: 'ios/a11y-contrast', message: 'Contrast failed', element: 'button:Send' };
+    const mismatch = { rule: 'ios/snapshot-mismatch', message: 'm', element: 'snapshot' };
+    const stranger = { rule: 'web/x', message: 'm', element: 'e' };
+    const partial = 'the runner says this unit ran, but these audit types were not judged: dynamic-type';
+    const nobodys = 'the runner reported an issue with rule "web/x", which is not an ios/ rule';
+    for (const [over, detail] of [
+      [{ audits: NO_DT, issues: [contrast, mismatch] }, partial],
+      [{ issues: [contrast, mismatch, stranger] }, nobodys],
+      [{ audits: NO_DT, issues: [contrast, mismatch, stranger] }, `${partial}; ${nobodys}`],
+    ] as const) {
+      const r = byId(reportToResults([u], report(ran(u, { ...over, audits: 'audits' in over ? [...over.audits] : ALL7, issues: [...over.issues] })), null, CTX));
+      expect([r.get(u.id)!.outcome, r.get(u.id)!.detail, r.get(u.id)!.findings.map((f) => f.rule)]).toEqual(['error', detail, ['ios/a11y-contrast']]);
+      expect([r.get(snap)!.outcome, r.get(snap)!.detail, r.get(snap)!.findings.map((f) => f.rule)]).toEqual(['error', detail, ['ios/snapshot-mismatch']]);
+    }
   });
 
   it('a report entry nobody planned is an error unit, not dropped; a unit reported twice is error', () => {

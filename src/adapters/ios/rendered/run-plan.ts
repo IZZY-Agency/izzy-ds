@@ -7,7 +7,13 @@ export interface SnapshotSettings { directory: string; compare: boolean; record:
 export interface RunUnit { id: string; component: string; state: string; configKey: string; launchArguments: string[]; expectedCanvas: string; minTarget: number }
 export interface RunPlan { version: 1; bundleId: string; reportPath: string; snapshot: SnapshotSettings; units: RunUnit[] }
 
-export interface Issue { rule: string; message: string; element: string }
+export interface Issue {
+  rule: string; message: string; element: string;
+  // Of an audit's issue: the element's own accessibility identifier ('' when it has none) and how many elements of that
+  // audit call's tree have it. Absent on every other issue, and from a kit copy installed before the two were added.
+  identifier?: string | undefined;
+  identifierCount?: number | undefined;
+}
 export interface UnitReport {
   id: string;
   status: 'ran' | 'error';
@@ -47,7 +53,9 @@ export const runReportSchema: ZodType<RunReport> = z.strictObject({
     status: z.enum(['ran', 'error']),
     detail: z.string().optional(),
     audits: z.array(z.string()),
-    issues: z.array(z.strictObject({ rule: z.string(), message: z.string(), element: z.string() })),
+    issues: z.array(z.strictObject({
+      rule: z.string(), message: z.string(), element: z.string(), identifier: z.string().optional(), identifierCount: z.number().int().min(0).optional(),
+    })),
     snapshot: z.enum(['compared', 'recorded', 'skipped']),
     // Absent from a kit copy installed before the two were added, which nothing stops from running: it launched a unit once.
     launches: z.number().int().min(0).default(1),

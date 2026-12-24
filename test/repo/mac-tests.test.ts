@@ -74,6 +74,7 @@ const NAMES_THE_PLATFORM: Record<string, string[]> = {
     'test/adapters/ios/catalog/gate.test.ts',
     'test/adapters/ios/install/entry.test.ts',
     'test/adapters/ios/install/steps.test.ts',
+    'test/adapters/ios/rendered/run-rendered.test.ts',
     'test/adapters/ios/source/check-edit.test.ts',
     'test/adapters/ios/source/support.ts',
     'test/adapters/ios/toolchain.test.ts',
@@ -106,6 +107,7 @@ const NAMES_THE_PLATFORM: Record<string, string[]> = {
     'test/adapters/web/rendered-runs.slow.test.ts',
     'test/helpers/processes.ts',
     'test/lifecycle/init-web.e2e.slow.test.ts',
+    'test/check/rendered-exceptions-names.test.ts',
     'test/lifecycle/trust.test.ts',
   ],
   'picks what a tool\'s flag or a download\'s folder is called on this system, and runs on each': [
@@ -114,6 +116,8 @@ const NAMES_THE_PLATFORM: Record<string, string[]> = {
   ],
   'makes the gates of the Mac-only tests (or tests that), whose users the lists above hold': [
     'test/adapters/ios/install/plutil.ts',
+    'test/adapters/ios/rendered/simulator.test.ts',
+    'test/helpers/ios-simulator.ts',
     'test/helpers/mac-only.test.ts',
     'test/helpers/mac-only.ts',
   ],
@@ -133,7 +137,7 @@ const NAMES = [
   /darwin/i,
   /\bprocess\.platform\b|\bprocess\[['"]platform['"]\]|\{[^}]*\bplatform\b[^}]*\}\s*=\s*process\b/,
   /\bplatform\(\)|\bos\.(?:platform|type)\b|import \{[^}]*\b(?:platform|type)\b[^}]*\} from '(?:node:)?os'/,
-  /from '[\w./-]*\/(?:mac-only|plutil)\.js'/,
+  /from '[\w./-]*\/(?:mac-only|plutil|ios-simulator)\.js'/,
 ];
 const namesThePlatform = (source: string): boolean => NAMES.some((re) => re.test(source.replace(WIN32_ONLY, '')));
 const placed = [...Object.values(JOBS).flat(), ...WAITS_FOR_192, OFF_LINUX_WEB, ...Object.values(NAMES_THE_PLATFORM).flat()];

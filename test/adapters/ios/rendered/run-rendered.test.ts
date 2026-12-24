@@ -3,17 +3,24 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSy
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { iosAdapter } from '../../../../src/adapters/ios/index.js';
 import type { IosDeps } from '../../../../src/adapters/ios/deps.js';
 import type { ExecOptions, ExecResult } from '../../../../src/adapters/ios/exec.js';
 import type { IosOptions } from '../../../../src/adapters/ios/options.js';
 import { configKey, snapshotRelativePath } from '../../../../src/adapters/ios/rendered/matrix.js';
 import type { RunPlan, UnitReport } from '../../../../src/adapters/ios/rendered/run-plan.js';
 import { PUBLISHED_DIR, RUNS_DIR, runIosRendered, STAGE_TOOLS_MINUTES } from '../../../../src/adapters/ios/rendered/run-rendered.js';
+import { splitSuppressions } from '../../../../src/check/baseline.js';
+import { formatHuman } from '../../../../src/check/format.js';
+import { applyExceptions } from '../../../../src/check/rendered-exceptions.js';
+import { runCheck } from '../../../../src/check/run.js';
 import { parseRenderedUnitId } from '../../../../src/check/units.js';
-import type { AdapterContext } from '../../../../src/core/adapter.js';
+import type { Adapter, AdapterContext } from '../../../../src/core/adapter.js';
 import type { CheckScope, Spec } from '../../../../src/core/seams.js';
 import type { CheckUnitResult, Tier } from '../../../../src/core/types.js';
+import { testRegistry } from '../../../support/fixtures.js';
 import { makeRepo } from '../../../support/repo.js';
+import { stubAdapter } from '../../../support/stub-adapter.js';
 import { tempDir } from '../../../helpers/temp.js';
 import { ctx as sourceCtx, deps as sourceDeps } from '../source/support.js';
 import { done, fakeExec, timedOut, type Call } from './support.js';
@@ -23,6 +30,10 @@ const UDID = '00000000-0000-4000-8000-000000000007';
 const FAILED_SUMMARY = readFileSync('test/adapters/ios/rendered/fixtures/xcresult-summary-failed.json', 'utf8');
 const PASSED_SUMMARY = readFileSync('test/adapters/ios/rendered/fixtures/xcresult-summary-passed.json', 'utf8');
 const TOKENS_SUMMARY = readFileSync('test/adapters/ios/rendered/fixtures/xcresult-summary-dstokens-passed.json', 'utf8');
+const PASSED_TESTS = readFileSync('test/adapters/ios/rendered/fixtures/xcresult-tests-passed.json', 'utf8');
+// one real run of a changed runner: its run-plan test skipped itself after writing the report, another test passed, exit 0
+const SKIPPED_SUMMARY = readFileSync('test/adapters/ios/rendered/fixtures/xcresult-summary-skipped-beside-a-pass.json', 'utf8');
+const SKIPPED_TESTS = readFileSync('test/adapters/ios/rendered/fixtures/xcresult-tests-skipped-beside-a-pass.json', 'utf8');
 const FIRST_FAILURE = (JSON.parse(FAILED_SUMMARY) as { testFailures: { failureText: string }[] }).testFailures[0]!.failureText;
 const ALL7 = ['contrast', 'element-detection', 'hit-region', 'sufficient-element-description', 'dynamic-type', 'text-clipped', 'trait'];
 const BUNDLE = 'agency.izzy.test';
@@ -46,7 +57,7 @@ const BUTTON = { name: 'Button', kind: 'component', platforms: ['ios'], states: 
 interface Setup {
   tier?: Tier; scope?: CheckScope; specs?: Spec[]; gallery?: Gallery[]; state?: 'Shutdown' | 'Booted'; xcode?: string;
   env?: Record<string, string>; consumer?: boolean; brand?: string; options?: Partial<IosOptions>; appearances?: string[];
-  runner?: (plan: RunPlan, call: Call) => ExecResult | Promise<ExecResult>; tokens?: () => ExecResult; summary?: () => ExecResult; tokensSummary?: () => ExecResult;
+  runner?: (plan: RunPlan, call: Call) => ExecResult | Promise<ExecResult>; tokens?: () => ExecResult; summary?: () => ExecResult; tests?: () => ExecResult; tokensSummary?: () => ExecResult;
   plutil?: Record<string, string>; noRunner?: boolean;
   settings?: (root: string) => unknown; // what `xcodebuild -showBuildSettings -json` prints (test input)
 }
@@ -125,6 +136,7 @@ async function setup(s: Setup = {}) {
       return (s.runner ?? cleanRunner)(plan, calls.at(-1)!);
     }
     if (cmd === 'xcrun xcresulttool get' && tokenBundles.has(args[args.indexOf('--path') + 1]!)) return s.tokensSummary?.() ?? done(0, TOKENS_SUMMARY);
+    if (cmd === 'xcrun xcresulttool get' && args[3] === 'tests') return s.tests?.() ?? done(0, PASSED_TESTS);
     if (cmd === 'xcrun xcresulttool get') return s.summary?.() ?? done(0, PASSED_SUMMARY);
     throw new Error(`unexpected spawn: ${file} ${args.join(' ')}`);
   });
@@ -168,7 +180,7 @@ describe('runIosRendered', () => {
     const r = await t.run();
     expect(kinds(t.calls)).toEqual([
       'checker check', 'xcrun simctl list', 'xcrun simctl boot', 'xcrun simctl bootstatus', 'app build', 'app settings', 'plutil',
-      'xcrun simctl install', 'tokens test', 'xcrun xcresulttool get', 'runner test', 'xcrun xcresulttool get', 'xcrun simctl shutdown',
+      'xcrun simctl install', 'tokens test', 'xcrun xcresulttool get', 'runner test', 'xcrun xcresulttool get', 'xcrun xcresulttool get', 'xcrun simctl shutdown',
     ]);
     expect(t.calls.find((c) => c.args[1] === 'install')!.args).toEqual(['simctl', 'install', UDID, path.join(await realRoot(t.root), PRODUCTS, 'App.app')]);
     expect(t.calls.at(-1)!.args).toEqual(['simctl', 'shutdown', UDID]);
@@ -191,7 +203,7 @@ describe('runIosRendered', () => {
     const t = await setup({ state: 'Booted' });
     await t.run();
     expect(kinds(t.calls)).toEqual([
-      'checker check', 'xcrun simctl list', 'app build', 'app settings', 'plutil', 'xcrun simctl install', 'tokens test', 'xcrun xcresulttool get', 'runner test', 'xcrun xcresulttool get',
+      'checker check', 'xcrun simctl list', 'app build', 'app settings', 'plutil', 'xcrun simctl install', 'tokens test', 'xcrun xcresulttool get', 'runner test', 'xcrun xcresulttool get', 'xcrun xcresulttool get',
     ]);
   });
 
@@ -255,6 +267,12 @@ describe('runIosRendered', () => {
     expect(values.size).toBe(1);
     for (const u of plan.units) expect(parseRenderedUnitId(u.id.slice(0, u.id.lastIndexOf('|run=')))!.configKey).toBe(u.configKey);
     expect(existsSync(runDir)).toBe(false); // removed after the run
+  });
+
+  it('a kit copy older than the CLI, whose runner reports no identifiers: a finding says so, and which command brings the new one', async () => {
+    const t = await setup({ runner: (plan) => { firstFails(plan); return done(0); } });
+    const f = (await t.run()).flatMap((u) => u.findings);
+    expect(f.map((x) => x.render?.exceptable)).toEqual([{ refused: expect.stringMatching(/^this project's copy of the test kit is older than this izzy-ds and reports no accessibilityIdentifier; run npx izzy-ds@\S+ update$/) as string }]);
   });
 
   it('a kit copy older than the CLI, whose runner writes neither `launches` nor `notes`: its units pass, with no advice', async () => {
@@ -331,13 +349,137 @@ describe('runIosRendered', () => {
   const firstFails = (plan: RunPlan) => writeReport(plan, plan.units.map((u, n) => (n === 0 ? contrast(u) : ranClean(u))));
   const rendered = (r: CheckUnitResult[]) => r.filter((u) => u.unit.startsWith('ios:rendered:Button') || u.unit.startsWith('ios:rendered:ServicesScreen'));
 
-  it('the runner exits 65 after a clean report: no unit passes, each names the exit; a unit the report fails keeps its answer (D01)', async () => {
+  // ---- issue #173: a reason not to pass, apart from a unit's findings, survives an exception that covers them all ----
+  describe('a unit whose every audit finding is excepted', () => {
+    const FIRST = 'ios:rendered:Button/default@izzy,light,ltr,default,en';
+    const said = (units: CheckUnitResult[], unit: string) => units.find((u) => u.unit === unit)?.outcome;
+    // what `check` does with the stage's units (run.ts finish()): the exception (test input) covers the rule everywhere on Button
+    const excepted = (units: CheckUnitResult[]) => {
+      const exception = { platform: 'ios' as const, rule: 'ios/a11y-contrast', states: BUTTON.states, configurations: 'all' as const, elements: 'all' as const, reason: 'IZZY (2026-12-24): test input', evidence: ['https://example.com/test-input'] };
+      return splitSuppressions(applyExceptions(units, [{ spec: { ...BUTTON, file: 'specs/components/button.md' }, index: 0, exception }]).results);
+    };
+    // the first unit has the finding, in the entry `over` makes of it; the others ran cleanly
+    const first = (over: Partial<UnitReport> = {}) => (plan: RunPlan) => writeReport(plan, plan.units.map((u, n) => (n === 0 ? { ...contrast(u), ...over } : ranClean(u))));
+
+    it('passes when nothing else stood against it, and its snapshot unit keeps its own answer', async () => {
+      const { results, suppressed } = excepted(await (await setup({ runner: (plan) => { firstFails(plan); return done(0); } })).run());
+      expect(suppressed).toHaveLength(1);
+      expect(said(results, FIRST)).toBe('pass');
+      expect(said(results, `${FIRST}#snapshot`)).toBe('pass');
+    });
+
+    it.each([
+      ['the runner exited 65', () => done(65, '', '** TEST FAILED **'), () => done(0, FAILED_SUMMARY), /the runner exited 65/],
+      ['the runner timed out', () => timedOut(), undefined, /timed out after 60 min/],
+      ['the runner was killed', () => ({ ...done(0), code: null, signal: 'SIGKILL' as const }), undefined, /was ended by SIGKILL/],
+      ['the runner printed too much', () => ({ ...done(0), code: null, signal: 'SIGTERM' as const, overflowed: true }), undefined, /printed more output than izzy-ds keeps/],
+      ['the result bundle skipped the test', () => done(0), summaryOf((s) => { s.passedTests = 0; s.skippedTests = 1; }), /not proven by this run's result bundle/],
+      ['the result bundle lists a failure', () => done(0), () => done(0, FAILED_SUMMARY), /not proven by this run's result bundle/],
+      ['the result bundle can\'t be read', () => done(0), () => done(1, '', 'test input: no bundle'), /not proven by this run's result bundle/],
+    ])('stays an error that says why, its finding suppressed: %s', async (_name, ended, summary, why) => {
+      const units = await (await setup({ runner: (plan) => { firstFails(plan); return ended(); }, ...(summary === undefined ? {} : { summary }) })).run();
+      expect(units.find((u) => u.unit === FIRST)!.findings.map((f) => f.rule)).toEqual(['ios/a11y-contrast']); // reported all the same
+      const { results, suppressed } = excepted(units);
+      expect(suppressed).toHaveLength(1);
+      const u = results.find((x) => x.unit === FIRST)!;
+      expect([u.outcome, u.detail]).toEqual(['error', expect.stringMatching(why)]);
+      expect(rendered(results).filter((x) => x.outcome === 'pass')).toEqual([]);
+    });
+
+    // review 1 of #206, finding 2: `Passed` with one test passed says nothing about the run-plan test
+    it.each([
+      ['skipped itself after its report, beside a test that passed', () => done(0, SKIPPED_SUMMARY), () => done(0, SKIPPED_TESTS), /RunPlanUITests\/testRunPlan\(\) was not passed: Skipped/],
+      ['is not in the bundle', undefined, () => done(0, PASSED_TESTS.replaceAll('RunPlanUITests', 'OtherUITests')), /holds no RunPlanUITests\/testRunPlan\(\)/],
+      ['can\'t be looked up', undefined, () => done(1, '', 'test input: no bundle'), /xcrun xcresulttool exited 1: test input: no bundle/],
+    ])('is an error when the run-plan test %s, though the runner exited 0', async (_name, summary, tests, why) => {
+      const units = await (await setup({ runner: (plan) => { firstFails(plan); return done(0); }, tests, ...(summary === undefined ? {} : { summary }) })).run();
+      expect(units.filter((u) => u.unit === 'ios:rendered:run').map((u) => u.detail)).toEqual([expect.stringMatching(why)]);
+      expect(outcome(units, 'ios:rendered:tokens-test')!.outcome).toBe('pass'); // its own bundle, judged by its own rule
+      const { results, suppressed } = excepted(units);
+      expect(suppressed).toHaveLength(1);
+      expect(results.find((x) => x.unit === FIRST)).toMatchObject({ outcome: 'error', detail: expect.stringMatching(/not proven by this run's result bundle/) as string });
+      expect(rendered(results).filter((x) => x.outcome === 'pass')).toEqual([]);
+    });
+
+    it.each<[string, Partial<UnitReport>, RegExp]>([
+      ['an audit call that threw', { status: 'error', detail: 'accessibility audit of contrast failed after 1 issue: test input', audits: [], snapshot: 'skipped' }, /accessibility audit of contrast failed/],
+      ['a launch that stopped the unit', { status: 'error', detail: 'the runner stopped during this unit', audits: [], snapshot: 'skipped', launches: 2 }, /the runner stopped during this unit, in launch 2/],
+      ['audit types that were not judged', { audits: ['contrast'] }, /these audit types were not judged/],
+    ])('stays an error that says why, its finding kept and suppressed: %s', async (_name, over, why) => {
+      const units = await (await setup({ runner: (plan) => { first(over)(plan); return done(0); } })).run();
+      expect(units.find((u) => u.unit === FIRST)!.findings.map((f) => f.rule)).toEqual(['ios/a11y-contrast']); // reported when nothing excepts it
+      const { results, suppressed } = excepted(units);
+      expect(suppressed.map((f) => f.rule)).toEqual(['ios/a11y-contrast']);
+      const u = results.find((x) => x.unit === FIRST)!;
+      expect([u.outcome, u.detail]).toEqual(['error', expect.stringMatching(why)]);
+      expect(said(results, `${FIRST}#snapshot`)).toBe('error');
+    });
+
+    // through runCheck itself, with the iOS adapter's own list: what D01 kept `fail` for (an established failure is reported)
+    // holds on an `error` unit too, in the text report and in --json, with an exception and without one
+    const runnerFailed = { runner: (plan: RunPlan) => { firstFails(plan); return done(65, '', '** TEST FAILED **'); }, summary: () => done(0, FAILED_SUMMARY) };
+    const partialAudit = { runner: (plan: RunPlan) => { first({ audits: ['contrast'] })(plan); return done(0); } };
+    it.each([
+      ['the runner failed', runnerFailed, 'this unit ran and failed, but the runner exited 65', false], ['the runner failed', runnerFailed, 'this unit ran and failed, but the runner exited 65', true],
+      ['the audit was partial', partialAudit, 'the runner says this unit ran, but these audit types were not judged', false], ['the audit was partial', partialAudit, 'the runner says this unit ran, but these audit types were not judged', true],
+    ])('in the check, %s: the run exits 2, the unit is an ERROR that says why, its finding is printed and in the report (%#)', async (_name, how, why, withException) => {
+      const units = await (await setup(how)).run();
+      const spec = readFileSync('test/fixtures/specs/components/button.md', 'utf8');
+      const entry = [
+        'rendered-exceptions: # test input', '  - platform: ios', '    rule: ios/a11y-contrast', '    states: [default]', '    configurations: all', '    elements: all',
+        "    reason: 'IZZY (2026-12-24): test input'", '    evidence: [https://example.com/test-input]', 'fixtures: [',
+      ].join('\n');
+      const root = await makeRepo({
+        '.izzy-ds/config.json': JSON.stringify({
+          version: 1, role: 'both', prefix: 'izzy', sourceLocale: 'en', locales: ['en'], a11yLevel: 'AA', core: { level: 'observe' },
+          platforms: { ios: { level: 'strict', source: ['ios/**/*.swift'] } }, outputs: ['ios'],
+        }),
+        'tokens-dist/registry.json': JSON.stringify(testRegistry(['color.action.primary', 'space.inline.md'])),
+        'specs/components/button.md': withException ? spec.replace('fixtures: [', entry) : spec,
+      });
+      const adapter: Adapter = { ...stubAdapter('ios', { run: (stage) => (stage === 'rendered' ? units : []) }), renderedExceptionRules: iosAdapter.renderedExceptionRules! };
+      const report = await runCheck({ root, tier: 'pr', scope: { all: true }, stages: ['rendered'] }, {
+        readOnly: true, builds: true, host: 'darwin', env: {}, deps: { adapters: [adapter], coreChecks: [], compat: { izzyDs: '0.0.0', tools: {} } },
+      });
+      expect(report.evaluation.exitCode).toBe(2);
+      expect(report.results.find((u) => u.unit === FIRST)).toMatchObject({ outcome: 'error', detail: expect.stringMatching(new RegExp(`^${why}`)) as string });
+      expect(report.evaluation.errors.map((u) => u.unit)).toEqual(expect.arrayContaining(how === runnerFailed ? [FIRST, 'ios:rendered:run'] : [FIRST]));
+      const text = formatHuman(report);
+      expect(text).toMatch(new RegExp(`^ERROR +ios:rendered:Button/default@izzy,light,ltr,default,en {2}${why}`, 'm'));
+      const json = JSON.parse(JSON.stringify(report)) as typeof report;
+      const [reported, other] = withException ? [json.suppressions, json.findings] : [json.findings, json.suppressions];
+      expect(reported.filter((f) => f.rule === 'ios/a11y-contrast').map((f) => f.render?.element)).toEqual(['staticText:x']);
+      expect(other.filter((f) => f.rule === 'ios/a11y-contrast')).toEqual([]);
+      expect(text).toMatch(withException ? /^SUPPRESS ios\/a11y-contrast .*staticText:x .*test input/m : /^FAIL +ios\/a11y-contrast .*staticText:x {2}test input: low contrast/m);
+      if (withException) expect(json.exceptions).toEqual([expect.objectContaining({ status: 'matched' })]);
+    });
+
+    it('a unit the runner did not report has no finding to except: it stays an error', async () => {
+      const { results } = excepted(await (await setup({ runner: (plan) => { writeReport(plan, plan.units.slice(1).map(ranClean)); return done(0); } })).run());
+      expect([said(results, FIRST), said(results, `${FIRST}#snapshot`)]).toEqual(['error', 'error']);
+    });
+
+    it.each(['ios/snapshot-mismatch', 'ios/snapshot-missing'])('a %s beside it still fails, in the snapshot unit', async (rule) => {
+      const issues = [{ rule: 'ios/a11y-contrast', message: 'test input: low contrast', element: 'staticText:x' }, { rule, message: 'test input', element: 'snapshot' }];
+      const { results } = excepted(await (await setup({ runner: (plan) => { first({ issues })(plan); return done(0); } })).run());
+      expect([said(results, FIRST), said(results, `${FIRST}#snapshot`)]).toEqual(['pass', 'fail']);
+    });
+
+    it('a target size beside it still fails the unit', async () => {
+      const issues = [{ rule: 'ios/a11y-contrast', message: 'test input: low contrast', element: 'staticText:x' }, { rule: 'ios/target-size', message: 'test input', element: 'button:x' }];
+      const { results } = excepted(await (await setup({ runner: (plan) => { first({ issues })(plan); return done(0); } })).run());
+      expect(results.find((u) => u.unit === FIRST)).toMatchObject({ outcome: 'fail', findings: [{ rule: 'ios/target-size' }] });
+    });
+  });
+
+  it('the runner exits 65 after a clean report: no unit passes, each names the exit; a unit the report fails keeps its finding (D01, #173)', async () => {
     const t = await setup({ runner: (plan) => { firstFails(plan); return done(65, '', '** TEST FAILED **'); }, summary: () => done(0, FAILED_SUMMARY) });
     const r = rendered(await t.run());
     expect(r).toHaveLength(54);
     expect(r.filter((u) => u.outcome === 'pass')).toEqual([]);
-    expect(r.filter((u) => u.outcome === 'fail').map((u) => u.unit)).toEqual(['ios:rendered:Button/default@izzy,light,ltr,default,en']);
-    for (const u of r.filter((x) => x.outcome !== 'fail')) expect([u.outcome, u.detail]).toEqual(['error', expect.stringContaining('the runner exited 65')]);
+    expect(r.filter((u) => u.findings.length > 0).map((u) => [u.unit, u.findings.map((f) => f.rule)])).toEqual([['ios:rendered:Button/default@izzy,light,ltr,default,en', ['ios/a11y-contrast']]]);
+    expect(r[0]!.detail).toMatch(/^this unit ran and failed, but the runner exited 65/);
+    for (const u of r) expect([u.outcome, u.detail]).toEqual(['error', expect.stringContaining('the runner exited 65')]);
   });
 
   // GitHub's 3-core machine, 2026-12-23: 416 units said only "the runner exited 70", and what xcodebuild printed was dropped
@@ -480,7 +622,8 @@ describe('runIosRendered', () => {
     expect(r.filter((u) => u.outcome === 'pass')).toEqual([]);
     const [failed, clean, running] = t.plans[0]!.units.map((u) => u.id.slice(0, u.id.lastIndexOf('|run=')));
     const of = (id: string) => r.filter((u) => u.unit === id || u.unit === `${id}#snapshot`);
-    expect(of(failed!).map((u) => u.outcome)).toEqual(['error', 'fail']); // it ran: the audits' pass is not trusted, the failure is
+    expect(of(failed!).map((u) => u.outcome)).toEqual(['error', 'error']); // it ran: the audits' pass is not trusted, and no exception may make the failure one (#173)
+    expect(of(failed!).map((u) => u.findings.map((f) => f.rule))).toEqual([[], ['ios/snapshot-mismatch']]); // the finding is kept
     for (const u of of(clean!)) expect([u.outcome, u.detail]).toEqual(['error', expect.stringMatching(/^this unit ran and passed, but the runner /)]);
     for (const u of of(running!)) expect(u.detail).toMatch(/^the runner stopped during this unit, in launch 1 \(/);
     const others = r.filter((u) => ![failed, clean, running].some((id) => of(id!).includes(u)));
@@ -533,8 +676,8 @@ describe('runIosRendered', () => {
     const all = await t.run();
     const r = rendered(all);
     expect(r).toHaveLength(54);
-    expect(r.filter((u) => u.outcome === 'pass')).toEqual([]);
-    expect(r.filter((u) => u.outcome === 'fail')).toHaveLength(1);
+    expect(r.filter((u) => u.outcome !== 'error')).toEqual([]);
+    expect(r.filter((u) => u.findings.length > 0)).toHaveLength(1); // the unit the report fails keeps its finding
     const run = all.filter((u) => u.unit === 'ios:rendered:run');
     expect(run).toHaveLength(1);
     expect(run[0]!.detail).toMatch(why);
@@ -598,7 +741,7 @@ describe('runIosRendered', () => {
     expect(existsSync(path.join(t.root, PUBLISHED_DIR, 'failed-snapshots'))).toBe(false);
   });
 
-  it('two images that can\'t be published beside a proof failure: both snapshots still fail, one ios:rendered:run says all three (review 2 F03, F13)', async () => {
+  it('two images that can\'t be published beside a proof failure: both snapshots keep their findings, one ios:rendered:run says all three (review 2 F03, F13)', async () => {
     const t = await setup({
       summary: summaryOf((s) => { s.passedTests = 0; s.skippedTests = 1; }),
       runner: (plan) => {
@@ -609,8 +752,8 @@ describe('runIosRendered', () => {
       },
     });
     const r = await t.run();
-    const failed = r.filter((u) => u.outcome === 'fail');
-    expect(failed.map((u) => [u.unit.endsWith('#snapshot'), u.findings[0]!.rule])).toEqual([[true, 'ios/snapshot-mismatch'], [true, 'ios/snapshot-mismatch']]);
+    const failed = r.filter((u) => u.findings.length > 0);
+    expect(failed.map((u) => [u.unit.endsWith('#snapshot'), u.outcome, u.findings[0]!.rule])).toEqual([[true, 'error', 'ios/snapshot-mismatch'], [true, 'error', 'ios/snapshot-mismatch']]);
     const runUnits = r.filter((u) => u.unit === 'ios:rendered:run');
     expect(runUnits).toHaveLength(1);
     expect(runUnits[0]!.detail).toMatch(/does not prove its passes: the result bundle shows no test passed/);
