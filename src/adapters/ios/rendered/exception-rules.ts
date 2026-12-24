@@ -8,7 +8,7 @@ import type { RuleVerdict } from '../../../core/adapter.js';
 // exception may cover it. Apple documents what a type checks, not how it decides, so a finding can be refuted only by
 // evidence of one's own. A type a later iOS adds is reported as `ios/a11y-raw-<n>` and refused: it is named here first.
 const AUDIT_TYPES: ReadonlyMap<string, string> = new Map([
-  ['contrast', 'it failed text whose colours measure 16.1:1, and passed the same text 2 pt higher (#160)'],
+  ['contrast', 'it failed a link whose colours pass, and passed the same link with its text 2 pt higher (#160)'],
   ['element-detection', 'whether something drawn needs an element of its own: decoration does not'],
   ['hit-region', 'whether an area is easy to hit; the 44 pt minimum is the kit\'s own ios/target-size, never excepted'],
   ['sufficient-element-description', 'whether a description says enough, which its place on the screen can settle'],
