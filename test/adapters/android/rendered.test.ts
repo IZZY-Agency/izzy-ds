@@ -2,11 +2,13 @@ import { spawnSync } from 'node:child_process';
 import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import type { AdapterContext } from '../../../src/core/adapter.js';
+import type { Adapter, AdapterContext, RuleVerdict } from '../../../src/core/adapter.js';
 import type { Config } from '../../../src/core/config.js';
 import type { Registry } from '../../../src/core/registry.js';
 import type { CheckScope, Spec } from '../../../src/core/seams.js';
 import type { CheckUnitResult, Tier } from '../../../src/core/types.js';
+import { formatHuman } from '../../../src/check/format.js';
+import { runCheck } from '../../../src/check/run.js';
 import { renderedUnitId } from '../../../src/check/units.js';
 import { ADDITIONAL_OUTPUT } from '../../../src/adapters/android/emulator.js';
 import type { ProcessResult, Runner } from '../../../src/adapters/android/exec.js';
@@ -17,6 +19,9 @@ import { buildRenderMatrix, type MatrixConfig, type RenderMatrix } from '../../.
 import { SOURCE_ONLY_STAGES } from '../../../src/adapters/android/workflow.js';
 import { kitVersion } from '../../../src/lifecycle/package.js';
 import { tempDir } from '../../helpers/temp.js';
+import { testRegistry } from '../../support/fixtures.js';
+import { makeRepo } from '../../support/repo.js';
+import { stubAdapter } from '../../support/stub-adapter.js';
 import { atfTsv } from './atf-fixtures.js';
 import { androidConfig, fixtureSet } from './fixtures.js';
 
@@ -1759,5 +1764,98 @@ describe('runAndroidRendered', () => {
       const out = byId(await runAndroidRendered(ctx(root), { run: f.run, env: CI, runId: 'r1' }));
       expect(out.get(id('Button', 'default', PR_KEY, 'a11y'))).toMatchObject({ outcome: 'error', detail: expect.stringMatching(/2 device folders/) });
     });
+  });
+});
+
+// Issue #173. The core turns a `fail` unit whose findings are all excepted into `pass`, so a unit with another reason not
+// to pass must not be a `fail` by its findings alone. Each case goes through runCheck, with a spec's own exception.
+describe('a rendered finding a spec excepts (#173)', () => {
+  const rules = (rule: string): RuleVerdict => (rule.startsWith('android/a11y.') ? { allowed: true } : { allowed: false, why: 'test input' });
+  const UNIT = id('Button', 'default', PR_KEY, 'a11y');
+  const SHOT = id('Button', 'default', PR_KEY, 'screenshot');
+  // test input: one too small target, as ATF reports it
+  const SMALL: AtfResult = { check: 'TouchTargetSizeCheck', type: 'ERROR', id: 3, element: 'ds.button', elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: false, elementFullSize: null, message: 'test input: 30dp x 30dp' };
+  const UNDONE: AtfResult = { ...SMALL, check: 'TextContrastCheck', type: 'NOT_RUN', id: 9, element: 'class:android.view.View#5', message: 'test input: no capture' };
+  const UNREAD: AtfResult = { ...UNDONE, check: 'WindowNotRead', id: 0, element: 'window 2' };
+  const units = fullUnits('pr');
+  const isIt = (u: Unit) => u.state === 'default' && u.key === PR_KEY;
+  const having = (over: Partial<RenderUnitResult>) => units.map((u) => (isIt(u) ? { ...u, over } : u));
+  /** Both runs whole; the emulator's result of the unit is [over]. */
+  const scene = (over: Partial<RenderUnitResult> = { a11y: [SMALL] }, more: Partial<Scenario> = {}): Scenario => ({ jvm: { units, gallery: galleryOf() }, emu: { units: having(over) }, ...more });
+
+  const entry = (rule: string, elements: string) => [
+    'rendered-exceptions: # test input', '  - platform: android', `    rule: ${rule}`, '    states: [default, disabled]', '    configurations: all', `    elements: ${elements}`,
+    "    reason: 'IZZY (2026-12-24): test input'", '    evidence: [https://example.com/test-input]',
+  ];
+  async function check(s: Scenario, exception: string[] = entry('android/a11y.TouchTargetSizeCheck', 'all'), how: { env?: NodeJS.ProcessEnv; deps?: Partial<Parameters<typeof runAndroidRendered>[1]> } = {}) {
+    const project_ = project();
+    const rendered = await runAndroidRendered(ctx(project_), { run: fakeRunner(project_, s).run, env: how.env ?? CI, runId: 'r1', ...how.deps });
+    const button = readFileSync('test/fixtures/specs/components/button.md', 'utf8').replace(/^states: .*$/m, 'states: [default, disabled]');
+    const root = await makeRepo({
+      '.izzy-ds/config.json': JSON.stringify({
+        version: 1, role: 'both', prefix: 'izzy', sourceLocale: 'en', locales: ['en'], a11yLevel: 'AA', core: { level: 'observe' },
+        platforms: { android: { level: 'strict', source: ['app/**/*.kt'] } }, outputs: ['android'],
+      }),
+      'tokens-dist/registry.json': JSON.stringify(testRegistry(['color.action.primary', 'space.inline.md'])),
+      'specs/components/button.md': button.replace(/^fixtures: /m, [...exception, 'fixtures: '].join('\n')),
+    });
+    const adapter: Adapter = { ...stubAdapter('android', { run: (stage) => (stage === 'rendered' ? rendered : []) }), renderedExceptionRules: rules };
+    const report = await runCheck({ root, tier: 'pr', scope: { all: true }, stages: ['rendered'] }, {
+      readOnly: true, builds: true, host: 'linux', env: {}, deps: { adapters: [adapter], coreChecks: [], compat: { izzyDs: '0.0.0', tools: {} } },
+    });
+    const unit = (u: string) => report.results.find((x) => x.unit === u)!;
+    return { report, unit, text: formatHuman(report), before: byId(rendered) };
+  }
+
+  it('passes when the excepted finding was its only reason to fail', async () => {
+    const { report, unit, before } = await check(scene());
+    expect(before.get(UNIT)!.outcome).toBe('fail');
+    expect(unit(UNIT)).toMatchObject({ outcome: 'pass', findings: [] });
+    expect(report.suppressions.map((f) => [f.rule, f.render?.element])).toEqual([['android/a11y.TouchTargetSizeCheck', 'ds.button']]);
+    expect(report.exceptions).toEqual([expect.objectContaining({ status: 'matched' })]);
+  });
+
+  const twice = (dir: string) => cpSync(path.join(dir, resultFile('Button', 'default', PR_KEY)), path.join(dir, 'results/again.json'));
+  const limits = { ...RUN_LIMITS };
+  // set while the emulator runs: the JVM's files are read by then, and of its own only the plan and a few more
+  const cut = (runDir: string) => { limits.entries = readdirSync(runDir, { recursive: true }).length + 3; };
+  it.each<{ why: string; s: Scenario; says: RegExp; kept: boolean; deps?: Partial<Parameters<typeof runAndroidRendered>[1]> }>([
+    { why: 'a check that could not be done', s: scene({ a11y: [UNDONE, SMALL] }), says: /NOT_RUN for TextContrastCheck 9/, kept: true },
+    { why: 'a window ATF could not read', s: scene({ a11y: [SMALL, UNREAD], a11yCompleted: false }), says: /window 2 could not be read/, kept: true },
+    { why: 'an ATF run that did not complete', s: scene({ a11y: [SMALL], a11yCompleted: false }), says: /ATF did not complete/, kept: true },
+    { why: 'no check run', s: scene({ a11y: [SMALL], a11yChecksRun: 0 }), says: /ATF ran no check/, kept: true },
+    { why: 'a capture that failed after the audit', s: scene({ a11y: [SMALL], error: 'test input: no capture' }), says: /rendering failed: test input/, kept: true },
+    { why: 'a pseudo-locale that was not applied', s: scene({ a11y: [SMALL], pseudoApplied: false }), says: /pseudo-locale ar-XB was not applied/, kept: false },
+    { why: 'an emulator run that failed after it wrote every result', s: scene(undefined, { emuEnds: { code: 1, timedOut: false } }), says: /emulator accessibility run failed.*exited with 1/, kept: false },
+    { why: 'an emulator run that timed out', s: scene(undefined, { emuEnds: { code: null, timedOut: true } }), says: /timed out/, kept: false },
+    { why: 'a JVM run that failed', s: scene(undefined, { jvmExit: 1 }), says: /the JVM render run failed/, kept: false },
+    { why: 'a planned unit without a result', s: scene(undefined, { emu: { units: units.filter((u) => !isIt(u)), planned: units } }), says: /planned it, but this run wrote no result/, kept: false },
+    { why: 'a result nobody planned', s: scene(undefined, { emu: { units: having({ a11y: [SMALL] }), planned: units.filter((u) => !isIt(u)) } }), says: /without planning it/, kept: false },
+    { why: 'a second result file for the unit', s: scene(undefined, { emuExtra: twice }), says: /not where the kit writes this unit's result/, kept: false },
+    { why: 'a run cut by its read budget', s: scene(undefined, { onConnected: cut }), says: /read budget stopped the scan of the emulator run/, kept: false, deps: { limits } },
+  ])('never passes with another reason not to: $why', async ({ s, says, kept, deps }) => {
+    const { report, unit, text, before } = await check(s, undefined, { ...(deps === undefined ? {} : { deps }) });
+    expect(before.get(UNIT)).toMatchObject({ outcome: 'error', detail: expect.stringMatching(new RegExp(says.source, 's')) });
+    expect(unit(UNIT)).toMatchObject({ outcome: 'error', findings: [] });
+    expect(report.evaluation.exitCode).toBe(2);
+    expect(report.suppressions.map((f) => f.rule)).toEqual(kept ? ['android/a11y.TouchTargetSizeCheck'] : []);
+    expect(/^SUPPRESS android\/a11y\.TouchTargetSizeCheck /m.test(text)).toBe(kept);
+  });
+
+  it('a screenshot that differs beside it still fails, in its own unit', async () => {
+    const changed = { screenshot: { path: `shots/Button/default/${PR_KEY}.png`, roborazzi: robo('changed', 2) } };
+    const { unit } = await check(scene(undefined, { jvm: { units: having(changed), gallery: galleryOf() } }));
+    expect([unit(UNIT).outcome, unit(SHOT).outcome, unit(SHOT).findings.map((f) => f.rule)]).toEqual(['pass', 'fail', ['android/screenshot-changed']]);
+  });
+
+  it('another finding beside it still fails the unit', async () => {
+    const { unit } = await check(scene({ a11y: [SMALL, { ...SMALL, check: 'SpeakableTextPresentCheck', id: 4 }] }));
+    expect(unit(UNIT)).toMatchObject({ outcome: 'fail', findings: [{ rule: 'android/a11y.SpeakableTextPresentCheck' }] });
+  });
+
+  it('on a developer\'s machine the unit stays not run, whatever the JVM found', async () => {
+    const { unit, report } = await check({ jvm: { units: having({ a11y: [SMALL] }), gallery: galleryOf() } }, undefined, { env: LOCAL });
+    expect(unit(UNIT)).toMatchObject({ outcome: 'not-run', requires: 'ci-environment' });
+    expect(report.suppressions).toEqual([]);
   });
 });
