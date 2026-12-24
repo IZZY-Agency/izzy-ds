@@ -23,6 +23,7 @@ import type { CheckUnitResult } from '../../../core/types.js';
 import { withHint } from '../../../check/hints.js';
 import { SPEC_NAME } from '../../../spec/parse.js';
 import { buildFailure } from '../catalog/gate.js';
+import { cliCommand } from '../../../lifecycle/package.js';
 import type { IosDeps } from '../deps.js';
 import type { ExecResult } from '../exec.js';
 import { cleanResults, failureText, ownOf, type Own } from '../tool-output.js';
@@ -535,7 +536,7 @@ async function onDevice(
   let results = got.unreadable !== null
     ? all(got.runnerFailed === null ? got.unreadable : `${got.unreadable} (${got.runnerFailed})`)
     : reportToResults(i.plan.map((p) => p.unit), got.report, got.crash, {
-      compare: i.compare, record: i.record, xcode: i.xcode, simulator: options.simulator,
+      compare: i.compare, record: i.record, xcode: i.xcode, simulator: options.simulator, cli: await cliCommand(root, ctx.config.packageDir),
     });
   // Why no unit's own answer stands alone in this run, or null: the runner failed, or its result bundle proves nothing.
   let unproven: ((outcome: 'pass' | 'fail') => string) | null = null;

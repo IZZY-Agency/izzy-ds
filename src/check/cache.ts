@@ -102,6 +102,7 @@ const finding = z
         config: renderConfig,
         element: z.string().optional(),
         check: z.string().optional(),
+        exceptable: z.union([z.strictObject({ name: z.string() }), z.strictObject({ refused: z.string() })]).optional(),
       })
       .strict()
       .optional(),

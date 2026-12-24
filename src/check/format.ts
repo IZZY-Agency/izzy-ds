@@ -4,6 +4,7 @@ import type { Finding, Platform } from '../core/types.js';
 import type { FingerprintedFinding } from './baseline.js';
 import { PLATFORM_ORDER } from './prepare.js';
 import type { CheckReport } from './report.js';
+import { exceptionNameNote } from './rendered-exceptions.js';
 
 /** The first 12 hex characters of a 'sha256:<hex>' id: what `--accept` takes and the human report prints. */
 export function shortId(id: string): string {
@@ -45,8 +46,10 @@ function rawLocation(f: Finding): string {
   return f.line !== undefined ? `${f.file}:${f.line}` : f.file;
 }
 
-const findingLine = (t: string, f: Finding, text: Text): string =>
-  `${tag(t)}${escapeControls(f.rule)}  ${location(f)}  ${text(escapeControls(f.message))}  [${shortId((f as FingerprintedFinding).id)}]`;
+const findingLine = (t: string, f: Finding, text: Text): string => {
+  const note = exceptionNameNote(f); // how, or why not, a spec's exception can name the element, when the line's name isn't it
+  return `${tag(t)}${escapeControls(f.rule)}  ${location(f)}  ${text(escapeControls(f.message))}${note === undefined ? '' : `  (${text(escapeControls(note))})`}  [${shortId((f as FingerprintedFinding).id)}]`;
+};
 
 /**
  * What the run was asked for that the report doesn't record: `platforms` as passed to runCheck ([] = core only). `text`

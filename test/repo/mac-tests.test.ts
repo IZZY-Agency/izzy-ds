@@ -107,6 +107,7 @@ const NAMES_THE_PLATFORM: Record<string, string[]> = {
     'test/adapters/web/rendered-runs.slow.test.ts',
     'test/helpers/processes.ts',
     'test/lifecycle/init-web.e2e.slow.test.ts',
+    'test/check/rendered-exceptions-names.test.ts',
     'test/lifecycle/trust.test.ts',
   ],
   'picks what a tool\'s flag or a download\'s folder is called on this system, and runs on each': [
