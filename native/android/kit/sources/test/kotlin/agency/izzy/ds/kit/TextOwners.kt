@@ -100,8 +100,9 @@ internal fun bare(words: String) = words.filterNot { it.isWhitespace() }.lowerca
  * What a run of text belongs to. [element]: the one that says it, or the one that hides it ([hidden]); `null` when none
  * is known, and then nothing of the elements around it is taken for its own. [from]: where the run begins in the element's
  * text. [unsure]: two elements could be its own and differ, or a disabled one lies there that does not say these words.
+ * [places]: every element, and place in its text, that could be the run's: its size and weight are known where all agree.
  */
-internal class Owner(val element: Element?, val from: Int?, val hidden: Boolean = false, val unsure: Boolean = false)
+internal class Owner(val element: Element?, val from: Int?, val hidden: Boolean = false, val unsure: Boolean = false, val places: List<Pair<Element, Int>> = if (element == null || from == null) emptyList() else listOf(element to from))
 
 /** The elements of the window [root], from the back to the front. */
 internal fun elementsOf(root: View): List<Element> {
@@ -177,7 +178,7 @@ internal fun List<Element>.ownerOf(run: Run, dx: Float, dy: Float, sameName: (El
         val own = placed.filter { it.third <= nearest + 0.5f }
         val first = own.first()
         val alike = own.all { it.first === first.first || (it.first.inactive == first.first.inactive && sameName(it.first, first.first)) }
-        return Owner(first.first, own.map { it.second }.distinct().singleOrNull(), unsure = !alike)
+        return Owner(first.first, own.map { it.second }.distinct().singleOrNull(), unsure = !alike, places = own.map { it.first to it.second })
     }
     val fields = filter { e -> e.editable && e.box.contains(x, y) && e.laid?.text?.contains(run.text.trim()) == true }
     if (fields.isNotEmpty()) {

@@ -22,6 +22,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicText
@@ -34,8 +35,10 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
@@ -70,6 +73,7 @@ import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.BaselineShift
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -285,6 +289,22 @@ class TextContrastTest {
         picture.eraseColor(android.graphics.Color.WHITE) // the text is gone from it
         against(picture).let { c -> assertEquals(emptyList<MeasuredText>() to listOf("drawn-differently"), c.texts to c.notVerified.map { it.reason }) }
         files.delete()
+    }
+
+    // -- the second review's inputs (#210)
+
+    /** Two labels at one place, as one gives way to the other in an animation: neither lends the other its weight or size. */
+    @Test
+    fun labelsAtOnePlaceDoNotLendEachOtherTheirWeight() {
+        val c = measure {
+            Box {
+                for (weight in listOf(FontWeight.Bold, FontWeight.Normal)) BasicText("Save", style = TextStyle(color = Color(0xFF777777), fontSize = 20.sp, fontWeight = weight))
+            }
+        }
+        assertTrue("$c", c.texts.isNotEmpty())
+        assertEquals(c.texts.map { Triple(it.text, false, false) }, c.texts.map { Triple(it.text, it.bold, it.weightKnown) })
+        val same = measure { Box { repeat(2) { BasicText("Save", style = TextStyle(color = Color(0xFF777777), fontSize = 20.sp, fontWeight = FontWeight.Bold)) } } }
+        assertTrue("two that agree keep their weight: $same", same.texts.isNotEmpty() && same.texts.all { it.bold && it.weightKnown })
     }
 
     // -- the names an exception may call a text by

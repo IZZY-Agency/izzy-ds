@@ -397,13 +397,14 @@ internal class DrawnText private constructor(
         private fun found(run: Run, index: Int, place: Rect, elements: List<Element>): Found {
             val root = windows[index]
             val owner = if (run.problem in WHERE_UNKNOWN) Owner(null, null) else elements.ownerOf(run, place.left.toFloat(), place.top.toFloat()) { a, b -> nameOf(a, false) == nameOf(b, false) }
-            val laid = owner.element?.laid
-            val letters = owner.from?.let { from -> run.text.indices.filter { !run.text[it].isWhitespace() }.map { from + it } }.orEmpty()
+            val letters = run.text.indices.filter { !run.text[it].isWhitespace() }
+            // of each place in a layout that could be the run's: what its letters have there, null when that is not known
+            fun <T : Comparable<T>> least(of: LaidText.(Int) -> T?): List<T?> = owner.places.map { (e, from) -> letters.map { i -> e.laid?.of(from + i) }.let { all -> if (null in all) null else all.filterNotNull().minOrNull() } }
             val metrics = root.resources.displayMetrics
             return Found(
                 run, index + 1, owner, owner.element?.let { nameOf(it, owner.hidden) }, owner.element?.inactive == true,
-                declaredSp(run, metrics, root.resources.configuration.fontScale, if (laid == null) null else letters.map { laid.sp(it, run.textSize) }.let { all -> if (null in all) null else all.filterNotNull().minOrNull() }),
-                if (laid == null) null else letters.map { laid.weight(it) }.let { all -> if (null in all) null else all.filterNotNull().minOrNull() },
+                declaredSp(run, metrics, root.resources.configuration.fontScale, least { sp(it, run.textSize) }.let { all -> if (null in all) null else all.filterNotNull().minOrNull() }),
+                least { weight(it) }.distinct().singleOrNull(),
                 ceil(metrics.density).toInt() + 1,
             ).also { if (it.problem == null && owner.unsure) it.problem = NotMeasured.OWNER }
         }
