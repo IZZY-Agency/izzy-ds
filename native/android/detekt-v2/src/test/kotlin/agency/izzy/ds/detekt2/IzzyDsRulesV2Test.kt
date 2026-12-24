@@ -71,6 +71,32 @@ class IzzyDsRulesV2Test {
     }
 
     @Test
+    fun `DsTokenUse accepts a system inset beside a token and a shape built from tokens (issues 176 and 165)`() {
+        val rule = DsTokenUse(TestConfig("registrySymbols" to listOf("DsSpace.stackXl", "DsRadius.control")))
+        // test input: the padding of issue 176 and the shapes of issue 165, then an unknown value in each
+        val accepted = """
+            @Composable fun A(bars: PaddingValues) {
+                LazyColumn(contentPadding = PaddingValues(top = bars.calculateTopPadding() + DsSpace.stackXl)) {}
+                Box(Modifier.padding(WindowInsets.systemBars.asPaddingValues().calculateTopPadding() + DsSpace.stackXl))
+                Card(shape = AbsoluteRoundedCornerShape(DsRadius.control)) {}
+                Card(shape = GenericShape { size, _ -> lineTo(size.width, 0f) }) {}
+            }
+        """.trimIndent()
+        val reported = """
+            @Composable fun A(bars: PaddingValues) {
+                LazyColumn(contentPadding = PaddingValues(top = bars.calculateTopPadding() + brandGap())) {}
+                Card(shape = AbsoluteRoundedCornerShape(brandRadius())) {}
+            }
+        """.trimIndent()
+
+        assertEquals(emptyList(), rule.lint(accepted))
+        val found = rule.lint(reported).map { it.message }
+        assertEquals(2, found.size, found.toString())
+        assertTrue(found[0].contains("Use a registry token for 'top' (found 'brandGap()')"), found[0])
+        assertTrue(found[1].contains("Use a registry token for 'shape' (found 'brandRadius()')"), found[1])
+    }
+
+    @Test
     fun `DsHardcodedText and DsUnparsableSource report through the wrapper`() {
         assertEquals(1, DsHardcodedText(Config.empty).lint("fun A() { Text(\"Hello\") } // test input").size)
         assertEquals(1, DsUnparsableSource(Config.empty).lint("fun a( { // test input", compile = false).size)
