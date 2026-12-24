@@ -377,7 +377,7 @@ describe('the skill folder', () => {
 
   it("the Compose playbook says how to get a failed CI run's pictures, how to make goldens of them, and what the workflow's cache is", () => {
     const text = read('playbooks/new-component.md');
-    const step = (parse(renderAndroidWorkflow('npm', '.', true)) as { jobs: { android: { steps: { name?: string; with?: { name?: string; 'cache-provider'?: string } }[] } } }).jobs.android.steps;
+    const step = (parse(renderAndroidWorkflow('npm', '.', true)) as { jobs: { android: { steps: { name?: string; uses?: string; with?: { name?: string; 'cache-provider'?: string } }[] } } }).jobs.android.steps;
     const artifact = step.find((s) => s.name?.startsWith('Upload'))!.with!.name!;
     // the names are the workflow's and the rendered stage's own
     expect(artifact).toContain('${{ github.run_attempt }}');
@@ -389,6 +389,8 @@ describe('the skill folder', () => {
     expect(readFileSync(path.resolve(import.meta.dirname, '../../native/android/kit/src/main/kotlin/agency/izzy/ds/gradle/IzzyDsAndroidPlugin.kt'), 'utf8')).toContain('screenshotsDir.convention(project.layout.projectDirectory.dir("src/test/screenshots"))');
     expect(text).toMatch(/`cache-provider: basic`[^.]*\. Without that line [^.]*under Gradle's terms of use/);
     expect(step.some((s) => s.with?.['cache-provider'] === 'basic')).toBe(true);
+    expect(text).toMatch(/A second step, `actions\/cache`, keeps [^.]*Robolectric[^.]*`tools fetch android`; it saves them only when the job passed/);
+    expect(step.filter((s) => s.uses?.startsWith('actions/cache@'))).toHaveLength(1);
   });
   // What done means in a Compose app (Plan 6 Task 24): a plain `check` runs the rendered checks on the JVM on a developer's
   // machine, reported as CI-only, and in CI they judge, on the JVM and on an emulator, where a screenshot without its
