@@ -11,7 +11,7 @@ import { renderedUnitId } from '../../../src/check/units.js';
 import { ADDITIONAL_OUTPUT } from '../../../src/adapters/android/emulator.js';
 import type { ProcessResult, Runner } from '../../../src/adapters/android/exec.js';
 import { androidOptionsSchema, androidOutputOptionsSchema, type AndroidOptions } from '../../../src/adapters/android/options.js';
-import { RUN_ID, RUN_LIMITS, resultFile, type AtfResult, type RenderUnitResult } from '../../../src/adapters/android/render-results.js';
+import { RUN_ID, RUN_LIMITS, resultFile, type AtfResult, type RenderUnitResult, type TextContrast } from '../../../src/adapters/android/render-results.js';
 import { BUDGET_UNIT, EMULATOR_UNIT, JVM_UNIT, MATRIX_UNIT, PUBLISHED_DIR, RENDERED_CACHE, RUN_FOLDER_UNIT, newRunId, runAndroidRendered } from '../../../src/adapters/android/rendered.js';
 import { buildRenderMatrix, type MatrixConfig, type RenderMatrix } from '../../../src/adapters/android/tokens/matrix.js';
 import { SOURCE_ONLY_STAGES } from '../../../src/adapters/android/workflow.js';
@@ -64,6 +64,12 @@ const PNG = readFileSync(path.join(import.meta.dirname, '../../fixtures/android/
 // where the tests keep goldens, relative to the module folder `app` (test input; Roborazzi reports module-relative paths)
 const goldenOf = (u: Unit) => `src/test/screenshots/${u.component}.${u.state}.${u.key}.png`;
 
+// test input: a measurement of one text with enough contrast
+const MEASURED: TextContrast = {
+  texts: [{ text: 'Save', element: 'Button at 10,20 (80x40 px)', window: 1, inactive: false, sizeSp: 16, bold: false, weightKnown: true, foreground: '#000000', background: '#ffffff', ratio: 21 }],
+  notVerified: [], strayPixels: 0,
+};
+
 function writeRun(root: string, dir: string, run: string, engine: 'jvm' | 'emulator', units: Unit[], planned: Unit[] | undefined, gallery?: [string, string][], moduleDir = 'app') {
   const p = planned ?? units;
   writeJson(path.join(dir, 'planned-0001.json'), { version: 1, run, engine, planned: p.map((u) => ({ component: u.component, state: u.state, matrixKey: u.key })) });
@@ -79,7 +85,7 @@ function writeRun(root: string, dir: string, run: string, engine: 'jvm' | 'emula
     const result: RenderUnitResult = {
       version: 1, run, engine, component: u.component, state: u.state, matrixKey: u.key,
       screenshot: { path: shot, roborazzi: engine === 'jvm' ? robo('unchanged', null, { golden: goldenOf(u), actual: goldenOf(u).replace(/\.png$/, '_actual.png'), compare: goldenOf(u).replace(/\.png$/, '_compare.png') }) : null },
-      a11y: [], a11yCompleted: true, a11yChecksRun: 12, pseudoApplied: PSEUDO.has(u.key.split('.')[4]!) ? true : null, error: null,
+      a11y: [], a11yCompleted: true, a11yChecksRun: 12, textContrast: engine === 'jvm' ? MEASURED : null, pseudoApplied: PSEUDO.has(u.key.split('.')[4]!) ? true : null, error: null,
       ...u.over,
     };
     writeJson(path.join(dir, resultFile(u.component, u.state, u.key)), result);
@@ -172,7 +178,7 @@ function ctx(root: string, over: { tier?: Tier; scope?: CheckScope; specs?: Spec
 const CI = { CI: 'true' };
 const LOCAL = {};
 const byId = (units: CheckUnitResult[]) => new Map(units.map((u) => [u.unit, u]));
-const id = (c: string, s: string, key: string, check: 'screenshot' | 'a11y') => renderedUnitId('android', c, s, cfg(MATRIX, key).config, check);
+const id = (c: string, s: string, key: string, check: 'screenshot' | 'a11y' | 'contrast') => renderedUnitId('android', c, s, cfg(MATRIX, key).config, check);
 const PR_KEY = 'izzy.dark.rtl.largest.ar-XB';
 
 /** Every unit Button's states need over the selected configs (all jvm-engine with the default PSEUDO_LOCALE_ENGINE). */
@@ -272,8 +278,61 @@ describe('runAndroidRendered', () => {
     const shot = renderedUnitId('android', 'Button', 'disabled', { brand: 'izzy', appearance: 'dark', direction: 'rtl', textSize: 'largest', locale: 'ar-XB' }, 'screenshot');
     expect(out.get(shot)).toMatchObject({ outcome: 'pass', requires: 'ci-environment', scope: 'android', stage: 'rendered' });
     expect(out.get(shot.replace(/#screenshot$/, '#a11y'))).toMatchObject({ outcome: 'pass', requires: 'ci-environment' });
-    expect(out.size).toBe(units.length * 2);
+    expect(out.size).toBe(units.length * 3);
     expect([...out.values()].every((u) => u.outcome === 'pass')).toBe(true);
+  });
+
+  describe('the contrast unit (issue #167)', () => {
+    const weak: TextContrast = { ...MEASURED, texts: [{ ...MEASURED.texts[0]!, foreground: '#777777', ratio: 4.478 }] };
+    const run = async (over: Partial<RenderUnitResult>, env: NodeJS.ProcessEnv, more: Partial<Scenario> = {}, opts: Parameters<typeof ctx>[1] = {}) => {
+      const root = project();
+      const units = fullUnits('pr').map((u) => (u.key === PR_KEY && u.state === 'disabled' ? { ...u, over } : u));
+      const f = fakeRunner(root, { jvm: { units, gallery: galleryOf() }, emu: { units: fullUnits('pr') }, ...more });
+      const out = byId(await runAndroidRendered(ctx(root, opts), { run: f.run, env, runId: 'r1' }));
+      return { out, unit: out.get(id('Button', 'disabled', PR_KEY, 'contrast'))! };
+    };
+
+    it.each([['in CI', CI], ['on a developer\'s machine', LOCAL]])('weak text is a finding %s, and fine text passes', async (_where, env) => {
+      const { out, unit } = await run({ textContrast: weak }, env);
+      expect(unit).toMatchObject({ outcome: 'fail', findings: [{ rule: 'android/text-contrast', render: { component: 'Button', state: 'disabled', check: 'contrast' } }] });
+      expect(unit).not.toHaveProperty('requires'); // it runs faithfully anywhere
+      expect([...out.values()].filter((u) => u.unit.endsWith('#contrast') && u.outcome === 'pass')).toHaveLength(fullUnits('pr').length - 1);
+    });
+
+    it("the project's a11yLevel decides the thresholds", async () => {
+      const level = (a11yLevel: 'AA' | 'AAA') => run({ textContrast: { ...weak, texts: [{ ...weak.texts[0]!, ratio: 5 }] } }, CI, {}, { config: { ...androidConfig(), a11yLevel } });
+      expect((await level('AA')).unit.outcome).toBe('pass');
+      expect((await level('AAA')).unit.findings[0]!.message).toContain('needs 7:1 (WCAG 2.2 AAA)');
+    });
+
+    it.each([['in CI', CI], ['on a developer\'s machine', LOCAL]])('%s nothing unmeasured passes: an older kit, null, stray pixels, a render error, a missing result', async (_where, env) => {
+      const older = (await run({ textContrast: undefined }, env)).unit; // JSON.stringify leaves the key out, as an older kit does
+      expect(older).toMatchObject({ outcome: 'not-run', detail: expect.stringContaining(`run npx izzy-ds@${kitVersion()} update`) });
+      expect(older).not.toHaveProperty('requires');
+      expect((await run({ textContrast: null }, env)).unit.outcome).toBe('error');
+      expect((await run({ textContrast: { ...MEASURED, strayPixels: 1 } }, env)).unit.outcome).toBe('error');
+      expect((await run({ error: 'test input: it threw' }, env)).unit).toMatchObject({ outcome: 'error', detail: expect.stringContaining('test input: it threw') });
+      const all = fullUnits('pr');
+      const lost = await run({}, env, { jvm: { units: all.filter((u) => u.key !== PR_KEY), planned: all, gallery: galleryOf() } });
+      expect(lost.unit).toMatchObject({ outcome: 'error', detail: expect.stringContaining('wrote no result for it') });
+      expect((await run({}, env, { jvmExit: 1 })).unit).toMatchObject({ outcome: 'error', detail: expect.stringContaining('the JVM render run failed') });
+    });
+
+    it('a state without a preview is the same gap as its screenshot', async () => {
+      const units = fullUnits('pr').filter((u) => u.state !== 'disabled');
+      const { out, unit } = await run({}, CI, { jvm: { units, gallery: galleryOf() }, emu: { units: fullUnits('pr') } });
+      expect(unit).toMatchObject({ outcome: 'not-run', detail: out.get(id('Button', 'disabled', PR_KEY, 'screenshot'))!.detail });
+    });
+
+    it('a configuration drawn only on the emulator is not verified, and says why', async () => {
+      const root = project({ matrix: { ...MATRIX, configs: MATRIX.configs.map((c) => (c.key === PR_KEY ? { ...c, screenshotEngine: 'emulator' as const } : c)) } });
+      for (const env of [CI, LOCAL]) {
+        const f = fakeRunner(root, { jvm: { units: fullUnits('pr').filter((u) => u.key !== PR_KEY), gallery: galleryOf() }, emu: { units: fullUnits('pr') } });
+        const u = byId(await runAndroidRendered(ctx(root), { run: f.run, env, runId: 'r1' })).get(id('Button', 'disabled', PR_KEY, 'contrast'));
+        expect(u).toMatchObject({ outcome: 'not-run', findings: [], detail: expect.stringContaining('is drawn only on the emulator') });
+        expect(u).not.toHaveProperty('requires');
+      }
+    });
   });
 
   it('a physical device at API 35: the emulator units are not-run with why, and the JVM units still answer (R10)', async () => {
@@ -337,7 +396,7 @@ describe('runAndroidRendered', () => {
     const out = byId(await runAndroidRendered(ctx(root), { run: f.run, env: CI, runId: 'r1', limits }));
     expect(out.get(BUDGET_UNIT)).toMatchObject({ outcome: 'error', detail: expect.stringMatching(new RegExp(`more than ${units.length} files and folders`)) });
     expect([...out.values()].some((u) => u.outcome === 'error' && u.unit !== BUDGET_UNIT)).toBe(true);
-    expect([...out.values()].filter((u) => u.outcome === 'pass').length).toBeLessThan(units.length * 2);
+    expect([...out.values()].filter((u) => u.outcome === 'pass').length).toBeLessThan(units.length * 3);
   });
 
   describe('a scan the budget cut short passes nothing; a complete one keeps its answers (Q06)', () => {
@@ -363,8 +422,24 @@ describe('runAndroidRendered', () => {
       const f = fakeRunner(root, { jvm: { units, gallery: galleryOf() }, emu: { units }, emuExtra });
       const out = await runAndroidRendered(ctx(root), { run: f.run, env: CI, runId: 'r1', limits });
       expect(out.find((u) => u.unit === BUDGET_UNIT)).toMatchObject({ outcome: 'error' });
-      expect(out.filter((u) => u.outcome === 'pass')).toEqual([]);
+      // the contrast units answer from the JVM run's results, whose scan was complete
+      expect(out.filter((u) => u.outcome === 'pass' && !u.unit.endsWith('#contrast'))).toEqual([]);
       expect(byId(out).get(id('Button', 'disabled', PR_KEY, 'a11y'))).toMatchObject({ outcome: 'error', detail: expect.stringMatching(/read budget stopped the scan of the emulator run/) });
+    });
+
+    it('the cap stops the scan of the JVM run: no contrast unit passes', async () => {
+      const root = project();
+      const units = fullUnits('pr');
+      const limits = { ...RUN_LIMITS };
+      const extra = (dir: string) => {
+        duplicate(dir);
+        limits.bytes = jsonBytes(dir) - 1;
+      };
+      const f = fakeRunner(root, { jvm: { units, gallery: galleryOf(), extra } });
+      const out = await runAndroidRendered(ctx(root), { run: f.run, env: LOCAL, runId: 'r1', limits });
+      const contrast = out.filter((u) => u.unit.endsWith('#contrast'));
+      expect(contrast).toHaveLength(units.length);
+      for (const u of contrast) expect(u.outcome).toBe('error');
     });
 
     it('both scans complete and only later screenshot reads run out: the a11y units keep their pass', async () => {
@@ -939,7 +1014,7 @@ describe('runAndroidRendered', () => {
     const root = project();
     const f = fakeRunner(root, { jvmExit: 1 });
     const out = await runAndroidRendered(ctx(root), { run: f.run, env: LOCAL, runId: 'r1' });
-    expect(out.length).toBe(fullUnits('pr').length * 2);
+    expect(out.length).toBe(fullUnits('pr').length * 3);
     expect(out.every((u) => u.outcome === 'error')).toBe(true);
     expect(out[0]!.detail).toMatch(/exited with 1/);
     expect(out[0]!.detail).toMatch(/line 59/);
@@ -1043,7 +1118,7 @@ describe('runAndroidRendered', () => {
     const units = fullUnits('nightly');
     const f = fakeRunner(root, { jvm: { units, gallery: galleryOf() }, emu: { units } });
     const out = await runAndroidRendered(ctx(root, { tier: 'nightly' }), { run: f.run, env: CI, runId: 'r1' });
-    expect(out.length).toBe(42 * 2 * 2);
+    expect(out.length).toBe(42 * 2 * 3);
     expect(out.some((u) => u.unit.includes('@beta,high-contrast,'))).toBe(true);
     expect(out.every((u) => u.outcome === 'pass')).toBe(true);
   });
@@ -1078,15 +1153,16 @@ describe('runAndroidRendered', () => {
     const f = fakeRunner(root, { jvm: { units, gallery: galleryOf() } });
     const config = { ...androidConfig(), role: 'consumer' } as Config;
     const out = await runAndroidRendered(ctx(root, { config }), { run: f.run, env: LOCAL, runId: 'r1' });
-    expect(out.length).toBe(units.length * 2);
-    expect(out.every((u) => u.outcome === 'not-run' && u.requires === 'ci-environment')).toBe(true);
+    expect(out.length).toBe(units.length * 3);
+    expect(out.filter((u) => !u.unit.endsWith('#contrast')).every((u) => u.outcome === 'not-run' && u.requires === 'ci-environment')).toBe(true);
+    expect(out.filter((u) => u.unit.endsWith('#contrast')).every((u) => u.outcome === 'pass')).toBe(true); // it is judged outside CI too
   });
 
   it('no gallery: every unit is not-run without requires, and nothing runs', async () => {
     const root = project({ gallery: false });
     const f = fakeRunner(root, {});
     const out = await runAndroidRendered(ctx(root), { run: f.run, env: CI, runId: 'r1' });
-    expect(out.length).toBe(fullUnits('pr').length * 2);
+    expect(out.length).toBe(fullUnits('pr').length * 3);
     expect(out.every((u) => u.outcome === 'not-run' && u.requires === undefined && /apply the agency\.izzy\.ds\.android plugin/.test(u.detail ?? ''))).toBe(true);
     expect(f.calls).toEqual([]);
   });
@@ -1198,7 +1274,7 @@ describe('runAndroidRendered', () => {
     const f = fakeRunner(root, {});
     const out = await runAndroidRendered(ctx(root), { run: f.run, env: CI, platform: 'win32', runId: 'r1' });
     expect(f.calls).toEqual([]); // not even adb
-    expect(out.length).toBe(fullUnits('pr').length * 2);
+    expect(out.length).toBe(fullUnits('pr').length * 3);
     for (const u of out) {
       expect(u).toMatchObject({ outcome: 'error', requires: 'ci-environment' });
       expect(u.detail).toContain('the Android checks that run Gradle do not run on Windows in this version');
@@ -1341,7 +1417,7 @@ describe('runAndroidRendered', () => {
           return { stdout: '', stderr: '', ...failed };
         };
         const out = await runAndroidRendered(ctx(root), { run, env: LOCAL });
-        expect(out.length).toBe(fullUnits('pr').length * 2); // no extra unit about files it did not believe
+        expect(out.length).toBe(fullUnits('pr').length * 3); // no extra unit about files it did not believe
         expect(out.every((u) => u.outcome === 'error' && /the JVM render run failed/.test(u.detail ?? ''))).toBe(true);
         expect(existsSync(dir)).toBe(false);
       }
@@ -1486,7 +1562,7 @@ describe('runAndroidRendered', () => {
         const out = await runAndroidRendered(ctx(root, { specs }), { run: f.run, env: CI, runId: 'r1' });
         expect(f.calls.map((c) => c.args.find((a) => a.includes(':'))?.split(':').pop())).toEqual(['compareRoborazziDebug']);
         expect(out.filter((u) => u.outcome === 'error')).toEqual([]);
-        expect(out.filter((u) => u.outcome === 'pass')).toHaveLength(units.length);
+        expect(out.filter((u) => u.outcome === 'pass')).toHaveLength(units.length * 2); // the JVM's: screenshot and contrast
       }
     });
 

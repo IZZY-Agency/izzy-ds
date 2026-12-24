@@ -55,7 +55,7 @@ export async function loadContrastPairs(root: string): Promise<ContrastPair[] | 
 }
 
 // Floored to 2 dp (the epsilon absorbs binary noise), but a failing ratio never prints as the threshold itself.
-const floor2 = (n: number, need: number): string => {
+export const floor2 = (n: number, need: number): string => {
   const printed = Math.floor(n * 100 + 1e-9) / 100;
   return (printed >= need ? need - 0.01 : printed).toFixed(2);
 };

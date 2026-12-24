@@ -175,6 +175,13 @@ describe('formatHuman', () => {
     expect(out.filter((l) => !l.startsWith('ADVICE'))).toEqual(lines(formatHuman(REPORT)));
   });
 
+  it("prints a failing unit's advice beside its findings, and none of an error or a not-run unit, whose detail is printed", () => {
+    // test input: made-up units and advice
+    const unit = (name: string, outcome: CheckUnitResult['outcome']): CheckUnitResult => ({ unit: `android:rendered:${name}#contrast`, scope: 'android', stage: 'rendered', outcome, findings: [], advice: `look at ${name}` });
+    const report: CheckReport = { ...REPORT, results: [...REPORT.results, unit('a', 'fail'), unit('b', 'error'), unit('c', 'not-run')] };
+    expect(lines(formatHuman(report)).filter((l) => l.startsWith('ADVICE'))).toEqual(['ADVICE   android:rendered:a#contrast  look at a']);
+  });
+
   // pinned2: `text` (check's printedTexts rewrite) reaches every finding message and unit detail; a gap's reason is the
   // developer's own config text and is printed as written, even when it names izzy-ds in a stored form
   it('rewrites messages and details through `text`, and prints a gap reason as written', () => {

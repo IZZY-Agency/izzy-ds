@@ -1,0 +1,130 @@
+// The judge of the Android `contrast` unit (issue #167). The kit measures each text as it is drawn (its
+// TextContrastMeasure.kt) and writes the numbers into the JVM run's results (render-results.ts, TextContrast); the
+// thresholds and the words are here.
+import { withHint } from '../../check/hints.js';
+import type { CheckUnitResult, Finding, RenderConfig } from '../../core/types.js';
+import { THRESHOLDS, floor2 } from '../../tokens/contrast.js';
+import type { MeasuredText, RenderUnitResult, TextContrast } from './render-results.js';
+
+export const TEXT_CONTRAST_RULE = 'android/text-contrast';
+
+/**
+ * WCAG 2.2, "large scale (text)": "with at least 18 point or 14 point bold", which Understanding 1.4.3 gives as
+ * "approximately 18.5px and 24px". An sp is taken as a CSS pixel. The size is the declared one: "Font size is the size when
+ * the content is delivered. It does not include resizing that may be done by a user."
+ */
+export const LARGE_SP = 24;
+export const LARGE_BOLD_SP = 18.5;
+
+export type ContrastLevel = keyof typeof THRESHOLDS;
+export interface ContrastUnit {
+  unit: string;
+  component: string;
+  state: string;
+  key: string; // MatrixConfig.key
+  config: RenderConfig;
+}
+
+const isLarge = (t: MeasuredText): boolean => t.sizeSp >= LARGE_SP || (t.bold && t.sizeSp >= LARGE_BOLD_SP);
+
+/** The ratio [t] needs at [level]: the spec stage's own numbers for the token pairs. */
+export const neededRatio = (t: MeasuredText, level: ContrastLevel): number => THRESHOLDS[level][isLarge(t) ? 'large-text' : 'body'];
+
+/**
+ * What a contrast unit answers outside CI, given what it answers in CI. The same: unlike a screenshot, the measurement
+ * needs no pinned image, so weak text fails on a developer's machine too. The one place that decides it.
+ */
+export const outsideCi = (judged: CheckUnitResult): CheckUnitResult => judged;
+
+const MAX_QUOTE = 60;
+const MAX_LISTED = 5;
+const quoted = (s: string): string => {
+  const chars = [...s];
+  return JSON.stringify(chars.length <= MAX_QUOTE ? s : `${chars.slice(0, MAX_QUOTE - 1).join('')}…`);
+};
+const count = (n: number, what: string): string => `${n} ${what}${n === 1 ? '' : 's'}`;
+
+function sizeWords(t: MeasuredText): string {
+  if (isLarge(t)) return `large text of ${t.sizeSp} sp${t.sizeSp < LARGE_SP ? ' bold' : ''}`;
+  // the weight is named only where it would decide
+  const unknown = !t.weightKnown && t.sizeSp >= LARGE_BOLD_SP ? ' (its weight could not be read, so it counts as regular)' : '';
+  return `text of ${t.sizeSp} sp${unknown}`;
+}
+
+function finding(t: MeasuredText, u: ContrastUnit, level: ContrastLevel): Finding {
+  const need = neededRatio(t, level);
+  return {
+    rule: TEXT_CONTRAST_RULE,
+    scope: 'android',
+    stage: 'rendered',
+    message:
+      `${u.component}/${u.state} at ${u.key}: ${quoted(t.text)} in ${t.element} is ${floor2(t.ratio, need)}:1 ` +
+      `(${t.foreground} on ${t.background}); ${sizeWords(t)} needs ${need}:1 (WCAG 2.2 ${level})`,
+    render: { component: u.component, state: u.state, config: u.config, element: t.element, check: 'contrast' },
+  };
+}
+
+// what a team can do, by the kit's reason id (RenderModel.kt, NotMeasured)
+const WHAT_TO_DO: ReadonlyMap<string, string> = new Map([
+  ['no-background', 'put an opaque surface into the preview, behind its content, such as a Surface in the page colour'],
+]);
+const BY_EYE = 'check it by eye';
+
+/** What was not verified, as one sentence: by reason, which texts, and what to do about them. */
+function notVerifiedAdvice(notVerified: TextContrast['notVerified']): { advice?: string } {
+  if (notVerified.length === 0) return {};
+  const groups = new Map<string, TextContrast['notVerified']>();
+  for (const t of notVerified) {
+    const k = JSON.stringify([t.reason, t.detail]);
+    groups.set(k, [...(groups.get(k) ?? []), t]);
+  }
+  const parts = [...groups.values()].map((texts) => {
+    const { reason, detail } = texts[0]!;
+    const named = texts.filter((t) => t.text !== ''); // a measurement that threw has no text to name
+    const more = named.length > MAX_LISTED ? ` and ${named.length - MAX_LISTED} more` : '';
+    const list = named.slice(0, MAX_LISTED).map((t) => `${quoted(t.text)} in ${t.element}`).join(', ');
+    return `${detail}${list === '' ? '' : `: ${list}${more}`} (${WHAT_TO_DO.get(reason) ?? BY_EYE})`;
+  });
+  const whole = notVerified.some((t) => t.text === '');
+  const what = whole ? "this unit's text" : count(notVerified.length, 'text');
+  return { advice: `the contrast of ${what} is not verified: ${parts.join('; ')}` };
+}
+
+function summary(active: readonly MeasuredText[], inactive: number, c: TextContrast, level: ContrastLevel): string {
+  const parts: string[] = [];
+  if (active.length > 0) {
+    const lowest = active.reduce((a, b) => (b.ratio < a.ratio ? b : a));
+    parts.push(`${count(active.length, 'text')} measured, the lowest contrast is ${floor2(lowest.ratio, lowest.ratio < neededRatio(lowest, level) ? neededRatio(lowest, level) : Infinity)}:1`);
+  } else if (c.notVerified.length > 0) parts.push('no text measured');
+  else if (inactive === 0) parts.push('no text is drawn');
+  if (inactive > 0) parts.push(`${count(inactive, 'text')} of an inactive control not judged (WCAG 1.4.3)`);
+  return parts.join('; ');
+}
+
+/** The `contrast` unit of [r], a JVM result the stage believes. [update]: the command that updates the installed kit. */
+export function judgeTextContrast(r: RenderUnitResult, u: ContrastUnit, level: ContrastLevel, update: string): CheckUnitResult {
+  const base = { unit: u.unit, scope: 'android' as const, stage: 'rendered' as const, findings: [] };
+  const at = `${u.component}/${u.state} at ${u.key}`;
+  const c = r.textContrast;
+  if (c === undefined) {
+    return { ...base, outcome: 'not-run', detail: `the installed kit does not measure text contrast: the kit in this project is older than this izzy-ds; run ${update}, then check again` };
+  }
+  if (c === null) {
+    return { ...base, outcome: 'error', detail: withHint(`${at}: the JVM run did not measure the text (textContrast is null)`, `run ${update}, then check again`) };
+  }
+  if (c.strayPixels > 0) {
+    return {
+      ...base, outcome: 'error',
+      detail: `${at}: ${count(c.strayPixels, 'pixel')} of text lie where the kit measured no text, so no text of this unit is verified; this is a fault of the kit's measurement: report it to izzy-ds with this preview`,
+    };
+  }
+  const active = c.texts.filter((t) => !t.inactive);
+  const findings = active.filter((t) => t.ratio < neededRatio(t, level)).map((t) => finding(t, u, level));
+  return {
+    ...base,
+    outcome: findings.length > 0 ? 'fail' : 'pass',
+    findings,
+    detail: summary(active, c.texts.length - active.length, c, level),
+    ...notVerifiedAdvice(c.notVerified),
+  };
+}

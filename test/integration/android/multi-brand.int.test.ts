@@ -184,9 +184,13 @@ describe.runIf(process.env['IZZY_DS_ANDROID_INTEGRATION'] === '1')('two brands a
     const keysOf = (check: string) => read.filter((u) => u.check === check).map((u) => u.key.split(',').join('.')).sort();
     expect(keysOf('screenshot')).toEqual([...KEYS].sort());
     expect(keysOf('a11y')).toEqual([...KEYS].sort());
+    // the contrast of the text is measured and judged here as in CI: the kit's numbers reach the unit
+    expect(keysOf('contrast')).toEqual([...KEYS].sort());
+    expect(read.filter((u) => u.check === 'contrast' && (u.outcome !== 'pass' || !/^\d+ texts? measured, the lowest contrast is /.test(u.detail ?? ''))).map((u) => `${u.key}: ${u.outcome}: ${u.detail}`)).toEqual([]);
     // a developer's machine: the local result is told, the verdict waits for CI (no golden is kept for a test input)
     const local = { screenshot: /^local preview: no golden$/, a11y: /^local JVM ATF: no issues/ } as const;
     const wrong = read
+      .filter((u) => u.check !== 'contrast')
       .filter((u) => u.outcome !== 'not-run' || u.requires !== 'ci-environment' || !local[u.check as keyof typeof local].test(u.detail ?? ''))
       .map((u) => `${u.key}#${u.check}: ${u.outcome}: ${u.detail}`);
     expect(wrong).toEqual([]);

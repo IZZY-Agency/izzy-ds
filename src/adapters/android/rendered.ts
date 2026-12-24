@@ -1,8 +1,8 @@
 // The Android rendered stage (Plan 6 Task 9). It asks the project's Gradle build to render each component state in each
 // selected configuration of the render matrix: on the JVM through the kit's preview tester (Roborazzi's compare task;
 // Task 22), and, in CI only, on the booted API 35 emulator through the kit's gallery accessibility test (Task 24). It
-// reads only the files this run wrote (render-results.ts) and turns them into one `screenshot` and one `a11y` unit per
-// (component, state, configuration). Every unit the matrix asks for gets an answer; nothing is ever a pass by default.
+// reads only the files this run wrote (render-results.ts) and turns them into one `screenshot`, one `a11y` and one
+// `contrast` unit (text-contrast.ts) per (component, state, configuration). Every unit the matrix asks for gets an answer; nothing is ever a pass by default.
 import { randomBytes } from 'node:crypto';
 import { lstat, readdir } from 'node:fs/promises';
 import { hostname } from 'node:os';
@@ -42,6 +42,7 @@ import {
   type RenderUnitResult,
   type RunFolderRead,
 } from './render-results.js';
+import { judgeTextContrast, outsideCi } from './text-contrast.js';
 import { RENDER_MATRIX_FILE, loadRenderMatrix } from './tokens/output.js';
 import type { MatrixConfig, RenderMatrix } from './tokens/matrix.js';
 import { CI_RENDERED_SOURCES, KIT_DIR, PREVIEW_TESTER_SOURCE } from './versions.js';
@@ -84,7 +85,8 @@ const BRAND_ARG = /^[A-Za-z0-9_.-]+$/; // one entry of -Pizzyds.brands: no comma
 const PSEUDO_LOCALES = new Set(['en-XA', 'ar-XB']);
 const TAIL_LINES = 40;
 
-type Check = 'screenshot' | 'a11y';
+const CHECKS = ['screenshot', 'a11y', 'contrast'] as const;
+type Check = (typeof CHECKS)[number];
 interface Expected {
   component: string;
   state: string;
@@ -380,7 +382,7 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
   const expectedOfSpecs = new Set(expected.keys());
 
   const allUnits = (make: (e: Expected, check: Check) => CheckUnitResult) =>
-    [...expected.values()].flatMap((e) => (['screenshot', 'a11y'] as const).map((check) => make(e, check)));
+    [...expected.values()].flatMap((e) => CHECKS.map((check) => make(e, check)));
   const id = (e: { component: string; state: string; config: RenderConfig }, check: Check) => renderedUnitId('android', e.component, e.state, e.config, check);
 
   if (!(await kitInstalled(root))) {
@@ -645,7 +647,7 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
       // no preview renders this unit on the JVM: nothing planned, no result, no problem for it
       const unrendered = e.config.screenshotEngine === 'jvm' && !(jvm.planned?.has(key) ?? false) && !jvm.results.has(key) && !jvm.unitProblems.has(key);
       const noPreview = `no @Preview with @DsState("${e.component}","${e.state}") and @DsMatrix${expectedOfSpecs.has(key) ? '' : ` for ${e.config.key}`}`;
-      if (check === 'screenshot' && e.config.screenshotEngine === 'jvm') {
+      if (check !== 'a11y' && e.config.screenshotEngine === 'jvm') {
         if (unrendered) {
           if (plannedEntries.has(entryKey(e.component, e.state))) {
             return err(`the JVM run's plan left out ${e.config.key}, though it rendered this preview in other configurations; update the kit (izzy-ds adopt proposes it)`);
@@ -654,6 +656,11 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
         }
         const r = resultFrom(jvm, 'JVM');
         if (typeof r === 'string') return err(r);
+        if (check === 'contrast') {
+          const where = { unit, component: e.component, state: e.state, key: e.config.key, config: e.config.config };
+          const judged = judgeTextContrast(r, where, config.a11yLevel, `${await cliCommand(root, config.packageDir)} update`);
+          return inCi ? judged : outsideCi(judged);
+        }
         if (r.screenshot === null) return err('the JVM run wrote no screenshot');
         const verdict = r.screenshot.roborazzi;
         if (verdict === null) return err("the JVM run wrote no Roborazzi verdict for the screenshot (the kit's capture result reporter did not run)");
@@ -727,6 +734,8 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
         };
       }
 
+      // the measurement needs the JVM's own drawing
+      if (check === 'contrast') return gap(`text contrast is not verified: ${e.config.key} is drawn only on the emulator, and the kit measures text in its JVM run`);
       // the gallery decides a11y units and emulator-engine screenshots
       if (!inGallery()) return gap(`no gallery entry for ${e.component}/${e.state}`);
       if (!inCi) {
@@ -770,7 +779,7 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
     };
 
     const out: CheckUnitResult[] = [];
-    for (const e of expected.values()) for (const check of ['screenshot', 'a11y'] as const) out.push(await answer(e, check));
+    for (const e of expected.values()) for (const check of CHECKS) out.push(await answer(e, check));
     out.push(...extraUnits.values());
     // A run's own unit: the files it left that izzy-ds does not believe, and its failure when no other unit carries it
     // (screens only, or no gallery entry), so a Gradle run that did not complete is never an error-free result.
