@@ -193,7 +193,7 @@ describe('judgeTextContrast', () => {
 describe("measuredEstimates: the estimates of ATF whose own text the kit measured", () => {
   const low = (elementText: string | null | undefined, over: Partial<AtfResult> = {}): AtfResult => ({
     check: 'TextContrastCheck', type: 'WARNING', id: 11, element: 'class:android.widget.TextView#7', elementOrAncestorNotEnabled: false,
-    elementAgainstScrollableEdge: false, elementFullSize: null, message: 'test input', ...(elementText === undefined ? {} : { elementText }), ...over,
+    elementAgainstScrollableEdge: false, elementFullSize: null, message: 'test input', ...(elementText === undefined ? {} : { elementText, elementTextCount: 1 }), ...over,
   });
   const said = (...elements: TextContrast['elements']): TextContrast => ({ ...texts({}), elements });
   const FILTERS = said({ text: 'Filters', count: 1, measured: 1 });
@@ -207,11 +207,19 @@ describe("measuredEstimates: the estimates of ATF whose own text the kit measure
 
   it('several texts of the same words must all be measured', () => {
     expect(among(said({ text: 'Filters', count: 2, measured: 1 }), low('Filters'))).toEqual([]);
-    expect(among(said({ text: 'Filters', count: 2, measured: 2 }), low('Filters'), low('Filters', { element: 'b' }))).toEqual([0, 1]);
-    // the emulator shows more of them than the kit measured: which one is which is not known
-    expect(among(FILTERS, low('Filters'), low('Filters', { element: 'b' }))).toEqual([]);
+    expect(among(said({ text: 'Filters', count: 2, measured: 2 }), low('Filters', { elementTextCount: 2 }), low('Filters', { element: 'b', elementTextCount: 2 }))).toEqual([0, 1]);
     expect(among(FILTERS, low('Filters'), low('Filters', { id: 12 }))).toEqual([0, 1]); // two results of one element
     expect(among(said({ text: 'Two  lines', count: 1, measured: 1 }, { text: 'Two\nlines', count: 1, measured: 0 }), low('Two lines'))).toEqual([]);
+  });
+
+  it('where the emulator shows more elements with those words than the kit measured, or how many is not known, the estimate stays', () => {
+    // the preview has one good "View details"; the wider gallery shows another card's, and ATF speaks only of that one
+    const one = said({ text: 'View details', count: 1, measured: 1 });
+    expect(among(one, low('View details', { elementTextCount: 2 }))).toEqual([]);
+    expect(among(one, low('View details', { elementTextCount: 1 }))).toEqual([0]);
+    expect(among(said({ text: 'View details', count: 3, measured: 3 }), low('View details', { elementTextCount: 2 }))).toEqual([0]);
+    expect(among(said({ text: 'View details', count: 3, measured: 2 }), low('View details', { elementTextCount: 2 }))).toEqual([]);
+    expect(among(one, low('View details', { elementTextCount: null }), low('View details', { elementTextCount: undefined }))).toEqual([]);
   });
 
   it('white space is one space, and nothing else is overlooked', () => {

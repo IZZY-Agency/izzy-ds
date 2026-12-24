@@ -16,7 +16,8 @@ import java.util.Locale
  * [elementName] the name of the element's own and how many elements have it ([ElementNames]), `null` when it has none, and
  * [elementPlace] which of the elements of its window printed by its resource name it is ([elementPlace]). [elementText] is
  * the element's text on a result of the text contrast check alone, `null` when it has none: izzy-ds looks for it among the
- * texts the kit measured ([TextContrast.elements]).
+ * texts the kit measured ([TextContrast.elements]). [elementTextCount] is how many elements of the windows ATF judged say
+ * that text, counted when it has judged them all ([ElementNames.settled]); `null` when it could not read every window.
  * The id is what tells a `NOT_RUN` that only says "does not apply to this element" from one that says "could not be
  * done"; izzy-ds's judge reads it (`src/adapters/android/atf-not-run.ts`), and reads [elementOrAncestorNotEnabled] to
  * leave text contrast unjudged on an inactive control, and [elementAgainstScrollableEdge] with [elementFullSize] to judge a
@@ -35,6 +36,7 @@ data class AtfResult(
     val elementName: ElementName? = null,
     val elementPlace: Int? = null,
     val elementText: String? = null,
+    val elementTextCount: Int? = null,
 )
 
 /**

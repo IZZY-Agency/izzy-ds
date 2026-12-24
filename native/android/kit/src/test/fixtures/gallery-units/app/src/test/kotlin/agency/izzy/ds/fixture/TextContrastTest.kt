@@ -670,7 +670,19 @@ class TextContrastTest {
         measure { Column { Words("Alone"); Box(merging("pay").semantics { role = Role.Button }) { Words("Pay now") } } }
         val results = compose.runOnUiThread<List<AtfResult>> { runJvmAtfInWindows(compose.activity.window.decorView, WindowInspector.getGlobalWindowViews()).results }
         assertEquals(setOf("Alone", "Pay now"), results.filter { it.check == "TextContrastCheck" }.mapNotNull { it.elementText }.toSet())
-        assertEquals("only that check's", emptyList<AtfResult>(), results.filter { it.check != "TextContrastCheck" && it.elementText != null })
+        assertEquals("only that check's", emptyList<AtfResult>(), results.filter { it.check != "TextContrastCheck" && (it.elementText != null || it.elementTextCount != null) })
+    }
+
+    /** How many elements say a text, in every window and whatever ATF found on them: so many the kit must have measured. */
+    @Test
+    fun atfsContrastResultCountsTheElementsThatSayItsText() {
+        measure {
+            Column { Words("Alone"); Words("View details"); Words("View\u00a0 details "); Box(merging("pay").semantics { role = Role.Button }) { Words("Pay now") } }
+            Dialog(onDismissRequest = {}) { Box(Modifier.background(Color.White)) { Words("View details") } }
+        }
+        fun counts(windows: List<View>) = compose.runOnUiThread<List<AtfResult>> { runJvmAtfInWindows(compose.activity.window.decorView, windows).results }
+            .filter { it.elementText != null }.map { it.elementText!!.split(' ', '\u00a0').filter(String::isNotEmpty).joinToString(" ") to it.elementTextCount }.toSet()
+        assertEquals(setOf("Alone" to 1, "View details" to 3, "Pay now" to 1), counts(WindowInspector.getGlobalWindowViews()))
     }
 
     // -- the budget

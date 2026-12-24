@@ -603,7 +603,7 @@ describe('runAndroidRendered', () => {
   };
 
   describe("ATF's estimate of text contrast, beside the measurement (issue #167)", () => {
-    const low = (over: Partial<AtfResult> = {}): AtfResult => ({ check: 'TextContrastCheck', type: 'WARNING', id: 11, element: 'ds.a', elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: false, elementFullSize: null, message: 'test input: low contrast', elementText: 'Save', ...over });
+    const low = (over: Partial<AtfResult> = {}): AtfResult => ({ check: 'TextContrastCheck', type: 'WARNING', id: 11, element: 'ds.a', elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: false, elementFullSize: null, message: 'test input: low contrast', elementText: 'Save', elementTextCount: 1, ...over });
     const unverified = (reason: string, text: string) => ({ ...MEASURED, notVerified: [{ text, element: MEASURED.texts[0]!.element, window: MEASURED.texts[0]!.window, reason, detail: 'test input' }] });
     const SAID = "ATF's estimate finds too low a contrast at ds.a, which decides nothing: the contrast unit measured that text";
 
@@ -618,6 +618,10 @@ describe('runAndroidRendered', () => {
     it('an emoji beside measured letters, which nobody judged, leaves it its force', async () => {
       const kit = { ...unverified('emoji', MEASURED.texts[0]!.text), elements: MEASURED.elements.map((e) => ({ ...e, measured: 0 })) };
       expect((await judged([low()], 'warning', { textContrast: kit })).ci).toMatchObject({ outcome: 'fail', findings: [{ rule: 'android/a11y.TextContrastCheck' }] });
+    });
+
+    it('keeps its force where the emulator shows another element with those words', async () => {
+      expect((await judged([low({ elementTextCount: 2 })], 'warning')).ci).toMatchObject({ outcome: 'fail', findings: [{ rule: 'android/a11y.TextContrastCheck' }] });
     });
 
     // the emulator's gallery is wider than the preview, and shows a label that the preview leaves out

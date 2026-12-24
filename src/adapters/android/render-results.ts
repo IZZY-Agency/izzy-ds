@@ -161,6 +161,8 @@ export interface AtfResult {
   // on a TextContrastCheck result, the text of its element (cut as MAX_TEXT says); null on any other, and for an element
   // without text; absent from a kit older than this
   elementText?: string | null | undefined;
+  /** How many elements of the unit's windows say `elementText`, white space aside; `null` where not every window was read. */
+  elementTextCount?: number | null | undefined;
 }
 /** Roborazzi's verdict for the capture, copied by the kit from its CaptureResult (Roborazzi 1.77.0). */
 export interface RoborazziVerdict {
@@ -217,6 +219,7 @@ export const atfResultSchema = z.strictObject({
   elementName: z.strictObject({ name: z.string(), count: z.number().int().min(0).max(KOTLIN_INT) }).nullable().optional(),
   elementPlace: z.number().int().min(1).max(KOTLIN_INT).nullable().optional(),
   elementText: z.string().max(MAX_TEXT + 1).nullable().optional(),
+  elementTextCount: z.number().int().min(1).max(KOTLIN_INT).nullable().optional(),
 }).refine((a) => {
   // the count of a name covers every element the place is counted among, where the name is the printed one
   const named = a.elementName;

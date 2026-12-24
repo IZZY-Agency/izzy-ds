@@ -29,7 +29,7 @@ class IzzyDsKitSelfTest {
         ),
         a11y = listOf(
             AtfResult("TouchTargetSizeCheck", "ERROR", 3, "class:android.view.View#5", false, true, FullSize(101, 48, cut = true), "This item's size is 30dp x 30dp. \"Consider\"\n\u0007", ElementName("ds.open \"1\"", 2), elementPlace = 2),
-            AtfResult("TextContrastCheck", "WARNING", 11, "class:android.widget.TextView#7", true, false, null, "test input", elementText = "Pay \"now\""),
+            AtfResult("TextContrastCheck", "WARNING", 11, "class:android.widget.TextView#7", true, false, null, "test input", elementText = "Pay \"now\"", elementTextCount = 2),
             AtfResult("ClickableSpanCheck", "NOT_RUN", 6, "none", false, false, null, "test input"),
         ),
         a11yCompleted = true, a11yChecksRun = 13,

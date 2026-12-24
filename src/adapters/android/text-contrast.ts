@@ -186,7 +186,8 @@ const asCompared = (s: string): string => s.replace(/\s+/gu, ' ').trim();
 /**
  * Those of ATF's [results] that estimate too low a contrast for a text the kit measured, so that the estimate adds nothing to
  * it. An estimate is about one element, which both sides know by the text it says ([asCompared]): every element of the JVM's
- * screen that says it must have been measured whole, and ATF must speak of no more of them than there were. A text the
+ * screen that says it must have been measured whole, and the screen ATF read must hold no more of them than that
+ * (`elementTextCount`, which counts those it finds nothing on too): the emulator's may show another one. A text the
  * preview never drew, one without words, and one cut at its length limit match nothing, and nothing matches where the kit
  * may have missed text: the estimate then keeps the force a11yFailOn gives it.
  */
@@ -199,18 +200,10 @@ export function measuredEstimates(c: TextContrast | null | undefined, results: r
     const seen = said.get(asCompared(e.text));
     said.set(asCompared(e.text), { count: e.count + (seen?.count ?? 0), measured: e.measured + (seen?.measured ?? 0) });
   }
-  const estimates = new Map<string, { results: AtfResult[]; elements: Set<string> }>();
   for (const a of results) {
     if (!estimatedLow(a) || a.elementText == null || a.elementText.length > MAX_TEXT) continue;
-    const text = asCompared(a.elementText);
-    let group = estimates.get(text);
-    if (group === undefined) estimates.set(text, (group = { results: [], elements: new Set() }));
-    group.results.push(a);
-    group.elements.add(JSON.stringify([a.element, a.elementPlace ?? null]));
-  }
-  for (const [text, group] of estimates) {
-    const there = said.get(text);
-    if (there !== undefined && there.measured === there.count && group.elements.size <= there.count) for (const a of group.results) out.add(a);
+    const there = said.get(asCompared(a.elementText));
+    if (there !== undefined && there.measured === there.count && a.elementTextCount != null && a.elementTextCount <= there.count) out.add(a);
   }
   return out;
 }
