@@ -290,8 +290,21 @@ function localItems(results: readonly AtfResult[]): string[] {
   return items;
 }
 
+// the warnings a11yFailOn decides on: contrast on an inactive control is set aside before it, at either setting
+const countedWarning = (a: AtfResult): boolean => a.type === 'WARNING' && !contrastOnInactive(a);
+
+/** What a passing a11y unit says of the framework warnings it carries at a11yFailOn error (issue #169), or nothing. */
+function warningAdvice(results: readonly AtfResult[]): { advice?: string } {
+  const counts = new Map<string, number>();
+  for (const a of results) if (countedWarning(a)) counts.set(a.check, (counts.get(a.check) ?? 0) + 1);
+  if (counts.size === 0) return {};
+  const total = [...counts.values()].reduce((n, m) => n + m, 0);
+  const named = [...counts].map(([check, n]) => `${n} ${check}`).join(', ');
+  return { advice: `passes with ${total} accessibility warning${total === 1 ? '' : 's'} (${named}), which platforms.android.options.a11yFailOn "error" does not fail on; at "warning" each one is a finding` };
+}
+
 function atfFindings(r: RenderUnitResult, e: Expected, failOn: AndroidOptions['a11yFailOn']): Finding[] {
-  const failing = (a: AtfResult) => !contrastOnInactive(a) && (a.type === 'ERROR' || (failOn === 'warning' && a.type === 'WARNING'));
+  const failing = (a: AtfResult) => a.type === 'ERROR' || (failOn === 'warning' && countedWarning(a));
   return (r.a11y ?? []).filter(failing).map((a) => ({
     rule: `android/a11y.${a.check}`,
     scope: 'android',
@@ -753,7 +766,7 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
       if (findings.length > 0) return { ...base(unit), outcome: 'fail', findings, requires: 'ci-environment', ...noted };
       const suppressed = suppressedOnly(r.a11y);
       if (suppressed !== null) return notRun(withNotes(suppressed));
-      return { ...pass(), ...noted };
+      return { ...pass(), ...noted, ...warningAdvice(r.a11y) };
     };
 
     const out: CheckUnitResult[] = [];
