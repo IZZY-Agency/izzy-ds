@@ -43,8 +43,9 @@ const kindOf = (command: string): string =>
 
 /** The live processes that carry the mark `mark` in their environment (ps shows the environment of one's own processes). */
 function marked(mark: string): Proc[] {
-  const envFlag = process.platform === 'darwin' ? ['-axE'] : ['-ax', 'e'];
-  return execFileSync('ps', [...envFlag, '-ww', '-o', 'pid=,command='], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
+  // Linux's ps shows an environment only by its BSD options, which stand without a dash and apart from the others
+  const envFlag = process.platform === 'darwin' ? ['-axE', '-ww'] : ['axeww'];
+  return execFileSync('ps', [...envFlag, '-o', 'pid=,command='], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
     .split('\n')
     .map((line) => /^\s*(\d+)\s+(.*)$/.exec(line))
     .filter((m): m is RegExpExecArray => m !== null && m[2]!.includes(`${MARK}=${mark}`) && !m[2]!.startsWith('ps '))

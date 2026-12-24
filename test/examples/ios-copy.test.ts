@@ -2,11 +2,11 @@
 // (ios/copy-sources.json), the curated 12 services only, no client name, en and fr translated, and the fonts are Plan 4's
 // files from examples/izzy/fonts, referenced in place. That the values are the site's own is compared here only with
 // IZZY_SITE set to a checkout of the site; without it copy-proof.test.ts proves it against the committed hashes.
-import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { parse } from '@bacons/xcode/json';
 import { describe, expect, it } from 'vitest';
+import { siteAt } from '../support/site-copy.js';
 
 const EXAMPLE = path.join(import.meta.dirname, '../../examples/izzy');
 const IOS = path.join(EXAMPLE, 'ios');
@@ -108,10 +108,10 @@ describe('the iOS example copy', () => {
   });
 
   it.runIf(process.env.IZZY_SITE)('with the checkout (IZZY_SITE): every value equals the one in izzy.agency at the commit', () => {
-    const repo = process.env.IZZY_SITE!;
+    const site = siteAt(process.env.IZZY_SITE!);
     const files = new Map<string, unknown>();
     const doc = (file: string) => {
-      if (!files.has(file)) files.set(file, JSON.parse(execFileSync('git', ['-C', repo, 'show', `${COMMIT}:${file}`], { encoding: 'utf8' })));
+      if (!files.has(file)) files.set(file, JSON.parse(site(file)));
       return files.get(file);
     };
     for (const [key, entry] of Object.entries(sources().strings)) {

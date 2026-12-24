@@ -1,0 +1,81 @@
+// The kit's emulator accessibility test against the format izzy-ds reads and its judge (Plan 6 Task 24): a real connected
+// run of the Compose example on a booted API 35 emulator, collected and read by the stage's own code. It needs the
+// Android tooling and exactly one emulator (ANDROID_SERIAL names it), so it runs only with IZZY_DS_ANDROID_EMULATOR=1.
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { beforeAll, describe, expect, it } from 'vitest';
+import { contrastOnInactive, notRunAtScrollableEdge, notRunDoesNotApply, notRunNotAvailable } from '../../../src/adapters/android/atf-not-run.js';
+import { collectEmulatorResults, type EmulatorRead } from '../../../src/adapters/android/emulator.js';
+import { ReadBudget, type RenderUnitResult } from '../../../src/adapters/android/render-results.js';
+import { runWithin } from '../../helpers/run-within.js';
+import { stopOnDevice } from '../../helpers/stop-on-device.js';
+
+const REPO = path.join(import.meta.dirname, '../../..');
+const EXAMPLE = path.join(REPO, 'examples/izzy');
+const APP = 'agency.izzy.ds.example'; // the instrumentation runs in the app's process
+const MATRIX = JSON.parse(readFileSync(path.join(EXAMPLE, 'tokens-dist/android/izzy-ds-render-matrix.json'), 'utf8')) as {
+  configs: { key: string; tiers: string[]; config: { locale: string } }[];
+};
+// Button has the inactive states, Card the one link; nightly has the French configurations the pr tier lacks. The services
+// screen, which has no spec, is a list the edge of the screen cuts.
+const STATES = [...['Button', 'Card'].flatMap((name) => {
+  const text = readFileSync(path.join(EXAMPLE, 'specs/components', `${name.toLowerCase()}.md`), 'utf8');
+  return /^states: \[(.*)\]$/m.exec(text)![1]!.split(',').map((s) => [name, s.trim()] as const);
+}), ['ServicesList', 'default'] as const];
+const localeOf = (key: string) => MATRIX.configs.find((c) => c.key === key)!.config.locale;
+
+describe.runIf(process.env['IZZY_DS_ANDROID_EMULATOR'] === '1')('the kit emulator test on the Compose example', () => {
+  const run = 'emulator-contract';
+  let read: EmulatorRead;
+  let results: RenderUnitResult[] = [];
+
+  beforeAll(async () => {
+    const p = '-Pandroid.testInstrumentationRunnerArguments.';
+    await runWithin(path.join(EXAMPLE, 'android/gradlew'), [
+      '-p', path.join(EXAMPLE, 'android'), '--no-daemon', '--console=plain', ':app:connectedDebugAndroidTest',
+      `${p}class=agency.izzy.ds.kit.IzzyDsGalleryA11yTest`, `${p}izzyds.tier=nightly`, `${p}izzyds.components=Button:Card:ServicesList`, `${p}izzyds.run=${run}`,
+    ], { cwd: REPO, timeoutMs: 14 * 60_000, afterTimeout: () => stopOnDevice([APP, `${APP}.test`]) });
+    read = await collectEmulatorResults(EXAMPLE, 'android/app/build', 'debug', run, new ReadBudget());
+    results = [...read.results.values()];
+  }, 15 * 60_000);
+
+  it('plans and answers every gallery state in every nightly configuration, with no file the reader refuses', () => {
+    const keys = MATRIX.configs.filter((c) => c.tiers.includes('nightly')).map((c) => c.key);
+    const expected = STATES.flatMap(([component, state]) => keys.map((key) => JSON.stringify([component, state, key]))).sort();
+    expect(read.problems).toEqual([]);
+    expect([...read.unitProblems]).toEqual([]);
+    expect([...read.planned!].sort()).toEqual(expected);
+    expect(results.map((x) => JSON.stringify([x.component, x.state, x.matrixKey])).sort()).toEqual(expected);
+    for (const x of results) {
+      expect(x, `${x.component}/${x.state} ${x.matrixKey}`).toMatchObject({ run, engine: 'emulator', error: null, a11yCompleted: true });
+      expect(x.pseudoApplied).toBe(['en-XA', 'ar-XB'].includes(localeOf(x.matrixKey)) ? true : null);
+    }
+  });
+
+  it('every NOT_RUN does not apply, is what Compose text never gives ATF or is of an element the edge cuts, and nothing is found but the inactive labels\' contrast', () => {
+    const at = (x: RenderUnitResult, a: { check: string; id: number }) => `${x.component}/${x.state}@${x.matrixKey}: ${a.check} ${a.id}`;
+    expect(results.flatMap((x) => (x.a11y ?? []).filter((a) => a.type === 'NOT_RUN' && !notRunDoesNotApply(a) && notRunNotAvailable(a) === null && !notRunAtScrollableEdge(a)).map((a) => at(x, a)))).toEqual([]);
+    expect(results.flatMap((x) => (x.a11y ?? []).filter((a) => (a.type === 'ERROR' || a.type === 'WARNING') && !contrastOnInactive(a)).map((a) => at(x, a)))).toEqual([]);
+  });
+
+  it('gives the full size of each element the edge of the services list cuts: a target of 48 dp or more, or a text', () => {
+    const cut = results.flatMap((x) => (x.a11y ?? []).filter(notRunAtScrollableEdge).map((a) => ({ unit: `${x.component}/${x.state}`, a })));
+    expect(new Set(cut.map((c) => c.unit))).toEqual(new Set(['ServicesList/default']));
+    // the services screen cuts a card's link in some configurations and a card's title in others
+    expect(new Set(cut.map((c) => c.a.check))).toEqual(new Set(['TouchTargetSizeCheck', 'TextContrastCheck']));
+    for (const { a } of cut) expect(a).toMatchObject({ elementAgainstScrollableEdge: true, elementFullSize: { cut: true } });
+  });
+
+  it('records an element inside a control that is not enabled as such, and only on the inactive states', () => {
+    const inactive = new Set(results.filter((x) => (x.a11y ?? []).some((a) => a.elementOrAncestorNotEnabled)).map((x) => `${x.component}/${x.state}`));
+    expect([...inactive].sort()).toEqual(['Button/disabled', 'Button/loading']);
+  });
+
+  it("ATF reads each configuration's locale, not the device's: its English-only link check is off exactly where the locale is not English", () => {
+    const englishOnly = (x: RenderUnitResult) => (x.a11y ?? []).some((a) => a.check === 'LinkPurposeUnclearCheck' && a.type === 'NOT_RUN' && a.id === 1);
+    const off = new Set(results.filter(englishOnly).map((x) => localeOf(x.matrixKey)));
+    const on = new Set(results.filter((x) => !englishOnly(x)).map((x) => localeOf(x.matrixKey)));
+    expect([...off].sort()).toEqual(['ar-XB', 'fr']);
+    expect([...on].sort()).toEqual(['en', 'en-XA']);
+  });
+});

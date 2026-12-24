@@ -1,0 +1,6 @@
+{
+  "version": 1,
+  "pairs": [
+    { "foreground": "color.text.default", "background": "color.surface.default", "use": "body" }
+  ]
+}

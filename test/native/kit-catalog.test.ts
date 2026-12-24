@@ -29,6 +29,22 @@ describe('the Android kit catalog', () => {
     expect(files).toContain('src/main/kotlin/agency/izzy/ds/gradle/IzzyDsAndroidPlugin.kt');
     expect(files).toContain('sources/debug/kotlin/agency/izzy/ds/kit/IzzyDsGalleryActivity.kt');
     expect(files).toContain('sources/debug/res/values/izzy_ds_canary.xml');
+    // Task 19: the ATF result shape both run modes share, and the JVM capability tests a run compiles
+    expect(files).toContain('sources/shared/kotlin/agency/izzy/ds/kit/AtfResults.kt');
+    expect(files).toContain('sources/test/kotlin/agency/izzy/ds/kit/JvmAtf.kt');
+    expect(files).toContain('sources/test/kotlin/agency/izzy/ds/kit/IzzyDsJvmCapabilityTest.kt');
+    // Task 20: the emulator's validator and test-storage writer, and its capability test
+    expect(files).toContain('sources/androidTest/kotlin/agency/izzy/ds/kit/EmulatorAtf.kt');
+    expect(files).toContain('sources/androidTest/kotlin/agency/izzy/ds/kit/IzzyDsEmulatorCapabilityTest.kt');
+    // Task 22: the JVM preview tester, its self-test, and the run model, matrix reader and result writer both run modes share
+    for (const shared of ['RenderModel', 'Json', 'RenderMatrixReader', 'ResultWriter']) {
+      expect(files).toContain(`sources/shared/kotlin/agency/izzy/ds/kit/${shared}.kt`);
+    }
+    expect(files).toContain('sources/test/kotlin/agency/izzy/ds/kit/IzzyDsPreviewTester.kt');
+    expect(files).toContain('sources/test/kotlin/agency/izzy/ds/kit/IzzyDsKitSelfTest.kt');
+    // Task 24: the emulator's gallery accessibility test, and what both engines share to audit a unit
+    for (const shared of ['AtfRun', 'UnitFacts']) expect(files).toContain(`sources/shared/kotlin/agency/izzy/ds/kit/${shared}.kt`);
+    expect(files).toContain('sources/androidTest/kotlin/agency/izzy/ds/kit/IzzyDsGalleryA11yTest.kt');
     // the catalog is rendered at install, not copied
     expect(files).not.toContain('gradle/libs.versions.toml');
     for (const f of files) expect(f).not.toMatch(/^(build|\.gradle|\.kotlin|src\/test)\//);

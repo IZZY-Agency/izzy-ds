@@ -2,7 +2,7 @@
 
 The example is IZZY's services list, from the izzy.agency site's own English and French content.
 
-- Platforms: web. iOS and Android follow.
+- Platforms: web, iOS and Android.
 - Accessibility: WCAG 2.2 AA.
 - Locales: `en`, `fr`. None is right-to-left.
 

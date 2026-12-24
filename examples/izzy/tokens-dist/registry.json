@@ -511,6 +511,20 @@
       "tokens-dist/ios/izzy/DSTokens/Tests/DSTokensTests/ColorResolutionTests.swift",
       "tokens-dist/ios/izzy/DSTokens/izzy-ds-ios.json"
     ],
-    "android": []
+    "android": [
+      "tokens-dist/android/izzy-ds-material-roles.json",
+      "tokens-dist/android/izzy-ds-render-matrix.json",
+      "tokens-dist/android/kotlin/agency/izzy/ds/generated/IzzyDsThemeBridge.kt",
+      "tokens-dist/android/kotlin/agency/izzy/ds/tokens/DsBorder.kt",
+      "tokens-dist/android/kotlin/agency/izzy/ds/tokens/DsFocus.kt",
+      "tokens-dist/android/kotlin/agency/izzy/ds/tokens/DsLetterSpacing.kt",
+      "tokens-dist/android/kotlin/agency/izzy/ds/tokens/DsMaterialTheme.kt",
+      "tokens-dist/android/kotlin/agency/izzy/ds/tokens/DsMatrix.kt",
+      "tokens-dist/android/kotlin/agency/izzy/ds/tokens/DsMotion.kt",
+      "tokens-dist/android/kotlin/agency/izzy/ds/tokens/DsRadius.kt",
+      "tokens-dist/android/kotlin/agency/izzy/ds/tokens/DsSize.kt",
+      "tokens-dist/android/kotlin/agency/izzy/ds/tokens/DsSpace.kt",
+      "tokens-dist/android/kotlin/agency/izzy/ds/tokens/DsTheme.kt"
+    ]
   }
 }

@@ -1,0 +1,30 @@
+{
+  "version": "2025.10",
+  "name": "Multi-brand test input",
+  "description": "Test input for izzy-ds tests (Plan 6 Task 23). Not a real brand.",
+  "sets": {
+    "foundation": { "sources": [{ "$ref": "foundation.tokens.json" }] }
+  },
+  "modifiers": {
+    "brand": {
+      "contexts": {
+        "alpha": [{ "$ref": "brands/alpha.tokens.json" }],
+        "beta": [{ "$ref": "brands/beta.tokens.json" }]
+      },
+      "default": "alpha"
+    },
+    "appearance": {
+      "contexts": {
+        "light": [{ "$ref": "appearance/light.tokens.json" }],
+        "dark": [{ "$ref": "appearance/dark.tokens.json" }],
+        "high-contrast": [{ "$ref": "appearance/high-contrast.tokens.json" }]
+      },
+      "default": "light"
+    }
+  },
+  "resolutionOrder": [
+    { "$ref": "#/sets/foundation" },
+    { "$ref": "#/modifiers/brand" },
+    { "$ref": "#/modifiers/appearance" }
+  ]
+}

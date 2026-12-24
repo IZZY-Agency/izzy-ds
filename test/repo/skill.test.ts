@@ -6,7 +6,9 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import type { Command } from 'commander';
 import { describe, expect, it } from 'vitest';
+import { parse } from 'yaml';
 import { buildProgram } from '../../src/cli/program.js';
+import { FAILED_SNAPSHOTS_DIR, renderAndroidWorkflow } from '../../src/adapters/android/workflow.js';
 import { NOT_BUILT } from '../../src/cli/commands/not-built.js';
 import { validateCommands } from '../../src/check/attest.js';
 import { CLUSTER_KEYS, MEMBER_KEYS, PROPOSAL_KEYS } from '../../src/lifecycle/adopt/proposal.js';
@@ -320,18 +322,25 @@ describe('the skill folder', () => {
   });
 
   // No file the skill holds (the front matter's description aside: it names the product) names a native linter or build
-  // tool, so no step runs one by hand. Jetpack Compose apps are in this version (Plan 6 Task 11) without their rendered
-  // checks: a sentence that names Compose or Android with screenshots, previews or the rendered checks says they are not in
-  // this version. unslop.md comes from another plan and is not checked here.
+  // tool, so no step runs one by hand. Jetpack Compose apps are in this version (Plan 6 Task 11); their rendered checks run
+  // on a developer's machine (the kit's JVM preview tester, Plan 6 Task 22), where they are reported as CI-only, and judge
+  // in CI (the emulator test too, Task 24): a sentence that names Compose or Android with screenshots, previews or the
+  // rendered checks says which of the two it speaks of. A sentence that names Compose's contrast calls it an estimate and never verified. unslop.md comes from another
+  // plan and is not checked here.
   const OWN = [...PLAYBOOKS, 'SKILL.md', 'reference/proposal.md'];
   function platformProblems(text: string): string[] {
     const withoutFront = text.replace(/^---\n[\s\S]*?\n---\n/, '');
     // SwiftUI apps are in this version (Plan 5 Task 11): a skill text may name iOS, SwiftUI, Xcode and the native review
-    // (`audit.native`, review codex-1 R18). Compose apps are too, but not their rendered checks (until Plan 6 Task 22).
-    const problems = [...withoutFront.matchAll(/swiftlint|detekt|xcodebuild|gradle/gi)].map((m) => `names ${m[0]}`);
+    // (`audit.native`, review codex-1 R18). Compose apps are too, with their rendered checks.
+    // Whose terms the workflow's other cache is under is no step (issue #188): that one phrase may name Gradle.
+    const problems = [...withoutFront.replaceAll("under Gradle's terms of use", '').matchAll(/swiftlint|detekt|xcodebuild|gradle/gi)].map((m) => `names ${m[0]}`);
     const sentences = withoutFront.split(/\n\s*\n/).flatMap((p) => p.replace(/\s+/g, ' ').split(/(?<=[.!?])\s+(?=[A-Z`*])/));
     for (const s of sentences.filter((x) => /Compose|\bAndroid\b/.test(x) && /screenshot|preview|rendered/i.test(x))) {
-      if (!/not in this version/.test(s)) problems.push(`names Compose's rendered checks as if they were here: ${s}`);
+      if (!/[Oo]n a developer's machine|\bCI\b/.test(s)) problems.push(`names Compose's rendered checks without saying where they run: ${s}`);
+      if (/not in this version/.test(s)) problems.push(`names Compose's rendered checks as if they were not here: ${s}`);
+    }
+    for (const s of sentences.filter((x) => /Compose|\bAndroid\b/.test(x) && /contrast/i.test(x))) {
+      if (!/estimate/.test(s) || /verif|guarantee/i.test(s)) problems.push(`names Compose's contrast as verified: ${s}`);
     }
     return problems;
   }
@@ -343,49 +352,65 @@ describe('the skill folder', () => {
     ['a Gradle task by hand', 'Run the Gradle check task.'],
     ['Compose screenshots over a line break', 'Record the Jetpack\nCompose screenshots too. They are checked.'],
     ['an Android rendered check', 'The Android rendered stage runs the previews.'],
+    ['Compose in CI as missing', 'In CI the rendered checks of Compose are not in this version.'],
+    ['Compose contrast as verified', 'On Compose, text contrast is verified on a developer\'s machine.'],
   ])('fails a skill text that names %s', (_name, text) => {
     expect(platformProblems(text)).not.toEqual([]);
   });
+  it("the Compose playbook says what a developer's machine prints, what CI does with it, and what a tier renders", () => {
+    const text = read('playbooks/new-component.md');
+    // the local detail never knows a11yFailOn (rendered.ts, localAtf): the warning is printed whatever it is
+    expect(text).toMatch(/`1 WARNING TextContrastCheck at …`\), whatever `a11yFailOn` is, and fails nothing there/);
+    expect(text).toMatch(/In CI, [^.]*`a11yFailOn: warning`, the default,[^.]*fails the unit[^.]*`error`[^.]*fails nothing and is not printed/);
+    expect(text).not.toMatch(/in every configuration of the render matrix/);
+    expect(text).toMatch(/renders each preview in the configurations of the render matrix that the check's tier selects[^.]*`--tier nightly`/);
+  });
+  it("names Gradle for its terms only, never as a step", () => {
+    expect(platformProblems("Another cache, under Gradle's terms of use.")).toEqual([]);
+    expect(platformProblems("Another cache, under Gradle's terms of use. Then run ./gradlew build.")).toEqual(['names gradle']);
+  });
   it('passes a skill text that names iOS, SwiftUI, Xcode, Compose, Android and the native review', () => {
     expect(platformProblems('A SwiftUI app is checked on macOS with a full Xcode. The iOS units run there. `audit.native` reads its native reference.')).toEqual([]);
-    expect(platformProblems('A Jetpack Compose app is set up and its source is checked. The rendered checks of Android are not in this version.')).toEqual([]);
+    expect(platformProblems('A Jetpack Compose app is set up and its source is checked. The rendered checks of Android judge in CI.')).toEqual([]);
+    expect(platformProblems("On a developer's machine a Compose app's rendered checks run on the JVM. On Compose, text contrast is an estimate.")).toEqual([]);
   });
 
-  // The Compose state of this version (Plan 6 Task 11, the owner's ruling): the rendered checks are not in it, so a plain
-  // `check` exits 1 on android:rendered:jvm, and done is `check --stage freshness spec source`. The definition of done
-  // says it in the same sentence in the playbook and in the AGENTS.md block; Plan 6 Task 22 removes it from both.
-  const COMPOSE_DONE = /^In a Jetpack Compose app, .*`npx izzy-ds check --platform android --stage freshness spec source`.*$/m;
-  it('says what done means in a Compose app, the same sentence in the playbook and the AGENTS.md block', () => {
+  it("the Compose playbook says how to get a failed CI run's pictures, how to make goldens of them, and what the workflow's cache is", () => {
+    const text = read('playbooks/new-component.md');
+    const step = (parse(renderAndroidWorkflow('npm', '.', true)) as { jobs: { android: { steps: { name?: string; with?: { name?: string; 'cache-provider'?: string } }[] } } }).jobs.android.steps;
+    const artifact = step.find((s) => s.name?.startsWith('Upload'))!.with!.name!;
+    // the names are the workflow's and the rendered stage's own
+    expect(artifact).toContain('${{ github.run_attempt }}');
+    expect(text).toContain(`gh run download <run id> --name ${artifact.replace('${{ github.run_attempt }}', '<attempt>')} --dir <folder>`);
+    // the artifact's root is what its two paths share, .izzy-ds/cache
+    expect(text).toContain(`\`${FAILED_SNAPSHOTS_DIR.replace('.izzy-ds/cache/', '')}/<Name>/<state>/<configuration>_actual.png\``);
+    // the folder is the project's to choose, as the kit's Gradle plugin declares it
+    expect(text).toContain('`<Name>/<state>/<configuration>.png` in the folder that `izzyDs.screenshotsDir` names in the app\'s build file (`src/test/screenshots` in the app\'s module, unless it is set)');
+    expect(readFileSync(path.resolve(import.meta.dirname, '../../native/android/kit/src/main/kotlin/agency/izzy/ds/gradle/IzzyDsAndroidPlugin.kt'), 'utf8')).toContain('screenshotsDir.convention(project.layout.projectDirectory.dir("src/test/screenshots"))');
+    expect(text).toMatch(/`cache-provider: basic`[^.]*\. Without that line [^.]*under Gradle's terms of use/);
+    expect(step.some((s) => s.with?.['cache-provider'] === 'basic')).toBe(true);
+  });
+  // What done means in a Compose app (Plan 6 Task 24): a plain `check` runs the rendered checks on the JVM on a developer's
+  // machine, reported as CI-only, and in CI they judge, on the JVM and on an emulator, where a screenshot without its
+  // reference fails. The same sentences in the playbook and in the AGENTS.md block. No text keeps the exception of the
+  // versions without the emulator test (`--stage freshness spec source`, `android:rendered:jvm`).
+  const COMPOSE_DONE = /^In a Jetpack Compose app, .*$/m;
+  it('says what done means in a Compose app, the same sentences in the playbook and the AGENTS.md block', () => {
     const block = readFileSync(path.resolve(SKILL, '../../templates/agents/agents-block.md'), 'utf8');
     const inBlock = COMPOSE_DONE.exec(block)?.[0];
     expect(inBlock).toBeDefined();
     expect(COMPOSE_DONE.exec(read('playbooks/new-component.md'))?.[0]).toBe(inBlock);
-    expect(inBlock).toMatch(/not in this version/);
-    expect(inBlock).toContain('android:rendered:jvm');
+    expect(inBlock).toContain("on a developer's machine a plain `npx izzy-ds check` runs Android's rendered checks on the JVM");
+    expect(inBlock).toMatch(/judge in CI, [^.]*on an Android emulator/);
+    expect(inBlock).toMatch(/a screenshot without its reference fails there/);
+    expect(inBlock).toMatch(/1 and 4 are met when the installed CI's Android job passes too/);
   });
-
-  // review 2 S7 and S10: the Compose exception covers Android's rendered stage and nothing else. No text names the
-  // whole-repository check that would skip web's and iOS's rendered checks too, each text that names Android's check
-  // names the other platforms' beside it, none says the installed CI runs one check, and adopt's checks that must exit 0
-  // name the Compose form.
-  const ANDROID_DONE = 'check --platform android --stage freshness spec source';
-  it("the Compose exception covers Android only: web and iOS keep their rendered checks", () => {
+  it('no text keeps the exception of a version without the emulator test', () => {
     const block = readFileSync(path.resolve(SKILL, '../../templates/agents/agents-block.md'), 'utf8');
     const texts: [string, string][] = [...OWN.map((rel): [string, string] => [rel, read(rel)]), ['templates/agents/agents-block.md', block]];
-    const problems: string[] = [];
     for (const [rel, text] of texts) {
       const flat = text.replace(/\s+/g, ' ');
-      if (flat.includes('check --stage freshness spec source')) problems.push(`${rel}: names the whole-repository check, which skips every platform's rendered checks`);
-      if (/the one the installed CI runs|what the installed CI runs/.test(flat)) problems.push(`${rel}: says the installed CI runs one check`);
-      if (flat.includes(ANDROID_DONE) && !flat.includes('check --platform web')) problems.push(`${rel}: names Android's check without the other platforms'`);
-    }
-    expect(problems).toEqual([]);
-    expect(COMPOSE_DONE.exec(block)?.[0]).toMatch(/web or iOS, their rendered checks and screenshots stay part of done/);
-  });
-  it("adopt's checks that must exit 0 name the Compose form", () => {
-    const lines = read('playbooks/adopt.md').split('\n');
-    for (const anchor of ["with today's findings counted as baselined", 'over the whole repository', 'with every scope at `baseline`']) {
-      expect(lines.find((l) => l.includes(anchor)), anchor).toMatch(/on a Compose app/);
+      expect(flat, rel).not.toMatch(/--stage freshness spec source|android:rendered:jvm|on a Compose app, the commands named/);
     }
   });
 

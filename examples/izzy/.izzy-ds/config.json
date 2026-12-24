@@ -54,9 +54,19 @@
         "snapshots": "ios/IzzyDSSnapshots",
         "timeouts": { "buildMinutes": 10, "testMinutes": 40 }
       }
+    },
+    "android": {
+      "level": "strict",
+      "gaps": [],
+      "source": ["android/app/src/{main,debug}/**/*.kt", "android/**/src/main/res/layout*/**/*.xml", "android/**/src/main/**/*.kt"],
+      "generated": ["tokens-dist/android/**"],
+      "components": ["android/app/src/main/**/ui/components/*.kt"],
+      "galleries": ["android/app/src/debug/kotlin/**/<component>Previews.kt", "android/app/src/test/screenshots/**"],
+      "translations": ["android/app/src/main/res/values*/strings*.xml", "android/**/src/main/res/values*/strings.xml"],
+      "options": { "gradleRoot": "android", "module": ":app", "variant": "debug", "composeLints": true }
     }
   },
-  "outputs": ["web", "ios"],
+  "outputs": ["web", "ios", "android"],
   "outputOptions": { "ios": { "systemFontRoles": ["typography.body", "typography.label"] } },
   "globalStyles": ["web/src/styles/**/*.css"],
   "levelChanges": []

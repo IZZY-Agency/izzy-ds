@@ -92,11 +92,9 @@ export async function androidToolVersions(
   // `trusted`: the caller's trust check (trustExecutables, Task 8) for a launcher the repository's config named; without
   // one, that launcher is never run and java is refused as untrusted.
   deps: { env?: NodeJS.ProcessEnv; run?: Runner; trusted?: (candidate: JavaCandidate) => Promise<boolean> } = {},
-  // the stages the check runs (Adapter.toolVersions). Named without `source`: the source stage's own tools (the JDK detekt
-  // runs on, the fetched detekt files) are not probed, so a rendered-only check reaches the rendered stage's not-run
-  // instead of asking for tools rendering never uses (review F9). Not named: every tool. Once the rendered stage runs
-  // Gradle (Plan 6 Task 22, the preview tester), a rendered-only check needs the JDK again: that task puts the JDK probe
-  // back for `rendered`.
+  // the stages the check runs (Adapter.toolVersions). Named without `source`: the fetched detekt files are not probed, as
+  // rendering never uses them (review F9). The JDK is probed for `source` (detekt runs on it) and for `rendered` (the stage
+  // runs the app's Gradle for the kit's preview tester, Plan 6 Task 22). Not named: every tool.
   stages?: readonly Stage[],
 ): Promise<Record<string, string | null>> {
   const source = stages === undefined || stages.includes('source');
@@ -112,7 +110,8 @@ export async function androidToolVersions(
   // what java.ts says is kept; the way out is added where it does not already name it
   const withWayOut = (problem: string) =>
     problem.includes('platforms.android.options.javaHome') ? problem : `${problem}; install JDK ${pinnedJava ?? ''} and point JAVA_HOME or platforms.android.options.javaHome at it`.replace('JDK  ', 'JDK ');
-  const candidate = source ? locateJava(options, env) : null; // a rendered-only check probes no JDK
+  const rendered = stages === undefined || stages.includes('rendered');
+  const candidate = source || rendered ? locateJava(options, env) : null; // a check of neither stage probes no JDK
   if (candidate === null) java = null;
   else if ('problem' in candidate) refusals.set('java', withWayOut(candidate.problem));
   else if (candidate.source === 'config' && !((await deps.trusted?.(candidate)) ?? false)) {

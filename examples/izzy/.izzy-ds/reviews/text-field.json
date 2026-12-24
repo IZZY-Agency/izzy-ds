@@ -1,7 +1,7 @@
 {
   "version": 1,
   "spec": "TextField",
-  "date": "2026-12-22",
+  "date": "2026-12-23",
   "impeccable": "4.8.0",
   "commands": [
     "harden",
@@ -17,14 +17,16 @@
     "p1": 0
   },
   "context": {
-    "digest": "sha256:155e32b4218327a23818dcfbb241c2f4596b045060f3964d1a05d31798f125c1",
+    "digest": "sha256:076fb1842aca20e366b4260dd4d3b0076adc5b84784deb0ca2a2be602c24bcfa",
     "files": {
       "DESIGN.md": "sha256:89f2ef386fa65a73692fe9c55b492dbf4ff3501d1f368c43f42310f466dfa5b4",
-      "PRODUCT.md": "sha256:ba7248b303444fda59a9239e5e664855536a885302f11e12ceb597a5152530a9",
+      "PRODUCT.md": "sha256:035d397e8b88945aac3c0da976a4df9ca53ed231f24b60af6993aa539459a39f",
+      "android/app/src/debug/kotlin/agency/izzy/ds/example/gallery/TextFieldPreviews.kt": "sha256:7a96d07211e3692f5ac430c158f96fbb352f30f52268cd1c5b0851a0aa013349",
+      "android/app/src/main/kotlin/agency/izzy/ds/example/ui/components/DsTextField.kt": "sha256:f5dbfdcd91789c49f499ab5f5ba5f41aad5237d5d6c1946ae2e3190302a77a7d",
       "fonts/fonts.css": "sha256:1b817abf48e0360a4efc6534f227239ed370d49ed22fc8d1bc6cd964fb89ce21",
       "ios/IzzyExample/Components/DSTextField.swift": "sha256:ea02838a5f7ecfd57d595b0edde143e0786d3d69b8dccd8d99062ff251eb2b89",
       "ios/IzzyExample/Gallery/TextFieldGallery.swift": "sha256:5a1b9bf6e0c56c7a7b46c529f8d55b3bd52b7f8885680a4a4e9669456652d5aa",
-      "specs/components/text-field.md": "sha256:266f61c8e2d5bc71eee41b0f062f347ebdf37c81d154b41abf9741aa6ce60ae7",
+      "specs/components/text-field.md": "sha256:cd0df4ecebfaef4bf98dc30394b690d82fb3c5fd796ee1ae1b97c05c5aaae804",
       "specs/foundations/accessibility.md": "sha256:da94f11d55996978410272f3bd6bf6c14597cbebc567852fcb27f854cbcbab06",
       "specs/foundations/color.md": "sha256:07bf7b110147912ce053b6e3374f289dd8a1d880be53e82ba42eb5f73d0a6f8b",
       "specs/foundations/elevation.md": "sha256:93695f17763333efb762f9b402c17edca0bf58005397b46c741d47a2389ebef1",
@@ -45,6 +47,7 @@
       "color.border.control": "sha256:95cb052fc385a8e28700ec8bb867a3005dc3841289fd6f7c953d3b9879ab631e",
       "color.focus.ring": "sha256:a1f923601cb3bf8d5338fd2c1debbdbd9900e356eee02919c5086298886b4836",
       "color.status.error": "sha256:57fc88357d66e0b1e4499f2fee940452d0689f5fb6bcca068c5b15a99ab55678",
+      "color.surface.page": "sha256:a8d2e8f8eeeb3d3ceedb37ee69a9a5dd7111867d2d24cc9d43194c295c7907f6",
       "color.text.default": "sha256:16ceb9d9edc2eba9bd32516ea6c1ece2178acc63d617e654ce3edb59d95a9fd8",
       "color.text.link": "sha256:694a9680bfbb883cace16f438e4078f05e338ab60d0e8c08129d94ab7a1c4c4e",
       "color.text.muted": "sha256:e16543a9ece1a3f25c3a40e2d3479fd2072c50ddd5fb17c058c3744b98463ecc",

@@ -941,6 +941,8 @@ describe('read-only with the real runCheck', () => {
     }
     step('digest of the trees after');
     expect(items.length).toBeGreaterThan(0);
+    // the fast path is the path taken: Android's JDK is refused, by name
+    expect(items).toContainEqual({ area: 'versions', status: 'problem', message: expect.stringContaining(`android:compat:java: IZZY_DS_JAVA_HOME is ${JSON.stringify(noJdk)} but `) });
     expect(digestTree(root)).toEqual(repo);
     expect(digestTree(env.XDG_CONFIG_HOME)).toEqual(user);
     // a copy of the example, a git commit, the real check and two whole-tree digests: about 1.5 s alone, and past the

@@ -60,10 +60,52 @@ describe('the result file format (the fixture Tasks 22 and 24 test their Kotlin 
     const ok = readFixture(EXAMPLE_RESULT) as Record<string, unknown>;
     expect(renderUnitResultSchema.safeParse({ ...ok, version: 2 }).success).toBe(false);
     expect(renderUnitResultSchema.safeParse({ ...ok, extra: 1 }).success).toBe(false);
-    expect(renderUnitResultSchema.safeParse({ ...ok, a11y: [{ check: 'a b', type: 'ERROR', element: 'x', message: 'm' }] }).success).toBe(false);
-    expect(renderUnitResultSchema.safeParse({ ...ok, a11y: [{ check: 'X', type: 'FATAL', element: 'x', message: 'm' }] }).success).toBe(false);
+    expect(renderUnitResultSchema.safeParse({ ...ok, a11y: [{ check: 'a b', type: 'ERROR', id: 3, element: 'x', elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: false, elementFullSize: null, message: 'm' }] }).success).toBe(false);
+    expect(renderUnitResultSchema.safeParse({ ...ok, a11y: [{ check: 'X', type: 'FATAL', id: 3, element: 'x', elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: false, elementFullSize: null, message: 'm' }] }).success).toBe(false);
+  });
+
+  it("requires ATF's result id on every a11y entry: an integer of 0 or more", () => {
+    const ok = readFixture(EXAMPLE_RESULT) as Record<string, unknown>;
+    const entry = { check: 'TouchTargetSizeCheck', type: 'NOT_RUN', element: 'x', elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: false, elementFullSize: null, message: 'm' }; // test input
+    expect(renderUnitResultSchema.safeParse({ ...ok, a11y: [{ ...entry, id: 0 }] }).success).toBe(true);
+    for (const id of [undefined, -1, 1.5, '1', null]) {
+      expect(renderUnitResultSchema.safeParse({ ...ok, a11y: [{ ...entry, id }] }).success, String(id)).toBe(false);
+    }
     expect(renderUnitResultSchema.safeParse({ ...ok, screenshot: { path: 'a.png' } }).success).toBe(false);
     expect(plannedRunSchema.safeParse({ version: 1, run: 'r', engine: 'jvm', planned: [], more: true }).success).toBe(false);
+  });
+
+  it('requires on every a11y entry whether its element or an ancestor of it is not enabled: a boolean', () => {
+    const ok = readFixture(EXAMPLE_RESULT) as Record<string, unknown>;
+    const entry = { check: 'TextContrastCheck', type: 'WARNING', id: 11, element: 'x', message: 'm' }; // test input
+    for (const v of [true, false]) {
+      expect(renderUnitResultSchema.safeParse({ ...ok, a11y: [{ ...entry, elementOrAncestorNotEnabled: v, elementAgainstScrollableEdge: false, elementFullSize: null }] }).success, String(v)).toBe(true);
+    }
+    for (const v of [undefined, null, 'true', 0]) {
+      expect(renderUnitResultSchema.safeParse({ ...ok, a11y: [{ ...entry, elementOrAncestorNotEnabled: v, elementAgainstScrollableEdge: false, elementFullSize: null }] }).success, String(v)).toBe(false);
+    }
+  });
+
+  it('requires on every a11y entry whether its element is against a scrollable edge: a boolean', () => {
+    const ok = readFixture(EXAMPLE_RESULT) as Record<string, unknown>;
+    const entry = { check: 'TouchTargetSizeCheck', type: 'NOT_RUN', id: 4, element: 'x', elementOrAncestorNotEnabled: false, elementFullSize: null, message: 'm' }; // test input
+    for (const v of [true, false]) {
+      expect(renderUnitResultSchema.safeParse({ ...ok, a11y: [{ ...entry, elementAgainstScrollableEdge: v }] }).success, String(v)).toBe(true);
+    }
+    for (const v of [undefined, null, 'true', 0]) {
+      expect(renderUnitResultSchema.safeParse({ ...ok, a11y: [{ ...entry, elementAgainstScrollableEdge: v }] }).success, String(v)).toBe(false);
+    }
+  });
+
+  it("requires on every a11y entry the element's full size in whole dp and whether it is cut, or null", () => {
+    const ok = readFixture(EXAMPLE_RESULT) as Record<string, unknown>;
+    const entry = { check: 'TouchTargetSizeCheck', type: 'NOT_RUN', id: 4, element: 'x', elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: true, message: 'm' }; // test input
+    for (const v of [null, { width: 101, height: 48, cut: true }, { width: 0, height: 0, cut: false }]) {
+      expect(renderUnitResultSchema.safeParse({ ...ok, a11y: [{ ...entry, elementFullSize: v }] }).success, JSON.stringify(v)).toBe(true);
+    }
+    for (const v of [undefined, true, {}, { width: 101, height: 48 }, { width: 101, cut: true }, { width: -1, height: 48, cut: true }, { width: 1.5, height: 48, cut: true }, { width: 101, height: 48, cut: true, more: 1 }]) {
+      expect(renderUnitResultSchema.safeParse({ ...ok, a11y: [{ ...entry, elementFullSize: v }] }).success, JSON.stringify(v)).toBe(false);
+    }
   });
 
   it('run ids are letters, digits and dashes', () => {
@@ -120,6 +162,35 @@ describe('readRunFolder', () => {
     expect(read.results.size).toBe(0);
     expect(read.unitProblems.get(unitKey('Button', 'default', 'izzy.dark.ltr.default.en'))?.[0]).toMatch(/results\/[0-9a-f]{16}\.json.*not an izzy-ds render result/);
     expect(read.problems.join('\n')).toMatch(/0123456789abcdef\.json.*not valid JSON/);
+  });
+
+  it('a file that repeats a member name is not believed, whatever its last value says (review 1, item 4)', async () => {
+    // test inputs, raw: JSON.parse keeps the last copy, so each of these would read as a clean file
+    const key = unitKey('Button', 'default', 'izzy.dark.ltr.default.en');
+    const clean = JSON.stringify(result({ a11y: [], a11yCompleted: true, a11yChecksRun: 3 }));
+    const finding = JSON.stringify([{ check: 'TouchTargetSizeCheck', type: 'ERROR', id: 3, element: 'ds.button', elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: false, elementFullSize: null, message: 'test input' }]);
+    for (const first of [`"a11y":${finding},`, '"error":"boom",', '"\\u006111y":null,']) {
+      const root = tempDir('izzy-rr-');
+      put(root, at(), clean);
+      expect((await readRunFolder(root, 'run', 'r1', 'jvm')).results.size).toBe(1);
+      put(root, at(), `{${first}${clean.slice(1)}`);
+      const read = await readRunFolder(root, 'run', 'r1', 'jvm');
+      expect(read.results.size, first).toBe(0);
+      expect(read.unitProblems.get(key)?.[0], first).toMatch(/results\/[0-9a-f]{16}\.json: repeats a member name/);
+    }
+    const nested = tempDir('izzy-rr-');
+    put(nested, at(), clean.replace('"a11y":[]', `"a11y":${finding.replace('"type":"ERROR"', '"type":"ERROR","type":"INFO"')}`));
+    expect((await readRunFolder(nested, 'run', 'r1', 'jvm')).results.size).toBe(0);
+
+    const lists = tempDir('izzy-rr-');
+    put(lists, 'run/planned-a.json', '{"version":1,"run":"r1","engine":"jvm","planned":[{"component":"Button","state":"default","matrixKey":"k"}],"planned":[]}');
+    put(lists, 'run/gallery-a.json', '{"version":1,"run":"r1","entries":[{"component":"Button","state":"default"}],"entries":[]}');
+    const read = await readRunFolder(lists, 'run', 'r1', 'jvm');
+    expect([read.planned, read.gallery]).toEqual([null, null]);
+    expect(read.problems.join('\n')).toMatch(/gallery-a\.json: repeats a member name[^]*planned-a\.json: repeats a member name/);
+
+    put(lists, 'run/module.json', '{"version":1,"run":"r1","module":":other","module":":app","projectDir":"/x","buildDir":"/x"}');
+    expect(await readModuleRecord(lists, 'run', 'r1', ':app')).toMatchObject({ ok: false, missing: false, detail: expect.stringMatching(/module\.json: repeats a member name/) });
   });
 
   it('two results for one unit, another engine, a planned file of another run, a link: each is reported', async () => {

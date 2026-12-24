@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- test input -->
+<resources>
+    <string name="app_name">Multi-brand test input</string>
+    <string name="swatch_label">Test input</string>
+</resources>

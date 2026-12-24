@@ -12,16 +12,18 @@ import { isCI } from '../../core/env.js';
 import { homeFilesCommand } from '../../core/layout.js';
 import { NATIVE_DIR, loadNativeManifest } from '../../core/native.js';
 import { cliCommand } from '../../lifecycle/package.js';
-import { mkdirSafe, readTextSafe, removeFileSafe, removeTreeSafe, sha256, type FolderIdentity } from '../../core/safe-fs.js';
+import { mkdirSafe, readBytesCapped, readTextSafe, removeFileSafe, removeTreeSafe, sha256, writeFileSafe, type FolderIdentity } from '../../core/safe-fs.js';
 import type { CheckUnitResult, Finding, RenderConfig, Tier } from '../../core/types.js';
 import { renderedUnitId } from '../../check/units.js';
 import { withHint } from '../../check/hints.js';
 import { SPEC_NAME } from '../../spec/parse.js';
+import { contrastOnInactive, judgedAtEdge, judgeNotes, notRunAtScrollableEdge, notRunDoesNotApply, notRunNotAvailable } from './atf-not-run.js';
 import { ADDITIONAL_OUTPUT, chooseEmulator, collectEmulatorResults, type EmulatorChoice, type EmulatorRead } from './emulator.js';
 import type { ProcessResult, Runner } from './exec.js';
 import { gradleLaunch } from './gradle.js';
 import { androidDistDir, type AndroidOptions } from './options.js';
 import {
+  MAX_PNG,
   MODULE_RECORD,
   ReadBudget,
   RUN_ID,
@@ -43,7 +45,9 @@ import {
 import { RENDER_MATRIX_FILE, loadRenderMatrix } from './tokens/output.js';
 import type { MatrixConfig, RenderMatrix } from './tokens/matrix.js';
 import { CI_RENDERED_SOURCES, KIT_DIR, PREVIEW_TESTER_SOURCE } from './versions.js';
-import { SOURCE_ONLY_STAGES } from './workflow.js';
+import { FAILED_SNAPSHOTS_DIR, PUBLISHED_DIR, SOURCE_ONLY_STAGES } from './workflow.js';
+
+export { PUBLISHED_DIR };
 
 /** Where the JVM run's folders live: `<RENDERED_CACHE>/<run id>/`, made fresh for each run and removed once read. */
 export const RENDERED_CACHE = '.izzy-ds/cache/android/rendered';
@@ -152,6 +156,21 @@ async function plainFolder(root: string, rel: string): Promise<boolean> {
   return true;
 }
 
+/** The first part of `rel`, from the root on, that is there and is no plain folder (a link, a file), or null. */
+async function oddPart(root: string, rel: string): Promise<string | null> {
+  const parts = rel.split('/');
+  for (let i = 1; i <= parts.length; i += 1) {
+    const part = parts.slice(0, i).join('/');
+    try {
+      if (!(await lstat(path.join(root, part))).isDirectory()) return part;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
+      throw err;
+    }
+  }
+  return null;
+}
+
 /**
  * Removes the run folders a stopped run left (a signal or a crash ends izzy-ds before its `finally`): only plain folders
  * directly inside RENDERED_CACHE, only this host's, and only those whose process is gone.
@@ -211,22 +230,68 @@ function gradleFailure(what: string, cmd: string, args: string[], r: ProcessResu
   return withHint(message, hint);
 }
 
-function localAtf(r: RenderUnitResult | undefined): string {
-  if (r === undefined || r.a11y === null || r.error !== null) return 'local JVM ATF: unavailable';
+/** The kit's record of a window ATF threw on (JvmAtf.kt, WINDOW_NOT_READ): the other windows' results stand beside it. */
+const windowNotRead = (a: AtfResult): boolean => a.check === 'WindowNotRead';
+
+/** Why ATF's own evidence in `r` does not show that it checked the screen; null when it does (R01). */
+function atfGap(r: RenderUnitResult, engine: string): string | null {
+  if (r.a11y === null) return `the ${engine} run wrote no ATF results (a11y is null), so nothing was checked`;
+  if (r.a11yCompleted !== true) {
+    const unread = r.a11y.filter(windowNotRead).map((a) => `${a.element} could not be read: ${a.message}`);
+    return `ATF did not complete on the screen (${['a11yCompleted is false', ...unread].join('; ')}), so this unit is not verified`;
+  }
+  if (r.a11yChecksRun === 0) return 'ATF ran no check on the screen (a11yChecksRun is 0), so nothing was verified; check that the kit runs the ATF check set on the gallery screen';
+  return null;
+}
+
+/** Whether the judge neither fails on [a] nor lists it, because a note of the unit's detail names it (judgeNotes). */
+const namedByNote = (a: AtfResult): boolean => notRunNotAvailable(a) !== null || contrastOnInactive(a) || notRunAtScrollableEdge(a);
+
+/**
+ * Why results that are all suppressed verify nothing; null when one says something. A NOT_RUN that does not apply, one of
+ * what Compose text never gives ATF, one set aside at a scrollable edge and a contrast warning set aside on an inactive
+ * control add no evidence, so they are left out first; with nothing left, the run was clean.
+ */
+function suppressedOnly(results: readonly AtfResult[]): string | null {
+  const telling = results.filter((a) => !notRunDoesNotApply(a) && !namedByNote(a));
+  if (telling.length === 0 || !telling.every((a) => a.type === 'SUPPRESSED')) return null;
+  return `every result ATF reported on the screen was suppressed (${telling.length}), so nothing on it is verified; review the kit's ATF suppressions`;
+}
+
+/** The local ATF summary of a unit: of the result the judge believes, or why there is none (the same rules as in CI). */
+function localAtf(r: RenderUnitResult | string): string {
+  const why = typeof r === 'string' ? r : atfGap(r, 'JVM');
+  if (typeof r === 'string' || r.a11y === null) return `local JVM ATF: unavailable (${why})`;
+  const notes = judgeNotes(r.a11y); // on every path: what a rule set aside is in no other list
+  if (why !== null) {
+    // what ATF did find before or beside the gap is still said, and nothing found is not
+    const found = localItems(r.a11y);
+    return [`local JVM ATF: unavailable (${why})`, ...(found.length === 0 ? [] : [`it did find ${found.join('; ')}`]), ...notes].join('; ');
+  }
+  const suppressed = suppressedOnly(r.a11y);
+  if (suppressed !== null) return `local JVM ATF: ${[suppressed, ...notes].join('; ')}`;
+  const items = localItems(r.a11y);
+  return `local JVM ATF: ${[...(items.length === 0 ? ['no issues'] : items), ...notes].join('; ')}`;
+}
+
+/** The results a local summary lists, counted: at most five, then how many more. */
+function localItems(results: readonly AtfResult[]): string[] {
   const counts = new Map<string, number>();
-  for (const a of r.a11y) {
+  for (const a of results) {
     if (a.type !== 'ERROR' && a.type !== 'WARNING' && a.type !== 'NOT_RUN') continue;
-    const k = `${a.type} ${a.check} at ${a.element}`;
+    if (windowNotRead(a)) continue; // the reason the run is not a completed one (atfGap)
+    if (notRunDoesNotApply(a)) continue; // the check does not apply here: neither a problem nor news
+    if (namedByNote(a)) continue; // named once below, by its note
+    const k = a.type === 'NOT_RUN' ? `NOT_RUN ${a.check} ${a.id} at ${a.element}` : `${a.type} ${a.check} at ${a.element}`;
     counts.set(k, (counts.get(k) ?? 0) + 1);
   }
-  if (counts.size === 0) return 'local JVM ATF: no issues';
   const items = [...counts].map(([k, n]) => `${n} ${k}`);
   if (items.length > 5) items.splice(5, items.length - 5, `${items.length - 5} more`);
-  return `local JVM ATF: ${items.join('; ')}`;
+  return items;
 }
 
 function atfFindings(r: RenderUnitResult, e: Expected, failOn: AndroidOptions['a11yFailOn']): Finding[] {
-  const failing = (a: AtfResult) => a.type === 'ERROR' || (failOn === 'warning' && a.type === 'WARNING');
+  const failing = (a: AtfResult) => !contrastOnInactive(a) && (a.type === 'ERROR' || (failOn === 'warning' && a.type === 'WARNING'));
   return (r.a11y ?? []).filter(failing).map((a) => ({
     rule: `android/a11y.${a.check}`,
     scope: 'android',
@@ -239,6 +304,16 @@ function atfFindings(r: RenderUnitResult, e: Expected, failOn: AndroidOptions['a
 export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, deps: RenderedDeps): Promise<CheckUnitResult[]> {
   if (ctx.tier === 'edit') return [];
   const { root, config, options, tier, scope } = ctx;
+
+  // First of all, before anything can end the run: no picture of an earlier run can be taken for one of this run's (the CI
+  // job uploads what is there when the check failed). A link on the way would lead into a folder that is not the kit's.
+  try {
+    const odd = await oddPart(root, FAILED_SNAPSHOTS_DIR);
+    if (odd !== null) throw new Error(`${odd} is not a plain folder (a link or a file); remove it, and run the check again`);
+    await removeTreeSafe(root, FAILED_SNAPSHOTS_DIR);
+  } catch (err) {
+    return [errorUnit(JVM_UNIT, `the earlier run's pictures in ${FAILED_SNAPSHOTS_DIR} can't be removed: ${(err as Error).message}`)];
+  }
 
   // ---- the matrix and what it asks for ----
   let matrix: RenderMatrix | null;
@@ -322,7 +397,10 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
       ? `the installed kit has no ${names} (${where}), and izzy-ds's own file list can't be read (${unreadable}), so it can't be said whether this version ships it; reinstall izzy-ds, then run ${await cliCommand(root, config.packageDir)} update`
       : shipped.every((s) => s)
         ? `the installed kit has no ${names} (${where}): the kit in this project is older than this izzy-ds; run ${await cliCommand(root, config.packageDir)} update, then check again`
-        : `rendered checks for Compose are not in this version of izzy-ds (its kit has no ${names}); ${await cliCommand(root, config.packageDir)} check --platform android --stage ${SOURCE_ONLY_STAGES.join(' ')} checks the rest`;
+        : absent.includes(PREVIEW_TESTER_SOURCE)
+          ? `rendered checks for Compose are not in this version of izzy-ds (its kit has no ${names}); ${await cliCommand(root, config.packageDir)} check --platform android --stage ${SOURCE_ONLY_STAGES.join(' ')} checks the rest`
+          // in CI only (outside CI the stage needs the tester alone): the emulator test is Plan 6 Task 24's
+          : `in CI, the rendered checks of Compose need the kit's emulator test, which is not in this version of izzy-ds (its kit has no ${names}); on a developer's machine the kit's JVM preview tester gives the screenshots and the accessibility results; in CI ${await cliCommand(root, config.packageDir)} check --platform android --stage ${SOURCE_ONLY_STAGES.join(' ')} checks the rest`;
     return [{ ...base(JVM_UNIT), outcome: 'not-run', findings: [], detail }];
   }
 
@@ -424,13 +502,17 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
     if (inCi && choice?.kind === 'device' && jvmFailure === null && record.ok) {
       const jvmRecord = record;
       const p = '-Pandroid.testInstrumentationRunnerArguments.';
+      // AGP 9.4.1 hands the test a runner argument only up to its first comma, so the emulator's lists are joined with
+      // ':', which no component or brand name can hold. An empty one is left out (the kit reads none as every one):
+      // `am instrument` misreads an empty value and starts no test, while Gradle succeeds.
+      const list = (name: string, names: string) => (names === '' ? [] : [`${p}${name}=${names.replaceAll(',', ':')}`]);
       const emuArgs = [
         ...gradle.args,
         `${options.module}:connected${variant}AndroidTest`,
         `${p}class=${GALLERY_A11Y_TEST}`,
         `${p}izzyds.tier=${tier}`,
-        `${p}izzyds.components=${components}`,
-        `${p}izzyds.brands=${brands}`,
+        ...list('izzyds.components', components),
+        ...list('izzyds.brands', brands),
         `${p}izzyds.run=${runId}`,
         `-Pizzyds.run=${runId}`,
         `-Pizzyds.out=${path.join(root, RENDERED_CACHE)}`,
@@ -539,19 +621,23 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
         if (pseudo && r.pseudoApplied !== true) {
           return `the pseudo-locale ${e.config.config.locale} was not applied (its canary string did not resolve), so the capture shows the source text; check that pseudoLocalesEnabled is on for the ${options.variant} build type`;
         }
-        return r;
+        // a target at a scrollable edge that is too small whole is a finding, though ATF could not say so (atf-not-run.ts)
+        return r.a11y === null ? r : { ...r, a11y: r.a11y.map(judgedAtEdge) };
       };
       const inGallery = () => jvm.gallery?.has(entryKey(e.component, e.state)) ?? false;
 
       if (jvmFailure !== null) return err(jvmFailure);
       const contradicted = contradictions.get(key);
       if (contradicted !== undefined) return err(contradicted.join('; '));
+      // no preview renders this unit on the JVM: nothing planned, no result, no problem for it
+      const unrendered = e.config.screenshotEngine === 'jvm' && !(jvm.planned?.has(key) ?? false) && !jvm.results.has(key) && !jvm.unitProblems.has(key);
+      const noPreview = `no @Preview with @DsState("${e.component}","${e.state}") and @DsMatrix${expectedOfSpecs.has(key) ? '' : ` for ${e.config.key}`}`;
       if (check === 'screenshot' && e.config.screenshotEngine === 'jvm') {
-        if (!(jvm.planned?.has(key) ?? false) && !jvm.results.has(key) && !jvm.unitProblems.has(key)) {
+        if (unrendered) {
           if (plannedEntries.has(entryKey(e.component, e.state))) {
             return err(`the JVM run's plan left out ${e.config.key}, though it rendered this preview in other configurations; update the kit (izzy-ds adopt proposes it)`);
           }
-          return gap(`no @Preview with @DsState("${e.component}","${e.state}") and @DsMatrix${expectedOfSpecs.has(key) ? '' : ` for ${e.config.key}`}`);
+          return gap(noPreview);
         }
         const r = resultFrom(jvm, 'JVM');
         if (typeof r === 'string') return err(r);
@@ -578,29 +664,44 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
           // g.file is where the golden really is, so a link to the capture is the capture
           if (g.file.startsWith(`${runDir}/`)) return err(`Roborazzi reported unchanged, but its golden ${JSON.stringify(verdict.golden)} is inside the run folder ${runDir}, so the capture was not compared with a kept golden`);
         }
+        // One of Roborazzi's pictures, as a repo-relative path a person can open after the run. One inside the run folder,
+        // which is removed at the end, is copied to PUBLISHED_DIR first; one elsewhere in the repository stays where it is.
+        const shown = async (label: string, which: 'golden' | 'actual' | 'compare') => {
+          const p = verdict[which];
+          if (p === null) return { text: `${label}: not reported`, file: undefined };
+          const f = await reportedRepoFile(root, moduleAbs, p);
+          if (!f.ok) return { text: `${label}: ${JSON.stringify(p)} (not confirmed: ${f.detail})`, file: undefined };
+          if (!f.file.startsWith(`${runDir}/`)) return { text: `${label}: ${f.file}`, file: f.file };
+          const to = `${FAILED_SNAPSHOTS_DIR}/${e.component}/${e.state}/${e.config.key}_${which}.png`;
+          try {
+            const picture = await readBytesCapped(root, f.file, MAX_PNG);
+            if (picture.tooLarge) return { text: `${label}: not kept (larger than ${MAX_PNG} bytes)`, file: undefined };
+            await writeFileSafe(root, to, picture.bytes);
+          } catch (error) {
+            return { text: `${label}: not kept (${(error as Error).message})`, file: undefined };
+          }
+          return { text: `${label}: ${to}`, file: to };
+        };
+        const pictures = async () => [(await shown('this run', 'actual')).text, (await shown('side by side', 'compare')).text].join('; ');
         if (!inCi) {
-          const local = verdict.type === 'unchanged' ? 'unchanged' : verdict.type === 'changed' ? `changed ${verdict.diffPercentage ?? '?'}%` : 'no golden';
-          return notRun(`local preview: ${local}`);
+          if (verdict.type === 'unchanged') return notRun('local preview: unchanged');
+          if (verdict.type !== 'changed') return notRun('local preview: no golden');
+          const seen = verdict.actual === null && verdict.compare === null ? '' : ` (${await pictures()})`;
+          return notRun(`local preview: changed ${verdict.diffPercentage ?? '?'}%${seen}`);
         }
         if (verdict.type === 'unchanged') return pass();
         const render = { component: e.component, state: e.state, config: e.config.config, check: 'screenshot' };
         if (verdict.type === 'added') {
+          const added = verdict.actual === null && verdict.compare === null ? '' : `. ${await pictures()}`;
           return {
             ...base(unit), outcome: 'fail', requires: 'ci-environment',
             findings: [{
               rule: 'android/screenshot-missing-golden', scope: 'android', stage: 'rendered', render,
-              message: `${e.component}/${e.state} at ${e.config.key} has no golden screenshot to compare with; record the goldens on the pinned Linux CI image and commit them`,
+              message: `${e.component}/${e.state} at ${e.config.key} has no golden screenshot to compare with; record the goldens on the pinned Linux CI image and commit them${added}`,
             }],
           };
         }
-        const shown = async (label: string, p: string | null) => {
-          if (p === null) return { text: `${label}: not reported`, file: undefined };
-          const f = await reportedRepoFile(root, moduleAbs, p);
-          return f.ok ? { text: `${label}: ${f.file}`, file: f.file } : { text: `${label}: ${JSON.stringify(p)} (not confirmed: ${f.detail})`, file: undefined };
-        };
-        const golden = await shown('golden', verdict.golden);
-        const actual = await shown('this run', verdict.actual);
-        const compare = await shown('side by side', verdict.compare);
+        const golden = await shown('golden', 'golden');
         return {
           ...base(unit), outcome: 'fail', requires: 'ci-environment',
           findings: [{
@@ -608,14 +709,18 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
             ...(golden.file === undefined ? {} : { file: golden.file }),
             message:
               `${e.component}/${e.state} at ${e.config.key}: the capture differs from its golden by ${verdict.diffPercentage ?? 'an unreported'}% of its pixels ` +
-              `(Roborazzi's compare). ${golden.text}; ${actual.text}; ${compare.text}. If the change is intended, record the golden again on the pinned Linux CI image and commit it; otherwise fix the regression`,
+              `(Roborazzi's compare). ${golden.text}; ${await pictures()}. If the change is intended, record the golden again on the pinned Linux CI image and commit it; otherwise fix the regression`,
           }],
         };
       }
 
       // the gallery decides a11y units and emulator-engine screenshots
       if (!inGallery()) return gap(`no gallery entry for ${e.component}/${e.state}`);
-      if (!inCi) return notRun(check === 'a11y' ? localAtf(jvm.results.get(key)) : 'emulator-only configuration');
+      if (!inCi) {
+        if (check !== 'a11y') return notRun('emulator-only configuration');
+        // the same words as the screenshot unit: ATF had nothing to run on
+        return notRun(unrendered && !plannedEntries.has(entryKey(e.component, e.state)) ? `local JVM ATF: not run, ${noPreview}` : localAtf(resultFrom(jvm, 'JVM')));
+      }
       emulatorUnits.add(unit);
       if (choice?.kind === 'none') return err(choice.detail);
       if (choice?.kind === 'not-emulator') return notRun(choice.detail);
@@ -629,17 +734,26 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
         return shot.ok ? pass() : err(shot.detail);
       }
       // a pass needs ATF's own evidence: it completed on the screen and ran at least one check (R01)
-      if (r.a11y === null) return err('the emulator run wrote no ATF results (a11y is null), so nothing was checked');
-      if (r.a11yCompleted !== true) return err('ATF did not complete on the screen (a11yCompleted is false), so this unit is not verified');
-      if (r.a11yChecksRun === 0) return err('ATF ran no check on the screen (a11yChecksRun is 0), so nothing was verified; check that the kit runs the ATF check set on the gallery screen');
-      const notRunChecks = [...new Set(r.a11y.filter((a) => a.type === 'NOT_RUN').map((a) => a.check))];
-      if (notRunChecks.length > 0) return err(`ATF reported NOT_RUN for ${notRunChecks.join(', ')}: a check that should have run did not, so this unit is not verified`);
+      // where a check could not be done the unit stays an error, and what ATF did find on the screen is still reported
       const findings = atfFindings(r, e, options.a11yFailOn);
-      if (findings.length > 0) return { ...base(unit), outcome: 'fail', findings, requires: 'ci-environment' };
-      if (r.a11y.length > 0 && r.a11y.every((a) => a.type === 'SUPPRESSED')) {
-        return notRun(`every result ATF reported on the screen was suppressed (${r.a11y.length}), so nothing on it is verified; review the kit's ATF suppressions`);
-      }
-      return pass();
+      const gapInAtf = atfGap(r, 'emulator');
+      if (r.a11y === null) return { ...err(gapInAtf!), findings };
+      // the notes are in the detail whatever the outcome: what a rule set aside is in no other list
+      const notes = judgeNotes(r.a11y);
+      const withNotes = (detail: string) => [detail, ...notes].join('; ');
+      if (gapInAtf !== null) return { ...err(withNotes(gapInAtf)), findings };
+      // a NOT_RUN that only says "does not apply here" is dropped, and one of what Compose text never gives ATF, or set
+      // aside at a scrollable edge, is named once by its note (atf-not-run.ts); any other, an id the table does not know
+      // included, means a check that could have found something was not done
+      const skipped = [...new Set(r.a11y
+        .filter((a) => a.type === 'NOT_RUN' && !notRunDoesNotApply(a) && !namedByNote(a))
+        .map((a) => `${a.check} ${a.id}`))];
+      if (skipped.length > 0) return { ...err(withNotes(`ATF reported NOT_RUN for ${skipped.join(', ')}: a check that should have run did not, so this unit is not verified`)), findings };
+      const noted = notes.length === 0 ? {} : { detail: notes.join('; ') };
+      if (findings.length > 0) return { ...base(unit), outcome: 'fail', findings, requires: 'ci-environment', ...noted };
+      const suppressed = suppressedOnly(r.a11y);
+      if (suppressed !== null) return notRun(withNotes(suppressed));
+      return { ...pass(), ...noted };
     };
 
     const out: CheckUnitResult[] = [];

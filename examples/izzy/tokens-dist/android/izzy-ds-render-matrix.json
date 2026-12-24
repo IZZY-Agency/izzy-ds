@@ -1,0 +1,260 @@
+{
+  "version": 1,
+  "defaultBrand": "izzy",
+  "brands": [
+    "izzy"
+  ],
+  "appearances": [
+    "light",
+    "dark"
+  ],
+  "configs": [
+    {
+      "key": "izzy.light.ltr.default.en",
+      "config": {
+        "brand": "izzy",
+        "appearance": "light",
+        "direction": "ltr",
+        "textSize": "default",
+        "locale": "en"
+      },
+      "qualifier": "en",
+      "fontScale": 1,
+      "night": false,
+      "tiers": [
+        "pr",
+        "nightly"
+      ],
+      "screenshotEngine": "jvm"
+    },
+    {
+      "key": "izzy.light.ltr.largest.en",
+      "config": {
+        "brand": "izzy",
+        "appearance": "light",
+        "direction": "ltr",
+        "textSize": "largest",
+        "locale": "en"
+      },
+      "qualifier": "en",
+      "fontScale": 2,
+      "night": false,
+      "tiers": [
+        "pr",
+        "nightly"
+      ],
+      "screenshotEngine": "jvm"
+    },
+    {
+      "key": "izzy.light.rtl.default.ar-XB",
+      "config": {
+        "brand": "izzy",
+        "appearance": "light",
+        "direction": "rtl",
+        "textSize": "default",
+        "locale": "ar-XB"
+      },
+      "qualifier": "ar-rXB",
+      "fontScale": 1,
+      "night": false,
+      "tiers": [
+        "pr",
+        "nightly"
+      ],
+      "screenshotEngine": "jvm"
+    },
+    {
+      "key": "izzy.light.rtl.largest.ar-XB",
+      "config": {
+        "brand": "izzy",
+        "appearance": "light",
+        "direction": "rtl",
+        "textSize": "largest",
+        "locale": "ar-XB"
+      },
+      "qualifier": "ar-rXB",
+      "fontScale": 2,
+      "night": false,
+      "tiers": [
+        "pr",
+        "nightly"
+      ],
+      "screenshotEngine": "jvm"
+    },
+    {
+      "key": "izzy.light.ltr.default.en-XA",
+      "config": {
+        "brand": "izzy",
+        "appearance": "light",
+        "direction": "ltr",
+        "textSize": "default",
+        "locale": "en-XA"
+      },
+      "qualifier": "en-rXA",
+      "fontScale": 1,
+      "night": false,
+      "tiers": [
+        "nightly"
+      ],
+      "screenshotEngine": "jvm"
+    },
+    {
+      "key": "izzy.light.ltr.default.fr",
+      "config": {
+        "brand": "izzy",
+        "appearance": "light",
+        "direction": "ltr",
+        "textSize": "default",
+        "locale": "fr"
+      },
+      "qualifier": "fr",
+      "fontScale": 1,
+      "night": false,
+      "tiers": [
+        "nightly"
+      ],
+      "screenshotEngine": "jvm"
+    },
+    {
+      "key": "izzy.light.ltr.largest.fr",
+      "config": {
+        "brand": "izzy",
+        "appearance": "light",
+        "direction": "ltr",
+        "textSize": "largest",
+        "locale": "fr"
+      },
+      "qualifier": "fr",
+      "fontScale": 2,
+      "night": false,
+      "tiers": [
+        "nightly"
+      ],
+      "screenshotEngine": "jvm"
+    },
+    {
+      "key": "izzy.dark.ltr.default.en",
+      "config": {
+        "brand": "izzy",
+        "appearance": "dark",
+        "direction": "ltr",
+        "textSize": "default",
+        "locale": "en"
+      },
+      "qualifier": "en",
+      "fontScale": 1,
+      "night": true,
+      "tiers": [
+        "pr",
+        "nightly"
+      ],
+      "screenshotEngine": "jvm"
+    },
+    {
+      "key": "izzy.dark.ltr.largest.en",
+      "config": {
+        "brand": "izzy",
+        "appearance": "dark",
+        "direction": "ltr",
+        "textSize": "largest",
+        "locale": "en"
+      },
+      "qualifier": "en",
+      "fontScale": 2,
+      "night": true,
+      "tiers": [
+        "pr",
+        "nightly"
+      ],
+      "screenshotEngine": "jvm"
+    },
+    {
+      "key": "izzy.dark.rtl.default.ar-XB",
+      "config": {
+        "brand": "izzy",
+        "appearance": "dark",
+        "direction": "rtl",
+        "textSize": "default",
+        "locale": "ar-XB"
+      },
+      "qualifier": "ar-rXB",
+      "fontScale": 1,
+      "night": true,
+      "tiers": [
+        "pr",
+        "nightly"
+      ],
+      "screenshotEngine": "jvm"
+    },
+    {
+      "key": "izzy.dark.rtl.largest.ar-XB",
+      "config": {
+        "brand": "izzy",
+        "appearance": "dark",
+        "direction": "rtl",
+        "textSize": "largest",
+        "locale": "ar-XB"
+      },
+      "qualifier": "ar-rXB",
+      "fontScale": 2,
+      "night": true,
+      "tiers": [
+        "pr",
+        "nightly"
+      ],
+      "screenshotEngine": "jvm"
+    },
+    {
+      "key": "izzy.dark.ltr.default.en-XA",
+      "config": {
+        "brand": "izzy",
+        "appearance": "dark",
+        "direction": "ltr",
+        "textSize": "default",
+        "locale": "en-XA"
+      },
+      "qualifier": "en-rXA",
+      "fontScale": 1,
+      "night": true,
+      "tiers": [
+        "pr",
+        "nightly"
+      ],
+      "screenshotEngine": "jvm"
+    },
+    {
+      "key": "izzy.dark.ltr.default.fr",
+      "config": {
+        "brand": "izzy",
+        "appearance": "dark",
+        "direction": "ltr",
+        "textSize": "default",
+        "locale": "fr"
+      },
+      "qualifier": "fr",
+      "fontScale": 1,
+      "night": true,
+      "tiers": [
+        "nightly"
+      ],
+      "screenshotEngine": "jvm"
+    },
+    {
+      "key": "izzy.dark.ltr.largest.fr",
+      "config": {
+        "brand": "izzy",
+        "appearance": "dark",
+        "direction": "ltr",
+        "textSize": "largest",
+        "locale": "fr"
+      },
+      "qualifier": "fr",
+      "fontScale": 2,
+      "night": true,
+      "tiers": [
+        "nightly"
+      ],
+      "screenshotEngine": "jvm"
+    }
+  ]
+}
