@@ -1,6 +1,6 @@
 // The texts the iOS install steps create (Plan 5 Task 10 steps 2, 4, 6 and 8).
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
@@ -114,7 +114,10 @@ describe('iosWorkflowYaml', () => {
         CATALOG_STEP,
         {
           id: 'check',
-          run: 'rm -rf .izzy-ds/cache/ios/run/failed-snapshots .izzy-ds/cache/last-report.json || exit $?\n'
+          run: 'for part in .izzy-ds .izzy-ds/cache .izzy-ds/cache/ios .izzy-ds/cache/ios/run; do\n'
+            + '  if [ -L "$part" ]; then echo "izzy-ds: $part is a link; the check step removes nothing through it: put a folder there"; exit 1; fi\n'
+            + 'done\n'
+            + 'rm -rf .izzy-ds/cache/ios/run/failed-snapshots .izzy-ds/cache/last-report.json || exit $?\n'
             + "./node_modules/.bin/izzy-ds check --tier ${{ github.event_name == 'pull_request' && 'pr' || 'nightly' }} --platform ios || {\n"
             + '  status=$?\n'
             + '  case $status in 1|2) if [ -f .izzy-ds/cache/last-report.json ]; then echo \'failed=true\' >> "$GITHUB_OUTPUT"; fi ;; esac\n'
@@ -149,7 +152,9 @@ describe('iosWorkflowYaml', () => {
   // or not, as the check does when it ran to its end or stopped before (test inputs).
   describe.skipIf(process.platform === 'win32')('the check step', () => {
     const PICTURE = `${FAILED_SNAPSHOTS_DIR}/Button/default.old.png`;
-    const runStep = (cli: { text: string; mode?: number } | null, tools: Record<string, string> = {}) => {
+    // `linked`: a part of the paths the step removes, moved out of the checkout and linked from its place. `after` then
+    // sees what is left there
+    const runStep = (cli: { text: string; mode?: number } | null, tools: Record<string, string> = {}, { shell = 'bash', linked }: { shell?: string; linked?: string } = {}) => {
       const root = tempDir('izzy-ios-step-');
       const put = (rel: string, text: string, mode = 0o644) => {
         mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
@@ -160,10 +165,16 @@ describe('iosWorkflowYaml', () => {
       put('output', '');
       put(PICTURE, 'of an earlier attempt');
       put(LAST_REPORT_PATH, 'of an earlier attempt');
+      const outside = path.join(tempDir('izzy-ios-outside-'), 'target');
+      if (linked !== undefined) {
+        renameSync(path.join(root, linked), outside);
+        symlinkSync(outside, path.join(root, linked));
+      }
       const script = String(steps(iosWorkflowYaml('npm', '.', OPTIONS)).find((s) => s.id === 'check')!.run).replace(/\$\{\{.*?\}\}/, 'pr');
-      const run = spawnSync('bash', ['-e', '-c', script], { cwd: root, encoding: 'utf8', env: { ...process.env, PATH: `${path.join(root, 'tools')}:${process.env.PATH}`, GITHUB_OUTPUT: path.join(root, 'output') } });
+      const run = spawnSync(shell, ['-e', '-c', script], { cwd: root, encoding: 'utf8', env: { ...process.env, PATH: `${path.join(root, 'tools')}:${process.env.PATH}`, GITHUB_OUTPUT: path.join(root, 'output') } });
       const there = (rel: string) => existsSync(path.join(root, rel));
-      return { status: run.status, output: readFileSync(path.join(root, 'output'), 'utf8'), picture: there(PICTURE), report: there(LAST_REPORT_PATH) };
+      const result = { status: run.status, output: readFileSync(path.join(root, 'output'), 'utf8'), picture: there(PICTURE), report: there(LAST_REPORT_PATH) };
+      return { ...result, root, outside, said: run.stdout + run.stderr };
     };
     const FAILED = 'failed=true\n';
     const wrote = `echo '{}' > ${LAST_REPORT_PATH}; `;
@@ -177,19 +188,40 @@ describe('iosWorkflowYaml', () => {
       ['a status the CLI does not have', 3, true, ''],
       ['a signal', 137, true, ''],
     ] as const)('%s, status %i: the step ends with it, and calls for the upload only when the check ran and failed', (_what, status, report, output) => {
-      expect(runStep({ text: `${report ? wrote : ''}exit ${status}` })).toEqual({ status, output, picture: false, report });
+      expect(runStep({ text: `${report ? wrote : ''}exit ${status}` })).toMatchObject({ status, output, picture: false, report });
     });
     it('a CLI that is missing or cannot run calls for no upload, and nothing of an earlier attempt is left', () => {
       // 127, but 1 from macOS's bash 3.2 under -e (seen 2026-12-24): then only the missing report tells it from findings
       for (const [cli, statuses] of [[null, [127, 1]], [{ text: 'exit 1', mode: 0o644 }, [126, 1]]] as const) {
-        const { status, ...rest } = runStep(cli);
+        const { status, output, picture, report } = runStep(cli);
         expect(statuses).toContain(status);
-        expect(rest).toEqual({ output: '', picture: false, report: false });
+        expect({ output, picture, report }).toEqual({ output: '', picture: false, report: false });
       }
     });
     it('files of an earlier attempt that cannot be removed end the step before the check, with no upload', () => {
       const { status, output } = runStep({ text: `${wrote}exit 1` }, { rm: 'exit 7' });
       expect({ status, output }).toEqual({ status: 7, output: '' });
+    });
+
+    // review 2, 1: `rm -rf` resolves a linked parent folder, and would delete what another workspace keeps there. Both
+    // shells: the Mac's bash 3.2, and dash, which Linux runs as sh
+    const PARTS = ['.izzy-ds', '.izzy-ds/cache', '.izzy-ds/cache/ios', '.izzy-ds/cache/ios/run'];
+    it.each(['bash', 'dash'].flatMap((shell) => PARTS.map((linked) => [shell, linked] as const)))(
+      '%s: a link at %s ends the step before anything is removed, named, with no upload and no check', (shell, linked) => {
+        const { status, output, picture, report, said } = runStep({ text: `echo checked; ${wrote}exit 1` }, {}, { shell, linked });
+        expect({ status, output, picture, report }).toEqual({ status: 1, output: '', picture: true, report: true });
+        expect(said).toContain(`izzy-ds: ${linked} is a link`);
+        expect(said).not.toContain('checked');
+      });
+
+    // the last part may be a link: `rm -rf` removes the link itself
+    it.each(['bash', 'dash'])('%s: a linked pictures folder or report is removed as a link, and what it points to stays', (shell) => {
+      for (const [linked, kept] of [[FAILED_SNAPSHOTS_DIR, 'Button/default.old.png'], [LAST_REPORT_PATH, '']] as const) {
+        const { status, root, outside } = runStep({ text: 'exit 0' }, {}, { shell, linked });
+        expect(status).toBe(0);
+        expect(() => lstatSync(path.join(root, linked))).toThrow(/ENOENT/);
+        expect(readFileSync(path.join(outside, kept), 'utf8')).toBe('of an earlier attempt');
+      }
     });
   });
 

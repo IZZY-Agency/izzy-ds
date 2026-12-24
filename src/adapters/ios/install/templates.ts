@@ -87,6 +87,20 @@ function checkWorkflowWords(options: Pick<IosOptions, 'project' | 'workspace' | 
 /** The check's report, check/run.ts LAST_REPORT_PATH, which the CI job uploads beside the pictures. */
 const REPORT = '.izzy-ds/cache/last-report.json';
 
+/** The folders above what the check step removes, outermost first: the report's own folder is the second of them. */
+const REMOVED_PARENTS = FAILED_SNAPSHOTS_DIR.split('/').slice(0, -1).map((_, n, parts) => parts.slice(0, n + 1).join('/'));
+
+/**
+ * `rm -rf` resolves a linked parent folder, and would remove what another workspace keeps there. So before anything is
+ * removed, each folder above the two is refused when it is a link: the step names it, ends, and calls for no upload. The
+ * last part itself may be a link: `rm -rf` removes the link, not what it points to. POSIX sh, for macOS's bash 3.2.
+ */
+const LINK_GUARD = [
+  `for part in ${REMOVED_PARENTS.join(' ')}; do`,
+  '  if [ -L "$part" ]; then echo "izzy-ds: $part is a link; the check step removes nothing through it: put a folder there"; exit 1; fi',
+  'done',
+];
+
 /**
  * The check. First it removes what the upload takes, so that nothing of an earlier attempt or a restored cache can go up
  * under this one's name; when that fails, the step ends there. Then the step ends with the check's status, and calls for
@@ -95,6 +109,7 @@ const REPORT = '.izzy-ds/cache/last-report.json';
  * is missing or can't run gives 127 or 126, or 1 from macOS's own bash under GitHub's -e, and leaves no report either.
  */
 const checkScript = (check: string) => [
+  ...LINK_GUARD,
   `rm -rf ${FAILED_SNAPSHOTS_DIR} ${REPORT} || exit $?`,
   `${check} || {`,
   '  status=$?',

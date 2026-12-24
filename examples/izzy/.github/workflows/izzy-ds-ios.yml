@@ -37,6 +37,9 @@ jobs:
         timeout-minutes: 3
       - id: check
         run: |
+          for part in .izzy-ds .izzy-ds/cache .izzy-ds/cache/ios .izzy-ds/cache/ios/run; do
+            if [ -L "$part" ]; then echo "izzy-ds: $part is a link; the check step removes nothing through it: put a folder there"; exit 1; fi
+          done
           rm -rf .izzy-ds/cache/ios/run/failed-snapshots .izzy-ds/cache/last-report.json || exit $?
           ./web/node_modules/.bin/izzy-ds check --tier ${{ github.event_name == 'pull_request' && 'pr' || 'nightly' }} --platform ios || {
             status=$?

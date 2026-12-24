@@ -67,6 +67,17 @@ const UPLOAD_STEP = {
   },
 };
 
+/** The folders above what the check step removes, outermost first: the report's own folder is the second of them. */
+const REMOVED_PARENTS = FAILED_SNAPSHOTS_DIR.split('/').slice(0, -1).map((_, n, parts) => parts.slice(0, n + 1).join('/'));
+
+/**
+ * `rm -rf` resolves a linked parent folder, and would remove what another workspace keeps there. So before anything is
+ * removed, each folder above the two is refused when it is a link: the step names it, ends, and calls for no upload. The
+ * last part itself may be a link: `rm -rf` removes the link, not what it points to. POSIX sh: the runner's sh is dash.
+ */
+const LINK_GUARD = `for part in ${REMOVED_PARENTS.join(' ')}; do `
+  + 'if [ -L "$part" ]; then echo "izzy-ds: $part is a link; the check step removes nothing through it: put a folder there"; exit 1; fi; done; ';
+
 /**
  * The check on the emulator: one line, because the action runs each line of its script in a shell of its own.
  * First it removes what the upload takes, so that nothing of an earlier attempt or a restored cache can go up under this
@@ -76,7 +87,7 @@ const UPLOAD_STEP = {
  * or can't run gives 127 or 126.
  */
 const checkLine = (check: string) =>
-  `rm -rf ${FAILED_SNAPSHOTS_DIR} ${REPORT} || exit $?; ${check} || `
+  `${LINK_GUARD}rm -rf ${FAILED_SNAPSHOTS_DIR} ${REPORT} || exit $?; ${check} || `
   + `{ status=$?; case $status in 1|2) if [ -f ${REPORT} ]; then echo 'failed=true' >> "$GITHUB_OUTPUT"; fi ;; esac; exit $status; }`;
 
 const TIER = "${{ github.event_name == 'pull_request' && 'pr' || 'nightly' }}";

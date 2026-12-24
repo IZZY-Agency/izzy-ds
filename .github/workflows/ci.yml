@@ -413,7 +413,7 @@ jobs:
           working-directory: examples/izzy
           script: |
             cd ../.. && IZZY_DS_ANDROID_EMULATOR=1 npx vitest run test/integration/android/kit-emulator-contract.int.test.ts
-            rm -rf .izzy-ds/cache/android/run/failed-snapshots .izzy-ds/cache/last-report.json || exit $?; ./web/node_modules/.bin/izzy-ds check --platform android --tier nightly || { status=$?; case $status in 1|2) if [ -f .izzy-ds/cache/last-report.json ]; then echo 'failed=true' >> "$GITHUB_OUTPUT"; fi ;; esac; exit $status; }
+            for part in .izzy-ds .izzy-ds/cache .izzy-ds/cache/android .izzy-ds/cache/android/run; do if [ -L "$part" ]; then echo "izzy-ds: $part is a link; the check step removes nothing through it: put a folder there"; exit 1; fi; done; rm -rf .izzy-ds/cache/android/run/failed-snapshots .izzy-ds/cache/last-report.json || exit $?; ./web/node_modules/.bin/izzy-ds check --platform android --tier nightly || { status=$?; case $status in 1|2) if [ -f .izzy-ds/cache/last-report.json ]; then echo 'failed=true' >> "$GITHUB_OUTPUT"; fi ;; esac; exit $status; }
       - name: Upload the failed check's pictures and report
         if: failure() && steps.check.outputs.failed == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
