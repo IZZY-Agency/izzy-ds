@@ -331,7 +331,7 @@ jobs:
         with:
           cache-disabled: true
       # What the job downloads (issue #194): Gradle's dependencies, for its own builds and for those of the kit's tests, which
-      # have a Gradle home of their own; Gradle; Robolectric's Android runtime, which it fetches itself, in one try, when it
+      # have a Gradle home of their own; Gradle; Robolectric's Android runtime, which the job's first command fetches when it
       # isn't in this folder; and the tools izzy-ds fetches (a kept tool is safe: izzy-ds checks its sha256 at every use). The
       # key hashes the files that decide what is downloaded: the versions, the tests that name versions, the SDK level
       # Robolectric runs. After a change of them the job starts from its last entry.
@@ -359,6 +359,7 @@ jobs:
             'examples/izzy/.izzy-ds/android/**/*.gradle.kts',
             'examples/izzy/.izzy-ds/android/**/libs.versions.toml',
             'native/android/external-tools.json',
+            'scripts/fetch-robolectric-runtime.sh',
             'native/android/kit/src/main/kotlin/agency/izzy/ds/gradle/IzzyDsAndroidPlugin.kt',
             'native/android/kit/src/test/kotlin/agency/izzy/ds/gradle/IzzyDsGalleryTest.kt',
             'native/android/kit/src/test/kotlin/agency/izzy/ds/gradle/IzzyDsInstallShapeTest.kt',
@@ -369,6 +370,8 @@ jobs:
         with:
           node-version-file: .nvmrc
           cache: npm
+      # Robolectric's own fetch, while the tests start, is one try (issue #194); first, so that a refusal costs no build
+      - run: scripts/fetch-robolectric-runtime.sh
       - run: npm ci
       - run: npm run build
       - run: node scripts/build-native-android.mjs --no-manifest
@@ -406,9 +409,13 @@ jobs:
       - run: IZZY_DS_ANDROID_INTEGRATION=1 IZZY_DS_ANDROID_PAYLOAD=1 npx vitest run test/integration/android
       # Gradle and Robolectric don't log their downloads: a file newer than the checkout is one the cache lacked. Files listed
       # here run after run, with no change of a version, mean that the key above misses what decides them
+      # Robolectric leaves the published checksum beside a runtime it fetched itself; the script leaves none
       - name: What this run downloaded beside what the cache held
         run: |
           list="$(find ~/.gradle/caches/modules-2 ~/.gradle/wrapper ~/.m2/repository/org/robolectric ~/.cache/izzy-ds/tools native/android/kit/build/testkit/caches/modules-2 -type f \( -name '*.jar' -o -name '*.aar' -o -name '*.pom' -o -name '*.module' -o -name '*.zip.ok' \) -newer .nvmrc || true)"
+          own="$(find ~/.m2/repository/org/robolectric -type f -name '*.jar.sha512' -newer .nvmrc || true)"
+          echo "Robolectric fetched $(printf '%s' "$own" | grep -c . || true) runtimes itself"
+          for file in $own; do echo "::warning::scripts/fetch-robolectric-runtime.sh doesn't name a runtime that Robolectric fetched itself, in one try: $(basename "$file" .sha512)"; done
           echo "downloaded in this run: $(printf '%s' "$list" | grep -c . || true) files"
           printf '%s' "$list" | head -n 100
       # the cache of the start; no status function in the condition, so a failed job saves nothing
@@ -467,6 +474,7 @@ jobs:
             'examples/izzy/.izzy-ds/android/**/*.gradle.kts',
             'examples/izzy/.izzy-ds/android/**/libs.versions.toml',
             'native/android/external-tools.json',
+            'scripts/fetch-robolectric-runtime.sh',
             'native/android/kit/src/main/kotlin/agency/izzy/ds/gradle/IzzyDsAndroidPlugin.kt',
             'test/adapters/android/install.real.slow.test.ts') }}
           restore-keys: android-example-
@@ -474,6 +482,8 @@ jobs:
         with:
           node-version-file: .nvmrc
           cache: npm
+      # as in android-native
+      - run: scripts/fetch-robolectric-runtime.sh
       - run: npm ci
       - run: npm run build
       # the detekt rules and the kit, which the check takes from the package
@@ -515,6 +525,9 @@ jobs:
       - name: What this run downloaded beside what the cache held
         run: |
           list="$(find ~/.gradle/caches/modules-2 ~/.gradle/wrapper ~/.m2/repository/org/robolectric ~/.cache/izzy-ds/tools -type f \( -name '*.jar' -o -name '*.aar' -o -name '*.pom' -o -name '*.module' -o -name '*.zip.ok' \) -newer .nvmrc || true)"
+          own="$(find ~/.m2/repository/org/robolectric -type f -name '*.jar.sha512' -newer .nvmrc || true)"
+          echo "Robolectric fetched $(printf '%s' "$own" | grep -c . || true) runtimes itself"
+          for file in $own; do echo "::warning::scripts/fetch-robolectric-runtime.sh doesn't name a runtime that Robolectric fetched itself, in one try: $(basename "$file" .sha512)"; done
           echo "downloaded in this run: $(printf '%s' "$list" | grep -c . || true) files"
           printf '%s' "$list" | head -n 100
       # as in android-native: only a green push to main

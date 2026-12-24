@@ -3,8 +3,11 @@
 // job. The contract every native job of the release meets is test/repo/release.test.ts; what is held here is Android's
 // own: the JDK, no cache in a release build, and that ci.yml runs the very commands the release will run.
 // One describe per job: another Android job of ci.yml gets a describe of its own.
-import { spawnSync } from 'node:child_process';
-import { mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, readdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
+import { createServer, type RequestListener } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
@@ -51,6 +54,7 @@ const matching = (pattern: string) => {
 };
 const GRADLE_FILES = ['native/android', 'examples/izzy/android', 'examples/izzy/.izzy-ds/android'];
 const ROBOLECTRIC_SDK = 'native/android/kit/src/main/kotlin/agency/izzy/ds/gradle/IzzyDsAndroidPlugin.kt';
+const RUNTIME = 'scripts/fetch-robolectric-runtime.sh';
 const DOWNLOADS = ['~/.gradle/caches/modules-2', '~/.gradle/wrapper', '~/.m2/repository/org/robolectric', '~/.cache/izzy-ds/tools'];
 
 // Issue #194: what a run of these jobs downloads is kept from one run to the next, by one step per job.
@@ -93,6 +97,7 @@ describe.each([
   it.skipIf(process.platform === 'win32')('ends with a list of what this run downloaded beside it, which a green job on a full cache leaves empty', () => {
     const last = steps.at(-2)!;
     expect(last.name).toBe('What this run downloaded beside what the cache held');
+    const NOTHING = 'Robolectric fetched 0 runtimes itself\ndownloaded in this run: 0 files\n';
     const root = tempDir('izzy-ds-downloads-');
     const cwd = path.join(root, 'repo');
     const file = (name: string, time: number) => {
@@ -104,14 +109,27 @@ describe.each([
     const held = String(step?.with?.path).trim().split('\n').map((p) => (p.startsWith('~/') ? path.join(root, p.slice(2)) : path.join(cwd, p)));
     file(path.join(cwd, '.nvmrc'), 2000);
     const run = () => spawnSync('bash', ['-e', '-c', last.run!], { cwd, encoding: 'utf8', env: { PATH: process.env.PATH, HOME: root } });
-    expect(run()).toMatchObject({ status: 0, stdout: 'downloaded in this run: 0 files\n' }); // no such folder: it only reports
+    expect(run()).toMatchObject({ status: 0, stdout: NOTHING }); // no such folder: it only reports
     for (const dir of held) file(path.join(dir, 'a/old.jar'), 1000);
-    expect(run()).toMatchObject({ status: 0, stdout: 'downloaded in this run: 0 files\n' });
+    expect(run()).toMatchObject({ status: 0, stdout: NOTHING });
     for (const dir of held) file(path.join(dir, 'a/new.jar'), 3000);
     const { status, stdout } = run();
     expect(status).toBe(0);
     expect(stdout).toContain(`downloaded in this run: ${held.length} files\n`);
     for (const dir of held) expect(stdout).toContain(path.basename(path.dirname(dir)));
+    // Robolectric leaves the published checksum beside a JAR it fetched, the script doesn't: a runtime the script doesn't name shows
+    expect(stdout).toContain('Robolectric fetched 0 runtimes itself\n');
+    const robolectric = path.join(root, '.m2/repository/org/robolectric/android-all-instrumented');
+    file(path.join(robolectric, 'old/old.jar.sha512'), 1000);
+    file(path.join(robolectric, 'new/new.jar.sha512'), 3000);
+    const own = run();
+    expect(own.status).toBe(0);
+    expect(own.stdout).toMatch(/^Robolectric fetched 1 runtimes itself$/m);
+    expect(own.stdout).toMatch(new RegExp(`^::warning::${RUNTIME} doesn't name a runtime that Robolectric fetched itself, in one try: new\\.jar$`, 'm'));
+  });
+
+  it("fetches Robolectric's runtime as its first command, before any test can start Robolectric", () => {
+    expect(steps.find((s) => s.run !== undefined)).toEqual({ run: RUNTIME });
   });
 
   it('hashes every file that decides what is downloaded, and no pattern that matches nothing', () => {
@@ -121,9 +139,112 @@ describe.each([
     // the tests that write builds of their own name versions too
     const versions = /version \\?"\d|"\d+\.\d+\.\d+\\?"|[\w.-]+:[\w.-]+:\d+\.\d/;
     const own = tracked.filter((f) => tests.some((t) => f.startsWith(t)) && versions.test(readFileSync(f, 'utf8')));
-    const need = [...gradle, ...own, 'native/android/external-tools.json', ROBOLECTRIC_SDK];
+    const need = [...gradle, ...own, 'native/android/external-tools.json', ROBOLECTRIC_SDK, RUNTIME];
     expect(need.filter((f) => !hashed.has(f))).toEqual([]);
     expect(readFileSync(ROBOLECTRIC_SDK, 'utf8')).toMatch(/DEFAULT_ROBOLECTRIC_SDK = \d+/);
+  });
+});
+
+// Robolectric fetches its Android runtime itself, in one try, while the tests start. The script does it before them, with
+// retries, into the folder where Robolectric looks first (MavenArtifactFetcher 4.17: a JAR that is there is not fetched, and
+// neither its POM nor its checksum is read).
+describe("Robolectric's Android runtime", () => {
+  const script = existsSync(RUNTIME) ? readFileSync(RUNTIME, 'utf8') : '';
+  const value = (name: string) => new RegExp(`^${name}=(\\S+)$`, 'm').exec(script)?.[1];
+  const CENTRAL = 'https://repo1.maven.org/maven2';
+
+  // the name of the JAR follows from these two (DefaultSdkProvider.java of that version): after a change of one of them, the
+  // new name and its sha512 belong in the script
+  it('is named for the Robolectric version and the SDK level that the kit and the tests use', () => {
+    const all = (files: string[], re: RegExp) => files.flatMap((f) => [...readFileSync(f, 'utf8').matchAll(re)].map((m) => m[1]!));
+    const catalogs = tracked.filter((f) => f.endsWith('.toml'));
+    const code = tracked.filter((f) => /^(?:native\/android|examples\/izzy)\/.*\.kts?$/.test(f));
+    const versions = [compat.tools.robolectric!, ...all(catalogs, /^robolectric = "([^"]+)"/gm), ...all(code, /org\.robolectric:robolectric:([\w.-]+)/g)];
+    expect(versions.length).toBeGreaterThan(3);
+    expect([...new Set(versions)]).toEqual([value('ROBOLECTRIC')]);
+    const levels = [all([ROBOLECTRIC_SDK], /DEFAULT_ROBOLECTRIC_SDK = (\d+)/g), all(code, /@Config\([^)]*\bsdk = \[([^\]]*)\]/g), all(code, /\brobolectricSdk(?:\.set\(| = )(\d+)/g)];
+    expect(levels[0]).toHaveLength(1);
+    expect(levels[1]!.length).toBeGreaterThan(5);
+    expect([...new Set(levels.flat())]).toEqual([value('SDK')]);
+  });
+
+  it('is checked against a sha512 that the script holds', () => {
+    expect(value('SHA512')).toMatch(/^[0-9a-f]{128}$/);
+    expect(script.split(CENTRAL)).toHaveLength(2);
+    expect(script.match(/https?:\/\/[^\s"/]+/g)).toEqual(['https://repo1.maven.org']);
+  });
+
+  // the script itself, with a server of this machine in Maven Central's place, and the sha512 of what that server gives
+  describe.skipIf(process.platform === 'win32')('is fetched by the script', () => {
+    const body = 'test input';
+    const sha512 = createHash('sha512').update(body).digest('hex');
+    const fetchWith = async (answer: RequestListener, before?: string) => {
+      const home = tempDir('izzy-ds-runtime-');
+      const name = `android-all-instrumented-${value('VERSION')}.jar`;
+      const folder = path.join(home, '.m2/repository/org/robolectric/android-all-instrumented', value('VERSION') ?? 'none');
+      if (before !== undefined) {
+        mkdirSync(folder, { recursive: true });
+        writeFileSync(path.join(folder, name), before);
+      }
+      const asked: string[] = [];
+      const server = createServer((req, res) => { asked.push(req.url!); answer(req, res); });
+      await new Promise<void>((done) => { server.listen(0, '127.0.0.1', done); });
+      try {
+        const local = script.replace(CENTRAL, `http://127.0.0.1:${(server.address() as AddressInfo).port}`).replace(value('SHA512') ?? 'none', sha512);
+        const start = Date.now();
+        const child = spawn('bash', ['-c', local], { env: { PATH: process.env.PATH, HOME: home } });
+        let output = '';
+        child.stdout.on('data', (d) => { output += String(d); });
+        child.stderr.on('data', (d) => { output += String(d); });
+        const status = await new Promise((done) => { child.on('close', done); });
+        const files = existsSync(folder) ? readdirSync(folder) : [];
+        return { status, output, asked, files, name, seconds: (Date.now() - start) / 1000, held: files.includes(name) ? readFileSync(path.join(folder, name), 'utf8') : undefined };
+      } finally {
+        server.closeAllConnections();
+        await new Promise((done) => { server.close(done); });
+      }
+    };
+
+    it('into the folder where Robolectric looks first', async () => {
+      const r = await fetchWith((_, res) => res.end(body));
+      expect(r.output).toContain('fetched');
+      expect(r).toMatchObject({ status: 0, held: body, files: [r.name], asked: [`/org/robolectric/android-all-instrumented/${value('VERSION')}/${r.name}`] });
+    });
+
+    it('not at all when it is there', async () => {
+      expect(await fetchWith((_, res) => res.end(body), body)).toMatchObject({ status: 0, held: body, asked: [] });
+    });
+
+    it('again when the file there is not the runtime', async () => {
+      const r = await fetchWith((_, res) => res.end(body), 'broken');
+      expect(r).toMatchObject({ status: 0, held: body, files: [r.name] });
+    });
+
+    it('again after a refusal, once the time the server asks for has passed, and after a broken transfer', async () => {
+      let tries = 0;
+      const r = await fetchWith((_, res) => {
+        tries += 1;
+        if (tries === 1) res.writeHead(429, { 'Retry-After': '3' }).end();
+        else if (tries === 2) { res.writeHead(200, { 'Content-Length': '1000' }).write('part'); setTimeout(() => res.destroy(), 100); }
+        else res.end(body);
+      });
+      expect(r).toMatchObject({ status: 0, held: body, files: [r.name] });
+      expect(r.asked).toHaveLength(3);
+      expect(r.seconds).toBeGreaterThan(3); // curl alone would wait 1 second first
+    }, 30_000);
+
+    it('and removed, failing the step, when it is not the file of the pinned sha512', async () => {
+      const r = await fetchWith((_, res) => res.end('another file'));
+      expect(r).toMatchObject({ status: 1, files: [] });
+      expect(r.output).toMatch(/^::error::.*sha512/m);
+    });
+
+    it('and the step fails, leaving no file, when the server refuses for longer than the job can wait', async () => {
+      const r = await fetchWith((_, res) => res.writeHead(429, { 'Retry-After': '86400' }).end());
+      expect(r).toMatchObject({ status: 1, files: [] });
+      expect(r.asked).toHaveLength(1);
+      expect(r.output).toMatch(/^::error::.*Maven Central/m);
+    });
   });
 });
 
@@ -180,6 +301,7 @@ describe("ci.yml's android-native job", () => {
   // own commands, so a JAR lost on the way, or an archive the release refuses, fails here and not on a tag.
   it("builds the payload with the release's commands, then tests the unpacked payload", () => {
     expect(runs(native).filter((r) => r !== sdkCheck?.run?.trim() && !r.includes('testkit/gradle.properties') && r !== steps.at(-2)?.run?.trim())).toEqual([
+      RUNTIME,
       'npm ci',
       'npm run build',
       BUILD,
@@ -269,6 +391,7 @@ describe("ci.yml's android-example job", () => {
 
   it("builds izzy-ds, installs the example's web app, whose records the check reads, and runs what needs no emulator", () => {
     expect(runs(example)).toEqual([
+      RUNTIME,
       'npm ci',
       'npm run build',
       'npm run build:native:android',
