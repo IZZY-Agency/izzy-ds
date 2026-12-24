@@ -309,15 +309,19 @@ function warningAdvice(results: readonly AtfResult[]): { advice?: string } {
 
 function atfFindings(r: RenderUnitResult, e: Expected, failOn: AndroidOptions['a11yFailOn'], cli: string): Finding[] {
   const failing = (a: AtfResult) => a.type === 'ERROR' || (failOn === 'warning' && countedWarning(a));
+  const seen = new Map<string, number>(); // elements may share a printed name (a list's rows one test tag): the second is `row (2)`
   return (r.a11y ?? []).filter(failing).map((a) => {
     const rule = `android/a11y.${a.check}`;
+    const nth = (seen.get(`${rule} ${a.element}`) ?? 0) + 1;
+    seen.set(`${rule} ${a.element}`, nth);
+    const element = nth === 1 ? a.element : `${a.element} (${nth})`;
     const names = androidExceptionRules(rule).allowed ? { exceptable: exceptable(a, cli) } : {};
     return {
       rule,
       scope: 'android',
       stage: 'rendered',
-      message: `${e.component}/${e.state} at ${e.config.key}: ${a.check} ${a.type} at ${a.element}: ${a.message}`,
-      render: { component: e.component, state: e.state, config: e.config.config, element: a.element, check: 'a11y', ...names },
+      message: `${e.component}/${e.state} at ${e.config.key}: ${a.check} ${a.type} at ${element}: ${a.message}`,
+      render: { component: e.component, state: e.state, config: e.config.config, element, check: 'a11y', ...names },
     };
   });
 }

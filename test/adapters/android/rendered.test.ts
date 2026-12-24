@@ -1857,6 +1857,17 @@ describe('a rendered finding a spec excepts (#173)', () => {
     expect(text).toMatch(/^FAIL .*View#7.*no exception can name this element: it has no test tag/m);
   });
 
+  // Seen on an emulator: a test tag is also the printed name, so rows that share one gave findings of one id, and the core
+  // makes such a unit an error that says nothing of the tag
+  it('elements that share their printed name give findings of their own, numbered, each saying that the name is shared', async () => {
+    const row: AtfResult = { ...SMALL, element: 'row', elementName: { name: 'row', count: 2 } };
+    const { unit, text, before } = await check(scene({ a11y: [row, row, { ...row, check: 'SpeakableTextPresentCheck', id: 4 }] }), entry(RULE, '[row]'));
+    expect(before.get(UNIT)!.findings.map((f) => [f.rule, f.render?.element])).toEqual([[RULE, 'row'], [RULE, 'row (2)'], ['android/a11y.SpeakableTextPresentCheck', 'row']]);
+    expect(unit(UNIT)).toMatchObject({ outcome: 'fail' });
+    expect(text.match(/^FAIL .*TouchTargetSizeCheck .*2 elements of the screen have the name row; give each one a Modifier\.testTag of its own/gm)).toHaveLength(2);
+    expect(text).toMatch(/^EXCEPT .*it can't name row: 2 elements of the screen have the name row/m);
+  });
+
   it('does not follow a name to another element: a shared name, or one printed by place, covers nothing', async () => {
     const { report, text } = await check(scene({ a11y: [TWIN, NAMELESS] }), entry(RULE, "[row, 'class:android.view.View#7']"));
     expect(report.suppressions).toEqual([]);
