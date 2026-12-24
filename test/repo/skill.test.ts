@@ -402,6 +402,9 @@ describe('the skill folder', () => {
     // GitHub runs the workflow file of the branch the run is started for (review 1 of #201)
     expect(text).toMatch(/runs the workflow file of the branch you name[^.]*: [^.]*bring it into a branch that was cut before/);
     expect(text).not.toMatch(/come from the first run on `main`/);
+    // the nightly tier renders no configuration of a brand the app does not ship: neither place says it renders all of them
+    expect(text).not.toMatch(/all of them with `--tier nightly`|renders all of it/);
+    expect(text.match(/the other configurations of the brands the app is configured for \(`platforms\.android\.options\.brands`/g)).toHaveLength(2);
     expect(step.some((s) => s.with?.['cache-provider'] === 'basic')).toBe(true);
     expect(text).toMatch(/`cache-provider: basic`[^.]*\. The action's other cache, `enhanced`, its own default, [^.]*under Gradle's terms of use: `basic` is the default here so that /);
     // the choice is an option (issue #189): each value the text names is one the schema takes, and an edit still makes the file the team's

@@ -99,7 +99,8 @@ const checkLine = (check: string) =>
 const MANUAL_RUN = {
   inputs: {
     tier: {
-      description: 'The part of the render matrix to check: pr, what a pull request renders, or nightly, all of it',
+      // the app's own brands: rendered.ts takes no nightly configuration of another
+      description: "pr: what a pull request renders. nightly: that, and the other configurations of the app's own brands",
       required: true,
       type: 'choice',
       default: 'pr',

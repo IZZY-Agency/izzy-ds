@@ -29,7 +29,8 @@ const SETUP_GRADLE = { uses: ANDROID_ACTION_PINS.setupGradle.uses, with: { 'cach
 
 // issue #189, point 2: the run a team starts by hand, whose default is what a pull request runs
 const TIER_INPUT = {
-  description: 'The part of the render matrix to check: pr, what a pull request renders, or nightly, all of it',
+  // nightly renders no configuration of a brand the app does not ship (rendered.ts; review 1 of #201)
+  description: "pr: what a pull request renders. nightly: that, and the other configurations of the app's own brands",
   required: true,
   type: 'choice',
   default: 'pr',
