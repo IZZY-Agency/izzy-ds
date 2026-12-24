@@ -79,6 +79,8 @@ describe.each([
 
   it('in one cache of its own, restored before any command', () => {
     expect(caches.map((s) => s.uses)).toEqual(OURS);
+    // at the commit of the installed workflow's cache step (#200): one action repository, updated together
+    for (const c of caches) expect(c.uses?.split('@')[1]).toBe(ANDROID_ACTION_PINS.cache.uses.split('@')[1]);
     expect(step?.id).toBe('downloads');
     expect(step).not.toHaveProperty('if');
     expect(Object.keys(step!.with!).sort()).toEqual(['key', 'path', 'restore-keys']);
