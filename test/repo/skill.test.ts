@@ -9,7 +9,7 @@ import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
 import { buildProgram } from '../../src/cli/program.js';
 import { GRADLE_CACHES } from '../../src/adapters/android/options.js';
-import { FAILED_SNAPSHOTS_DIR, renderAndroidWorkflow } from '../../src/adapters/android/workflow.js';
+import { ANDROID_WORKFLOW_PATH, FAILED_SNAPSHOTS_DIR, renderAndroidWorkflow } from '../../src/adapters/android/workflow.js';
 import { NOT_BUILT } from '../../src/cli/commands/not-built.js';
 import { validateCommands } from '../../src/check/attest.js';
 import { CLUSTER_KEYS, MEMBER_KEYS, PROPOSAL_KEYS } from '../../src/lifecycle/adopt/proposal.js';
@@ -391,6 +391,15 @@ describe('the skill folder', () => {
     // the folder is the project's to choose, as the kit's Gradle plugin declares it
     expect(text).toContain('`<Name>/<state>/<configuration>.png` in the folder that `izzyDs.screenshotsDir` names in the app\'s build file (`src/test/screenshots` in the app\'s module, unless it is set)');
     expect(readFileSync(path.resolve(import.meta.dirname, '../../native/android/kit/src/main/kotlin/agency/izzy/ds/gradle/IzzyDsAndroidPlugin.kt'), 'utf8')).toContain('screenshotsDir.convention(project.layout.projectDirectory.dir("src/test/screenshots"))');
+    // the references of the nightly tier come from a run started by hand on the branch, before the merge (issue #189): the
+    // command names the workflow's own file, input and tier, and the default the text states is the input's
+    const { tier } = (parse(renderAndroidWorkflow('npm', '.', true)) as { on: { workflow_dispatch: { inputs: { tier: { default: string; options: string[] } } } } }).on.workflow_dispatch.inputs;
+    const start = /`gh workflow run (\S+) --ref <branch> -f (\S+)=(\S+)`/.exec(text);
+    expect(start?.slice(1)).toEqual([path.posix.basename(ANDROID_WORKFLOW_PATH), 'tier', 'nightly']);
+    expect(tier.options).toContain(start![3]);
+    expect(text).toContain(`(the default, \`${tier.default}\`, is what a pull request renders)`);
+    expect(text).toMatch(/once the workflow is on the repository's default branch/);
+    expect(text).not.toMatch(/come from the first run on `main`/);
     expect(step.some((s) => s.with?.['cache-provider'] === 'basic')).toBe(true);
     expect(text).toMatch(/`cache-provider: basic`[^.]*\. The action's other cache, `enhanced`, its own default, [^.]*under Gradle's terms of use: `basic` is the default here so that /);
     // the choice is an option (issue #189): each value the text names is one the schema takes, and an edit still makes the file the team's
