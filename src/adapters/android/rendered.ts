@@ -304,7 +304,7 @@ function warningAdvice(results: readonly AtfResult[]): { advice?: string } {
   if (counts.size === 0) return {};
   const total = [...counts.values()].reduce((n, m) => n + m, 0);
   const named = [...counts.keys()].sort().map((check) => `${counts.get(check)} ${check}`).join(', '); // the same text for any order of the results
-  return { advice: `${total} accessibility warning${total === 1 ? '' : 's'} below the threshold (${named}): platforms.android.options.a11yFailOn "error" makes no finding of a warning, "warning" makes one of each` };
+  return { advice: `${total} accessibility warning${total === 1 ? '' : 's'} below the threshold (${named}): platforms.android.options.a11yFailOn "error" makes no finding of a warning, "warning" does` };
 }
 
 /**

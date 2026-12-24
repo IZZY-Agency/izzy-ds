@@ -531,7 +531,7 @@ describe('runAndroidRendered', () => {
     const results = [warn('TextContrastCheck', 'ds.a'), warn('TextContrastCheck', 'ds.b'), warn('SpeakableTextPresentCheck', 'ds.a')];
     const { ci } = await judged(results, 'error');
     expect(ci).toMatchObject({ outcome: 'pass', findings: [] });
-    expect(ci.advice).toBe('3 accessibility warnings below the threshold (1 SpeakableTextPresentCheck, 2 TextContrastCheck): platforms.android.options.a11yFailOn "error" makes no finding of a warning, "warning" makes one of each');
+    expect(ci.advice).toBe('3 accessibility warnings below the threshold (1 SpeakableTextPresentCheck, 2 TextContrastCheck): platforms.android.options.a11yFailOn "error" makes no finding of a warning, "warning" does');
     // the framework's own order of the results is not part of the text
     for (const order of [[2, 0, 1], [1, 2, 0], [2, 1, 0]]) expect((await judged(order.map((i) => results[i]!), 'error')).ci.advice).toBe(ci.advice);
     expect((await judged(results.slice(0, 1), 'error')).ci.advice).toContain('1 accessibility warning below the threshold (1 TextContrastCheck)');
