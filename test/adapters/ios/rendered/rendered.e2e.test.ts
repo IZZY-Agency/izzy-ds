@@ -1,8 +1,8 @@
 // The rendered stage for real, at the `pr` tier: the example's generated DSTokens package (examples/izzy), the test
 // kit's sample app (native/ios/IzzyDSTestKit/Tests/SampleApp, a test input) as the app, the kit's runner, the real Swift
-// checker, and the pinned simulator (iPhone 17, iOS 27.0), which must exist; nothing creates one. It runs inside runCheck,
-// with a spec for the sample states that holds two reasoned exceptions (test inputs, issue #173): `units` is what the
-// stage answered, before any exception, and `report` what the check made of it.
+// checker, and the pinned simulator (iPhone 17, iOS 27.0): nothing creates one, and a Mac without it skips the suite. It
+// runs inside runCheck, with a spec for the sample states that holds two reasoned exceptions (test inputs, issue #173):
+// `units` is what the stage answered, before any exception, and `report` what the check made of it.
 // Mac only, on request: IZZY_DS_IOS_E2E=1, DEVELOPER_DIR naming Xcode 27.0, and the checker as in source.e2e.test.ts
 // (native-dist/ios/izzy-ds-swift-check, else IZZY_DS_IOS_CHECKER). The units and each spawn's exit always go to a file:
 // IZZY_DS_IOS_E2E_OUT when set, else one in the system temp folder named by the run's time; a failing case prints its path,
@@ -15,7 +15,6 @@ import { defaultIosDeps, type IosDeps } from '../../../../src/adapters/ios/deps.
 import type { Exec } from '../../../../src/adapters/ios/exec.js';
 import { createIosAdapter } from '../../../../src/adapters/ios/index.js';
 import { PUBLISHED_DIR, RUNS_DIR } from '../../../../src/adapters/ios/rendered/run-rendered.js';
-import { findSimulator } from '../../../../src/adapters/ios/rendered/simulator.js';
 import { CHECKER_BIN, toolEnv } from '../../../../src/adapters/ios/toolchain.js';
 import { iosTokenOutput } from '../../../../src/adapters/ios/tokens/output.js';
 import { formatHuman } from '../../../../src/check/format.js';
@@ -24,6 +23,7 @@ import { runCheck } from '../../../../src/check/run.js';
 import { sha256 } from '../../../../src/core/safe-fs.js';
 import type { CheckUnitResult } from '../../../../src/core/types.js';
 import { loadTokenSource } from '../../../../src/tokens/resolve.js';
+import { simulatorOrSkip } from '../../../helpers/ios-simulator.js';
 import { canRun } from '../../../helpers/mac-only.js';
 import { removeFileTemps, tempDir } from '../../../helpers/temp.js';
 import { CHECKER, RULES } from '../source/support.js';
@@ -33,6 +33,9 @@ const E2E = process.env.IZZY_DS_IOS_E2E === '1';
 const checkerSource = existsSync(CHECKER_BIN) ? path.resolve(CHECKER_BIN) : process.env.IZZY_DS_IOS_CHECKER;
 const ready = canRun(E2E && process.platform === 'darwin' && checkerSource !== undefined && existsSync(checkerSource), `there is no checker (${CHECKER_BIN} or IZZY_DS_IOS_CHECKER)`);
 if (E2E && !ready) console.warn('rendered.e2e: skipped, no checker binary (build one and set IZZY_DS_IOS_CHECKER)');
+const base = defaultIosDeps();
+// looked up before the suite's setup: without the device the suite is skipped, saying which one
+const sim = ready ? await simulatorOrSkip('rendered.e2e', 'iPhone 17', 'iOS 27.0', toolEnv(base.env.DEVELOPER_DIR ?? base.defaultDeveloperDir, base.env), base.exec) : null;
 const MINUTES = 60_000;
 const KIT = 'kit/IzzyDSTestKit';
 const SAMPLE = `${KIT}/Tests/SampleApp`;
@@ -106,14 +109,12 @@ const sizeOf = (dir: string): number => (existsSync(dir) ? readdirSync(dir, { wi
   return n + (e.isDirectory() ? sizeOf(p) : e.isFile() ? lstatSync(p).size : 0);
 }, 0) : 0);
 
-describe.runIf(ready)('the rendered stage on the pinned simulator (pr tier)', () => {
+describe.runIf(sim !== null)('the rendered stage on the pinned simulator (pr tier)', () => {
   let root: string;
   let deps: IosDeps;
   const spawns: { file: string; args: string[]; code?: number | null; signal?: string | null }[] = [];
   let units: CheckUnitResult[];
   let report: CheckReport;
-  let bootedBefore: boolean;
-  let udid: string;
   const outFile = process.env.IZZY_DS_IOS_E2E_OUT || path.join(tmpdir(), `izzy-ds-ios-e2e-units-${new Date().toISOString().replace(/[:.]/g, '-')}.json`);
   const told = () => console.error(`rendered.e2e: the units and each spawn's exit are in ${outFile}`);
   beforeEach(({ onTestFailed }) => onTestFailed(told));
@@ -132,7 +133,6 @@ describe.runIf(ready)('the rendered stage on the pinned simulator (pr tier)', ()
     cpSync('native/ios/rules.json', path.join(pkg, RULES));
     const digest = (rel: string) => sha256(readFileSync(path.join(pkg, rel)));
     writeFileSync(path.join(pkg, 'native-dist/manifest.json'), JSON.stringify({ version: 1, files: { [CHECKER]: digest(CHECKER), [RULES]: digest(RULES) } }));
-    const base = defaultIosDeps();
     // each spawn's exit is recorded too: what a tool really ends with is what a pass is judged on (review D01)
     const exec: Exec = async (file, args, opts) => {
       const s: (typeof spawns)[number] = { file, args: [...args] };
@@ -143,10 +143,6 @@ describe.runIf(ready)('the rendered stage on the pinned simulator (pr tier)', ()
       return r;
     };
     deps = { ...base, exec, pkgRoot: pkg };
-    const env = toolEnv(deps.env.DEVELOPER_DIR ?? deps.defaultDeveloperDir, deps.env);
-    const sim = await findSimulator('iPhone 17', 'iOS 27.0', env, base.exec);
-    udid = sim.udid;
-    bootedBefore = sim.state === 'Booted';
     const put = (rel: string, text: string) => {
       mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
       writeFileSync(path.join(root, rel), text);
@@ -273,7 +269,7 @@ describe.runIf(ready)('the rendered stage on the pinned simulator (pr tier)', ()
 
   it('shut down the simulator only if this run booted it', () => {
     const shut = spawns.filter((s) => s.args[0] === 'simctl' && s.args[1] === 'shutdown');
-    expect(shut.map((s) => s.args[2])).toEqual(bootedBefore ? [] : [udid]);
+    expect(shut.map((s) => s.args[2])).toEqual(sim!.state === 'Booted' ? [] : [sim!.udid]);
   });
 
   it('removed its result bundle', () => {
