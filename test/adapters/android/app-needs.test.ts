@@ -1,6 +1,6 @@
 // What an app needs for the kit's right-to-left renders (issue #170) and the generated Material theme (issue #161), read
 // without a build. Every project is the Compose example, or a copy of a fixture app edited by the test: test input.
-import { chmodSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { androidSetupNotes, material3Note } from '../../../src/adapters/android/app-needs.js';
@@ -109,6 +109,23 @@ describe('android:supportsRtl (issue #170)', () => {
     expect(asked.filter((rel) => rel.includes('/src'))).toEqual([]);
   });
 
+  it('a conflict lists every manifest read, names the ones that disagree, and tells nobody to write what is there (review 2)', async () => {
+    const root = copyFixture();
+    withRtl(root);
+    write(root, DEBUG_MANIFEST, debugManifest(`android:supportsRtl="false" ${REPLACE}`));
+    write(root, FREE, debugManifest('android:label="x"'));
+    expect(await rtl(root, { ...OPTIONS, variant: 'freeDebug' })).toEqual([
+      {
+        status: 'info',
+        message:
+          'could not tell whether :app mirrors its layout right to left, which the right-to-left configurations of the rendered checks need: ' +
+          `${DEBUG_MANIFEST}, line 2 sets android:supportsRtl="false"; ${FREE} does not set it; ${MANIFEST}, line 4 sets android:supportsRtl="true"; ` +
+          `${DEBUG_MANIFEST} and ${MANIFEST} disagree, and only a build tells what they merge to. ` +
+          "Before you change a manifest, look for android:supportsRtl in the app's merged manifest (in Android Studio, the Merged Manifest tab of a manifest file).",
+      },
+    ]);
+  });
+
   const ROOT_BUILD = 'android/build.gradle.kts';
   const plugged = (line: string) => (r: string) => edit(r, BUILD, (t) => t.replace('plugins {\n', `plugins {\n    ${line}\n`));
   const ending = (file: string, text: string) => (r: string) => edit(r, file, (t) => `${t}\n${text}\n`);
@@ -163,10 +180,11 @@ describe('android:supportsRtl (issue #170)', () => {
     ['tools:node replace in the debug manifest', (r: string) => { withRtl(r); write(r, DEBUG_MANIFEST, debugManifest('tools:node="replace"')); }, /tools:node/],
     ['"true" on an element that is a removal marker (review)', (r: string) => write(r, DEBUG_MANIFEST, debugManifest('android:supportsRtl="true" tools:node="remove"')), /tools:node="remove"/],
     ['"false" on an element that is a removal marker', (r: string) => write(r, DEBUG_MANIFEST, debugManifest('android:supportsRtl="false" tools:node="remove"')), /tools:node="remove"/],
+    ['a main manifest that says "true" beside a directive izzy-ds does not model', (r: string) => { withRtl(r); edit(r, MANIFEST, (t) => t.replace('<application', '<application xmlns:tools="http://schemas.android.com/tools" tools:node="replace"')); }, /tools:node="replace"/],
     ['tools:strict for the attribute', (r: string) => { withRtl(r, 'false'); edit(r, MANIFEST, (t) => t.replace('<application', '<application xmlns:tools="http://schemas.android.com/tools" tools:strict="android:supportsRtl"')); }, /tools:strict/],
     ['a tools:selector, which narrows the directives beside it', (r: string) => write(r, DEBUG_MANIFEST, debugManifest(`android:supportsRtl="true" ${REPLACE} tools:selector="com.example.lib"`)), /tools:selector/],
-    ['a debug "true" over a main "false" that no directive settles (review)', (r: string) => { withRtl(r, 'false'); write(r, DEBUG_MANIFEST, debugManifest('android:supportsRtl="true"')); }, /src\/debug\/AndroidManifest\.xml, line 2 sets android:supportsRtl="true" and .*src\/main\/AndroidManifest\.xml, line 4 sets android:supportsRtl="false"/],
-    ['a debug "false" over a main "true"', (r: string) => { withRtl(r); write(r, DEBUG_MANIFEST, debugManifest(`android:supportsRtl="false" ${REPLACE}`)); }, /src\/debug\/.* sets android:supportsRtl="false" and /],
+    ['a debug "true" over a main "false" that no directive settles (review)', (r: string) => { withRtl(r, 'false'); write(r, DEBUG_MANIFEST, debugManifest('android:supportsRtl="true"')); }, /src\/debug\/AndroidManifest\.xml, line 2 sets android:supportsRtl="true"; .*src\/main\/AndroidManifest\.xml, line 4 sets android:supportsRtl="false"/],
+    ['a debug "false" over a main "true"', (r: string) => { withRtl(r); write(r, DEBUG_MANIFEST, debugManifest(`android:supportsRtl="false" ${REPLACE}`)); }, /src\/debug\/.* sets android:supportsRtl="false"; .* disagree/],
     ['a manifest that is not XML', (r: string) => write(r, MANIFEST, '<manifest'), /can't be read as XML/],
     ['a second document element (review)', (r: string) => write(r, MANIFEST, '<manifest/><extra/>'), /is not one <manifest> element/],
     ['two <manifest> elements', (r: string) => write(r, MANIFEST, '<manifest/><manifest/>'), /is not one <manifest> element/],
@@ -175,7 +193,7 @@ describe('android:supportsRtl (issue #170)', () => {
     ['a source set with a manifest elsewhere', (r: string) => edit(r, BUILD, (t) => t.replace('    buildFeatures {', '    sourceSets { getByName("main") { manifest.srcFile("other.xml") } }\n    buildFeatures {')), /build\.gradle\.kts, line \d+ sets where a manifest is/],
     ['a library project (review)', (r: string) => edit(r, BUILD, (t) => t.replace('dependencies {\n', 'dependencies {\n    implementation(project(":design"))\n')), /a library's manifest, which only a build merges in, may/],
     ['a flavour of a combined variant that has it', (r: string) => write(r, FREE, debugManifest('android:supportsRtl="true"')), /src\/free\/AndroidManifest\.xml/, COMBINED],
-    ['a flavour that replaces the main "false" (review)', (r: string) => { withRtl(r, 'false'); write(r, FREE, debugManifest(`android:supportsRtl="true" ${REPLACE}`)); }, /src\/free\/.* sets android:supportsRtl="true" and .*src\/main\//, COMBINED],
+    ['a flavour that replaces the main "false" (review)', (r: string) => { withRtl(r, 'false'); write(r, FREE, debugManifest(`android:supportsRtl="true" ${REPLACE}`)); }, /src\/free\/.* sets android:supportsRtl="true"; .*src\/main\/.* disagree/, COMBINED],
     ['two flavours that disagree', (r: string) => { write(r, FREE, debugManifest(`android:supportsRtl="true" ${REPLACE}`)); write(r, STAGING, debugManifest('android:supportsRtl="false"')); }, /src\/free\/.* and .*src\/staging\//, COMBINED],
   ] as [string, (r: string) => void, RegExp, Record<string, unknown>?][])('%s: it could not tell, says why, and refuses nothing', async (_n, change, why, options) => {
     const root = copyFixture();
@@ -184,7 +202,8 @@ describe('android:supportsRtl (issue #170)', () => {
     expect(said.map((n) => n.status)).toEqual(['info']);
     expect(said[0]!.message).toMatch(/^could not tell whether :app mirrors its layout right to left/);
     expect(said[0]!.message).toMatch(why);
-    expect(said[0]!.message).toContain('write `android:supportsRtl="true"` on');
+    const there = (existsSync(path.join(root, MANIFEST)) && /supportsRtl="true"/.test(read(root, MANIFEST))) || / disagree, /.test(said[0]!.message);
+    expect(said[0]!.message).toContain(there ? "look for android:supportsRtl in the app's merged manifest" : 'write `android:supportsRtl="true"` on');
   });
 });
 

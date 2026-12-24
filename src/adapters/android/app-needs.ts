@@ -80,18 +80,22 @@ function manifestSays(file: string, text: string): ManifestRead {
   const insert = bound !== undefined ? `${bound}:${ATTR}="true"` : `xmlns:${free}="${ANDROID_NS}" ${free}:${ATTR}="true"`;
   if (app === undefined) return { insert, declared: null, unsure: null };
 
-  // The merge directives come first: one this reader does not model may drop what the element says, or what another
-  // manifest does. tools:replace is the one it models (developer.android.com, "Manage manifest files").
+  // A merge directive this reader does not model may drop what the element says, or what another manifest does, so it
+  // goes before the value. tools:replace is the one it models (developer.android.com, "Manage manifest files").
   const line = lineOf(text, startOf(app));
   const directive = (name: string) => nsAttr(file, text, app, scope, TOOLS_NS, name);
   const names = (list: string | undefined) => (list ?? '').split(',').some((n) => n.trim().replace(/^.*:/, '') === ATTR);
   const at = `${file}, line ${line}: the <application> has`;
-  const node = directive('node');
-  if (node !== undefined && node !== 'merge') return { insert, declared: null, unsure: `${at} tools:node="${node}", which changes what the merge keeps` };
-  if (directive('selector') !== undefined) return { insert, declared: null, unsure: `${at} tools:selector, which limits its merge rules to some libraries` };
-  for (const name of ['remove', 'strict']) if (names(directive(name))) return { insert, declared: null, unsure: `${at} tools:${name} for ${ATTR}` };
   const value = nsAttr(file, text, app, scope, ANDROID_NS, ATTR);
-  return { insert, declared: value === undefined ? null : { file, line, name: `${bound}:${ATTR}`, value, replaces: names(directive('replace')) }, unsure: null };
+  const declared = value === undefined ? null : { file, line, name: `${bound}:${ATTR}`, value, replaces: names(directive('replace')) };
+  const node = directive('node');
+  const other = ['remove', 'strict'].find((name) => names(directive(name)));
+  const why =
+    node !== undefined && node !== 'merge' ? `${at} tools:node="${node}", which changes what the merge keeps`
+    : directive('selector') !== undefined ? `${at} tools:selector, which limits its merge rules to some libraries`
+    : other !== undefined ? `${at} tools:${other} for ${ATTR}`
+    : null;
+  return { insert, declared, unsure: why };
 }
 
 // What one build file applies that izzy-ds does not model, which may set anything of the module: a plugin it does not know,
@@ -143,8 +147,14 @@ export async function rtlNote(files: ProjectFiles, app: AppModule): Promise<Setu
   const main = manifestOf('main');
   const read: string[] = [];
   let insert = `android:${ATTR}="true"`;
-  const unsure = (why: string) =>
-    info(`could not tell whether ${module} mirrors its layout right to left, which the right-to-left configurations of the rendered checks need: ${why}. If the app's merged manifest does not set it to true, write \`${insert}\` on the <application> of ${main}.`);
+  let inMain = false; // the main manifest says true already, or names the attribute twice: nothing to write there
+  const unsure = (why: string, look = inMain) =>
+    info(
+      `could not tell whether ${module} mirrors its layout right to left, which the right-to-left configurations of the rendered checks need: ${why}. ` +
+        (look
+          ? `Before you change a manifest, look for android:${ATTR} in the app's merged manifest (in Android Studio, the Merged Manifest tab of a manifest file).`
+          : `If the app's merged manifest does not set it to true, write \`${insert}\` on the <application> of ${main}.`),
+    );
 
   // the options take any text here, and paths are made of it below
   if (!/^[A-Za-z_][A-Za-z0-9_-]*$/.test(variant)) return unsure(`platforms.android.options.variant ${JSON.stringify(variant)} is not a variant's name`);
@@ -162,6 +172,7 @@ export async function rtlNote(files: ProjectFiles, app: AppModule): Promise<Setu
     }
     maybe = (await files.list(src)).filter((e) => e.dir && !certain.includes(e.name) && flavors.toLowerCase().includes(e.name.toLowerCase())).map((e) => e.name);
   }
+  const literal = (d: Declared) => (/^(true|True|TRUE)$/.test(d.value) ? true : /^(false|False|FALSE)$/.test(d.value) ? false : null);
   const said: (Declared & { certain: boolean })[] = []; // highest rank first
   const doubts: string[] = [];
   for (const set of [...certain.slice(0, -1), ...maybe, 'main']) {
@@ -180,10 +191,14 @@ export async function rtlNote(files: ProjectFiles, app: AppModule): Promise<Setu
       says = manifestSays(file, text);
     } catch (err) {
       if (!(err instanceof AndroidInstallError)) throw err;
+      if (set === 'main') inMain = true;
       doubts.push(err.message.split('. ')[0]!); // two names for one attribute, which XML does not allow (nsAttr)
       continue;
     }
-    if (set === 'main') insert = says.insert;
+    if (set === 'main') {
+      insert = says.insert;
+      inMain = says.declared !== null && literal(says.declared) === true;
+    }
     if (says.unsure !== null) doubts.push(says.unsure);
     if (says.declared !== null) said.push({ ...says.declared, certain: !maybe.includes(set) });
   }
@@ -193,14 +208,14 @@ export async function rtlNote(files: ProjectFiles, app: AppModule): Promise<Setu
   if (read.length === 0) return unsure(`izzy-ds looked for the module's own manifest at ${main}, and there is none`);
 
   const sets = (d: Declared) => `${d.file}, line ${d.line} sets ${d.name}="${d.value}"`;
-  const literal = (d: Declared) => (/^(true|True|TRUE)$/.test(d.value) ? true : /^(false|False|FALSE)$/.test(d.value) ? false : null);
   const top = said[0];
   if (top === undefined) return unsure(`no manifest izzy-ds read for ${variant} (${read.join(', ')}) sets ${insert.split(' ').at(-1)!.split('=')[0]}, and a library's manifest, which only a build merges in, may`);
   const open = said.find((d) => literal(d) === null);
   if (open !== undefined) return unsure(`${sets(open)}, whose value only a build resolves`);
   if (said.some((d) => literal(d) !== literal(top))) {
     if (top.certain && top.replaces && literal(top) === true) return null;
-    return unsure(`${said.map(sets).join(' and ')}, and only a build tells what they merge to`);
+    const each = read.map((file) => said.filter((d) => d.file === file).map(sets)[0] ?? `${file} does not set it`);
+    return unsure(`${each.join('; ')}; ${said.map((d) => d.file).join(' and ')} disagree, and only a build tells what they merge to`, true);
   }
   const deciding = said.find((d) => d.certain);
   if (deciding === undefined) return unsure(`${said.map(sets).join(' and ')}, which may be a flavour of ${variant}: izzy-ds cannot tell the flavours of a combined variant apart`);
