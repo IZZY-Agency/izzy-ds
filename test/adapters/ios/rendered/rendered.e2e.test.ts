@@ -40,10 +40,13 @@ const MINUTES = 60_000;
 const KIT = 'kit/IzzyDSTestKit';
 const SAMPLE = `${KIT}/Tests/SampleApp`;
 // A spec for the sample app's states, with two exceptions of findings those states have on purpose (test inputs): the
-// low-contrast texts, by their names, in light at the default text size, left to right, in English; and the bar item
-// without a description, there too.
+// low-contrast texts, by their accessibility identifiers, in light at the default text size, left to right, in English;
+// and the bar item without a description, there too. The first also lists the printed name of a text without an identifier,
+// the twin of an excepted one: an exception can't name it (review 1 of #206).
 const LIGHT = 'izzy,light,ltr,default,en';
-const LOW = ['staticText:test input: low contrast', 'button:test input: CONTACT US'];
+const LOW = ['test-input.low-contrast', 'test-input.contact'];
+const TWIN = 'staticText:test input: low contrast';
+const NO_ID = 'it has no accessibilityIdentifier; give it one that no other element of the screen has';
 const REASON = 'IZZY (2026-12-24): test input, the sample app draws this on purpose';
 const EVIDENCE = 'https://github.com/IZZY-Agency/izzy-ds/issues/173';
 const SPEC = 'specs/components/sample.md';
@@ -66,7 +69,7 @@ a11y: { role: button, min-target: { ios: 44pt } }
 i18n: { expansion: 0%, rtl: none }
 implementations: { ios: ${SAMPLE}/Sources/IzzyDSSampleApp.swift }
 rendered-exceptions:
-${exceptionOf('ios/a11y-contrast', 'failing, bar', `['${LOW.join("', '")}']`)}${exceptionOf('ios/a11y-sufficient-element-description', 'bar', 'all')}---
+${exceptionOf('ios/a11y-contrast', 'failing, bar', `['${[...LOW, TWIN].join("', '")}']`)}${exceptionOf('ios/a11y-sufficient-element-description', 'bar', 'all')}---
 
 # Sample
 
@@ -217,7 +220,7 @@ describe.runIf(sim !== null)('the rendered stage on the pinned simulator (pr tie
     expect(rules, about(u)).not.toContain('ios/target-size');
     expect(rules, about(u)).not.toContain('ios/a11y-dynamic-type');
     const contrast = u.findings.filter((f) => f.rule === 'ios/a11y-contrast');
-    expect(contrast.map((f) => f.render?.element), about(u)).toEqual(['button:test input: CONTACT US']);
+    expect(contrast.map((f) => f.render?.element), about(u)).toEqual(['test-input.contact']);
     expect(rules, about(u)).toContain('ios/a11y-sufficient-element-description');
   });
 
@@ -233,17 +236,23 @@ describe.runIf(sim !== null)('the rendered stage on the pinned simulator (pr tie
       expect(f.suppression).toEqual({ marker: `rendered-exceptions[0] in ${SPEC}`, reason: REASON, exception: { file: SPEC, index: 0, evidence: [EVIDENCE] } });
     }
     expect(judged('failing')?.outcome, about(judged('failing'))).toBe('fail');
-    expect([...new Set(judged('failing')?.findings.map((f) => f.rule))]).toEqual(['ios/target-size']);
+    const left = judged('failing')!.findings;
+    expect(new Set(left.map((f) => f.rule))).toEqual(new Set(['ios/target-size', 'ios/a11y-contrast']));
+    // the text of the same label beside it has no identifier: its finding fails, though the exception lists the name it prints
+    expect(left.filter((f) => f.rule === 'ios/a11y-contrast').map((f) => f.render)).toEqual([expect.objectContaining({ element: TWIN, exceptable: { refused: NO_ID } })]);
+    expect(contrast.map((f) => f.render?.exceptable)).toEqual(expect.arrayContaining(LOW.map((name) => ({ name }))));
     // the same text in a configuration the exception does not name fails as before
     expect(report.findings.filter((f) => f.rule === 'ios/a11y-contrast' && f.render?.element === LOW[0]).map(at)).not.toEqual([]);
-    expect(report.findings.filter((f) => f.rule === 'ios/a11y-contrast').map(at)).not.toContain(`failing@${LIGHT}`);
   });
 
   it('a unit whose every finding is excepted passes, and its missing snapshot still fails beside it', () => {
     expect(judged('bar')?.outcome, about(judged('bar'))).toBe('pass');
     expect(judged('bar', `${LIGHT}#snapshot`)?.findings.map((f) => f.rule)).toEqual(['ios/snapshot-missing']);
     expect(report.exceptions.map((e) => [e.rule, e.status, e.unmatchedStates])).toEqual([['ios/a11y-contrast', 'matched', []], ['ios/a11y-sufficient-element-description', 'matched', []]]);
-    expect(formatHuman(report)).toMatch(/^SUPPRESS ios\/a11y-contrast +ios Sample\/failing @izzy,light,ltr,default,en staticText:test input: low contrast .*\(exception rendered-exceptions\[0\] in specs\/components\/sample\.md; evidence https:/m);
+    const text = formatHuman(report);
+    expect(text).toMatch(/^SUPPRESS ios\/a11y-contrast +ios Sample\/failing @izzy,light,ltr,default,en test-input\.low-contrast .*\(exception rendered-exceptions\[0\] in specs\/components\/sample\.md; evidence https:/m);
+    expect(text).toContain(`${TWIN}  Contrast failed  (no exception can name this element: ${NO_ID})`);
+    expect(text).toContain(`it can't name ${TWIN}: ${NO_ID}`);
   });
 
   it('the state with two canvases is an error, never a pass', () => {

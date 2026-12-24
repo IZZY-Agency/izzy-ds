@@ -59,7 +59,11 @@ enum SampleGallery: IzzyGalleryRegistry {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(Text(verbatim: "test input: narrow"))
-                // a low-contrast label: light grey on the light background
+                // a low-contrast label: light grey on the light background, with an identifier of its own
+                Text(verbatim: "test input: low contrast")
+                    .foregroundStyle(Color(white: 0.85))
+                    .accessibilityIdentifier("test-input.low-contrast")
+                // the same label again, without one: an exception for the first must not reach it
                 Text(verbatim: "test input: low contrast")
                     .foregroundStyle(Color(white: 0.85))
             }
@@ -129,6 +133,7 @@ struct SampleBar: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityIdentifier("test-input.contact")
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .navigationTitle(Text(verbatim: "test input: bar"))
             .navigationBarTitleDisplayMode(.inline)
