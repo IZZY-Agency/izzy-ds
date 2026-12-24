@@ -32,9 +32,16 @@ export const neededRatio = (t: MeasuredText, level: ContrastLevel): number => TH
 
 /**
  * What a contrast unit answers outside CI, given what it answers in CI. The same: unlike a screenshot, the measurement
- * needs no pinned image, so weak text fails on a developer's machine too. The one place that decides it.
+ * needs no pinned image (a Mac and CI's Linux gave the same numbers but for the last digits of the ratio), so weak text
+ * fails on a developer's machine too. The one place that decides it.
  */
 export const outsideCi = (judged: CheckUnitResult): CheckUnitResult => judged;
+
+/**
+ * Whether [t] is under the ratio it needs. The last digits of a measured ratio differ between machines (by up to 1.8e-15
+ * between a Mac and CI's Linux), so it is judged at nine decimals: a pair that lands on the threshold gets one answer.
+ */
+const isWeak = (t: MeasuredText, level: ContrastLevel): boolean => Number(t.ratio.toFixed(9)) < neededRatio(t, level);
 
 const MAX_QUOTE = 60;
 const MAX_LISTED = 5;
@@ -94,7 +101,7 @@ function summary(active: readonly MeasuredText[], inactive: number, c: TextContr
   const parts: string[] = [];
   if (active.length > 0) {
     const lowest = active.reduce((a, b) => (b.ratio < a.ratio ? b : a));
-    parts.push(`${count(active.length, 'text')} measured, the lowest contrast is ${floor2(lowest.ratio, lowest.ratio < neededRatio(lowest, level) ? neededRatio(lowest, level) : Infinity)}:1`);
+    parts.push(`${count(active.length, 'text')} measured, the lowest contrast is ${floor2(lowest.ratio, isWeak(lowest, level) ? neededRatio(lowest, level) : Infinity)}:1`);
   } else if (c.notVerified.length > 0) parts.push('no text measured');
   else if (inactive === 0) parts.push('no text is drawn');
   if (inactive > 0) parts.push(`${count(inactive, 'text')} of an inactive control not judged (WCAG 1.4.3)`);
@@ -119,7 +126,7 @@ export function judgeTextContrast(r: RenderUnitResult, u: ContrastUnit, level: C
     };
   }
   const active = c.texts.filter((t) => !t.inactive);
-  const findings = active.filter((t) => t.ratio < neededRatio(t, level)).map((t) => finding(t, u, level));
+  const findings = active.filter((t) => isWeak(t, level)).map((t) => finding(t, u, level));
   return {
     ...base,
     outcome: findings.length > 0 ? 'fail' : 'pass',
@@ -127,4 +134,14 @@ export function judgeTextContrast(r: RenderUnitResult, u: ContrastUnit, level: C
     detail: summary(active, c.texts.length - active.length, c, level),
     ...notVerifiedAdvice(c.notVerified),
   };
+}
+
+/**
+ * Whether the measurement judged every text of a unit, so that ATF's estimate of the same texts adds nothing to it. An
+ * emoji beside letters that were measured does not count against it: no estimate judges an emoji either.
+ */
+export function measuredEveryText(c: TextContrast | null | undefined): boolean {
+  if (c === undefined || c === null || c.strayPixels > 0) return false;
+  const lettersMeasured = (n: TextContrast['notVerified'][number]) => c.texts.some((t) => t.text === n.text && t.element === n.element && t.window === n.window);
+  return c.notVerified.every((n) => n.reason === 'emoji' && lettersMeasured(n));
 }

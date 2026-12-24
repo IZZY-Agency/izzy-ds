@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { MeasuredText, RenderUnitResult, TextContrast } from '../../../src/adapters/android/render-results.js';
-import { LARGE_BOLD_SP, LARGE_SP, judgeTextContrast, neededRatio } from '../../../src/adapters/android/text-contrast.js';
+import { LARGE_BOLD_SP, LARGE_SP, judgeTextContrast, measuredEveryText, neededRatio } from '../../../src/adapters/android/text-contrast.js';
 import { THRESHOLDS } from '../../../src/tokens/contrast.js';
 
 // test inputs: made-up measurements of a made-up unit
@@ -46,6 +46,16 @@ describe('judgeTextContrast', () => {
   it('a ratio a hair under the threshold fails and never prints as the threshold', () => {
     expect(judge(texts({ ratio: 4.49999 })).findings[0]!.message).toContain('is 4.49:1');
     expect(judge(texts({ ratio: 4.5 }))).toMatchObject({ outcome: 'pass', findings: [] });
+  });
+
+  it("the ratio's last digits, which differ between machines, decide nothing", () => {
+    // measured: a Mac and CI's Linux gave the same ratios but for up to 1.8e-15
+    for (const [need, over, level] of [[4.5, {}, 'AA'], [3, { sizeSp: 24 }, 'AA'], [7, {}, 'AAA']] as const) {
+      const ulp = need * Number.EPSILON;
+      expect(need - ulp).toBeLessThan(need);
+      for (const ratio of [need - ulp, need, need + ulp]) expect(judge(texts({ ...over, ratio }), level), `${ratio}`).toMatchObject({ outcome: 'pass', findings: [], detail: `1 text measured, the lowest contrast is ${need.toFixed(2)}:1` });
+      expect(judge(texts({ ...over, ratio: need - 1e-8 }), level).outcome).toBe('fail'); // far above the noise: a real difference
+    }
   });
 
   it('large text needs less, and says why', () => {
@@ -118,5 +128,26 @@ describe('judgeTextContrast', () => {
     expect(judge(null)).toMatchObject({ outcome: 'error', findings: [], detail: expect.stringContaining('did not measure the text') });
     const u = judge({ ...texts({ ratio: 2 }), strayPixels: 3 });
     expect(u).toMatchObject({ outcome: 'error', findings: [], detail: expect.stringContaining('3 pixels') });
+  });
+});
+
+describe('measuredEveryText: when the measurement stands in for the estimate', () => {
+  const emoji = not('emoji', 'an emoji has colours of its own and is not judged', TEXT.text, TEXT.element);
+  it('every text measured, or none drawn, inactive ones included', () => {
+    expect(measuredEveryText(texts({}, { inactive: true }))).toBe(true);
+    expect(measuredEveryText(texts())).toBe(true);
+  });
+  it('not with a missing, null or stray measurement, nor with a text that is not verified', () => {
+    expect(measuredEveryText(undefined)).toBe(false);
+    expect(measuredEveryText(null)).toBe(false);
+    expect(measuredEveryText({ ...texts({}), strayPixels: 1 })).toBe(false);
+    expect(measuredEveryText({ ...texts({}), notVerified: [not('shadow', 'the text has a shadow')] })).toBe(false);
+  });
+  it('an emoji beside measured letters does not count against it; an emoji alone does', () => {
+    expect(measuredEveryText({ ...texts({}), notVerified: [emoji] })).toBe(true);
+    expect(measuredEveryText({ ...texts(), notVerified: [emoji] })).toBe(false);
+    // letters measured in another element or window are another piece's
+    expect(measuredEveryText({ ...texts({ element: 'elsewhere' }), notVerified: [emoji] })).toBe(false);
+    expect(measuredEveryText({ ...texts({ window: 2 }), notVerified: [emoji] })).toBe(false);
   });
 });
