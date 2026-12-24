@@ -4,7 +4,7 @@
 // own: the JDK, no cache in a release build, and that ci.yml runs the very commands the release will run.
 // One describe per job: another Android job of ci.yml gets a describe of its own.
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
@@ -13,7 +13,7 @@ import { ACTION_PINS } from '../../src/lifecycle/ci/pins.js';
 import { tempDir } from '../helpers/temp.js';
 
 interface Step { id?: string; name?: string; uses?: string; run?: string; if?: unknown; with?: Record<string, unknown>; env?: Record<string, unknown> }
-interface Job { needs?: string | string[]; 'runs-on'?: string; permissions?: unknown; environment?: unknown; 'timeout-minutes'?: number; steps?: Step[] }
+interface Job { env?: Record<string, unknown>; needs?: string | string[]; 'runs-on'?: string; permissions?: unknown; environment?: unknown; 'timeout-minutes'?: number; steps?: Step[] }
 const workflow = (name: string) => parse(readFileSync(`.github/workflows/${name}`, 'utf8')) as { jobs: Record<string, Job> };
 const ci = workflow('ci.yml');
 const release = workflow('release.yml');
@@ -29,10 +29,123 @@ const withOf = (j: Job, pin: string) => (j.steps ?? []).find((s) => s.uses === p
 const WRAPPER_VALIDATION = ANDROID_ACTION_PINS.setupGradle.uses.replace('/setup-gradle@', '/wrapper-validation@');
 // v7.0.2, the action release.yml's pack job uploads with
 const UPLOAD = 'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9';
+// v6.1.0 (MIT)
+const CACHE = 'actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9';
+// Gradle's own retry of a failed download (never of a test), more patient than its 3 tries: 6, over 62 seconds
+const RETRY = '-Dorg.gradle.internal.repository.max.tentatives=6 -Dorg.gradle.internal.repository.initial.backoff=2000';
 const BUILD = 'node scripts/build-native-android.mjs --no-manifest';
 const KIT_FIXTURE_TEST = 'native/android/kit/src/test/kotlin/agency/izzy/ds/gradle/KitFixtureTest.kt';
 const CHECK = 'node scripts/build-native-android.mjs --check';
 const ARCHIVE = 'tar --format=ustar -cf native-android.tar native-dist/android';
+
+/** The tracked files that a pattern of hashFiles matches (`**` is any depth, `*` one name). */
+const tracked = spawnSync('git', ['ls-files', '-z'], { encoding: 'utf8' }).stdout.split('\0').filter(Boolean);
+const matching = (pattern: string) => {
+  const re = new RegExp(`^${pattern.split('**/').map((p) => p.replace(/[.+()]/g, '\\$&').replaceAll('*', '[^/]*')).join('(?:.*/)?')}$`);
+  return tracked.filter((f) => re.test(f));
+};
+const GRADLE_FILES = ['native/android', 'examples/izzy/android', 'examples/izzy/.izzy-ds/android'];
+const ROBOLECTRIC_SDK = 'native/android/kit/src/main/kotlin/agency/izzy/ds/gradle/IzzyDsAndroidPlugin.kt';
+const DOWNLOADS = ['~/.gradle/caches/modules-2', '~/.gradle/wrapper', '~/.m2/repository/org/robolectric', '~/.cache/izzy-ds/tools'];
+
+// Issue #194: what a run of these jobs downloads is kept from one run to the next, by one step per job.
+describe.each([
+  { id: 'android-native', folders: ['native/android/kit/build/testkit/caches/modules-2'], tests: ['native/android/kit/src/test/kotlin/', 'test/integration/android/'] },
+  { id: 'android-example', folders: [], tests: ['test/adapters/android/gradle.slow.test.ts', 'test/adapters/android/install.real.slow.test.ts', 'test/integration/android/kit-emulator-contract.int.test.ts'] },
+])("ci.yml's $id job keeps its downloads", ({ id, folders, tests }) => {
+  const steps = job(ci, id).steps ?? [];
+  const caches = steps.filter((s) => s.uses?.startsWith('actions/cache'));
+  const step = caches[0];
+  const key = String(step?.with?.key);
+  const patterns = [...key.matchAll(/'([^']+)'/g)].map((m) => m[1]!);
+  const hashed = new Set(patterns.flatMap(matching));
+
+  it('in one cache of its own, restored before any command and saved by a green job only', () => {
+    expect(caches.map((s) => s.uses)).toEqual([CACHE]);
+    // the combined action saves in its post step, which runs on success() only: no input may change that
+    expect(Object.keys(step!.with!).sort()).toEqual(['key', 'path', 'restore-keys']);
+    expect(steps.indexOf(step!)).toBeLessThan(steps.findIndex((s) => s.run !== undefined));
+    // never the enhanced cache, which is proprietary: with cache-disabled the action loads no cache at all
+    expect(withOf(job(ci, id), ANDROID_ACTION_PINS.setupGradle.uses)).toEqual({ 'cache-disabled': true });
+  });
+
+  it("holds the folders of downloads: Gradle's, the wrapper's, Robolectric's, izzy-ds's tools, and the kit tests' Gradle home", () => {
+    expect(String(step?.with?.path).trim().split('\n').sort()).toEqual([...DOWNLOADS, ...folders].sort());
+  });
+
+  it("has a key of the job's own, and a changed key starts from the job's last entry", () => {
+    expect(key).toMatch(new RegExp(`^${id}-\\$\\{\\{ hashFiles\\([^)]*\\) \\}\\}$`));
+    expect(step?.with?.['restore-keys']).toBe(`${id}-`);
+  });
+
+  it.skipIf(process.platform === 'win32')('ends with a list of what this run downloaded beside it, which a green job on a full cache leaves empty', () => {
+    const last = steps.at(-1)!;
+    expect(last.name).toBe('What this run downloaded beside what the cache held');
+    const root = tempDir('izzy-ds-downloads-');
+    const cwd = path.join(root, 'repo');
+    const file = (name: string, time: number) => {
+      mkdirSync(path.dirname(name), { recursive: true });
+      writeFileSync(name, ''); // test input
+      utimesSync(name, time, time);
+    };
+    // in every folder the cache holds: one file it restored, with the time of an earlier run, and one of this run
+    const held = String(step?.with?.path).trim().split('\n').map((p) => (p.startsWith('~/') ? path.join(root, p.slice(2)) : path.join(cwd, p)));
+    file(path.join(cwd, '.nvmrc'), 2000);
+    const run = () => spawnSync('bash', ['-e', '-c', last.run!], { cwd, encoding: 'utf8', env: { PATH: process.env.PATH, HOME: root } });
+    expect(run()).toMatchObject({ status: 0, stdout: 'downloaded in this run: 0 files\n' }); // no such folder: it only reports
+    for (const dir of held) file(path.join(dir, 'a/old.jar'), 1000);
+    expect(run()).toMatchObject({ status: 0, stdout: 'downloaded in this run: 0 files\n' });
+    for (const dir of held) file(path.join(dir, 'a/new.jar'), 3000);
+    const { status, stdout } = run();
+    expect(status).toBe(0);
+    expect(stdout).toContain(`downloaded in this run: ${held.length} files\n`);
+    for (const dir of held) expect(stdout).toContain(path.basename(path.dirname(dir)));
+  });
+
+  it('hashes every file that decides what is downloaded, and no pattern that matches nothing', () => {
+    expect(patterns.filter((p) => matching(p).length === 0)).toEqual([]);
+    const gradle = tracked.filter((f) => GRADLE_FILES.some((d) => f.startsWith(`${d}/`)) && /(?:^|\/)(?:gradle-wrapper\.properties|libs\.versions\.toml|[^/]+\.gradle\.kts)$/.test(f));
+    expect(gradle.length).toBeGreaterThan(10);
+    // the tests that write builds of their own name versions too
+    const versions = /version \\?"\d|"\d+\.\d+\.\d+\\?"|[\w.-]+:[\w.-]+:\d+\.\d/;
+    const own = tracked.filter((f) => tests.some((t) => f.startsWith(t)) && versions.test(readFileSync(f, 'utf8')));
+    const need = [...gradle, ...own, 'native/android/external-tools.json', ROBOLECTRIC_SDK];
+    expect(need.filter((f) => !hashed.has(f))).toEqual([]);
+    expect(readFileSync(ROBOLECTRIC_SDK, 'utf8')).toMatch(/DEFAULT_ROBOLECTRIC_SDK = \d+/);
+  });
+});
+
+// The names are internal to Gradle (read in the source of 9.7.1): a Gradle without them goes back to its 3 tries.
+describe('a failed download is tried again by Gradle itself', () => {
+  it.each([
+    { file: 'ci.yml', wf: ci, id: 'android-native' },
+    { file: 'ci.yml', wf: ci, id: 'android-example' },
+    { file: 'release.yml', wf: release, id: 'native-android' },
+  ])('in the job $id of $file', ({ wf, id }) => {
+    expect(job(wf, id).env).toEqual({ GRADLE_OPTS: RETRY });
+    // the property names were read in this version's source
+    expect(readFileSync('native/android/gradle/wrapper/gradle-wrapper.properties', 'utf8')).toContain('/gradle-9.7.1-bin.zip');
+  });
+
+  it("and the download of Gradle itself by the repository's wrapper", () => {
+    const wrapper = readFileSync('native/android/gradle/wrapper/gradle-wrapper.properties', 'utf8');
+    expect(wrapper).toMatch(/^retries=5$/m);
+    expect(wrapper).toMatch(/^retryBackOffMs=2000$/m);
+  });
+
+  // GRADLE_OPTS doesn't reach the builds that TestKit starts; their Gradle home's gradle.properties does
+  it.skipIf(process.platform === 'win32')("and in the builds of the kit's tests, by their own Gradle home", () => {
+    const steps = job(ci, 'android-native').steps ?? [];
+    const at = steps.findIndex((s) => s.run?.includes('testkit/gradle.properties'));
+    expect(at).toBeGreaterThan(-1);
+    expect(at).toBeLessThan(steps.findIndex((s) => s.run === 'native/android/gradlew -p native/android/kit test'));
+    const cwd = tempDir('izzy-ds-testkit-');
+    expect(spawnSync('bash', ['-e', '-c', steps[at]!.run!], { cwd, env: { PATH: process.env.PATH, GRADLE_OPTS: RETRY } }).status).toBe(0);
+    expect(readFileSync(path.join(cwd, 'native/android/kit/build/testkit/gradle.properties'), 'utf8')).toBe(
+      'systemProp.org.gradle.internal.repository.max.tentatives=6\nsystemProp.org.gradle.internal.repository.initial.backoff=2000\n',
+    );
+  });
+});
 
 describe("ci.yml's android-native job", () => {
   const native = job(ci, 'android-native');
@@ -43,20 +156,18 @@ describe("ci.yml's android-native job", () => {
   });
 
   it('sets up the pinned JDK, a validated Gradle wrapper, Gradle and Node, before any command', () => {
-    expect(uses(native)).toEqual([ACTION_PINS.checkout.uses, ANDROID_ACTION_PINS.setupJava.uses, WRAPPER_VALIDATION, ANDROID_ACTION_PINS.setupGradle.uses, ACTION_PINS.setupNode.uses]);
-    expect((native.steps ?? []).slice(0, 5).every((s) => s.run === undefined)).toBe(true);
+    expect(uses(native)).toEqual([ACTION_PINS.checkout.uses, ANDROID_ACTION_PINS.setupJava.uses, WRAPPER_VALIDATION, ANDROID_ACTION_PINS.setupGradle.uses, CACHE, ACTION_PINS.setupNode.uses]);
+    expect((native.steps ?? []).slice(0, 6).every((s) => s.run === undefined)).toBe(true);
     expect(withOf(native, ACTION_PINS.checkout.uses)).toEqual({ 'persist-credentials': false });
     expect(withOf(native, ANDROID_ACTION_PINS.setupJava.uses)).toEqual({ distribution: 'temurin', 'java-version': '21' });
     expect(compat.tools.java).toBe('21');
-    // the action's MIT-licensed cache; without the input it takes its proprietary one
-    expect(withOf(native, ANDROID_ACTION_PINS.setupGradle.uses)).toEqual({ 'cache-provider': 'basic' });
     expect(withOf(native, ACTION_PINS.setupNode.uses)).toEqual({ 'node-version-file': '.nvmrc', cache: 'npm' });
   });
 
   // The payload the tests run on is what the release would ship: built, archived, unpacked and recorded by the release's
   // own commands, so a JAR lost on the way, or an archive the release refuses, fails here and not on a tag.
   it("builds the payload with the release's commands, then tests the unpacked payload", () => {
-    expect(runs(native).filter((r) => r !== sdkCheck?.run?.trim())).toEqual([
+    expect(runs(native).filter((r) => r !== sdkCheck?.run?.trim() && !r.includes('testkit/gradle.properties') && r !== steps.at(-1)?.run?.trim())).toEqual([
       'npm ci',
       'npm run build',
       BUILD,
@@ -134,9 +245,10 @@ describe("ci.yml's android-example job", () => {
   });
 
   it("sets up what the installed workflow sets up, by the same pins, before any command", () => {
-    expect(uses(example)).toEqual(uses(installed));
-    expect(steps.slice(0, 4).every((s) => s.run === undefined)).toBe(true);
-    for (const pin of [ACTION_PINS.checkout.uses, ANDROID_ACTION_PINS.setupJava.uses, ANDROID_ACTION_PINS.setupGradle.uses]) {
+    // but for the cache: this repository's own, not the one of the installed workflow's setup-gradle
+    expect(uses(example).filter((u) => u !== CACHE)).toEqual(uses(installed));
+    expect(steps.slice(0, 5).every((s) => s.run === undefined)).toBe(true);
+    for (const pin of [ACTION_PINS.checkout.uses, ANDROID_ACTION_PINS.setupJava.uses]) {
       expect(withOf(example, pin), pin).toEqual(withOf(installed, pin));
     }
     // Node as this repository's other jobs have it: izzy-ds is built here
@@ -153,6 +265,7 @@ describe("ci.yml's android-example job", () => {
       'IZZY_DS_SLOW_TESTS=1 npx vitest run test/adapters/android/gradle.slow.test.ts test/adapters/android/install.real.slow.test.ts',
       'examples/izzy/android/gradlew -p examples/izzy/android :app:testDebugUnitTest -Pizzyds.run=ci',
       KVM_STEP.run,
+      steps.at(-1)?.run?.trim(),
     ]);
   });
 
@@ -169,7 +282,7 @@ describe("ci.yml's android-example job", () => {
       line.replace(tier, '--tier nightly'),
     ]);
     expect(step?.id).toBe('check');
-    expect(steps.at(-2)).toBe(step);
+    expect(steps.at(-3)).toBe(step);
   });
 
   it("uploads what the installed workflow uploads, from the example's folder", () => {
@@ -180,14 +293,14 @@ describe("ci.yml's android-example job", () => {
     expect(String(ours).trim().split('\n')).toEqual(paths);
     expect(rest).toEqual(theirRest);
     expect(upload(example)?.if).toBe(theirs.if);
-    expect(steps.at(-1)).toBe(upload(example));
+    expect(steps.at(-2)).toBe(upload(example));
   });
 
   it('has no condition but the upload\'s, and nothing that may fail', () => {
     expect(example.steps).toBeDefined();
     expect(example).not.toHaveProperty('if');
     for (const s of [example, ...steps]) expect(s).not.toHaveProperty('continue-on-error');
-    for (const s of steps.slice(0, -1)) expect(s).not.toHaveProperty('if');
+    for (const s of steps.filter((s) => s !== upload(example))) expect(s).not.toHaveProperty('if');
   });
 });
 
@@ -208,7 +321,7 @@ describe("release.yml's native-android job", () => {
   });
 
   it('sets up the same pinned tools as ci.yml, with no cache of any kind', () => {
-    expect(uses(native)).toEqual([...uses(job(ci, 'android-native')), UPLOAD]);
+    expect(uses(native)).toEqual([...uses(job(ci, 'android-native')).filter((u) => u !== CACHE), UPLOAD]);
     expect(withOf(native, ACTION_PINS.checkout.uses)).toEqual({ 'persist-credentials': false });
     expect(withOf(native, ANDROID_ACTION_PINS.setupJava.uses)).toEqual({ distribution: 'temurin', 'java-version': '21' });
     expect(withOf(native, ANDROID_ACTION_PINS.setupGradle.uses)).toEqual({ 'cache-disabled': true });

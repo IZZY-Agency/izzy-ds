@@ -311,6 +311,11 @@ jobs:
   android-native:
     runs-on: ubuntu-24.04
     timeout-minutes: 53
+    env:
+      # Gradle's own retry of a failed download (a timeout, 408, 429, 5xx), never of a test: 6 tries over 62 seconds instead of
+      # 3 over 3. Both properties are internal to Gradle, read in the source of 9.7.1 (ErrorHandlingModuleComponentRepository);
+      # a Gradle that no longer has them goes back to its 3 tries.
+      GRADLE_OPTS: -Dorg.gradle.internal.repository.max.tentatives=6 -Dorg.gradle.internal.repository.initial.backoff=2000
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -320,10 +325,42 @@ jobs:
           distribution: temurin
           java-version: '21'
       - uses: gradle/actions/wrapper-validation@3f5f9adaf7d9fecd50b5935e54106014257a94e6 # v6.4.0
-      # basic: the action's MIT-licensed cache; its default one is a proprietary component under Gradle's terms of use
+      # the action's cache is off: its default one is proprietary, and its MIT-licensed one (basic) holds neither the kit
+      # tests' downloads nor Robolectric's, shares one entry between the two Android jobs, and is saved by a failed job too
       - uses: gradle/actions/setup-gradle@3f5f9adaf7d9fecd50b5935e54106014257a94e6 # v6.4.0
         with:
-          cache-provider: basic
+          cache-disabled: true
+      # What the job downloads (issue #194): Gradle's dependencies, for its own builds and for those of the kit's tests, which
+      # have a Gradle home of their own; Gradle; Robolectric's Android runtime, which it fetches itself, in one try, when it
+      # isn't in this folder; and the tools izzy-ds fetches, whose sha256 it checks at every use. The key hashes the files
+      # that decide what is downloaded: the versions, the tests that name versions, the SDK level Robolectric runs. After a
+      # change of them the job starts from its last entry. Only a green job saves, and only a new key (the action's post-if
+      # is success()).
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper
+            native/android/kit/build/testkit/caches/modules-2
+            ~/.m2/repository/org/robolectric
+            ~/.cache/izzy-ds/tools
+          key: >-
+            android-native-${{ hashFiles(
+            'native/android/**/gradle-wrapper.properties',
+            'native/android/**/*.gradle.kts',
+            'native/android/**/libs.versions.toml',
+            'examples/izzy/android/**/gradle-wrapper.properties',
+            'examples/izzy/android/**/*.gradle.kts',
+            'examples/izzy/android/**/libs.versions.toml',
+            'examples/izzy/.izzy-ds/android/**/*.gradle.kts',
+            'examples/izzy/.izzy-ds/android/**/libs.versions.toml',
+            'native/android/external-tools.json',
+            'native/android/kit/src/main/kotlin/agency/izzy/ds/gradle/IzzyDsAndroidPlugin.kt',
+            'native/android/kit/src/test/kotlin/agency/izzy/ds/gradle/IzzyDsGalleryTest.kt',
+            'native/android/kit/src/test/kotlin/agency/izzy/ds/gradle/IzzyDsInstallShapeTest.kt',
+            'native/android/kit/src/test/kotlin/agency/izzy/ds/gradle/IzzyDsModesTest.kt',
+            'native/android/kit/src/test/kotlin/agency/izzy/ds/gradle/IzzyDsTokensDependencyTest.kt') }}
+          restore-keys: android-native-
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: .nvmrc
@@ -341,6 +378,10 @@ jobs:
       # from it. Here: two builds, and a build in another folder, give the very bytes of the unpacked JARs
       - run: IZZY_DS_ANDROID_E2E=1 IZZY_DS_ANDROID_PAYLOAD=1 npx vitest run test/scripts/build-native-android.e2e.test.ts
       - run: native/android/gradlew -p native/android check
+      # GRADLE_OPTS doesn't reach the Gradle builds that the kit's tests start; the gradle.properties of their Gradle home does
+      - run: |
+          mkdir -p native/android/kit/build/testkit
+          for option in $GRADLE_OPTS; do echo "systemProp.${option#-D}"; done > native/android/kit/build/testkit/gradle.properties
       # without this platform the kit's tests are skipped and Gradle succeeds (KitFixtureTest.kt, needsAndroidSdk)
       - name: the Android SDK has the platform the kit's tests build against
         run: |
@@ -359,6 +400,13 @@ jobs:
       - run: IZZY_DS_REQUIRE_ANDROID_TOOLS=1 npx vitest run test/adapters/android/detekt.real.test.ts test/adapters/android/source.real.test.ts
       # the kit an app gets here is the unpacked one
       - run: IZZY_DS_ANDROID_INTEGRATION=1 IZZY_DS_ANDROID_PAYLOAD=1 npx vitest run test/integration/android
+      # Gradle and Robolectric don't log their downloads: a file newer than the checkout is one the cache lacked. Files listed
+      # here run after run, with no change of a version, mean that the key above misses what decides them
+      - name: What this run downloaded beside what the cache held
+        run: |
+          list="$(find ~/.gradle/caches/modules-2 ~/.gradle/wrapper ~/.m2/repository/org/robolectric ~/.cache/izzy-ds/tools native/android/kit/build/testkit/caches/modules-2 -type f \( -name '*.jar' -o -name '*.aar' -o -name '*.pom' -o -name '*.module' -o -name '*.zip.ok' \) -newer .nvmrc || true)"
+          echo "downloaded in this run: $(printf '%s' "$list" | grep -c . || true) files"
+          printf '%s' "$list" | head -n 100
 
   # The Compose example (Plan 6 Task 26) passes izzy-ds check at strict as a team's app does: by the steps of the workflow
   # that the installer wrote into it (examples/izzy/.github/workflows/izzy-ds-android.yml, which GitHub doesn't run there),
@@ -370,6 +418,9 @@ jobs:
   android-example:
     runs-on: ubuntu-24.04
     timeout-minutes: 50
+    env:
+      # Gradle's own retry of a failed download, as in android-native
+      GRADLE_OPTS: -Dorg.gradle.internal.repository.max.tentatives=6 -Dorg.gradle.internal.repository.initial.backoff=2000
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -378,10 +429,31 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-      # basic: the action's MIT-licensed cache, as in android-native
+      # the action's cache is off and the job's downloads are kept by the next step, as in android-native
       - uses: gradle/actions/setup-gradle@3f5f9adaf7d9fecd50b5935e54106014257a94e6 # v6.4.0
         with:
-          cache-provider: basic
+          cache-disabled: true
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper
+            ~/.m2/repository/org/robolectric
+            ~/.cache/izzy-ds/tools
+          key: >-
+            android-example-${{ hashFiles(
+            'native/android/**/gradle-wrapper.properties',
+            'native/android/**/*.gradle.kts',
+            'native/android/**/libs.versions.toml',
+            'examples/izzy/android/**/gradle-wrapper.properties',
+            'examples/izzy/android/**/*.gradle.kts',
+            'examples/izzy/android/**/libs.versions.toml',
+            'examples/izzy/.izzy-ds/android/**/*.gradle.kts',
+            'examples/izzy/.izzy-ds/android/**/libs.versions.toml',
+            'native/android/external-tools.json',
+            'native/android/kit/src/main/kotlin/agency/izzy/ds/gradle/IzzyDsAndroidPlugin.kt',
+            'test/adapters/android/install.real.slow.test.ts') }}
+          restore-keys: android-example-
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: .nvmrc
@@ -424,3 +496,8 @@ jobs:
             examples/izzy/.izzy-ds/cache/android/run/failed-snapshots/**/*_compare.png
             examples/izzy/.izzy-ds/cache/last-report.json
           include-hidden-files: true
+      - name: What this run downloaded beside what the cache held
+        run: |
+          list="$(find ~/.gradle/caches/modules-2 ~/.gradle/wrapper ~/.m2/repository/org/robolectric ~/.cache/izzy-ds/tools -type f \( -name '*.jar' -o -name '*.aar' -o -name '*.pom' -o -name '*.module' -o -name '*.zip.ok' \) -newer .nvmrc || true)"
+          echo "downloaded in this run: $(printf '%s' "$list" | grep -c . || true) files"
+          printf '%s' "$list" | head -n 100
