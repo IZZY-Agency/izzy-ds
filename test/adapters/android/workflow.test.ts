@@ -37,7 +37,7 @@ const DOWNLOADS = `      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2
           path: |
             ~/.m2/repository/org/robolectric
             ~/.cache/izzy-ds/tools
-          key: izzy-ds-android-\${{ hashFiles('**/*.gradle', '**/*.gradle.kts', '**/libs.versions.toml', '**/robolectric.properties', '.izzy-ds/android/${KIT_PLUGIN}') }}-${TOOLS_DIGEST}
+          key: izzy-ds-android-\${{ hashFiles('**/libs.versions.toml', '**/robolectric.properties', '.izzy-ds/android/${KIT_PLUGIN}') }}-${TOOLS_DIGEST}
           restore-keys: izzy-ds-android-
 `;
 

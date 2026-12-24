@@ -76,15 +76,18 @@ const KIT_PLUGIN_FILE = '.izzy-ds/android/src/main/kotlin/agency/izzy/ds/gradle/
 /**
  * What the job downloads outside setup-gradle's cache (issue #197): Robolectric's Android runtime, 191 MB per SDK level,
  * which Robolectric fetches itself, in one try, and the tools of `tools fetch android`, whose sha256 is checked at every use.
- * An entry is never changed once saved, so the key holds what decides the two folders: the Gradle files, the version catalogs
- * (the kit's among them) and Robolectric's own properties files, for its version and the SDK levels, and a digest of the
- * pinned tools, which `update` writes again when they change. A level that only a test's `@Config` names is not in it: that
- * runtime is kept from the next change of the key on. The restore key starts a changed key from the last entry, so a new
- * tool never makes the runtime a download again. The action saves only when the job passed.
+ * An entry is never changed once saved, so the key holds what decides the two folders: the version catalogs (the kit's, with
+ * its Robolectric version, among them), Robolectric's own properties files, the kit's plugin with its default SDK level, and a
+ * digest of the pinned tools, which `update` writes again when they change. The build files are left out on purpose: an entry
+ * is about 312 MB (the runtime and both detekt engines, archived as the action does, 2026-12-24), and each branch that touched
+ * one would save its own and push the team's other entries out. So a Robolectric version or an SDK level written only in a
+ * build file, or a level only a test's `@Config` names, is not seen: that runtime is downloaded as without this step until
+ * the key next changes. The restore key starts a changed key from the last entry, so a new tool never makes the runtime a
+ * download again. The action saves only when the job passed.
  */
 export function downloadsCache(tools: readonly { sha256: string }[] = ANDROID_EXTERNAL_TOOLS) {
   const digest = sha256(tools.map((t) => t.sha256).join('\n')).replace('sha256:', '').slice(0, 12);
-  const files = ['**/*.gradle', '**/*.gradle.kts', '**/libs.versions.toml', '**/robolectric.properties', KIT_PLUGIN_FILE];
+  const files = ['**/libs.versions.toml', '**/robolectric.properties', KIT_PLUGIN_FILE];
   return {
     uses: ANDROID_ACTION_PINS.cache.uses,
     with: {
