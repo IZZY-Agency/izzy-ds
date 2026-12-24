@@ -529,7 +529,9 @@ describe('runAndroidRendered', () => {
     // the framework's own order of the results is not part of the text
     for (const order of [[2, 0, 1], [1, 2, 0], [2, 1, 0]]) expect((await judged(order.map((i) => results[i]!), 'error')).ci.advice).toBe(ci.advice);
     expect((await judged(results.slice(0, 1), 'error')).ci.advice).toContain('passes with 1 accessibility warning (1 TextContrastCheck)');
-    // a unit that fails lists its findings, and one without a warning asks for nothing
+    // a unit that fails for another finding carries it too: an exception of that finding makes the unit a pass (issue #173)
+    expect((await judged([...results, { ...results[0]!, check: 'TouchTargetSizeCheck', type: 'ERROR' }], 'error')).ci).toMatchObject({ outcome: 'fail', advice: ci.advice });
+    // at warning each one is a finding, and a unit without a warning asks for nothing
     expect((await judged(results)).ci).not.toHaveProperty('advice');
     expect((await judged([], 'error')).ci).not.toHaveProperty('advice');
     // contrast on an inactive control is set aside by the judge at any setting: the detail names it, and it is no advice

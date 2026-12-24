@@ -293,7 +293,10 @@ function localItems(results: readonly AtfResult[]): string[] {
 // the warnings a11yFailOn decides on: contrast on an inactive control is set aside before it, at either setting
 const countedWarning = (a: AtfResult): boolean => a.type === 'WARNING' && !contrastOnInactive(a);
 
-/** What a passing a11y unit says of the framework warnings it carries at a11yFailOn error (issue #169), or nothing. */
+/**
+ * What an a11y unit says of the framework warnings it carries at a11yFailOn error (issue #169), or nothing. It is said of a
+ * pass; a failing unit carries it for when an exception covers its findings and makes it one.
+ */
 function warningAdvice(results: readonly AtfResult[]): { advice?: string } {
   const counts = new Map<string, number>();
   for (const a of results) if (countedWarning(a)) counts.set(a.check, (counts.get(a.check) ?? 0) + 1);
@@ -775,7 +778,7 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
         .map((a) => `${a.check} ${a.id}`))];
       if (skipped.length > 0) return { ...err(withNotes(`ATF reported NOT_RUN for ${skipped.join(', ')}: a check that should have run did not, so this unit is not verified`)), findings };
       const noted = notes.length === 0 ? {} : { detail: notes.join('; ') };
-      if (findings.length > 0) return { ...base(unit), outcome: 'fail', findings, requires: 'ci-environment', ...noted };
+      if (findings.length > 0) return { ...base(unit), outcome: 'fail', findings, requires: 'ci-environment', ...noted, ...(options.a11yFailOn === 'error' ? warningAdvice(r.a11y) : {}) };
       const suppressed = suppressedOnly(r.a11y);
       if (suppressed !== null) return notRun(withNotes(suppressed));
       return { ...pass(), ...noted, ...warningAdvice(r.a11y) };
