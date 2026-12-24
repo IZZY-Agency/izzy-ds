@@ -23,6 +23,7 @@ import {
   toRepoPath,
   writeFileSafe,
 } from '../../src/core/safe-fs.js';
+import { onMac, skipOrFail } from '../helpers/mac-only.js';
 import { mkfifo, noFifos, releaseFifos } from '../helpers/fifo.js';
 import { tempDir } from '../helpers/temp.js';
 import { limit } from '../helpers/limits.js';
@@ -551,7 +552,7 @@ describe('mkdirSafe', () => {
 // The directory re-check compares the folder, not only its spelling (Plan 3 Task 3): HFS+ stores a new folder's name
 // decomposed (NFD), so a folder created as `Café` resolves to `Cafe` + U+0301 right after the mkdir.
 describe('the directory identity check', () => {
-  it.skipIf(process.platform !== 'darwin')('writes, reads and removes in new non-ASCII folders on an HFS+ volume', async (ctx) => {
+  it.runIf(onMac())('writes, reads and removes in new non-ASCII folders on an HFS+ volume', async (ctx) => {
     // A scratch HFS+ image (no sudo needed), detached and deleted afterwards.
     const mount = path.join(tmp, 'mnt');
     const image = path.join(tmp, 'safe-fs.dmg');
@@ -562,8 +563,8 @@ describe('the directory identity check', () => {
         execFileSync('hdiutil', ['create', '-size', '16m', '-fs', 'HFS+', '-volname', 'izzysafefs', '-layout', 'NONE', image], { stdio: 'ignore' });
         execFileSync('hdiutil', ['attach', '-nobrowse', '-mountpoint', mount, image], { stdio: 'ignore' });
         attached = true;
-      } catch {
-        ctx.skip(); // no hdiutil, or it needs privileges here
+      } catch (err) {
+        skipOrFail(ctx, 'hdiutil makes or mounts no HFS+ volume here', err);
       }
       const hfs = path.join(mount, 'r');
       fs.mkdirSync(hfs);
@@ -910,7 +911,7 @@ describe('makeScratchDir', () => {
   it('refuses a temp folder in the project under another spelling that realpath keeps, and creates nothing', async (ctx) => {
     fs.mkdirSync(path.join(root, 'tmp'));
     const other = path.join(fs.realpathSync.native(tmp), 'ROOT', 'TMP');
-    if (!fs.existsSync(other)) return ctx.skip(); // a case-sensitive volume
+    if (!fs.existsSync(other)) skipOrFail(ctx, 'this volume is case-sensitive');
     temp(other);
     const real = fs.promises.realpath;
     fs.promises.realpath = (async (p: string) => (p === other ? other : real(p))) as typeof real;

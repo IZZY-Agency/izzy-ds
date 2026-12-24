@@ -17,13 +17,14 @@ import { parseConfig } from '../../../src/core/config.js';
 import { REGISTRY_PATH } from '../../../src/core/registry.js';
 import { runDoctor } from '../../../src/lifecycle/doctor.js';
 import { buildRegistry } from '../../../src/tokens/registry-build.js';
+import { canRun } from '../../helpers/mac-only.js';
 import { tempDir } from '../../helpers/temp.js';
 import { changes, digestTree } from '../../helpers/tree.js';
 import { initRepo, isolateGit } from '../../support/git.js';
 import { foldSet } from './tokens/sets.js';
 
 const E2E = process.env.IZZY_DS_IOS_E2E === '1';
-const ready = E2E && process.platform === 'darwin' && existsSync(CHECKER_BIN);
+const ready = canRun(E2E && process.platform === 'darwin' && existsSync(CHECKER_BIN), `there is no ${CHECKER_BIN}`);
 if (E2E && !ready) console.warn(`doctor-read-only.e2e skipped: needs macOS and ${CHECKER_BIN} (npm run build:native:ios); platform ${process.platform}`);
 const MINUTES = 60_000;
 const DEVELOPER_DIR = process.env.DEVELOPER_DIR || DEFAULT_DEVELOPER_DIR;

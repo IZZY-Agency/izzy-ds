@@ -15,6 +15,7 @@ import type { ExecResult } from '../exec.js';
 import type { IosOptions } from '../options.js';
 import { IOS_EMITTED_TYPES } from '../tokens/fold.js';
 import { IosToolError, resolveChecker } from '../toolchain.js';
+import { clean, ownOf } from '../tool-output.js';
 
 export const SOURCE_TOOL_TIMEOUT_MS = 300_000; // each SwiftLint chunk and each checker call
 export const CHECKER_RULES = 'native-dist/ios/rules.json';
@@ -81,7 +82,7 @@ export async function spawnChecker(sub: 'check' | 'scan' | 'entry' | 'registry',
   for (const [k, v] of Object.entries(deps.env)) if (v !== undefined) env[k] = v;
   const r = await deps.exec(bin, [sub, ...args], { cwd, env, timeoutMs: SOURCE_TOOL_TIMEOUT_MS, ...(input === undefined ? {} : { input }) });
   if (r.code !== 0 || r.timedOut || r.overflowed) {
-    const said = firstLine(r.stderr);
+    const said = firstLine(clean(r.stderr, ownOf([cwd], deps.env))); // cleaned before the line is cut
     throw new IosToolError('checker', `the Swift checker ${howItEnded(r, SOURCE_TOOL_TIMEOUT_MS)}${said === undefined ? '' : `: ${said}`}`);
   }
   try {

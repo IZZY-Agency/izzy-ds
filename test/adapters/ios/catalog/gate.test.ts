@@ -1,3 +1,4 @@
+import { ownOf } from '../../../../src/adapters/ios/tool-output.js';
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -704,10 +705,24 @@ describe('bounded reads and output (I20, I22)', () => {
   it('a failed build with huge, newline-heavy output and one endless line gives a bounded tail', () => {
     const many = 'x\n'.repeat(2_000_000);
     const endless = 'y'.repeat(5_000_000);
-    const detail = buildFailure('xcodebuild build', { code: 65, signal: null, stdout: many + endless, stderr: `${many}** BUILD FAILED **`, timedOut: false, overflowed: false }, 20);
+    const detail = buildFailure('xcodebuild build', { code: 65, signal: null, stdout: many + endless, stderr: `${many}** BUILD FAILED **`, timedOut: false, overflowed: false }, 20, ownOf([], {}));
     expect(detail.length).toBeLessThan(10_000);
     expect(detail).toContain('** BUILD FAILED **');
     expect(detail).toContain('yyy');
+  });
+
+  it('a failed build\'s variables are not among the last lines it keeps, and do not use up their count (test input)', () => {
+    const settings = 'export TEST_INPUT_TOKEN=not-a-real-token\n'.repeat(50);
+    const detail = buildFailure('xcodebuild build', { code: 65, signal: null, stdout: `test input: the error\n${settings}`, stderr: '', timedOut: false, overflowed: false }, 20, ownOf([], {}));
+    expect(detail).toBe('xcodebuild build exited 65:\ntest input: the error');
+  });
+
+  it('a line of the build log that it cannot read is quoted without the home folder and the checkout (test input)', async () => {
+    const root = repo();
+    const line = (at: string) => `ExecuteExternalTool xcstringstool compile --output-directory /nonexistent ${at}/x.xcstrings /Users/test-input/y`;
+    const d = deps(tools(root, { replay: () => line(realpathSync(root)) }).exec);
+    const units = await runCatalogGate(ctx(root), { ...d, env: { ...d.env, HOME: '/Users/test-input' } });
+    expect(units[0]!.detail).toContain('--output-directory /nonexistent x.xcstrings ~/y');
   });
 
   it('an oversized or too deeply nested committed catalog is its own error unit naming it; the other catalog goes on', async () => {

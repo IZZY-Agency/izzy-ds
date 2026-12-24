@@ -9,6 +9,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { assertOwnState } from '../../src/lifecycle/plan/apply.js';
 import { PlanError } from '../../src/lifecycle/plan/types.js';
+import { canRun } from '../helpers/mac-only.js';
 import { tempDir } from '../helpers/temp.js';
 import { dropFixture, makeFixture, type Fixture } from './helpers/apply-fixture.js';
 
@@ -93,7 +94,7 @@ const linkRootsFile = (abs: string): boolean => {
   }
   return false;
 };
-const MIXED = (() => {
+const MIXED = canRun((() => {
   if (!posix) return false;
   const probe = tempDir('izzy-ds-mixed-');
   try {
@@ -101,7 +102,7 @@ const MIXED = (() => {
   } finally {
     rmSync(probe, { recursive: true, force: true });
   }
-})();
+})(), 'no hard link to a file of root\'s can be made here');
 
 describe.skipIf(!MIXED)('R2-10: a large mirror beside many unclaimed staging folders', { timeout: 120_000 }, () => {
   // the comparisons the walk makes: String.prototype.startsWith calls while assertOwnState runs

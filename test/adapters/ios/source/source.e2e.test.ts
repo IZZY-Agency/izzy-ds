@@ -14,6 +14,7 @@ import { lintFiles, pinnedSwiftLint, type SwiftLintTool } from '../../../../src/
 import { CHECKER_BIN } from '../../../../src/adapters/ios/toolchain.js';
 import type { Finding } from '../../../../src/core/types.js';
 import { sha256 } from '../../../../src/core/safe-fs.js';
+import { canRun } from '../../../helpers/mac-only.js';
 import { tempDir } from '../../../helpers/temp.js';
 import { CHECKER, ctx, RULES } from './support.js';
 
@@ -29,7 +30,7 @@ const swiftFiles = (dir: string, rel = ''): string[] => readdirSync(path.join(di
 });
 const E2E = process.env.IZZY_DS_IOS_E2E === '1';
 const checkerSource = existsSync(CHECKER_BIN) ? path.resolve(CHECKER_BIN) : process.env.IZZY_DS_IOS_CHECKER;
-const ready = E2E && process.platform === 'darwin' && checkerSource !== undefined && existsSync(checkerSource);
+const ready = canRun(E2E && process.platform === 'darwin' && checkerSource !== undefined && existsSync(checkerSource), `there is no checker (${CHECKER_BIN} or IZZY_DS_IOS_CHECKER)`);
 if (E2E && !ready) {
   console.warn(`source.e2e skipped: needs macOS and a checker binary (${CHECKER_BIN} or IZZY_DS_IOS_CHECKER); platform ${process.platform}, checker ${checkerSource ?? 'unset'}`);
 }

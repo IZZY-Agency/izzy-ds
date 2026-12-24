@@ -32,6 +32,7 @@ import type { CheckUnitResult, Finding } from '../../../core/types.js';
 import { cliCommand } from '../../../lifecycle/package.js';
 import { shellWord } from '../../../lifecycle/shell.js';
 import type { IosDeps } from '../deps.js';
+import { clean, clipEnd, clipStart, ownOf, setsVariable, type Own } from '../tool-output.js';
 import type { ExecResult } from '../exec.js';
 import type { IosOptions } from '../options.js';
 import { IosToolError, PINNED_XCODE, resolveDeveloperDir, toolEnv } from '../toolchain.js';
@@ -48,8 +49,7 @@ const MAX_CATALOG_BYTES = 64 * 1024 * 1024;
 const MAX_STRINGSDATA_BYTES = 64 * 1024 * 1024;
 const MAX_PACKAGE_FILE_BYTES = 16 * 1024 * 1024;
 const MAX_PBXPROJ_BYTES = 64 * 1024 * 1024;
-const TAIL_CHARS = 16 * 1024;
-const LINE_CHARS = 2000;
+const LINE_BYTES = 2000;
 const TAIL_LINES = 20;
 const MINUTE_MS = 60_000;
 
@@ -63,15 +63,28 @@ const isInside = (dir: string, p: string) => {
   return r !== '' && !r.startsWith('..') && !path.isAbsolute(r);
 };
 
-/** The last lines of a stream: only its last TAIL_CHARS characters are split, and one long line is cut to LINE_CHARS. */
-function tailLines(s: string): string[] {
-  return s.slice(-TAIL_CHARS).split('\n').filter((l) => l.trim() !== '').map((l) => (l.length > LINE_CHARS ? `…${l.slice(-LINE_CHARS)}` : l));
+/**
+ * The last lines of a stream, read from its end a whole line at a time: each is cleaned before it is cut to LINE_BYTES,
+ * and a line that sets a variable is passed over.
+ */
+function tailLines(s: string, own: Own): string[] {
+  const lines: string[] = [];
+  for (let end = s.length; end > 0 && lines.length < TAIL_LINES / 2;) {
+    const start = s.lastIndexOf('\n', end - 1) + 1;
+    const line = s.slice(start, end);
+    end = start - 1;
+    if (line.trim() !== '' && !setsVariable(line)) lines.push(clipStart(clean(line, own), LINE_BYTES));
+  }
+  return lines.reverse();
 }
 
-/** A failed tool's detail: how it ended and the last lines of its output, bounded whatever the tool printed. */
-export function buildFailure(what: string, r: ExecResult, minutes: number): string {
+/**
+ * A failed tool's detail: how it ended and the last lines of its output, bounded whatever the tool printed, and without
+ * what is this machine's or a variable's (tool-output.ts).
+ */
+export function buildFailure(what: string, r: ExecResult, minutes: number, own: Own): string {
   const how = r.timedOut ? `timed out after ${minutes} min` : r.overflowed ? 'printed more output than izzy-ds keeps' : r.signal !== null ? `was ended by ${r.signal}` : `exited ${r.code}`;
-  const tail = [...tailLines(r.stdout).slice(-TAIL_LINES / 2), ...tailLines(r.stderr).slice(-TAIL_LINES / 2)].join('\n');
+  const tail = [...tailLines(r.stdout, own), ...tailLines(r.stderr, own)].join('\n');
   return `${what} ${how}${tail === '' ? '' : `:\n${tail}`}`;
 }
 
@@ -431,6 +444,7 @@ export async function runCatalogGate(ctx: AdapterContext<IosOptions>, deps: IosD
     throw err;
   }
   const env = toolEnv(developerDir, deps.env);
+  const own = ownOf([await realpath(root).catch(() => root), root], env);
 
   const missing = await packagesMissing(root, options, developerDir).catch((err: unknown) => (err as Error).message);
   if (missing !== undefined) return [errorUnit(missing)];
@@ -495,7 +509,7 @@ export async function runCatalogGate(ctx: AdapterContext<IosOptions>, deps: IosD
       buildMs += Date.now() - started;
       if (r.code !== 0 || r.timedOut || r.overflowed) {
         await writeTimings(root, buildMs);
-        return [errorUnit(buildFailure(`xcodebuild build of scheme ${b.scheme} for ${b.destination}`, r, minutes))];
+        return [errorUnit(buildFailure(`xcodebuild build of scheme ${b.scheme} for ${b.destination}`, r, minutes, own))];
       }
       for (const record of compileRecords(r.stdout)) records.push(record);
       addDependencies(graph, r.stdout);
@@ -510,7 +524,7 @@ export async function runCatalogGate(ctx: AdapterContext<IosOptions>, deps: IosD
     for (const record of records) {
       const read = await resolveRecord(record, realDerived);
       if (read === undefined) {
-        const line = record.line.length > LINE_CHARS ? `${record.line.slice(0, LINE_CHARS)}…` : record.line;
+        const line = clipEnd(clean(record.line, own), LINE_BYTES);
         return [errorUnit(`the build log of Xcode names "xcstringstool compile" on a line the gate can't read as a folder of its own build and a catalog, so it can't tell which targets own each catalog (it knows the lines of Xcode ${PINNED_XCODE}):\n${line}`)];
       }
       let dir: string | undefined = read.dir;
@@ -558,7 +572,7 @@ export async function runCatalogGate(ctx: AdapterContext<IosOptions>, deps: IosD
       const copy = copies.get(rel)!;
       const sync = await deps.exec(XCRUN, ['xcstringstool', 'sync', copy, '--stringsdata', ...found.files], { cwd: root, env, timeoutMs: minutes * MINUTE_MS });
       if (sync.code !== 0 || sync.timedOut || sync.overflowed) {
-        results.set(rel, errorUnit(buildFailure('xcstringstool sync', sync, minutes), u));
+        results.set(rel, errorUnit(buildFailure('xcstringstool sync', sync, minutes, own), u));
         continue;
       }
       let synced: Xcstrings;

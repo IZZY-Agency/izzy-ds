@@ -1,3 +1,4 @@
+import { ownOf } from '../../../../src/adapters/ios/tool-output.js';
 import { existsSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -161,17 +162,18 @@ describe('withResultBundle (the one write outside the repository)', () => {
     const r = await readSummary('/b', ENV, fakeExec(() => done(0, passed)).exec);
     if (!('summary' in r)) throw new Error('unreadable');
     expect(r.summary).toMatchObject({ passed: 1, failed: 0, skipped: 0, deviceIds: [IPHONE_17] });
-    expect(summaryProblem(r.summary, IPHONE_17)).toBeNull();
-    expect(summaryProblem(r.summary, IPHONE_17.toLowerCase())).toBeNull(); // the selected id in another letter case
-    expect(summaryProblem({ ...r.summary, deviceIds: [IPHONE_17, IPHONE_17] }, IPHONE_17)).toBeNull(); // repeated configurations
-    expect(summaryProblem(r.summary, '00000000-0000-4000-8000-000000000099')).toMatch(/another device/);
-    expect(summaryProblem({ ...r.summary, deviceIds: [IPHONE_17, '00000000-0000-4000-8000-000000000099'] }, IPHONE_17)).toMatch(/another device/);
-    expect(summaryProblem({ ...r.summary, deviceIds: [] }, IPHONE_17)).toMatch(/names no device/); // F01: no device record proves nothing
+    const own = ownOf([], {});
+    expect(summaryProblem(r.summary, IPHONE_17, own)).toBeNull();
+    expect(summaryProblem(r.summary, IPHONE_17.toLowerCase(), own)).toBeNull(); // the selected id in another letter case
+    expect(summaryProblem({ ...r.summary, deviceIds: [IPHONE_17, IPHONE_17] }, IPHONE_17, own)).toBeNull(); // repeated configurations
+    expect(summaryProblem(r.summary, '00000000-0000-4000-8000-000000000099', own)).toMatch(/another device/);
+    expect(summaryProblem({ ...r.summary, deviceIds: [IPHONE_17, '00000000-0000-4000-8000-000000000099'] }, IPHONE_17, own)).toMatch(/another device/);
+    expect(summaryProblem({ ...r.summary, deviceIds: [] }, IPHONE_17, own)).toMatch(/names no device/); // F01: no device record proves nothing
     // F02: a run of skipped tests only proves nothing; a failed count contradicts Passed
-    expect(summaryProblem({ ...r.summary, totalTestCount: 1, passed: 0, skipped: 1 }, IPHONE_17)).toMatch(/no test passed \(1 skipped\)/);
-    expect(summaryProblem({ ...r.summary, failed: 1 }, IPHONE_17)).toMatch(/1 failed/);
-    expect(summaryProblem({ ...r.summary, result: 'Failed' }, IPHONE_17)).toBe('the result bundle says Failed');
-    expect(summaryProblem({ ...r.summary, failures: ['x'] }, IPHONE_17)).toMatch(/does not explain: x/);
+    expect(summaryProblem({ ...r.summary, totalTestCount: 1, passed: 0, skipped: 1 }, IPHONE_17, own)).toMatch(/no test passed \(1 skipped\)/);
+    expect(summaryProblem({ ...r.summary, failed: 1 }, IPHONE_17, own)).toMatch(/1 failed/);
+    expect(summaryProblem({ ...r.summary, result: 'Failed' }, IPHONE_17, own)).toBe('the result bundle says Failed');
+    expect(summaryProblem({ ...r.summary, failures: ['x'] }, IPHONE_17, own)).toMatch(/does not explain: x/);
   });
 
   it('readSummary: a summary without the counts or the device records of schema 0.4.0 can\'t be read (review 2 F01, F02)', async () => {

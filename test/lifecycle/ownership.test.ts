@@ -29,6 +29,7 @@ import { finalizePlan } from '../../src/lifecycle/plan/finalize.js';
 import { PlanError, type ApplyStep, type LifecycleCommand, type Reversal } from '../../src/lifecycle/plan/types.js';
 import { testConfig } from '../support/fixtures.js';
 import { makeRepo, removeRepo, writeRepoFile } from '../support/repo.js';
+import { onMac, skipOrFail } from '../helpers/mac-only.js';
 import { tempDir } from '../helpers/temp.js';
 import { limit } from '../helpers/limits.js';
 
@@ -1661,7 +1662,7 @@ describe('round 6: residuals after 6640ca3 (R5-1 to R5-5)', () => {
     }
   });
 
-  it.skipIf(process.platform !== 'darwin')('R5-1: on a real HFS+ volume, .claude+ZWNJ -> tools/claude is read as .claude, and is refused', async (ctx) => {
+  it.runIf(onMac())('R5-1: on a real HFS+ volume, .claude+ZWNJ -> tools/claude is read as .claude, and is refused', async (ctx) => {
     // A scratch HFS+ image (no sudo needed): HFS+ ignores U+200C when it looks a name up.
     const scratch = tempDir('izzy-ds-hfs-');
     const mount = path.join(scratch, 'mnt');
@@ -1673,14 +1674,14 @@ describe('round 6: residuals after 6640ca3 (R5-1 to R5-5)', () => {
         execFileSync('hdiutil', ['create', '-size', '16m', '-fs', 'HFS+', '-volname', 'izzyr6', '-layout', 'NONE', image], { stdio: 'ignore' });
         execFileSync('hdiutil', ['attach', '-nobrowse', '-mountpoint', mount, image], { stdio: 'ignore' });
         attached = true;
-      } catch {
-        ctx.skip(); // no hdiutil, or it needs privileges here
+      } catch (err) {
+        skipOrFail(ctx, 'hdiutil makes or mounts no HFS+ volume here', err);
       }
       const repo = path.join(mount, 'repo');
       await mkdir(repo);
       await writeRepoFile(repo, 'tools/claude/settings.local.json', LOCKED);
       await symlink('tools/claude', path.join(repo, '.claude‌'));
-      if (!existsSync(path.join(repo, '.claude', 'settings.local.json'))) ctx.skip(); // not HFS+ name lookup after all
+      if (!existsSync(path.join(repo, '.claude', 'settings.local.json'))) skipOrFail(ctx, 'the HFS+ volume does not ignore U+200C in a name');
       await saveManifest(repo, { version: 1, kit: '0.0.0', files: { 'tools/claude/settings.local.json': { digest: sha256(LOCKED), source: null } }, blocks: {} });
       expect((await loadOwnership(repo, bothText())).classify('tools/claude/settings.local.json')).toBe('project');
       await expect(assertPlanAllowed(repo, 'update', [del('tools/claude/settings.local.json', LOCKED)], EMPTY_JOURNAL)).rejects.toMatchObject({ rule: 'project-delete' });

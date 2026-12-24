@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { packageRoot } from '../../../src/core/package-root.js';
 import { webOptionsSchema } from '../../../src/adapters/web/options.js';
 import { compiledRows, LINTERS, linkKitPackages, runOn } from './run-on.js';
+import { oneName } from '../../helpers/mac-only.js';
 import { tempDir } from '../../helpers/temp.js';
 
 // Every source below is a test input.
@@ -314,7 +315,7 @@ describe('the compiled check: pkg: as Sass resolves it', () => {
 });
 
 describe('the compiled check: Sass URLs and paths', () => {
-  it.runIf(caseInsensitive)('loads one module for the same file named in another case, as Dart Sass does', async () => {
+  it.runIf(oneName(caseInsensitive))('loads one module for the same file named in another case, as Dart Sass does', async () => {
     const run = await runOn({ 'two.scss': "@use 'x';\n@use 'X';\n", '_x.scss': fnLeak('x') }, { variables: 'run', compile: true });
     expect(run.failed).toEqual([]);
     expect(compiledRows(run)).toEqual([['_x.scss', 5, 'web/registry-only', 'padding: 13px', of('two.scss')]]);

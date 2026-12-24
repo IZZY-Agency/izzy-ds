@@ -1,7 +1,7 @@
 // The Android CI workflow (Plan 6 Task 11): pinned actions, the hygiene gate, the install steps of Plan 3, the KVM step
 // the emulator runner's README gives, and the check command. Inputs are test inputs.
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
@@ -119,7 +119,9 @@ describe.each(PMS)('renderAndroidWorkflow (%s)', (pm) => {
           profile: 'pixel_4a',
           'disable-animations': true,
           // one line: the emulator's action runs each line in a shell of its own
-          script: "rm -rf .izzy-ds/cache/android/run/failed-snapshots .izzy-ds/cache/last-report.json || exit $?; "
+          script: 'for part in .izzy-ds .izzy-ds/cache .izzy-ds/cache/android .izzy-ds/cache/android/run; do '
+            + 'if [ -L "$part" ]; then echo "izzy-ds: $part is a link; the check step removes nothing through it: put a folder there"; exit 1; fi; done; '
+            + "rm -rf .izzy-ds/cache/android/run/failed-snapshots .izzy-ds/cache/last-report.json || exit $?; "
             + `${bin} check --platform android --tier \${{ github.event_name == 'pull_request' && 'pr' || 'nightly' }} || `
             + '{ status=$?; case $status in 1|2) if [ -f .izzy-ds/cache/last-report.json ]; then echo \'failed=true\' >> "$GITHUB_OUTPUT"; fi ;; esac; exit $status; }',
         },
@@ -151,7 +153,8 @@ describe.each(PMS)('renderAndroidWorkflow (%s)', (pm) => {
   describe.skipIf(process.platform === 'win32')('the line of the check step', () => {
     const REPORT = LAST_REPORT_PATH;
     const PICTURE = `${PUBLISHED_DIR}/failed-snapshots/Button/default/old_actual.png`;
-    const runLine = (cli: { text: string; mode?: number } | null, tools: Record<string, string> = {}) => {
+    // `linked`: a part of the paths the line removes, moved out of the checkout and linked from its place
+    const runLine = (cli: { text: string; mode?: number } | null, tools: Record<string, string> = {}, { shell = 'sh', linked }: { shell?: string; linked?: string } = {}) => {
       const root = tempDir('izzy-android-step-');
       const put = (rel: string, text: string, mode = 0o644) => {
         mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
@@ -162,11 +165,17 @@ describe.each(PMS)('renderAndroidWorkflow (%s)', (pm) => {
       put('output', '');
       put(PICTURE, 'of an earlier attempt');
       put(REPORT, 'of an earlier attempt');
+      const outside = path.join(tempDir('izzy-android-outside-'), 'target');
+      if (linked !== undefined) {
+        renameSync(path.join(root, linked), outside);
+        symlinkSync(outside, path.join(root, linked));
+      }
       const step = stepsOf(renderAndroidWorkflow(pm, '.', true)).find((s) => s.id === 'check')!;
       const line = (step.with as { script: string }).script.replace(/\$\{\{.*?\}\}/, 'pr');
-      const run = spawnSync('sh', ['-c', line], { cwd: root, encoding: 'utf8', env: { ...process.env, PATH: `${path.join(root, 'tools')}:${process.env.PATH}`, GITHUB_OUTPUT: path.join(root, 'output') } });
+      const run = spawnSync(shell, ['-c', line], { cwd: root, encoding: 'utf8', env: { ...process.env, PATH: `${path.join(root, 'tools')}:${process.env.PATH}`, GITHUB_OUTPUT: path.join(root, 'output') } });
       const there = (rel: string) => existsSync(path.join(root, rel));
-      return { status: run.status, output: readFileSync(path.join(root, 'output'), 'utf8'), picture: there(PICTURE), report: there(REPORT) };
+      const result = { status: run.status, output: readFileSync(path.join(root, 'output'), 'utf8'), picture: there(PICTURE), report: there(REPORT) };
+      return { ...result, root, outside, said: run.stdout + run.stderr };
     };
     const FAILED = 'failed=true\n';
     const wrote = `echo '{}' > ${LAST_REPORT_PATH}; `;
@@ -180,17 +189,38 @@ describe.each(PMS)('renderAndroidWorkflow (%s)', (pm) => {
       ['a status the CLI does not have', 3, true, ''],
       ['a signal', 137, true, ''],
     ] as const)('%s, status %i: the step ends with it, and calls for the upload only when the check ran and failed', (_what, status, report, output) => {
-      expect(runLine({ text: `${report ? wrote : ''}exit ${status}` })).toEqual({ status, output, picture: false, report });
+      expect(runLine({ text: `${report ? wrote : ''}exit ${status}` })).toMatchObject({ status, output, picture: false, report });
     });
 
     it('a CLI that is missing or cannot run calls for no upload, and nothing of an earlier attempt is left', () => {
-      expect(runLine(null)).toEqual({ status: 127, output: '', picture: false, report: false });
-      expect(runLine({ text: 'exit 1', mode: 0o644 })).toEqual({ status: 126, output: '', picture: false, report: false });
+      expect(runLine(null)).toMatchObject({ status: 127, output: '', picture: false, report: false });
+      expect(runLine({ text: 'exit 1', mode: 0o644 })).toMatchObject({ status: 126, output: '', picture: false, report: false });
     });
 
     it('files of an earlier attempt that cannot be removed end the step before the check, with no upload', () => {
       const { status, output } = runLine({ text: `${wrote}exit 1` }, { rm: 'exit 7' });
       expect({ status, output }).toEqual({ status: 7, output: '' });
+    });
+
+    // `rm -rf` resolves a linked parent folder, and would delete what another workspace keeps there. The runner's sh is
+    // dash; bash (the Mac's is 3.2) reads the same line
+    const PARTS = ['.izzy-ds', '.izzy-ds/cache', '.izzy-ds/cache/android', PUBLISHED_DIR];
+    it.each(['bash', 'dash'].flatMap((shell) => PARTS.map((linked) => [shell, linked] as const)))(
+      '%s: a link at %s ends the step before anything is removed, named, with no upload and no check', (shell, linked) => {
+        const { status, output, picture, report, said } = runLine({ text: `echo checked; ${wrote}exit 1` }, {}, { shell, linked });
+        expect({ status, output, picture, report }).toEqual({ status: 1, output: '', picture: true, report: true });
+        expect(said).toContain(`izzy-ds: ${linked} is a link`);
+        expect(said).not.toContain('checked');
+      });
+
+    // the last part may be a link: `rm -rf` removes the link itself
+    it.each(['bash', 'dash'])('%s: a linked pictures folder or report is removed as a link, and what it points to stays', (shell) => {
+      for (const [linked, kept] of [[`${PUBLISHED_DIR}/failed-snapshots`, 'Button/default/old_actual.png'], [REPORT, '']] as const) {
+        const { status, root, outside } = runLine({ text: 'exit 0' }, {}, { shell, linked });
+        expect(status).toBe(0);
+        expect(() => lstatSync(path.join(root, linked))).toThrow(/ENOENT/);
+        expect(readFileSync(path.join(outside, kept), 'utf8')).toBe('of an earlier attempt');
+      }
     });
   });
 

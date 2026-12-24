@@ -25,6 +25,7 @@ import { IosToolError, resolveDeveloperDir, resolveSwiftLint, SWIFTLINT_BIN, too
 import { howItEnded, SOURCE_TOOL_TIMEOUT_MS } from './checker.js';
 import { CHANGED_DURING_CHECK, fileIdentity, sameIdentity, type FileIdentity } from './inputs.js';
 import { IZZY_SWIFTLINT_RULES, lintRule, swiftlintConfigYaml } from './swiftlint-config.js';
+import { clean, ownOf } from '../tool-output.js';
 
 export const SWIFTLINT_VERSION = '0.65.1';
 export const SWIFTLINT_CONFIG = '.izzy-ds/cache/ios/swiftlint.yml';
@@ -143,11 +144,11 @@ async function lintWith(
     const r = await deps.exec(bin, args, { cwd: ctx.root, env, timeoutMs: SOURCE_TOOL_TIMEOUT_MS });
     const ended = r.code === 0 || r.code === 2;
     if (!ended || r.timedOut || r.overflowed) {
-      const said = stderrLines(r.stderr);
+      const said = stderrLines(clean(r.stderr, ownOf([realRoot, ctx.root], env))); // cleaned before a line is cut
       throw new IosToolError('swiftlint', `SwiftLint ${howItEnded(r, SOURCE_TOOL_TIMEOUT_MS)}${said === '' ? '' : `:\n${said}`}\n${HOW_TO_SEE}`);
     }
     if (r.stderr !== '') {
-      throw new IosToolError('swiftlint', `SwiftLint exited ${r.code} but wrote to stderr, so some of its rules may not have run:\n${stderrLines(r.stderr)}\n${HOW_TO_SEE}`);
+      throw new IosToolError('swiftlint', `SwiftLint exited ${r.code} but wrote to stderr, so some of its rules may not have run:\n${stderrLines(clean(r.stderr, ownOf([realRoot, ctx.root], env)))}\n${HOW_TO_SEE}`);
     }
     let raw: unknown;
     try {

@@ -60,7 +60,35 @@ const FILE_LINES = [
   'echo "$SHA256  $TARBALL" | sha256sum --check --strict',
 ];
 const PUBLISH = 'npm publish "$TARBALL" --ignore-scripts --registry https://registry.npmjs.org --tag latest';
-const linesOf = (run: unknown) => String(run ?? '').split('\n').map((l) => l.trim()).filter((l) => l !== '');
+// What only another system than pack's can verify (docs/releasing.md, "Native jobs"): the platform's native job verifies it
+// right after its build and right before its archive, and gives the SHA-256 of what it verified; pack compares that with
+// the file it unpacked, after the payload checks and before the manifest. A platform that isn't here gives no output.
+const VERIFIED: Record<string, { build: string; id: string; outputs: Record<string, string>; verify: string[]; env: Record<string, string>; compare: string[] }> = {
+  ios: {
+    build: 'scripts/build-native-ios.sh --no-manifest',
+    id: 'checker',
+    outputs: { checker_sha256: '${{ steps.checker.outputs.sha256 }}' },
+    verify: [
+      'checker=native-dist/ios/izzy-ds-swift-check',
+      'codesign --verify --architecture arm64 "$checker"',
+      'arch -arm64 "$checker" --version',
+      'arch -x86_64 "$checker" --version',
+      'set -o pipefail',
+      'sha256="$(shasum -a 256 "$checker" | cut -d \' \' -f 1)"',
+      '[[ "$sha256" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::shasum gave no sha256 of the checker"; exit 1; }',
+      'echo "sha256=$sha256" >> "$GITHUB_OUTPUT"',
+    ],
+    env: { SHA256: '${{ needs.native-ios.outputs.checker_sha256 }}' },
+    compare: [
+      '[[ "$SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::native-ios gave no sha256 of the checker it verified"; exit 1; }',
+      'echo "$SHA256  native-dist/ios/izzy-ds-swift-check" | sha256sum --check --strict',
+    ],
+  },
+};
+// What the first release's checklist reads (docs/releasing.md): the id of the tarball of this very attempt, as the upload
+// step gave it, and pack's own sha256 of it, which no other place outside the run shows.
+const SUMMARY = "printf '`%s`, packed by attempt %s of this run: artifact id `%s`, sha256 `%s`\\n' \"$TARBALL\" \"$GITHUB_RUN_ATTEMPT\" \"$ARTIFACT_ID\" \"$SHA256\" >> \"$GITHUB_STEP_SUMMARY\"";
+const linesOf = (run: unknown) => String(run ?? '').split('\n').map((l) => l.trim()).filter((l) => l !== '' && !l.startsWith('# '));
 
 function releaseProblems(text: string): string[] {
   const p: string[] = [];
@@ -75,8 +103,10 @@ function releaseProblems(text: string): string[] {
   eq('the top-level permissions', wf.permissions, {});
   eq('concurrency', wf.concurrency, { group: 'release', 'cancel-in-progress': false, queue: 'max' });
   const platforms = (Array.isArray(jobs.pack?.needs) ? [...jobs.pack.needs] : []).map(String).filter((id) => id !== 'verify').map((id) => id.replace(/^native-/, '')).sort();
-  // pack's steps after the download sit one further on for each native platform, whose payload check comes in between
-  const step = (i: number) => jobs.pack?.steps?.[i + platforms.length];
+  const verified = platforms.filter((platform) => platform in VERIFIED);
+  // pack's steps after the download sit one further on for each native platform, whose payload check comes in between,
+  // and for each one whose native job verified something itself, whose comparison comes after the checks
+  const step = (i: number) => jobs.pack?.steps?.[i + platforms.length + verified.length];
   const natives = Object.keys(jobs).filter((id) => !['verify', 'pack', 'publish'].includes(id));
   for (const id of ['verify', 'pack', 'publish']) if (!(id in jobs)) p.push(`no ${id} job`);
   // nothing may skip a required check or let a job run past a failed or skipped one
@@ -111,9 +141,9 @@ function releaseProblems(text: string): string[] {
   ]);
   eq('verify checkout depth', jobs.verify?.steps?.[0]?.with?.['fetch-depth'], 0);
   eq('the CI check', linesOf(jobs.verify?.steps?.[4]?.run), CI_LINES);
-  // of the unpack step and the payload checks the whole run counts, not its first line
-  const whole = (i: number) => i >= 7 && i <= 7 + platforms.length;
-  const run = (s: any) => `run ${String(s?.run ?? '').trim()}`;
+  // of the unpack step, the payload checks and the comparisons the whole run counts, not its first line
+  const whole = (i: number) => i >= 7 && i <= 7 + platforms.length + verified.length;
+  const run = (s: any) => `run ${linesOf(s?.run).join('\n')}`;
   eq('pack steps', (jobs.pack?.steps ?? []).map((s: any, i: number) => (whole(i) ? run(s) : sig(s))), [
     'uses actions/checkout',
     'uses actions/setup-node',
@@ -129,6 +159,7 @@ function releaseProblems(text: string): string[] {
       const scripts = [`run node scripts/build-native-${platform}.mjs --check`, `run scripts/build-native-${platform}.sh --check`];
       return scripts.includes(got) ? got : scripts[0];
     }),
+    ...verified.map((platform) => `run ${VERIFIED[platform]!.compare.join('\n')}`),
     'run node scripts/write-native-manifest.mjs',
     'run node scripts/write-native-manifest.mjs --check',
     'run mkdir "$RUNNER_TEMP/package" && npm pack --json --pack-destination "$RUNNER_TEMP/package" > "$RUNNER_TEMP/pack.json"',
@@ -138,13 +169,18 @@ function releaseProblems(text: string): string[] {
     'run IZZY_DS_INSTALLED_PACKAGE="$RUNNER_TEMP/smoke/node_modules/izzy-ds" npx vitest run test/repo/installed-package.test.ts',
     'run echo "$SHA256  $TARBALL" | sha256sum --check --strict',
     'uses actions/upload-artifact',
+    `run ${SUMMARY}`,
   ]);
+  verified.forEach((platform, i) => eq(`pack's comparison for ${platform}`, jobs.pack?.steps?.[8 + platforms.length + i]?.env, VERIFIED[platform]!.env));
   // the digest is taken in the step right after npm pack (M01), and checked again right before the upload
   eq('the digest step', step(11)?.id, 'tarball');
   eq('the digest', linesOf(step(11)?.run), [
     'name="izzy-ds-${GITHUB_REF_NAME#v}.tgz"',
+    'set -o pipefail',
+    'sha256="$(sha256sum "$RUNNER_TEMP/package/$name" | cut -d \' \' -f 1)"',
+    '[[ "$sha256" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::sha256sum gave no sha256 of the tarball"; exit 1; }',
     'echo "name=$name" >> "$GITHUB_OUTPUT"',
-    'echo "sha256=$(sha256sum "$RUNNER_TEMP/package/$name" | cut -d \' \' -f 1)" >> "$GITHUB_OUTPUT"',
+    'echo "sha256=$sha256" >> "$GITHUB_OUTPUT"',
   ]);
   eq('the re-check before the upload', step(15)?.env, { TARBALL: '${{ runner.temp }}/package/${{ steps.tarball.outputs.name }}', SHA256: '${{ steps.tarball.outputs.sha256 }}' });
   const smoke = linesOf(step(13)?.run);
@@ -153,6 +189,7 @@ function releaseProblems(text: string): string[] {
   eq('pack.outputs', jobs.pack?.outputs, { tarball: '${{ steps.tarball.outputs.name }}', sha256: '${{ steps.tarball.outputs.sha256 }}', artifact_id: '${{ steps.upload.outputs.artifact-id }}' });
   eq('the upload step', step(16)?.id, 'upload');
   eq('the tarball upload', step(16)?.with, { path: '${{ runner.temp }}/package/${{ steps.tarball.outputs.name }}', archive: false, 'if-no-files-found': 'error' });
+  eq("the summary's env", step(17)?.env, { TARBALL: '${{ steps.tarball.outputs.name }}', SHA256: '${{ steps.tarball.outputs.sha256 }}', ARTIFACT_ID: '${{ steps.upload.outputs.artifact-id }}' });
   // publish runs no repository code: no checkout, no install, no build, no script
   eq('publish steps', (jobs.publish?.steps ?? []).map(sig), [
     `run ${OUTPUT_LINES[0]}`,
@@ -179,6 +216,14 @@ function releaseProblems(text: string): string[] {
     const job = jobs[id];
     if (!(Array.isArray(job.needs) ? job.needs : [job.needs]).includes('verify')) p.push(`${id} does not need verify`);
     eq(`${id}.permissions`, job.permissions, { contents: 'read' });
+    const own = VERIFIED[platform];
+    eq(`${id}.outputs`, job.outputs, own?.outputs);
+    if (own !== undefined) {
+      const at = (job.steps ?? []).findIndex((s: any) => s.id === own.id);
+      eq(`${id}'s own verification`, linesOf(job.steps?.[at]?.run), own.verify);
+      eq(`the step before ${id}'s own verification`, job.steps?.[at - 1]?.run, own.build);
+      if (!String(job.steps?.[at + 1]?.run ?? '').includes('tar --format=ustar')) p.push(`${id} does not archive right after its own verification`);
+    }
     if (JSON.stringify(job).includes('write-native-manifest')) p.push(`${id} writes the native manifest`);
     if (!(job.steps ?? []).some((s: any) => String(s.run ?? '').includes(`tar --format=ustar -cf native-${platform}.tar native-dist/${platform}`)))
       p.push(`${id} does not make native-${platform}.tar with tar --format=ustar`);
@@ -221,9 +266,11 @@ const withUnpacked = (text: string, change: (platforms: string[]) => string[]): 
 };
 const MANIFEST_STEP = '      - run: node scripts/write-native-manifest.mjs\n';
 const SAMPLE_CHECK = '      - run: node scripts/build-native-sample.mjs --check\n';
+/** The payload check of the last platform release.yml has; `sample` sorts after every real one. */
+const LAST_CHECK = /(?: {6}- run: (?:node )?scripts\/build-native-[a-z]+\.(?:mjs|sh) --check\n)+/;
 /** The text with NATIVE_JOB (or `job`) added in every place a native job needs. */
 const withNative = (text: string, job: string = NATIVE_JOB) =>
-  `${withUnpacked(withPackNeeds(text, (needs) => [...needs, 'native-sample']), (platforms) => [...platforms, 'sample'].sort()).replace(MANIFEST_STEP, `${SAMPLE_CHECK}${MANIFEST_STEP}`)}${job}`;
+  `${withUnpacked(withPackNeeds(text, (needs) => [...needs, 'native-sample']), (platforms) => [...platforms, 'sample'].sort()).replace(LAST_CHECK, (last) => `${last}${SAMPLE_CHECK}`)}${job}`;
 
 describe('release.yml', () => {
   it('meets the release contract', () => {
@@ -312,6 +359,15 @@ describe('release.yml', () => {
     ['unpacking one platform more than pack needs', (t) => withUnpacked(t, (platforms) => [...platforms, 'zz'])],
     ['unpacking whatever arrived', (t) => withUnpacked(t, () => [])],
     ["a needed platform's payload check removed", swap(SAMPLE_CHECK, '')],
+    ['the unverified checker packed: no comparison with what native-ios verified', (t) => t.replace(/ {6}- name: the checker is the one native-ios verified on macOS\n(?: {8}.*\n)+/, '')],
+    ['a comparison an empty output passes', swap(`          ${VERIFIED.ios!.compare[0]!}\n`, '')],
+    ['a comparison with nothing', swap(`          ${VERIFIED.ios!.compare[1]!}\n`, '')],
+    ['a comparison with another value', swap('${{ needs.native-ios.outputs.checker_sha256 }}', '${{ github.sha }}')],
+    ['a native-ios that gives no digest', swap('    outputs:\n      checker_sha256: ${{ steps.checker.outputs.sha256 }}\n', '')],
+    ["a native-ios that doesn't verify the signature", swap(`          ${VERIFIED.ios!.verify[1]!}\n`, '')],
+    ["a native-ios that doesn't run the Intel half", swap(`          ${VERIFIED.ios!.verify[3]!}\n`, '')],
+    ['a native-ios that changes the checker after its verification', swap('      - run: COPYFILE_DISABLE=1 tar --format=ustar -cf native-ios.tar native-dist/ios\n', '      - run: strip native-dist/ios/izzy-ds-swift-check\n      - run: COPYFILE_DISABLE=1 tar --format=ustar -cf native-ios.tar native-dist/ios\n')],
+    ["iOS's payload check removed", swap('      - run: scripts/build-native-ios.sh --check\n', '')],
     ["Android's payload check removed", swap('      - run: node scripts/build-native-android.mjs --check\n', '')],
     // the whole of each step is compared, not its first line (review 2 of PR #184)
     ['a manifest written inside the unpack step', (t) => t.replace(UNPACK, (all) => `${all.replace('run: ', 'run: |\n          ')}          node scripts/write-native-manifest.mjs\n`)],
@@ -323,6 +379,66 @@ describe('release.yml', () => {
     const text = mutate(accepted);
     expect(text).not.toBe(accepted);
     expect(releaseProblems(text)).not.toEqual([]);
+  });
+
+  // The step as GitHub runs it on the Mac (`bash -e`), with stand-ins for the Mac's tools (test inputs).
+  describe.skipIf(process.platform === 'win32')("native-ios's verification step", () => {
+    const run = (shasum: string) => {
+      const dir = tempDir('izzy-ds-native-ios-step-');
+      const jobs = (parse(releaseRaw) as { jobs: Record<string, { steps: any[] }> }).jobs;
+      const step = jobs['native-ios']!.steps.find((s) => s.id === 'checker');
+      mkdirSync(path.join(dir, 'bin'));
+      for (const [tool, text] of Object.entries({ codesign: 'exit 0', arch: 'echo 1', shasum })) writeFileSync(path.join(dir, 'bin', tool), `#!/bin/sh\n${text}\n`, { mode: 0o755 });
+      writeFileSync(path.join(dir, 'output'), '');
+      const r = spawnSync('bash', ['-e', '-c', step.run], { cwd: dir, encoding: 'utf8', env: { ...process.env, PATH: `${path.join(dir, 'bin')}:${process.env.PATH}`, GITHUB_OUTPUT: path.join(dir, 'output') } });
+      return { status: r.status, output: readFileSync(path.join(dir, 'output'), 'utf8') };
+    };
+    const HEX = createHash('sha256').update('test input').digest('hex');
+    it('gives the digest', () => {
+      expect(run(`echo "${HEX}  $3"`)).toEqual({ status: 0, output: `sha256=${HEX}\n` });
+    });
+    it.each([
+      ['a read error', 'echo "shasum: test input: Input/output error" >&2; exit 1'],
+      ['a read error after a digest', `echo "${HEX}  $3"; exit 1`],
+      ['nothing', 'exit 0'],
+      ['something else than a digest', 'echo "test input"'],
+      ['an upper-case digest', `echo "${HEX.toUpperCase()}  $3"`],
+    ])('fails with no output when shasum gives %s', (_what, shasum) => {
+      const r = run(shasum);
+      expect(r.status).not.toBe(0);
+      expect(r.output).toBe('');
+    });
+  });
+
+  // The same for pack's digest of the tarball, run as GitHub runs it on Ubuntu (`bash -e`: no pipefail of its own), with a
+  // stand-in for sha256sum (a test input).
+  describe.skipIf(process.platform === 'win32')("pack's digest step", () => {
+    const run = (sha256sum: string) => {
+      const dir = tempDir('izzy-ds-pack-digest-step-');
+      const jobs = (parse(releaseRaw) as { jobs: Record<string, { steps: any[] }> }).jobs;
+      const step = jobs.pack!.steps.find((s) => s.id === 'tarball');
+      mkdirSync(path.join(dir, 'bin'));
+      writeFileSync(path.join(dir, 'bin', 'sha256sum'), `#!/bin/sh\n${sha256sum}\n`, { mode: 0o755 });
+      writeFileSync(path.join(dir, 'output'), '');
+      const env = { ...process.env, PATH: `${path.join(dir, 'bin')}:${process.env.PATH}`, GITHUB_OUTPUT: path.join(dir, 'output'), GITHUB_REF_NAME: 'v1.2.3', RUNNER_TEMP: dir };
+      const r = spawnSync('bash', ['-e', '-c', step.run], { cwd: dir, encoding: 'utf8', env });
+      return { status: r.status, output: readFileSync(path.join(dir, 'output'), 'utf8') };
+    };
+    const HEX = createHash('sha256').update('test input').digest('hex');
+    it('gives the name and the digest', () => {
+      expect(run(`echo "${HEX}  $1"`)).toEqual({ status: 0, output: `name=izzy-ds-1.2.3.tgz\nsha256=${HEX}\n` });
+    });
+    it.each([
+      ['a read error', 'echo "sha256sum: test input: Input/output error" >&2; exit 1'],
+      ['a read error after a digest', `echo "${HEX}  $1"; exit 1`],
+      ['nothing', 'exit 0'],
+      ['something else than a digest', 'echo "test input"'],
+      ['an upper-case digest', `echo "${HEX.toUpperCase()}  $1"`],
+    ])('fails with no output when sha256sum gives %s', (_what, sha256sum) => {
+      const r = run(sha256sum);
+      expect(r.status).not.toBe(0);
+      expect(r.output).toBe('');
+    });
   });
 
   it('is the only workflow that can publish', () => {
@@ -663,6 +779,20 @@ describe('release.yml shell guards, run in bash', () => {
   it('accepts the downloaded tarball when it is a regular file with the digest pack gave', () => {
     const { file, sha } = tarball();
     expect(bash(fileCheck, { TARBALL: file, SHA256: sha }).status).toBe(0);
+  });
+  // pack's side of what native-ios verified (docs/releasing.md, "Native jobs")
+  const compareStep = (wf.jobs?.pack?.steps ?? []).find((s: any) => String(s.run ?? '').includes(VERIFIED.ios!.compare[1]!));
+  it("compares the unpacked checker with native-ios's digest: the same passes, another and an empty one fail", () => {
+    const dir = tempDir('release-checker-compare');
+    write(dir, 'native-dist/ios/izzy-ds-swift-check', 'test input\n');
+    const sha = createHash('sha256').update('test input\n').digest('hex');
+    const compare = (SHA256: string) => bash(`cd ${JSON.stringify(dir)}\n${shim}${String(compareStep?.run ?? 'exit 99')}`, { SHA256 });
+    const same = compare(sha);
+    expect(same.status, same.stdout + same.stderr).toBe(0);
+    expect(compare('b'.repeat(64)).status).toBe(1);
+    const empty = compare('');
+    expect(empty.status).toBe(1);
+    expect(empty.stdout).toContain('native-ios gave no sha256');
   });
   it('refuses a symbolic link, a missing file and another digest', () => {
     const { dir, file, sha } = tarball();

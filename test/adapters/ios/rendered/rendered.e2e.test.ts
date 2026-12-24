@@ -18,13 +18,14 @@ import { iosTokenOutput } from '../../../../src/adapters/ios/tokens/output.js';
 import { sha256 } from '../../../../src/core/safe-fs.js';
 import type { CheckUnitResult } from '../../../../src/core/types.js';
 import { loadTokenSource } from '../../../../src/tokens/resolve.js';
+import { canRun } from '../../../helpers/mac-only.js';
 import { removeFileTemps, tempDir } from '../../../helpers/temp.js';
 import { CHECKER, ctx, RULES } from '../source/support.js';
 import { config } from '../tokens/sets.js';
 
 const E2E = process.env.IZZY_DS_IOS_E2E === '1';
 const checkerSource = existsSync(CHECKER_BIN) ? path.resolve(CHECKER_BIN) : process.env.IZZY_DS_IOS_CHECKER;
-const ready = E2E && process.platform === 'darwin' && checkerSource !== undefined && existsSync(checkerSource);
+const ready = canRun(E2E && process.platform === 'darwin' && checkerSource !== undefined && existsSync(checkerSource), `there is no checker (${CHECKER_BIN} or IZZY_DS_IOS_CHECKER)`);
 if (E2E && !ready) console.warn('rendered.e2e: skipped, no checker binary (build one and set IZZY_DS_IOS_CHECKER)');
 const MINUTES = 60_000;
 const KIT = 'kit/IzzyDSTestKit';

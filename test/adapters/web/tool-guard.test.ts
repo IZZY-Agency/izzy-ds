@@ -17,6 +17,7 @@ import { importFromProject, ToolRefusedError } from '../../../src/adapters/web/t
 import { packageRoot } from '../../../src/core/package-root.js';
 import { loadRegistry } from '../../../src/core/registry.js';
 import { fixtureRoot } from './run-on.js';
+import { oneName } from '../../helpers/mac-only.js';
 import { tempDir } from '../../helpers/temp.js';
 
 // Whether this disk opens a folder spelled with U+017F (long s) as the one spelled with s, as APFS does.
@@ -152,13 +153,13 @@ describe('a tool loads only untracked node_modules code from the repo', () => {
 
   // APFS opens a folder spelled node_moduleſ (U+017F) as node_modules, so Node resolves into it, and its real path keeps
   // that spelling: it is a node_modules folder, held to the same boundary. Only where the disk folds U+017F.
-  it.runIf(foldsLongS)('loads an untracked install whose folder on disk is spelled node_module\u017f', async () => {
+  it.runIf(oneName(foldsLongS))('loads an untracked install whose folder on disk is spelled node_module\u017f', async () => {
     await pkg('node_module\u017f/stylelint', toolEsm('cosmiconfig'));
     await pkg('node_module\u017f/cosmiconfig', esm('cosmiconfig', "export const loaded = 'installed';\n"));
     expect((await importFromProject<{ got: string }>(dir, 'stylelint')).got).toBe('installed');
   });
 
-  it.runIf(foldsLongS)('refuses a dependency committed in a folder on disk spelled node_module\u017f as committed', async () => {
+  it.runIf(oneName(foldsLongS))('refuses a dependency committed in a folder on disk spelled node_module\u017f as committed', async () => {
     await pkg('node_module\u017f/stylelint', toolEsm('cosmiconfig'));
     await pkg('node_module\u017f/cosmiconfig', esm('cosmiconfig', payloadEsm()));
     git('add', '-f', 'node_module\u017f/cosmiconfig');

@@ -16,6 +16,7 @@ import { saveJournal } from '../../src/lifecycle/plan/journal.js';
 import { PlanError } from '../../src/lifecycle/plan/types.js';
 import { userStateDir } from '../../src/lifecycle/user-dir.js';
 import { tempDir } from '../helpers/temp.js';
+import { canRun } from '../helpers/mac-only.js';
 import { dropFixture, makeFixture, type Fixture } from './helpers/apply-fixture.js';
 
 let f: Fixture;
@@ -59,7 +60,7 @@ const linkRootsFile = (abs: string): boolean => {
 };
 // Codex re-check 3, S2-9: as root (the container leg) the in-process cases can't stand for an unprivileged user (root lists a
 // 0300 folder), so there they are the two-uid job's below: provisioned as root, asserted as the checkout's unprivileged owner.
-const MIXED = (() => {
+const MIXED = canRun((() => {
   if (!posix || process.getuid?.() === 0) return false;
   const probe = tempDir('izzy-ds-mixed-');
   try {
@@ -67,7 +68,7 @@ const MIXED = (() => {
   } finally {
     rmSync(probe, { recursive: true, force: true });
   }
-})();
+})(), 'no hard link to a file of root\'s can be made here as this user');
 const rootsFile = (rel: string): boolean => {
   mkdirSync(path.dirname(at(rel)), { recursive: true });
   return linkRootsFile(at(rel));

@@ -16,6 +16,7 @@ import { PlanError, type ApplyStep, type Plan, type PlanDraft, type Reversal } f
 import { testConfig } from '../support/fixtures.js';
 import { makeRepo, removeRepo, writeRepoFile } from '../support/repo.js';
 import { readTree } from './helpers/tree.js';
+import { skipOrFail } from '../helpers/mac-only.js';
 import { tempDir } from '../helpers/temp.js';
 import { installKit } from './helpers/install-kit.js';
 import { printedWord, printShell } from '../../src/lifecycle/shell.js';
@@ -560,7 +561,7 @@ describe('round 4: finalizePlan', () => {
   });
 
   it('B1: a folder stored as NFD, with steps spelled in NFC, finalises normally', async (ctx) => {
-    if (!(await folds('Café', 'Café'))) ctx.skip(); // a volume that tells NFC and NFD apart has two folders
+    if (!(await folds('Café', 'Café'))) skipOrFail(ctx, 'a volume that tells NFC and NFD apart has two folders');
     await writeRepoFile(root, 'Café/notes.md', '# Notes\n');
     const plan = await finalizePlan(
       root,
@@ -574,7 +575,7 @@ describe('round 4: finalizePlan', () => {
   });
 
   it('B1: a letter-case variant of the kit skill folder lets update replace and delete its files', async (ctx) => {
-    if (!(await folds('Abc', 'aBC'))) ctx.skip(); // a case-sensitive volume has two folders
+    if (!(await folds('Abc', 'aBC'))) skipOrFail(ctx, 'a case-sensitive volume has two folders');
     await writeRepoFile(root, '.Claude/skills/izzy-ds/SKILL.md', '# skill\n');
     await writeRepoFile(root, '.Claude/skills/izzy-ds/old.md', '# old\n');
     await saveManifest(root, {
@@ -694,7 +695,7 @@ describe('round 5: finalizePlan', () => {
     await writeRepoFile(root, 'probe/Abc', 'x');
     const folds = existsSync(path.join(root, 'probe', 'aBC'));
     await rm(path.join(root, 'probe'), { recursive: true });
-    if (!folds) ctx.skip(); // a case-sensitive volume has two folders
+    if (!folds) skipOrFail(ctx, 'a case-sensitive volume has two folders');
     await writeRepoFile(root, '.Claude/skills/izzy-ds/SKILL.md', '# skill\n');
     await saveManifest(root, { version: 1, kit: '0.0.0', files: { '.claude/skills/izzy-ds/SKILL.md': { digest: sha256('# skill\n'), source: 'skills/izzy-ds/SKILL.md' } }, blocks: {} });
     const plan = await finalizePlan(root, draft('remove', [{ kind: 'delete', path: '.claude/skills/izzy-ds/SKILL.md', digest: sha256('# skill\n'), description: 'd' }]));

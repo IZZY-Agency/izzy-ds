@@ -10,6 +10,7 @@ import { IosTokenError } from '../../../../src/adapters/ios/tokens/fold.js';
 import { ConfigError } from '../../../../src/core/config.js';
 import type { GeneratedFile } from '../../../../src/core/seams.js';
 import { loadTokenSource } from '../../../../src/tokens/resolve.js';
+import { onMac } from '../../../helpers/mac-only.js';
 import { tempDir } from '../../../helpers/temp.js';
 import { copyFixture } from '../../../helpers/tokens-fixture.js';
 import { config, foldSet, foldTokens, makeSet, px, t } from './sets.js';
@@ -227,7 +228,7 @@ describe('iosTokenOutput', () => {
   });
 
   // I14: the real compiler takes the generated Swift with the shadowing groups, a custom font and fixed-point numbers.
-  it.skipIf(process.platform !== 'darwin')('the generated Swift typechecks for iOS (skipped off macOS: swiftc and the iOS SDK are Mac-only)', async () => {
+  it.runIf(onMac())('the generated Swift typechecks for iOS (skipped off macOS: swiftc and the iOS SDK are Mac-only)', async () => {
     const extra = [...SHADOWING, t('opacity.huge', 'number', 'semantic', 1e21), t('opacity.tiny', 'number', 'semantic', 1e-7)];
     const dir = tempDir('izzy-ds-ios-typecheck-');
     writeFileSync(path.join(dir, 'DSTokens.swift'), swiftOf(await iosTokenOutput.generate(foldSet(extra), config())));

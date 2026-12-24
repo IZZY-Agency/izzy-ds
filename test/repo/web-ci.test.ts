@@ -147,20 +147,20 @@ describe('ci.yml', () => {
       expect(check.run!.replace(TIER, '')).not.toMatch(/\|\||&&|;|\||&|\n/);
     });
 
-    it('checks pull requests at the PR tier, and pushes to main and the schedule at the nightly tier', () => {
+    it('checks pull requests at the PR tier, and pushes to main, the schedule and a manual start at the nightly tier', () => {
       // the tier expression, evaluated for each event the workflow starts on (Plan 4 Task 21: "Pull requests get the PR
-      // tier; pushes to main and the schedule get the full matrix"); the job itself runs on every event
+      // tier; pushes to main and the schedule get the full matrix"; so does a run started by hand); the job itself runs on every event
       const m = /\$\{\{ github\.event_name == '([a-z_]+)' && '([a-z]+)' \|\| '([a-z]+)' \}\}/.exec(TIER)!;
       const tierFor = (event: string) => (event === m[1] ? m[2] : m[3]);
       const on = ci.on as Record<string, { branches?: string[] } | null>;
-      expect(Object.keys(on).sort()).toEqual(['pull_request', 'push', 'schedule']);
+      expect(Object.keys(on).sort()).toEqual(['pull_request', 'push', 'schedule', 'workflow_dispatch']);
       expect(on.push?.branches).toEqual(['main']);
-      expect(Object.fromEntries(Object.keys(on).sort().map((e) => [e, tierFor(e)]))).toEqual({ pull_request: 'pr', push: 'nightly', schedule: 'nightly' });
+      expect(Object.fromEntries(Object.keys(on).sort().map((e) => [e, tierFor(e)]))).toEqual({ pull_request: 'pr', push: 'nightly', schedule: 'nightly', workflow_dispatch: 'nightly' });
     });
   });
 
   it('runs the nightly tier on a schedule, and never on pull_request_target', () => {
-    expect([...triggers(ci.on)].sort()).toEqual(['pull_request', 'push', 'schedule']);
+    expect([...triggers(ci.on)].sort()).toEqual(['pull_request', 'push', 'schedule', 'workflow_dispatch']);
     expect((ci.on as { schedule: unknown }).schedule).toEqual([{ cron: '17 3 * * *' }]);
     expect(triggers(ci.on)).not.toContain('pull_request_target');
   });

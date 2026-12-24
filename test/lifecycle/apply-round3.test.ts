@@ -12,6 +12,7 @@ import { applyLockPath, pendingRecordPath, userStateDir, withApplyLock, writeUse
 import { writeRepoFile } from '../support/repo.js';
 import { applyOpts, draft, dropFixture, fakeRunner, makeFixture, planned, selfReadsAsDead, stopAt, type Fixture } from './helpers/apply-fixture.js';
 import { readTree } from './helpers/tree.js';
+import { skipOrFail } from '../helpers/mac-only.js';
 import { tempDir } from '../helpers/temp.js';
 import { limit } from '../helpers/limits.js';
 
@@ -80,12 +81,12 @@ describe.skipIf(process.platform === 'win32')('row 1: sameness checks never fold
           execFileSync('hdiutil', ['attach', '-nobrowse', '-mountpoint', path.join(scratch, 'mnt'), image], { stdio: 'ignore' });
           attached = path.join(scratch, 'mnt');
           base = attached;
-        } catch {
-          ctx.skip(); // no hdiutil, or it needs privileges here
+        } catch (err) {
+          skipOrFail(ctx, 'hdiutil makes or mounts no case-sensitive volume here', err);
         }
       }
       await mkdir(path.join(base, 'case-probe'));
-      if (existsSync(path.join(base, 'CASE-PROBE'))) ctx.skip(); // not a case-sensitive volume
+      if (existsSync(path.join(base, 'CASE-PROBE'))) skipOrFail(ctx, 'this volume is not case-sensitive');
       const root = path.join(base, 'repo');
       await mkdir(root);
       const fx: Fixture = { root, home: f.home, env: f.env };

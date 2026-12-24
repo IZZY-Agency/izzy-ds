@@ -23,12 +23,13 @@ import { planSetup } from '../../../../src/lifecycle/setup.js';
 import { loadTokenSource } from '../../../../src/tokens/resolve.js';
 import { applyStepsForTest } from '../../../support/apply-steps.js';
 import { isolateGit } from '../../../support/git.js';
+import { canRun } from '../../../helpers/mac-only.js';
 import { tempDir } from '../../../helpers/temp.js';
 import { config as tokenConfig } from '../tokens/sets.js';
 import { OPTIONS } from '../source/support.js';
 
 const E2E = process.env.IZZY_DS_IOS_E2E === '1';
-const ready = E2E && process.platform === 'darwin' && existsSync(CHECKER_BIN);
+const ready = canRun(E2E && process.platform === 'darwin' && existsSync(CHECKER_BIN), `there is no ${CHECKER_BIN}`);
 if (E2E && !ready) console.warn(`install.e2e skipped: needs macOS and ${CHECKER_BIN} (npm run build:native:ios); platform ${process.platform}`);
 const MINUTES = 60_000;
 const DEVELOPER_DIR = process.env.DEVELOPER_DIR || DEFAULT_DEVELOPER_DIR;

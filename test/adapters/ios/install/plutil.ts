@@ -5,8 +5,9 @@ import { spawnSync } from 'node:child_process';
 import { XMLParser } from 'fast-xml-parser';
 import { expect } from 'vitest';
 import { readPlist, type PlistNode } from '../../../../src/adapters/ios/install/plist.js';
+import { canRun } from '../../../helpers/mac-only.js';
 
-export const onMac = process.platform === 'darwin';
+export const onMac = canRun(process.platform === 'darwin', 'this is no Mac');
 const DEVELOPER_DIR = '/Applications/Xcode.app/Contents/Developer';
 
 type Plain = string | Plain[] | { [k: string]: Plain };

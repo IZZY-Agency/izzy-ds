@@ -7,6 +7,8 @@ on:
   # the nightly tier (spec §7.1, "Main / nightly (CI)"): the example's full render matrix, every night
   schedule:
     - cron: '17 3 * * *'
+  # by hand, for every job: a pull request may skip Mac jobs (mac-jobs below)
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -134,6 +136,157 @@ jobs:
       - run: npx --prefix web izzy-ds check --platform web --tier ${{ github.event_name == 'pull_request' && 'pr' || 'nightly' }}
         working-directory: examples/izzy
 
+  # Whether a pull request starts ios-testkit: when it changed a file of its list (in the script). A Mac is scarce, and a
+  # job GitHub never starts makes the run red. On main, at night and by hand it runs always; so it does when this job
+  # fails or can't tell. A skipped job doesn't make the run red.
+  mac-jobs:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      ios-testkit: ${{ steps.jobs.outputs.ios-testkit }}
+    steps:
+      # a pull request's checkout is its merge into the base; depth 2 brings the base it is compared with
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - id: jobs
+        run: node scripts/mac-jobs.mjs
+
+  # The iOS pieces (Plan 5 Task 14), on the Mac image that has Xcode 27.0 and its simulator; every job names that Xcode,
+  # because the image's default is a newer one. test/repo/ios-ci.test.ts holds these jobs to the adapter's constants.
+  # The checker leaves its job as a tar: a zipped artifact would drop its executable bit. The rule for the limits is half
+  # as much again as the slowest green run, but at least what the slowest machine seen needs: on 2026-12-23 one built one
+  # architecture in 514 s where others took 270 to 309 (run 51387932315). ios-checker (31): three green runs of 693 to
+  # 1220 s (51475574748, 51474986245, 51466846269); with that machine's build in the slowest one it would take 25 minutes.
+  # ios-testkit (13): three runs of the kit's steps, 472, 481 and 485 s (the last of run 51474986245). macos-suites (40):
+  # green runs of 975 and 984 s, and it holds its own build test's deadline of 26 minutes. All on image 20261216.0451,
+  # which a booted simulator overloads (#192).
+  ios-checker:
+    runs-on: xcode-27
+    timeout-minutes: 31
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.0.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: xcodebuild -version
+      - run: swift test --package-path native/ios/IzzyDSSwiftCheck
+      - run: scripts/build-native-ios.sh --no-manifest
+      - name: the checker is built for both architectures
+        run: |
+          archs="$(lipo -archs native-dist/ios/izzy-ds-swift-check)"
+          if [ "$archs" != "x86_64 arm64" ]; then echo "::error::the checker holds $archs, not x86_64 arm64"; exit 1; fi
+      - run: COPYFILE_DISABLE=1 tar --format=ustar -cf native-ios.tar native-dist/ios
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: native-ios.tar
+          archive: false
+          if-no-files-found: error
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      # the payload as the release takes it: unpacked, checked and recorded by its own commands, so an archive the release
+      # would refuse fails here and not on a tag
+      - run: mkdir native-staging && mv native-ios.tar native-staging/ && rm -r native-dist
+      - run: node scripts/unpack-native.mjs native-staging ios
+      - run: scripts/build-native-ios.sh --check
+      - run: node scripts/write-native-manifest.mjs
+      - run: node scripts/write-native-manifest.mjs --check
+      # what a user's Mac gets: the checker after npm has packed and installed it
+      - run: mkdir "$RUNNER_TEMP/package" && npm pack --pack-destination "$RUNNER_TEMP/package"
+      - name: the checker installed from the packed tarball is executable, signed and runs (its Intel half under Rosetta)
+        run: |
+          mkdir "$RUNNER_TEMP/smoke"
+          echo '{"name":"izzy-ds-smoke","private":true}' > "$RUNNER_TEMP/smoke/package.json"
+          npm install --prefix "$RUNNER_TEMP/smoke" --ignore-scripts --no-audit --no-fund "$RUNNER_TEMP"/package/izzy-ds-*.tgz
+          checker="$RUNNER_TEMP/smoke/node_modules/izzy-ds/native-dist/ios/izzy-ds-swift-check"
+          test -x "$checker"
+          codesign --verify --architecture arm64 "$checker"
+          arch -arm64 "$checker" --version
+          arch -x86_64 "$checker" --version
+      - run: IZZY_DS_INSTALLED_PACKAGE="$RUNNER_TEMP/smoke/node_modules/izzy-ds" npx vitest run test/repo/installed-package.test.ts
+      # the Mac-only tests that need the checker in native-dist/ (test/repo/mac-tests.test.ts); the example's own check
+      # needs its pinned SwiftLint and packages, which the kit never fetches itself
+      - run: swift package --package-path examples/izzy/.izzy-ds/ios/tools resolve
+      - run: xcodebuild -resolvePackageDependencies -project ios/IzzyExample.xcodeproj -clonedSourcePackagesDirPath .izzy-ds/cache/ios/CatalogSourcePackages -onlyUsePackageVersionsFromResolvedFile
+        working-directory: examples/izzy
+      - run: >-
+          IZZY_DS_IOS_E2E=1 IZZY_DS_REQUIRE_MAC_TESTS=1 npx vitest run
+          test/adapters/ios/doctor-read-only.e2e.test.ts
+          test/adapters/ios/install/install.e2e.test.ts
+          test/adapters/ios/scan.e2e.test.ts
+          test/adapters/ios/source/source.e2e.test.ts
+          test/examples/ios-example.e2e.test.ts
+
+  ios-testkit:
+    needs: [mac-jobs]
+    if: ${{ !cancelled() && (needs.mac-jobs.result != 'success' || needs.mac-jobs.outputs.ios-testkit != 'false') }}
+    runs-on: xcode-27
+    timeout-minutes: 13
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.0.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: xcodebuild -version
+      - run: xcodebuild test -scheme IzzyDSTestKit-Package -destination 'platform=iOS Simulator,name=iPhone 17,OS=27.0'
+        working-directory: native/ios/IzzyDSTestKit
+      - run: xcodebuild build-for-testing -project Runner/IzzyDSRunner.xcodeproj -scheme IzzyDSRunner -destination 'platform=iOS Simulator,name=iPhone 17,OS=27.0'
+        working-directory: native/ios/IzzyDSTestKit
+
+  # The Mac-only tests that need nothing but a Mac: the checker's build script end to end, what the generated Swift and
+  # the Xcode project edits are judged with, and the file-system tests on the Mac's own volumes (HFS+, case-sensitive APFS,
+  # and its default one, where two spellings are one name). test/repo/mac-tests.test.ts holds which job runs which file;
+  # IZZY_DS_REQUIRE_MAC_TESTS makes a test that can't run here fail, where it would be skipped elsewhere.
+  macos-suites:
+    runs-on: xcode-27
+    timeout-minutes: 40
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.0.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: xcodebuild -version
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: >-
+          IZZY_DS_IOS_E2E=1 IZZY_DS_REQUIRE_MAC_TESTS=1 npx vitest run
+          test/scripts/build-native-ios.e2e.test.ts
+          test/adapters/ios/install/pbxproj.test.ts
+          test/adapters/ios/install/plist.test.ts
+          test/adapters/ios/scan-generated.test.ts
+          test/adapters/ios/source/placement.test.ts
+          test/adapters/ios/tokens/package-build.e2e.test.ts
+          test/adapters/ios/tokens/output.test.ts
+          test/adapters/web/compiled-check.test.ts
+          test/adapters/web/impeccable-run.test.ts
+          test/adapters/web/tool-guard.test.ts
+          test/build/run-build.test.ts
+          test/cli/check.test.ts
+          test/cli/project-root.test.ts
+          test/core/safe-fs.test.ts
+          test/lifecycle/apply-round14.test.ts
+          test/lifecycle/apply-round3.test.ts
+          test/lifecycle/apply.test.ts
+          test/lifecycle/codex-b-ownstate.test.ts
+          test/lifecycle/codex2-b-ownstate.test.ts
+          test/lifecycle/codex2-c-twin.test.ts
+          test/lifecycle/codex3-c-artifact.test.ts
+          test/lifecycle/finalize.test.ts
+          test/lifecycle/ownership.test.ts
+          test/lifecycle/update.test.ts
+
   # Claude Code's own validator over the plugin marketplace and the plugin folder (Plan 3 Task 19). Two runs: from the
   # marketplace root it checks the manifests but doesn't open a listed plugin's hook or skill files.
   plugin:
@@ -260,7 +413,7 @@ jobs:
           working-directory: examples/izzy
           script: |
             cd ../.. && IZZY_DS_ANDROID_EMULATOR=1 npx vitest run test/integration/android/kit-emulator-contract.int.test.ts
-            rm -rf .izzy-ds/cache/android/run/failed-snapshots .izzy-ds/cache/last-report.json || exit $?; ./web/node_modules/.bin/izzy-ds check --platform android --tier nightly || { status=$?; case $status in 1|2) if [ -f .izzy-ds/cache/last-report.json ]; then echo 'failed=true' >> "$GITHUB_OUTPUT"; fi ;; esac; exit $status; }
+            for part in .izzy-ds .izzy-ds/cache .izzy-ds/cache/android .izzy-ds/cache/android/run; do if [ -L "$part" ]; then echo "izzy-ds: $part is a link; the check step removes nothing through it: put a folder there"; exit 1; fi; done; rm -rf .izzy-ds/cache/android/run/failed-snapshots .izzy-ds/cache/last-report.json || exit $?; ./web/node_modules/.bin/izzy-ds check --platform android --tier nightly || { status=$?; case $status in 1|2) if [ -f .izzy-ds/cache/last-report.json ]; then echo 'failed=true' >> "$GITHUB_OUTPUT"; fi ;; esac; exit $status; }
       - name: Upload the failed check's pictures and report
         if: failure() && steps.check.outputs.failed == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
