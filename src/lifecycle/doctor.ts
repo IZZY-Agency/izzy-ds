@@ -523,15 +523,34 @@ async function stylingArea(root: string, config: Config, adapters: readonly Adap
   return out;
 }
 
-function readinessArea(config: Config, report: CheckReport, baselineExists: boolean, rendered: boolean, env: NodeJS.ProcessEnv, cli: string): DoctorItem[] {
+// What each configured platform's adapter reads in the project's own files that its generated code or checks need
+// (Adapter.setupNotes: files only, no build). One that throws is that platform's problem, and the others still report.
+// `problems` counts each platform's, for its readiness.
+async function setupArea(root: string, config: Config, adapters: readonly Adapter[], problems: Map<Scope, number>): Promise<DoctorItem[]> {
+  const out: DoctorItem[] = [];
+  for (const adapter of adapters) {
+    if (config.platforms[adapter.platform] === undefined || adapter.setupNotes === undefined) continue;
+    const from = out.length;
+    try {
+      append(out, (await adapter.setupNotes(root, config)).map((n) => item('platforms', n.status, `${adapter.platform}: ${n.message}`)));
+    } catch (e) {
+      out.push(item('platforms', 'problem', `${adapter.platform}: what its project files must hold couldn't be checked: ${messageOf(e)}`));
+    }
+    problems.set(adapter.platform, out.slice(from).filter((i) => i.status === 'problem').length);
+  }
+  return out;
+}
+
+function readinessArea(config: Config, report: CheckReport, setupProblems: ReadonlyMap<Scope, number>, baselineExists: boolean, rendered: boolean, env: NodeJS.ProcessEnv, cli: string): DoctorItem[] {
   return readiness(config, report, baselineExists, rendered ? report : null, env).map((r) => {
     if (r.next === null) return item('readiness', 'info', `${r.scope}: at ${r.level}, the highest level`);
     const move = `${r.scope}: ${r.level} → ${r.next}`;
-    if (r.ready) return item('readiness', 'info', `${move} ready`);
+    const setup = setupProblems.get(r.scope) ?? 0;
+    if (r.ready && setup === 0) return item('readiness', 'info', `${move} ready`);
     // what this run left out, and the one command that settles all of it
     const left = report.results.filter((u) => u.scope === r.scope && leftOut(u)).length + (!rendered && r.blockers.includes(RENDERED_NOT_RUN) ? 2 : 0);
     const settle = left === 0 ? '' : `run ${cli} doctor --rendered to run ${left === 1 ? 'it' : 'them'}`;
-    return item('readiness', 'info', withHint(`${move} not ready: ${r.blockers.join('; ')}`, settle));
+    return item('readiness', 'info', withHint(`${move} not ready: ${[...(setup === 0 ? [] : [`${setup} setup problem${setup === 1 ? '' : 's'} (see platforms)`]), ...r.blockers].join('; ')}`, settle));
   });
 }
 
@@ -687,10 +706,12 @@ export async function diagnose(root: string, opts: DoctorOptions, deps: DoctorDe
   if (config !== null) {
     const c = config;
     await guard('home', () => homeArea(root, c, opts, cli, deps.git));
+    const setupProblems = new Map<Scope, number>();
+    await guard('platforms', () => setupArea(root, c, deps.adapters, setupProblems));
     await guard('styling', () => stylingArea(root, c, deps.adapters));
     if (report !== null) {
       const r = report;
-      await guard('readiness', async () => readinessArea(c, r, await baselineLoaded(root), opts.rendered, env, cli));
+      await guard('readiness', async () => readinessArea(c, r, setupProblems, await baselineLoaded(root), opts.rendered, env, cli));
     }
   }
   await guard('kit', () => kitArea(root, manifest, manifestProblem, cli, env, deps.pkgRoot));

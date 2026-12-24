@@ -520,6 +520,23 @@ describe('runAndroidRendered', () => {
     return { ci: ci!, local: local! };
   };
 
+  it('at a11yFailOn error a passing unit says which framework warnings it carries, counted by check (issue #169)', async () => {
+    const warn = (check: string, element: string): AtfResult => ({ check, type: 'WARNING', id: 11, element, elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: false, elementFullSize: null, message: 'test input: a warning' });
+    const results = [warn('TextContrastCheck', 'ds.a'), warn('TextContrastCheck', 'ds.b'), warn('SpeakableTextPresentCheck', 'ds.a')];
+    const { ci } = await judged(results, 'error');
+    expect(ci).toMatchObject({ outcome: 'pass', findings: [] });
+    expect(ci.advice).toBe('passes with 3 accessibility warnings (1 SpeakableTextPresentCheck, 2 TextContrastCheck), which platforms.android.options.a11yFailOn "error" does not fail on; at "warning" each one is a finding');
+    // the framework's own order of the results is not part of the text
+    for (const order of [[2, 0, 1], [1, 2, 0], [2, 1, 0]]) expect((await judged(order.map((i) => results[i]!), 'error')).ci.advice).toBe(ci.advice);
+    expect((await judged(results.slice(0, 1), 'error')).ci.advice).toContain('passes with 1 accessibility warning (1 TextContrastCheck)');
+    // a unit that fails lists its findings, and one without a warning asks for nothing
+    expect((await judged(results)).ci).not.toHaveProperty('advice');
+    expect((await judged([], 'error')).ci).not.toHaveProperty('advice');
+    // contrast on an inactive control is set aside by the judge at any setting: the detail names it, and it is no advice
+    const inactive = { ...warn('TextContrastCheck', 'ds.a'), elementOrAncestorNotEnabled: true };
+    expect((await judged([inactive], 'error')).ci).not.toHaveProperty('advice');
+  });
+
   it("a NOT_RUN the table calls \"does not apply\" neither fails the unit nor shows in its detail (the real box's 53)", async () => {
     const notApplying = atfTsv('box-jvm.tsv').filter((a) => a.type === 'NOT_RUN');
     expect(notApplying).toHaveLength(53);

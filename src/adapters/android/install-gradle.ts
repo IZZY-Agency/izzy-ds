@@ -235,7 +235,7 @@ const exactKit = (tokens: Token[], a: number, b: number): number | null => {
   return null;
 };
 
-interface Bom {
+export interface Bom {
   x: string; // the source text of the BOM expression
   block: Block;
   line: number;
@@ -245,7 +245,7 @@ interface Bom {
 const COMPOSE_BOM = 'androidx.compose:compose-bom';
 
 // The coordinates of a platform(...) argument: a literal `group:name[:version]`, or a library of the readable libs catalog.
-function coordsOf(x: Token[], libs: Catalog | null): Bom['coords'] {
+export function coordsOf(x: Token[], libs: Catalog | null): Bom['coords'] {
   if (x.length === 1 && x[0]!.kind === 'string') {
     const v = x[0]!.value;
     if (v === null || v === undefined) return null;
@@ -261,7 +261,7 @@ function coordsOf(x: Token[], libs: Catalog | null): Bom['coords'] {
 
 // The Compose BOMs of the implementation dependencies (the app's), and every platform(...) of the instrumented tests'
 // that is a Compose BOM or can't be read (it might be one).
-function composeBoms(input: ModuleInput): { boms: Bom[]; tests: Bom[] } {
+export function composeBoms(input: Pick<ModuleInput, 'tokens' | 'text' | 'libs'>): { boms: Bom[]; tests: Bom[] } {
   const { tokens, text, libs } = input;
   const boms: Bom[] = [];
   const tests: Bom[] = [];

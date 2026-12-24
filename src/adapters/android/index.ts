@@ -5,6 +5,7 @@
 import { defineAdapter } from '../../core/adapter.js';
 import { indexRegistry } from '../../core/registry.js';
 import { readTextSafe } from '../../core/safe-fs.js';
+import { androidSetupNotes } from './app-needs.js';
 import { detectAndroid } from './detect.js';
 import { runProcess } from './exec.js';
 import { androidInstallSteps } from './install.js';
@@ -64,5 +65,6 @@ export const androidAdapter = defineAdapter<AndroidOptions>({
   // run has cleared (rendered.ts, PUBLISHED_DIR)
   dependencies: async () => null,
   scan: (root) => scanAndroid(root),
+  setupNotes: (root, config) => androidSetupNotes(root, config),
   installSteps: (ctx) => androidInstallSteps(ctx),
 });

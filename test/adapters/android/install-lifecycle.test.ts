@@ -49,7 +49,13 @@ describe('M15, M21: the steps through finalizePlan and the real apply, then a se
 
   async function plan(root: string, mode: 'init' | 'adopt', env: NodeJS.ProcessEnv) {
     const config = await loadConfig(root);
-    const steps = await androidInstallSteps(context(root, { mode }, config), KIT_DIR);
+    // setup takes the `next` lines off the step before it plans it (setup.ts); the fixture app gets one, for its manifest
+    // has no android:supportsRtl (issue #170)
+    const steps = (await androidInstallSteps(context(root, { mode }, config), KIT_DIR)).map((s) => {
+      if (s.kind !== 'set-platform-config') return s;
+      const { next: _next, ...step } = s;
+      return step;
+    });
     const draft: PlanDraft = { command: mode, phase: 'test', createdAt: '2026-12-15', steps, packageManager: 'npm', runsNeedFileSteps: true };
     const finalized = await finalizePlan(root, withPlannedReads(draft), undefined, env);
     await recordPlan(root, finalized, env);
