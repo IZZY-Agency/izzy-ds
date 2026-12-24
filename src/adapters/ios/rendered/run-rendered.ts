@@ -511,7 +511,8 @@ async function onDevice(
     if (!succeeded(r)) {
       // the end of what xcodebuild printed is said once, not once per unit
       const printed = buildFailure('the runner (xcodebuild test of IzzyDSRunner)', r, testMinutes, own);
-      known.infra.push(renderedError(UNIT.run, failure === undefined ? printed : `${printed}\nfirst failure: ${failure}`));
+      // the end of the output can hold the bundle's assertion itself: then it is said there
+      known.infra.push(renderedError(UNIT.run, failure === undefined || printed.includes(failure) ? printed : `${printed}\nfirst failure: ${failure}`));
       got.crash = withHint(got.crash, `see ${UNIT.run}`);
       got.runnerFailed = got.crash;
     }

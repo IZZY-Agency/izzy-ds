@@ -300,6 +300,16 @@ describe('runIosRendered', () => {
     expect(readFileSync(path.join(t.root, PUBLISHED_DIR, 'result-summary.json'), 'utf8')).toBe(FAILED_SUMMARY);
   });
 
+  // review 2, 5: xcodebuild's own output can end with the assertion the bundle lists too
+  it('a first failure that the end of the output already holds is said there alone (test input)', async () => {
+    const printed = `test input: Runner.swift:1: error: ${FIRST_FAILURE}`;
+    const t = await setup({ runner: () => done(65, `${printed}\n** TEST FAILED **`, ''), summary: () => done(0, FAILED_SUMMARY) });
+    const run = (await t.run()).find((u) => u.unit === 'ios:rendered:run')!;
+    expect(run.detail).toContain(`${printed}\n** TEST FAILED **`);
+    expect(run.detail!.split(FIRST_FAILURE)).toHaveLength(2);
+    expect(run.detail).not.toContain('first failure:');
+  });
+
   it('two runs use two result bundles under the system temp folder, both gone after, also when the runner throws', async () => {
     const bundles: string[] = [];
     const grab = (call: Call) => call.args[call.args.indexOf('-resultBundlePath') + 1]!;
