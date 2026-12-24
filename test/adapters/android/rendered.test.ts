@@ -525,7 +525,9 @@ describe('runAndroidRendered', () => {
     const results = [warn('TextContrastCheck', 'ds.a'), warn('TextContrastCheck', 'ds.b'), warn('SpeakableTextPresentCheck', 'ds.a')];
     const { ci } = await judged(results, 'error');
     expect(ci).toMatchObject({ outcome: 'pass', findings: [] });
-    expect(ci.advice).toBe('passes with 3 accessibility warnings (2 TextContrastCheck, 1 SpeakableTextPresentCheck), which platforms.android.options.a11yFailOn "error" does not fail on; at "warning" each one is a finding');
+    expect(ci.advice).toBe('passes with 3 accessibility warnings (1 SpeakableTextPresentCheck, 2 TextContrastCheck), which platforms.android.options.a11yFailOn "error" does not fail on; at "warning" each one is a finding');
+    // the framework's own order of the results is not part of the text
+    for (const order of [[2, 0, 1], [1, 2, 0], [2, 1, 0]]) expect((await judged(order.map((i) => results[i]!), 'error')).ci.advice).toBe(ci.advice);
     expect((await judged(results.slice(0, 1), 'error')).ci.advice).toContain('passes with 1 accessibility warning (1 TextContrastCheck)');
     // a unit that fails lists its findings, and one without a warning asks for nothing
     expect((await judged(results)).ci).not.toHaveProperty('advice');

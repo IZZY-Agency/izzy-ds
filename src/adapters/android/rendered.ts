@@ -299,7 +299,7 @@ function warningAdvice(results: readonly AtfResult[]): { advice?: string } {
   for (const a of results) if (countedWarning(a)) counts.set(a.check, (counts.get(a.check) ?? 0) + 1);
   if (counts.size === 0) return {};
   const total = [...counts.values()].reduce((n, m) => n + m, 0);
-  const named = [...counts].map(([check, n]) => `${n} ${check}`).join(', ');
+  const named = [...counts.keys()].sort().map((check) => `${counts.get(check)} ${check}`).join(', '); // the same text for any order of the results
   return { advice: `passes with ${total} accessibility warning${total === 1 ? '' : 's'} (${named}), which platforms.android.options.a11yFailOn "error" does not fail on; at "warning" each one is a finding` };
 }
 
