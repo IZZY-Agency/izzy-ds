@@ -74,6 +74,10 @@ describe.runIf(process.env['IZZY_DS_ANDROID_EMULATOR'] === '1')('the kit emulato
     expect(names).not.toContain(undefined); // the kit always writes the key
     const counts = (name: string) => [...new Set(names.filter((n) => n?.name === name).map((n) => n!.count))];
     expect({ list: counts('services.list'), cards: counts('services.card') }).toEqual({ list: [1], cards: [cards] });
+  // each card is printed by the tag they share, and says which of them it is
+  const places = results.filter((x) => x.component === 'ServicesList').flatMap((x) => (x.a11y ?? []).filter((a) => a.element === 'services.card').map((a) => a.elementPlace!));
+  expect(places.length).toBeGreaterThan(0);
+  expect(places.filter((p) => !(Number.isInteger(p) && p >= 1 && p <= cards))).toEqual([]);
   });
 
   it('records an element inside a control that is not enabled as such, and only on the inactive states', () => {

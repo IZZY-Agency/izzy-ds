@@ -312,15 +312,28 @@ class IzzyDsGalleryTest : KitFixtureTest() {
         assertTrue("the golden is as it was", before.contentEquals(golden.readBytes()))
     }
 
-    /** The name a spec's exception may call a finding's element by, with how many elements of all the unit's windows have it (#173). */
+    /**
+     * The name a spec's exception may call a finding's element by, with how many elements of all the unit's windows have it
+     * (#173), and the element's place among those of its window that are printed by the same resource name.
+     */
     @Test
     fun aFindingSaysItsElementsOwnNameAndHowManyElementsHaveIt() {
         val text = compare(unitsApp("gallery-names"), "n1", "-Pizzyds.components=fixture-names").getValue("fixture-names/default/izzy.light.ltr.default.en")
         assertTrue(text, "\"a11yCompleted\":true" in text && "\"error\":null" in text)
-        val small = Regex("\\{\"check\":\"TouchTargetSizeCheck\",\"type\":\"ERROR\",[^\\n]*?\"elementName\":(null|\\{\"name\":\"([^\"]*)\",\"count\":(\\d+)\\})\\}")
-        val names = small.findAll(text).map { m -> if (m.groupValues[1] == "null") "none" else "${m.groupValues[2]} ${m.groupValues[3]}" }.toList()
+        val small = Regex("\\{\"check\":\"TouchTargetSizeCheck\",\"type\":\"ERROR\",[^\\n]*?\"elementName\":(null|\\{\"name\":\"([^\"]*)\",\"count\":(\\d+)\\}),\"elementPlace\":(null|\\d+)\\}")
+        val names = small.findAll(text).map { m ->
+            val name = if (m.groupValues[1] == "null") "none" else "${m.groupValues[2]} ${m.groupValues[3]}"
+            if (m.groupValues[4] == "null") name else "$name at ${m.groupValues[4]}"
+        }.toList()
         println("izzy-ds names: $names")
-        assertEquals(text, listOf("alone 1", "android:id/button1 1", "in-both-windows 2", "in-both-windows 2", "in-the-dialog 1", "none", "one-off-the-screen 2"), names.sorted())
+        val expected = listOf(
+            "alone 1", "in-both-windows 2", "in-both-windows 2", "in-the-dialog 1", "none", "one-off-the-screen 2",
+            "android:id/button1 1 at 1",
+            "android:id/button2 2 at 1", "android:id/button2 2 at 2", // the drawn button is counted too
+            "twice 3 at 2", "twice 3 at 3", // the large one fails nothing and keeps its place
+            "${"n".repeat(201)} 1 at 1", // a name over the limit is cut to one character more
+        )
+        assertEquals(text, expected.sorted(), names.sorted())
     }
 
     /**

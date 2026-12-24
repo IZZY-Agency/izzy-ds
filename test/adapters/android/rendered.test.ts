@@ -1859,13 +1859,54 @@ describe('a rendered finding a spec excepts (#173)', () => {
 
   // Seen on an emulator: a test tag is also the printed name, so rows that share one gave findings of one id, and the core
   // makes such a unit an error that says nothing of the tag
+  // test input: the [place]th element of the screen printed as `row`, as the kit counts them
+  const ROW = (elementPlace: number, over: Partial<AtfResult> = {}): AtfResult => ({ ...SMALL, element: 'row', elementName: { name: 'row', count: 2 }, elementPlace, ...over });
+  const printed = async (a11y: AtfResult[], rule = RULE) => (await check(scene({ a11y }), entry(rule, '[nothing]'))).before.get(UNIT)!.findings.map((f) => f.render?.element);
+
   it('elements that share their printed name give findings of their own, numbered, each saying that the name is shared', async () => {
-    const row: AtfResult = { ...SMALL, element: 'row', elementName: { name: 'row', count: 2 } };
-    const { unit, text, before } = await check(scene({ a11y: [row, row, { ...row, check: 'SpeakableTextPresentCheck', id: 4 }] }), entry(RULE, '[row]'));
+    const { unit, text, before } = await check(scene({ a11y: [ROW(1), ROW(2), ROW(1, { check: 'SpeakableTextPresentCheck', id: 4 })] }), entry(RULE, '[row]'));
     expect(before.get(UNIT)!.findings.map((f) => [f.rule, f.render?.element])).toEqual([[RULE, 'row'], [RULE, 'row (2)'], ['android/a11y.SpeakableTextPresentCheck', 'row']]);
     expect(unit(UNIT)).toMatchObject({ outcome: 'fail' });
     expect(text.match(/^FAIL .*TouchTargetSizeCheck .*2 elements of the screen have the name row; give each one a Modifier\.testTag of its own/gm)).toHaveLength(2);
     expect(text).toMatch(/^EXCEPT .*it can't name row: 2 elements of the screen have the name row/m);
+  });
+
+  // review 1 of #212, finding 3: the number was the turn among the failing results, so a baseline moved to another element
+  it("the number of a shared name is the element's place on the screen, whichever of them fail", async () => {
+    expect(await printed([ROW(2)])).toEqual(['row (2)']); // the first one stopped failing
+    expect(await printed([ROW(1, { type: 'INFO' }), ROW(2)])).toEqual(['row (2)']);
+    expect(await printed([ROW(2), ROW(1)])).toEqual(['row (2)', 'row']); // reported in another order
+    expect(await printed([ROW(3, { element: 'window 2: row' })])).toEqual(['window 2: row (3)']);
+    // a screen and its dialog that both hold `row`: the window is in the name already, so each is the first of its own
+    expect(await printed([ROW(1), ROW(1, { element: 'window 2: row' })])).toEqual(['row', 'window 2: row']);
+    // the count is over both windows, so no exception can name either
+    const both = await check(scene({ a11y: [ROW(1), ROW(1, { element: 'window 2: row' })] }), entry(RULE, '[row]'));
+    expect(both.report.suppressions).toEqual([]);
+  });
+
+  // review 1 of #212, finding 6
+  it("a made number is never another element's own name, failing or not", async () => {
+    const literal: AtfResult = { ...SMALL, element: 'row (2)', elementName: { name: 'row (2)', count: 1 }, elementPlace: 1 };
+    expect(await printed([ROW(1), ROW(2), literal])).toEqual(['row', 'row (3)', 'row (2)']);
+    expect(await printed([ROW(2), ROW(3), { ...literal, type: 'INFO' }])).toEqual(['row (3)', 'row (4)']);
+  });
+
+  it('two results of one check on one element are one finding with both messages, in either order', async () => {
+    const two = [ROW(2, { message: 'test input: b' }), ROW(2, { message: 'test input: a' })];
+    for (const a11y of [two, [...two].reverse()]) {
+      const { before } = await check(scene({ a11y }), entry(RULE, '[nothing]'));
+      expect(before.get(UNIT)!.findings.map((f) => [f.render?.element, f.message.replace(/^.*?: /, '')])).toEqual([
+        ['row (2)', 'TouchTargetSizeCheck ERROR at row (2): test input: a; ERROR at row (2): test input: b'],
+      ]);
+    }
+  });
+
+  // as on main: without the element's place no number would stay with its element, so none is made
+  it('an older kit, which reports no place, gives shared names no number: the unit stays an error', async () => {
+    const { elementPlace: _, elementName: __, ...old } = ROW(1);
+    const { unit, report } = await check(scene({ a11y: [old, old] }));
+    expect(unit(UNIT)).toMatchObject({ outcome: 'error', detail: expect.stringMatching(/same id/) });
+    expect(report.evaluation.exitCode).toBe(2);
   });
 
   it('does not follow a name to another element: a shared name, or one printed by place, covers nothing', async () => {

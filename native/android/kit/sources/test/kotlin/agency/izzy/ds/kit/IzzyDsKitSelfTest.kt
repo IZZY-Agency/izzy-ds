@@ -28,7 +28,7 @@ class IzzyDsKitSelfTest {
             roborazzi = RoborazziVerdict("changed", 0.42, "/r/app/src/test/screenshots/a.png", "/r/app/build/a_actual.png", "/r/app/build/a_compare.png"),
         ),
         a11y = listOf(
-            AtfResult("TouchTargetSizeCheck", "ERROR", 3, "class:android.view.View#5", false, true, FullSize(101, 48, cut = true), "This item's size is 30dp x 30dp. \"Consider\"\n\u0007", ElementName("ds.open \"1\"", 2)),
+            AtfResult("TouchTargetSizeCheck", "ERROR", 3, "class:android.view.View#5", false, true, FullSize(101, 48, cut = true), "This item's size is 30dp x 30dp. \"Consider\"\n\u0007", ElementName("ds.open \"1\"", 2), elementPlace = 2),
             AtfResult("TextContrastCheck", "WARNING", 11, "class:android.widget.TextView#7", true, false, null, "test input"),
             AtfResult("ClickableSpanCheck", "NOT_RUN", 6, "none", false, false, null, "test input"),
         ),

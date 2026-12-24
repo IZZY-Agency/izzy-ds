@@ -175,6 +175,13 @@ describe('readRunFolder', () => {
     for (const name of [{ elementName: { name: 'ds.open', count: 2 } }, { elementName: null }, {}]) expect(await read(name)).toEqual(expect.objectContaining(name));
     expect(await read({})).not.toHaveProperty('elementName');
     for (const elementName of ['ds.open', { name: 'ds.open' }, { name: 'ds.open', count: -1 }, { name: 'ds.open', count: 1.5 }, { name: 'ds.open', count: 1, x: 1 }]) expect(await read({ elementName })).toBeUndefined();
+    // review 1 of #212, finding 10: the kit's numbers are Kotlin's Int, and a place is counted from 1
+    for (const whole of [{ elementName: { name: 'ds.open', count: 2147483647 } }, { elementPlace: 2147483647 }, { elementPlace: 1 }, { elementPlace: null }]) expect(await read(whole)).toEqual(expect.objectContaining(whole));
+    expect(await read({})).not.toHaveProperty('elementPlace');
+    for (const bad of [{ elementName: { name: 'ds.open', count: 4294967297 } }, { elementPlace: 4294967297 }, { elementPlace: 0 }, { elementPlace: 1.5 }, { elementPlace: '2' }]) expect(await read(bad)).toBeUndefined();
+    // an overlong name does not lose the finding: no exception can use it (exception-rules.test.ts)
+    const long = { elementName: { name: 'x'.repeat(5000), count: 1 } };
+    expect(await read(long)).toEqual(expect.objectContaining(long));
   });
 
   it('a file that repeats a member name is not believed, whatever its last value says (review 1, item 4)', async () => {

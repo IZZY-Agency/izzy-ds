@@ -41,5 +41,5 @@ fun runJvmAtf(rootView: View, names: ElementNames = ElementNames(listOf(rootView
 /** [runAtfInWindows] with [runJvmAtf]: every window of a preview in a JVM run. */
 internal fun runJvmAtfInWindows(root: View, windows: List<View>): WindowsAtf {
     val names = ElementNames(listOf(root) + windows)
-    return runAtfInWindows(root, windows) { runJvmAtf(it, names) }
+    return runAtfInWindows(root, windows, names) { runJvmAtf(it, names) }
 }

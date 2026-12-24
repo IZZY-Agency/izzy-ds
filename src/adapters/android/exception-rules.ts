@@ -41,6 +41,9 @@ export function androidExceptionRules(rule: string): RuleVerdict {
 
 const NO_ELEMENT = /^(?:window \d+: )?none$/;
 
+/** The longest name an exception can use. The kit cuts a longer one to one character more (ElementNames.kt). */
+export const MAX_ELEMENT_NAME = 200;
+
 /**
  * What a spec's exception may call the element of ATF's result [a]. The printed element is often its class and place, which
  * is another element's once the layout changes, and the exception would then cover what nobody looked at. So only a name of
@@ -53,6 +56,7 @@ export function exceptable(a: AtfResult, cli: string): NonNullable<NonNullable<F
     return { refused: NO_ELEMENT.test(a.element) ? 'the check speaks of no one element' : 'it has no test tag; give it a Modifier.testTag that no other element of the screen has' };
   }
   const { name, count } = a.elementName;
+  if (name.length > MAX_ELEMENT_NAME) return { refused: `its test tag is longer than ${MAX_ELEMENT_NAME} characters; give it a shorter one` };
   if (name.trim() === '') return { refused: 'its test tag is only white space; give it one that no other element of the screen has' };
   if (count === 0) return { refused: "its name was not in the screen's own tree when it was judged" };
   if (count > 1) return { refused: `${count} elements of the screen have the name ${name}; give each one a Modifier.testTag of its own` };

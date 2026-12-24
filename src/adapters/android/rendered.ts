@@ -307,20 +307,48 @@ function warningAdvice(results: readonly AtfResult[]): { advice?: string } {
   return { advice: `${total} accessibility warning${total === 1 ? '' : 's'} below the threshold (${named}): platforms.android.options.a11yFailOn "error" makes no finding of a warning, "warning" makes one of each` };
 }
 
+/**
+ * The element of each result as its finding prints it. Elements of one window can have one resource name (the rows of a
+ * list, one test tag): the second is `row (2)`, by the place the kit counted among all of them, failing or not, so that a
+ * number stays with its element when another one stops failing. No made number is another element's own name. Without a
+ * place (an older kit) the name stays as it is, and two findings of one name are an error of the unit (`check`).
+ */
+function printedElements(results: readonly AtfResult[]): (a: AtfResult) => string {
+  const own = new Set(results.map((a) => a.element));
+  return (a) => {
+    let element = a.element;
+    for (let n = 2, left = (a.elementPlace ?? 1) - 1; left > 0; n += 1) {
+      const made = `${a.element} (${n})`;
+      if (own.has(made)) continue;
+      element = made;
+      left -= 1;
+    }
+    return element;
+  };
+}
+
 function atfFindings(r: RenderUnitResult, e: Expected, failOn: AndroidOptions['a11yFailOn'], cli: string): Finding[] {
   const failing = (a: AtfResult) => a.type === 'ERROR' || (failOn === 'warning' && countedWarning(a));
-  const seen = new Map<string, number>(); // elements may share a printed name (a list's rows one test tag): the second is `row (2)`
-  return (r.a11y ?? []).filter(failing).map((a) => {
+  const printed = printedElements(r.a11y ?? []);
+  // one finding per check and element, with every message ATF gave of it: two of one id would make the unit an error. A
+  // kit that reports no place says nothing of which element of a name a result is about, so those stay apart
+  const groups = new Map<string | AtfResult, { a: AtfResult; said: string[] }>();
+  for (const a of (r.a11y ?? []).filter(failing)) {
+    const key = a.elementPlace === undefined ? a : JSON.stringify([a.check, printed(a)]);
+    const said = `${a.type} at ${printed(a)}: ${a.message}`;
+    const group = groups.get(key);
+    if (group === undefined) groups.set(key, { a, said: [said] });
+    else group.said.push(said);
+  }
+  return [...groups.values()].map(({ a, said }) => {
     const rule = `android/a11y.${a.check}`;
-    const nth = (seen.get(`${rule} ${a.element}`) ?? 0) + 1;
-    seen.set(`${rule} ${a.element}`, nth);
-    const element = nth === 1 ? a.element : `${a.element} (${nth})`;
+    const element = printed(a);
     const names = androidExceptionRules(rule).allowed ? { exceptable: exceptable(a, cli) } : {};
     return {
       rule,
       scope: 'android',
       stage: 'rendered',
-      message: `${e.component}/${e.state} at ${e.config.key}: ${a.check} ${a.type} at ${element}: ${a.message}`,
+      message: `${e.component}/${e.state} at ${e.config.key}: ${a.check} ${said.sort().join('; ')}`,
       render: { component: e.component, state: e.state, config: e.config.config, element, check: 'a11y', ...names },
     };
   });

@@ -13,7 +13,8 @@ import java.util.Locale
  * an ancestor of it in ATF's hierarchy is not enabled ([notEnabledInHierarchy]), [elementAgainstScrollableEdge] ATF's own
  * `isAgainstScrollableEdge` of the element (a scrollable container's edge may cut it), [elementFullSize] the element's
  * uncut size when exactly one Compose node matches it ([ComposeNodes.fullSize]), [message] ATF's English message, and
- * [elementName] the name of the element's own and how many elements have it ([ElementNames]), `null` when it has none.
+ * [elementName] the name of the element's own and how many elements have it ([ElementNames]), `null` when it has none, and
+ * [elementPlace] which of the elements of its window printed by its resource name it is ([elementPlace]).
  * The id is what tells a `NOT_RUN` that only says "does not apply to this element" from one that says "could not be
  * done"; izzy-ds's judge reads it (`src/adapters/android/atf-not-run.ts`), and reads [elementOrAncestorNotEnabled] to
  * leave text contrast unjudged on an inactive control, and [elementAgainstScrollableEdge] with [elementFullSize] to judge a
@@ -30,6 +31,7 @@ data class AtfResult(
     val elementFullSize: FullSize?,
     val message: String,
     val elementName: ElementName? = null,
+    val elementPlace: Int? = null,
 )
 
 /**
@@ -37,6 +39,16 @@ data class AtfResult(
  * within its window ([ViewHierarchyElement.getId]), so two unnamed elements of one class stay apart.
  */
 fun elementId(e: ViewHierarchyElement, index: Int): String = e.resourceName ?: "class:${e.className}#$index"
+
+/**
+ * For an element [elementId] prints by its resource name, which of the elements of its window with that name it is, from 1,
+ * in the tree's own order: all of them, whatever ATF found on them, so that the number izzy-ds prints beside a shared name
+ * stays with its element when another one stops failing. `null` for one printed by its class and place, which is its own.
+ */
+fun elementPlace(e: ViewHierarchyElement): Int? {
+    val resource: String = e.resourceName ?: return null
+    return 1 + e.window.allViews.count { it.resourceName == resource && it.id < e.id }
+}
 
 /**
  * The ATF checks a run over a screen evaluates, by class name, sorted: those of the LATEST preset, which
@@ -76,5 +88,6 @@ fun AccessibilityViewCheckResult.toAtfResult(nodes: ComposeNodes?, names: Elemen
         elementFullSize = if (e == null) null else nodes?.fullSize(e),
         message = getMessage(Locale.ENGLISH).toString(),
         elementName = if (e == null) null else names?.of(e),
+        elementPlace = if (e == null) null else elementPlace(e),
     )
 }

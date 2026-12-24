@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { ATF_NOT_RUN_TABLE_VERSION } from '../../../src/adapters/android/atf-not-run.js';
-import { ANDROID_CHECKS, exceptable } from '../../../src/adapters/android/exception-rules.js';
+import { ANDROID_CHECKS, exceptable, MAX_ELEMENT_NAME } from '../../../src/adapters/android/exception-rules.js';
 import { androidAdapter } from '../../../src/adapters/android/index.js';
 import type { AtfResult } from '../../../src/adapters/android/render-results.js';
 import { parseVersionCatalog } from '../../../src/adapters/android/versions.js';
@@ -54,6 +54,16 @@ describe('what an exception calls an Android element', () => {
     expect(of({ elementName: { name, count: 1 } })).toEqual({ name });
   });
 
+  it('the longest name that is one', () => {
+    expect(of({ elementName: { name: 'x'.repeat(200), count: 1 } })).toEqual({ name: 'x'.repeat(200) });
+  });
+
+  // the kit cuts a longer name to one character over the limit, so that it is still known to be too long
+  it('holds the limit the kit cuts a name at', () => {
+    const kit = readFileSync(path.join(import.meta.dirname, '../../../native/android/kit/sources/shared/kotlin/agency/izzy/ds/kit/ElementNames.kt'), 'utf8');
+    expect(Number(/const val MAX_ELEMENT_NAME = (\d+)/.exec(kit)?.[1])).toBe(MAX_ELEMENT_NAME);
+  });
+
   it.each<[string, Partial<AtfResult>, string]>([
     ['no name', { elementName: null }, 'it has no test tag; give it a Modifier.testTag that no other element of the screen has'],
     ['a name of nothing', { elementName: { name: '', count: 1 } }, 'its test tag is only white space; give it one that no other element of the screen has'],
@@ -62,6 +72,8 @@ describe('what an exception calls an Android element', () => {
     ['a name only ATF saw', { elementName: { name: 'x', count: 0 } }, "its name was not in the screen's own tree when it was judged"],
     ['a result of the whole screen', { element: 'none', elementName: null }, 'the check speaks of no one element'],
     ['the same in another window', { element: 'window 2: none', elementName: null }, 'the check speaks of no one element'],
+    ['a name longer than any name is', { elementName: { name: 'x'.repeat(201), count: 1 } }, 'its test tag is longer than 200 characters; give it a shorter one'],
+    ['such a name that others have too', { elementName: { name: 'x'.repeat(201), count: 2 } }, 'its test tag is longer than 200 characters; give it a shorter one'],
     ['a kit from before', {}, "this project's copy of the kit is older than this izzy-ds and reports no test tag; run npx izzy-ds update"],
   ])('%s: refused, and says what to do', (_what, over, refused) => {
     expect(of(over)).toEqual({ refused });

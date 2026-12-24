@@ -26,9 +26,10 @@ internal class WindowsAtf(val results: List<AtfResult>, val completed: Boolean, 
 /**
  * Runs ATF ([atf]) over [root], the unit's own window, and then over the others of [windows]. An element of another window
  * says so (`window 2: …`), as each window numbers its elements from 0. A window that throws is recorded as a
- * [WINDOW_NOT_READ] with the throwable's text and leaves the run incomplete; what the other windows gave stays.
+ * [WINDOW_NOT_READ] with the throwable's text and leaves the run incomplete; what the other windows gave stays. [names] are
+ * those [atf] asks: their counts are settled when every window has been judged.
  */
-internal fun runAtfInWindows(root: View, windows: List<View>, atf: (View) -> List<AtfResult>): WindowsAtf {
+internal fun runAtfInWindows(root: View, windows: List<View>, names: ElementNames, atf: (View) -> List<AtfResult>): WindowsAtf {
     val results = mutableListOf<AtfResult>()
     val all = listOf(root) + windows.filter { it !== root }
     var read = 0
@@ -42,5 +43,5 @@ internal fun runAtfInWindows(root: View, windows: List<View>, atf: (View) -> Lis
         }
     }
     // Not even the unit's own window in the list: it can't say which others the picture shows.
-    return WindowsAtf(results, completed = root in windows && read == all.size, checksRun = if (read == 0) 0 else atfChecksRun())
+    return WindowsAtf(names.settled(results), completed = root in windows && read == all.size, checksRun = if (read == 0) 0 else atfChecksRun())
 }
