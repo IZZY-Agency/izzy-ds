@@ -35,6 +35,18 @@ class ComposeNode(val bounds: ScreenBounds, val text: String, val clickable: Boo
 fun fullSizeOf(bounds: ScreenBounds, text: String, clickable: Boolean, nodes: List<ComposeNode>): FullSize? =
     nodes.filter { it.bounds == bounds && it.text == text && it.clickable == clickable }.singleOrNull()?.size
 
+/** [v] and every view below it. */
+internal fun viewsOf(v: View): Sequence<View> = sequence {
+    yield(v)
+    if (v is ViewGroup) for (i in 0 until v.childCount) yieldAll(viewsOf(v.getChildAt(i)))
+}
+
+/** [n] and every node below it. */
+internal fun nodesOf(n: SemanticsNode): Sequence<SemanticsNode> = sequence {
+    yield(n)
+    for (child in n.children) yieldAll(nodesOf(child))
+}
+
 /**
  * The nodes of every composition below [rootView], read once, on the main thread, when the first size is asked for. ATF
  * has only the part of an element that is on the screen; Compose's own node has the rest.
@@ -48,16 +60,6 @@ class ComposeNodes(rootView: View) {
     fun fullSize(e: ViewHierarchyElement): FullSize? {
         val b = e.boundsInScreen
         return fullSizeOf(ScreenBounds(b.left, b.top, b.right, b.bottom), e.text?.toString().orEmpty(), e.isClickable, nodes)
-    }
-
-    private fun viewsOf(v: View): Sequence<View> = sequence {
-        yield(v)
-        if (v is ViewGroup) for (i in 0 until v.childCount) yieldAll(viewsOf(v.getChildAt(i)))
-    }
-
-    private fun nodesOf(n: SemanticsNode): Sequence<SemanticsNode> = sequence {
-        yield(n)
-        for (child in n.children) yieldAll(nodesOf(child))
     }
 
     private fun compositionNodes(composition: ViewRootForTest): Sequence<ComposeNode> {

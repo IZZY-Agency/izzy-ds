@@ -96,6 +96,17 @@ class IzzyDsJvmCapabilityTest {
         assertEquals(why, LayoutDirection.Rtl, direction)
     }
 
+    /** izzy-ds says of each check whether a spec's exception may cover it, by this list (test/adapters/android/exception-rules.test.ts). */
+    @Test
+    fun jvmAtfHasTheChecksIzzyDsKnows() = assertEquals(
+        listOf(
+            "ClassNameCheck", "ClickableSpanCheck", "DuplicateClickableBoundsCheck", "DuplicateSpeakableTextCheck", "EditableContentDescCheck",
+            "ImageContrastCheck", "LinkPurposeUnclearCheck", "RedundantDescriptionCheck", "SpeakableTextPresentCheck", "TextContrastCheck",
+            "TextSizeCheck", "TouchTargetSizeCheck", "TraversalOrderCheck",
+        ),
+        atfChecks(),
+    )
+
     @Test
     fun jvmAtf() {
         compose.setContent { Box(Modifier.size(30.dp).clickable {}) } // test input

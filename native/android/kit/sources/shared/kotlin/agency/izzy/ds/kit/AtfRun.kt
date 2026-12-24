@@ -6,14 +6,15 @@ import com.google.android.apps.common.testing.accessibility.framework.integratio
 /**
  * The validator every run of ATF uses, on both engines: checks from the root view, never throws for a result, and hands
  * every result (`ERROR`, `WARNING`, `INFO` and the rest) to [collector] through its listener. [nodes] are the Compose nodes
- * of the view it checks, for the elements' full sizes; without them no size is recorded.
+ * of the view it checks, for the elements' full sizes, and [names] the names of the unit's windows; without them no size
+ * and no name is recorded.
  */
-fun izzyValidator(collector: MutableList<AtfResult>, nodes: ComposeNodes? = null): AccessibilityValidator =
+fun izzyValidator(collector: MutableList<AtfResult>, nodes: ComposeNodes? = null, names: ElementNames? = null): AccessibilityValidator =
     AccessibilityValidator()
         .setRunChecksFromRootView(true)
         .setThrowExceptionFor(null)
         .addCheckListener(
-            AccessibilityValidator.AccessibilityCheckListener { _, results -> results.mapTo(collector) { it.toAtfResult(nodes) } },
+            AccessibilityValidator.AccessibilityCheckListener { _, results -> results.mapTo(collector) { it.toAtfResult(nodes, names) } },
         )
 
 /** The check a window ATF could not read is recorded under, as a `NOT_RUN`; izzy-ds's judge reads it (`rendered.ts`). */
@@ -25,9 +26,10 @@ internal class WindowsAtf(val results: List<AtfResult>, val completed: Boolean, 
 /**
  * Runs ATF ([atf]) over [root], the unit's own window, and then over the others of [windows]. An element of another window
  * says so (`window 2: …`), as each window numbers its elements from 0. A window that throws is recorded as a
- * [WINDOW_NOT_READ] with the throwable's text and leaves the run incomplete; what the other windows gave stays.
+ * [WINDOW_NOT_READ] with the throwable's text and leaves the run incomplete; what the other windows gave stays. [names] are
+ * those [atf] asks: their counts are settled when every window has been judged.
  */
-internal fun runAtfInWindows(root: View, windows: List<View>, atf: (View) -> List<AtfResult>): WindowsAtf {
+internal fun runAtfInWindows(root: View, windows: List<View>, names: ElementNames, atf: (View) -> List<AtfResult>): WindowsAtf {
     val results = mutableListOf<AtfResult>()
     val all = listOf(root) + windows.filter { it !== root }
     var read = 0
@@ -41,5 +43,5 @@ internal fun runAtfInWindows(root: View, windows: List<View>, atf: (View) -> Lis
         }
     }
     // Not even the unit's own window in the list: it can't say which others the picture shows.
-    return WindowsAtf(results, completed = root in windows && read == all.size, checksRun = if (read == 0) 0 else atfChecksRun())
+    return WindowsAtf(names.settled(results), completed = root in windows && read == all.size, checksRun = if (read == 0) 0 else atfChecksRun())
 }

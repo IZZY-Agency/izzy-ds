@@ -20,6 +20,7 @@ import { SPEC_NAME } from '../../spec/parse.js';
 import { contrastOnInactive, judgedAtEdge, judgeNotes, notRunAtScrollableEdge, notRunDoesNotApply, notRunNotAvailable } from './atf-not-run.js';
 import { ADDITIONAL_OUTPUT, chooseEmulator, collectEmulatorResults, type EmulatorChoice, type EmulatorRead } from './emulator.js';
 import type { ProcessResult, Runner } from './exec.js';
+import { androidExceptionRules, exceptable } from './exception-rules.js';
 import { gradleLaunch } from './gradle.js';
 import { androidDistDir, type AndroidOptions } from './options.js';
 import {
@@ -293,25 +294,65 @@ function localItems(results: readonly AtfResult[]): string[] {
 // the warnings a11yFailOn decides on: contrast on an inactive control is set aside before it, at either setting
 const countedWarning = (a: AtfResult): boolean => a.type === 'WARNING' && !contrastOnInactive(a);
 
-/** What a passing a11y unit says of the framework warnings it carries at a11yFailOn error (issue #169), or nothing. */
+/**
+ * What an a11y unit says of the framework warnings it carries at a11yFailOn error (issue #169), or nothing. A failing unit
+ * carries it too, for when an exception covers its findings and makes it pass, so it says nothing of the outcome.
+ */
 function warningAdvice(results: readonly AtfResult[]): { advice?: string } {
   const counts = new Map<string, number>();
   for (const a of results) if (countedWarning(a)) counts.set(a.check, (counts.get(a.check) ?? 0) + 1);
   if (counts.size === 0) return {};
   const total = [...counts.values()].reduce((n, m) => n + m, 0);
   const named = [...counts.keys()].sort().map((check) => `${counts.get(check)} ${check}`).join(', '); // the same text for any order of the results
-  return { advice: `passes with ${total} accessibility warning${total === 1 ? '' : 's'} (${named}), which platforms.android.options.a11yFailOn "error" does not fail on; at "warning" each one is a finding` };
+  return { advice: `${total} accessibility warning${total === 1 ? '' : 's'} below the threshold (${named}): platforms.android.options.a11yFailOn "error" makes no finding of a warning, "warning" does` };
 }
 
-function atfFindings(r: RenderUnitResult, e: Expected, failOn: AndroidOptions['a11yFailOn']): Finding[] {
+/**
+ * The element of each result as its finding prints it. Elements of one window can have one resource name (the rows of a
+ * list, one test tag): the second is `row (2)`, by the place the kit counted among all of them, failing or not, so that a
+ * number stays with its element when another one stops failing. No made number is another element's own name. Without a
+ * place (an older kit) the name stays as it is, and two findings of one name are an error of the unit (`check`).
+ */
+function printedElements(results: readonly AtfResult[]): (a: AtfResult) => string {
+  const own = new Set(results.map((a) => a.element));
+  return (a) => {
+    const place = a.elementPlace ?? 1;
+    if (place === 1) return a.element;
+    // the numbers that are elements' own names, ascending: the made one is the place, moved on past each of them. Computed,
+    // as a place read from a file can be any whole number
+    const head = `${a.element} (`;
+    const taken = [...own].flatMap((o) => (o.startsWith(head) && /^[1-9]\d*\)$/.test(o.slice(head.length)) ? [Number(o.slice(head.length, -1))] : []));
+    let made = place;
+    for (const n of taken.sort((x, y) => x - y)) if (n >= 2 && n <= made) made += 1;
+    return `${a.element} (${made})`;
+  };
+}
+
+function atfFindings(r: RenderUnitResult, e: Expected, failOn: AndroidOptions['a11yFailOn'], cli: string): Finding[] {
   const failing = (a: AtfResult) => a.type === 'ERROR' || (failOn === 'warning' && countedWarning(a));
-  return (r.a11y ?? []).filter(failing).map((a) => ({
-    rule: `android/a11y.${a.check}`,
-    scope: 'android',
-    stage: 'rendered',
-    message: `${e.component}/${e.state} at ${e.config.key}: ${a.check} ${a.type} at ${a.element}: ${a.message}`,
-    render: { component: e.component, state: e.state, config: e.config.config, element: a.element, check: 'a11y' },
-  }));
+  const printed = printedElements(r.a11y ?? []);
+  // one finding per check and element, with every message ATF gave of it: two of one id would make the unit an error. A
+  // kit that reports no place says nothing of which element of a name a result is about, so those stay apart
+  const groups = new Map<string | AtfResult, { a: AtfResult; said: string[] }>();
+  for (const a of (r.a11y ?? []).filter(failing)) {
+    const key = a.elementPlace === undefined ? a : JSON.stringify([a.check, printed(a)]);
+    const said = `${a.type} at ${printed(a)}: ${a.message}`;
+    const group = groups.get(key);
+    if (group === undefined) groups.set(key, { a, said: [said] });
+    else group.said.push(said);
+  }
+  return [...groups.values()].map(({ a, said }) => {
+    const rule = `android/a11y.${a.check}`;
+    const element = printed(a);
+    const names = androidExceptionRules(rule).allowed ? { exceptable: exceptable(a, cli) } : {};
+    return {
+      rule,
+      scope: 'android',
+      stage: 'rendered',
+      message: `${e.component}/${e.state} at ${e.config.key}: ${a.check} ${said.sort().join('; ')}`,
+      render: { component: e.component, state: e.state, config: e.config.config, element, check: 'a11y', ...names },
+    };
+  });
 }
 
 export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, deps: RenderedDeps): Promise<CheckUnitResult[]> {
@@ -611,6 +652,7 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
 
     // ---- one answer per expected unit ----
     const moduleAbs = path.join(root, record.ok ? record.projectDir : '.');
+    const cli = await cliCommand(root, config.packageDir); // for a finding of an older kit (exceptable)
     const emulatorUnits = new Set<string>(); // the unit ids the emulator side answers
     const answer = async (e: Expected, check: Check): Promise<CheckUnitResult> => {
       const unit = id({ ...e, config: e.config.config }, check);
@@ -621,8 +663,8 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
       const key = unitKey(e.component, e.state, e.config.key);
       const pseudo = PSEUDO_LOCALES.has(e.config.config.locale);
 
-      // the result of one engine for this unit, or why there is none to believe
-      const resultFrom = (read: RunFolderRead, engine: string): RenderUnitResult | string => {
+      // the one result an engine wrote for this unit, or why there is none to believe
+      const written = (read: RunFolderRead, engine: string): RenderUnitResult | string => {
         const problems = read.unitProblems.get(key);
         if (problems !== undefined) return problems.join('; ');
         if (read.cut) return `the read budget stopped the scan of the ${engine} run's files, so a second result for this unit may be unseen`;
@@ -630,12 +672,19 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
         const planned = read.planned?.has(key) ?? false;
         if (r === undefined) return planned ? `the ${engine} run planned it, but this run wrote no result for it` : `the ${engine} run neither planned it nor wrote a result for it`;
         if (!planned) return `the ${engine} run wrote a result for it without planning it`;
-        if (r.error !== null) return `rendering failed: ${r.error}`;
-        if (pseudo && r.pseudoApplied !== true) {
-          return `the pseudo-locale ${e.config.config.locale} was not applied (its canary string did not resolve), so the capture shows the source text; check that pseudoLocalesEnabled is on for the ${options.variant} build type`;
-        }
         // a target at a scrollable edge that is too small whole is a finding, though ATF could not say so (atf-not-run.ts)
         return r.a11y === null ? r : { ...r, a11y: r.a11y.map(judgedAtEdge) };
+      };
+      const asAsked = (r: RenderUnitResult) => !pseudo || r.pseudoApplied === true;
+      // that result when it is of a render that worked and is the one asked for, or why not
+      const resultFrom = (read: RunFolderRead, engine: string): RenderUnitResult | string => {
+        const r = written(read, engine);
+        if (typeof r === 'string') return r;
+        if (r.error !== null) return `rendering failed: ${r.error}`;
+        if (!asAsked(r)) {
+          return `the pseudo-locale ${e.config.config.locale} was not applied (its canary string did not resolve), so the capture shows the source text; check that pseudoLocalesEnabled is on for the ${options.variant} build type`;
+        }
+        return r;
       };
       const inGallery = () => jvm.gallery?.has(entryKey(e.component, e.state)) ?? false;
 
@@ -739,7 +788,12 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
       if (choice?.kind === 'not-emulator') return notRun(choice.detail);
       if (emuFailure !== null) return err(emuFailure);
       const r = resultFrom(emu, 'emulator');
-      if (typeof r === 'string') return err(r);
+      if (typeof r === 'string') {
+        // what ATF found before the unit failed (its capture did) is still reported, beside the error
+        const late = written(emu, 'emulator');
+        const kept = check === 'a11y' && typeof late !== 'string' && asAsked(late) ? atfFindings(late, e, options.a11yFailOn, cli) : [];
+        return { ...err(r), findings: kept };
+      }
       if (check === 'screenshot') {
         if (r.screenshot === null) return err('the emulator run wrote no screenshot');
         const folder = emu.folder!;
@@ -748,7 +802,7 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
       }
       // a pass needs ATF's own evidence: it completed on the screen and ran at least one check (R01)
       // where a check could not be done the unit stays an error, and what ATF did find on the screen is still reported
-      const findings = atfFindings(r, e, options.a11yFailOn);
+      const findings = atfFindings(r, e, options.a11yFailOn, cli);
       const gapInAtf = atfGap(r, 'emulator');
       if (r.a11y === null) return { ...err(gapInAtf!), findings };
       // the notes are in the detail whatever the outcome: what a rule set aside is in no other list
@@ -763,7 +817,7 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
         .map((a) => `${a.check} ${a.id}`))];
       if (skipped.length > 0) return { ...err(withNotes(`ATF reported NOT_RUN for ${skipped.join(', ')}: a check that should have run did not, so this unit is not verified`)), findings };
       const noted = notes.length === 0 ? {} : { detail: notes.join('; ') };
-      if (findings.length > 0) return { ...base(unit), outcome: 'fail', findings, requires: 'ci-environment', ...noted };
+      if (findings.length > 0) return { ...base(unit), outcome: 'fail', findings, requires: 'ci-environment', ...noted, ...(options.a11yFailOn === 'error' ? warningAdvice(r.a11y) : {}) };
       const suppressed = suppressedOnly(r.a11y);
       if (suppressed !== null) return notRun(withNotes(suppressed));
       return { ...pass(), ...noted, ...warningAdvice(r.a11y) };
