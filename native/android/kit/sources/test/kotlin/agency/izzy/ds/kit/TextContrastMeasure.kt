@@ -256,11 +256,17 @@ internal class DrawnText private constructor(
             else -> return result("the capture is ${shot.width}x${shot.height}, the screen ${drawn.width}x${drawn.height}, so the two can't be compared")
         }
         for (f in found) {
-            if (f.problem != null || f.ink == null || f.gone || f.dimmed || f.changed.isEmpty()) continue
-            val there = f.changed.only { it % drawn.width - dx in 0 until shot.width && it / drawn.width - dy in 0 until shot.height }
+            val ink = f.ink
+            if (f.problem != null || ink == null || f.gone || f.dimmed) continue
+            fun isShown(at: Int) = at % drawn.width - dx in 0 until shot.width && at / drawn.width - dy in 0 until shot.height
+            if (ink.at.indices.none { !ink.gaps[it] && isShown(ink.at[it]) }) {
+                f.gone = true // the picture shows nothing of it
+                continue
+            }
+            val there = f.changed.only(::isShown)
             val a = Rows(drawn)
             val b = Rows(shot)
-            if (there.count { far(a[it % drawn.width, it / drawn.width], b[it % drawn.width - dx, it / drawn.width - dy]) } > f.changed.size / 4) f.problem = NotMeasured.DRAWN_DIFFERENTLY
+            if (there.count { far(a[it % drawn.width, it / drawn.width], b[it % drawn.width - dx, it / drawn.width - dy]) } > there.size / 4) f.problem = NotMeasured.DRAWN_DIFFERENTLY
         }
         shot.recycle()
         return contrast

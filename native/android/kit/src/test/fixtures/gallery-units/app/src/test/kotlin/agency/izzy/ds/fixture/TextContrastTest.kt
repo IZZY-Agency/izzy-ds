@@ -320,6 +320,34 @@ class TextContrastTest {
         assertEquals("cut", listOf(Triple("$words $words", 1, 1)), wholly { BasicText("$words $words", Modifier.width(120.dp), style, overflow = TextOverflow.Ellipsis, maxLines = 2) })
     }
 
+    /** A capture of the preview alone can show a sliver of a text, or nothing of it: only what it shows can bear the measurement out. */
+    @Test
+    fun theCaptureBearsOutOnlyWhatItShows() {
+        lateinit var edge: View
+        measure {
+            Column {
+                Box {
+                    BasicText("Compared", style = TextStyle(color = Color.Black, fontSize = 16.sp))
+                    AndroidView({ View(it).also { v -> edge = v } }, Modifier.size(8.dp, 24.dp))
+                }
+                BasicText("Below it", style = TextStyle(color = Color.Black, fontSize = 16.sp))
+            }
+        }
+        val root = compose.activity.window.decorView
+        val whole = Bitmap.createBitmap(root.width, root.height, Bitmap.Config.ARGB_8888)
+        compose.runOnUiThread { root.draw(Canvas(whole)) }
+        val at = IntArray(2).also(edge::getLocationInWindow)
+        fun against(b: Bitmap): TextContrast {
+            val file = File.createTempFile("capture", ".png")
+            file.outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            return compose.runOnUiThread<DrawnText> { drawnText(listOf(root), edge) }.against(file).also { file.delete() }
+        }
+        val sliver = Bitmap.createBitmap(whole, at[0], at[1], edge.width, edge.height)
+        assertEquals("the text the capture does not show is no verified one", listOf("Compared") to emptyList<String>(), against(sliver).let { c -> c.texts.map { it.text } to c.notVerified.map { it.reason } })
+        val blank = Bitmap.createBitmap(edge.width, edge.height, Bitmap.Config.ARGB_8888).also { it.eraseColor(android.graphics.Color.WHITE) }
+        assertEquals("all that it shows is otherwise", emptyList<String>() to listOf("drawn-differently"), against(blank).let { c -> c.texts.map { it.text } to c.notVerified.map { it.reason } })
+    }
+
     // -- the names an exception may call a text by
 
     /** The name of each measured piece, by its words. */
