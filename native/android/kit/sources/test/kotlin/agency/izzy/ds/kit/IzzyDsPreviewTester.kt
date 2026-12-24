@@ -81,13 +81,15 @@ class IzzyDsPreviewTester : ComposePreviewTester<AndroidPreviewJUnit4TestParamet
             unit.error = unit.error ?: describe(e)
             null
         }
+        val contrast = unit.drawn?.against(shot?.let { File(dir, it.path) })
+        unit.drawn?.release()
         writeResult(
             dir,
             RenderUnitResult(
                 run = run.run!!, engine = "jvm", component = component, state = state, matrixKey = key,
                 screenshot = shot, a11y = unit.a11y, a11yCompleted = unit.a11y?.let { unit.a11yCompleted },
                 a11yChecksRun = unit.a11y?.let { unit.a11yChecksRun },
-                textContrast = unit.drawn?.against(shot?.let { File(dir, it.path) }), pseudoApplied = unit.pseudoApplied, error = unit.error,
+                textContrast = contrast, pseudoApplied = unit.pseudoApplied, error = unit.error,
             ),
         )
     }

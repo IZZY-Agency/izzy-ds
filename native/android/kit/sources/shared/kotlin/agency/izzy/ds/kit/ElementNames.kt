@@ -65,8 +65,9 @@ class ElementNames(windows: List<View>) {
 
     /**
      * The name the text that [node] lays out goes by (issue #167): its own test tag, else that of the nearest element that
-     * accessibility presents as one with it, so a Button's tag names its label. Never that of any other element around it: a
-     * tag on the whole screen would let one exception cover every text there. `null` when that element has no tag.
+     * merges what is within it, as accessibility presents the two as one, so a Button's tag names its label. Never that of
+     * any other element around it: a tag on the whole screen, or on one that only clears the semantics, would let one
+     * exception cover every text there. `null` when that element has no tag.
      */
     fun ofText(node: SemanticsNode): TextName? = textTag(node)?.let(::textName)
 
@@ -74,8 +75,8 @@ class ElementNames(windows: List<View>) {
     fun ofText(view: TextView): TextName? = resourceName(view)?.let(::textName)
 
     /**
-     * The name of a text that the semantics hide, drawn within [node]: the tag of the nearest element presented as one, from
-     * [node] itself on. No tree holds such a text, so [TextName.texts] is without it: whoever finds them drawn adds them.
+     * The name of a text that the semantics hide, where [node] is what hides it: the tag of the nearest element that merges,
+     * from [node] itself on. A tag beside `clearAndSetSemantics` is no name of a text: nothing says which text it would be. No tree holds such a text, so [TextName.texts] is without it: whoever finds them drawn adds them.
      */
     fun ofHiddenText(node: SemanticsNode): TextName? = tagOfWhole(node)?.let(::textName)
 
@@ -109,12 +110,8 @@ class ElementNames(windows: List<View>) {
 
     private fun textTag(node: SemanticsNode): String? = testTag(node) ?: tagOfWhole(node)
 
-    /**
-     * The tag of the nearest element, [node] or one around it, that accessibility presents as one with what is within it: it
-     * merges that, or clears it and has a tag instead. One that only clears it leaves it to the element around it.
-     */
-    private fun tagOfWhole(node: SemanticsNode): String? = generateSequence(node) { it.parent }
-        .firstOrNull { it.config.isMergingSemanticsOfDescendants || (it.config.isClearingSemantics && testTag(it) != null) }?.let(::testTag)
+    /** The tag of the nearest element, [node] or one around it, that merges what is within it. */
+    private fun tagOfWhole(node: SemanticsNode): String? = generateSequence(node) { it.parent }.firstOrNull { it.config.isMergingSemanticsOfDescendants }?.let(::testTag)
 
     private fun counted(name: String) = ElementName(cut(name), counts[name] ?: 0)
 

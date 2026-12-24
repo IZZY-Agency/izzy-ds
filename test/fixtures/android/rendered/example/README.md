@@ -117,11 +117,15 @@ the CLI. Unknown keys are refused.
 | `a11y[].elementFullSize` | object or `null` | Required. `{ width, height, cut }`: the element's uncut size in whole dp, as Compose lays it out (a clickable's touch area: its size, or its minimum touch target where that is larger), and whether less of its layout than that is on the screen. The kit takes it from the Compose node with the bounds, the text and the click action of ATF's element, and only when exactly one matches: `null` when none or several do, and for a result with no element. |
 | `a11y[].elementName` | object or `null` | `{ name, count }`: the element's own name (its test tag, or the resource name of a View's id) and how many elements of the unit's windows have it, the larger of the count of the live trees and of the elements ATF audited; a name over 200 characters is written cut to 201, and no exception can use it; `null` when it has none, and for a result with no element. The kit always writes it. A result without the key comes from an older kit, and its findings then have no name a spec's exception can use. |
 | `a11y[].elementPlace` | whole number or `null` | For an element printed by its resource name, which of the elements of its window with that name it is, from 1, in the tree's own order, failing or not; `null` for one printed by its class and place, and for a result with no element. The kit always writes it. izzy-ds numbers a shared name by it (`row (2)`); without the key (an older kit) a shared name is not numbered. |
+| `a11y[].elementText` | string or `null` | On a `TextContrastCheck` result, the text of its element; one over 200 characters is written cut to 201, and then matches nothing. `null` on any other result and for an element without text. The kit always writes it. izzy-ds looks for it among `textContrast.elements`. |
 | `textContrast` | object, `null` or absent | The contrast of the unit's text, which the kit measures in its JVM run as the text is drawn. `null`: not measured, as in every emulator result. Absent: a kit older than the measurement wrote the file. |
-| `textContrast.texts[]` | list | One entry per piece of text painted: `text`, `element`, `window` (1 is the preview's own), `inactive` (in a disabled element), `sizeSp` (the declared size, without the user's font scale; never larger than the truth), `bold` (weight 700 or more; `false` when unknown), `weightKnown`, `foreground` and `background` (`#rrggbb`, a pair of the weakest patch) `ratio` (1 to 21, not rounded: the lowest contrast that holds over a quarter of an em) and `elementName`. |
+| `textContrast.texts[]` | list | One entry per piece of text painted, at most 2,000: `text` (one over 200 characters is written cut to 201), `element`, `window` (1 is the preview's own), `inactive` (in a disabled element), `sizeSp` (the declared size, not rounded, without the user's font scale; never larger than the truth), `bold` (weight 700 or more; `false` when unknown), `weightKnown`, `foreground` and `background` (`#rrggbb`, a pair of the weakest patch), `ratio` (1 to 21, not rounded: the contrast that holds over the weakest patch of the text's ink, a quarter of an em wide and a quarter of the height of an x high) and `elementName`. |
 | `textContrast.texts[].elementName` | object or `null` | `{ name, count, texts }`: the name the text goes by (its own test tag, else that of the nearest element that merges its descendants, as a Button does its label; a View's text by the resource name of its id), how many elements of the unit's windows have it, and how many texts go by it. `null` when nothing names it. The kit always writes it. An exception can use a name with one element and one text; a result without the key comes from an older kit. |
-| `textContrast.notVerified[]` | list | One entry per text the kit could not measure: `text`, `element`, `window`, `reason` (an id of the kit's `NotMeasured`) and `detail`. |
+| `textContrast.notVerified[]` | list | One entry per text the kit could not measure, at most 2,000: `text` (empty where its words are not known, as in a recorded picture), `element`, `window`, `reason` (an id of the kit's `NotMeasured`) and `detail`. |
 | `textContrast.strayPixels` | integer ≥ 0 | Above 0 a text was measured at a wrong place, so no entry of `texts` can be relied on. |
+| `textContrast.elements[]` | list | The texts the unit's elements say, at most 2,000, which is what ATF knows a text by: `text` (cut as above), `count` (how many elements say it) and `measured` (of how many of them every piece was measured, and none belongs to an inactive control). |
+| `textContrast.behindDim` | integer ≥ 0 | How many pieces of text were left out because a window above dims them: a dialog's dim, or the scrim a sheet draws over the whole screen itself. |
+| `textContrast.problem` | string or `null` | Why the measurement was not completed: the drawing threw, or the capture it is compared with is missing or of another size. Then nothing else is there. `null`: it was completed. |
 | `pseudoApplied` | boolean or `null` | Required to be `true` for `en-XA` and `ar-XB` keys. |
 | `error` | string or `null` | The throwable's text when rendering failed, or why the kit refused the preview: a name that can't be a folder's, or a `@Preview` that takes a configuration's name and renders with another locale, direction, font scale or night mode. |
 
@@ -144,11 +148,12 @@ result never adds a unit.
   `unchanged` with its golden present. `changed` and `added` fail with a finding; `recorded` is an error.
 - **screenshot, emulator engine** (CI): the same result checks and a whole PNG.
 - **contrast** (the JVM run, in CI and on a developer's machine alike): a result planned by this run, no `error`,
-  `textContrast` an object, `strayPixels` 0, and every entry of `texts` that is not `inactive` at the ratio it needs at
+  `textContrast` an object, `problem` `null`, `strayPixels` 0, and every entry of `texts` that is not `inactive` at the ratio it needs at
   `a11yLevel` (the spec stage's own numbers; large text from 24 sp, or 18.5 sp bold). A text under it is a finding of
-  `android/text-contrast`. A `notVerified` text fails nothing and is named in the unit's advice. `null` and stray pixels
-  are errors. An absent key is `not-run` and asks for `update`; so is a configuration drawn only on the emulator, with
-  that reason. Neither is a pass.
+  `android/text-contrast`. A `notVerified` text fails nothing and is named in the unit's advice, and so is
+  the number `behindDim`. `null`, a `problem` and stray pixels are errors. An absent key is `not-run` and asks for
+  `update`; so is a unit too large to measure (`too-large`) and a configuration drawn only on the emulator, each with
+  its reason. None is a pass.
 - **a11y** (CI, emulator): `a11y` not `null`, `a11yCompleted: true`, `a11yChecksRun > 0`, no `NOT_RUN` entry outside
   the table below (either group, or set aside on an element a scrollable edge cuts), and no failing entry (`ERROR`, or
   `WARNING` at `a11yFailOn: warning`; text contrast on an inactive control is set aside, below). A list holding only `SUPPRESSED` entries is `not-run` (nothing left
@@ -180,7 +185,9 @@ result id tells them apart, so:
   density (at density 1.0 a probe read a 10.98:1 body text as 3.57:1; at the example's 2.75 it passed), and it can only
   warn (`WARNING` 11, 12 or 15, never an `ERROR`), so at `a11yFailOn: error` it fails nothing. Its own "could not be
   done" ids, 9, 10, 14 and 16, fail the unit (16 not on a text a scrollable edge cuts, below). Where the kit measured
-  every text of the unit, the estimate decides nothing and is the unit's advice. The exact checks are the
+  the text of its element, the estimate decides nothing and is the unit's advice: `elementText` is one of
+  `textContrast.elements`, with white space as one space, all the elements that say it were `measured`, and ATF speaks
+  of no more of them. The exact checks are the
   `contrast` unit, which judges the colours each text is drawn with, and the spec stage's token contrast check over the
   pairs declared in `tokens/contrast.json`.
 - Text contrast is not judged on an inactive control: ATF's own rule for a view that is not enabled

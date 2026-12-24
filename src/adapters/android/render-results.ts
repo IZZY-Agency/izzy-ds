@@ -101,28 +101,38 @@ const identity = text.refine(identityText, 'contains NUL or a lone surrogate');
 export const resultFile = (component: string, state: string, matrixKey: string): string =>
   `results/${sha256(`${component}\u0000${state}\u0000${matrixKey}`).slice('sha256:'.length, 'sha256:'.length + 16)}.json`;
 
-/** One piece of text as it was painted. `ratio` is not rounded: the lowest contrast that holds over a quarter of an em. */
+/** The most texts of a unit the kit measures (MAX_RUNS in its TextContrastMeasure.kt): each list below has no more. */
+export const MAX_TEXTS = 2_000;
+/** The longest text of an element that is written whole; the kit cuts a longer one to one character more (MAX_TEXT, RenderModel.kt). */
+export const MAX_TEXT = 200;
+
+/** One piece of text as it was painted. `ratio` is not rounded: the contrast that holds over its weakest patch (text-contrast.ts). */
 export interface MeasuredText {
   text: string;
   element: string;
   window: number; // 1: the preview's own window
   inactive: boolean; // it belongs to a disabled element
-  sizeSp: number; // the declared size, without the user's font scale; never larger than the truth
+  sizeSp: number; // the declared size, not rounded, without the user's font scale; never larger than the truth
   bold: boolean; // 700 or more; false when the weight is unknown
   weightKnown: boolean;
   foreground: string; // #rrggbb, with `background` a pair of the weakest patch
   background: string;
   ratio: number;
-  // the name the text goes by (its test tag, or that of the element accessibility presents as one with it), how many elements
+  // the name the text goes by (its test tag, or that of the nearest element that merges its descendants), how many elements
   // have it and how many texts go by it; null when it has none, absent from a kit older than this (exception-rules.ts)
   elementName?: { name: string; count: number; texts: number } | null | undefined;
 }
 
-/** What the kit measured, and what it could not (`reason`: an id of the kit's NotMeasured). */
+/** What the kit measured, and what it could not (`reason`: an id of the kit's NotMeasured; `text` is '' where its words are not known). */
 export interface TextContrast {
   texts: MeasuredText[];
   notVerified: { text: string; element: string; window: number; reason: string; detail: string }[];
   strayPixels: number; // above 0 a text was measured at a wrong place, so no entry of `texts` can be relied on
+  // the texts the unit's elements say, which is what ATF knows a text by (`elementText`): how many elements say each, and of
+  // how many of them every piece was measured and belongs to no inactive control
+  elements: { text: string; count: number; measured: number }[];
+  behindDim: number; // pieces of text left out because a window above dims them
+  problem: string | null; // why the measurement was not completed, and then nothing else is there; null: it was
 }
 
 export interface AtfResult {
@@ -148,6 +158,9 @@ export interface AtfResult {
   // for an element printed by its resource name: which of the elements of its window with that name it is, from 1, in the
   // tree's own order, failing or not; null for one printed by its class and place; absent from a kit older than this
   elementPlace?: number | null | undefined;
+  // on a TextContrastCheck result, the text of its element (cut as MAX_TEXT says); null on any other, and for an element
+  // without text; absent from a kit older than this
+  elementText?: string | null | undefined;
 }
 /** Roborazzi's verdict for the capture, copied by the kit from its CaptureResult (Roborazzi 1.77.0). */
 export interface RoborazziVerdict {
@@ -203,6 +216,7 @@ export const atfResultSchema = z.strictObject({
   message: z.string(),
   elementName: z.strictObject({ name: z.string(), count: z.number().int().min(0).max(KOTLIN_INT) }).nullable().optional(),
   elementPlace: z.number().int().min(1).max(KOTLIN_INT).nullable().optional(),
+  elementText: z.string().max(MAX_TEXT + 1).nullable().optional(),
 }).refine((a) => {
   // the count of a name covers every element the place is counted among, where the name is the printed one
   const named = a.elementName;
@@ -223,14 +237,20 @@ const runSchema = z.string().regex(RUN_ID);
 const colourSchema = z.string().regex(/^#[0-9a-f]{6}$/);
 const kotlinCount = z.number().int().min(0).max(KOTLIN_INT);
 const windowSchema = z.number().int().min(1);
+const pieceOfText = z.string().max(MAX_TEXT + 1);
+const place = text.max(400);
+const reasonInWords = text.max(2_000);
 const textContrastSchema = z.strictObject({
   texts: z.array(z.strictObject({
-    text, element: text, window: windowSchema, inactive: z.boolean(), sizeSp: z.number().min(0), bold: z.boolean(), weightKnown: z.boolean(),
+    text: pieceOfText.min(1), element: place, window: windowSchema, inactive: z.boolean(), sizeSp: z.number().min(0), bold: z.boolean(), weightKnown: z.boolean(),
     foreground: colourSchema, background: colourSchema, ratio: z.number().min(1).max(21),
     elementName: z.strictObject({ name: z.string(), count: kotlinCount, texts: kotlinCount }).nullable().optional(),
-  })),
-  notVerified: z.array(z.strictObject({ text: z.string(), element: text, window: windowSchema, reason: text, detail: text })),
+  })).max(MAX_TEXTS),
+  notVerified: z.array(z.strictObject({ text: pieceOfText, element: place, window: windowSchema, reason: text.max(100), detail: reasonInWords })).max(MAX_TEXTS),
   strayPixels: z.number().int().min(0),
+  elements: z.array(z.strictObject({ text: pieceOfText.min(1), count: kotlinCount, measured: kotlinCount })).max(MAX_TEXTS),
+  behindDim: kotlinCount,
+  problem: reasonInWords.nullable(),
 });
 
 export const renderUnitResultSchema = z.strictObject({

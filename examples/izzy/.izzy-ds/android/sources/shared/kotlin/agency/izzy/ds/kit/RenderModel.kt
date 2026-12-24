@@ -33,11 +33,11 @@ data class ScreenshotRecord(val path: String, val roborazzi: RoborazziVerdict?)
 
 /**
  * One piece of text as it was painted (a line, or a part of one with its own style): the kit measures, izzy-ds judges.
- * [ratio] is not rounded: the lowest contrast that holds over a patch of the text a quarter of an em wide, and
- * [foreground] and [background] (`#rrggbb`) are a pair of that patch. [window] is 1 for the preview's own window, then 2
+ * [ratio] is not rounded: the contrast that holds over the weakest patch of the text's ink, a quarter of an em of columns
+ * that hold ink over a quarter of the height of an x, and [foreground] and [background] (`#rrggbb`) are a pair of that patch. [window] is 1 for the preview's own window, then 2
  * and on in the order they are drawn, as in [AtfResult.element]. [inactive]: the text belongs to a disabled element.
- * [sizeSp] is the declared size, without the user's font scale, and never larger than the truth. [bold] is false when
- * the weight is unknown ([weightKnown] false: the text's layout is hidden from the semantics). [elementName] is what a
+ * [sizeSp] is the declared size, not rounded, without the user's font scale, and never larger than the truth. [bold] is false when
+ * the weight is unknown ([weightKnown] false: no layout in the semantics says which place in it the piece has). [elementName] is what a
  * spec's exception may call it by ([ElementNames.ofText]), `null` when nothing names it.
  */
 data class MeasuredText(
@@ -54,14 +54,25 @@ data class MeasuredText(
     val elementName: TextName? = null,
 )
 
-/** Text whose contrast could not be measured: [reason] is one of [NotMeasured]'s ids, [detail] says it in words. */
+/** Text whose contrast could not be measured: [reason] is one of [NotMeasured]'s ids, [detail] says it in words. [text] is empty where its words are not known. */
 data class UnmeasuredText(val text: String, val element: String, val window: Int, val reason: String, val detail: String)
+
+/** The [text] that [count] elements of the unit lay out, and how many of them were [measured] whole, each piece of their text, and are not inactive. */
+data class ElementText(val text: String, val count: Int, val measured: Int)
+
+/** The longest text that is written; a longer one is cut to one more, so that izzy-ds can tell (`MAX_TEXT` in `render-results.ts`). */
+const val MAX_TEXT = 200
+
+internal fun cutText(text: String) = text.take(MAX_TEXT + 1)
 
 /**
  * The contrast of a unit's text as drawn. [strayPixels] counts pixels that belong to text but lie where no measured text
- * is: above 0 a text was measured at a wrong place, and nothing in [texts] can be relied on.
+ * is: above 0 a text was measured at a wrong place, and nothing in [texts] can be relied on. [elements]: the texts the
+ * elements say, which is what ATF knows a text by ([AtfResult.elementText]). [behindDim]: how many pieces of text were
+ * left out because a window above dims them: such a window is modal, and what is under it can't be used. [problem] says why
+ * the measurement was not completed, and then there is nothing else; `null` when it was.
  */
-data class TextContrast(val texts: List<MeasuredText>, val notVerified: List<UnmeasuredText>, val strayPixels: Int)
+data class TextContrast(val texts: List<MeasuredText>, val notVerified: List<UnmeasuredText>, val strayPixels: Int, val elements: List<ElementText> = emptyList(), val behindDim: Int = 0, val problem: String? = null)
 
 /** Why a text was not measured. */
 enum class NotMeasured(val id: String) {
@@ -73,8 +84,12 @@ enum class NotMeasured(val id: String) {
     GLYPHS("glyphs"),
     NO_BACKGROUND("no-background"),
     DRAWN_DIFFERENTLY("drawn-differently"),
-    NO_CAPTURE("no-capture"),
-    NOT_DRAWN("not-drawn"),
+    RECORDING("recording"),
+    OWN_LAYER("own-layer"),
+    UNSEEN("unseen"),
+    OWNER("owner"),
+    NO_INK("no-ink"),
+    TOO_LARGE("too-large"),
 }
 
 /**
