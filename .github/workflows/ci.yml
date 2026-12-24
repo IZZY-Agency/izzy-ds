@@ -349,7 +349,7 @@ jobs:
             ~/.m2/repository/org/robolectric
             ~/.cache/izzy-ds/tools
           key: >-
-            cold-android-native-${{ hashFiles(
+            android-native-${{ hashFiles(
             'native/android/**/gradle-wrapper.properties',
             'native/android/**/*.gradle.kts',
             'native/android/**/libs.versions.toml',
@@ -365,40 +365,12 @@ jobs:
             'native/android/kit/src/test/kotlin/agency/izzy/ds/gradle/IzzyDsInstallShapeTest.kt',
             'native/android/kit/src/test/kotlin/agency/izzy/ds/gradle/IzzyDsModesTest.kt',
             'native/android/kit/src/test/kotlin/agency/izzy/ds/gradle/IzzyDsTokensDependencyTest.kt') }}
-          restore-keys: cold-android-native-
+          restore-keys: android-native-
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: .nvmrc
           cache: npm
       # Robolectric's own fetch, while the tests start, is one try (issue #194); first, so that a refusal costs no build
-      - name: temporary probe, what Maven Central answers here, to curl and to Java
-        run: |
-          base=https://repo1.maven.org/maven2/org/robolectric/android-all-instrumented/15-robolectric-13954326-i7/android-all-instrumented-15-robolectric-13954326-i7
-          for file in jar jar.sha512 pom pom.sha512; do
-            echo "== $file"
-            curl -sIL --max-time 30 "$base.$file" | tr -d '\r' | grep -iE '^(HTTP/|location:|server:|retry-after:|content-type:|content-length:|cf-cache-status:|age:)' | sed 's/?.*//' || true
-          done
-          cat > "$RUNNER_TEMP/Probe.java" <<'JAVA'
-          import java.net.*;
-          /** Asks as Robolectric 4.17's MavenArtifactFetcher does: openConnection(), then getInputStream(). Reads one byte. */
-          public class Probe {
-            public static void main(String[] a) {
-              System.out.println("java " + Runtime.version() + ", follows redirects by default: " + HttpURLConnection.getFollowRedirects());
-              for (String address : a) {
-                try {
-                  HttpURLConnection c = (HttpURLConnection) new URI(address).toURL().openConnection();
-                  try (var in = c.getInputStream()) { in.read(); }
-                  System.out.println("HTTP " + c.getResponseCode() + ", " + c.getContentLengthLong() + " bytes, " + c.getContentType() + ", from " + c.getURL().getHost() + " for " + address);
-                  c.disconnect();
-                } catch (Exception e) {
-                  StackTraceElement t = e.getStackTrace()[0];
-                  System.out.println(e.getClass().getName() + ": " + String.valueOf(e.getMessage()).replaceAll("\\?\\S*", "") + " at " + t.getFileName() + ":" + t.getLineNumber() + " for " + address);
-                }
-              }
-            }
-          }
-          JAVA
-          java "$RUNNER_TEMP/Probe.java" "$base.jar" "$base.jar.sha512" "$base.pom" "$base.pom.sha512"
       - run: scripts/fetch-robolectric-runtime.sh
       - run: npm ci
       - run: npm run build
@@ -492,7 +464,7 @@ jobs:
             ~/.m2/repository/org/robolectric
             ~/.cache/izzy-ds/tools
           key: >-
-            cold-android-example-${{ hashFiles(
+            android-example-${{ hashFiles(
             'native/android/**/gradle-wrapper.properties',
             'native/android/**/*.gradle.kts',
             'native/android/**/libs.versions.toml',
@@ -505,40 +477,12 @@ jobs:
             'scripts/fetch-robolectric-runtime.sh',
             'native/android/kit/src/main/kotlin/agency/izzy/ds/gradle/IzzyDsAndroidPlugin.kt',
             'test/adapters/android/install.real.slow.test.ts') }}
-          restore-keys: cold-android-example-
+          restore-keys: android-example-
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: .nvmrc
           cache: npm
       # as in android-native
-      - name: temporary probe, what Maven Central answers here, to curl and to Java
-        run: |
-          base=https://repo1.maven.org/maven2/org/robolectric/android-all-instrumented/15-robolectric-13954326-i7/android-all-instrumented-15-robolectric-13954326-i7
-          for file in jar jar.sha512 pom pom.sha512; do
-            echo "== $file"
-            curl -sIL --max-time 30 "$base.$file" | tr -d '\r' | grep -iE '^(HTTP/|location:|server:|retry-after:|content-type:|content-length:|cf-cache-status:|age:)' | sed 's/?.*//' || true
-          done
-          cat > "$RUNNER_TEMP/Probe.java" <<'JAVA'
-          import java.net.*;
-          /** Asks as Robolectric 4.17's MavenArtifactFetcher does: openConnection(), then getInputStream(). Reads one byte. */
-          public class Probe {
-            public static void main(String[] a) {
-              System.out.println("java " + Runtime.version() + ", follows redirects by default: " + HttpURLConnection.getFollowRedirects());
-              for (String address : a) {
-                try {
-                  HttpURLConnection c = (HttpURLConnection) new URI(address).toURL().openConnection();
-                  try (var in = c.getInputStream()) { in.read(); }
-                  System.out.println("HTTP " + c.getResponseCode() + ", " + c.getContentLengthLong() + " bytes, " + c.getContentType() + ", from " + c.getURL().getHost() + " for " + address);
-                  c.disconnect();
-                } catch (Exception e) {
-                  StackTraceElement t = e.getStackTrace()[0];
-                  System.out.println(e.getClass().getName() + ": " + String.valueOf(e.getMessage()).replaceAll("\\?\\S*", "") + " at " + t.getFileName() + ":" + t.getLineNumber() + " for " + address);
-                }
-              }
-            }
-          }
-          JAVA
-          java "$RUNNER_TEMP/Probe.java" "$base.jar" "$base.jar.sha512" "$base.pom" "$base.pom.sha512"
       - run: scripts/fetch-robolectric-runtime.sh
       - run: npm ci
       - run: npm run build
