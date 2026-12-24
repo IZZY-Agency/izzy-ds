@@ -65,6 +65,10 @@ internal data class Callee(val name: String, val exact: Boolean, val receiver: P
             simpleName == member && (receiver as? Path.Static)?.names(pkg, owner) == true
         }
 
+    /** True when this is the top-level [declaration], as (package, name): bare, imported or written with its package. */
+    fun isTopLevel(declaration: Pair<String, String>): Boolean =
+        (receiver == null || (receiver is Path.Static && receiver.isPackage)) && names(declaration.first, declaration.second)
+
     /** True when this is not an import or qualifier from a package other than one under [prefix]. */
     fun isUnder(prefix: String): Boolean = !exact || name.startsWith(prefix)
 }
@@ -209,6 +213,28 @@ internal class Names(file: KtFile) {
         if (receiver is Path.Static && receiver.isPackage) return Callee("${receiver.name}.$name", true, receiver)
         return imports[name]?.let { Callee(it, true, receiver) } ?: Callee(name, false, receiver)
     }
+
+    /** True when [call] is one of [SHAPE_CONSTRUCTORS], under its own name or an import alias. */
+    fun isShapeConstructor(call: KtCallExpression): Boolean {
+        val callee = callee(call) ?: return false
+        return callee.simpleName in SHAPE_CONSTRUCTORS && callee.isTopLevel(SHAPE_PACKAGE to callee.simpleName)
+    }
+
+    /**
+     * The target value of a Compose `animate*AsState(…)` call (`targetValue =` or the first positional argument),
+     * bare, under an import alias or fully qualified.
+     */
+    fun animationTarget(call: KtCallExpression?): KtExpression? {
+        val callee = call?.let(::callee) ?: return null
+        if (!ANIMATE_AS_STATE.matches(callee.simpleName) || !callee.isUnder("$ANIMATION_PACKAGE.")) return null
+        val arguments = call.valueArguments
+        val argument = arguments.firstOrNull { it.getArgumentName()?.asName?.asString() == TARGET_VALUE }
+            ?: arguments.firstOrNull()?.takeIf { it.getArgumentName() == null }
+        return argument?.getArgumentExpression()
+    }
+
+    /** What the state [call] makes holds, when the call shows it: an animation's target or a remembered result. */
+    fun stateContent(call: KtCallExpression?): KtExpression? = animationTarget(call) ?: rememberedResult(call)
 
     /**
      * True when [call] is Compose's `remember` or `derivedStateOf` (bare, aliased or fully qualified, not on a value):

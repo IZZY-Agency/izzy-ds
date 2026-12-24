@@ -81,10 +81,16 @@ const val MAX_NAME_SEGMENTS = 12
 /** An owner's companion object: `Color.Companion.Red` is `Color.Red`, and `Color.Companion` alone is no value. */
 const val COMPANION = "Companion"
 
-/** Calls whose numeric-literal arguments are raw values: `RoundedCornerShape(50)`, `CornerSize(50)`, `tween(300)`. */
-val LITERAL_ARGUMENT_CALLS = setOf(
+/** Calls whose numeric-literal arguments are raw values: `tween(300)`. */
+val LITERAL_ARGUMENT_CALLS = setOf("tween", "spring", "snap")
+
+/**
+ * Compose's corner shapes and the size of one corner, by the package they are in. Every number an argument can be is a
+ * raw value: `RoundedCornerShape(50)`, `CornerSize(if (large) 50 else 25)`.
+ */
+const val SHAPE_PACKAGE = "androidx.compose.foundation.shape"
+val SHAPE_CONSTRUCTORS = setOf(
     "RoundedCornerShape", "CutCornerShape", "AbsoluteRoundedCornerShape", "AbsoluteCutCornerShape", "CornerSize",
-    "tween", "spring", "snap",
 )
 
 /** The builder call whose lambda sets timings by assignment: `keyframes { durationMillis = 450 }`. */
@@ -153,19 +159,14 @@ const val MODIFIER_PARAMETER = "modifier"
  */
 val VALUE_CALLS = mapOf(
     "PaddingValues" to ("androidx.compose.foundation.layout" to "PaddingValues"),
-    "RoundedCornerShape" to ("androidx.compose.foundation.shape" to "RoundedCornerShape"),
-    "CutCornerShape" to ("androidx.compose.foundation.shape" to "CutCornerShape"),
-    "AbsoluteRoundedCornerShape" to ("androidx.compose.foundation.shape" to "AbsoluteRoundedCornerShape"),
-    "AbsoluteCutCornerShape" to ("androidx.compose.foundation.shape" to "AbsoluteCutCornerShape"),
-    "CornerSize" to ("androidx.compose.foundation.shape" to "CornerSize"),
     "BorderStroke" to ("androidx.compose.foundation" to "BorderStroke"),
-)
+) + SHAPE_CONSTRUCTORS.associateWith { SHAPE_PACKAGE to it }
 
 /**
  * `GenericShape { … }`: a shape drawn by code. Its builder works in pixels from the size it is given, so it is no
  * design value to judge; what is written inside is judged as code is anywhere.
  */
-val GENERIC_SHAPE = "androidx.compose.foundation.shape" to "GenericShape"
+val GENERIC_SHAPE = SHAPE_PACKAGE to "GenericShape"
 
 /** The one value call that takes spacing, and the one named argument. */
 const val PADDING_VALUES = "PaddingValues"

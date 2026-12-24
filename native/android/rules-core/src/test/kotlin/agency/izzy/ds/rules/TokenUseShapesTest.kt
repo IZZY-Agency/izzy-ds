@@ -133,4 +133,68 @@ class TokenUseShapesTest {
         assertEquals(listOf("GenericShape { }"), flagged(shadowed))
         assertEquals(listOf("GenericShape(50)", "GenericShape(::drawTicket)"), flagged(passed))
     }
+
+    @Test
+    fun `an aliased shape constructor's number is reported as the plain one's is`() {
+        // test input
+        val code = """
+            import androidx.compose.foundation.shape.AbsoluteRoundedCornerShape as Rounded
+            import androidx.compose.foundation.shape.RoundedCornerShape as Older
+            import androidx.compose.foundation.shape.CornerSize as Size
+
+            @Composable fun A() {
+                val percent = 40
+                Card(shape = Rounded(50)) {}
+                Card(shape = Older(45)) {}
+                Card(shape = Older(Size(30))) {}
+                Card(shape = Rounded(percent)) {}
+                Card(shape = androidx.compose.foundation.shape.CutCornerShape(20)) {}
+            }
+        """
+
+        assertEquals(listOf("40", "50", "45", "30", "20"), raw(code))
+        assertEquals(emptyList(), flagged(code))
+    }
+
+    @Test
+    fun `every number a corner's argument can be is reported, and nothing else`() {
+        // test input: branches, sums, a remembered value, an animation's target and a val that holds a branch; zero is neutral
+        val code = """
+            @Composable fun A(large: Boolean, size: Size?) {
+                val either = if (large) 11 else 12
+                val held by remember { derivedStateOf { 13 } }
+                Card(shape = AbsoluteRoundedCornerShape(if (large) 50 else 25)) {}
+                Card(shape = RoundedCornerShape(if (large) { 51 } else 0)) {}
+                Card(shape = CutCornerShape(when { large -> 52; else -> 26 })) {}
+                Card(shape = AbsoluteCutCornerShape(topLeft = (20 + 30))) {}
+                Card(shape = CornerSize(size ?: 27)) {}
+                Card(shape = RoundedCornerShape(remember(large) { if (large) 53 else 28 })) {}
+                Card(shape = RoundedCornerShape(either)) {}
+                Card(shape = CutCornerShape(held)) {}
+                Card(shape = CutCornerShape(either)) {}
+                val moving by animateIntAsState(if (large) 14 else 15)
+                Card(shape = RoundedCornerShape(moving)) {}
+                Card(shape = RoundedCornerShape(animateIntAsState(16).value)) {}
+            }
+        """
+
+        assertEquals(
+            listOf("11", "12", "13", "50", "25", "51", "52", "26", "20", "30", "27", "53", "28", "14", "15", "16"),
+            raw(code),
+        )
+        assertEquals(emptyList(), flagged(code))
+    }
+
+    @Test
+    fun `a shape constructor of another library is not read as Compose's`() {
+        // test input: the whole call is the finding where a shape goes
+        val code = """
+            import com.example.shapes.RoundedCornerShape
+
+            @Composable fun A() { Card(shape = RoundedCornerShape(50)) {} }
+        """
+
+        assertEquals(listOf("RoundedCornerShape(50)"), flagged(code))
+        assertEquals(emptyList(), raw(code))
+    }
 }

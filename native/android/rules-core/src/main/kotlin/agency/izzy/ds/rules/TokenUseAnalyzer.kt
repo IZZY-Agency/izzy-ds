@@ -239,7 +239,8 @@ private class TokenJudge(private val file: KtFile, settings: TokenSettings) {
         }
         val holder = argument.parent as? KtValueArgument ?: return false
         val call = (holder.parent as? KtValueArgumentList)?.parent as? KtCallExpression ?: return false
-        return calleeName(call) in LITERAL_ARGUMENT_CALLS && numericAliases.rawNumberAt(holder.getArgumentExpression()) != null
+        val numeric = calleeName(call) in LITERAL_ARGUMENT_CALLS || names.isShapeConstructor(call)
+        return numeric && numericAliases.rawNumberAt(holder.getArgumentExpression()) != null
     }
 
     private fun judgeQualified(value: KtQualifiedExpression, spacing: Boolean, lookup: (String) -> Boolean):
@@ -252,9 +253,7 @@ private class TokenJudge(private val file: KtFile, settings: TokenSettings) {
         val selector = value.selectorExpression
         if (selector is KtNameReferenceExpression && selector.getReferencedName() == STATE_VALUE) {
             // `animateDpAsState(<target>).value`, `remember { derivedStateOf { … } }.value`
-            val call = callOf(unwrap(receiver))
-            animationTarget(call)?.let { return listOf(it to null) }
-            return names.rememberedResult(call)?.let { listOf(it to null) }
+            return names.stateContent(callOf(unwrap(receiver)))?.let { listOf(it to null) }
         }
         val call = selector as? KtCallExpression ?: return null
         val name = calleeName(call) ?: return null
@@ -380,21 +379,14 @@ private class TokenJudge(private val file: KtFile, settings: TokenSettings) {
      * file takes the name.
      */
     private fun isShapeBuilder(call: KtCallExpression, callee: Callee): Boolean =
-        isTopLevel(callee, GENERIC_SHAPE) && call.valueArguments.size == 1 && call.lambdaArguments.size == 1 &&
+        callee.isTopLevel(GENERIC_SHAPE) && call.valueArguments.size == 1 && call.lambdaArguments.size == 1 &&
             declarations[calleeName(call)] == null
 
     private fun isGradient(callee: Callee): Boolean =
         callee.simpleName in BRUSH_GRADIENTS && callee.isMemberOf(BRUSH_OWNER.first, BRUSH_OWNER.second, callee.simpleName)
 
     /** Compose's `SolidColor(…)`: bare, imported (an alias too) or written with its package. */
-    private fun isSolidColor(callee: Callee): Boolean = isTopLevel(callee, SOLID_COLOR)
-
-    /** The top-level [declaration], as (package, name): bare, imported (an alias too) or written with its package. */
-    private fun isTopLevel(callee: Callee, declaration: Pair<String, String>): Boolean {
-        val receiver = callee.receiver
-        return (receiver == null || (receiver is Path.Static && receiver.isPackage)) &&
-            callee.names(declaration.first, declaration.second)
-    }
+    private fun isSolidColor(callee: Callee): Boolean = callee.isTopLevel(SOLID_COLOR)
 
     /**
      * A gradient's colours: the `colors`/`colorStops` argument (named, or the first positional one, or every
@@ -491,7 +483,7 @@ private class TokenJudge(private val file: KtFile, settings: TokenSettings) {
         if (callee.simpleName == SPACED_BY) {
             return SPACED_BY_OWNERS.any { callee.isMemberOf(ARRANGEMENT_PACKAGE, it, SPACED_BY) }
         }
-        return VALUE_CALLS[callee.simpleName]?.let { isTopLevel(callee, it) } == true
+        return VALUE_CALLS[callee.simpleName]?.let(callee::isTopLevel) == true
     }
 
     /** A call on a Material `*Defaults` owner (`ButtonDefaults.buttonColors`, `BD.buttonColors`), or imported from one. */
@@ -528,19 +520,6 @@ private class TokenJudge(private val file: KtFile, settings: TokenSettings) {
         }
         path.forEach { modifierRooted[it] = result }
         return result
-    }
-
-    /**
-     * The target value of a Compose `animate*AsState(…)` call (`targetValue =` or the first positional argument),
-     * bare, under an import alias or fully qualified.
-     */
-    private fun animationTarget(call: KtCallExpression?): KtExpression? {
-        val callee = call?.let(names::callee) ?: return null
-        if (!ANIMATE_AS_STATE.matches(callee.simpleName) || !callee.isUnder("$ANIMATION_PACKAGE.")) return null
-        val arguments = call.valueArguments
-        val argument = arguments.firstOrNull { it.getArgumentName()?.asName?.asString() == TARGET_VALUE }
-            ?: arguments.firstOrNull()?.takeIf { it.getArgumentName() == null }
-        return argument?.getArgumentExpression()
     }
 
     /**
@@ -605,8 +584,7 @@ private class TokenJudge(private val file: KtFile, settings: TokenSettings) {
         if (declaration !is KtProperty || declaration.isVar) return false
         val getter = declaration.getter?.takeIf { !it.hasBlockBody() }?.bodyExpression
         return when {
-            declaration.hasDelegate() -> callOf(unwrap(declaration.delegateExpression))
-                .let { animationTarget(it) ?: names.rememberedResult(it) }
+            declaration.hasDelegate() -> names.stateContent(callOf(unwrap(declaration.delegateExpression)))
                 ?.let { badValues(it, "", spacing, lookup).isEmpty() } == true
             declaration.initializer != null -> badValues(declaration.initializer, "", spacing, lookup).isEmpty()
             getter != null -> badValues(getter, "", spacing, lookup).isEmpty()

@@ -5,11 +5,13 @@ import agency.izzy.ds.rules.psi.firstErrorElement
 import org.jetbrains.kotlin.KtNodeTypes
 import org.jetbrains.kotlin.lexer.KtTokens
 import org.jetbrains.kotlin.psi.KtBinaryExpression
+import org.jetbrains.kotlin.psi.KtBlockExpression
 import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtConstantExpression
 import org.jetbrains.kotlin.psi.KtDotQualifiedExpression
 import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtFile
+import org.jetbrains.kotlin.psi.KtIfExpression
 import org.jetbrains.kotlin.psi.KtImportList
 import org.jetbrains.kotlin.psi.KtLambdaExpression
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
@@ -22,6 +24,7 @@ import org.jetbrains.kotlin.psi.KtQualifiedExpression
 import org.jetbrains.kotlin.psi.KtThisExpression
 import org.jetbrains.kotlin.psi.KtValueArgument
 import org.jetbrains.kotlin.psi.KtValueArgumentList
+import org.jetbrains.kotlin.psi.KtWhenExpression
 
 /**
  * `DsRawValue`: design values written as literals or built from raw parts instead of taken from the registry.
@@ -44,12 +47,16 @@ object RawValueAnalyzer {
         }
 
         val foreignColorImported = foreignColorImported(file)
-        val aliases = NumericAliases(Names(file))
+        val names = Names(file)
+        val aliases = NumericAliases(names)
         val reported = HashSet<PsiElement>()
         // A number reached through an alias is reported at its literal, once however many sites name it.
         val flagNumber = { site: KtExpression ->
             val literal = aliases.rawNumberAt(site)
             if (literal != null && reported.add(literal)) flag(literal)
+        }
+        val flagNumbers = { argument: KtExpression ->
+            aliases.unreadNumbersIn(argument).forEach { if (reported.add(it)) flag(it) }
         }
 
         forEachCodeElement(file) { element ->
@@ -58,7 +65,12 @@ object RawValueAnalyzer {
                     if (isRawUnit(element) || isNamedValue(element, androidColorImported) || isRawFactoryCall(element)) {
                         flag(element)
                     }
-                is KtCallExpression -> rawArguments(element, colors, foreignColorImported, aliases, ::flag, flagNumber)
+                is KtCallExpression ->
+                    if (names.isShapeConstructor(element)) {
+                        element.valueArguments.mapNotNull { it.getArgumentExpression() }.forEach(flagNumbers)
+                    } else {
+                        rawArguments(element, colors, foreignColorImported, aliases, ::flag, flagNumber)
+                    }
                 is KtBinaryExpression -> element.right?.takeIf { isKeyframesTiming(element, aliases) }?.let(flagNumber)
             }
         }
@@ -246,9 +258,12 @@ object RawValueAnalyzer {
     }
 }
 
+/** The binary operators whose operands `DsTokenUse` judges one by one. */
+private val READ_THROUGH = setOf(KtTokens.ELVIS, KtTokens.PLUS, KtTokens.MINUS)
+
 /**
  * Numbers at a numeric site (a literal argument, a `keyframes` timing, a `copy` channel), read through immutable
- * same-file aliases: `val percent = 50; RoundedCornerShape(percent)` is the raw `50`. An alias is a visible `val`
+ * same-file aliases: `val slow = 300; tween(slow)` is the raw `300`. An alias is a visible `val`
  * without a delegate or getter whose initializer is a literal or another alias; zero stays neutral and a `var` or a
  * cycle is no number. Each declaration is followed once per file.
  */
@@ -274,6 +289,51 @@ internal class NumericAliases(private val names: Names) {
             current = unwrapAmount(names.rememberedResult(current) ?: return null)
         }
         return current
+    }
+
+    private val followed = HashSet<KtProperty>()
+
+    /**
+     * Every raw number the shape [argument] can be or adds up from, as written: through the branches, sums, remembered
+     * values and same-file `val`s that `DsTokenUse` reads for a token, so a number it leaves here is never lost. Each
+     * `val` is followed once per file: a later argument that names it gives nothing new.
+     */
+    fun unreadNumbersIn(argument: KtExpression): List<KtExpression> {
+        val found = ArrayList<KtExpression>()
+        val pending = ArrayList<KtExpression?>()
+        pending.add(argument)
+        while (pending.isNotEmpty()) {
+            val written = pending.removeAt(pending.lastIndex)
+            when (val value = unwrap(written)) {
+                is KtIfExpression -> { pending.add(value.then); pending.add(value.`else`) }
+                is KtWhenExpression -> value.entries.forEach { pending.add(it.expression) }
+                is KtBlockExpression -> pending.add(value.statements.lastOrNull())
+                is KtBinaryExpression -> if (value.operationToken in READ_THROUGH) {
+                    pending.add(value.left)
+                    pending.add(value.right)
+                }
+                is KtNameReferenceExpression -> {
+                    val property = names.binding(value.getReferencedName(), value) as? KtProperty
+                    if (property != null && !property.isVar && followed.add(property)) pending.add(contentOf(property))
+                }
+                is KtCallExpression -> pending.add(names.rememberedResult(value))
+                is KtQualifiedExpression -> pending.add(stateRead(value) ?: names.rememberedResult(callOf(value)))
+                else -> if (isRawNumber(value)) found.add(written!!)
+            }
+        }
+        return found
+    }
+
+    /** What a `val` holds: its delegate's state, its expression-bodied getter or its initializer. */
+    private fun contentOf(property: KtProperty): KtExpression? =
+        if (property.hasDelegate()) names.stateContent(callOf(unwrap(property.delegateExpression)))
+        else property.getter?.bodyExpression ?: property.initializer
+
+    /** `animateIntAsState(50).value`, `remember { derivedStateOf { 50 } }.value`: the state's content. */
+    private fun stateRead(value: KtQualifiedExpression): KtExpression? {
+        val selector = value.selectorExpression as? KtNameReferenceExpression ?: return null
+        if (selector.getReferencedName() != STATE_VALUE) return null
+        return names.stateContent(callOf(unwrap(value.receiverExpression)))
     }
 
     private fun literalOf(start: KtNameReferenceExpression): KtExpression? {
