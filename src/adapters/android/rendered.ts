@@ -20,6 +20,7 @@ import { SPEC_NAME } from '../../spec/parse.js';
 import { contrastOnInactive, judgedAtEdge, judgeNotes, notRunAtScrollableEdge, notRunDoesNotApply, notRunNotAvailable } from './atf-not-run.js';
 import { ADDITIONAL_OUTPUT, chooseEmulator, collectEmulatorResults, type EmulatorChoice, type EmulatorRead } from './emulator.js';
 import type { ProcessResult, Runner } from './exec.js';
+import { androidExceptionRules, exceptable } from './exception-rules.js';
 import { gradleLaunch } from './gradle.js';
 import { androidDistDir, type AndroidOptions } from './options.js';
 import {
@@ -306,15 +307,19 @@ function warningAdvice(results: readonly AtfResult[]): { advice?: string } {
   return { advice: `passes with ${total} accessibility warning${total === 1 ? '' : 's'} (${named}), which platforms.android.options.a11yFailOn "error" does not fail on; at "warning" each one is a finding` };
 }
 
-function atfFindings(r: RenderUnitResult, e: Expected, failOn: AndroidOptions['a11yFailOn']): Finding[] {
+function atfFindings(r: RenderUnitResult, e: Expected, failOn: AndroidOptions['a11yFailOn'], cli: string): Finding[] {
   const failing = (a: AtfResult) => a.type === 'ERROR' || (failOn === 'warning' && countedWarning(a));
-  return (r.a11y ?? []).filter(failing).map((a) => ({
-    rule: `android/a11y.${a.check}`,
-    scope: 'android',
-    stage: 'rendered',
-    message: `${e.component}/${e.state} at ${e.config.key}: ${a.check} ${a.type} at ${a.element}: ${a.message}`,
-    render: { component: e.component, state: e.state, config: e.config.config, element: a.element, check: 'a11y' },
-  }));
+  return (r.a11y ?? []).filter(failing).map((a) => {
+    const rule = `android/a11y.${a.check}`;
+    const names = androidExceptionRules(rule).allowed ? { exceptable: exceptable(a, cli) } : {};
+    return {
+      rule,
+      scope: 'android',
+      stage: 'rendered',
+      message: `${e.component}/${e.state} at ${e.config.key}: ${a.check} ${a.type} at ${a.element}: ${a.message}`,
+      render: { component: e.component, state: e.state, config: e.config.config, element: a.element, check: 'a11y', ...names },
+    };
+  });
 }
 
 export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, deps: RenderedDeps): Promise<CheckUnitResult[]> {
@@ -614,6 +619,7 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
 
     // ---- one answer per expected unit ----
     const moduleAbs = path.join(root, record.ok ? record.projectDir : '.');
+    const cli = await cliCommand(root, config.packageDir); // for a finding of an older kit (exceptable)
     const emulatorUnits = new Set<string>(); // the unit ids the emulator side answers
     const answer = async (e: Expected, check: Check): Promise<CheckUnitResult> => {
       const unit = id({ ...e, config: e.config.config }, check);
@@ -752,7 +758,7 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
       if (typeof r === 'string') {
         // what ATF found before the unit failed (its capture did) is still reported, beside the error
         const late = written(emu, 'emulator');
-        const kept = check === 'a11y' && typeof late !== 'string' && asAsked(late) ? atfFindings(late, e, options.a11yFailOn) : [];
+        const kept = check === 'a11y' && typeof late !== 'string' && asAsked(late) ? atfFindings(late, e, options.a11yFailOn, cli) : [];
         return { ...err(r), findings: kept };
       }
       if (check === 'screenshot') {
@@ -763,7 +769,7 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
       }
       // a pass needs ATF's own evidence: it completed on the screen and ran at least one check (R01)
       // where a check could not be done the unit stays an error, and what ATF did find on the screen is still reported
-      const findings = atfFindings(r, e, options.a11yFailOn);
+      const findings = atfFindings(r, e, options.a11yFailOn, cli);
       const gapInAtf = atfGap(r, 'emulator');
       if (r.a11y === null) return { ...err(gapInAtf!), findings };
       // the notes are in the detail whatever the outcome: what a rule set aside is in no other list

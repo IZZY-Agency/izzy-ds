@@ -2,7 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import type { Adapter, AdapterContext, RuleVerdict } from '../../../src/core/adapter.js';
+import type { Adapter, AdapterContext } from '../../../src/core/adapter.js';
 import type { Config } from '../../../src/core/config.js';
 import type { Registry } from '../../../src/core/registry.js';
 import type { CheckScope, Spec } from '../../../src/core/seams.js';
@@ -10,6 +10,7 @@ import type { CheckUnitResult, Tier } from '../../../src/core/types.js';
 import { formatHuman } from '../../../src/check/format.js';
 import { runCheck } from '../../../src/check/run.js';
 import { renderedUnitId } from '../../../src/check/units.js';
+import { androidAdapter } from '../../../src/adapters/android/index.js';
 import { ADDITIONAL_OUTPUT } from '../../../src/adapters/android/emulator.js';
 import type { ProcessResult, Runner } from '../../../src/adapters/android/exec.js';
 import { androidOptionsSchema, androidOutputOptionsSchema, type AndroidOptions } from '../../../src/adapters/android/options.js';
@@ -506,7 +507,7 @@ describe('runAndroidRendered', () => {
           {
             rule: 'android/a11y.TextContrastCheck', scope: 'android', stage: 'rendered',
             message: expect.stringContaining('TextContrastCheck WARNING at ds.button: test input: low contrast'),
-            render: { component: 'Button', state: 'disabled', config: cfg(MATRIX, PR_KEY).config, element: 'ds.button', check: 'a11y' },
+            render: { component: 'Button', state: 'disabled', config: cfg(MATRIX, PR_KEY).config, element: 'ds.button', check: 'a11y', exceptable: { refused: expect.stringContaining('older than this izzy-ds') } },
           },
         ]);
       }
@@ -1770,11 +1771,10 @@ describe('runAndroidRendered', () => {
 // Issue #173. The core turns a `fail` unit whose findings are all excepted into `pass`, so a unit with another reason not
 // to pass must not be a `fail` by its findings alone. Each case goes through runCheck, with a spec's own exception.
 describe('a rendered finding a spec excepts (#173)', () => {
-  const rules = (rule: string): RuleVerdict => (rule.startsWith('android/a11y.') ? { allowed: true } : { allowed: false, why: 'test input' });
   const UNIT = id('Button', 'default', PR_KEY, 'a11y');
   const SHOT = id('Button', 'default', PR_KEY, 'screenshot');
   // test input: one too small target, as ATF reports it
-  const SMALL: AtfResult = { check: 'TouchTargetSizeCheck', type: 'ERROR', id: 3, element: 'ds.button', elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: false, elementFullSize: null, message: 'test input: 30dp x 30dp' };
+  const SMALL: AtfResult = { check: 'TouchTargetSizeCheck', type: 'ERROR', id: 3, element: 'ds.button', elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: false, elementFullSize: null, message: 'test input: 30dp x 30dp', elementName: { name: 'open-link', count: 1 } };
   const UNDONE: AtfResult = { ...SMALL, check: 'TextContrastCheck', type: 'NOT_RUN', id: 9, element: 'class:android.view.View#5', message: 'test input: no capture' };
   const UNREAD: AtfResult = { ...UNDONE, check: 'WindowNotRead', id: 0, element: 'window 2' };
   const units = fullUnits('pr');
@@ -1799,7 +1799,7 @@ describe('a rendered finding a spec excepts (#173)', () => {
       'tokens-dist/registry.json': JSON.stringify(testRegistry(['color.action.primary', 'space.inline.md'])),
       'specs/components/button.md': button.replace(/^fixtures: /m, [...exception, 'fixtures: '].join('\n')),
     });
-    const adapter: Adapter = { ...stubAdapter('android', { run: (stage) => (stage === 'rendered' ? rendered : []) }), renderedExceptionRules: rules };
+    const adapter: Adapter = { ...stubAdapter('android', { run: (stage) => (stage === 'rendered' ? rendered : []) }), renderedExceptionRules: androidAdapter.renderedExceptionRules! };
     const report = await runCheck({ root, tier: 'pr', scope: { all: true }, stages: ['rendered'] }, {
       readOnly: true, builds: true, host: 'linux', env: {}, deps: { adapters: [adapter], coreChecks: [], compat: { izzyDs: '0.0.0', tools: {} } },
     });
@@ -1840,6 +1840,58 @@ describe('a rendered finding a spec excepts (#173)', () => {
     expect(report.evaluation.exitCode).toBe(2);
     expect(report.suppressions.map((f) => f.rule)).toEqual(kept ? ['android/a11y.TouchTargetSizeCheck'] : []);
     expect(/^SUPPRESS android\/a11y\.TouchTargetSizeCheck /m.test(text)).toBe(kept);
+  });
+
+  const RULE = 'android/a11y.TouchTargetSizeCheck';
+  // test input: three too small targets with one label. One has a name of its own, one shares its name, one has none
+  const TWIN: AtfResult = { ...SMALL, element: 'class:android.view.View#6', elementName: { name: 'row', count: 3 } };
+  const NAMELESS: AtfResult = { ...SMALL, element: 'class:android.view.View#7', elementName: null };
+
+  it('covers the one element it names and nothing else; each other finding says why no exception can name it', async () => {
+    const { report, unit, text } = await check(scene({ a11y: [{ ...SMALL, element: 'class:android.view.View#5' }, TWIN, NAMELESS] }), entry(RULE, '[open-link]'));
+    expect(report.suppressions.map((f) => f.render)).toEqual([expect.objectContaining({ element: 'class:android.view.View#5', exceptable: { name: 'open-link' } })]);
+    expect(unit(UNIT)).toMatchObject({ outcome: 'fail' });
+    expect(unit(UNIT).findings.map((f) => f.render?.element)).toEqual(['class:android.view.View#6', 'class:android.view.View#7']);
+    expect(text).toMatch(/^SUPPRESS android\/a11y\.TouchTargetSizeCheck .*an exception names this element open-link/m);
+    expect(text).toMatch(/^FAIL .*View#6.*no exception can name this element: 3 elements of the screen have the name row/m);
+    expect(text).toMatch(/^FAIL .*View#7.*no exception can name this element: it has no test tag/m);
+  });
+
+  it('does not follow a name to another element: a shared name, or one printed by place, covers nothing', async () => {
+    const { report, text } = await check(scene({ a11y: [TWIN, NAMELESS] }), entry(RULE, "[row, 'class:android.view.View#7']"));
+    expect(report.suppressions).toEqual([]);
+    expect(report.findings.filter((f) => f.rule === RULE)).toHaveLength(2);
+    expect(text).toMatch(/^EXCEPT .*class:android\.view\.View#7: it has no test tag/m);
+  });
+
+  it('the result of an older kit has no name to except by; elements: all still covers it', async () => {
+    const { elementName: _, ...old } = SMALL;
+    const named = await check(scene({ a11y: [old] }), entry(RULE, '[ds.button]'));
+    expect(named.report.suppressions).toEqual([]);
+    expect(named.text).toMatch(/^FAIL .*this project's copy of the kit is older than this izzy-ds and reports no test tag; run .* update/m);
+    expect((await check(scene({ a11y: [old] }))).unit(UNIT).outcome).toBe('pass');
+  });
+
+  it("a target izzy-ds judged by its full size at a scrollable edge is ATF's rule, and the same exception covers it", async () => {
+    const cut: AtfResult = { ...SMALL, type: 'NOT_RUN', elementAgainstScrollableEdge: true, elementFullSize: { width: 30, height: 30, cut: true } };
+    const { unit, report } = await check(scene({ a11y: [cut] }), entry(RULE, '[open-link]'));
+    expect(unit(UNIT).outcome).toBe('pass');
+    expect(report.suppressions.map((f) => f.message)).toEqual([expect.stringContaining('full size is 30×30 dp')]);
+  });
+
+  it.each(['android/screenshot-changed', 'android/a11y.ClickableSpanCheck', 'android/a11y.TouchTargetSize'])('an exception for %s is refused with why, and covers nothing', async (rule) => {
+    const changed = { screenshot: { path: `shots/Button/default/${PR_KEY}.png`, roborazzi: robo('changed', 2) } };
+    const { report, text } = await check(scene(undefined, { jvm: { units: having(changed), gallery: galleryOf() } }), entry(rule, 'all'));
+    expect(report.exceptions).toEqual([expect.objectContaining({ status: 'refused' })]);
+    const verdict = androidAdapter.renderedExceptionRules!(rule);
+    expect(text).toContain(verdict.allowed ? 'allowed' : verdict.why);
+    expect(report.suppressions).toEqual([]);
+  });
+
+  // The adapter resolves no dependencies, so nothing of a run comes back later. Results from before this change carry no
+  // `exceptable`, and an exception would match them by their printed name: the day this changes, they need a version.
+  it('no Android rendered result is ever stored', async () => {
+    expect(await androidAdapter.dependencies({} as Parameters<typeof androidAdapter.dependencies>[0], [])).toBeNull();
   });
 
   it('a screenshot that differs beside it still fails, in its own unit', async () => {

@@ -7,6 +7,7 @@ import { indexRegistry } from '../../core/registry.js';
 import { readTextSafe } from '../../core/safe-fs.js';
 import { androidSetupNotes } from './app-needs.js';
 import { detectAndroid } from './detect.js';
+import { androidExceptionRules } from './exception-rules.js';
 import { runProcess } from './exec.js';
 import { androidInstallSteps } from './install.js';
 import { androidOptionsSchema, androidOutputOptionsSchema, type AndroidOptions } from './options.js';
@@ -43,6 +44,7 @@ export const androidAdapter = defineAdapter<AndroidOptions>({
   // a configured javaHome is probed only when the trust store holds it (the source stage's own check); the stages the
   // check runs say which tools it needs (review F9)
   toolVersions: (root, stages) => androidToolVersions(root, { env: process.env, run: runProcess, trusted: trustedByStore(root, process.env) }, stages),
+  renderedExceptionRules: androidExceptionRules,
   run: (ctx, stage) =>
     stage === 'source'
       ? runAndroidSource(ctx, { run: runProcess, env: process.env, rulesJar: (e) => rulesJarPath(e), trusted: trustedByStore(ctx.root, process.env) })

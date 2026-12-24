@@ -1,0 +1,68 @@
+// Which Android rendered rules a spec's rendered-exceptions may cover, and what an exception calls an element (issue #173).
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { ATF_NOT_RUN_TABLE_VERSION } from '../../../src/adapters/android/atf-not-run.js';
+import { exceptable } from '../../../src/adapters/android/exception-rules.js';
+import { androidAdapter } from '../../../src/adapters/android/index.js';
+import type { AtfResult } from '../../../src/adapters/android/render-results.js';
+import { parseVersionCatalog } from '../../../src/adapters/android/versions.js';
+import { atfTsv } from './atf-fixtures.js';
+
+const verdict = (rule: string) => androidAdapter.renderedExceptionRules?.(rule);
+const REFUSED = ['ClickableSpanCheck'];
+
+describe('android renderedExceptionRules', () => {
+  // The kit's own test holds this list equal to the checks of the ATF it runs, and it runs with every JVM run, so a newer
+  // ATF with another check stops there. The check is then refused until someone names it in the table, with why.
+  it('has a verdict on every check of the pinned ATF', () => {
+    const kit = path.join(import.meta.dirname, '../../../native/android/kit');
+    const catalog = parseVersionCatalog(readFileSync(path.join(kit, 'gradle/libs.versions.toml'), 'utf8'));
+    expect(catalog['accessibility-test-framework']).toBe(ATF_NOT_RUN_TABLE_VERSION);
+    const test = readFileSync(path.join(kit, 'sources/test/kotlin/agency/izzy/ds/kit/IzzyDsJvmCapabilityTest.kt'), 'utf8');
+    const checks = [...(/fun jvmAtfHasTheChecksIzzyDsKnows\(\)[\s\S]*?atfChecks\(\)/.exec(test)?.[0] ?? '').matchAll(/"(\w+)"/g)].map((m) => m[1]!);
+    expect(checks).toHaveLength(13);
+    expect(checks).toEqual(expect.arrayContaining([...new Set(atfTsv('box-jvm.tsv').map((a) => a.check))])); // recorded from it
+    for (const check of checks) expect([check, verdict(`android/a11y.${check}`)?.allowed]).toEqual([check, !REFUSED.includes(check)]);
+  });
+
+  it.each([
+    'android/screenshot-changed', 'android/screenshot-missing-golden', // a comparison: record the golden again instead
+    'android/rendered-exception-unmatched', 'web/axe/color-contrast', 'xandroid/a11y.TextContrastCheck',
+    'android/a11y.', 'android/a11y', 'android/a11y-TextContrastCheck', 'android/a11y.TextContrastCheck/x',
+  ])('refuses %s', (rule) => {
+    expect(verdict(rule)).toEqual({ allowed: false, why: "only the accessibility framework's checks, android/a11y.<Check>, can be excepted on android" });
+  });
+
+  it.each(['TextContrastChek', 'textContrastCheck', 'UnexposedTextCheck', 'constructor'])('refuses android/a11y.%s, a check the table does not name', (check) => {
+    expect(verdict(`android/a11y.${check}`)).toEqual({ allowed: false, why: `${check} is not one of the checks izzy-ds knows of the accessibility framework ${ATF_NOT_RUN_TABLE_VERSION}` });
+  });
+
+  it('refuses the check that never judges on the emulator, and a window that could not be read, each with why', () => {
+    expect(verdict('android/a11y.ClickableSpanCheck')).toEqual({ allowed: false, why: "ClickableSpanCheck does not run on the emulator's Android version, so it has nothing to except" });
+    expect(verdict('android/a11y.WindowNotRead')).toEqual({ allowed: false, why: 'WindowNotRead is a window the framework could not read: a check that was not done, not a finding' });
+  });
+});
+
+describe('what an exception calls an Android element', () => {
+  // test input
+  const at = (over: Partial<AtfResult>): AtfResult => ({ check: 'TouchTargetSizeCheck', type: 'ERROR', id: 3, element: 'class:android.view.View#5', elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: false, elementFullSize: null, message: 'test input', ...over });
+  const of = (over: Partial<AtfResult>) => exceptable(at(over), 'npx izzy-ds');
+
+  it.each(['card-link', ' card link ', 'android:id/button1', 'none', 'class:android.view.View#5'])('its own name, exactly, when it is the only one with it: %s', (name) => {
+    expect(of({ elementName: { name, count: 1 } })).toEqual({ name });
+  });
+
+  it.each<[string, Partial<AtfResult>, string]>([
+    ['no name', { elementName: null }, 'it has no test tag; give it a Modifier.testTag that no other element of the screen has'],
+    ['a name of nothing', { elementName: { name: '', count: 1 } }, 'its test tag is only white space; give it one that no other element of the screen has'],
+    ['a name of white space', { elementName: { name: ' \t', count: 1 } }, 'its test tag is only white space; give it one that no other element of the screen has'],
+    ['a shared name', { elementName: { name: 'services.card', count: 12 } }, '12 elements of the screen have the name services.card; give each one a Modifier.testTag of its own'],
+    ['a name only ATF saw', { elementName: { name: 'x', count: 0 } }, "its name was not in the screen's own tree when it was judged"],
+    ['a result of the whole screen', { element: 'none', elementName: null }, 'the check speaks of no one element'],
+    ['the same in another window', { element: 'window 2: none', elementName: null }, 'the check speaks of no one element'],
+    ['a kit from before', {}, "this project's copy of the kit is older than this izzy-ds and reports no test tag; run npx izzy-ds update"],
+  ])('%s: refused, and says what to do', (_what, over, refused) => {
+    expect(of(over)).toEqual({ refused });
+  });
+});
