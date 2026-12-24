@@ -88,7 +88,10 @@ export function formatHuman(report: CheckReport, run: FormatOptions = {}): strin
     const ex = f.suppression?.exception;
     // a spec's rendered exception names itself and its evidence (issue #160): suppressed, never hidden
     const by = ex ? `  (exception ${escapeControls(f.suppression!.marker)}; evidence ${escapeControls(ex.evidence.join(', '))})` : '';
-    lines.push(`${tag('SUPPRESS')}${escapeControls(f.rule)}  ${location(f)}  ${reason ? escapeControls(reason) : '-'}${by}`);
+    // the same words as on a FAIL line: a team that narrows `elements: all` reads the name here
+    const note = exceptionNameNote(f);
+    const named = note === undefined ? '' : `  (${text(escapeControls(note))})`;
+    lines.push(`${tag('SUPPRESS')}${escapeControls(f.rule)}  ${location(f)}  ${reason ? escapeControls(reason) : '-'}${named}${by}`);
   }
   // every rendered exception of the run, with its status: matched, unmatched, not-judged (and why), expired, refused
   const exceptions = report.exceptions ?? [];

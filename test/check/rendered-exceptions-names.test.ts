@@ -113,11 +113,24 @@ describe('in the check', () => {
     expect(text).toMatch(/^EXCEPT .*unmatched: .*; it can't name button:Open: /m);
   });
 
-  it('`elements: all` covers them, and has nothing to say of names', async () => {
+  it('`elements: all` covers them; the EXCEPT line has nothing to say of names, and each SUPPRESS line says the name, or why there is none', async () => {
     const { report, text } = await check('all', [finding('button:Open', NONE), finding('open-link (2)', { name: 'open-link' })]);
     expect(report.suppressions).toHaveLength(2);
     expect(report.evaluation.exitCode).toBe(0);
-    expect(text).not.toMatch(/can't name|can name/);
+    expect(text).not.toMatch(/^EXCEPT .*name/m);
+    // review 2 of #206, finding 7: a team that narrows `all` reads the names here
+    const lines = text.split('\n').filter((l) => l.startsWith('SUPPRESS'));
+    expect(lines).toHaveLength(2);
+    expect(lines.find((l) => l.includes(' open-link (2) '))).toContain('  (an exception names this element open-link)  (exception rendered-exceptions[0] in ');
+    expect(lines.find((l) => l.includes(' button:Open '))).toContain('  (no exception can name this element: test input: it has no name of its own)  (exception rendered-exceptions[0] in ');
+  });
+
+  it('a SUPPRESS line says nothing of names without the field (web, Android), or when the printed name is the one; the note is escaped', async () => {
+    const line = async (f: Finding) => (await check('all', [f])).text.split('\n').find((l) => l.startsWith('SUPPRESS'))!;
+    const plain = await line(finding('open-link'));
+    expect(plain).toMatch(/^SUPPRESS ios\/a11y-contrast  ios Button\/default @izzy,light,ltr,default,en open-link  IZZY \(2026-12-24\): test input  \(exception rendered-exceptions\[0\] in specs\/components\/button\.md; evidence https:\/\/example\.com\/test-input\)$/);
+    expect(await line(finding('open-link', { name: 'open-link' }))).toBe(plain);
+    expect(await line(finding('open-link (2)', { name: 'open\nlink' }))).toContain('  (an exception names this element open\\u{000A}link)  (exception ');
   });
 
   it('a finding served from the rendered cache keeps the field', async () => {
