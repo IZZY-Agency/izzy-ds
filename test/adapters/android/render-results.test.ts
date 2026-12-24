@@ -176,6 +176,39 @@ describe('readRunFolder', () => {
     expect(read.problems.join('\n')).toMatch(/0123456789abcdef\.json.*not valid JSON/);
   });
 
+  it("an element's name and how many have it: read when the kit gives it, absent from an older kit, refused when malformed (#173)", async () => {
+    // test input
+    const read = async (name: object) => {
+      const root = tempDir('izzy-rr-');
+      const a11y = [{ check: 'TouchTargetSizeCheck', type: 'ERROR' as const, id: 3, element: 'ds.button', elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: false, elementFullSize: null, message: 'test input', ...name }];
+      put(root, at(), JSON.stringify(result({ a11y, a11yCompleted: true, a11yChecksRun: 13 })));
+      return [...(await readRunFolder(root, 'run', 'r1', 'jvm')).results.values()][0]?.a11y?.[0];
+    };
+    for (const name of [{ elementName: { name: 'ds.open', count: 2 } }, { elementName: null }, {}]) expect(await read(name)).toEqual(expect.objectContaining(name));
+    expect(await read({})).not.toHaveProperty('elementName');
+    for (const elementName of ['ds.open', { name: 'ds.open' }, { name: 'ds.open', count: -1 }, { name: 'ds.open', count: 1.5 }, { name: 'ds.open', count: 1, x: 1 }]) expect(await read({ elementName })).toBeUndefined();
+    // review 1 of #212, finding 10: the kit's numbers are Kotlin's Int, and a place is counted from 1
+    for (const whole of [{ elementName: { name: 'ds.open', count: 2147483647 } }, { elementPlace: 2147483647 }, { elementPlace: 1 }, { elementPlace: null }]) expect(await read(whole)).toEqual(expect.objectContaining(whole));
+    expect(await read({})).not.toHaveProperty('elementPlace');
+    for (const bad of [{ elementName: { name: 'ds.open', count: 4294967297 } }, { elementPlace: 4294967297 }, { elementPlace: 0 }, { elementPlace: 1.5 }, { elementPlace: '2' }]) expect(await read(bad)).toBeUndefined();
+    // review 2 of #212, finding 5: where the counted name is the printed one, its count covers every place of it
+    const row = (elementPlace: number, over: object = {}) => ({ element: 'row', elementName: { name: 'row', count: 2 }, elementPlace, ...over });
+    expect(await read(row(2))).toEqual(expect.objectContaining(row(2)));
+    for (const bad of [row(3), row(2147483647), row(3, { element: 'window 2: row' })]) expect(await read(bad)).toBeUndefined();
+    // what the unit then says, as its error
+    const root = tempDir('izzy-rr-');
+    put(root, at(), JSON.stringify(result({ a11y: [{ check: 'TouchTargetSizeCheck', type: 'ERROR', id: 3, elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: false, elementFullSize: null, message: 'test input', ...row(3) }], a11yCompleted: true, a11yChecksRun: 13 })));
+    expect([...(await readRunFolder(root, 'run', 'r1', 'jvm')).unitProblems.values()]).toEqual([[
+      expect.stringContaining('not an izzy-ds render result of version 1 (a11y.0.elementPlace: a place larger than the count of elements with that name)'),
+    ]]);
+    // the count of another name says nothing of the place: a tag that is not the resource name the element is printed by
+    const tagged = row(3, { elementName: { name: 'tag', count: 1 } });
+    expect(await read(tagged)).toEqual(expect.objectContaining(tagged));
+    // an overlong name does not lose the finding: no exception can use it (exception-rules.test.ts)
+    const long = { elementName: { name: 'x'.repeat(5000), count: 1 } };
+    expect(await read(long)).toEqual(expect.objectContaining(long));
+  });
+
   it('a file that repeats a member name is not believed, whatever its last value says (review 1, item 4)', async () => {
     // test inputs, raw: JSON.parse keeps the last copy, so each of these would read as a clean file
     const key = unitKey('Button', 'default', 'izzy.dark.ltr.default.en');

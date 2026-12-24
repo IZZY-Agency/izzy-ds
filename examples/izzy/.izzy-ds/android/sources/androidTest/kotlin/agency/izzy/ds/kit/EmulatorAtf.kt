@@ -8,10 +8,11 @@ import java.util.Locale
  * Runs every ATF check over [rootView]'s window on the emulator and returns every result; call it on the main thread.
  * [locale] is the configuration's: a device configuration override reaches the composition only, and leaves both the
  * process's default locale, which ATF reads ([withDefaultLocale]), and the view's own resources as the device has them.
+ * [names] are those of every window of the unit.
  */
-internal fun runEmulatorAtf(rootView: View, locale: Locale): List<AtfResult> {
+internal fun runEmulatorAtf(rootView: View, locale: Locale, names: ElementNames): List<AtfResult> {
     val collected = mutableListOf<AtfResult>()
-    withDefaultLocale(locale) { izzyValidator(collected, ComposeNodes(rootView)).check(rootView) }
+    withDefaultLocale(locale) { izzyValidator(collected, ComposeNodes(rootView), names).check(rootView) }
     return collected
 }
 

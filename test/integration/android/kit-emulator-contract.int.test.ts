@@ -66,6 +66,20 @@ describe.runIf(process.env['IZZY_DS_ANDROID_EMULATOR'] === '1')('the kit emulato
     for (const { a } of cut) expect(a).toMatchObject({ elementAgainstScrollableEdge: true, elementFullSize: { cut: true } });
   });
 
+  // What a spec's exception calls an element (#173): the services screen's list has a test tag of its own, its cards share one
+  it("gives each element's own name with how many elements of the screen have it, also those off the screen", () => {
+    const cards = readFileSync(path.join(EXAMPLE, 'android/app/src/main/kotlin/agency/izzy/ds/example/ui/services/ServiceCatalog.kt'), 'utf8').match(/^\s+ServiceEntry\(/gm)!.length;
+    expect(cards).toBeGreaterThan(1);
+    const names = results.filter((x) => x.component === 'ServicesList').flatMap((x) => (x.a11y ?? []).map((a) => a.elementName));
+    expect(names).not.toContain(undefined); // the kit always writes the key
+    const counts = (name: string) => [...new Set(names.filter((n) => n?.name === name).map((n) => n!.count))];
+    expect({ list: counts('services.list'), cards: counts('services.card') }).toEqual({ list: [1], cards: [cards] });
+  // each card is printed by the tag they share, and says which of them it is
+  const places = results.filter((x) => x.component === 'ServicesList').flatMap((x) => (x.a11y ?? []).filter((a) => a.element === 'services.card').map((a) => a.elementPlace!));
+  expect(places.length).toBeGreaterThan(0);
+  expect(places.filter((p) => !(Number.isInteger(p) && p >= 1 && p <= cards))).toEqual([]);
+  });
+
   it('records an element inside a control that is not enabled as such, and only on the inactive states', () => {
     const inactive = new Set(results.filter((x) => (x.a11y ?? []).some((a) => a.elementOrAncestorNotEnabled)).map((x) => `${x.component}/${x.state}`));
     expect([...inactive].sort()).toEqual(['Button/disabled', 'Button/loading']);
