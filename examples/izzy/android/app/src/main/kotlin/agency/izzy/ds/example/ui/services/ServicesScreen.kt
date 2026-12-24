@@ -12,6 +12,9 @@ import agency.izzy.ds.tokens.DsTypography
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -22,6 +25,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -52,24 +56,29 @@ fun ServicesScreen(modifier: Modifier = Modifier) {
         containerColor = DsColor.surfacePage,
         contentColor = DsColor.textBody,
     ) { bars ->
-        val gutter = Modifier.padding(horizontal = DsSpace.pageGutter)
+        val direction = LocalLayoutDirection.current
+        val room = PaddingValues(
+            start = bars.calculateStartPadding(direction) + DsSpace.pageGutter,
+            top = bars.calculateTopPadding() + DsSpace.stackXl,
+            end = bars.calculateEndPadding(direction) + DsSpace.pageGutter,
+            bottom = bars.calculateBottomPadding() + DsSpace.stackXl,
+        )
         KeepFocusClear(bars, room = DsSpace.stackXs) {
             // Not a lazy list: that composes only what is near the viewport, and where the introduction fills the screen the
             // keyboard would find no link to go to.
             Column(
                 // the bars' insets are inside the scroller, so its content scrolls under them and stops clear of them
-                modifier = Modifier.fillMaxSize().testTag("services.list").verticalScroll(rememberScrollState()).padding(bars),
+                modifier = Modifier.fillMaxSize().testTag("services.list").verticalScroll(rememberScrollState()).padding(room),
                 verticalArrangement = Arrangement.spacedBy(DsSpace.stackMd),
             ) {
                 Text(
                     text = stringResource(R.string.services_heading),
-                    modifier = gutter.padding(top = DsSpace.stackXl).semantics { heading() },
+                    modifier = Modifier.semantics { heading() },
                     color = DsColor.textDefault,
                     style = DsTypography.title,
                 )
                 Text(
                     text = stringResource(R.string.services_intro),
-                    modifier = gutter,
                     color = DsColor.textBody,
                     style = DsTypography.body,
                 )
@@ -83,14 +92,13 @@ fun ServicesScreen(modifier: Modifier = Modifier) {
                             title = stringResource(service.title),
                             subtitle = stringResource(service.subtitle),
                             page = service.page(language),
-                            modifier = gutter.fillMaxWidth().testTag("services.card"),
+                            modifier = Modifier.fillMaxWidth().testTag("services.card"),
                         )
                     }
                 }
                 DsButton(
                     text = stringResource(R.string.cta_book_scoping_call),
                     onClick = { uriHandler.openPage(contactUrl(language)) },
-                    modifier = gutter.padding(bottom = DsSpace.stackXl),
                 )
             }
         }
