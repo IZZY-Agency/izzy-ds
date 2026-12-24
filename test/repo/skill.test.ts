@@ -364,7 +364,12 @@ describe('the skill folder', () => {
     expect(text).toMatch(/In CI, [^.]*`a11yFailOn: warning`, the default,[^.]*fails the unit[^.]*`error`[^.]*passes, and an `ADVICE` line of the unit counts its warnings by check/);
     // the measurement judges, and the estimate only where it did not measure every text (rendered.ts, measured; #167)
     expect(text).toMatch(/the `contrast` unit[^.]* judges it, in CI and on a developer's machine alike/);
-    expect(text).toMatch(/Where the kit measured every text of the unit, that estimate decides nothing and is only told\. Where it did not, the estimate is a warning:/);
+    // the rule stands once in the kit and once here, in the same words
+    const kit = readFileSync(path.join(import.meta.dirname, '../../native/android/kit/sources/test/kotlin/agency/izzy/ds/kit/TextContrastMeasure.kt'), 'utf8').replace(/\n \* /g, ' ');
+    const rule = /A text fails where a patch of it is weak: [^.]+\./.exec(kit)?.[0];
+    expect(rule).toBeDefined();
+    expect(text).toContain(rule!);
+    expect(text).toMatch(/Where the kit measured the text the estimate is about, the estimate decides nothing and is only told\. Where it did not, [^.]*the estimate is a warning:/);
     expect(text).not.toMatch(/in every configuration of the render matrix/);
     expect(text).toMatch(/renders each preview in the configurations of the render matrix that the check's tier selects[^.]*`--tier nightly`/);
   });
