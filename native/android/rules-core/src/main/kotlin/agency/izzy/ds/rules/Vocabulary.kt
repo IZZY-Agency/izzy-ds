@@ -249,6 +249,21 @@ const val TO_DP = "toDp"
 val PIXEL_TYPES = setOf("Int", "kotlin.Int", "Number", "kotlin.Number")
 val ANY_TYPES = setOf("Any", "kotlin.Any")
 
+/**
+ * Functions that hold a `Dp` between others, each with its number of arguments: Compose's extensions on `Dp`, and
+ * Kotlin's on any `Comparable`. (`coerceIn(range)` hides its bounds in one argument, so it is not here.)
+ */
+val DP_CLAMPS = mapOf("coerceAtLeast" to 1, "coerceAtMost" to 1, "coerceIn" to 2)
+val CLAMP_PACKAGES = setOf("androidx.compose.ui.unit", "kotlin.ranges")
+val DP_TYPES = setOf("Dp", "androidx.compose.ui.unit.Dp", "Comparable", "kotlin.Comparable")
+
+/** Top-level functions that pick one `Dp` of two, each with its package; Kotlin's take more than two as well. */
+const val KOTLIN_COMPARISONS = "kotlin.comparisons"
+val DP_PICKS = mapOf(
+    "max" to "androidx.compose.ui.unit", "min" to "androidx.compose.ui.unit",
+    "maxOf" to KOTLIN_COMPARISONS, "minOf" to KOTLIN_COMPARISONS,
+)
+
 /** Compose's functions from one `WindowInsets` to another: some of its sides, or it and a second one. */
 const val ONLY = "only"
 val INSETS_OPERATORS = setOf("add", "union", "exclude")

@@ -102,6 +102,30 @@ internal class Insets(private val names: Names, private val declarations: () -> 
         return names.onlyResult(lambda)?.takeIf(::sumHoldsRead)
     }
 
+    /**
+     * The operands of a clamp or a pick over `Dp`s ([DP_CLAMPS], [DP_PICKS]), each to be judged in its place; null when
+     * [value] is no such call. An operand that is a bare literal is no `Dp`, so the call is not one of these.
+     */
+    fun clampOperands(value: KtExpression?): List<KtExpression?>? {
+        val call = selectedCall(value) ?: return null
+        val callee = names.callee(call) ?: return null
+        val name = callee.simpleName
+        val receiver = (value as? KtQualifiedExpression)?.receiverExpression
+        val clamped = DP_CLAMPS[name]
+        val listed = when {
+            clamped != null -> receiver != null && call.valueArguments.size == clamped && !isShadowed(call, receiver, DP_TYPES) &&
+                CLAMP_PACKAGES.any { callee.names(it, name) }
+            name in DP_PICKS -> declarations()[calleeName(call)] == null && callee.isTopLevel(DP_PICKS.getValue(name) to name) &&
+                (call.valueArguments.size == 2 || (call.valueArguments.size > 2 && DP_PICKS[name] == KOTLIN_COMPARISONS))
+            else -> false
+        }
+        if (!listed || call.valueArguments.any { it.getSpreadElement() != null }) return null
+        val operands = call.valueArguments.map { it.getArgumentExpression() } + listOfNotNull(receiver.takeIf { clamped != null })
+        return operands.takeIf { all ->
+            all.none { unwrap(it).let { term -> term is KtConstantExpression || term is KtLambdaExpression || term is KtStringTemplateExpression } }
+        }
+    }
+
     private fun sumHoldsRead(sum: KtExpression): Boolean {
         val pending = ArrayList<KtExpression?>().apply { add(sum) }
         while (pending.isNotEmpty()) {
@@ -111,6 +135,8 @@ internal class Insets(private val names: Names, private val declarations: () -> 
                 pending.add(term.right)
             } else if (isRead(term)) {
                 return true
+            } else {
+                clampOperands(term)?.let(pending::addAll)
             }
         }
         return false

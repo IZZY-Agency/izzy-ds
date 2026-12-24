@@ -119,39 +119,35 @@ class TokenUseInsetsTest {
         val code = """
             @Composable fun A(bars: PaddingValues, insets: WindowInsets, density: Density) {
                 Box(Modifier.padding(top = bars.calculateTopPadding() + brandGap()))
-                Box(Modifier.padding(top = maxOf(bars.calculateTopPadding(), DsSpace.stackXl)))
                 Box(Modifier.padding(top = with(density) { insets.getTop(this).toDp() + brandGap() }))
                 Box(Modifier.padding(top = with(density) { brandPixels().toDp() }))
                 Box(Modifier.padding(top = with(density) { DsSpace.stackXl.toPx().toDp() }))
-                Box(Modifier.padding(top = bars.calculateTopPadding().coerceAtLeast(DsSpace.stackXl)))
             }
         """
 
         assertEquals(
             listOf(
                 "brandGap()",
-                "maxOf(bars.calculateTopPadding(), DsSpace.stackXl)",
                 "brandGap()",
                 "with(density) { brandPixels().toDp() }",
                 "with(density) { DsSpace.stackXl.toPx().toDp() }",
-                "bars.calculateTopPadding().coerceAtLeast(DsSpace.stackXl)",
             ).map { "Use a registry token for 'top' (found '$it')" },
             TokenUseAnalyzer.analyze(parsed(code), settings).map { it.message },
         )
     }
 
     @Test
-    fun `an inset in anything but a sum is reported as the whole expression, never the inset alone`() {
-        // test input: a product or a maximum is the app's own amount, so it is judged as any other expression is;
+    fun `an inset in a product or an unknown call is reported as the whole expression, never the inset alone`() {
+        // test input: a product or an average is the app's own amount, so it is judged as any other expression is;
         // the literal inside is DsRawValue's as everywhere
         val code = """
             @Composable fun A(bars: PaddingValues) {
                 Box(Modifier.padding(top = bars.calculateTopPadding() * 2))
-                Box(Modifier.padding(top = max(bars.calculateTopPadding(), 8.dp)))
+                Box(Modifier.padding(top = average(bars.calculateTopPadding(), 8.dp)))
             }
         """
 
-        assertEquals(listOf("bars.calculateTopPadding() * 2", "max(bars.calculateTopPadding(), 8.dp)"), flagged(code))
+        assertEquals(listOf("bars.calculateTopPadding() * 2", "average(bars.calculateTopPadding(), 8.dp)"), flagged(code))
         assertEquals(listOf("8.dp"), raw(code))
     }
 

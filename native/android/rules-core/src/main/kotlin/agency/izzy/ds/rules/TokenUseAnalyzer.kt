@@ -202,8 +202,10 @@ private class TokenJudge(private val file: KtFile, settings: TokenSettings) {
 
     /** Null when [value] is not allowed; else what must be allowed for it to be (empty: allowed as it is). */
     private fun judge(value: KtExpression?, spacing: Boolean, lookup: (String) -> Boolean):
-        List<Pair<KtExpression?, String?>>? =
-        when {
+        List<Pair<KtExpression?, String?>>? {
+        // `bars.calculateTopPadding().coerceAtLeast(DsSpace.stackXl)`: each operand in its place.
+        if (spacing) insets.clampOperands(value)?.let { operands -> return operands.map { it to null } }
+        return when {
             value == null -> emptyList()
             value is KtConstantExpression || value is KtStringTemplateExpression || value is KtLambdaExpression ||
                 value is KtThrowExpression || value is KtReturnExpression -> emptyList()
@@ -221,6 +223,7 @@ private class TokenJudge(private val file: KtFile, settings: TokenSettings) {
             value is KtCallExpression -> valueCallArguments(value, spacing)
             else -> null
         }
+    }
 
     /**
      * True when [name] is a whole argument of a numeric site (`RoundedCornerShape(percent)`) and `DsRawValue` traces

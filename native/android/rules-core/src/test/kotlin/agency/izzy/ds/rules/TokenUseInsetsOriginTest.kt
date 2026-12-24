@@ -313,7 +313,7 @@ class TokenUseInsetsOriginTest {
         assertEquals(
             listOf(
                 "WindowInsets.systemBars.add(WindowInsets(top = 24)).asPaddingValues()",
-                "WindowInsets.systemBars.asPaddingValues().calculateTopPadding().coerceAtLeast(brandGap())",
+                "brandGap()",
             ),
             flagged(code),
         )
@@ -412,5 +412,55 @@ class TokenUseInsetsOriginTest {
         }
         assertEquals(listOf("insets.asPaddingValues()"), flagged(sameType))
         assertEquals(listOf("with(d) { insets.getTop(this).toDp() }"), flagged(pixels))
+    }
+
+    @Test
+    fun `accepts a clamp or a pick of two whose every operand is an inset or a token`() {
+        // test input: Compose's functions on Dp (androidx.compose.ui.unit) and Kotlin's on any Comparable
+        val code = """
+            import androidx.compose.ui.unit.max as larger
+            import kotlin.comparisons.minOf
+
+            @Composable fun A(bars: PaddingValues, insets: WindowInsets, density: Density) {
+                val ime = WindowInsets.ime.asPaddingValues().calculateBottomPadding()
+                Box(Modifier.padding(bottom = WindowInsets.ime.asPaddingValues().calculateBottomPadding().coerceAtLeast(DsSpace.stackXl)))
+                Box(Modifier.padding(bottom = DsSpace.stackXl.coerceAtMost(ime) + DsSpace.stackXl))
+                Box(Modifier.padding(top = bars.calculateTopPadding().coerceIn(DsSpace.stackXl, ime)))
+                Box(Modifier.padding(top = larger(bars.calculateTopPadding(), DsSpace.stackXl), bottom = min(ime, DsSpace.stackXl)))
+                Box(Modifier.padding(top = maxOf(bars.calculateTopPadding(), DsSpace.stackXl, ime), bottom = minOf(ime, DsSpace.stackXl)))
+                Box(Modifier.padding(top = with(density) { insets.getTop(this).toDp().coerceAtLeast(DsSpace.stackXl) }))
+            }
+        """
+
+        assertEquals(emptyList(), flagged(code))
+    }
+
+    @Test
+    fun `an operand of a clamp that is no inset and no token is the finding`() {
+        // test input: DsRawValue has the `8.dp`; a number that is no Dp, or a function of another library or the file, is no clamp
+        val code = """
+            import kotlin.math.max
+
+            fun Dp.coerceAtMost(limit: Dp): Dp = brandGap()
+            fun a(bars: PaddingValues) = Modifier.padding(bars.calculateTopPadding().coerceAtLeast(brandGap()))
+            fun b(bars: PaddingValues) = Modifier.padding(maxOf(bars.calculateTopPadding(), 8.dp))
+            fun c(bars: PaddingValues) = Modifier.padding(bars.calculateTopPadding().coerceAtLeast(24))
+            fun d(bars: PaddingValues) = Modifier.padding(max(bars.calculateTopPadding(), DsSpace.stackXl))
+            fun e(bars: PaddingValues) = Modifier.padding(bars.calculateTopPadding().coerceAtMost(DsSpace.stackXl))
+            fun f(bars: PaddingValues) = Modifier.padding(bars.calculateTopPadding().coerceIn(range))
+            fun g(bars: PaddingValues) = Modifier.shadow(maxOf(bars.calculateTopPadding(), DsSpace.stackXl))
+        """
+
+        assertEquals(
+            listOf(
+                "brandGap()",
+                "bars.calculateTopPadding().coerceAtLeast(24)",
+                "max(bars.calculateTopPadding(), DsSpace.stackXl)",
+                "bars.calculateTopPadding().coerceAtMost(DsSpace.stackXl)",
+                "bars.calculateTopPadding().coerceIn(range)",
+                "maxOf(bars.calculateTopPadding(), DsSpace.stackXl)",
+            ),
+            flagged(code),
+        )
     }
 }
