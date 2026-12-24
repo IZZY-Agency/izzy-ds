@@ -23,12 +23,12 @@ const git = (root: string, args: string[]) => execFileSync('git', ['-c', 'core.e
 // ---- a universal binary's headers (test input: headers and signature block only, no code) ----
 const X86_64 = { cpu: 0x01000007, sub: 3 };
 const ARM64 = { cpu: 0x0100000c, sub: 0 };
-interface Slice { cpu: number; sub: number; signed?: boolean; own?: { cpu: number; sub: number }; magic?: number; filetype?: number; signature?: Partial<{ offset: number; size: number; magic: number; length: number; count: number; at: number; blob: number }>; commandBytes?: number }
+interface Slice { cpu: number; sub: number; signed?: boolean; own?: { cpu: number; sub: number }; magic?: number; filetype?: number; signature?: Partial<{ offset: number; size: number; magic: number; length: number; count: number; at: number; blob: number }>; commands?: number; commandBytes?: number }
 /** One architecture's Mach-O file: the 64-bit header, one LC_UUID, and with `signed` an LC_CODE_SIGNATURE and its block. */
 function thin(s: Slice): Buffer {
   const b = Buffer.alloc(512);
   const own = s.own ?? s;
-  const commands = s.signed ? 2 : 1;
+  const commands = s.commands ?? (s.signed ? 2 : 1);
   [s.magic ?? 0xfeedfacf, own.cpu, own.sub, s.filetype ?? 2, commands, s.commandBytes ?? 24 + (s.signed ? 16 : 0), 0, 0].forEach((v, i) => b.writeUInt32LE(v, i * 4));
   b.writeUInt32LE(0x1b, 32); // LC_UUID
   b.writeUInt32LE(24, 36);
@@ -138,6 +138,9 @@ describe.skipIf(process.platform === 'win32')('scripts/build-native-ios.sh --che
     ['a half that does not keep its alignment', setChecker(universal([X86_64, SIGNED], { rows: [{}, { align: 14 }] })), 'the arm64 half does not keep its alignment'],
     ['commands that end before the signature command', setChecker(universal([X86_64, { ...SIGNED, commandBytes: 24 }])), 'the arm64 half has no signature'],
     ['commands that reach past the half', setChecker(universal([X86_64, { ...SIGNED, commandBytes: 4096 }])), 'the arm64 half has no signature'],
+    // the signature command itself is whole and valid in these two
+    ['a signature followed by a declared command that is not there', setChecker(universal([X86_64, { ...SIGNED, commands: 3 }])), 'the arm64 half has no signature'],
+    ['commands that do not fill the size declared for them', setChecker(universal([X86_64, { ...SIGNED, commandBytes: 48 }])), 'the arm64 half has no signature'],
     ['a signature block that starts inside the commands', setChecker(universal([X86_64, { ...SIGNED, signature: { offset: 40 } }])), 'the arm64 half has no signature'],
     ['a signature block of eight bytes', setChecker(universal([X86_64, { ...SIGNED, signature: { size: 8 } }])), 'the arm64 half has no signature'],
     ['a signature longer than its block', setChecker(universal([X86_64, { ...SIGNED, signature: { length: 65 } }])), 'the arm64 half has no signature'],

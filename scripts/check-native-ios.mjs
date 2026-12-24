@@ -69,6 +69,8 @@ function hasSignature(half) {
   const end = HEADER_SIZE + half.readUInt32LE(20); // sizeofcmds: the commands stop there, whatever their number says
   if (end > half.length) return false;
   let at = HEADER_SIZE;
+  let signed = false;
+  // every declared command is walked, also past the signature's: each must be there, and together they are sizeofcmds
   for (let i = 0; i < commands; i++) {
     if (at + 8 > end) return false;
     const size = half.readUInt32LE(at + 4);
@@ -77,11 +79,12 @@ function hasSignature(half) {
       if (size < 16) return false;
       const offset = half.readUInt32LE(at + 8);
       const length = half.readUInt32LE(at + 12);
-      return offset >= end && offset + length <= half.length && isSignature(half.subarray(offset, offset + length));
+      if (offset < end || offset + length > half.length || !isSignature(half.subarray(offset, offset + length))) return false;
+      signed = true;
     }
     at += size;
   }
-  return false;
+  return signed && at === end;
 }
 
 /** What is wrong with the checker's own headers. */
