@@ -62,7 +62,9 @@ class IzzyDsGalleryA11yTest(@Suppress("unused") private val name: String, privat
             show { seen ->
                 pseudo = seen.pseudoApplied
                 a11y = compose.runOnUiThread {
-                    runAtfInWindows(seen.view.rootView, windowRoots()) { runEmulatorAtf(it, localeOf(unit.config.qualifier)) }
+                    val windows = windowRoots()
+                    val names = ElementNames(listOf(seen.view.rootView) + windows)
+                    runAtfInWindows(seen.view.rootView, windows) { runEmulatorAtf(it, localeOf(unit.config.qualifier), names) }
                 }
                 if (unit.config.screenshotEngine == "emulator") shot = capture()
             }

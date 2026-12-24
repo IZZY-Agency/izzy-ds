@@ -164,6 +164,19 @@ describe('readRunFolder', () => {
     expect(read.problems.join('\n')).toMatch(/0123456789abcdef\.json.*not valid JSON/);
   });
 
+  it("an element's name and how many have it: read when the kit gives it, absent from an older kit, refused when malformed (#173)", async () => {
+    // test input
+    const read = async (name: object) => {
+      const root = tempDir('izzy-rr-');
+      const a11y = [{ check: 'TouchTargetSizeCheck', type: 'ERROR' as const, id: 3, element: 'ds.button', elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: false, elementFullSize: null, message: 'test input', ...name }];
+      put(root, at(), JSON.stringify(result({ a11y, a11yCompleted: true, a11yChecksRun: 13 })));
+      return [...(await readRunFolder(root, 'run', 'r1', 'jvm')).results.values()][0]?.a11y?.[0];
+    };
+    for (const name of [{ elementName: { name: 'ds.open', count: 2 } }, { elementName: null }, {}]) expect(await read(name)).toEqual(expect.objectContaining(name));
+    expect(await read({})).not.toHaveProperty('elementName');
+    for (const elementName of ['ds.open', { name: 'ds.open' }, { name: 'ds.open', count: -1 }, { name: 'ds.open', count: 1.5 }, { name: 'ds.open', count: 1, x: 1 }]) expect(await read({ elementName })).toBeUndefined();
+  });
+
   it('a file that repeats a member name is not believed, whatever its last value says (review 1, item 4)', async () => {
     // test inputs, raw: JSON.parse keeps the last copy, so each of these would read as a clean file
     const key = unitKey('Button', 'default', 'izzy.dark.ltr.default.en');

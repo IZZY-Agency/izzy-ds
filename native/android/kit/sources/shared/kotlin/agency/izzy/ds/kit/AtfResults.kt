@@ -12,7 +12,8 @@ import java.util.Locale
  * `RESULT_ID_…` constants), [element] the element's [elementId], [elementOrAncestorNotEnabled] whether that element or
  * an ancestor of it in ATF's hierarchy is not enabled ([notEnabledInHierarchy]), [elementAgainstScrollableEdge] ATF's own
  * `isAgainstScrollableEdge` of the element (a scrollable container's edge may cut it), [elementFullSize] the element's
- * uncut size when exactly one Compose node matches it ([ComposeNodes.fullSize]), and [message] ATF's English message.
+ * uncut size when exactly one Compose node matches it ([ComposeNodes.fullSize]), [message] ATF's English message, and
+ * [elementName] the name of the element's own and how many elements have it ([ElementNames]), `null` when it has none.
  * The id is what tells a `NOT_RUN` that only says "does not apply to this element" from one that says "could not be
  * done"; izzy-ds's judge reads it (`src/adapters/android/atf-not-run.ts`), and reads [elementOrAncestorNotEnabled] to
  * leave text contrast unjudged on an inactive control, and [elementAgainstScrollableEdge] with [elementFullSize] to judge a
@@ -28,6 +29,7 @@ data class AtfResult(
     val elementAgainstScrollableEdge: Boolean,
     val elementFullSize: FullSize?,
     val message: String,
+    val elementName: ElementName? = null,
 )
 
 /**
@@ -37,13 +39,16 @@ data class AtfResult(
 fun elementId(e: ViewHierarchyElement, index: Int): String = e.resourceName ?: "class:${e.className}#$index"
 
 /**
- * How many ATF checks a run over a screen evaluates: the checks of the LATEST preset, which `AccessibilityValidator()`
- * uses on both engines (13 in ATF 4.1.1). A result's `a11yChecksRun`. Called by reflection: the method returns a Guava set,
+ * The ATF checks a run over a screen evaluates, by class name, sorted: those of the LATEST preset, which
+ * `AccessibilityValidator()` uses on both engines (13 in ATF 4.1.1). Called by reflection: the method returns a Guava set,
  * and ATF gives Guava at run time only, so on an app's instrumented-test classpath its type can't be named.
  */
-fun atfChecksRun(): Int = AccessibilityCheckPreset::class.java
+fun atfChecks(): List<String> = AccessibilityCheckPreset::class.java
     .getMethod("getAccessibilityHierarchyChecksForPreset", AccessibilityCheckPreset::class.java)
-    .invoke(null, AccessibilityCheckPreset.LATEST).let { (it as Collection<*>).size }
+    .invoke(null, AccessibilityCheckPreset.LATEST).let { set -> (set as Collection<*>).map { it!!.javaClass.simpleName }.sorted() }
+
+/** How many they are: a result's `a11yChecksRun`. */
+fun atfChecksRun(): Int = atfChecks().size
 
 /**
  * Whether [e] or an ancestor of it is not enabled in ATF's hierarchy. Compose puts "not enabled" on a control's node and
@@ -55,10 +60,10 @@ fun notEnabledInHierarchy(e: ViewHierarchyElement?): Boolean =
     generateSequence(e) { it.parentView }.any { !it.isEnabled }
 
 /**
- * This result as an [AtfResult], with its element's full size from [nodes]; a result ATF ties to no element (a check that
+ * This result as an [AtfResult], with its element's full size from [nodes] and its name from [names]; a result ATF ties to no element (a check that
  * did not run) names `none`.
  */
-fun AccessibilityViewCheckResult.toAtfResult(nodes: ComposeNodes?): AtfResult {
+fun AccessibilityViewCheckResult.toAtfResult(nodes: ComposeNodes?, names: ElementNames?): AtfResult {
     // Typed explicitly: ATF annotates the getter with checker-qual's @Nullable, which is not on an app's classpath.
     val e: ViewHierarchyElement? = element
     return AtfResult(
@@ -70,5 +75,6 @@ fun AccessibilityViewCheckResult.toAtfResult(nodes: ComposeNodes?): AtfResult {
         elementAgainstScrollableEdge = e?.isAgainstScrollableEdge ?: false,
         elementFullSize = if (e == null) null else nodes?.fullSize(e),
         message = getMessage(Locale.ENGLISH).toString(),
+        elementName = if (e == null) null else names?.of(e),
     )
 }

@@ -6,14 +6,15 @@ import com.google.android.apps.common.testing.accessibility.framework.integratio
 /**
  * The validator every run of ATF uses, on both engines: checks from the root view, never throws for a result, and hands
  * every result (`ERROR`, `WARNING`, `INFO` and the rest) to [collector] through its listener. [nodes] are the Compose nodes
- * of the view it checks, for the elements' full sizes; without them no size is recorded.
+ * of the view it checks, for the elements' full sizes, and [names] the names of the unit's windows; without them no size
+ * and no name is recorded.
  */
-fun izzyValidator(collector: MutableList<AtfResult>, nodes: ComposeNodes? = null): AccessibilityValidator =
+fun izzyValidator(collector: MutableList<AtfResult>, nodes: ComposeNodes? = null, names: ElementNames? = null): AccessibilityValidator =
     AccessibilityValidator()
         .setRunChecksFromRootView(true)
         .setThrowExceptionFor(null)
         .addCheckListener(
-            AccessibilityValidator.AccessibilityCheckListener { _, results -> results.mapTo(collector) { it.toAtfResult(nodes) } },
+            AccessibilityValidator.AccessibilityCheckListener { _, results -> results.mapTo(collector) { it.toAtfResult(nodes, names) } },
         )
 
 /** The check a window ATF could not read is recorded under, as a `NOT_RUN`; izzy-ds's judge reads it (`rendered.ts`). */

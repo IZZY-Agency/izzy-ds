@@ -312,6 +312,17 @@ class IzzyDsGalleryTest : KitFixtureTest() {
         assertTrue("the golden is as it was", before.contentEquals(golden.readBytes()))
     }
 
+    /** The name a spec's exception may call a finding's element by, with how many elements of all the unit's windows have it (#173). */
+    @Test
+    fun aFindingSaysItsElementsOwnNameAndHowManyElementsHaveIt() {
+        val text = compare(unitsApp("gallery-names"), "n1", "-Pizzyds.components=fixture-names").getValue("fixture-names/default/izzy.light.ltr.default.en")
+        assertTrue(text, "\"a11yCompleted\":true" in text && "\"error\":null" in text)
+        val small = Regex("\\{\"check\":\"TouchTargetSizeCheck\",\"type\":\"ERROR\",[^\\n]*?\"elementName\":(null|\\{\"name\":\"([^\"]*)\",\"count\":(\\d+)\\})\\}")
+        val names = small.findAll(text).map { m -> if (m.groupValues[1] == "null") "none" else "${m.groupValues[2]} ${m.groupValues[3]}" }.toList()
+        println("izzy-ds names: $names")
+        assertEquals(text, listOf("alone 1", "android:id/button1 1", "in-both-windows 2", "in-both-windows 2", "in-the-dialog 1", "none", "one-off-the-screen 2"), names.sorted())
+    }
+
     /**
      * Roborazzi's picture shows every window a preview opens, so the accessibility run covers them too: the dialog and
      * the popup each hold a 30 dp target, and the content under them has no finding. An element of another window says so,

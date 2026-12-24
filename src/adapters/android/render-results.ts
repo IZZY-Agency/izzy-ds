@@ -118,6 +118,9 @@ export interface AtfResult {
   // screen; null when not exactly one Compose node matches ATF's element
   elementFullSize: { width: number; height: number; cut: boolean } | null;
   message: string;
+  // the element's own name (its test tag, or a View's resource name) and how many elements of the unit's windows have it;
+  // null when it has none, absent from a kit older than this (exception-rules.ts, exceptable)
+  elementName?: { name: string; count: number } | null | undefined;
 }
 /** Roborazzi's verdict for the capture, copied by the kit from its CaptureResult (Roborazzi 1.77.0). */
 export interface RoborazziVerdict {
@@ -166,6 +169,7 @@ export const atfResultSchema = z.strictObject({
   elementAgainstScrollableEdge: z.boolean(),
   elementFullSize: z.strictObject({ width: z.number().int().min(0), height: z.number().int().min(0), cut: z.boolean() }).nullable(),
   message: z.string(),
+  elementName: z.strictObject({ name: z.string(), count: z.number().int().min(0) }).nullable().optional(),
 }) satisfies z.ZodType<AtfResult>;
 
 const verdictSchema = z.strictObject({

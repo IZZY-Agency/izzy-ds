@@ -21,15 +21,16 @@ private const val ROBOLECTRIC_FINGERPRINT = "robolectric"
  * box gives the `ERROR` ("This item's size is 30dp x 30dp…") that [IzzyDsJvmCapabilityTest.jvmAtf] asserts.
  *
  * Robolectric's qualifiers leave the JVM's default locale as the machine has it, and ATF reads that one: the checks run
- * with the locale of [rootView]'s resources as the default ([withDefaultLocale]).
+ * with the locale of [rootView]'s resources as the default ([withDefaultLocale]). [names] are those of every window of the
+ * unit.
  */
-fun runJvmAtf(rootView: View): List<AtfResult> {
+fun runJvmAtf(rootView: View, names: ElementNames = ElementNames(listOf(rootView))): List<AtfResult> {
     val collected = mutableListOf<AtfResult>()
     val prior = Build.FINGERPRINT
     try {
         if (prior == ROBOLECTRIC_FINGERPRINT) ShadowBuild.setFingerprint("roborazzi")
         withDefaultLocale(rootView.resources.configuration.locales[0]) {
-            izzyValidator(collected, ComposeNodes(rootView)).check(rootView)
+            izzyValidator(collected, ComposeNodes(rootView), names).check(rootView)
         }
     } finally {
         if (prior == ROBOLECTRIC_FINGERPRINT) ShadowBuild.setFingerprint(prior)
@@ -38,4 +39,7 @@ fun runJvmAtf(rootView: View): List<AtfResult> {
 }
 
 /** [runAtfInWindows] with [runJvmAtf]: every window of a preview in a JVM run. */
-internal fun runJvmAtfInWindows(root: View, windows: List<View>): WindowsAtf = runAtfInWindows(root, windows, ::runJvmAtf)
+internal fun runJvmAtfInWindows(root: View, windows: List<View>): WindowsAtf {
+    val names = ElementNames(listOf(root) + windows)
+    return runAtfInWindows(root, windows) { runJvmAtf(it, names) }
+}
