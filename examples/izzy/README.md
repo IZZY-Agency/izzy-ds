@@ -64,7 +64,8 @@ Then run izzy-ds from `examples/izzy`, for example `npx --prefix web izzy-ds che
 
 `platforms.ios.options.timeouts` in `.izzy-ds/config.json` limits the iOS check. The iOS workflow's `timeout-minutes` is
 made of them: longer than all the check's own deadlines together, so that a check that is too slow ends itself, with a
-report, before GitHub ends the job. `testMinutes` (40) is one and a half times a measured nightly run.
+report, before GitHub ends the job. A run that outlasts the job all the same (with String Catalogs added since the
+workflow was written, say) is cancelled by GitHub and leaves no report (#195). `testMinutes` (40) is one and a half times a measured nightly run.
 `buildMinutes` (10) is a floor, not a measurement: a cold build took about a minute on a Mac, and a hosted runner is
 slower.
 

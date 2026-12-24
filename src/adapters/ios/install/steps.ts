@@ -17,9 +17,10 @@ import type { InstallContext, PlanStep } from '../../../core/seams.js';
 import { upsertBlock } from '../../../lifecycle/plan/blocks.js';
 import type { IosDeps } from '../deps.js';
 import { DEFAULT_TEST_KIT, iosOptionsSchema, operand, type IosOptions } from '../options.js';
+import { NEVER_SOURCE_DIRS } from '../source/files.js';
 import { MAX_SWIFT_BYTES } from '../source/inputs.js';
 import { swiftlintConfigYaml, swiftlintSeverity } from '../source/swiftlint-config.js';
-import { catalogNext } from '../catalog/gate.js';
+import { catalogFiles, catalogNext } from '../catalog/gate.js';
 import { IosToolError, resolveDeveloperDir } from '../toolchain.js';
 import { iosDistDir, resolveIosBrand, tokensPackageDir } from '../tokens/meta.js';
 import { BY_HAND, entryEdit, refuseLinks } from './entry.js';
@@ -28,7 +29,7 @@ import { yours, type RefusedOption } from '../../../core/option-refusal.js';
 import { declaresRegistry, REGISTRY } from './registry.js';
 import { debugSettings, groupPaths, idList, integrateXcodeProject, iosAppTargets, manualStepsUnread, readPbx, resolveAppTarget, str, syncedMembership, type Pbx } from './pbxproj.js';
 import type { PlistDict } from './plist.js';
-import { galleryStatesSwift, IOS_WORKFLOW_PATH, iosWorkflowYaml, projectSwiftlintYaml, TOOLS_PACKAGE_DIR, toolsPackageSwift } from './templates.js';
+import { galleryStatesSwift, IOS_WORKFLOW_PATH, iosWorkflowYaml, projectSwiftlintYaml, TOOLS_PACKAGE_DIR, toolsPackageSwift, type CheckedFiles } from './templates.js';
 
 const OPT = 'platforms.ios.options';
 const MAX_PBXPROJ_BYTES = 64 * 1024 * 1024; // as the String Catalog gate reads a project file (catalog/gate.ts)
@@ -464,6 +465,12 @@ export async function iosInstallSteps(ctx: InstallContext, deps: IosDeps): Promi
   return steps.filter((s) => 'path' in s && wanted.has(s.path));
 }
 
+/** What the check will find to launch a tool for, as its gate and its source stage look for it: the job's limit counts it. */
+export async function checkedFiles(root: string, globs: { source: string[]; generated: string[]; translations: string[] }): Promise<CheckedFiles> {
+  const sources = await expandRepoGlobs(root, globs.source, globs.generated, { skipNames: NEVER_SOURCE_DIRS });
+  return { catalogs: (await catalogFiles(root, globs.translations)).length, swiftFiles: sources.filter((f) => f.endsWith('.swift')).length };
+}
+
 async function allSteps(ctx: InstallContext, deps: IosDeps): Promise<PlanStep[]> {
   const { root, config } = ctx;
   const current = config.platforms.ios;
@@ -548,7 +555,9 @@ async function allSteps(ctx: InstallContext, deps: IosDeps): Promise<PlanStep[]>
   const entry = await entryEdit(root, options, [derived.entryFile], deps);
   if (entry !== null) steps.push(entry);
   // 8. the CI workflow
-  createKit(IOS_WORKFLOW_PATH, iosWorkflowYaml(ctx.packageManager, config.packageDir, options));
+  const globs = (k: 'source' | 'generated' | 'translations') => ((current?.[k] ?? []).length > 0 ? current![k]! : derived.patch[k] ?? []);
+  const files = await checkedFiles(root, { source: globs('source'), generated: globs('generated'), translations: globs('translations') });
+  createKit(IOS_WORKFLOW_PATH, iosWorkflowYaml(ctx.packageManager, config.packageDir, options, files));
   // 9. the ignore rules: SwiftPM's build folders (.izzy-ds/cache/ is already ignored by the kit's own block)
   const ignore = (await disk('.gitignore')) ?? '';
   const block = `${TOOLS_PACKAGE_DIR}/.build/\n${options.testKit}/.build/\n`;

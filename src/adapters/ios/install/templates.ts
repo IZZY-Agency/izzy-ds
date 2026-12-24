@@ -10,7 +10,7 @@ import type { IosOptions } from '../options.js';
 import { IosInstallError } from './error.js';
 import { FAILED_SNAPSHOTS_DIR, STAGE_TOOLS_MINUTES } from '../rendered/run-rendered.js';
 import { SOURCE_TOOL_TIMEOUT_MS } from '../source/checker.js';
-import { SWIFTLINT_VERSION } from '../source/swiftlint.js';
+import { SWIFTLINT_CHUNK, SWIFTLINT_VERSION } from '../source/swiftlint.js';
 import { IZZY_SWIFTLINT_RULES } from '../source/swiftlint-config.js';
 import { PINNED_DEVELOPER_DIR } from '../toolchain.js';
 
@@ -147,8 +147,11 @@ const UPLOAD_STEP = {
 // others leave of the setup's minutes.
 const SETUP_MINUTES = 15;
 const STEP_MINUTES = { checkout: 2, node: 1, corepack: 1, tools: 3, catalog: 3 };
-// The checker runs for the specs and for the sources, SwiftLint once for each 200 files (two such runs are counted).
-const SOURCE_TOOLS_MINUTES = 4 * (SOURCE_TOOL_TIMEOUT_MS / 60_000);
+/** The files here that the check launches something for, counted when the workflow is written. */
+export interface CheckedFiles {
+  catalogs: number; // the String Catalogs the translations globs name: the gate syncs each one that a build compiles
+  swiftFiles: number; // the sources: SwiftLint runs once for each SWIFTLINT_CHUNK of them
+}
 
 /** The project's install steps (ciInstallSteps: Node, `corepack enable` where the manager needs it, the install), limited. */
 function limitedInstall(steps: Record<string, unknown>[]): Record<string, unknown>[] {
@@ -158,19 +161,28 @@ function limitedInstall(steps: Record<string, unknown>[]): Record<string, unknow
 }
 
 /**
- * The job's limit, in the parts it is the sum of: room for every deadline of the check. GitHub ends a job at its limit with nothing uploaded, so the
- * check must meet its own deadlines first: then it writes its report, partial results included, and the upload runs. The
- * builds are each catalog build, its catalog's sync (which has a build's deadline), the app and the tokens package. Not
- * counted: further catalogs of one build and SwiftLint runs past the second, which take seconds.
+ * The job's limit, in the parts it is the sum of: room for every deadline of the check. GitHub ends a job at its limit
+ * with nothing uploaded, so the check must meet its own deadlines first: then it writes its report, partial results
+ * included, and the upload runs. With a build's deadline each: every catalog build, one sync for each catalog (never
+ * counted as fewer than one a build), the app and the tokens package. The checker runs for the specs and for the sources,
+ * SwiftLint for each SWIFTLINT_CHUNK of the sources (never counted as fewer than two runs). Files added later are not in
+ * the number until izzy-ds writes the workflow again, and no deadline covers the whole run (issue #195).
  */
-function jobLimit({ timeouts, catalogBuilds }: Pick<IosOptions, 'timeouts' | 'catalogBuilds'>): { minutes: number; sum: string } {
-  const builds = 2 * catalogBuilds.length + 2;
+function jobLimit({ timeouts, catalogBuilds }: Pick<IosOptions, 'timeouts' | 'catalogBuilds'>, files: CheckedFiles): { minutes: number; sum: string } {
+  const builds = catalogBuilds.length + Math.max(catalogBuilds.length, files.catalogs) + 2;
+  const runs = 2 + Math.max(2, Math.ceil(files.swiftFiles / SWIFTLINT_CHUNK));
   const parts: [string, number, string?][] = [
-    ['setup', SETUP_MINUTES], ['checker and SwiftLint', SOURCE_TOOLS_MINUTES], ['builds', builds * timeouts.buildMinutes, `${builds} builds x ${timeouts.buildMinutes}`],
+    ['setup', SETUP_MINUTES], ['checker and SwiftLint', runs * (SOURCE_TOOL_TIMEOUT_MS / 60_000)], ['builds', builds * timeouts.buildMinutes, `${builds} builds and syncs x ${timeouts.buildMinutes}`],
     ['rendered stage tools', STAGE_TOOLS_MINUTES], ['runner', timeouts.testMinutes], ['upload', UPLOAD_MINUTES],
   ];
   return { minutes: parts.reduce((total, [, m]) => total + m, 0), sum: parts.map(([what, m, said]) => said ?? `${what} ${m}`).join(' + ') };
 }
+
+// Above the job's limit in the file: what a run that outlasts it gets today, and when its counts were taken.
+const LIMIT_NOTES = [
+  "A check that runs past this limit is cancelled by GitHub and leaves no report: izzy-ds has no deadline for the whole run yet (izzy-ds issue #195).",
+  'Catalog syncs and SwiftLint runs are counted from the String Catalogs and Swift files here when izzy-ds wrote this file.',
+];
 
 /**
  * The iOS CI workflow: `izzy-ds check --platform ios` on the pinned Xcode, on pull requests (tier pr) and on main (tier
@@ -181,10 +193,11 @@ function jobLimit({ timeouts, catalogBuilds }: Pick<IosOptions, 'timeouts' | 'ca
  */
 export function iosWorkflowYaml(
   pm: PackageManager, packageDir: string, options: Pick<IosOptions, 'timeouts' | 'project' | 'workspace' | 'catalogBuilds'>,
+  files: CheckedFiles = { catalogs: 0, swiftFiles: 0 },
 ): string {
   checkWorkflowWords(options);
   const install = limitedInstall(ciInstallSteps(pm, packageDir)); // checks packageDir as the core workflow does
-  const limit = jobLimit(options);
+  const limit = jobLimit(options, files);
   const cli = shellWord(packageDir === '.' ? './node_modules/.bin/izzy-ds' : `./${packageDir}/node_modules/.bin/izzy-ds`);
   const workflow = {
     name: 'izzy-ds-ios',
@@ -210,6 +223,7 @@ export function iosWorkflowYaml(
   let text = stringify(workflow, { lineWidth: 0 });
   for (const pin of Object.values(ACTION_PINS)) text = text.replaceAll(`uses: ${pin.uses}\n`, `uses: ${pin.uses} # ${pin.tag}\n`);
   // the job's own line, at its indent: a team pays for the Mac's minutes, so the limit says what it is made of
-  text = text.replace(`\n    timeout-minutes: ${limit.minutes}\n`, `\n    timeout-minutes: ${limit.minutes} # ${limit.sum}\n`);
+  const notes = LIMIT_NOTES.map((note) => `    # ${note}\n`).join('');
+  text = text.replace(`\n    timeout-minutes: ${limit.minutes}\n`, `\n${notes}    timeout-minutes: ${limit.minutes} # ${limit.sum}\n`);
   return text;
 }

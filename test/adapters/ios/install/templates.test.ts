@@ -226,8 +226,8 @@ describe('iosWorkflowYaml', () => {
   });
 
   // GitHub stops a job at its limit with no upload, so every deadline of the check fires before: what the job does first,
-  // the source stage's tools, every build (a catalog's build and its sync have one deadline each), the rendered stage's own tools (run-rendered.test.ts holds that number to a
-  // whole run), the runner, and the upload.
+  // the source stage's tools, every build and catalog sync (each has a build's deadline), the rendered stage's own tools
+  // (run-rendered.test.ts holds that number to a whole run), the runner, and the upload.
   it.each([
     ['one catalog build', OPTIONS],
     ['two catalog builds', { ...OPTIONS, workspace: 'ios/App.xcworkspace', catalogBuilds: [OPTIONS.catalogBuilds[0]!, { scheme: 'Kit', destination: 'generic/platform=iOS Simulator' }] }],
@@ -243,16 +243,36 @@ describe('iosWorkflowYaml', () => {
     expect(limit).toBe(SETUP + SOURCE + (2 * options.catalogBuilds.length + 2) * buildMinutes + STAGE_TOOLS_MINUTES + testMinutes + UPLOAD);
   });
 
+  // review 2, 3: the gate syncs each owned catalog, and SwiftLint runs once for each 200 files. The catalogs and the
+  // files are counted when the workflow is written
+  it.each([
+    ['no more catalogs than builds', { catalogs: 1, swiftFiles: 400 }, 4, 4],
+    ['20 catalogs of one build', { catalogs: 20, swiftFiles: 18 }, 23, 4],
+    ['601 Swift files', { catalogs: 0, swiftFiles: 601 }, 4, 6],
+  ])("the job's limit counts a sync for each catalog and a SwiftLint run for each 200 files: %s", (_name, counted, builds, tools) => {
+    const limit = (parse(iosWorkflowYaml('npm', '.', OPTIONS, counted)) as { jobs: { ios: Obj } }).jobs.ios['timeout-minutes'];
+    expect(limit).toBe(15 + tools * (SOURCE_TOOL_TIMEOUT_MS / 60_000) + builds * TIMEOUTS.buildMinutes + STAGE_TOOLS_MINUTES + TIMEOUTS.testMinutes + 5);
+  });
+
   it("the job's limit says what it is the sum of, beside the number: a team pays for a Mac's minutes", () => {
     expect(iosWorkflowYaml('npm', 'web', exampleOptions())).toContain(
-      '\n    timeout-minutes: 182 # setup 15 + checker and SwiftLint 20 + 4 builds x 10 + rendered stage tools 62 + runner 40 + upload 5\n',
+      '\n    timeout-minutes: 182 # setup 15 + checker and SwiftLint 20 + 4 builds and syncs x 10 + rendered stage tools 62 + runner 40 + upload 5\n',
     );
     const own = iosWorkflowYaml('npm', '.', { ...OPTIONS, catalogBuilds: [], timeouts: { buildMinutes: 5, testMinutes: 200 } });
-    expect(own).toContain('\n    timeout-minutes: 312 # setup 15 + checker and SwiftLint 20 + 2 builds x 5 + rendered stage tools 62 + runner 200 + upload 5\n');
+    expect(own).toContain('\n    timeout-minutes: 312 # setup 15 + checker and SwiftLint 20 + 2 builds and syncs x 5 + rendered stage tools 62 + runner 200 + upload 5\n');
+  });
+
+  it('says beside the limit what a longer run gets, and that what it counts was counted when it was written', () => {
+    expect(iosWorkflowYaml('npm', 'web', exampleOptions())).toContain(
+      '\n    # A check that runs past this limit is cancelled by GitHub and leaves no report: izzy-ds has no deadline for the whole run yet (izzy-ds issue #195).\n'
+      + '    # Catalog syncs and SwiftLint runs are counted from the String Catalogs and Swift files here when izzy-ds wrote this file.\n'
+      + '    timeout-minutes: 182 #',
+    );
   });
 
   // test/examples/ios-example.e2e.test.ts compares every kit file, but only on a Mac; this one runs everywhere
   it("the example's committed workflow is the one written for its config", () => {
+    // one catalog, one build and fewer than 200 Swift files: the example's counts are the floors
     expect(readFileSync(`examples/izzy/${IOS_WORKFLOW_PATH}`, 'utf8')).toBe(iosWorkflowYaml('npm', 'web', exampleOptions()));
   });
 

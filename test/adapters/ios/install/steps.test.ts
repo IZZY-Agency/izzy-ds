@@ -218,6 +218,21 @@ describe('deriveIosConfig', () => {
     expect(workflow?.kind === 'create' ? workflow.contents : '').toContain(`run: ${catalogResolveCommand(options, { pinnedOnly: true })}\n`);
   });
 
+  // review 2, 3: the job's limit counts what the check will launch for the files that are here (test inputs)
+  it("the workflow's limit counts each catalog the config names, and SwiftLint's runs over the sources", async () => {
+    const root = fixtureRepo();
+    const workflowOf = async () => {
+      const step = (await iosInstallSteps(ictx(root), deps(entryChecker().exec, { pkgRoot: kitPkg() }))).find((s) => s.kind === 'create' && s.path === '.github/workflows/izzy-ds-ios.yml');
+      return step?.kind === 'create' ? step.contents : '';
+    };
+    const source = () => readdirSync(path.join(root, 'FixtureApp'), { recursive: true, encoding: 'utf8' }).filter((f) => f.endsWith('.swift')).length;
+    for (const n of [1, 2, 3, 4, 5]) writeFileSync(path.join(root, `FixtureApp/TestInput${n}.xcstrings`), '{"sourceLanguage":"en","strings":{},"version":"1.0"}');
+    expect(source()).toBeLessThan(200);
+    expect(await workflowOf()).toContain('checker and SwiftLint 20 + 8 builds and syncs x 20 ');
+    for (let n = source(); n < 401; n += 1) writeFileSync(path.join(root, `FixtureApp/TestInput${n}.swift`), '// test input\n');
+    expect(await workflowOf()).toContain('checker and SwiftLint 25 + 8 builds and syncs x 20 ');
+  });
+
   it('H15: a target whose Debug SDKROOT is iphonesimulator is an iOS app; macosx is not', async () => {
     const { exec } = tools();
     const sim = fixtureRepo();
