@@ -369,6 +369,9 @@ describe('the skill folder', () => {
     const rule = /A text fails where a patch of it is weak: [^.]+\./.exec(kit)?.[0];
     expect(rule).toBeDefined();
     expect(text).toContain(rule!);
+    const letter = /It fails too where all the ink of one letter is weak, [^.]+\./.exec(kit)?.[0];
+    expect(letter).toBeDefined();
+    expect(text).toContain(letter!);
     expect(text).toMatch(/Where the kit measured the text the estimate is about, the estimate decides nothing and is only told\. Where it did not, [^.]*the estimate is a warning:/);
     expect(text).not.toMatch(/in every configuration of the render matrix/);
     expect(text).toMatch(/renders each preview in the configurations of the render matrix that the check's tier selects[^.]*`--tier nightly`/);

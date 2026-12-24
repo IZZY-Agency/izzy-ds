@@ -157,7 +157,8 @@ class TextContrastTest {
         )
         for (at in listOf(0f, 0.3f, 0.52f, 0.77f)) {
             for ((size, glyph) in listOf(11 to 6f, 16 to 8f, 16 to 12f, 28 to 14f)) weak["$size sp, a stripe of $glyph dp at $at"] = (if (size == 28) 3.0 else 4.5) to { On(size, stripe(at, glyph, if (size == 28) Color(0xFF333333) else dark)) }
-            for (size in listOf(11, 16, 28)) fine["$size sp, a cursor of 2 dp at $at"] = (if (size == 28) 3.0 else 4.5) to { On(size, stripe(at, 2f, if (size == 28) Color(0xFF333333) else dark)) }
+            // at the start and 11 sp a cursor covers all of the I, which is a letter nobody can read
+            for (size in if (at == 0f) listOf(16, 28) else listOf(11, 16, 28)) fine["$size sp, a cursor of 2 dp at $at"] = (if (size == 28) 3.0 else 4.5) to { On(size, stripe(at, 2f, if (size == 28) Color(0xFF333333) else dark)) }
             fine["a rule of 1 dp at $at"] = 4.5 to { On(16, stripe(at, 1f)) }
         }
         val wrong = weak.mapNotNull { (name, case) -> lowest(case.second).takeIf { it >= case.first }?.let { "missed: $name ($it)" } } +
@@ -356,6 +357,40 @@ class TextContrastTest {
             Dialog(onDismissRequest = {}) { Box(Modifier.size(300.dp).background(Color.White)) }
         }
         assertEquals(1 to emptyList<String>(), c.behindDim to c.texts.map { it.text })
+    }
+
+    /** A letter is what WCAG's technique G18 asks the ratio of, so one that nobody can read counts however thin it is. */
+    @Test
+    @Config(qualifiers = "w411dp-h891dp-160dpi")
+    fun aLetterThatIsWeakAsAWholeFailsTheText() {
+        fun on(text: String, letter: Int, style: TextStyle) = lowest {
+            var laid by remember { mutableStateOf<TextLayoutResult?>(null) }
+            BasicText(text, Modifier.drawBehind { laid?.getBoundingBox(letter)?.let { b -> drawRect(Color(0xFF333333), Offset(b.left, 0f), Size(b.width, size.height)) } }, style, onTextLayout = { laid = it })
+        }
+        val thin = TextStyle(color = Color.Black, fontSize = 16.sp, fontWeight = FontWeight.Thin)
+        for ((text, letter) in listOf("I agree" to 0, "To sign in" to 8, "Is it so?" to 3)) for (style in listOf(thin, thin.copy(fontWeight = FontWeight.Normal))) {
+            assertEquals("$text, letter $letter, ${style.fontWeight}", 1.66, on(text, letter, style), 0.01)
+        }
+        assertEquals("a space is no letter", 21.0, on("I agree", 1, thin), 0.0)
+    }
+
+    /** Letters that take few columns each, far apart, and are all weak, some more than others: the text fails. */
+    @Test
+    @Config(qualifiers = "w411dp-h891dp-160dpi")
+    fun aThinTextThatIsWeakThroughoutFailsHoweverFarApartItsLettersAre() {
+        val weak = listOf(Color(0xFF111111), Color(0xFF666666))
+        val behind = mapOf(
+            "a gradient" to Modifier.background(Brush.horizontalGradient(weak)),
+            "a gradient, with light between the letters" to Modifier.background(Color.White).drawBehind {
+                val step = size.width / 7
+                for (i in 0 until 7) drawRect(if (i % 2 == 0) weak[0] else weak[1], Offset(i * step, 0f), Size(step * 0.7f, size.height))
+            },
+        )
+        for ((name, modifier) in behind) for (spacing in listOf(0, 4, 12)) {
+            val ratio = lowest { BasicText("lil ill", modifier, TextStyle(color = Color.Black, fontSize = 16.sp, fontWeight = FontWeight.Thin, letterSpacing = spacing.sp)) }
+            println("izzy-ds thin: $name, $spacing sp apart: $ratio")
+            assertTrue("$name, $spacing sp apart: $ratio", ratio < 4.5)
+        }
     }
 
     // -- the names an exception may call a text by

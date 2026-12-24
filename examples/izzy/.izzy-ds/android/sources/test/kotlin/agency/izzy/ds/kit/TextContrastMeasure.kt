@@ -115,12 +115,13 @@ private class Colours(val ratio: Double, val foreground: Int, val background: In
  * A text fails where a patch of it is weak: a quarter of an em wide and a quarter of the height of an x high, in which
  * all the ink is weak. The width counts the columns that hold ink; a gap between two letters counts too where it is as weak,
  * for at most half of the patch. A text cursor is narrower than that, and a rule of 1 dp is thinner.
+ * It fails too where all the ink of one letter is weak, however thin the letter is.
  *
  * All the ink of its columns makes a patch however low it is (a dash), and of a text narrower than a quarter of an em the
  * half counts. The result is the ratio that holds over the weakest patch, with the pair of colours that has it. [thin]: the
- * rows that a rule of 1 dp can touch.
+ * rows that a rule of 1 dp can touch. [cells]: where its letters stand ([Run.cells]).
  */
-private fun weakestPatch(ink: Ink, em: Float, xHeight: Float, thin: Int): Colours {
+private fun weakestPatch(ink: Ink, em: Float, xHeight: Float, thin: Int, cells: FloatArray): Colours {
     val ratios = DoubleArray(ink.at.size) { contrast(ink.letters[it], ink.behind[it]) }
     fun pair(i: Int) = Colours(ratios[i], ink.letters[i], ink.behind[i])
     val levels = ratios.distinct().sorted()
@@ -171,7 +172,29 @@ private fun weakestPatch(ink: Ink, em: Float, xHeight: Float, thin: Int): Colour
         val middle = (low + up) / 2
         if (weakAt(levels[middle])) up = middle else low = middle + 1
     }
+    val letter = weakestLetter(ink, ratios, cells)
+    if (letter != null && ratios[letter] < levels[low]) return pair(letter)
     return pair(ratios.indices.filter { ratios[it] == levels[low] }.let { all -> all.firstOrNull { !ink.gaps[it] } ?: all.first() })
+}
+
+/**
+ * Of the letter whose ink is the weakest as a whole, the pixel with the most contrast: the ratio that no part of it is over.
+ * What a neighbour's ink reaches over into a letter's place, at its first or last column, is not the letter's.
+ */
+private fun weakestLetter(ink: Ink, ratios: DoubleArray, cells: FloatArray): Int? {
+    val inked = BitSet()
+    for (i in ink.at.indices) if (!ink.gaps[i]) inked.set(ink.at[i])
+    val cellAt = IntArray(ink.width) { -1 }
+    for (c in 0 until cells.size / 2) for (x in max(0, (cells[2 * c] - 0.5f).roundToInt()) until min(ink.width, (cells[2 * c + 1] - 0.5f).roundToInt())) if (cellAt[x] < 0) cellAt[x] = c
+    val best = IntArray(cells.size / 2) { -1 }
+    for (i in ink.at.indices) {
+        val x = ink.at[i] % ink.width
+        val c = cellAt[x]
+        if (c < 0 || ink.gaps[i]) continue
+        if (x > 0 && cellAt[x - 1] != c && inked[ink.at[i] - 1] || x + 1 < ink.width && cellAt[x + 1] != c && inked[ink.at[i] + 1]) continue
+        if (best[c] < 0 || ratios[i] > ratios[best[c]]) best[c] = i
+    }
+    return best.filter { it >= 0 }.minByOrNull { ratios[it] }
 }
 
 /** For each column, how many of the pixels that [counts] takes lie above each row. */
@@ -194,7 +217,7 @@ private class Found(val run: Run, val window: Int, val owner: Owner, val element
     val place = "${cutText(owner.element?.name ?: "text")} at ${run.box.left.roundToInt()},${run.box.top.roundToInt()} (${run.box.width().roundToInt()}x${run.box.height().roundToInt()} px)"
     fun unmeasured(why: NotMeasured) = UnmeasuredText(cutText(run.text), place, window, why.id, WORDS.getValue(why))
     fun measured(): MeasuredText {
-        val patch = weakestPatch(checkNotNull(ink), run.em, run.xHeight, thin)
+        val patch = weakestPatch(checkNotNull(ink), run.em, run.xHeight, thin, run.cells)
         return MeasuredText(
             cutText(run.text), place, window, inactive, size, bold = weight != null && weight >= 700, weightKnown = weight != null,
             foreground = hex(patch.foreground), background = hex(patch.background), ratio = patch.ratio, elementName = elementName,

@@ -14,6 +14,7 @@ import android.graphics.fonts.Font
 import java.lang.invoke.MethodHandles
 import java.lang.invoke.MethodType
 import kotlin.math.abs
+import kotlin.math.max
 import kotlin.math.min
 
 /**
@@ -26,8 +27,9 @@ internal enum class TextAs { ITSELF, NOTHING, LETTERS, BLACK, WHITE }
 /**
  * One call that painted text. [box], from its ascent to its descent, and [start], where the letter at [first] stands on the
  * baseline, are in the pixels of the canvas, uncut by any clip. [scale]: what the layers around it do to [textSize].
+ * [cells]: the left and the right edge of the place of each letter, one after the other, of a run that is measured.
  */
-internal class Run(val text: String, val box: RectF, val start: PointF, val first: Int, val textSize: Float, val scale: Float, val xHeight: Float, val problem: NotMeasured?) {
+internal class Run(val text: String, val box: RectF, val start: PointF, val first: Int, val textSize: Float, val scale: Float, val xHeight: Float, val problem: NotMeasured?, val cells: FloatArray = FloatArray(0)) {
     val em get() = textSize * scale
 }
 
@@ -83,16 +85,34 @@ internal class TextCanvas(bitmap: Bitmap, private val drawAs: TextAs, private va
         val start = floatArrayOf(min(edge(first), edge(first + 1)), y).also { m.mapPoints(it) }
         val letter = Rect().also { paint.getTextBounds("x", 0, 1, it) }
         val scale = min(abs(v[Matrix.MSCALE_X]), abs(v[Matrix.MSCALE_Y]))
+        val problem = when {
+            filtered.isNotEmpty() || paint.colorFilter != null -> NotMeasured.COLOUR_FILTER
+            !upright -> NotMeasured.ROTATED
+            paint.shadowLayerRadius > 0f && Color.alpha(paint.shadowLayerColor) > 0 -> NotMeasured.SHADOW
+            else -> null
+        }
         return Run(
             text, RectF(x, y + paint.fontMetrics.ascent, x + advance, y + paint.fontMetrics.descent).also { m.mapRect(it) }, PointF(start[0], start[1]), first,
             paint.textSize, scale, (if (letter.isEmpty) paint.textSize / 2 else -letter.top.toFloat()) * scale,
-            when {
-                filtered.isNotEmpty() || paint.colorFilter != null -> NotMeasured.COLOUR_FILTER
-                !upright -> NotMeasured.ROTATED
-                paint.shadowLayerRadius > 0f && Color.alpha(paint.shadowLayerColor) > 0 -> NotMeasured.SHADOW
-                else -> null
-            },
+            problem, if (problem == null && drawAs == TextAs.ITSELF) cellsOf(text, x, rtl, paint, advance, m) else FloatArray(0),
         )
+    }
+
+    /** Where each letter of a run stands. What is drawn as one, such as a letter with its accent or a ligature, is one: only its first character takes room. */
+    private fun cellsOf(text: String, x: Float, rtl: Boolean, paint: Paint, advance: Float, m: Matrix): FloatArray {
+        val wide = FloatArray(text.length)
+        paint.getTextRunAdvances(text.toCharArray(), 0, text.length, 0, text.length, rtl, wide, 0)
+        val out = mutableListOf<Float>()
+        var at = 0f
+        for (i in text.indices) {
+            val from = at
+            at += wide[i]
+            if (wide[i] == 0f || text[i].isWhitespace() || isMark(text[i])) continue
+            val edges = floatArrayOf(if (rtl) x + advance - at else x + from, 0f, if (rtl) x + advance - from else x + at, 0f).also { m.mapPoints(it) }
+            out += min(edges[0], edges[2])
+            out += max(edges[0], edges[2])
+        }
+        return out.toFloatArray()
     }
 
     /** [paint] for letters with hard edges, in [colour] alone when there is one. An emoji has no outline to widen. */
