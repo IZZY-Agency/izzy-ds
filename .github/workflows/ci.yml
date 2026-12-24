@@ -304,10 +304,11 @@ jobs:
 
   # The Gradle test kit's own tests (native/android/kit): Gradle builds of small fixture apps with the kit of this checkout.
   # They read nothing of the payload that android-native builds, so they need no Node and wait for no job; beside
-  # android-native's other tests they were two thirds of its time (issue #193).
+  # android-native's other tests they were two thirds of its time (issue #193). timeout-minutes: ceil(1.5 x the slowest of
+  # three green runs with no cache, 2026-12-24: 23m40s, 24m02s, 24m43s).
   android-kit:
     runs-on: ubuntu-24.04
-    timeout-minutes: 53
+    timeout-minutes: 38
     env:
       # Gradle's own retry of a failed download (a timeout, 408, 429, 5xx), never of a test: 6 tries over 62 seconds instead of
       # 3 over 3. Both properties are internal to Gradle, read in the source of 9.7.1 (ErrorHandlingModuleComponentRepository);
@@ -403,12 +404,11 @@ jobs:
   # native-android and pack), and the tests after it run on what was unpacked. The kit's own tests are
   # android-kit's. The two slow suites with real Gradle builds run here, because nothing in them needs the emulator that
   # android-example has. No emulator here: a test that needs one gates itself on another variable than
-  # IZZY_DS_ANDROID_INTEGRATION. timeout-minutes: ceil(1.5 x the slowest of five
-  # green runs, 2026-12-23 and 24, with the Compose example's kit and integration tests: 24m14s, 24m54s, 28m26s,
-  # 33m48s, 34m59s).
+  # IZZY_DS_ANDROID_INTEGRATION. timeout-minutes: ceil(1.5 x the slowest of three green runs with no cache, 2026-12-24:
+  # 12m31s, 16m32s, 16m45s).
   android-native:
     runs-on: ubuntu-24.04
-    timeout-minutes: 53
+    timeout-minutes: 26
     env:
       # Gradle's own retry of a failed download, as in android-kit
       GRADLE_OPTS: -Dorg.gradle.internal.repository.max.tentatives=6 -Dorg.gradle.internal.repository.initial.backoff=2000
@@ -511,10 +511,10 @@ jobs:
   # JVM, the accessibility checks on the emulator. The job also runs what no other job does: the example's own tests
   # and the emulator's contract test. When the check fails, its
   # pictures are uploaded; the example's reference pictures are recorded from them. timeout-minutes: ceil(1.5 x the
-  # slowest of three green runs, 2026-12-23 and 24: 29m32s, 31m11s, 33m13s).
+  # slowest of three green runs, 2026-12-24: 18m36s, 20m08s, 24m44s).
   android-example:
     runs-on: ubuntu-24.04
-    timeout-minutes: 50
+    timeout-minutes: 38
     env:
       # Gradle's own retry of a failed download, as in android-kit
       GRADLE_OPTS: -Dorg.gradle.internal.repository.max.tentatives=6 -Dorg.gradle.internal.repository.initial.backoff=2000
