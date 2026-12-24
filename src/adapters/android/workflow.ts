@@ -7,6 +7,7 @@ import type { PackageManager } from '../../core/seams.js';
 import { ACTION_PINS } from '../../lifecycle/ci/pins.js';
 import { ciInstallSteps } from '../../lifecycle/ci/workflow.js';
 import { shellWord } from '../../lifecycle/shell.js';
+import type { GradleCache } from './options.js';
 
 export const ANDROID_WORKFLOW_PATH = '.github/workflows/izzy-ds-android.yml';
 
@@ -94,8 +95,9 @@ const TIER = "${{ github.event_name == 'pull_request' && 'pr' || 'nightly' }}";
 
 /** `rendered`: whether the kit this workflow is written with ships what CI renders with (versions.ts CI_RENDERED_SOURCES:
  * the preview tester and the emulator's test class). Without them the job has no emulator to boot and nothing to run on one, so it checks the source stage only: no KVM step, no
- * emulator runner. The kit's update brings the tester and this file's full form together. */
-export function renderAndroidWorkflow(pm: PackageManager, packageDir: string, rendered: boolean): string {
+ * emulator runner. The kit's update brings the tester and this file's full form together.
+ * `gradleCache`: the team's choice, platforms.android.options.gradleCache, so that it needs no edit of the file. */
+export function renderAndroidWorkflow(pm: PackageManager, packageDir: string, rendered: boolean, gradleCache: GradleCache = 'basic'): string {
   const install = ciInstallSteps(pm, packageDir); // checks packageDir as the core workflow does
   const bin = shellWord(packageDir === '.' ? './node_modules/.bin/izzy-ds' : `./${packageDir}/node_modules/.bin/izzy-ds`);
   const workflow = {
@@ -110,8 +112,9 @@ export function renderAndroidWorkflow(pm: PackageManager, packageDir: string, re
         steps: [
           { uses: ACTION_PINS.checkout.uses, with: { 'persist-credentials': false } },
           { uses: ANDROID_ACTION_PINS.setupJava.uses, with: { distribution: 'temurin', 'java-version': '21' } },
-          // the action's default cache is not under its MIT licence but Gradle's own component, under Gradle's terms (issue #188)
-          { uses: ANDROID_ACTION_PINS.setupGradle.uses, with: { 'cache-provider': 'basic' } },
+          // the action's default cache, `enhanced`, is not under its MIT licence but Gradle's own component, under Gradle's terms
+          // (issue #188): `basic` unless the team chose the other in its config (issue #189)
+          { uses: ANDROID_ACTION_PINS.setupGradle.uses, with: { 'cache-provider': gradleCache } },
           ...install,
           { run: `${bin} tools fetch android` },
           ...(rendered

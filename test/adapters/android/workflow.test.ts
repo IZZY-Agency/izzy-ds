@@ -236,6 +236,19 @@ describe.each(PMS)('renderAndroidWorkflow (%s)', (pm) => {
   });
 });
 
+describe.each([true, false])("the team's choice of Gradle cache (rendered checks: %s)", (rendered) => {
+  it.each(PMS)('is one line of the file, and nothing else differs (%s)', (pm) => {
+    const basic = renderAndroidWorkflow(pm, '.', rendered, 'basic');
+    const enhanced = renderAndroidWorkflow(pm, '.', rendered, 'enhanced');
+    expect(basic.split('\n').filter((l) => l.includes('cache-provider'))).toEqual(['          cache-provider: basic']);
+    expect(enhanced).toBe(basic.replace('          cache-provider: basic\n', '          cache-provider: enhanced\n'));
+    expect(enhanced).not.toBe(basic);
+    expect(stepsOf(enhanced)[2]).toEqual({ uses: ANDROID_ACTION_PINS.setupGradle.uses, with: { 'cache-provider': 'enhanced' } });
+    expect(workflowHygieneProblems(enhanced)).toEqual([]);
+    expect(renderAndroidWorkflow(pm, '.', rendered)).toBe(basic); // the default
+  });
+});
+
 it('writes the workflow at the path the install creates', () => {
   expect(ANDROID_WORKFLOW_PATH).toBe('.github/workflows/izzy-ds-android.yml');
 });

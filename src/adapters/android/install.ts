@@ -507,7 +507,7 @@ export async function androidInstallSteps(ctx: InstallContext, kitDir = path.joi
     galleryNext.push(`${unread.join(', ')} ${unread.length === 1 ? 'mentions' : 'mention'} ${segments.at(-1)} but izzy-ds could not read ${unread.length === 1 ? 'it' : 'them'} for certain, so it created no gallery object. If none declares ${gallery}, create it in ${galleryFile} (an object implementing agency.izzy.ds.kit.DsGallery).`);
   }
   // 5. the workflow
-  steps.push({ kind: 'create', path: ANDROID_WORKFLOW_PATH, contents: renderAndroidWorkflow(ctx.packageManager, config.packageDir, CI_RENDERED_SOURCES.every((f) => kitList.includes(f))), owner: 'kit' });
+  steps.push({ kind: 'create', path: ANDROID_WORKFLOW_PATH, contents: renderAndroidWorkflow(ctx.packageManager, config.packageDir, CI_RENDERED_SOURCES.every((f) => kitList.includes(f)), opts.gradleCache), owner: 'kit' });
 
   const m = globDir;
   const existing = config.platforms.android;

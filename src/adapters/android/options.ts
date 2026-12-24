@@ -26,6 +26,9 @@ export interface AndroidOutputOptions {
   appearanceMode: Record<string, 'light' | 'dark'>;
   spGroups: string[];
 }
+/** The action's `cache-provider`: `basic` is its MIT part, `enhanced` a component under Gradle's own terms (issue #189). */
+export const GRADLE_CACHES = ['basic', 'enhanced'] as const;
+export type GradleCache = (typeof GRADLE_CACHES)[number];
 export interface AndroidOptions {
   gradleRoot: string;
   module: string;
@@ -34,6 +37,8 @@ export interface AndroidOptions {
   composeRules: boolean;
   composeLints: boolean;
   a11yFailOn: 'error' | 'warning';
+  /** The setup-gradle cache that the installer writes into the CI workflow (workflow.ts): no check reads it. */
+  gradleCache: GradleCache;
   javaHome?: string;
   timeouts: { detektSeconds: number; gradleMinutes: number };
 }
@@ -132,6 +137,7 @@ export const androidOptionsSchema = z.strictObject({
   composeRules: z.boolean().default(false),
   composeLints: z.boolean().default(false),
   a11yFailOn: z.enum(['error', 'warning']).default('warning'),
+  gradleCache: z.enum(GRADLE_CACHES).default('basic'),
   javaHome: z.string().min(1).optional(),
   timeouts: z
     .strictObject({ detektSeconds: positiveInt.default(120), gradleMinutes: positiveInt.default(45) })

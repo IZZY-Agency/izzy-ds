@@ -8,6 +8,7 @@ import type { Command } from 'commander';
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
 import { buildProgram } from '../../src/cli/program.js';
+import { GRADLE_CACHES } from '../../src/adapters/android/options.js';
 import { FAILED_SNAPSHOTS_DIR, renderAndroidWorkflow } from '../../src/adapters/android/workflow.js';
 import { NOT_BUILT } from '../../src/cli/commands/not-built.js';
 import { validateCommands } from '../../src/check/attest.js';
@@ -332,8 +333,9 @@ describe('the skill folder', () => {
     const withoutFront = text.replace(/^---\n[\s\S]*?\n---\n/, '');
     // SwiftUI apps are in this version (Plan 5 Task 11): a skill text may name iOS, SwiftUI, Xcode and the native review
     // (`audit.native`, review codex-1 R18). Compose apps are too, with their rendered checks.
-    // Whose terms the workflow's other cache is under is no step (issue #188): that one phrase may name Gradle.
-    const problems = [...withoutFront.replaceAll("under Gradle's terms of use", '').matchAll(/swiftlint|detekt|xcodebuild|gradle/gi)].map((m) => `names ${m[0]}`);
+    // Whose terms the workflow's other cache is under is no step (issue #188), and neither is the config option that chooses
+    // it (issue #189): that phrase and that key may name Gradle.
+    const problems = [...withoutFront.replaceAll("under Gradle's terms of use", '').replaceAll('"gradleCache"', '').matchAll(/swiftlint|detekt|xcodebuild|gradle/gi)].map((m) => `names ${m[0]}`);
     const sentences = withoutFront.split(/\n\s*\n/).flatMap((p) => p.replace(/\s+/g, ' ').split(/(?<=[.!?])\s+(?=[A-Z`*])/));
     for (const s of sentences.filter((x) => /Compose|\bAndroid\b/.test(x) && /screenshot|preview|rendered/i.test(x))) {
       if (!/[Oo]n a developer's machine|\bCI\b/.test(s)) problems.push(`names Compose's rendered checks without saying where they run: ${s}`);
@@ -365,7 +367,9 @@ describe('the skill folder', () => {
     expect(text).not.toMatch(/in every configuration of the render matrix/);
     expect(text).toMatch(/renders each preview in the configurations of the render matrix that the check's tier selects[^.]*`--tier nightly`/);
   });
-  it("names Gradle for its terms only, never as a step", () => {
+  it("names Gradle for its terms and the cache's option only, never as a step", () => {
+    expect(platformProblems('Set `"gradleCache": "enhanced"`.')).toEqual([]);
+    expect(platformProblems('Set `"gradleCache": "enhanced"`, then run gradle build.')).toEqual(['names gradle']);
     expect(platformProblems("Another cache, under Gradle's terms of use.")).toEqual([]);
     expect(platformProblems("Another cache, under Gradle's terms of use. Then run ./gradlew build.")).toEqual(['names gradle']);
   });
@@ -387,8 +391,12 @@ describe('the skill folder', () => {
     // the folder is the project's to choose, as the kit's Gradle plugin declares it
     expect(text).toContain('`<Name>/<state>/<configuration>.png` in the folder that `izzyDs.screenshotsDir` names in the app\'s build file (`src/test/screenshots` in the app\'s module, unless it is set)');
     expect(readFileSync(path.resolve(import.meta.dirname, '../../native/android/kit/src/main/kotlin/agency/izzy/ds/gradle/IzzyDsAndroidPlugin.kt'), 'utf8')).toContain('screenshotsDir.convention(project.layout.projectDirectory.dir("src/test/screenshots"))');
-    expect(text).toMatch(/`cache-provider: basic`[^.]*\. Without that line [^.]*under Gradle's terms of use/);
     expect(step.some((s) => s.with?.['cache-provider'] === 'basic')).toBe(true);
+    expect(text).toMatch(/`cache-provider: basic`[^.]*\. The action's other cache, `enhanced`, its own default, [^.]*under Gradle's terms of use: `basic` is the default here so that /);
+    // the choice is an option (issue #189): each value the text names is one the schema takes, and an edit still makes the file the team's
+    const named = [...text.matchAll(/`(?:"gradleCache": )?"(basic|enhanced)"`/g)].map((m) => m[1]!);
+    expect([...new Set(named)].sort()).toEqual([...GRADLE_CACHES]);
+    expect(text).toMatch(/an edit makes it the team's\. `npx izzy-ds update` then reports it as modified locally/);
   });
   // What done means in a Compose app (Plan 6 Task 24): a plain `check` runs the rendered checks on the JVM on a developer's
   // machine, reported as CI-only, and in CI they judge, on the JVM and on an emulator, where a screenshot without its
