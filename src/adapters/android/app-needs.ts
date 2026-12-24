@@ -13,7 +13,7 @@ import { androidOptionsFrom } from './options.js';
 import { accessorOf, moduleOf, parseCatalog, versionOf, type Catalog, type CatalogEntry } from './install-catalog.js';
 import { composeBoms, coordsOf } from './install-gradle.js';
 import { AndroidInstallError, ProjectFiles, refuseLinks } from './install-io.js';
-import { KIT_ID, libsUnreadable, scanTokens, SETTINGS_NAMES, settingsMembership, type CatalogRef } from './install-project.js';
+import { KIT_ID, KNOWN_PLUGIN, libsUnreadable, scanTokens, SETTINGS_NAMES, settingsMembership, type CatalogRef } from './install-project.js';
 import { blocksNamed, closeOf, dialectOf, GradleScriptError, lexGradle, mentions, statementsOf, type Token } from './gradle-script.js';
 import { isRepoPath } from '../../core/safe-fs.js';
 import { ANDROID_NS, lineOf, nsAttr, scopeOf, TOOLS_NS } from './manifest-xml.js';
@@ -22,6 +22,7 @@ import { childrenOf, RES_PARSER, startOf, tagOf, type XmlNode } from './res-xml.
 /** The app module as the install, or the config's options, found it. */
 export interface AppModule {
   module: string; // ':app'
+  gradleRoot: string;
   moduleDir: string;
   moduleFile: string;
   moduleText: string;
@@ -91,6 +92,42 @@ function manifestSays(file: string, text: string): ManifestRead {
   for (const name of ['remove', 'strict']) if (names(directive(name))) return { insert, declared: null, unsure: `${at} tools:${name} for ${ATTR}` };
   const value = nsAttr(file, text, app, scope, ANDROID_NS, ATTR);
   return { insert, declared: value === undefined ? null : { file, line, name: `${bound}:${ATTR}`, value, replaces: names(directive('replace')) }, unsure: null };
+}
+
+// What one build file applies that izzy-ds does not model, which may set anything of the module: a plugin it does not know,
+// or a script. Null when there is none.
+function appliesUnknown(file: string, tokens: Token[], libs: CatalogRef | null): string | null {
+  const { pluginIds, unresolved } = scanTokens(file, tokens, libs);
+  const plugin = pluginIds.find((p) => !p.applyFalse && !KNOWN_PLUGIN.test(p.id));
+  if (plugin !== undefined) return `${file}, line ${plugin.line} applies ${plugin.id}`;
+  const alias = unresolved.find((u) => !u.applyFalse);
+  if (alias !== undefined) return `${file}, line ${alias.line} applies ${alias.expr}, which izzy-ds cannot resolve`;
+  const other = mentions(tokens, 'apply').find((k) => {
+    const at = tokens[k + 1]?.text === '(' ? k + 2 : k + 1;
+    if (tokens[at]?.text === 'false' || (tokens[k - 1]?.text === '.' && tokens[k + 1]?.text === '{')) return false; // `apply false`, and Kotlin's x.apply { }
+    if (isIdent(tokens[at], 'plugin') && tokens[at + 2]?.kind === 'string') return false; // one of pluginIds
+    return !(tokens[at]?.kind === 'string' && KNOWN_PLUGIN.test(tokens[at]!.value ?? ''));
+  });
+  return other === undefined ? null : `${file}, line ${tokens[other]!.line} applies something izzy-ds does not follow`;
+}
+
+// The first such place in the module's build file, or in that of a project it is inside, which can configure it too.
+async function unmodelled(files: ProjectFiles, { module, gradleRoot, moduleFile, moduleTokens, libs }: AppModule): Promise<string | null> {
+  const own = appliesUnknown(moduleFile, moduleTokens, libs);
+  if (own !== null) return own;
+  const parts = module.split(':').filter((p) => p !== '');
+  for (const dir of parts.map((_, i) => (i === 0 ? gradleRoot : join(gradleRoot, parts.slice(0, i).join('/'))))) {
+    for (const file of ['build.gradle.kts', 'build.gradle'].map((n) => join(dir, n))) {
+      try {
+        const text = await files.text(file);
+        const above = text === null ? null : appliesUnknown(file, lexGradle(text, dialectOf(file)), libs);
+        if (above !== null) return above;
+      } catch (err) {
+        return `${file} could not be read (${whyUnread(files, err)})`;
+      }
+    }
+  }
+  return null;
 }
 
 /**
@@ -165,8 +202,8 @@ export async function rtlNote(files: ProjectFiles, app: AppModule): Promise<Setu
   const deciding = said.find((d) => d.certain);
   if (deciding === undefined) return unsure(`${said.map(sets).join(' and ')}, which may be a flavour of ${variant}: izzy-ds cannot tell the flavours of a combined variant apart`);
   if (literal(deciding) === true) return null;
-  const script = mentions(moduleTokens, 'apply').find((k) => isIdent(moduleTokens[moduleTokens[k + 1]?.text === '(' ? k + 2 : k + 1], 'from'));
-  if (script !== undefined) return unsure(`${sets(deciding)}, but ${moduleFile}, line ${moduleTokens[script]!.line} applies a script, which may name another manifest`);
+  const hidden = await unmodelled(files, app);
+  if (hidden !== null) return unsure(`${sets(deciding)}, but ${hidden}, which may name another manifest; izzy-ds read ${read.join(', ')}`);
   return problem(
     `${deciding.file}, line ${deciding.line}: its <application> sets ${deciding.name}="${deciding.value}", so Android never mirrors this app's layout, and every right-to-left configuration of the rendered checks would show it left to right. ` +
       `Write \`${deciding.name}="true"\` there.`,
@@ -348,7 +385,7 @@ async function moduleOfConfig(files: ProjectFiles, options: { gradleRoot: string
     }
   }
   const wired = scanTokens(build.file, moduleTokens, libs).pluginIds.some((p) => p.id === KIT_ID && !p.applyFalse);
-  return { module, moduleDir, moduleFile: build.file, moduleText: build.text, moduleTokens, variant, libs, libsUnread, wired };
+  return { module, gradleRoot, moduleDir, moduleFile: build.file, moduleText: build.text, moduleTokens, variant, libs, libsUnread, wired };
 }
 
 /** The adapter's setupNotes: both notes on the module the config names. Reads files only. */

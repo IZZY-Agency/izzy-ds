@@ -96,6 +96,40 @@ describe('android:supportsRtl (issue #170)', () => {
     expect(await rtl(root)).toMatchObject([{ status: 'problem', message: expect.stringContaining(`${DEBUG_MANIFEST}, line 2: `) }]);
   });
 
+  const ROOT_BUILD = 'android/build.gradle.kts';
+  const plugged = (line: string) => (r: string) => edit(r, BUILD, (t) => t.replace('plugins {\n', `plugins {\n    ${line}\n`));
+  const ending = (file: string, text: string) => (r: string) => edit(r, file, (t) => `${t}\n${text}\n`);
+  it.each([
+    ['a convention plugin of the module (review 2)', plugged('id("example.android.app")'), BUILD, 'example.android.app'],
+    ['a plugin alias izzy-ds cannot resolve', plugged('alias(libs.plugins.nothing)'), BUILD, 'libs.plugins.nothing'],
+    ['a plugin applied by pluginManager', ending(BUILD, 'pluginManager.apply("example.android.app")'), BUILD, 'something izzy-ds does not follow'],
+    // review 1's input: sources.gradle.kts sets android.sourceSets.getByName("main").manifest.srcFile("AppManifest.xml")
+    ['a script applied from a file', ending(BUILD, 'apply(from = "sources.gradle.kts")'), BUILD, 'something izzy-ds does not follow'],
+    ['a script applied in a block', ending(BUILD, 'apply { from("sources.gradle.kts") }'), BUILD, 'something izzy-ds does not follow'],
+    ['a convention plugin of the root project', ending(ROOT_BUILD, 'apply(plugin = "example.android.root")'), ROOT_BUILD, 'example.android.root'],
+    ['a script the root project applies to every project', ending(ROOT_BUILD, 'subprojects { apply(from = "sources.gradle.kts") }'), ROOT_BUILD, 'something izzy-ds does not follow'],
+    ['a root build file that cannot be read', (r: string) => write(r, ROOT_BUILD, '"""'), ROOT_BUILD, 'could not be read'],
+  ] as [string, (r: string) => void, string, string][])('an explicit "false" with %s is an info that names the build file and the manifests read', async (_n, change, file, what) => {
+    const root = copyFixture();
+    withRtl(root, 'false');
+    change(root);
+    const said = await rtl(root);
+    expect(said.map((n) => n.status)).toEqual(['info']);
+    expect(said[0]!.message).toContain(`${MANIFEST}, line 4 sets android:supportsRtl="false"`);
+    expect(said[0]!.message).toContain(file);
+    expect(said[0]!.message).toContain(what);
+    expect(said[0]!.message).toContain('may name another manifest');
+  });
+
+  it('plugins izzy-ds knows, and ones declared with apply false, leave an explicit "false" a problem', async () => {
+    const root = copyFixture();
+    withRtl(root, 'false');
+    edit(root, BUILD, wired);
+    plugged('id("example.android.app") apply false')(root);
+    ending(BUILD, 'apply(plugin = "org.jetbrains.kotlin.plugin.serialization")\nval shown = listOf("a").apply { size }')(root);
+    expect((await rtl(root)).map((n) => n.status)).toEqual(['problem']);
+  });
+
   it("the attribute is named as the manifest binds Android's namespace, in a replacement and in an insertion", async () => {
     // the review's input
     const root = copyFixture();
@@ -126,8 +160,6 @@ describe('android:supportsRtl (issue #170)', () => {
     ['two names for the one attribute', (r: string) => edit(r, MANIFEST, (t) => t.replace('<application', `<application xmlns:b="http://schemas.android.com/apk/res/android" android:supportsRtl="true" b:supportsRtl="false"`)), /line 4: android:supportsRtl and b:supportsRtl name the same attribute/],
     ['no manifest', (r: string) => rmSync(path.join(r, MANIFEST)), /there is none/],
     ['a source set with a manifest elsewhere', (r: string) => edit(r, BUILD, (t) => t.replace('    buildFeatures {', '    sourceSets { getByName("main") { manifest.srcFile("other.xml") } }\n    buildFeatures {')), /build\.gradle\.kts, line \d+ sets where a manifest is/],
-    // the review's input: sources.gradle.kts sets android.sourceSets.getByName("main").manifest.srcFile("AppManifest.xml")
-    ['an applied script, which may move the manifest that says "false"', (r: string) => { withRtl(r, 'false'); edit(r, BUILD, (t) => `${t}\napply(from = "sources.gradle.kts")\n`); }, /build\.gradle\.kts, line \d+ applies a script/],
     ['a library project (review)', (r: string) => edit(r, BUILD, (t) => t.replace('dependencies {\n', 'dependencies {\n    implementation(project(":design"))\n')), /a library's manifest, which only a build merges in, may/],
     ['a flavour of a combined variant that has it', (r: string) => write(r, FREE, debugManifest('android:supportsRtl="true"')), /src\/free\/AndroidManifest\.xml/, COMBINED],
     ['a flavour that replaces the main "false" (review)', (r: string) => { withRtl(r, 'false'); write(r, FREE, debugManifest(`android:supportsRtl="true" ${REPLACE}`)); }, /src\/free\/.* sets android:supportsRtl="true" and .*src\/main\//, COMBINED],
@@ -223,7 +255,7 @@ describe('Material 3 (issue #161)', () => {
   it("the kit's own fixture app, which has none: the message comes before the compile that fails (IzzyDsGeneratedLintTest)", () => {
     const file = 'build.gradle.kts';
     const text = read(path.join(KIT_DIR, 'src/test/fixtures/minimal-app'), file);
-    const app = { module: ':', moduleDir: '.', moduleFile: file, moduleText: text, moduleTokens: lexGradle(text, 'kotlin'), variant: 'debug', libs: null, libsUnread: null, wired: true };
+    const app = { module: ':', gradleRoot: '.', moduleDir: '.', moduleFile: file, moduleText: text, moduleTokens: lexGradle(text, 'kotlin'), variant: 'debug', libs: null, libsUnread: null, wired: true };
     expect(material3Note(app)).toMatchObject({ status: 'info', message: expect.stringContaining('add `implementation("androidx.compose.material3:material3")`') });
   });
 
