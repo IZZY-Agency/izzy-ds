@@ -167,5 +167,16 @@ describe('update: the Android workflow follows the kit the package ships', { tim
     write(root, ANDROID_WORKFLOW_PATH, enhanced);
     const edited = await updateNow();
     expect(edited.conflicts).toEqual([expect.objectContaining({ path: ANDROID_WORKFLOW_PATH, reason: expect.stringContaining('modified locally') })]);
+    // 7. the way back that the skill gives such a team: the line as izzy-ds wrote it, then the option, then update
+    write(root, ANDROID_WORKFLOW_PATH, second!);
+    chooseCache('enhanced');
+    const moved = await updateNow();
+    expect(moved.conflicts).toEqual([]);
+    expect(moved.steps.map((s) => ('path' in s ? s.path : s.kind))).toEqual([ANDROID_WORKFLOW_PATH, 'run']);
+    await apply(moved);
+    expect(read(root, ANDROID_WORKFLOW_PATH)).toBe(enhanced);
+    // and the choice can be taken back
+    chooseCache('basic');
+    expect((await updateNow()).conflicts).toEqual([]);
   });
 });

@@ -411,6 +411,8 @@ describe('the skill folder', () => {
     const named = [...text.matchAll(/`(?:"gradleCache": )?"(basic|enhanced)"`/g)].map((m) => m[1]!);
     expect([...new Set(named)].sort()).toEqual([...GRADLE_CACHES]);
     expect(text).toMatch(/an edit makes it the team's\. `npx izzy-ds update` then reports it as modified locally/);
+    // the order matters (update-android.test.ts holds it): with the option set and the edit left, update has nothing to apply
+    expect(text).toMatch(/already changed the line by hand first puts it back to `cache-provider: basic`, as izzy-ds wrote it, [^.]*and only then sets the option/);
   });
   // What done means in a Compose app (Plan 6 Task 24): a plain `check` runs the rendered checks on the JVM on a developer's
   // machine, reported as CI-only, and in CI they judge, on the JVM and on an emulator, where a screenshot without its
