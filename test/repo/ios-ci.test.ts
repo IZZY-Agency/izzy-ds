@@ -5,7 +5,6 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, 
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { runInNewContext } from 'node:vm';
-import { parseSync } from 'oxc-parser';
 import { parse } from 'yaml';
 import { describe, expect, it } from 'vitest';
 import { catalogResolveCommand } from '../../src/adapters/ios/catalog/gate.js';
@@ -60,28 +59,6 @@ function expectBuildsTheChecker(job: Job): void {
     upload,
   ]);
   expect(job.steps[upload]!.with).toEqual({ path: 'native-ios.tar', archive: false, 'if-no-files-found': 'error' });
-}
-
-/** Every file of this repository that `entries` load at run time, through relative imports and re-exports. */
-function importGraph(entries: string[]): string[] {
-  const seen = new Set<string>();
-  const visit = (file: string): void => {
-    if (seen.has(file)) return;
-    seen.add(file);
-    const { module, errors } = parseSync(file, readFileSync(file, 'utf8'));
-    expect(errors, file).toEqual([]);
-    expect(module.dynamicImports, `${file}: an import() is not followed`).toEqual([]);
-    const names = [
-      ...module.staticImports.filter((i) => i.entries.length === 0 || i.entries.some((e) => !e.isType)).map((i) => i.moduleRequest.value),
-      ...module.staticExports.flatMap((x) => x.entries).filter((e) => e.moduleRequest !== null && !e.isType).map((e) => e.moduleRequest!.value),
-    ];
-    for (const name of names.filter((n) => n.startsWith('.'))) {
-      const target = path.posix.join(path.posix.dirname(file), name);
-      visit(existsSync(target) ? target : target.replace(/\.js$/, '.ts'));
-    }
-  };
-  entries.forEach(visit);
-  return [...seen].sort();
 }
 
 describe("ci.yml's macOS jobs", () => {
@@ -313,15 +290,9 @@ describe("ci.yml's mac-jobs job", () => {
   });
 
   // by the imports (a type import is erased), not by eye
-  it('a list holds every source file its job loads through vitest and its scripts', () => {
-    const setup = [...(/setupFiles: \[(.*?)\]/.exec(readFileSync('vitest.config.ts', 'utf8'))?.[1] ?? '').matchAll(/'([^']+)'/g)].map((m) => m[1]!);
-    expect(setup).not.toEqual([]);
-    for (const name of Object.keys(LISTS)) {
-      const named = runs(ci.jobs[name]!).join('\n').match(/(?:scripts|test)\/[\w./-]+\.(?:mjs|ts)\b/g) ?? [];
-      const loaded = importGraph([...new Set(named), 'vitest.config.ts', ...setup]);
-      expect(loaded.length, name).toBeGreaterThan(10);
-      expect([...loaded, 'tsconfig.json'].filter((f) => !jobsFor([f]).includes(name)), name).toEqual([]);
-    }
+  it('a job with a list runs none of the repository\'s TypeScript, so its list holds only what the job names', () => {
+    // a job that ran vitest would load sources its list would have to hold, file by file: give it no list instead
+    for (const name of Object.keys(LISTS)) expect(runs(ci.jobs[name]!).filter((r) => /\b(?:npm|npx|node)\b/.test(r)), name).toEqual([]);
   });
 
   it.each([
@@ -330,8 +301,8 @@ describe("ci.yml's mac-jobs job", () => {
     ['a workflow', ['.github/workflows/web.yml'], ['ios-testkit']],
     ['the lock file among others', ['docs/a.md', 'package-lock.json'], ['ios-testkit']],
     ['the lists themselves', ['scripts/mac-jobs.mjs'], ['ios-testkit']],
-    ['what writes the tokens package', ['src/tokens/resolve.ts'], ['ios-testkit']],
-    ["the test runner's configuration", ['vitest.config.ts'], ['ios-testkit']],
+    ['what writes the tokens package', ['src/tokens/resolve.ts'], []],
+    ["the test runner's configuration", ['vitest.config.ts'], []],
     ['documentation and the web adapter', ['docs/releasing.md', 'src/adapters/web/index.ts'], []],
     ['names that only begin like a listed one', ['native/ios-old/a.swift', 'package.json.md'], []],
   ])('a change of %s starts the right jobs', (_name, files, jobs) => {

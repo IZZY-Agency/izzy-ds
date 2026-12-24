@@ -41,12 +41,11 @@ const JOBS: Record<string, string[]> = {
     'test/adapters/ios/source/source.e2e.test.ts',
     'test/examples/ios-example.e2e.test.ts',
   ],
-  // needs a simulator for two short runs of the tokens package's own tests
-  'ios-testkit': ['test/adapters/ios/tokens/package.e2e.test.ts'],
 };
-// Run by no job until GitHub's image is fixed (#192): the whole rendered stage on a booted simulator, which on that image
-// takes hours or loses the machine.
-const WAITS_FOR_192 = ['test/adapters/ios/rendered/rendered.e2e.test.ts'];
+// Run by no job until GitHub's image is fixed (#192), each needing a booted simulator, which overloads that image: the
+// whole rendered stage takes hours or loses the machine, and the tokens package's own tests, two short runs on a
+// developer's Mac, did not end within 20 minutes (ios-testkit of run 51466846269, 2026-12-24).
+const WAITS_FOR_192 = ['test/adapters/ios/rendered/rendered.e2e.test.ts', 'test/adapters/ios/tokens/package.e2e.test.ts'];
 // One test of this file runs only off Linux (the screenshot units are not-run there). It needs the web job's browsers and
 // IZZY_DS_SLOW_TESTS, and no Mac job has them, a Mac being the scarce machine: it runs on a developer's Mac only (#135).
 const OFF_LINUX_WEB = 'test/adapters/web/run-rendered.slow.test.ts';

@@ -15,12 +15,8 @@ import { pathToFileURL } from 'node:url';
 // What each job reads: a folder (it ends in `/`, everything under it) or one file.
 /** @type {Record<string, string[]>} */
 export const LISTS = {
-  'ios-testkit': [
-    '.github/workflows/', 'native/ios/', 'package.json', 'package-lock.json', '.nvmrc', 'scripts/mac-jobs.mjs',
-    // the test of the generated tokens package: the example's tokens, what turns them into Swift, and how the test runs
-    'examples/izzy/tokens/', 'src/adapters/ios/', 'src/check/', 'src/cli/', 'src/core/', 'src/lifecycle/', 'src/tokens/',
-    'test/adapters/ios/tokens/', 'test/helpers/', 'tsconfig.json', 'vitest.config.ts',
-  ],
+  // the kit's own Swift, which the job tests and builds with xcodebuild alone, and what says how CI runs and decides it
+  'ios-testkit': ['.github/workflows/', 'native/ios/', 'package.json', 'package-lock.json', '.nvmrc', 'scripts/mac-jobs.mjs'],
 };
 
 /**

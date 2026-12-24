@@ -225,7 +225,7 @@ jobs:
     needs: [mac-jobs]
     if: ${{ !cancelled() && (needs.mac-jobs.result != 'success' || needs.mac-jobs.outputs.ios-testkit != 'false') }}
     runs-on: xcode-27
-    timeout-minutes: 30
+    timeout-minutes: 13
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.0.app/Contents/Developer
     steps:
@@ -237,15 +237,6 @@ jobs:
         working-directory: native/ios/IzzyDSTestKit
       - run: xcodebuild build-for-testing -project Runner/IzzyDSRunner.xcodeproj -scheme IzzyDSRunner -destination 'platform=iOS Simulator,name=iPhone 17,OS=27.0'
         working-directory: native/ios/IzzyDSTestKit
-      # the tokens package's own tests, on the simulator that is up by now
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version-file: .nvmrc
-          cache: npm
-      - run: npm ci
-      - run: >-
-          IZZY_DS_IOS_E2E=1 IZZY_DS_REQUIRE_MAC_TESTS=1 npx vitest run
-          test/adapters/ios/tokens/package.e2e.test.ts
 
   # The Mac-only tests that need nothing but a Mac: the checker's build script end to end, what the generated Swift and
   # the Xcode project edits are judged with, and the file-system tests on the Mac's own volumes (HFS+, case-sensitive APFS,
