@@ -179,6 +179,13 @@ describe('readRunFolder', () => {
     for (const whole of [{ elementName: { name: 'ds.open', count: 2147483647 } }, { elementPlace: 2147483647 }, { elementPlace: 1 }, { elementPlace: null }]) expect(await read(whole)).toEqual(expect.objectContaining(whole));
     expect(await read({})).not.toHaveProperty('elementPlace');
     for (const bad of [{ elementName: { name: 'ds.open', count: 4294967297 } }, { elementPlace: 4294967297 }, { elementPlace: 0 }, { elementPlace: 1.5 }, { elementPlace: '2' }]) expect(await read(bad)).toBeUndefined();
+    // review 2 of #212, finding 5: where the counted name is the printed one, its count covers every place of it
+    const row = (elementPlace: number, over: object = {}) => ({ element: 'row', elementName: { name: 'row', count: 2 }, elementPlace, ...over });
+    expect(await read(row(2))).toEqual(expect.objectContaining(row(2)));
+    for (const bad of [row(3), row(2147483647), row(3, { element: 'window 2: row' })]) expect(await read(bad)).toBeUndefined();
+    // the count of another name says nothing of the place: a tag that is not the resource name the element is printed by
+    const tagged = row(3, { elementName: { name: 'tag', count: 1 } });
+    expect(await read(tagged)).toEqual(expect.objectContaining(tagged));
     // an overlong name does not lose the finding: no exception can use it (exception-rules.test.ts)
     const long = { elementName: { name: 'x'.repeat(5000), count: 1 } };
     expect(await read(long)).toEqual(expect.objectContaining(long));

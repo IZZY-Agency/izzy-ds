@@ -316,14 +316,15 @@ function warningAdvice(results: readonly AtfResult[]): { advice?: string } {
 function printedElements(results: readonly AtfResult[]): (a: AtfResult) => string {
   const own = new Set(results.map((a) => a.element));
   return (a) => {
-    let element = a.element;
-    for (let n = 2, left = (a.elementPlace ?? 1) - 1; left > 0; n += 1) {
-      const made = `${a.element} (${n})`;
-      if (own.has(made)) continue;
-      element = made;
-      left -= 1;
-    }
-    return element;
+    const place = a.elementPlace ?? 1;
+    if (place === 1) return a.element;
+    // the numbers that are elements' own names, ascending: the made one is the place, moved on past each of them. Computed,
+    // as a place read from a file can be any whole number
+    const head = `${a.element} (`;
+    const taken = [...own].flatMap((o) => (o.startsWith(head) && /^[1-9]\d*\)$/.test(o.slice(head.length)) ? [Number(o.slice(head.length, -1))] : []));
+    let made = place;
+    for (const n of taken.sort((x, y) => x - y)) if (n >= 2 && n <= made) made += 1;
+    return `${a.element} (${made})`;
   };
 }
 

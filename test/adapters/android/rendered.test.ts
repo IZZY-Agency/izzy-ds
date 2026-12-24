@@ -1860,7 +1860,7 @@ describe('a rendered finding a spec excepts (#173)', () => {
   // Seen on an emulator: a test tag is also the printed name, so rows that share one gave findings of one id, and the core
   // makes such a unit an error that says nothing of the tag
   // test input: the [place]th element of the screen printed as `row`, as the kit counts them
-  const ROW = (elementPlace: number, over: Partial<AtfResult> = {}): AtfResult => ({ ...SMALL, element: 'row', elementName: { name: 'row', count: 2 }, elementPlace, ...over });
+  const ROW = (elementPlace: number, over: Partial<AtfResult> = {}): AtfResult => ({ ...SMALL, element: 'row', elementName: { name: 'row', count: Math.max(2, elementPlace) }, elementPlace, ...over });
   const printed = async (a11y: AtfResult[], rule = RULE) => (await check(scene({ a11y }), entry(rule, '[nothing]'))).before.get(UNIT)!.findings.map((f) => f.render?.element);
 
   it('elements that share their printed name give findings of their own, numbered, each saying that the name is shared', async () => {
@@ -1889,6 +1889,13 @@ describe('a rendered finding a spec excepts (#173)', () => {
     const literal: AtfResult = { ...SMALL, element: 'row (2)', elementName: { name: 'row (2)', count: 1 }, elementPlace: 1 };
     expect(await printed([ROW(1), ROW(2), literal])).toEqual(['row', 'row (3)', 'row (2)']);
     expect(await printed([ROW(2), ROW(3), { ...literal, type: 'INFO' }])).toEqual(['row (3)', 'row (4)']);
+  });
+
+  // review 2 of #212, finding 5: the adapter walked every number up to the place, so one small file could stall the check
+  it('the number for a place is computed, however large the place is', async () => {
+    const own = (n: number): AtfResult => ({ ...SMALL, type: 'INFO', element: `row (${n})`, elementName: { name: `row (${n})`, count: 1 }, elementPlace: 1 });
+    expect(await printed([ROW(2147483647), own(2)])).toEqual(['row (2147483648)']);
+    expect(await printed([ROW(2), ROW(3), ROW(4), own(2), own(3), own(5)])).toEqual(['row (4)', 'row (6)', 'row (7)']);
   });
 
   it('two results of one check on one element are one finding with both messages, in either order', async () => {

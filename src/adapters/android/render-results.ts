@@ -176,7 +176,11 @@ export const atfResultSchema = z.strictObject({
   message: z.string(),
   elementName: z.strictObject({ name: z.string(), count: z.number().int().min(0).max(KOTLIN_INT) }).nullable().optional(),
   elementPlace: z.number().int().min(1).max(KOTLIN_INT).nullable().optional(),
-}) satisfies z.ZodType<AtfResult>;
+}).refine((a) => {
+  // the count of a name covers every element the place is counted among, where the name is the printed one
+  const named = a.elementName;
+  return named == null || a.elementPlace == null || named.name !== a.element.replace(/^window \d+: /, '') || a.elementPlace <= named.count;
+}, { message: 'a place larger than the count of elements with that name', path: ['elementPlace'] }) satisfies z.ZodType<AtfResult>;
 
 const verdictSchema = z.strictObject({
   type: z.enum(['added', 'changed', 'unchanged', 'recorded']),
