@@ -258,4 +258,31 @@ class TokenUseInsetsOriginTest {
             flagged(code),
         )
     }
+
+    @Test
+    fun `a bare read takes the receiver of the with, run or apply around it`() {
+        // test input
+        val accepted = """
+            fun a(bars: PaddingValues) = with(bars) { Modifier.padding(calculateTopPadding() + DsSpace.stackXl) }
+            fun b(bars: PaddingValues) = bars.run { Modifier.padding(calculateTopPadding()) }
+            fun c(insets: WindowInsets) = insets.apply { Column { Modifier.padding(asPaddingValues()) } }
+            fun d(bars: PaddingValues) = with(bars) { Modifier.padding(this.calculateTopPadding()) }
+            fun PaddingValues.e(density: Density) = with(density) { Modifier.padding(calculateTopPadding()) }
+        """
+        val foreign = """
+            class FakeBars { fun calculateTopPadding(): Dp = brandGap() }
+            fun a(bars: FakeBars) = with(bars) { Modifier.padding(calculateTopPadding() + DsSpace.stackXl) }
+            fun b(bars: FakeBars) = bars.run { Modifier.padding(this.calculateTopPadding()) }
+        """
+        val own = """
+            fun a() = with(WindowInsets(top = 24)) { Modifier.padding(asPaddingValues()) }
+            fun b(density: Density) = with(WindowInsets(top = 24)) { with(density) { Modifier.padding(asPaddingValues()) } }
+            fun WindowInsets.c() = with(WindowInsets(top = 24)) { Modifier.padding(asPaddingValues()) }
+            fun d() = Modifier.padding(calculateTopPadding())
+        """
+
+        assertEquals(emptyList(), flagged(accepted))
+        assertEquals(listOf("calculateTopPadding()", "this.calculateTopPadding()"), flagged(foreign))
+        assertEquals(listOf("asPaddingValues()", "asPaddingValues()", "asPaddingValues()", "calculateTopPadding()"), flagged(own))
+    }
 }

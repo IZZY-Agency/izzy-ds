@@ -360,9 +360,16 @@ internal class Insets(private val names: Names, private val declarations: () -> 
         return (call.parent as KtQualifiedExpression).receiverExpression.takeIf { scoped }
     }
 
-    /** A bare `calculateTopPadding()`: an enclosing extension or class must be one on a [kind]. */
-    private fun implicitParts(call: KtCallExpression, kind: Kind): List<Part>? = emptyList<Part>().takeIf {
-        declarations()[calleeName(call)] == null && receiverOwners(call).any { holdsReceiver(it, kind) }
+    /**
+     * A bare `calculateTopPadding()`, which no function of the file explains: it is read on one of the subjects of the
+     * `with`, `run` and `apply` around it, so none of them may hide an amount; without one, an enclosing extension or
+     * class must be one on a [kind].
+     */
+    private fun implicitParts(call: KtCallExpression, kind: Kind): List<Part>? {
+        if (declarations()[calleeName(call)] != null) return null
+        val subjects = names.enclosingLambdas(call).mapNotNull { (lambda) -> scopeSubject(names.ownerOf(lambda)) }.toList()
+        if (subjects.isNotEmpty()) return subjects.map { it to Kind.ANY }
+        return emptyList<Part>().takeIf { receiverOwners(call).any { holdsReceiver(it, kind) } }
     }
 
     /** The declarations around [element] that give it a `this`, nearest first. */
