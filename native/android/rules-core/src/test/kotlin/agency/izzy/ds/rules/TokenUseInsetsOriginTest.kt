@@ -374,4 +374,43 @@ class TokenUseInsetsOriginTest {
 
         assertEquals(listOf("chosen.asPaddingValues()"), flagged(code))
     }
+
+    @Test
+    fun `only an extension of the file that can take the receiver and the arguments shadows Compose's`() {
+        // test input: a bridge from Android Views has the same name on another type
+        val unrelated = """
+            import androidx.compose.foundation.layout.asPaddingValues
+
+            private fun androidx.core.graphics.Insets.asPaddingValues(): PaddingValues = PaddingValues()
+            private fun WindowInsets.asPaddingValues(extra: Dp, side: Side): PaddingValues = brandPadding()
+            private fun Float.toDp(): Dp = brandGap()
+            fun a() = LazyColumn(contentPadding = WindowInsets.safeDrawing.asPaddingValues()) {}
+            fun WindowInsets.b() = Modifier.padding(asPaddingValues())
+            fun c(d: Density, insets: WindowInsets) = Modifier.padding(with(d) { insets.getTop(this).toDp() })
+        """
+        val shadows = listOf(
+            "fun WindowInsets?.asPaddingValues(): PaddingValues = brandPadding()",
+            "fun Any.asPaddingValues(): PaddingValues = brandPadding()",
+            "fun <T> T.asPaddingValues(extra: Dp = brandGap()): PaddingValues = brandPadding()",
+            "typealias Bars = WindowInsets; fun Bars.asPaddingValues(): PaddingValues = brandPadding()",
+        )
+        val sameType = """
+            import com.example.ScreenInsets
+
+            fun ScreenInsets.asPaddingValues(): PaddingValues = brandPadding()
+            fun a(insets: ScreenInsets) = Modifier.padding(insets.asPaddingValues())
+        """
+        val pixels = """
+            fun Int.toDp(): Dp = brandGap()
+            fun a(d: Density, insets: WindowInsets) = Modifier.padding(with(d) { insets.getTop(this).toDp() })
+        """
+
+        assertEquals(emptyList(), flagged(unrelated))
+        for (shadow in shadows) {
+            val code = "$shadow\nfun a(insets: WindowInsets) = Modifier.padding(insets.asPaddingValues())"
+            assertEquals(listOf("insets.asPaddingValues()"), flagged(code), shadow)
+        }
+        assertEquals(listOf("insets.asPaddingValues()"), flagged(sameType))
+        assertEquals(listOf("with(d) { insets.getTop(this).toDp() }"), flagged(pixels))
+    }
 }

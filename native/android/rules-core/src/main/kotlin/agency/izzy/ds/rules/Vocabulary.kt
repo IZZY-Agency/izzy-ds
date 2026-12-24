@@ -245,6 +245,10 @@ const val AS_PADDING_VALUES = "asPaddingValues"
 val PIXEL_READS = mapOf("getTop" to 1, "getBottom" to 1, "getLeft" to 2, "getRight" to 2)
 const val TO_DP = "toDp"
 
+/** The receivers that take a pixel read, which is an `Int`, and the ones that take every value. */
+val PIXEL_TYPES = setOf("Int", "kotlin.Int", "Number", "kotlin.Number")
+val ANY_TYPES = setOf("Any", "kotlin.Any")
+
 /** Compose's functions from one `WindowInsets` to another: some of its sides, or it and a second one. */
 const val ONLY = "only"
 val INSETS_OPERATORS = setOf("add", "union", "exclude")

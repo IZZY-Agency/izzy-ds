@@ -264,7 +264,7 @@ internal class Insets(private val names: Names, private val declarations: () -> 
         val receiver = (value as? KtQualifiedExpression)?.receiverExpression?.takeIf { !isPackaged }
         val known = INSET_CALLS[callee.simpleName]
         if (known != null && kind != Kind.ANY) {
-            if (known.gives != kind || arguments.size !in known.arguments || !isComposes(call, callee, known)) return null
+            if (known.gives != kind || arguments.size !in known.arguments || !isComposes(call, callee, receiver, known)) return null
             val on = if (receiver != null) listOf(receiver to known.receiver) else implicitParts(call, known.receiver)
             return on?.plus(arguments.map { it to known.argument })
         }
@@ -278,12 +278,47 @@ internal class Insets(private val names: Names, private val declarations: () -> 
 
     /**
      * [call] is Compose's: an extension under its name, or imported (an alias too) from the layout package, or a member,
-     * which no import names. An extension the file declares under the written name is the project's.
+     * which no import names. An extension the file declares under the written name comes first when it [shadows].
      */
-    private fun isComposes(call: KtCallExpression, callee: Callee, known: InsetCall): Boolean {
-        val own = declarations()[calleeName(call)].orEmpty()
-        if (own.any { it is KtNamedFunction && it.receiverTypeReference != null }) return false
+    private fun isComposes(call: KtCallExpression, callee: Callee, receiver: KtExpression?, known: InsetCall): Boolean {
+        val taken = if (known.receiver == Kind.PIXELS) PIXEL_TYPES else known.receiver.types.flatMapTo(HashSet()) {
+            listOf(it, "$WINDOW_INSETS_PACKAGE.$it")
+        }
+        if (isShadowed(call, receiver, taken)) return false
         return if (known.extension) callee.names(WINDOW_INSETS_PACKAGE, callee.simpleName) else !callee.exact
+    }
+
+    /**
+     * True when an extension of the file can be what [call] names: it takes as many arguments, and its receiver is one
+     * of the types [taken], any type at all, or the type [receiver] is declared with. One on another type is no rival.
+     */
+    private fun isShadowed(call: KtCallExpression, receiver: KtExpression?, taken: Set<String>): Boolean {
+        val count = call.valueArguments.size
+        return declarations()[calleeName(call)].orEmpty().any { own ->
+            if (own !is KtNamedFunction || own.receiverTypeReference == null) return@any false
+            val parameters = own.valueParameters
+            if (count < parameters.count { !it.hasDefaultValue() && !it.isVarArg }) return@any false
+            if (count > parameters.size && parameters.none { it.isVarArg }) return@any false
+            val type = resolvedType(own.receiverTypeReference) ?: return@any false
+            type in ANY_TYPES || type in taken || type == resolvedType(declaredType(receiver))
+        }
+    }
+
+    private fun declaredType(value: KtExpression?): KtTypeReference? = (unwrap(value) as? KtNameReferenceExpression)
+        ?.let { names.binding(it.getReferencedName(), it) as? KtCallableDeclaration }?.typeReference
+
+    /** The type [reference] names, as the imports resolve it, through same-file aliases and type parameters' bounds. */
+    private fun resolvedType(reference: KtTypeReference?): String? {
+        var written = typeName(reference) ?: return null
+        val seen = HashSet<KtNamedDeclaration>()
+        while (true) {
+            val declared = typesNamed(written).firstOrNull { it !is KtClassOrObject }?.takeIf(seen::add) ?: break
+            val next = if (declared is KtTypeParameter) declared.extendsBound ?: return ANY_TYPES.first()
+            else (declared as KtTypeAlias).getTypeReference()
+            written = typeName(next) ?: return null
+        }
+        val root = written.substringBefore('.')
+        return names.imports[root]?.plus(written.removePrefix(root)) ?: written
     }
 
     /** `WindowInsets(…)`, `PaddingValues.Absolute(…)`: a call that builds amounts of the app's own. */
@@ -365,12 +400,14 @@ internal class Insets(private val names: Names, private val declarations: () -> 
     }
 
     /**
-     * A bare `calculateTopPadding()`, which no function of the file explains: it is read on one of the subjects of the
+     * A bare `calculateTopPadding()`, which no member or top-level function of the file explains: it is read on one of the subjects of the
      * `with`, `run` and `apply` around it, so none of them may hide an amount; without one, an enclosing extension or
      * class must be one on a [kind].
      */
     private fun implicitParts(call: KtCallExpression, kind: Kind): List<Part>? {
-        if (declarations()[calleeName(call)] != null) return null
+        // An extension of the file is weighed by [isComposes].
+        val own = declarations()[calleeName(call)].orEmpty()
+        if (own.any { it !is KtNamedFunction || it.receiverTypeReference == null }) return null
         val subjects = names.enclosingLambdas(call).mapNotNull { (lambda) -> scopeSubject(names.ownerOf(lambda)) }.toList()
         if (subjects.isNotEmpty()) return subjects.map { it to Kind.ANY }
         return emptyList<Part>().takeIf { receiverOwners(call).any { holdsReceiver(it, kind) } }
