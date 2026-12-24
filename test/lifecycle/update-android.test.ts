@@ -167,5 +167,19 @@ describe('update: the Android workflow follows the kit the package ships', { tim
     write(root, ANDROID_WORKFLOW_PATH, enhanced);
     const edited = await updateNow();
     expect(edited.conflicts).toEqual([expect.objectContaining({ path: ANDROID_WORKFLOW_PATH, reason: expect.stringContaining('modified locally') })]);
+    // 7. until the option says the same (review 1 of #201): the file is what the kit writes, so update records it as its own
+    // again, writes nothing, and the option can be taken back later with no conflict
+    chooseCache('enhanced');
+    const same2 = await updateNow();
+    expect(same2.conflicts).toEqual([]);
+    expect(same2.steps.map((s) => ('path' in s ? s.path : s.kind))).toEqual([ANDROID_WORKFLOW_PATH, 'run']);
+    expect(same2.notes).toContainEqual(expect.stringContaining(`nothing is written to ${ANDROID_WORKFLOW_PATH}`));
+    await apply(same2);
+    expect((await updateNow()).steps).toEqual([]);
+    chooseCache('basic');
+    const back = await updateNow();
+    expect(back.conflicts).toEqual([]);
+    await apply(back);
+    expect(read(root, ANDROID_WORKFLOW_PATH)).toBe(second);
   });
 });

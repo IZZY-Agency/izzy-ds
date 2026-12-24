@@ -124,6 +124,8 @@ export async function renderPlanDiff(root: string, plan: Plan): Promise<string> 
     switch (s.kind) {
       case 'create': {
         const before = await current(s.path);
+        // a kit file that already holds these bytes, kept for its record alone (finalizePlan): never a patch with no word
+        if (before === s.contents) out.push("# nothing is written: the file already holds this, and apply records it as izzy-ds's own again");
         out.push(filePatch(s.path, before, s.contents));
         virtual.set(s.path, s.contents);
         break;
