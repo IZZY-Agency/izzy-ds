@@ -282,7 +282,7 @@ const val PAIR_CALL = "to"
 val ANIMATE_AS_STATE = Regex("animate\\w*AsState")
 const val TARGET_VALUE = "targetValue"
 
-/** `.copy(…)` on an allowed value is allowed; its constrained named arguments are judged on their own. */
+/** `.copy(…)` on an allowed value is allowed where no spacing goes; its constrained named arguments are judged on their own. */
 const val COPY_CALL = "copy"
 
 /** A lambda's implicit parameter, a runtime value like a declared one. */

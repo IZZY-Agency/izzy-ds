@@ -259,7 +259,8 @@ private class TokenJudge(private val file: KtFile, settings: TokenSettings) {
         val name = calleeName(call) ?: return null
         val owner = names.path(receiver) as? Path.Static
         return when {
-            name == COPY_CALL -> listOf(receiver to null)
+            // Colours, text styles and shapes have a `copy`; no spacing value has, so one there is the project's own.
+            name == COPY_CALL -> if (spacing) null else listOf(receiver to null)
             owner != null && owner.name.split('.').any { DEFAULTS_OWNER.matches(it) } -> emptyList()
             else -> valueCallArguments(call, spacing)
         }
