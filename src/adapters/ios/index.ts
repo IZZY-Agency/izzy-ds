@@ -2,6 +2,8 @@
 // the rendered stage (Task 8), the read-only adoption scan (Task 9) and the install steps (Task 10). Each method hands its
 // task's function the real dependencies (defaultIosDeps). This module only exports: src/adapters/index.ts lists the
 // adapter, and src/core/trust-executables.ts lists its trust resolver (trust.ts).
+import { realpath } from 'node:fs/promises';
+import { ToolRefusals } from '../../check/tool-refusals.js';
 import { defineAdapter } from '../../core/adapter.js';
 import { loadConfig } from '../../core/config.js';
 import { defaultIosDeps, type IosDeps } from './deps.js';
@@ -12,6 +14,7 @@ import { runIosRendered } from './rendered/run-rendered.js';
 import { scanIos } from './scan.js';
 import { runIosSource } from './source/run-source.js';
 import { iosTokenUsage } from './source/token-usage.js';
+import { failureText, ownOf } from './tool-output.js';
 import { iosCompatVersions } from './toolchain.js';
 import { iosTokenOutput } from './tokens/output.js';
 
@@ -22,6 +25,20 @@ async function configuredOptions(root: string): Promise<IosOptions | null> {
     return parsed.success ? parsed.data : null;
   } catch {
     return null; // no config, or one that doesn't load: the check reports that itself
+  }
+}
+
+/**
+ * What the adapter throws into the check becomes a unit's detail there, past every stage's own cleaning, and the report
+ * holds it: so it is cleaned on its way out. A ToolRefusals passes as it is: each refusal is cleaned where it is made.
+ */
+async function cleaned<T>(root: string, env: IosDeps['env'], work: () => Promise<T>): Promise<T> {
+  try {
+    return await work();
+  } catch (err) {
+    if (err instanceof ToolRefusals) throw err;
+    const own = ownOf([await realpath(root).catch(() => root), root], env);
+    throw new Error(failureText(err instanceof Error ? err.message : String(err), own), { cause: err });
   }
 }
 
@@ -43,10 +60,17 @@ export function createIosAdapter(deps: () => IosDeps = defaultIosDeps) {
     // and the tier's developer dir (R03: at edit, the policy the source stage uses)
     toolVersions: async (root, stages, tier) => {
       const o = await configuredOptions(root);
-      return iosCompatVersions(root, deps(), o?.testKit, o?.developerDir === undefined ? {} : { developerDir: o.developerDir }, { tier, stages });
+      const d = deps();
+      return cleaned(root, d.env, () => iosCompatVersions(root, d, o?.testKit, o?.developerDir === undefined ? {} : { developerDir: o.developerDir }, { tier, stages }));
     },
-    run: (ctx, stage) => (stage === 'source' ? runIosSource(ctx, deps()) : runIosRendered(ctx, deps())),
-    tokenUsage: (ctx, files) => iosTokenUsage(ctx, files, deps()),
+    run: (ctx, stage) => {
+      const d = deps();
+      return cleaned(ctx.root, d.env, () => (stage === 'source' ? runIosSource(ctx, d) : runIosRendered(ctx, d)));
+    },
+    tokenUsage: (ctx, files) => {
+      const d = deps();
+      return cleaned(ctx.root, d.env, () => iosTokenUsage(ctx, files, d));
+    },
     // spec §7.1: Swift import closures aren't resolved in v1, so every iOS file's closure is unknown
     dependencies: async () => null,
     scan: (root) => scanIos(root, deps()),
