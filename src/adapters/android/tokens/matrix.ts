@@ -14,6 +14,10 @@ import type { AndroidOutputOptions } from '../options.js';
 import { GENERATED_HEADER, MATRIX_NAME_SUPPRESSION } from './render-theme.js';
 import { themeAxes } from './model.js';
 
+/** The tiers that render, the smaller first: every configuration is of `nightly`, and a part of them of `pr` too. `edit`
+ * renders nothing. The CI workflow offers these to a run started by hand (workflow.ts). */
+export const RENDER_TIERS = ['pr', 'nightly'] as const satisfies readonly Tier[];
+
 export interface MatrixConfig {
   key: string; // `${brand}.${appearance}.${direction}.${textSize}.${locale}`: the preview name and file stem
   config: RenderConfig;
@@ -179,7 +183,7 @@ export function buildRenderMatrix(set: ResolvedSet, config: Config, options: And
           ...(note === undefined ? {} : { note }),
           fontScale: textSize === 'largest' ? 2 : 1,
           night: options.appearanceMode[appearance] === 'dark',
-          tiers: pr ? ['pr', 'nightly'] : ['nightly'],
+          tiers: pr ? [...RENDER_TIERS] : ['nightly'],
           screenshotEngine: PSEUDO.has(locale) ? PSEUDO_LOCALE_ENGINE : 'jvm',
         });
       }

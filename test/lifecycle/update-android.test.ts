@@ -137,5 +137,46 @@ describe('update: the Android workflow follows the kit the package ships', { tim
     expect(again.steps).toEqual([]);
     // 3. and the kit's tester source is installed with it
     expect(fs.existsSync(path.join(root, '.izzy-ds/android', PREVIEW_TESTER_SOURCE))).toBe(true);
+
+    // 4. issue #189: the team's choice of Gradle cache is an option, so the file stays the kit's: update writes the
+    // changed line, both ways, with no conflict, and then has nothing left to plan
+    let hour = 12;
+    const updateNow = async () => planUpdate(root, { createdAt: `${DATE}T${hour++}:00:00.000Z` }, { adapters: [web, androidWith(await kit(CI_RENDERED_SOURCES))], pkgRoot: pkg, env });
+    const chooseCache = (gradleCache: string) => {
+      const c = JSON.parse(read(root, CONFIG_PATH)) as { platforms: { android: { options: Record<string, unknown> } } };
+      c.platforms.android.options.gradleCache = gradleCache;
+      write(root, CONFIG_PATH, JSON.stringify(c, null, 2) + '\n');
+    };
+    const enhanced = second!.replace('cache-provider: basic\n', 'cache-provider: enhanced\n');
+    expect(enhanced).not.toBe(second);
+    for (const [value, text] of [['enhanced', enhanced], ['basic', second!]] as const) {
+      chooseCache(value);
+      const changed = await updateNow();
+      expect(changed.conflicts, value).toEqual([]);
+      // the one file, and the fetch of the tools that goes with every plan that changes a file
+      expect(changed.steps.map((s) => ('path' in s ? s.path : s.kind)), value).toEqual([ANDROID_WORKFLOW_PATH, 'run']);
+      await apply(changed);
+      expect(read(root, ANDROID_WORKFLOW_PATH), value).toBe(text);
+      expect((await updateNow()).steps, value).toEqual([]);
+    }
+    // 5. a value that is neither is refused, with the two named, and nothing is planned
+    chooseCache('external');
+    await expect(updateNow()).rejects.toThrow(/platforms\.android\.options\.gradleCache.*"basic".*"enhanced"/);
+    // 6. the same line changed by hand makes the file the team's: update stops at it
+    chooseCache('basic');
+    write(root, ANDROID_WORKFLOW_PATH, enhanced);
+    const edited = await updateNow();
+    expect(edited.conflicts).toEqual([expect.objectContaining({ path: ANDROID_WORKFLOW_PATH, reason: expect.stringContaining('modified locally') })]);
+    // 7. the way back that the skill gives such a team: the line as izzy-ds wrote it, then the option, then update
+    write(root, ANDROID_WORKFLOW_PATH, second!);
+    chooseCache('enhanced');
+    const moved = await updateNow();
+    expect(moved.conflicts).toEqual([]);
+    expect(moved.steps.map((s) => ('path' in s ? s.path : s.kind))).toEqual([ANDROID_WORKFLOW_PATH, 'run']);
+    await apply(moved);
+    expect(read(root, ANDROID_WORKFLOW_PATH)).toBe(enhanced);
+    // and the choice can be taken back
+    chooseCache('basic');
+    expect((await updateNow()).conflicts).toEqual([]);
   });
 });

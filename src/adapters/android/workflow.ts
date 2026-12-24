@@ -1,5 +1,5 @@
-// The Android CI workflow (Plan 6 Task 11): `izzy-ds check --platform android` on an emulator, on pull requests (tier pr)
-// and on main (tier nightly), after Plan 3's install steps for the project's package manager. Built as an object and
+// The Android CI workflow (Plan 6 Task 11): `izzy-ds check --platform android` on an emulator, on pull requests (tier pr),
+// on main (tier nightly) and by hand at the tier that is chosen (issue #189), after Plan 3's install steps for the project's package manager. Built as an object and
 // serialised with yaml, like Plan 3's core workflow, so the hygiene gate reads what is written.
 import { stringify } from 'yaml';
 import { ALL_STAGES, type Stage } from '../../core/types.js';
@@ -8,6 +8,8 @@ import type { PackageManager } from '../../core/seams.js';
 import { ACTION_PINS } from '../../lifecycle/ci/pins.js';
 import { ciInstallSteps } from '../../lifecycle/ci/workflow.js';
 import { shellWord } from '../../lifecycle/shell.js';
+import type { GradleCache } from './options.js';
+import { RENDER_TIERS } from './tokens/matrix.js';
 import { ANDROID_EXTERNAL_TOOLS } from './tools.js';
 
 export const ANDROID_WORKFLOW_PATH = '.github/workflows/izzy-ds-android.yml';
@@ -121,28 +123,73 @@ const checkLine = (check: string) =>
   `${LINK_GUARD}rm -rf ${FAILED_SNAPSHOTS_DIR} ${REPORT} || exit $?; ${check} || `
   + `{ status=$?; case $status in 1|2) if [ -f ${REPORT} ]; then echo 'failed=true' >> "$GITHUB_OUTPUT"; fi ;; esac; exit $status; }`;
 
-const TIER = "${{ github.event_name == 'pull_request' && 'pr' || 'nightly' }}";
+/**
+ * A run that a team starts by hand on a branch (issue #189): the pictures only the nightly tier renders can be recorded from
+ * it before the merge. Its default is what a pull request runs.
+ */
+const MANUAL_RUN = {
+  inputs: {
+    tier: {
+      // the app's own brands: rendered.ts takes no nightly configuration of another
+      description: "pr: what a pull request renders. nightly: that, and the other configurations of the app's own brands",
+      required: true,
+      type: 'choice',
+      default: 'pr',
+      options: [...RENDER_TIERS],
+    },
+  },
+};
+
+/**
+ * The first step of a run started by hand: a start through the API can send any text to a choice input, so the step takes
+ * exactly the tiers the choice lists and fails the job on anything else. The text reaches the script through the environment
+ * alone, and no expression compares it: GitHub's `==` ignores case, so `PR` would pass for `pr`. `%q` keeps what it prints on
+ * one line; without `shell`, a step on the runner is run by bash.
+ */
+const TIER_STEP = {
+  name: 'Check the tier of a run started by hand',
+  id: 'tier',
+  if: "github.event_name == 'workflow_dispatch'",
+  env: { TIER: '${{ inputs.tier }}' },
+  run: [
+    'case "$TIER" in',
+    `  ${RENDER_TIERS.join('|')}) echo "tier=$TIER" >> "$GITHUB_OUTPUT" ;;`,
+    `  *) printf 'izzy-ds: the tier of a run started by hand is ${RENDER_TIERS.join(' or ')}, in small letters, not %q\\n' "$TIER"; exit 1 ;;`,
+    'esac',
+  ].join('\n'),
+} as const;
+
+/** The tier that step let through; on a pull request and on a push it is skipped and gives nothing. */
+const TIER = "${{ steps.tier.outputs.tier || (github.event_name == 'pull_request' && 'pr' || 'nightly') }}";
+
+/** One run per ref, the newest. A run started by hand has a group to itself, by its id: GitHub settles the group before any
+ * step runs, so a start with a wrong tier would else cancel a good one, and on main a push's check. */
+const GROUP = "izzy-ds-android-${{ github.ref }}${{ github.event_name == 'workflow_dispatch' && format('-manual-{0}', github.run_id) || '' }}";
 
 /** `rendered`: whether the kit this workflow is written with ships what CI renders with (versions.ts CI_RENDERED_SOURCES:
  * the preview tester and the emulator's test class). Without them the job has no emulator to boot and nothing to run on one, so it checks the source stage only: no KVM step, no
- * emulator runner. The kit's update brings the tester and this file's full form together. */
-export function renderAndroidWorkflow(pm: PackageManager, packageDir: string, rendered: boolean): string {
+ * emulator runner. The kit's update brings the tester and this file's full form together.
+ * `gradleCache`: the team's choice, platforms.android.options.gradleCache, so that it needs no edit of the file. */
+export function renderAndroidWorkflow(pm: PackageManager, packageDir: string, rendered: boolean, gradleCache: GradleCache = 'basic'): string {
   const install = ciInstallSteps(pm, packageDir); // checks packageDir as the core workflow does
   const bin = shellWord(packageDir === '.' ? './node_modules/.bin/izzy-ds' : `./${packageDir}/node_modules/.bin/izzy-ds`);
   const workflow = {
     name: 'izzy-ds-android',
-    on: { pull_request: null, push: { branches: ['main'] } },
+    // the job without rendered checks reads the same at every tier, so there is nothing to choose by hand
+    on: { pull_request: null, push: { branches: ['main'] }, ...(rendered ? { workflow_dispatch: MANUAL_RUN } : {}) },
     permissions: { contents: 'read' },
-    concurrency: { group: 'izzy-ds-android-${{ github.ref }}', 'cancel-in-progress': true },
+    concurrency: { group: rendered ? GROUP : 'izzy-ds-android-${{ github.ref }}', 'cancel-in-progress': true },
     jobs: {
       android: {
         'runs-on': 'ubuntu-24.04',
         'timeout-minutes': 60,
         steps: [
+          ...(rendered ? [TIER_STEP] : []),
           { uses: ACTION_PINS.checkout.uses, with: { 'persist-credentials': false } },
           { uses: ANDROID_ACTION_PINS.setupJava.uses, with: { distribution: 'temurin', 'java-version': '21' } },
-          // the action's default cache is not under its MIT licence but Gradle's own component, under Gradle's terms (issue #188)
-          { uses: ANDROID_ACTION_PINS.setupGradle.uses, with: { 'cache-provider': 'basic' } },
+          // the action's default cache, `enhanced`, is not under its MIT licence but Gradle's own component, under Gradle's terms
+          // (issue #188): `basic` unless the team chose the other in its config (issue #189)
+          { uses: ANDROID_ACTION_PINS.setupGradle.uses, with: { 'cache-provider': gradleCache } },
           downloadsCache(), // before the packages are there: the key's patterns would match files in them
           ...install,
           { run: `${bin} tools fetch android` },

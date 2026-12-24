@@ -11,7 +11,7 @@ import { readTextSafe } from '../../../core/safe-fs.js';
 import type { GeneratedFile, PlatformTokenOutput, ResolvedSet } from '../../../core/seams.js';
 import { M3_COLOR_ROLES, M3_SHAPE_ROLES, M3_TYPE_ROLES, resolveM3Mapping, type M3Mapping } from '../m3-roles.js';
 import { ANDROID_DIST, androidDistDir, androidOutputOptionsFrom } from '../options.js';
-import { buildRenderMatrix, renderMatrixKt, type RenderMatrix } from './matrix.js';
+import { RENDER_TIERS, buildRenderMatrix, renderMatrixKt, type RenderMatrix } from './matrix.js';
 import { buildAndroidModel } from './model.js';
 import { renderMaterialKt } from './render-material.js';
 import { BRIDGE_PACKAGE, renderThemeBridgeKt, renderThemeKt } from './render-theme.js';
@@ -102,7 +102,7 @@ const matrixConfigSchema = z.object({
   note: z.string().optional(),
   fontScale: z.union([z.literal(1), z.literal(2)]),
   night: z.boolean(),
-  tiers: z.array(z.enum(['pr', 'nightly'])).min(1),
+  tiers: z.array(z.enum(RENDER_TIERS)).min(1),
   screenshotEngine: z.enum(['jvm', 'emulator']),
 });
 const renderMatrixSchema = z.object({
