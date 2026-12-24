@@ -1,7 +1,9 @@
 // The Android CI workflow (Plan 6 Task 11): pinned actions, the hygiene gate, the install steps of Plan 3, the KVM step
 // the emulator runner's README gives, and the check command. Inputs are test inputs.
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
@@ -9,7 +11,8 @@ import type { PackageManager } from '../../../src/core/seams.js';
 import { ACTION_PINS } from '../../../src/lifecycle/ci/pins.js';
 import { ciInstallSteps } from '../../../src/lifecycle/ci/workflow.js';
 import { workflowHygieneProblems } from '../../../src/lifecycle/ci/hygiene.js';
-import { ANDROID_ACTION_PINS, ANDROID_WORKFLOW_PATH, KVM_STEP, SOURCE_ONLY_STEP_NAME, renderAndroidWorkflow } from '../../../src/adapters/android/workflow.js';
+import { ANDROID_ACTION_PINS, ANDROID_WORKFLOW_PATH, KVM_STEP, SOURCE_ONLY_STEP_NAME, downloadsCache, renderAndroidWorkflow } from '../../../src/adapters/android/workflow.js';
+import { ANDROID_EXTERNAL_TOOLS, toolCacheDir } from '../../../src/adapters/android/tools.js';
 import { PUBLISHED_DIR } from '../../../src/adapters/android/rendered.js';
 import { RENDER_TIERS } from '../../../src/adapters/android/tokens/matrix.js';
 import { packageRoot } from '../../../src/core/package-root.js';
@@ -37,12 +40,25 @@ const TIER_INPUT = {
   options: ['pr', 'nightly'],
 };
 
+// issue #197: what the job downloads outside setup-gradle's cache, Robolectric's runtime and izzy-ds's tools
+const TOOLS_DIGEST = createHash('sha256').update(ANDROID_EXTERNAL_TOOLS.map((t) => t.sha256).join('\n')).digest('hex').slice(0, 12);
+const KIT_PLUGIN = 'src/main/kotlin/agency/izzy/ds/gradle/IzzyDsAndroidPlugin.kt';
+const DOWNLOADS = `      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.m2/repository/org/robolectric
+            ~/.cache/izzy-ds/tools
+          key: izzy-ds-android-\${{ hashFiles('**/libs.versions.toml', '**/robolectric.properties', '.izzy-ds/android/${KIT_PLUGIN}') }}-${TOOLS_DIGEST}
+          restore-keys: izzy-ds-android-
+`;
+
 describe('the pins', () => {
-  it('are the three commits of the plan, each with the tag it was checked against', () => {
+  it('are the commits of the plan and of issue #197, each with the tag it was checked against', () => {
     expect(ANDROID_ACTION_PINS).toEqual({
       setupJava: { uses: 'actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6', tag: 'v6.0.1' },
       setupGradle: { uses: 'gradle/actions/setup-gradle@3f5f9adaf7d9fecd50b5935e54106014257a94e6', tag: 'v6.4.0' },
       emulatorRunner: { uses: 'ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d', tag: 'v2.38.0' },
+      cache: { uses: 'actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9', tag: 'v6.1.0' },
     });
   });
 
@@ -69,13 +85,14 @@ describe.each(PMS)('renderAndroidWorkflow without rendered checks (%s)', (pm) =>
       const bin = packageDir === '.' ? './node_modules/.bin/izzy-ds' : `./${packageDir}/node_modules/.bin/izzy-ds`;
       const install = ciInstallSteps(pm, packageDir);
       const steps = stepsOf(text);
-      expect(steps.slice(0, 3)).toEqual([
+      expect(steps.slice(0, 4)).toEqual([
         { uses: ACTION_PINS.checkout.uses, with: { 'persist-credentials': false } },
         { uses: ANDROID_ACTION_PINS.setupJava.uses, with: { distribution: 'temurin', 'java-version': '21' } },
         SETUP_GRADLE,
+        downloadsCache(),
       ]);
-      expect(steps.slice(3, 3 + install.length)).toEqual(install);
-      expect(steps.slice(3 + install.length)).toEqual([
+      expect(steps.slice(4, 4 + install.length)).toEqual(install);
+      expect(steps.slice(4 + install.length)).toEqual([
         { run: `${bin} tools fetch android` },
         { name: SOURCE_ONLY_STEP_NAME, run: `${bin} check --platform android --tier pr --stage ${BUT_RENDERED}` },
       ]);
@@ -89,7 +106,7 @@ describe.each(PMS)('renderAndroidWorkflow without rendered checks (%s)', (pm) =>
 
   it('pins every action it uses, with its tag, on the same runner and timeout', () => {
     const text = renderAndroidWorkflow(pm, '.', false);
-    for (const pin of [ACTION_PINS.checkout, ANDROID_ACTION_PINS.setupJava, ANDROID_ACTION_PINS.setupGradle]) {
+    for (const pin of [ACTION_PINS.checkout, ANDROID_ACTION_PINS.setupJava, ANDROID_ACTION_PINS.setupGradle, ANDROID_ACTION_PINS.cache]) {
       expect(text).toContain(`uses: ${pin.uses} # ${pin.tag}\n`);
     }
     const job = (parse(text) as { jobs: { android: Record<string, unknown> } }).jobs.android;
@@ -112,13 +129,14 @@ describe.each(PMS)('renderAndroidWorkflow (%s)', (pm) => {
       expect(tierStep).toEqual({ name: 'Check the tier of a run started by hand', id: 'tier', if: "github.event_name == 'workflow_dispatch'", env: { TIER: '${{ inputs.tier }}' }, run: expect.any(String) });
       const bin = packageDir === '.' ? './node_modules/.bin/izzy-ds' : `./${packageDir}/node_modules/.bin/izzy-ds`;
       const install = ciInstallSteps(pm, packageDir);
-      expect(steps.slice(0, 3)).toEqual([
+      expect(steps.slice(0, 4)).toEqual([
         { uses: ACTION_PINS.checkout.uses, with: { 'persist-credentials': false } },
         { uses: ANDROID_ACTION_PINS.setupJava.uses, with: { distribution: 'temurin', 'java-version': '21' } },
         SETUP_GRADLE,
+        downloadsCache(),
       ]);
-      expect(steps.slice(3, 3 + install.length)).toEqual(install);
-      const rest = steps.slice(3 + install.length);
+      expect(steps.slice(4, 4 + install.length)).toEqual(install);
+      const rest = steps.slice(4 + install.length);
       expect(rest[0]).toEqual({ run: `${bin} tools fetch android` });
       expect(rest[1]).toEqual({ name: KVM_STEP.name, run: KVM_STEP.run });
       expect(rest[2]).toEqual({
@@ -239,7 +257,7 @@ describe.each(PMS)('renderAndroidWorkflow (%s)', (pm) => {
 
   it('names the tag after every pinned action, holds no secret, no write permission and no pull_request_target', () => {
     const text = renderAndroidWorkflow(pm, '.', true);
-    for (const pin of [ACTION_PINS.checkout, ANDROID_ACTION_PINS.setupJava, ANDROID_ACTION_PINS.setupGradle, ANDROID_ACTION_PINS.emulatorRunner, ACTION_PINS.uploadArtifact]) {
+    for (const pin of [ACTION_PINS.checkout, ANDROID_ACTION_PINS.setupJava, ANDROID_ACTION_PINS.setupGradle, ANDROID_ACTION_PINS.cache, ANDROID_ACTION_PINS.emulatorRunner, ACTION_PINS.uploadArtifact]) {
       expect(text).toContain(`uses: ${pin.uses} # ${pin.tag}\n`);
     }
     expect(text).not.toMatch(/secrets\.|pull_request_target|\bwrite\b|id-token/);
@@ -339,6 +357,40 @@ describe.each([true, false])("the team's choice of Gradle cache (rendered checks
     expect(stepsOf(enhanced)[rendered ? 3 : 2]).toEqual({ uses: ANDROID_ACTION_PINS.setupGradle.uses, with: { 'cache-provider': 'enhanced' } });
     expect(workflowHygieneProblems(enhanced)).toEqual([]);
     expect(renderAndroidWorkflow(pm, '.', rendered)).toBe(basic); // the default
+  });
+});
+
+// Issue #197. The action saves an entry only when the job passed (its `post-if: success()` at the pinned commit), and an
+// entry never changes once it is saved: what changes the two folders has to change the key, or it is downloaded each time.
+describe('the cache of what setup-gradle does not keep', () => {
+  it.each([true, false])('is one step, byte for byte, after setup-gradle and before the packages (rendered: %s)', (rendered) => {
+    const text = renderAndroidWorkflow('npm', 'web', rendered);
+    expect(text.split(DOWNLOADS)).toHaveLength(2);
+    expect(text.match(/actions\/cache/g)).toHaveLength(1);
+    const [before, after] = text.split(DOWNLOADS) as [string, string];
+    // before the packages: a pattern of the key would match what they hold
+    expect(before).toContain(ANDROID_ACTION_PINS.setupGradle.uses);
+    expect(before).not.toContain(ACTION_PINS.setupNode.uses);
+    expect(after).toContain('tools fetch android');
+  });
+
+  it("holds Robolectric's folder and the folder `tools fetch` writes to on a runner", () => {
+    const paths = (downloadsCache().with as { path: string }).path.trim().split('\n');
+    expect(paths).toEqual(['~/.m2/repository/org/robolectric', toolCacheDir({}).replace(homedir(), '~').replaceAll(path.sep, '/')]);
+  });
+
+  it('has another key for another tool, and the same one again for the same tools', () => {
+    const key = (tools = ANDROID_EXTERNAL_TOOLS) => (downloadsCache(tools).with as { key: string }).key;
+    expect(key()).toBe(key());
+    const bumped = ANDROID_EXTERNAL_TOOLS.map((t, n) => (n === 0 ? { ...t, sha256: `sha256:${'0'.repeat(64)}` } : t));
+    expect(key(bumped)).not.toBe(key());
+    expect(key(bumped).startsWith((downloadsCache().with as { 'restore-keys': string })['restore-keys'])).toBe(true);
+  });
+
+  it("reads the kit's default SDK level from the installed file that holds it", () => {
+    const kit = path.join(packageRoot(), 'native/android/kit');
+    expect(readFileSync(path.join(kit, KIT_PLUGIN), 'utf8')).toMatch(/const val DEFAULT_ROBOLECTRIC_SDK = \d+/);
+    expect(existsSync(path.join(packageRoot(), 'examples/izzy/.izzy-ds/android', KIT_PLUGIN))).toBe(true);
   });
 });
 

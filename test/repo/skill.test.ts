@@ -381,7 +381,7 @@ describe('the skill folder', () => {
 
   it("the Compose playbook says how to get a failed CI run's pictures, how to make goldens of them, and what the workflow's cache is", () => {
     const text = read('playbooks/new-component.md');
-    const step = (parse(renderAndroidWorkflow('npm', '.', true)) as { jobs: { android: { steps: { name?: string; with?: { name?: string; 'cache-provider'?: string } }[] } } }).jobs.android.steps;
+    const step = (parse(renderAndroidWorkflow('npm', '.', true)) as { jobs: { android: { steps: { name?: string; uses?: string; with?: { name?: string; 'cache-provider'?: string } }[] } } }).jobs.android.steps;
     const artifact = step.find((s) => s.name?.startsWith('Upload'))!.with!.name!;
     // the names are the workflow's and the rendered stage's own
     expect(artifact).toContain('${{ github.run_attempt }}');
@@ -413,6 +413,8 @@ describe('the skill folder', () => {
     expect(text).toMatch(/an edit makes it the team's\. `npx izzy-ds update` then reports it as modified locally/);
     // the order matters (update-android.test.ts holds it): with the option set and the edit left, update has nothing to apply
     expect(text).toMatch(/already changed the line by hand first puts it back to `cache-provider: basic`, as izzy-ds wrote it, [^.]*and only then sets the option/);
+    expect(text).toMatch(/A second step, `actions\/cache`, keeps [^.]*Robolectric[^.]*`tools fetch android`; it saves them only when the job passed/);
+    expect(step.filter((s) => s.uses?.startsWith('actions/cache@'))).toHaveLength(1);
   });
   // What done means in a Compose app (Plan 6 Task 24): a plain `check` runs the rendered checks on the JVM on a developer's
   // machine, reported as CI-only, and in CI they judge, on the JVM and on an emulator, where a screenshot without its

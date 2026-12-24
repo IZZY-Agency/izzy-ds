@@ -3,12 +3,14 @@
 // serialised with yaml, like Plan 3's core workflow, so the hygiene gate reads what is written.
 import { stringify } from 'yaml';
 import { ALL_STAGES, type Stage } from '../../core/types.js';
+import { sha256 } from '../../core/safe-fs.js';
 import type { PackageManager } from '../../core/seams.js';
 import { ACTION_PINS } from '../../lifecycle/ci/pins.js';
 import { ciInstallSteps } from '../../lifecycle/ci/workflow.js';
 import { shellWord } from '../../lifecycle/shell.js';
 import type { GradleCache } from './options.js';
 import { RENDER_TIERS } from './tokens/matrix.js';
+import { ANDROID_EXTERNAL_TOOLS } from './tools.js';
 
 export const ANDROID_WORKFLOW_PATH = '.github/workflows/izzy-ds-android.yml';
 
@@ -31,6 +33,7 @@ export const ANDROID_ACTION_PINS = {
   setupJava: { uses: 'actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6', tag: 'v6.0.1' },
   setupGradle: { uses: 'gradle/actions/setup-gradle@3f5f9adaf7d9fecd50b5935e54106014257a94e6', tag: 'v6.4.0' },
   emulatorRunner: { uses: 'ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d', tag: 'v2.38.0' },
+  cache: { uses: 'actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9', tag: 'v6.1.0' }, // verified 2026-12-24
 } as const;
 
 // The emulator runner's README step for hosted Linux runners, verbatim at the pinned commit a421e43.
@@ -68,6 +71,34 @@ const UPLOAD_STEP = {
     'include-hidden-files': true,
   },
 };
+
+/** The installed file that holds the SDK level Robolectric renders with when the app sets none (DEFAULT_ROBOLECTRIC_SDK). */
+const KIT_PLUGIN_FILE = '.izzy-ds/android/src/main/kotlin/agency/izzy/ds/gradle/IzzyDsAndroidPlugin.kt';
+
+/**
+ * What the job downloads outside setup-gradle's cache (issue #197): Robolectric's Android runtime, 191 MB per SDK level,
+ * which Robolectric fetches itself, in one try, and the tools of `tools fetch android`, whose sha256 is checked at every use.
+ * An entry is never changed once saved, so the key holds what decides the two folders: the version catalogs (the kit's, with
+ * its Robolectric version, among them), Robolectric's own properties files, the kit's plugin with its default SDK level, and a
+ * digest of the pinned tools, which `update` writes again when they change. The build files are left out on purpose: an entry
+ * is about 312 MB (the runtime and both detekt engines, archived as the action does, 2026-12-24), and each branch that touched
+ * one would save its own and push the team's other entries out. So a Robolectric version or an SDK level written only in a
+ * build file, or a level only a test's `@Config` names, is not seen: that runtime is downloaded as without this step until
+ * the key next changes. The restore key starts a changed key from the last entry, so a new tool never makes the runtime a
+ * download again. The action saves only when the job passed.
+ */
+export function downloadsCache(tools: readonly { sha256: string }[] = ANDROID_EXTERNAL_TOOLS) {
+  const digest = sha256(tools.map((t) => t.sha256).join('\n')).replace('sha256:', '').slice(0, 12);
+  const files = ['**/libs.versions.toml', '**/robolectric.properties', KIT_PLUGIN_FILE];
+  return {
+    uses: ANDROID_ACTION_PINS.cache.uses,
+    with: {
+      path: '~/.m2/repository/org/robolectric\n~/.cache/izzy-ds/tools\n',
+      key: `izzy-ds-android-\${{ hashFiles(${files.map((f) => `'${f}'`).join(', ')}) }}-${digest}`,
+      'restore-keys': 'izzy-ds-android-',
+    },
+  };
+}
 
 /** The folders above what the check step removes, outermost first: the report's own folder is the second of them. */
 const REMOVED_PARENTS = FAILED_SNAPSHOTS_DIR.split('/').slice(0, -1).map((_, n, parts) => parts.slice(0, n + 1).join('/'));
@@ -159,6 +190,7 @@ export function renderAndroidWorkflow(pm: PackageManager, packageDir: string, re
           // the action's default cache, `enhanced`, is not under its MIT licence but Gradle's own component, under Gradle's terms
           // (issue #188): `basic` unless the team chose the other in its config (issue #189)
           { uses: ANDROID_ACTION_PINS.setupGradle.uses, with: { 'cache-provider': gradleCache } },
+          downloadsCache(), // before the packages are there: the key's patterns would match files in them
           ...install,
           { run: `${bin} tools fetch android` },
           ...(rendered
