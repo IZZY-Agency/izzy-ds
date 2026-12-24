@@ -2,16 +2,28 @@ package agency.izzy.ds.kit
 
 import android.content.res.Resources
 import android.view.View
+import android.widget.TextView
 import androidx.compose.ui.platform.ViewRootForTest
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.text.TextLayoutResult
 import com.google.android.apps.common.testing.accessibility.framework.uielement.ViewHierarchyElement
 import com.google.android.apps.common.testing.accessibility.framework.uielement.WindowHierarchyElement
 import java.util.IdentityHashMap
 
 /** The [name] an element has of its own, and how many elements of the unit's windows have it ([count]). */
 data class ElementName(val name: String, val count: Int)
+
+/** The [name] a text goes by, how many elements have it ([count]) and how many texts it leads to ([texts]). */
+data class TextName(val name: String, val count: Int, val texts: Int)
+
+/** The text a Compose node lays out itself, or `null` when it lays out none or hides it from the semantics. */
+internal fun layoutOf(node: SemanticsNode): TextLayoutResult? {
+    val out = mutableListOf<TextLayoutResult>()
+    return out.takeIf { node.config.getOrNull(SemanticsActions.GetTextLayoutResult)?.action?.invoke(it) == true }?.firstOrNull()
+}
 
 /** The longest name an exception can use (`MAX_ELEMENT_NAME` in `exception-rules.ts`); a longer one is written cut to one more. */
 const val MAX_ELEMENT_NAME = 200
@@ -36,11 +48,37 @@ class ElementNames(windows: List<View>) {
         }.groupingBy { it }.eachCount()
     }
 
+    // how many texts of the live trees go by each name
+    private val texts: Map<String, Int> by lazy(LazyThreadSafetyMode.NONE) {
+        windows.distinct().flatMap { viewsOf(it) }.flatMap { view ->
+            val composed = (view as? ViewRootForTest)?.let { nodesOf(it.semanticsOwner.unmergedRootSemanticsNode) }.orEmpty()
+                .filter { !layoutOf(it)?.layoutInput?.text?.text.isNullOrBlank() }.mapNotNull(::textTag)
+            composed + listOfNotNull((view as? TextView)?.takeIf { !it.text.isNullOrBlank() }?.let(::resourceName))
+        }.groupingBy { it }.eachCount()
+    }
+
     // every window ATF judged, as it built it
     private val audited = IdentityHashMap<WindowHierarchyElement, Boolean>()
 
     /** The name of a Compose node, or `null` when it has no test tag. */
     fun of(node: SemanticsNode): ElementName? = testTag(node)?.let(::counted)
+
+    /**
+     * The name the text that [node] lays out goes by (issue #167): its own test tag, else that of the nearest element that
+     * merges what is within it, as accessibility presents the two as one, so a Button's tag names its label. Never that of
+     * any other element around it: a tag on the whole screen, or on one that only clears the semantics, would let one
+     * exception cover every text there. `null` when that element has no tag.
+     */
+    fun ofText(node: SemanticsNode): TextName? = textTag(node)?.let(::textName)
+
+    /** The name of a View's text: the resource name of its id. */
+    fun ofText(view: TextView): TextName? = resourceName(view)?.let(::textName)
+
+    /**
+     * The name of a text that the semantics hide, where [node] is what hides it: the tag of the nearest element that merges,
+     * from [node] itself on. A tag beside `clearAndSetSemantics` is no name of a text: nothing says which text it would be. No tree holds such a text, so [TextName.texts] is without it: whoever finds them drawn adds them.
+     */
+    fun ofHiddenText(node: SemanticsNode): TextName? = tagOfWhole(node)?.let(::textName)
 
     /**
      * The name of ATF's element: its test tag, which ATF reads whether or not `testTagsAsResourceId` is on, else its resource
@@ -51,14 +89,27 @@ class ElementNames(windows: List<View>) {
         return namesOf(element).firstOrNull()?.let(::counted)
     }
 
-    /** [results] once every window was judged: each name's count is raised to the number of audited elements that have it. */
+    /**
+     * [results] once every window was judged: each name's count is raised to the number of audited elements that have it, and
+     * each text gets the number of audited elements that say it. A window that could not be read may say it too, and then no
+     * number is known.
+     */
     fun settled(results: List<AtfResult>): List<AtfResult> {
+        val saying = if (results.any { it.check == WINDOW_NOT_READ }) null else audited.keys.flatMap { it.allViews }.mapNotNull { e ->
+            val text: CharSequence? = e.text
+            text?.let { sameWords(cutText(it.toString())) }
+        }.groupingBy { it }.eachCount()
         val seen = audited.keys.flatMap { it.allViews }.flatMap { namesOf(it).distinct().map(::cut) }.groupingBy { it }.eachCount()
         return results.map { r ->
-            val named = r.elementName ?: return@map r
-            r.copy(elementName = named.copy(count = maxOf(named.count, seen[named.name] ?: 0)))
+            r.copy(
+                elementName = r.elementName?.let { it.copy(count = maxOf(it.count, seen[it.name] ?: 0)) },
+                elementTextCount = r.elementText?.let { saying?.get(sameWords(it)) },
+            )
         }
     }
+
+    /** A text as izzy-ds compares two (`asCompared` in `text-contrast.ts`): a line break or a run of spaces is one space, and there is none around it. */
+    private fun sameWords(text: String) = text.map { if (it.isWhitespace() || it == '\uFEFF') ' ' else it }.joinToString("").split(' ').filter(String::isNotEmpty).joinToString(" ")
 
     /** ATF's element's test tag, then its resource name, those it has. */
     private fun namesOf(element: ViewHierarchyElement): List<String> {
@@ -67,6 +118,13 @@ class ElementNames(windows: List<View>) {
         val resource: String? = element.resourceName
         return listOfNotNull(tag?.toString(), resource)
     }
+
+    private fun textName(name: String) = TextName(cut(name), counts[name] ?: 0, texts[name] ?: 0)
+
+    private fun textTag(node: SemanticsNode): String? = testTag(node) ?: tagOfWhole(node)
+
+    /** The tag of the nearest element, [node] or one around it, that merges what is within it. */
+    private fun tagOfWhole(node: SemanticsNode): String? = generateSequence(node) { it.parent }.firstOrNull { it.config.isMergingSemanticsOfDescendants }?.let(::testTag)
 
     private fun counted(name: String) = ElementName(cut(name), counts[name] ?: 0)
 

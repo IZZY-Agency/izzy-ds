@@ -55,7 +55,7 @@ describe('the NOT_RUN table (ATF 4.1.1)', () => {
     expect(notRunNotAvailable(notRun('TextSizeCheck', 6))).toBe('text size not judged by ATF on Compose text');
     // RESULT_ID_COULD_NOT_GET_TEXT_COLOR: no exact colour, and ATF goes on to its estimate from the screen capture
     expect(notRunNotAvailable(notRun('TextContrastCheck', 4))).toBe(
-      "text contrast on Compose text is ATF's estimate from the screen capture's pixels, which can only warn",
+      "ATF only estimates the contrast of Compose text from the screen capture's pixels; the contrast unit measures it",
     );
     for (const [check, id] of [['TextSizeCheck', 6], ['TextContrastCheck', 4]] as const) {
       expect(notRunDoesNotApply(notRun(check, id)), `${check} ${id}`).toBe(false);

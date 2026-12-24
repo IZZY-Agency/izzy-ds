@@ -41,9 +41,19 @@ fun resultJson(result: RenderUnitResult): String = jsonValue(
                 },
             )
         },
-        "a11y" to result.a11y?.map { a -> linkedMapOf("check" to a.check, "type" to a.type, "id" to a.id, "element" to a.element, "elementOrAncestorNotEnabled" to a.elementOrAncestorNotEnabled, "elementAgainstScrollableEdge" to a.elementAgainstScrollableEdge, "elementFullSize" to a.elementFullSize?.let { linkedMapOf("width" to it.width, "height" to it.height, "cut" to it.cut) }, "message" to a.message, "elementName" to a.elementName?.let { linkedMapOf("name" to it.name, "count" to it.count) }, "elementPlace" to a.elementPlace) },
+        "a11y" to result.a11y?.map { a -> linkedMapOf("check" to a.check, "type" to a.type, "id" to a.id, "element" to a.element, "elementOrAncestorNotEnabled" to a.elementOrAncestorNotEnabled, "elementAgainstScrollableEdge" to a.elementAgainstScrollableEdge, "elementFullSize" to a.elementFullSize?.let { linkedMapOf("width" to it.width, "height" to it.height, "cut" to it.cut) }, "message" to a.message, "elementName" to a.elementName?.let { linkedMapOf("name" to it.name, "count" to it.count) }, "elementPlace" to a.elementPlace, "elementText" to a.elementText, "elementTextCount" to a.elementTextCount) },
         "a11yCompleted" to result.a11yCompleted,
         "a11yChecksRun" to result.a11yChecksRun,
+        "textContrast" to result.textContrast?.let { c ->
+            linkedMapOf(
+                "texts" to c.texts.map { t -> linkedMapOf("text" to t.text, "element" to t.element, "window" to t.window, "inactive" to t.inactive, "sizeSp" to t.sizeSp, "bold" to t.bold, "weightKnown" to t.weightKnown, "foreground" to t.foreground, "background" to t.background, "ratio" to t.ratio, "elementName" to t.elementName?.let { linkedMapOf("name" to it.name, "count" to it.count, "texts" to it.texts) }) },
+                "notVerified" to c.notVerified.map { t -> linkedMapOf("text" to t.text, "element" to t.element, "window" to t.window, "reason" to t.reason, "detail" to t.detail) },
+                "strayPixels" to c.strayPixels,
+                "elements" to c.elements.map { e -> linkedMapOf("text" to e.text, "count" to e.count, "measured" to e.measured) },
+                "behindDim" to c.behindDim,
+                "problem" to c.problem,
+            )
+        },
         "pseudoApplied" to result.pseudoApplied,
         "error" to result.error,
     ),
@@ -67,10 +77,26 @@ fun resultFrom(json: Map<*, *>): RenderUnitResult {
         },
         a11y = (json["a11y"] as List<*>?)?.map { e ->
             val a = e as Map<*, *>
-            AtfResult(str(a, "check"), str(a, "type"), (a["id"] as Long).toInt(), str(a, "element"), a["elementOrAncestorNotEnabled"] as Boolean, a["elementAgainstScrollableEdge"] as Boolean, (a["elementFullSize"] as Map<*, *>?)?.let { FullSize((it["width"] as Long).toInt(), (it["height"] as Long).toInt(), it["cut"] as Boolean) }, str(a, "message"), (a["elementName"] as Map<*, *>?)?.let { ElementName(str(it, "name"), (it["count"] as Long).toInt()) }, (a["elementPlace"] as Long?)?.toInt())
+            AtfResult(str(a, "check"), str(a, "type"), (a["id"] as Long).toInt(), str(a, "element"), a["elementOrAncestorNotEnabled"] as Boolean, a["elementAgainstScrollableEdge"] as Boolean, (a["elementFullSize"] as Map<*, *>?)?.let { FullSize((it["width"] as Long).toInt(), (it["height"] as Long).toInt(), it["cut"] as Boolean) }, str(a, "message"), (a["elementName"] as Map<*, *>?)?.let { ElementName(str(it, "name"), (it["count"] as Long).toInt()) }, (a["elementPlace"] as Long?)?.toInt(), strOrNull(a, "elementText"), (a["elementTextCount"] as Long?)?.toInt())
         },
         a11yCompleted = json["a11yCompleted"] as Boolean?,
         a11yChecksRun = (json["a11yChecksRun"] as Long?)?.toInt(),
+        textContrast = (json["textContrast"] as Map<*, *>?)?.let { c ->
+            TextContrast(
+                texts = (c["texts"] as List<*>).map { e ->
+                    val t = e as Map<*, *>
+                    MeasuredText(str(t, "text"), str(t, "element"), (t["window"] as Long).toInt(), t["inactive"] as Boolean, (t["sizeSp"] as Number).toDouble(), t["bold"] as Boolean, t["weightKnown"] as Boolean, str(t, "foreground"), str(t, "background"), (t["ratio"] as Number).toDouble(), (t["elementName"] as Map<*, *>?)?.let { TextName(str(it, "name"), (it["count"] as Long).toInt(), (it["texts"] as Long).toInt()) })
+                },
+                notVerified = (c["notVerified"] as List<*>).map { e ->
+                    val t = e as Map<*, *>
+                    UnmeasuredText(str(t, "text"), str(t, "element"), (t["window"] as Long).toInt(), str(t, "reason"), str(t, "detail"))
+                },
+                strayPixels = (c["strayPixels"] as Long).toInt(),
+                elements = (c["elements"] as List<*>).map { e -> (e as Map<*, *>).let { ElementText(str(it, "text"), (it["count"] as Long).toInt(), (it["measured"] as Long).toInt()) } },
+                behindDim = (c["behindDim"] as Long).toInt(),
+                problem = strOrNull(c, "problem"),
+            )
+        },
         pseudoApplied = json["pseudoApplied"] as Boolean?,
         error = strOrNull(json, "error"),
     )

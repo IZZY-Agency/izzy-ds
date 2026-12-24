@@ -3,6 +3,8 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   RUN_ID,
+  MAX_TEXT,
+  MAX_TEXTS,
   RUN_LIMITS,
   ReadBudget,
   entryKey,
@@ -106,6 +108,39 @@ describe('the result file format (the fixture Tasks 22 and 24 test their Kotlin 
     for (const v of [undefined, true, {}, { width: 101, height: 48 }, { width: 101, cut: true }, { width: -1, height: 48, cut: true }, { width: 1.5, height: 48, cut: true }, { width: 101, height: 48, cut: true, more: 1 }]) {
       expect(renderUnitResultSchema.safeParse({ ...ok, a11y: [{ ...entry, elementFullSize: v }] }).success, JSON.stringify(v)).toBe(false);
     }
+  });
+
+  it('reads what the kit measured of the text, and its absence, which is an older kit, apart from null, which is not measured', () => {
+    // test input
+    const text = { text: 'Pay', element: 'Button at 44,120 (264x132 px)', window: 1, inactive: false, sizeSp: 14, bold: false, weightKnown: false, foreground: '#777777', background: '#ffffff', ratio: 4.478089453577214 };
+    const textContrast = { texts: [text], notVerified: [{ text: 'Go', element: 'none', window: 2, reason: 'emoji', detail: 'test input' }], strayPixels: 0, elements: [{ text: 'Pay', count: 2, measured: 1 }], behindDim: 3, problem: null };
+    expect(renderUnitResultSchema.parse(result({ textContrast })).textContrast).toEqual(textContrast);
+    expect(renderUnitResultSchema.parse(result({ textContrast: null })).textContrast).toBeNull();
+    expect(renderUnitResultSchema.parse(result()).textContrast).toBeUndefined();
+    for (const wrong of [{ ...text, ratio: 0.9 }, { ...text, ratio: 21.5 }, { ...text, foreground: 'grey' }, { ...text, window: 0 }, { ...text, more: 1 }]) {
+      expect(renderUnitResultSchema.safeParse(result({ textContrast: { ...textContrast, texts: [wrong as typeof text] } })).success).toBe(false);
+    }
+  });
+
+  it('takes no more texts, and no longer ones, than the kit writes', () => {
+    // test input
+    const text = { text: 'x'.repeat(201), element: 'text at 1,2 (3x4 px)', window: 1, inactive: false, sizeSp: 14, bold: false, weightKnown: false, foreground: '#777777', background: '#ffffff', ratio: 4.5 };
+    const gap = { text: 'Go', element: 'none', window: 1, reason: 'emoji', detail: 'test input' };
+    const said = { text: 'Go', count: 1, measured: 1 };
+    const of = (over: object) => renderUnitResultSchema.safeParse(result({ textContrast: { texts: [], notVerified: [], strayPixels: 0, elements: [], behindDim: 0, problem: null, ...over } })).success;
+    for (const [key, one] of [['texts', text], ['notVerified', gap], ['elements', said]] as const) {
+      expect(of({ [key]: Array.from({ length: MAX_TEXTS }, () => one) }), key).toBe(true);
+      expect(of({ [key]: Array.from({ length: MAX_TEXTS + 1 }, () => one) }), key).toBe(false);
+      expect(of({ [key]: [{ ...one, text: 'x'.repeat(MAX_TEXT + 2) }] }), key).toBe(false);
+    }
+    expect(of({ notVerified: [{ ...gap, detail: 'x'.repeat(2001) }] })).toBe(false);
+    expect(of({ problem: 'x'.repeat(2001) })).toBe(false);
+  });
+
+  it('holds the limits the kit writes by', () => {
+    const kit = (file: string) => readFileSync(path.join(import.meta.dirname, '../../../native/android/kit/sources', file), 'utf8');
+    expect(Number(/const val MAX_TEXT = (\d+)/.exec(kit('shared/kotlin/agency/izzy/ds/kit/RenderModel.kt'))?.[1])).toBe(MAX_TEXT);
+    expect(Number(/const val MAX_RUNS = ([\d_]+)/.exec(kit('test/kotlin/agency/izzy/ds/kit/TextContrastMeasure.kt'))?.[1]?.replace('_', ''))).toBe(MAX_TEXTS);
   });
 
   it('run ids are letters, digits and dashes', () => {

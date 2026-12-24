@@ -1,5 +1,6 @@
 package agency.izzy.ds.gradle
 
+import groovy.json.JsonSlurper
 import java.io.File
 import org.gradle.testkit.runner.TaskOutcome
 import org.junit.Assert.assertEquals
@@ -167,6 +168,39 @@ class IzzyDsGalleryTest : KitFixtureTest() {
             .associateBy { "${field(it, "component")}/${field(it, "state")}/${field(it, "matrixKey")}" }
     }
 
+    /** A result's text as JSON: a test that asks for a key by name does not depend on which key is written last. */
+    private fun parsed(result: String): Map<*, *> = JsonSlurper().parseText(result) as Map<*, *>
+
+    @Suppress("UNCHECKED_CAST")
+    private fun objects(list: Any?): List<Map<String, Any?>> = list as List<Map<String, Any?>>
+
+    /**
+     * The contrast of each text is in the unit's result, also in CI's run, which leaves ATF to the emulator (issue #167).
+     * What one text gives is the fixture's TextContrastTest, which every run of these previews runs too.
+     */
+    @Test
+    fun theResultHoldsTheMeasuredContrastOfTheTextInEveryWindow() {
+        val app = unitsApp("text-contrast")
+        val results = compare(app, "tc1", "-Pizzyds.components=fixture-contrast", "-Pizzyds.a11y=off")
+        fun contrastOf(state: String): Map<*, *> {
+            val result = results.getValue("fixture-contrast/$state/izzy.light.ltr.default.en")
+            val contrast = parsed(result).also { assertEquals(result, null, it["a11y"]) }["textContrast"] as Map<*, *>
+            return contrast.also { assertEquals(result, 0, it["strayPixels"]) }
+        }
+        fun List<Map<String, Any?>>.saying(text: String) = single { it["text"] == text }
+        val screen = contrastOf("screen")
+        val weak = objects(screen["texts"]).saying("weak")
+        assertEquals("$weak", listOf(1, "#999999", "#ffffff"), listOf("window", "foreground", "background").map(weak::get))
+        assertEquals("$weak", 2.849, (weak["ratio"] as Number).toDouble(), 0.001)
+        assertEquals("$weak", mapOf("name" to "weak-text", "count" to 1, "texts" to 1), weak["elementName"])
+        assertEquals("drawn-differently", objects(screen["notVerified"]).saying("blurred")["reason"])
+        val scrim = objects(contrastOf("dialog")["texts"]).saying("black on the scrim")
+        assertEquals("$scrim", listOf(2, "#000000", "#666666"), listOf("window", "foreground", "background").map(scrim::get))
+        assertEquals("$scrim", 3.66, (scrim["ratio"] as Number).toDouble(), 0.005)
+        val planted = File(app, "build/test-results/testDebugUnitTest/TEST-agency.izzy.ds.fixture.TextContrastTest.xml").readText()
+        assertTrue(planted.take(400), "tests=\"39\"" in planted && "failures=\"0\"" in planted && "skipped=\"0\"" in planted)
+    }
+
     /**
      * The result's `diffPercentage` is in percent (0 to 100), as the format's README says and izzy-ds prints it; Roborazzi
      * reports the fraction of differing pixels. The golden is the preview's own capture with 100 pixels painted red.
@@ -320,11 +354,11 @@ class IzzyDsGalleryTest : KitFixtureTest() {
     fun aFindingSaysItsElementsOwnNameAndHowManyElementsHaveIt() {
         val text = compare(unitsApp("gallery-names"), "n1", "-Pizzyds.components=fixture-names").getValue("fixture-names/default/izzy.light.ltr.default.en")
         assertTrue(text, "\"a11yCompleted\":true" in text && "\"error\":null" in text)
-        val small = Regex("\\{\"check\":\"TouchTargetSizeCheck\",\"type\":\"ERROR\",[^\\n]*?\"elementName\":(null|\\{\"name\":\"([^\"]*)\",\"count\":(\\d+)\\}),\"elementPlace\":(null|\\d+)\\}")
-        val names = small.findAll(text).map { m ->
-            val name = if (m.groupValues[1] == "null") "none" else "${m.groupValues[2]} ${m.groupValues[3]}"
-            if (m.groupValues[4] == "null") name else "$name at ${m.groupValues[4]}"
-        }.toList()
+        val small = objects(parsed(text)["a11y"]).filter { it["check"] == "TouchTargetSizeCheck" && it["type"] == "ERROR" }
+        val names = small.map { a ->
+            val name = (a.getValue("elementName") as Map<*, *>?)?.let { "${it["name"]} ${it["count"]}" } ?: "none"
+            a.getValue("elementPlace")?.let { "$name at $it" } ?: name
+        }
         println("izzy-ds names: $names")
         val expected = listOf(
             "alone 1", "in-both-windows 2", "in-both-windows 2", "in-the-dialog 1", "none", "one-off-the-screen 2",

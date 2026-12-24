@@ -48,7 +48,7 @@ export interface CheckUnitResult {
   // 'fail' (splitSuppressions says why); evaluate() judges the findings of any unit, and its outcome too.
   findings: Finding[];
   detail?: string; // why 'error' or 'not-run'
-  advice?: string; // a sentence for a person, when a passing unit asks for something, or a failing one would once it passes; formatHuman prints it for a pass
+  advice?: string; // a sentence for a person, when a passing or failing unit asks for something besides its findings; formatHuman prints it for both
   // 'ci-environment': can only run faithfully in the pinned CI image. 'build': needs a build of the project, and this run
   // starts none (AdapterContext.readOnly). 'temp-folder': this run keeps a tool's files in the system temp folder, whose
   // path the tool can't be given. Only a `not-run` unit of a read-only run has one of the last two, so no stored report does

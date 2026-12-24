@@ -14,7 +14,10 @@ import java.util.Locale
  * `isAgainstScrollableEdge` of the element (a scrollable container's edge may cut it), [elementFullSize] the element's
  * uncut size when exactly one Compose node matches it ([ComposeNodes.fullSize]), [message] ATF's English message, and
  * [elementName] the name of the element's own and how many elements have it ([ElementNames]), `null` when it has none, and
- * [elementPlace] which of the elements of its window printed by its resource name it is ([elementPlace]).
+ * [elementPlace] which of the elements of its window printed by its resource name it is ([elementPlace]). [elementText] is
+ * the element's text on a result of the text contrast check alone, `null` when it has none: izzy-ds looks for it among the
+ * texts the kit measured ([TextContrast.elements]). [elementTextCount] is how many elements of the windows ATF judged say
+ * that text, counted when it has judged them all ([ElementNames.settled]); `null` when it could not read every window.
  * The id is what tells a `NOT_RUN` that only says "does not apply to this element" from one that says "could not be
  * done"; izzy-ds's judge reads it (`src/adapters/android/atf-not-run.ts`), and reads [elementOrAncestorNotEnabled] to
  * leave text contrast unjudged on an inactive control, and [elementAgainstScrollableEdge] with [elementFullSize] to judge a
@@ -32,6 +35,8 @@ data class AtfResult(
     val message: String,
     val elementName: ElementName? = null,
     val elementPlace: Int? = null,
+    val elementText: String? = null,
+    val elementTextCount: Int? = null,
 )
 
 /**
@@ -78,8 +83,10 @@ fun notEnabledInHierarchy(e: ViewHierarchyElement?): Boolean =
 fun AccessibilityViewCheckResult.toAtfResult(nodes: ComposeNodes?, names: ElementNames?): AtfResult {
     // Typed explicitly: ATF annotates the getter with checker-qual's @Nullable, which is not on an app's classpath.
     val e: ViewHierarchyElement? = element
+    val check: String = accessibilityHierarchyCheck.simpleName
+    val text: CharSequence? = if (check == "TextContrastCheck") e?.text else null
     return AtfResult(
-        check = accessibilityHierarchyCheck.simpleName,
+        check = check,
         type = type.name,
         id = resultId,
         element = if (e == null) "none" else elementId(e, e.id),
@@ -89,5 +96,6 @@ fun AccessibilityViewCheckResult.toAtfResult(nodes: ComposeNodes?, names: Elemen
         message = getMessage(Locale.ENGLISH).toString(),
         elementName = if (e == null) null else names?.of(e),
         elementPlace = if (e == null) null else elementPlace(e),
+        elementText = text?.toString()?.takeIf { it.isNotBlank() }?.let(::cutText),
     )
 }

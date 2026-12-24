@@ -14,7 +14,7 @@ import { androidAdapter } from '../../../src/adapters/android/index.js';
 import { ADDITIONAL_OUTPUT } from '../../../src/adapters/android/emulator.js';
 import type { ProcessResult, Runner } from '../../../src/adapters/android/exec.js';
 import { androidOptionsSchema, androidOutputOptionsSchema, type AndroidOptions } from '../../../src/adapters/android/options.js';
-import { RUN_ID, RUN_LIMITS, resultFile, type AtfResult, type RenderUnitResult } from '../../../src/adapters/android/render-results.js';
+import { RUN_ID, RUN_LIMITS, resultFile, type AtfResult, type MeasuredText, type RenderUnitResult, type TextContrast } from '../../../src/adapters/android/render-results.js';
 import { BUDGET_UNIT, EMULATOR_UNIT, JVM_UNIT, MATRIX_UNIT, PUBLISHED_DIR, RENDERED_CACHE, RUN_FOLDER_UNIT, newRunId, runAndroidRendered } from '../../../src/adapters/android/rendered.js';
 import { buildRenderMatrix, type MatrixConfig, type RenderMatrix } from '../../../src/adapters/android/tokens/matrix.js';
 import { SOURCE_ONLY_STAGES } from '../../../src/adapters/android/workflow.js';
@@ -70,6 +70,12 @@ const PNG = readFileSync(path.join(import.meta.dirname, '../../fixtures/android/
 // where the tests keep goldens, relative to the module folder `app` (test input; Roborazzi reports module-relative paths)
 const goldenOf = (u: Unit) => `src/test/screenshots/${u.component}.${u.state}.${u.key}.png`;
 
+// test input: a measurement of one text with enough contrast
+const MEASURED: TextContrast = {
+  texts: [{ text: 'Save', element: 'Button at 10,20 (80x40 px)', window: 1, inactive: false, sizeSp: 16, bold: false, weightKnown: true, foreground: '#000000', background: '#ffffff', ratio: 21 }],
+  notVerified: [], strayPixels: 0, elements: [{ text: 'Save', count: 1, measured: 1 }], behindDim: 0, problem: null,
+};
+
 function writeRun(root: string, dir: string, run: string, engine: 'jvm' | 'emulator', units: Unit[], planned: Unit[] | undefined, gallery?: [string, string][], moduleDir = 'app') {
   const p = planned ?? units;
   writeJson(path.join(dir, 'planned-0001.json'), { version: 1, run, engine, planned: p.map((u) => ({ component: u.component, state: u.state, matrixKey: u.key })) });
@@ -85,7 +91,7 @@ function writeRun(root: string, dir: string, run: string, engine: 'jvm' | 'emula
     const result: RenderUnitResult = {
       version: 1, run, engine, component: u.component, state: u.state, matrixKey: u.key,
       screenshot: { path: shot, roborazzi: engine === 'jvm' ? robo('unchanged', null, { golden: goldenOf(u), actual: goldenOf(u).replace(/\.png$/, '_actual.png'), compare: goldenOf(u).replace(/\.png$/, '_compare.png') }) : null },
-      a11y: [], a11yCompleted: true, a11yChecksRun: 12, pseudoApplied: PSEUDO.has(u.key.split('.')[4]!) ? true : null, error: null,
+      a11y: [], a11yCompleted: true, a11yChecksRun: 12, textContrast: engine === 'jvm' ? MEASURED : null, pseudoApplied: PSEUDO.has(u.key.split('.')[4]!) ? true : null, error: null,
       ...u.over,
     };
     writeJson(path.join(dir, resultFile(u.component, u.state, u.key)), result);
@@ -178,7 +184,7 @@ function ctx(root: string, over: { tier?: Tier; scope?: CheckScope; specs?: Spec
 const CI = { CI: 'true' };
 const LOCAL = {};
 const byId = (units: CheckUnitResult[]) => new Map(units.map((u) => [u.unit, u]));
-const id = (c: string, s: string, key: string, check: 'screenshot' | 'a11y') => renderedUnitId('android', c, s, cfg(MATRIX, key).config, check);
+const id = (c: string, s: string, key: string, check: 'screenshot' | 'a11y' | 'contrast') => renderedUnitId('android', c, s, cfg(MATRIX, key).config, check);
 const PR_KEY = 'izzy.dark.rtl.largest.ar-XB';
 
 /** Every unit Button's states need over the selected configs (all jvm-engine with the default PSEUDO_LOCALE_ENGINE). */
@@ -278,8 +284,62 @@ describe('runAndroidRendered', () => {
     const shot = renderedUnitId('android', 'Button', 'disabled', { brand: 'izzy', appearance: 'dark', direction: 'rtl', textSize: 'largest', locale: 'ar-XB' }, 'screenshot');
     expect(out.get(shot)).toMatchObject({ outcome: 'pass', requires: 'ci-environment', scope: 'android', stage: 'rendered' });
     expect(out.get(shot.replace(/#screenshot$/, '#a11y'))).toMatchObject({ outcome: 'pass', requires: 'ci-environment' });
-    expect(out.size).toBe(units.length * 2);
+    expect(out.size).toBe(units.length * 3);
     expect([...out.values()].every((u) => u.outcome === 'pass')).toBe(true);
+  });
+
+  describe('the contrast unit (issue #167)', () => {
+    const weak: TextContrast = { ...MEASURED, texts: [{ ...MEASURED.texts[0]!, foreground: '#777777', ratio: 4.478 }] };
+    const run = async (over: Partial<RenderUnitResult>, env: NodeJS.ProcessEnv, more: Partial<Scenario> = {}, opts: Parameters<typeof ctx>[1] = {}) => {
+      const root = project();
+      const units = fullUnits('pr').map((u) => (u.key === PR_KEY && u.state === 'disabled' ? { ...u, over } : u));
+      const f = fakeRunner(root, { jvm: { units, gallery: galleryOf() }, emu: { units: fullUnits('pr') }, ...more });
+      const out = byId(await runAndroidRendered(ctx(root, opts), { run: f.run, env, runId: 'r1' }));
+      return { out, unit: out.get(id('Button', 'disabled', PR_KEY, 'contrast'))! };
+    };
+
+    it.each([['in CI', CI], ['on a developer\'s machine', LOCAL]])('weak text is a finding %s, and fine text passes', async (_where, env) => {
+      const { out, unit } = await run({ textContrast: weak }, env);
+      expect(unit).toMatchObject({ outcome: 'fail', findings: [{ rule: 'android/text-contrast', render: { component: 'Button', state: 'disabled', check: 'contrast' } }] });
+      expect(unit).not.toHaveProperty('requires'); // it runs faithfully anywhere
+      expect([...out.values()].filter((u) => u.unit.endsWith('#contrast') && u.outcome === 'pass')).toHaveLength(fullUnits('pr').length - 1);
+    });
+
+    it("the project's a11yLevel decides the thresholds", async () => {
+      const level = (a11yLevel: 'AA' | 'AAA') => run({ textContrast: { ...weak, texts: [{ ...weak.texts[0]!, ratio: 5 }] } }, CI, {}, { config: { ...androidConfig(), a11yLevel } });
+      expect((await level('AA')).unit.outcome).toBe('pass');
+      expect((await level('AAA')).unit.findings[0]!.message).toContain('needs 7:1 (WCAG 2.2 AAA)');
+    });
+
+    it.each([['in CI', CI], ['on a developer\'s machine', LOCAL]])('%s nothing unmeasured passes: an older kit, null, stray pixels, a render error, a missing result', async (_where, env) => {
+      const older = (await run({ textContrast: undefined }, env)).unit; // JSON.stringify leaves the key out, as an older kit does
+      expect(older).toMatchObject({ outcome: 'not-run', detail: expect.stringContaining(`run npx izzy-ds@${kitVersion()} update`) });
+      expect(older).not.toHaveProperty('requires');
+      expect((await run({ textContrast: null }, env)).unit.outcome).toBe('error');
+      expect((await run({ textContrast: { ...MEASURED, strayPixels: 1 } }, env)).unit.outcome).toBe('error');
+      expect((await run({ textContrast: { ...MEASURED, problem: 'there is no capture to compare the measurement with' } }, env)).unit.outcome).toBe('error');
+      expect((await run({ error: 'test input: it threw' }, env)).unit).toMatchObject({ outcome: 'error', detail: expect.stringContaining('test input: it threw') });
+      const all = fullUnits('pr');
+      const lost = await run({}, env, { jvm: { units: all.filter((u) => u.key !== PR_KEY), planned: all, gallery: galleryOf() } });
+      expect(lost.unit).toMatchObject({ outcome: 'error', detail: expect.stringContaining('wrote no result for it') });
+      expect((await run({}, env, { jvmExit: 1 })).unit).toMatchObject({ outcome: 'error', detail: expect.stringContaining('the JVM render run failed') });
+    });
+
+    it('a state without a preview is the same gap as its screenshot', async () => {
+      const units = fullUnits('pr').filter((u) => u.state !== 'disabled');
+      const { out, unit } = await run({}, CI, { jvm: { units, gallery: galleryOf() }, emu: { units: fullUnits('pr') } });
+      expect(unit).toMatchObject({ outcome: 'not-run', detail: out.get(id('Button', 'disabled', PR_KEY, 'screenshot'))!.detail });
+    });
+
+    it('a configuration drawn only on the emulator is not verified, and says why', async () => {
+      const root = project({ matrix: { ...MATRIX, configs: MATRIX.configs.map((c) => (c.key === PR_KEY ? { ...c, screenshotEngine: 'emulator' as const } : c)) } });
+      for (const env of [CI, LOCAL]) {
+        const f = fakeRunner(root, { jvm: { units: fullUnits('pr').filter((u) => u.key !== PR_KEY), gallery: galleryOf() }, emu: { units: fullUnits('pr') } });
+        const u = byId(await runAndroidRendered(ctx(root), { run: f.run, env, runId: 'r1' })).get(id('Button', 'disabled', PR_KEY, 'contrast'));
+        expect(u).toMatchObject({ outcome: 'not-run', findings: [], detail: expect.stringContaining('is drawn only on the emulator') });
+        expect(u).not.toHaveProperty('requires');
+      }
+    });
   });
 
   it('a physical device at API 35: the emulator units are not-run with why, and the JVM units still answer (R10)', async () => {
@@ -343,7 +403,7 @@ describe('runAndroidRendered', () => {
     const out = byId(await runAndroidRendered(ctx(root), { run: f.run, env: CI, runId: 'r1', limits }));
     expect(out.get(BUDGET_UNIT)).toMatchObject({ outcome: 'error', detail: expect.stringMatching(new RegExp(`more than ${units.length} files and folders`)) });
     expect([...out.values()].some((u) => u.outcome === 'error' && u.unit !== BUDGET_UNIT)).toBe(true);
-    expect([...out.values()].filter((u) => u.outcome === 'pass').length).toBeLessThan(units.length * 2);
+    expect([...out.values()].filter((u) => u.outcome === 'pass').length).toBeLessThan(units.length * 3);
   });
 
   describe('a scan the budget cut short passes nothing; a complete one keeps its answers (Q06)', () => {
@@ -369,8 +429,24 @@ describe('runAndroidRendered', () => {
       const f = fakeRunner(root, { jvm: { units, gallery: galleryOf() }, emu: { units }, emuExtra });
       const out = await runAndroidRendered(ctx(root), { run: f.run, env: CI, runId: 'r1', limits });
       expect(out.find((u) => u.unit === BUDGET_UNIT)).toMatchObject({ outcome: 'error' });
-      expect(out.filter((u) => u.outcome === 'pass')).toEqual([]);
+      // the contrast units answer from the JVM run's results, whose scan was complete
+      expect(out.filter((u) => u.outcome === 'pass' && !u.unit.endsWith('#contrast'))).toEqual([]);
       expect(byId(out).get(id('Button', 'disabled', PR_KEY, 'a11y'))).toMatchObject({ outcome: 'error', detail: expect.stringMatching(/read budget stopped the scan of the emulator run/) });
+    });
+
+    it('the cap stops the scan of the JVM run: no contrast unit passes', async () => {
+      const root = project();
+      const units = fullUnits('pr');
+      const limits = { ...RUN_LIMITS };
+      const extra = (dir: string) => {
+        duplicate(dir);
+        limits.bytes = jsonBytes(dir) - 1;
+      };
+      const f = fakeRunner(root, { jvm: { units, gallery: galleryOf(), extra } });
+      const out = await runAndroidRendered(ctx(root), { run: f.run, env: LOCAL, runId: 'r1', limits });
+      const contrast = out.filter((u) => u.unit.endsWith('#contrast'));
+      expect(contrast).toHaveLength(units.length);
+      for (const u of contrast) expect(u.outcome).toBe('error');
     });
 
     it('both scans complete and only later screenshot reads run out: the a11y units keep their pass', async () => {
@@ -493,13 +569,13 @@ describe('runAndroidRendered', () => {
     expect(u.detail).toBe('no gallery entry for Button/disabled');
   });
 
-  it('a WARNING fails at a11yFailOn warning and passes at error (CI); an ERROR always fails', async () => {
+  it('a WARNING fails at a11yFailOn warning and passes at error (CI), an estimated contrast too where nothing was measured; an ERROR always fails', async () => {
     const warn = { check: 'TextContrastCheck', type: 'WARNING' as const, id: 11, element: 'ds.button', elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: false, elementFullSize: null, message: 'test input: low contrast' };
     for (const [failOn, outcome] of [['warning', 'fail'], ['error', 'pass']] as const) {
       const root = project();
       const units = fullUnits('pr');
       const emu = units.map((u) => (u.state === 'disabled' && u.key === PR_KEY ? { ...u, over: { a11y: [warn] } } : u));
-      const f = fakeRunner(root, { jvm: { units, gallery: galleryOf() }, emu: { units: emu } });
+      const f = fakeRunner(root, { jvm: { units: units.map((u) => ({ ...u, over: { textContrast: null } })), gallery: galleryOf() }, emu: { units: emu } });
       const u = byId(await runAndroidRendered(ctx(root, { options: { a11yFailOn: failOn } }), { run: f.run, env: CI, runId: 'r1' })).get(id('Button', 'disabled', PR_KEY, 'a11y'))!;
       expect(u.outcome).toBe(outcome);
       if (outcome === 'fail') {
@@ -526,19 +602,98 @@ describe('runAndroidRendered', () => {
     return { ci: ci!, local: local! };
   };
 
+  describe("ATF's estimate of text contrast, beside the measurement (issue #167)", () => {
+    const low = (over: Partial<AtfResult> = {}): AtfResult => ({ check: 'TextContrastCheck', type: 'WARNING', id: 11, element: 'ds.a', elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: false, elementFullSize: null, message: 'test input: low contrast', elementText: 'Save', elementTextCount: 1, ...over });
+    const unverified = (reason: string, text: string) => ({ ...MEASURED, notVerified: [{ text, element: MEASURED.texts[0]!.element, window: MEASURED.texts[0]!.window, reason, detail: 'test input' }] });
+    const SAID = "ATF's estimate finds too low a contrast at ds.a, which decides nothing: the contrast unit measured that text";
+
+    it.each([11, 12, 15])('is advice where its text was measured, at either a11yFailOn: %i', async (id_) => {
+      for (const failOn of ['warning', 'error'] as const) {
+        const { ci, local } = await judged([low({ id: id_ }), low({ id: id_ })], failOn);
+        expect(ci).toMatchObject({ outcome: 'pass', findings: [], advice: SAID });
+        expect(local).toMatchObject({ outcome: 'not-run', detail: `local JVM ATF: ${SAID}` });
+      }
+    });
+
+    it('an emoji beside measured letters, which nobody judged, leaves it its force', async () => {
+      const kit = { ...unverified('emoji', MEASURED.texts[0]!.text), elements: MEASURED.elements.map((e) => ({ ...e, measured: 0 })) };
+      expect((await judged([low()], 'warning', { textContrast: kit })).ci).toMatchObject({ outcome: 'fail', findings: [{ rule: 'android/a11y.TextContrastCheck' }] });
+    });
+
+    it('keeps its force where the emulator shows another element with those words', async () => {
+      expect((await judged([low({ elementTextCount: 2 })], 'warning')).ci).toMatchObject({ outcome: 'fail', findings: [{ rule: 'android/a11y.TextContrastCheck' }] });
+    });
+
+    // the emulator's gallery is wider than the preview, and shows a label that the preview leaves out
+    it('a text the JVM preview never drew keeps the force of its estimate, beside one that was measured', async () => {
+      const more = low({ element: 'ds.filters', elementText: 'Filters' });
+      const { ci } = await judged([low(), more], 'warning');
+      expect(ci).toMatchObject({ outcome: 'fail', findings: [{ rule: 'android/a11y.TextContrastCheck', render: { element: 'ds.filters' } }], advice: SAID });
+      expect(ci.findings).toHaveLength(1);
+      expect((await judged([more], 'warning', { textContrast: { ...MEASURED, texts: [], elements: [] } })).ci).toMatchObject({ outcome: 'fail' });
+    });
+
+    it('a weak text that was measured leaves it advice: the contrast unit fails', async () => {
+      expect((await judged([low()], 'warning', { textContrast: { ...MEASURED, texts: [{ ...MEASURED.texts[0]!, ratio: 2 }] } })).ci).toMatchObject({ outcome: 'pass', advice: SAID });
+    });
+
+    it.each<[string, Partial<RenderUnitResult>]>([
+      ['an older kit', { textContrast: undefined }],
+      ['no measurement', { textContrast: null }],
+      ['stray pixels', { textContrast: { ...MEASURED, strayPixels: 1 } }],
+      ['a measurement not completed', { textContrast: { ...MEASURED, texts: [], problem: 'test input' } }],
+      ['a recorded picture', { textContrast: unverified('recording', '') }],
+      ['one of two such texts not measured', { textContrast: { ...MEASURED, elements: [{ text: 'Save', count: 2, measured: 1 }] } }],
+    ])('keeps the force a11yFailOn gives it with %s', async (_why, over) => {
+      expect((await judged([low()], 'warning', over)).ci).toMatchObject({ outcome: 'fail', findings: [{ rule: 'android/a11y.TextContrastCheck' }] });
+      const { ci, local } = await judged([low()], 'error', over);
+      expect(ci).toMatchObject({ outcome: 'pass', advice: expect.stringContaining('1 accessibility warning below the threshold (1 TextContrastCheck)') });
+      expect(local.detail).toBe('local JVM ATF: 1 WARNING TextContrastCheck at ds.a');
+    });
+
+    it('keeps it when the JVM result cannot be believed, and in a configuration drawn only on the emulator', async () => {
+      const broken = fullUnits('pr');
+      const hit = (u: Unit) => u.state === 'default' && u.key === PR_KEY;
+      const emu = { units: broken.map((u) => (hit(u) ? { ...u, over: { a11y: [low()] } } : u)) };
+      const answer = async (root: string, jvm: Scenario['jvm']) =>
+        byId(await runAndroidRendered(ctx(root), { run: fakeRunner(root, { jvm, emu }).run, env: CI, runId: 'r1' })).get(id('Button', 'default', PR_KEY, 'a11y'))!;
+      const failed = await answer(project(), { units: broken.map((u) => (hit(u) ? { ...u, over: { error: 'test input: it threw' } } : u)), gallery: galleryOf() });
+      expect(failed).toMatchObject({ outcome: 'fail', findings: [{ rule: 'android/a11y.TextContrastCheck' }] });
+      const emulatorOnly = project({ matrix: { ...MATRIX, configs: MATRIX.configs.map((c) => (c.key === PR_KEY ? { ...c, screenshotEngine: 'emulator' as const } : c)) } });
+      expect(await answer(emulatorOnly, { units: broken.filter((u) => u.key !== PR_KEY), gallery: galleryOf() })).toMatchObject({ outcome: 'fail', findings: [{ rule: 'android/a11y.TextContrastCheck' }] });
+    });
+
+    it('nothing else loses its force: an ERROR, another check, and a check that could not be done', async () => {
+      const others = [low({ type: 'ERROR' }), low({ check: 'ImageContrastCheck', element: 'ds.b', elementText: null }), low({ id: 1, element: 'ds.c' })];
+      expect((await judged(others)).ci.findings).toHaveLength(3);
+      expect((await judged([low({ type: 'NOT_RUN', id: 9 })])).ci.outcome).toBe('error');
+      const { ci } = await judged([low(), low({ check: 'SpeakableTextPresentCheck', id: 4 })], 'error');
+      expect(ci.advice).toBe(`1 accessibility warning below the threshold (1 SpeakableTextPresentCheck): platforms.android.options.a11yFailOn "error" makes no finding of a warning, "warning" does; ${SAID}`);
+      const both = (await judged([low(), low({ check: 'TouchTargetSizeCheck', type: 'ERROR', element: 'ds.b' })])).ci;
+      expect(both).toMatchObject({ outcome: 'fail', findings: [{ rule: 'android/a11y.TouchTargetSizeCheck' }], advice: SAID });
+    });
+
+    it('on an inactive control it stays set aside, as before', async () => {
+      const { ci } = await judged([low({ elementOrAncestorNotEnabled: true })]);
+      expect(ci).toMatchObject({ outcome: 'pass', detail: 'text contrast not judged on an inactive control (WCAG 1.4.3)' });
+      expect(ci).not.toHaveProperty('advice');
+    });
+  });
+
   it('at a11yFailOn error a passing unit says which framework warnings it carries, counted by check (issue #169)', async () => {
     const warn = (check: string, element: string): AtfResult => ({ check, type: 'WARNING', id: 11, element, elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: false, elementFullSize: null, message: 'test input: a warning' });
     const results = [warn('TextContrastCheck', 'ds.a'), warn('TextContrastCheck', 'ds.b'), warn('SpeakableTextPresentCheck', 'ds.a')];
-    const { ci } = await judged(results, 'error');
+    const unmeasured = { textContrast: null }; // where it was measured the estimate is told apart (issue #167, above)
+    const { ci } = await judged(results, 'error', unmeasured);
     expect(ci).toMatchObject({ outcome: 'pass', findings: [] });
     expect(ci.advice).toBe('3 accessibility warnings below the threshold (1 SpeakableTextPresentCheck, 2 TextContrastCheck): platforms.android.options.a11yFailOn "error" makes no finding of a warning, "warning" does');
     // the framework's own order of the results is not part of the text
-    for (const order of [[2, 0, 1], [1, 2, 0], [2, 1, 0]]) expect((await judged(order.map((i) => results[i]!), 'error')).ci.advice).toBe(ci.advice);
-    expect((await judged(results.slice(0, 1), 'error')).ci.advice).toContain('1 accessibility warning below the threshold (1 TextContrastCheck)');
+    for (const order of [[2, 0, 1], [1, 2, 0], [2, 1, 0]]) expect((await judged(order.map((i) => results[i]!), 'error', unmeasured)).ci.advice).toBe(ci.advice);
+    expect((await judged(results.slice(0, 1), 'error', unmeasured)).ci.advice).toContain('1 accessibility warning below the threshold (1 TextContrastCheck)');
     // a unit that fails for another finding carries it too: an exception of that finding makes the unit a pass (issue #173)
-    expect((await judged([...results, { ...results[0]!, check: 'TouchTargetSizeCheck', type: 'ERROR' }], 'error')).ci).toMatchObject({ outcome: 'fail', advice: ci.advice });
+    expect((await judged([...results, { ...results[0]!, check: 'TouchTargetSizeCheck', type: 'ERROR' }], 'error', unmeasured)).ci).toMatchObject({ outcome: 'fail', advice: ci.advice });
     // at warning each one is a finding, and a unit without a warning asks for nothing
-    expect((await judged(results)).ci).not.toHaveProperty('advice');
+    expect((await judged(results, 'warning', unmeasured)).ci).not.toHaveProperty('advice');
     expect((await judged([], 'error')).ci).not.toHaveProperty('advice');
     // contrast on an inactive control is set aside by the judge at any setting: the detail names it, and it is no advice
     const inactive = { ...warn('TextContrastCheck', 'ds.a'), elementOrAncestorNotEnabled: true };
@@ -589,7 +744,7 @@ describe('runAndroidRendered', () => {
   });
 
   const COMPOSE_TEXT_NOTES =
-    "text contrast on Compose text is ATF's estimate from the screen capture's pixels, which can only warn; text size not judged by ATF on Compose text";
+    "ATF only estimates the contrast of Compose text from the screen capture's pixels; the contrast unit measures it; text size not judged by ATF on Compose text";
 
   it("a real French Card (Task 22's run): what Compose text never gives ATF fails nothing, and the detail names it once", async () => {
     const a11y = atfTsv('card-default-fr-jvm.tsv');
@@ -604,7 +759,7 @@ describe('runAndroidRendered', () => {
 
   it.each([9, 10, 14, 16])("TextContrastCheck 4 with the estimate's own could-not-be-done id %i on the same element fails the unit, naming that id", async (id) => {
     const at = 'class:android.widget.TextView#7';
-    const estimate = "text contrast on Compose text is ATF's estimate from the screen capture's pixels, which can only warn";
+    const estimate = "ATF only estimates the contrast of Compose text from the screen capture's pixels; the contrast unit measures it";
     const u = await judged([
       { check: 'TextContrastCheck', type: 'NOT_RUN', id: 4, element: at, elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: false, elementFullSize: null, message: 'test input' },
       { check: 'TextContrastCheck', type: 'NOT_RUN', id, element: at, elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: false, elementFullSize: null, message: 'test input' },
@@ -632,7 +787,7 @@ describe('runAndroidRendered', () => {
   it('the same WARNING on an enabled element still fails at a11yFailOn warning', async () => {
     // test input: the real disabled result with its WARNING's element marked enabled
     const a11y = atfTsv('button-disabled-en-jvm.tsv').map((a) => (a.type === 'WARNING' ? { ...a, elementOrAncestorNotEnabled: false } : a));
-    const u = await judged(a11y);
+    const u = await judged(a11y, 'warning', { textContrast: null }); // no measurement, so the estimate decides
     expect(u.ci.outcome).toBe('fail');
     expect(u.ci.findings.map((f) => f.rule)).toEqual(['android/a11y.TextContrastCheck']);
     expect(u.ci.detail).toBe(COMPOSE_TEXT_NOTES);
@@ -957,7 +1112,7 @@ describe('runAndroidRendered', () => {
     const root = project();
     const f = fakeRunner(root, { jvmExit: 1 });
     const out = await runAndroidRendered(ctx(root), { run: f.run, env: LOCAL, runId: 'r1' });
-    expect(out.length).toBe(fullUnits('pr').length * 2);
+    expect(out.length).toBe(fullUnits('pr').length * 3);
     expect(out.every((u) => u.outcome === 'error')).toBe(true);
     expect(out[0]!.detail).toMatch(/exited with 1/);
     expect(out[0]!.detail).toMatch(/line 59/);
@@ -1061,7 +1216,7 @@ describe('runAndroidRendered', () => {
     const units = fullUnits('nightly');
     const f = fakeRunner(root, { jvm: { units, gallery: galleryOf() }, emu: { units } });
     const out = await runAndroidRendered(ctx(root, { tier: 'nightly' }), { run: f.run, env: CI, runId: 'r1' });
-    expect(out.length).toBe(42 * 2 * 2);
+    expect(out.length).toBe(42 * 2 * 3);
     expect(out.some((u) => u.unit.includes('@beta,high-contrast,'))).toBe(true);
     expect(out.every((u) => u.outcome === 'pass')).toBe(true);
   });
@@ -1096,15 +1251,16 @@ describe('runAndroidRendered', () => {
     const f = fakeRunner(root, { jvm: { units, gallery: galleryOf() } });
     const config = { ...androidConfig(), role: 'consumer' } as Config;
     const out = await runAndroidRendered(ctx(root, { config }), { run: f.run, env: LOCAL, runId: 'r1' });
-    expect(out.length).toBe(units.length * 2);
-    expect(out.every((u) => u.outcome === 'not-run' && u.requires === 'ci-environment')).toBe(true);
+    expect(out.length).toBe(units.length * 3);
+    expect(out.filter((u) => !u.unit.endsWith('#contrast')).every((u) => u.outcome === 'not-run' && u.requires === 'ci-environment')).toBe(true);
+    expect(out.filter((u) => u.unit.endsWith('#contrast')).every((u) => u.outcome === 'pass')).toBe(true); // it is judged outside CI too
   });
 
   it('no gallery: every unit is not-run without requires, and nothing runs', async () => {
     const root = project({ gallery: false });
     const f = fakeRunner(root, {});
     const out = await runAndroidRendered(ctx(root), { run: f.run, env: CI, runId: 'r1' });
-    expect(out.length).toBe(fullUnits('pr').length * 2);
+    expect(out.length).toBe(fullUnits('pr').length * 3);
     expect(out.every((u) => u.outcome === 'not-run' && u.requires === undefined && /apply the agency\.izzy\.ds\.android plugin/.test(u.detail ?? ''))).toBe(true);
     expect(f.calls).toEqual([]);
   });
@@ -1216,7 +1372,7 @@ describe('runAndroidRendered', () => {
     const f = fakeRunner(root, {});
     const out = await runAndroidRendered(ctx(root), { run: f.run, env: CI, platform: 'win32', runId: 'r1' });
     expect(f.calls).toEqual([]); // not even adb
-    expect(out.length).toBe(fullUnits('pr').length * 2);
+    expect(out.length).toBe(fullUnits('pr').length * 3);
     for (const u of out) {
       expect(u).toMatchObject({ outcome: 'error', requires: 'ci-environment' });
       expect(u.detail).toContain('the Android checks that run Gradle do not run on Windows in this version');
@@ -1359,7 +1515,7 @@ describe('runAndroidRendered', () => {
           return { stdout: '', stderr: '', ...failed };
         };
         const out = await runAndroidRendered(ctx(root), { run, env: LOCAL });
-        expect(out.length).toBe(fullUnits('pr').length * 2); // no extra unit about files it did not believe
+        expect(out.length).toBe(fullUnits('pr').length * 3); // no extra unit about files it did not believe
         expect(out.every((u) => u.outcome === 'error' && /the JVM render run failed/.test(u.detail ?? ''))).toBe(true);
         expect(existsSync(dir)).toBe(false);
       }
@@ -1504,7 +1660,7 @@ describe('runAndroidRendered', () => {
         const out = await runAndroidRendered(ctx(root, { specs }), { run: f.run, env: CI, runId: 'r1' });
         expect(f.calls.map((c) => c.args.find((a) => a.includes(':'))?.split(':').pop())).toEqual(['compareRoborazziDebug']);
         expect(out.filter((u) => u.outcome === 'error')).toEqual([]);
-        expect(out.filter((u) => u.outcome === 'pass')).toHaveLength(units.length);
+        expect(out.filter((u) => u.outcome === 'pass')).toHaveLength(units.length * 2); // the JVM's: screenshot and contrast
       }
     });
 
@@ -1787,9 +1943,9 @@ describe('a rendered finding a spec excepts (#173)', () => {
     'rendered-exceptions: # test input', '  - platform: android', `    rule: ${rule}`, '    states: [default, disabled]', '    configurations: all', `    elements: ${elements}`,
     "    reason: 'IZZY (2026-12-24): test input'", '    evidence: [https://example.com/test-input]',
   ];
-  async function check(s: Scenario, exception: string[] = entry('android/a11y.TouchTargetSizeCheck', 'all'), how: { env?: NodeJS.ProcessEnv; deps?: Partial<Parameters<typeof runAndroidRendered>[1]> } = {}) {
+  async function check(s: Scenario, exception: string[] = entry('android/a11y.TouchTargetSizeCheck', 'all'), how: { env?: NodeJS.ProcessEnv; deps?: Partial<Parameters<typeof runAndroidRendered>[1]>; opts?: Parameters<typeof ctx>[1] } = {}) {
     const project_ = project();
-    const rendered = await runAndroidRendered(ctx(project_), { run: fakeRunner(project_, s).run, env: how.env ?? CI, runId: 'r1', ...how.deps });
+    const rendered = await runAndroidRendered(ctx(project_, how.opts), { run: fakeRunner(project_, s).run, env: how.env ?? CI, runId: 'r1', ...how.deps });
     const button = readFileSync('test/fixtures/specs/components/button.md', 'utf8').replace(/^states: .*$/m, 'states: [default, disabled]');
     const root = await makeRepo({
       '.izzy-ds/config.json': JSON.stringify({
@@ -1813,6 +1969,28 @@ describe('a rendered finding a spec excepts (#173)', () => {
     expect(unit(UNIT)).toMatchObject({ outcome: 'pass', findings: [] });
     expect(report.suppressions.map((f) => [f.rule, f.render?.element])).toEqual([['android/a11y.TouchTargetSizeCheck', 'ds.button']]);
     expect(report.exceptions).toEqual([expect.objectContaining({ status: 'matched' })]);
+  });
+
+  it("a failing unit's warnings are advice whose words hold beside its failure", async () => {
+    const { text } = await check(scene({ a11y: [SMALL, { ...SMALL, type: 'WARNING', element: 'class:android.view.View#6' }] }), entry('android/a11y.TouchTargetSizeCheck', '[nothing]'), { opts: { options: { a11yFailOn: 'error' } } });
+    expect(text).toMatch(/^FAIL +android\/a11y\.TouchTargetSizeCheck/m);
+    const advice = text.split('\n').filter((l) => l.startsWith('ADVICE') && l.includes(UNIT));
+    expect(advice).toEqual([expect.stringContaining('1 accessibility warning below the threshold (1 TouchTargetSizeCheck): platforms.android.options.a11yFailOn "error" makes no finding of a warning, "warning" does')]);
+    expect(advice[0]).not.toMatch(/pass/); // the unit fails
+  });
+
+  it.each([['in CI', CI], ["on a developer's machine", LOCAL]])('%s a measured text that is too weak can be excepted by its name (#167)', async (_where, env) => {
+    const CONTRAST = id('Button', 'default', PR_KEY, 'contrast');
+    const weak = { ...MEASURED.texts[0]!, ratio: 3, elementName: { name: 'open-link', count: 1, texts: 1 } };
+    const other = { ...weak, text: 'Other', element: 'row at 1,2 (3x4 px)', elementName: { name: 'row', count: 1, texts: 2 } };
+    const drawn = (...texts: MeasuredText[]) => scene({}, { jvm: { units: having({ textContrast: { ...MEASURED, texts } }), gallery: galleryOf() } });
+    const alone = await check(drawn(weak), entry('android/text-contrast', '[open-link]'), { env });
+    expect(alone.before.get(CONTRAST)!.outcome).toBe('fail');
+    expect(alone.unit(CONTRAST)).toMatchObject({ outcome: 'pass', findings: [] });
+    const both = await check(drawn(weak, other), entry('android/text-contrast', '[open-link, row]'), { env });
+    expect(both.unit(CONTRAST)).toMatchObject({ outcome: 'fail', findings: [{ render: { element: other.element } }] });
+    expect(both.text).toMatch(/^FAIL .*no exception can name this element: 2 texts of the screen go by the name row; give this text a Modifier\.testTag of its own/m);
+    expect((await check(drawn(weak, other), entry('android/text-contrast', 'all'), { env })).unit(CONTRAST).outcome).toBe('pass');
   });
 
   const twice = (dir: string) => cpSync(path.join(dir, resultFile('Button', 'default', PR_KEY)), path.join(dir, 'results/again.json'));

@@ -1,0 +1,699 @@
+// test input: planted texts, weak and strong, and what the kit's own measurement says of each (issue #167). "Weak" here is
+// a patch of at least a quarter of an em under WCAG's ratio; the need is 4.5:1 unless a case says 3:1.
+package agency.izzy.ds.fixture
+
+import agency.izzy.ds.kit.AtfResult
+import agency.izzy.ds.kit.DrawnText
+import agency.izzy.ds.kit.MeasuredText
+import agency.izzy.ds.kit.TextContrast
+import agency.izzy.ds.kit.TextName
+import agency.izzy.ds.kit.drawnText
+import agency.izzy.ds.kit.runJvmAtfInWindows
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.RectF
+import android.view.View
+import android.view.inspector.WindowInspector
+import android.widget.TextView
+import androidx.activity.ComponentActivity
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.TextAutoSize
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTag
+import androidx.compose.ui.semantics.text
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.BaselineShift
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.compose.ui.window.Popup
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import java.io.File
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], qualifiers = "w411dp-h891dp-440dpi")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class TextContrastTest {
+    @get:Rule
+    val compose = createAndroidComposeRule<ComponentActivity>()
+    private var shown by mutableStateOf<@Composable () -> Unit>({})
+    private var turn by mutableStateOf(0)
+    private var started = false
+
+    private val ink = Color(0xFF222222)
+    private val dark = Color(0xFF555555) // ink on it is 2.13:1
+    private val words = "Illegible in part, all of it?"
+
+    private fun measure(content: @Composable () -> Unit): TextContrast {
+        if (!started) compose.setContent { key(turn) { Box(Modifier.background(Color.White).padding(8.dp)) { shown() } } }
+        started = true
+        compose.runOnUiThread { shown = content; turn += 1 }
+        compose.waitForIdle()
+        return compose.runOnUiThread<TextContrast> {
+            val windows: List<View> = WindowInspector.getGlobalWindowViews()
+            drawnText(windows, windows.first()).contrast
+        }.also { assertEquals("stray pixels", 0, it.strayPixels) }
+    }
+
+    private fun one(content: @Composable () -> Unit): MeasuredText =
+        measure(content).let { c -> c.texts.singleOrNull() ?: error("not one measured text: $c") }
+
+    /** The lowest ratio over the lines of one text. */
+    private fun lowest(content: @Composable () -> Unit): Double = measure(content).texts.minOf { it.ratio }
+
+    @Composable
+    private fun On(size: Int = 16, behind: Modifier) = Box(behind) { BasicText(words, style = TextStyle(color = ink, fontSize = size.sp)) }
+
+    private fun stripe(at: Float, wide: Float, colour: Color = dark) =
+        Modifier.drawBehind { drawRect(colour, Offset(size.width * at, 0f), Size(wide.dp.toPx(), size.height)) }
+
+    private fun part(from: Float, to: Float) = Modifier.drawBehind { drawRect(dark, Offset(size.width * from, 0f), Size(size.width * (to - from), size.height)) }
+
+    private fun chessboard(square: Float) = Modifier.drawBehind {
+        val s = square.dp.toPx()
+        for (y in 0..(size.height / s).toInt()) for (x in 0..(size.width / s).toInt()) if ((x + y) % 2 == 0) drawRect(dark, Offset(x * s, y * s), Size(s, s))
+    }
+
+    private fun sharedCases() {
+        val weak = linkedMapOf<String, Pair<Double, @Composable () -> Unit>>(
+            "flat" to (4.5 to { BasicText(words, style = TextStyle(color = Color(0xFF999999), fontSize = 16.sp)) }),
+            "right half" to (4.5 to { On(behind = part(0.5f, 1f)) }),
+            "last tenth" to (4.5 to { On(behind = part(0.9f, 1f)) }),
+            "lower half of each letter" to (4.5 to { On(behind = Modifier.drawBehind { drawRect(dark, Offset(0f, size.height * 0.6f), Size(size.width, size.height * 0.4f)) }) }),
+            "gradient behind" to (4.5 to { On(behind = Modifier.background(Brush.horizontalGradient(listOf(Color.White, ink)))) }),
+            "gradient from top to bottom" to (4.5 to { On(behind = Modifier.background(Brush.verticalGradient(listOf(Color.White, ink)))) }),
+            "gradient in the text" to (4.5 to { BasicText(words, style = TextStyle(brush = Brush.horizontalGradient(listOf(Color.Black, Color.White)), fontSize = 16.sp)) }),
+            "8 dp chessboard" to (4.5 to { On(behind = chessboard(8f)) }),
+            "many-coloured picture" to (4.5 to { Box { Image(picture().asImageBitmap(), null, Modifier.matchParentSize(), contentScale = ContentScale.FillBounds); BasicText(words, style = TextStyle(color = ink, fontSize = 16.sp)) } }),
+        )
+        val fine = linkedMapOf<String, Pair<Double, @Composable () -> Unit>>(
+            "flat" to (4.5 to { On(behind = Modifier) }),
+            "light gradient behind" to (4.5 to { On(behind = Modifier.background(Brush.horizontalGradient(listOf(Color.White, Color(0xFFBBBBBB))))) }),
+            "gradient in the text" to (4.5 to { BasicText(words, style = TextStyle(brush = Brush.horizontalGradient(listOf(Color.Black, Color(0xFF666666))), fontSize = 16.sp)) }),
+            "1 dp rule across" to (4.5 to { On(behind = Modifier.drawBehind { drawRect(dark, Offset(0f, size.height * 0.6f), Size(size.width, 1.dp.toPx())) }) }),
+        )
+        for (at in listOf(0f, 0.3f, 0.52f, 0.77f)) {
+            for ((size, glyph) in listOf(11 to 6f, 16 to 8f, 16 to 12f, 28 to 14f)) weak["$size sp, a stripe of $glyph dp at $at"] = (if (size == 28) 3.0 else 4.5) to { On(size, stripe(at, glyph, if (size == 28) Color(0xFF333333) else dark)) }
+            // at the start and 11 sp a cursor covers all of the I, which is a letter nobody can read
+            for (size in if (at == 0f) listOf(16, 28) else listOf(11, 16, 28)) fine["$size sp, a cursor of 2 dp at $at"] = (if (size == 28) 3.0 else 4.5) to { On(size, stripe(at, 2f, if (size == 28) Color(0xFF333333) else dark)) }
+            fine["a rule of 1 dp at $at"] = 4.5 to { On(16, stripe(at, 1f)) }
+        }
+        val wrong = weak.mapNotNull { (name, case) -> lowest(case.second).takeIf { it >= case.first }?.let { "missed: $name ($it)" } } +
+            fine.mapNotNull { (name, case) -> lowest(case.second).takeIf { it < case.first }?.let { "false: $name ($it)" } }
+        assertEquals(emptyList<String>(), wrong)
+    }
+
+    /** A picture of many colours, light on the left and dark on the right, made here: the repository has no photograph. */
+    private fun picture(): Bitmap = Bitmap.createBitmap(600, 60, Bitmap.Config.ARGB_8888).also { b ->
+        for (y in 0 until b.height) for (x in 0 until b.width) {
+            val light = 255 - 200 * x / b.width
+            b.setPixel(x, y, android.graphics.Color.rgb((light - x * 7 % 40).coerceIn(0, 255), (light - y * 5 % 40).coerceIn(0, 255), (light - (x + y) * 3 % 40).coerceIn(0, 255)))
+        }
+    }
+
+    @Test
+    fun plantedWeakTextsAreFoundAndFineOnesPass() = sharedCases()
+
+    @Test
+    @Config(qualifiers = "w411dp-h891dp-160dpi")
+    fun plantedWeakTextsAreFoundAndFineOnesPassAtLowDensity() = sharedCases()
+
+    @Test
+    fun theColourIsTheOneThatIsPainted() {
+        val grey = Color(0xFF777777)
+        one { BasicText("Plain", style = TextStyle(color = grey, fontSize = 14.sp)) }.let {
+            assertEquals(listOf("Plain", "#777777", "#ffffff", 14.0, false, true, false, 1), listOf(it.text, it.foreground, it.background, it.sizeSp, it.bold, it.weightKnown, it.inactive, it.window))
+            assertEquals(4.478, it.ratio, 0.001)
+        }
+        assertEquals("a fade", 4.0, one { BasicText("Faded", Modifier.alpha(0.5f), TextStyle(color = Color.Black)) }.ratio, 0.1) // 21:1 without it
+        assertEquals("a veil drawn over the text", 3.95, one { Box(Modifier.drawWithContent { drawContent(); drawRect(Color.White.copy(alpha = 0.5f)) }) { BasicText("Veiled", style = TextStyle(color = Color.Black)) } }.ratio, 0.1)
+        assertEquals("hidden from the semantics", "#777777", one { BasicText("HIDDEN", Modifier.clearAndSetSemantics { }, TextStyle(color = grey)) }.foreground)
+        assertEquals("on a canvas", "#777777", one { val m = rememberTextMeasurer(); Box(Modifier.size(80.dp).drawBehind { drawText(m, "Drawn", style = TextStyle(color = grey)) }) }.foreground)
+        assertEquals("a View", "#777777", one { AndroidView({ TextView(it).apply { text = "View"; setTextColor(0xFF777777.toInt()) } }) }.foreground)
+        assertEquals("the colour of its background", 1.0, one { Box(Modifier.background(grey)) { BasicText("Same", style = TextStyle(color = grey)) } }.ratio, 0.0)
+    }
+
+    @Test
+    fun textNobodySeesIsNotReported() {
+        for (hidden in listOf<@Composable () -> Unit>(
+            { BasicText("Gone", Modifier.alpha(0f)) },
+            { BasicText("Clear", style = TextStyle(color = Color.Transparent)) },
+            { Box(Modifier.drawWithContent { drawContent(); drawRect(Color.White) }) { BasicText("Covered") } },
+            { BasicText("   ") },
+        )) assertEquals(TextContrast(emptyList(), emptyList(), 0), measure(hidden).copy(elements = emptyList()))
+    }
+
+    @Test
+    fun onlyTheTextOfADisabledElementIsInactive() {
+        val c = measure {
+            Box {
+                Box(Modifier.size(200.dp, 40.dp).semantics { disabled(); role = Role.Button }) { BasicText("Off") }
+                BasicText("Over it", Modifier.padding(start = 100.dp))
+            }
+        }
+        assertEquals(mapOf("Off" to true, "Over it" to false), c.texts.associate { it.text to it.inactive })
+        assertTrue(c.texts.first { it.text == "Off" }.element, c.texts.first { it.text == "Off" }.element.startsWith("Button at "))
+        assertEquals(true, one { Box(Modifier.semantics { disabled() }) { BasicText("OFF", Modifier.clearAndSetSemantics { }) } }.inactive)
+    }
+
+    @Test
+    fun theWeightIsTheLayoutsAndUnknownIsRegular() {
+        fun boldOf(content: @Composable () -> Unit) = measure(content).texts.map { Triple(it.text, it.bold, it.weightKnown) }
+        assertEquals(listOf(Triple("Bold", true, true)), boldOf { BasicText("Bold", style = TextStyle(fontWeight = FontWeight.Bold)) })
+        assertEquals(listOf(Triple("Semi", false, true)), boldOf { BasicText("Semi", style = TextStyle(fontWeight = FontWeight.SemiBold)) })
+        assertEquals(listOf(Triple("BOLD", false, false)), boldOf { BasicText("BOLD", Modifier.clearAndSetSemantics { }, TextStyle(fontWeight = FontWeight.Bold)) })
+        assertEquals(
+            listOf(Triple("base ", false, true), Triple("strong", true, true)),
+            boldOf { BasicText(buildAnnotatedString { append("base "); withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append("strong") } }) },
+        )
+    }
+
+    private fun sizes() = listOf(
+        one { BasicText("Sp", style = TextStyle(fontSize = 14.sp)) }.sizeSp,
+        one { BasicText("SP", Modifier.clearAndSetSemantics { }, TextStyle(fontSize = 14.sp)) }.sizeSp,
+        one { BasicText("Dp", style = TextStyle(fontSize = with(LocalDensity.current) { 24.dp.toSp() })) }.sizeSp,
+        one { BasicText("Big", Modifier.graphicsLayer { scaleX = 1.5f; scaleY = 1.5f }, TextStyle(fontSize = 14.sp)) }.sizeSp,
+        one { BasicText("Auto", Modifier.size(60.dp), autoSize = TextAutoSize.StepBased(minFontSize = 14.sp, maxFontSize = 14.sp)) }.sizeSp,
+    )
+
+    @Test
+    fun theSizeIsTheDeclaredOne() = assertEquals(listOf(14.0, 14.0, 24.0, 21.0, 14.0), sizes())
+
+    /** Android scales sp non-linearly here: 14 sp is drawn as about 26 dp. A size in dp doesn't follow, so it reads smaller: never laxer. */
+    @Test
+    fun theUsersFontScaleMakesNoTextLarge() {
+        org.robolectric.RuntimeEnvironment.setFontScale(2f)
+        compose.activityRule.scenario.recreate()
+        val s = sizes()
+        assertEquals(listOf(14.0, 14.0, 21.0, 14.0), listOf(s[0], s[1], s[3], s[4]))
+        assertTrue("24 dp read as ${s[2]} sp", s[2] < 24.0)
+    }
+
+    @Test
+    fun textInOtherWindowsHasTheScreenAndTheScrimBehindIt() {
+        val c = measure {
+            Box(Modifier.fillMaxSize().background(Color.White)) { BasicText("under", style = TextStyle(color = Color(0xFF777777))) }
+            Dialog(onDismissRequest = {}) { BasicText("on the scrim", style = TextStyle(color = Color.White)); Popup { Box(Modifier.background(Color.Black)) { BasicText("in the popup", style = TextStyle(color = Color.White)) } } }
+        }
+        assertEquals(listOf(Triple("on the scrim", 2, "#666666"), Triple("in the popup", 3, "#000000")), c.texts.map { Triple(it.text, it.window, it.background) })
+    }
+
+    private fun reasons(content: @Composable () -> Unit) = measure(content).let { c -> c.texts.map { it.text } to c.notVerified.map { it.text to it.reason } }
+
+    @Test
+    fun whatTheCanvasCannotAccountForIsNotVerified() {
+        assertEquals(emptyList<String>() to listOf("\uD83C\uDF89" to "emoji"), reasons { BasicText("\uD83C\uDF89", style = TextStyle(color = Color.White, fontSize = 24.sp)) })
+        assertEquals(listOf("Hi \uD83C\uDF89") to listOf("Hi \uD83C\uDF89" to "emoji"), reasons { BasicText("Hi \uD83C\uDF89", style = TextStyle(color = Color.Black, fontSize = 24.sp)) })
+        assertEquals(emptyList<String>() to listOf("Tinted" to "colour-filter"), reasons { BasicText("Tinted", Modifier.graphicsLayer { colorFilter = ColorFilter.tint(Color.White) }) })
+        assertEquals(emptyList<String>() to listOf("Shadow" to "shadow"), reasons { BasicText("Shadow", style = TextStyle(color = Color.White, shadow = Shadow(Color.Black, Offset(1f, 1f), 2f))) })
+        assertEquals(emptyList<String>() to listOf("Turned" to "rotated"), reasons { BasicText("Turned", Modifier.padding(40.dp).graphicsLayer { rotationZ = 30f }) })
+    }
+
+    /** What the software drawing leaves out (a blur) shows only in the capture, so each piece is compared with it. */
+    @Test
+    fun aTextTheCaptureShowsOtherwiseIsNotVerified() {
+        measure { BasicText("Compared", style = TextStyle(color = Color.Black)) }
+        val root = compose.activity.window.decorView
+        val drawn = compose.runOnUiThread<DrawnText> { drawnText(listOf(root), root) }
+        val picture = Bitmap.createBitmap(root.width, root.height, Bitmap.Config.ARGB_8888)
+        compose.runOnUiThread { root.draw(Canvas(picture)) }
+        val files = File.createTempFile("capture", ".png")
+        fun against(b: Bitmap) = files.also { f -> f.outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) } }.let { drawn.against(it) }
+        assertEquals("the same picture changes nothing", drawn.contrast, against(picture))
+        val none = TextContrast(emptyList(), emptyList(), 0)
+        assertEquals(none.copy(problem = "there is no capture to compare the measurement with"), drawn.against(null))
+        assertEquals(none.copy(problem = "there is no capture to compare the measurement with"), drawn.against(File(files.path + ".gone")))
+        assertEquals(none.copy(problem = "the capture is 10x10, the screen ${root.width}x${root.height}, so the two can't be compared"), against(Bitmap.createBitmap(10, 10, Bitmap.Config.ARGB_8888)))
+        picture.eraseColor(android.graphics.Color.WHITE) // the text is gone from it
+        against(picture).let { c -> assertEquals(emptyList<MeasuredText>() to listOf("drawn-differently"), c.texts to c.notVerified.map { it.reason }) }
+        files.delete()
+    }
+
+    // -- the second review's inputs (#210)
+
+    /** Two labels at one place, as one gives way to the other in an animation: neither lends the other its weight or size. */
+    @Test
+    fun labelsAtOnePlaceDoNotLendEachOtherTheirWeight() {
+        val c = measure {
+            Box {
+                for (weight in listOf(FontWeight.Bold, FontWeight.Normal)) BasicText("Save", style = TextStyle(color = Color(0xFF777777), fontSize = 20.sp, fontWeight = weight))
+            }
+        }
+        assertTrue("$c", c.texts.isNotEmpty())
+        assertEquals(c.texts.map { Triple(it.text, false, false) }, c.texts.map { Triple(it.text, it.bold, it.weightKnown) })
+        val same = measure { Box { repeat(2) { BasicText("Save", style = TextStyle(color = Color(0xFF777777), fontSize = 20.sp, fontWeight = FontWeight.Bold)) } } }
+        assertTrue("two that agree keep their weight: $same", same.texts.isNotEmpty() && same.texts.all { it.bold && it.weightKnown })
+    }
+
+    private fun wholly(content: @Composable () -> Unit) = measure(content).elements.map { Triple(it.text, it.count, it.measured) }
+
+    /** An estimate of the framework is about all the text of an element, so a piece of it that was not measured counts. */
+    @Test
+    fun anElementIsMeasuredOnlyWhenAllItsTextIs() {
+        val style = TextStyle(color = ink, fontSize = 16.sp)
+        fun raised(shadow: Shadow?) = buildAnnotatedString { append("10 m"); withStyle(SpanStyle(baselineShift = BaselineShift.Superscript, shadow = shadow)) { append("2") } }
+        assertEquals("a shadowed superscript", listOf(Triple("10 m2", 1, 0)), wholly { BasicText(raised(Shadow(Color.Black, Offset(1f, 1f), 2f)), style = style) })
+        assertEquals("pieces", listOf(Triple("base strong", 1, 1)), wholly { BasicText(buildAnnotatedString { append("base "); withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append("strong") } }, style = style) })
+        assertEquals("more than one line", listOf(Triple("$words $words\n$words", 1, 1)), wholly { BasicText("$words $words\n$words", Modifier.width(120.dp), style) })
+        assertEquals("cut", listOf(Triple("$words $words", 1, 1)), wholly { BasicText("$words $words", Modifier.width(120.dp), style, overflow = TextOverflow.Ellipsis, maxLines = 2) })
+    }
+
+    /** A capture of the preview alone can show a sliver of a text, or nothing of it: only what it shows can bear the measurement out. */
+    @Test
+    fun theCaptureBearsOutOnlyWhatItShows() {
+        lateinit var edge: View
+        measure {
+            Column {
+                Box {
+                    BasicText("Compared", style = TextStyle(color = Color.Black, fontSize = 16.sp))
+                    AndroidView({ View(it).also { v -> edge = v } }, Modifier.size(8.dp, 24.dp))
+                }
+                BasicText("Below it", style = TextStyle(color = Color.Black, fontSize = 16.sp))
+            }
+        }
+        val root = compose.activity.window.decorView
+        val whole = Bitmap.createBitmap(root.width, root.height, Bitmap.Config.ARGB_8888)
+        compose.runOnUiThread { root.draw(Canvas(whole)) }
+        val at = IntArray(2).also(edge::getLocationInWindow)
+        fun against(b: Bitmap): TextContrast {
+            val file = File.createTempFile("capture", ".png")
+            file.outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            return compose.runOnUiThread<DrawnText> { drawnText(listOf(root), edge) }.against(file).also { file.delete() }
+        }
+        val sliver = Bitmap.createBitmap(whole, at[0], at[1], edge.width, edge.height)
+        assertEquals("the text the capture does not show is no verified one", listOf("Compared") to emptyList<String>(), against(sliver).let { c -> c.texts.map { it.text } to c.notVerified.map { it.reason } })
+        val blank = Bitmap.createBitmap(edge.width, edge.height, Bitmap.Config.ARGB_8888).also { it.eraseColor(android.graphics.Color.WHITE) }
+        assertEquals("all that it shows is otherwise", emptyList<String>() to listOf("drawn-differently"), against(blank).let { c -> c.texts.map { it.text } to c.notVerified.map { it.reason } })
+    }
+
+    /** What a dimmed window leaves of the texts under it is told; a text the window covers was not left. */
+    @Test
+    fun aTextTheWindowAboveCoversIsNotCountedAsBehindItsDim() {
+        val c = measure {
+            Column(Modifier.fillMaxSize()) { Words("At the top"); Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) { Words("In the middle") } }
+            Dialog(onDismissRequest = {}) { Box(Modifier.size(300.dp).background(Color.White)) }
+        }
+        assertEquals(1 to emptyList<String>(), c.behindDim to c.texts.map { it.text })
+    }
+
+    /** A letter is what WCAG's technique G18 asks the ratio of, so one that nobody can read counts however thin it is. */
+    @Test
+    @Config(qualifiers = "w411dp-h891dp-160dpi")
+    fun aLetterThatIsWeakAsAWholeFailsTheText() {
+        fun on(text: String, letter: Int, style: TextStyle) = lowest {
+            var laid by remember { mutableStateOf<TextLayoutResult?>(null) }
+            BasicText(text, Modifier.drawBehind { laid?.getBoundingBox(letter)?.let { b -> drawRect(Color(0xFF333333), Offset(b.left, 0f), Size(b.width, size.height)) } }, style, onTextLayout = { laid = it })
+        }
+        val thin = TextStyle(color = Color.Black, fontSize = 16.sp, fontWeight = FontWeight.Thin)
+        for ((text, letter) in listOf("I agree" to 0, "To sign in" to 8, "Is it so?" to 3)) for (style in listOf(thin, thin.copy(fontWeight = FontWeight.Normal))) {
+            assertEquals("$text, letter $letter, ${style.fontWeight}", 1.66, on(text, letter, style), 0.01)
+        }
+        assertEquals("a space is no letter", 21.0, on("I agree", 1, thin), 0.0)
+    }
+
+    /** Letters that take few columns each, far apart, and are all weak, some more than others: the text fails. */
+    @Test
+    @Config(qualifiers = "w411dp-h891dp-160dpi")
+    fun aThinTextThatIsWeakThroughoutFailsHoweverFarApartItsLettersAre() {
+        val weak = listOf(Color(0xFF111111), Color(0xFF666666))
+        val behind = mapOf(
+            "a gradient" to Modifier.background(Brush.horizontalGradient(weak)),
+            "a gradient, with light between the letters" to Modifier.background(Color.White).drawBehind {
+                val step = size.width / 7
+                for (i in 0 until 7) drawRect(if (i % 2 == 0) weak[0] else weak[1], Offset(i * step, 0f), Size(step * 0.7f, size.height))
+            },
+        )
+        for ((name, modifier) in behind) for (spacing in listOf(0, 4, 12)) {
+            val ratio = lowest { BasicText("lil ill", modifier, TextStyle(color = Color.Black, fontSize = 16.sp, fontWeight = FontWeight.Thin, letterSpacing = spacing.sp)) }
+            println("izzy-ds thin: $name, $spacing sp apart: $ratio")
+            assertTrue("$name, $spacing sp apart: $ratio", ratio < 4.5)
+        }
+    }
+
+    // -- the names an exception may call a text by
+
+    /** The name of each measured piece, by its words. */
+    private fun names(content: @Composable () -> Unit): Map<String, TextName?> = measure(content).texts.associate { it.text.trim() to it.elementName }
+
+    @Composable
+    private fun Words(text: String, modifier: Modifier = Modifier) = BasicText(text, modifier, TextStyle(color = ink, fontSize = 16.sp))
+
+    private fun merging(tag: String?) = (if (tag == null) Modifier else Modifier.testTag(tag)).semantics(mergeDescendants = true) {}
+
+    @Test
+    fun aTextGoesByItsOwnTagElseByThatOfTheElementThatMergesIt() {
+        assertEquals(mapOf("own" to TextName("label", 1, 1)), names { Box(merging("pay")) { Words("own", Modifier.testTag("label")) } })
+        assertEquals(mapOf("merged" to TextName("pay", 1, 1)), names { Box(merging("pay")) { Box { Words("merged") } } })
+        assertEquals("a tag on the whole screen names no text of it", mapOf("one" to null, "two" to null), names { Column(Modifier.testTag("screen")) { Words("one"); Words("two") } })
+        assertEquals("the nearest one that merges has no tag", mapOf("inner" to null), names { Box(merging("card")) { Box(merging(null)) { Words("inner") } } })
+    }
+
+    @Test
+    fun aNameSaysHowManyElementsAndHowManyTextsItLeadsTo() {
+        assertEquals(mapOf("title" to TextName("row", 1, 2), "subtitle" to TextName("row", 1, 2)), names { Column(merging("row")) { Words("title"); Words("subtitle") } })
+        assertEquals(
+            mapOf("title" to TextName("title", 1, 1), "subtitle" to TextName("row", 1, 1)),
+            names { Column(merging("row")) { Words("title", Modifier.testTag("title")); Words("subtitle") } },
+        )
+        assertEquals(mapOf("a" to TextName("same", 2, 2), "b" to TextName("same", 2, 2)), names { Column { Words("a", Modifier.testTag("same")); Words("b", Modifier.testTag("same")) } })
+        assertEquals(
+            "a text in another window counts", mapOf("here" to TextName("same", 2, 2), "there" to TextName("same", 2, 2)),
+            names { Words("here", Modifier.testTag("same")); Popup(offset = IntOffset(0, 200)) { Box(Modifier.background(Color.White)) { Words("there", Modifier.testTag("same")) } } },
+        )
+    }
+
+    @Test
+    fun aTextHiddenFromTheSemanticsGoesByTheElementThatShowsIt() {
+        val hidden = Modifier.clearAndSetSemantics {}
+        assertEquals(mapOf("label" to TextName("pay", 1, 1)), names { Box(merging("pay")) { Words("label", hidden) } })
+        assertEquals(mapOf("one" to TextName("pay", 1, 2), "two" to TextName("pay", 1, 2)), names { Column(merging("pay")) { Words("one", hidden); Words("two", hidden) } })
+        assertEquals(mapOf("seen" to TextName("pay", 1, 2), "hidden" to TextName("pay", 1, 2)), names { Column(merging("pay")) { Words("seen"); Words("hidden", hidden) } })
+        assertEquals("one that only clears names no text", mapOf("label" to null), names { Box(Modifier.clearAndSetSemantics { testTag = "logo" }) { Words("label") } })
+        assertEquals("nor does it hide the one that merges", mapOf("label" to TextName("pay", 1, 1)), names { Box(merging("pay")) { Words("label", Modifier.clearAndSetSemantics { testTag = "logo" }) } })
+        assertEquals(mapOf("label" to null), names { Box(Modifier.testTag("screen")) { Words("label", hidden) } })
+    }
+
+    @Test
+    fun everyPieceOfOneTextHasItsName() {
+        val lines = measure { Words("one two three four five six", Modifier.width(80.dp).testTag("long")) }.texts
+        assertTrue("more than one line: $lines", lines.size > 1)
+        assertEquals(setOf(TextName("long", 1, 1)), lines.map { it.elementName }.toSet())
+        val cut = one { BasicText("one two three four five six", Modifier.width(80.dp).testTag("cut"), TextStyle(color = ink, fontSize = 16.sp), overflow = TextOverflow.Ellipsis, maxLines = 1) }
+        assertEquals(TextName("cut", 1, 1), cut.elementName)
+    }
+
+    @Test
+    fun aViewsTextGoesByTheViewsId() {
+        fun view(id: Int) = one { AndroidView({ TextView(it).apply { text = "of a view"; textSize = 16f; setTextColor(0xFF222222.toInt()); this.id = id } }) }.elementName
+        assertEquals(TextName("android:id/text1", 1, 1), view(android.R.id.text1))
+        assertEquals(null, view(View.NO_ID))
+    }
+
+    // -- the ink of a text, and nothing else, is what is judged
+
+    private fun laid(text: String, size: Int, draw: androidx.compose.ui.graphics.drawscope.DrawScope.(TextLayoutResult) -> Unit): @Composable () -> Unit = {
+        val style = TextStyle(color = ink, fontSize = size.sp)
+        val layout = rememberTextMeasurer().measure(text, style)
+        BasicText(text, Modifier.drawBehind { draw(layout) }, style)
+    }
+
+    /** Dark from [from] to [to] pixels, counted from the first baseline down. */
+    private fun belowBaseline(text: String, from: Float, to: Float, size: Int = 16) =
+        laid(text, size) { l -> drawRect(dark, Offset(0f, l.firstBaseline + from), Size(this.size.width, to - from)) }
+
+    private fun onlyTheInkCounts() {
+        val between = laid("Free   shipping", 16) { l ->
+            val left = l.getBoundingBox(4).left + 1.dp.toPx()
+            drawRect(dark, Offset(left, 0f), Size(l.getBoundingBox(6).right - 1.dp.toPx() - left, this.size.height))
+        }
+        assertTrue("a dark feature between two words: ${lowest(between)}", lowest(between) > 15)
+        val inside = laid("OOO", 48) { l -> for (i in 0..2) drawCircle(dark, 4.dp.toPx(), l.getBoundingBox(i).center.copy(y = l.firstBaseline - 17.sp.toPx())) }
+        assertTrue("a dark dot within each letter: ${lowest(inside)}", lowest(inside) > 15)
+        for (text in listOf("gypsy jogging", "pppp qqqq")) assertTrue("descenders on dark, $text: ${lowest(belowBaseline(text, 1f, 60f))}", lowest(belowBaseline(text, 1f, 60f)) < 4.5)
+        assertTrue("the text has no descender", lowest(belowBaseline("no ink there", 2f, 60f)) > 15)
+        val tops = laid("Hill, bulk", 24) { l -> drawRect(dark, Offset(0f, 0f), Size(this.size.width, l.firstBaseline - 13.5.sp.toPx())) }
+        assertTrue("tops of tall letters on dark: ${lowest(tops)}", lowest(tops) < 4.5)
+        assertTrue("the lower half of straight letters", lowest { Box(Modifier.drawBehind { drawRect(dark, Offset(0f, size.height * 0.6f), Size(size.width, size.height * 0.4f)) }) { BasicText("HHH nnn", style = TextStyle(color = ink, fontSize = 16.sp)) } } < 4.5)
+        assertTrue("a dash on dark", lowest(laid("\u2014", 16) { drawRect(dark) }) < 4.5)
+        assertTrue("one narrow letter on dark", lowest(laid("l", 16) { drawRect(dark) }) < 4.5)
+    }
+
+    @Test
+    fun onlyTheInkOfATextIsJudged() = onlyTheInkCounts()
+
+    @Test
+    @Config(qualifiers = "w411dp-h891dp-160dpi")
+    fun onlyTheInkOfATextIsJudgedAtLowDensity() = onlyTheInkCounts()
+
+    /** The boxes of two lines set close overlap; each line keeps its own colours. */
+    @Test
+    fun linesSetCloseKeepTheirOwnColours() {
+        val c = measure {
+            BasicText(buildAnnotatedString { withStyle(SpanStyle(color = Color.Black)) { append("gypsy") }; append("\n"); withStyle(SpanStyle(color = Color(0xFF777777))) { append("Hidden") } }, style = TextStyle(fontSize = 24.sp, lineHeight = 20.sp))
+        }
+        assertEquals(mapOf("gypsy" to "#000000", "Hidden" to "#777777"), c.texts.associate { it.text.trim() to it.foreground })
+    }
+
+    // -- what the finished picture shows of a text under another window
+
+    private val pale = Color(0xFFBBBBBB)
+
+    /** A window over the whole screen that does not dim what is under it: Material's bottom sheet is one, and draws its scrim itself. */
+    @Composable
+    private fun WholeScreen(content: @Composable () -> Unit) = Dialog(onDismissRequest = {}, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        val window = (LocalView.current.parent as DialogWindowProvider).window
+        SideEffect { window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND) }
+        content()
+    }
+
+    @Test
+    fun aTextIsJudgedAsTheWindowsAboveItLeaveIt() {
+        fun texts(content: @Composable () -> Unit) = measure(content).texts.map { it.text }
+        assertEquals("covered by a dialog", listOf("in it"), texts {
+            BasicText("Beneath", style = TextStyle(color = pale))
+            Dialog(onDismissRequest = {}) { Box(Modifier.fillMaxSize().background(Color.White)) { BasicText("in it", style = TextStyle(color = ink)) } }
+        })
+        assertEquals("beside a dialog that dims the screen", listOf("in it"), texts {
+            BasicText("Beneath", style = TextStyle(color = pale))
+            Dialog(onDismissRequest = {}) { Box(Modifier.background(Color.White)) { BasicText("in it", style = TextStyle(color = ink)) } }
+        })
+        assertEquals("covered by a popup", emptyList<String>(), texts { BasicText("Beneath", style = TextStyle(color = pale)); Popup { Box(Modifier.size(200.dp, 60.dp).background(Color.White)) } })
+        assertEquals("beside a popup", listOf("Beneath"), texts { Column { BasicText("Beneath", style = TextStyle(color = pale)); Box { Popup { Box(Modifier.size(200.dp, 60.dp).background(Color.White)) } } } })
+        // the weak half of it is covered
+        val half = one { Box(part(0.5f, 1f)) { BasicText(words, style = TextStyle(color = ink, fontSize = 16.sp)); Box(Modifier.matchParentSize().padding(start = 60.dp)) { Popup { Box(Modifier.size(300.dp, 60.dp).background(Color.White)) } } } }
+        assertTrue("only what is seen of it counts: ${half.ratio}", half.ratio > 15)
+        // black on white under a veil of half white is #7f7f7f on white
+        assertEquals(3.95, one { BasicText("Beneath", style = TextStyle(color = Color.Black)); Popup { Box(Modifier.size(200.dp, 60.dp).background(Color.White.copy(alpha = 0.5f))) } }.ratio, 0.1)
+        val scrim = Color.Black.copy(alpha = 0.32f)
+        val under = measure { BasicText("Beneath", style = TextStyle(color = pale)); WholeScreen { Box(Modifier.fillMaxSize().background(scrim)) } }
+        assertEquals("under a scrim the window draws itself", emptyList<MeasuredText>() to 1, under.texts to under.behindDim)
+        val band = measure { BasicText("Beneath", style = TextStyle(color = Color.Black)); WholeScreen { Box(Modifier.fillMaxSize().drawBehind { drawRect(Color.White.copy(alpha = 0.5f), size = Size(size.width, 60.dp.toPx())) }) } }
+        assertEquals("a band over the text alone is no scrim", listOf("Beneath") to 0, band.texts.map { it.text } to band.behindDim)
+        assertEquals(3.95, band.texts.single().ratio, 0.1)
+    }
+
+    // -- which element a text belongs to
+
+    @Test
+    fun aClippedTextKeepsItsOwner() {
+        val clipped: @Composable () -> Unit = {
+            Box(Modifier.width(24.dp).horizontalScroll(rememberScrollState())) { Box(merging("off").semantics { disabled() }) { BasicText("A long label of a button", style = TextStyle(color = pale)) } }
+        }
+        assertEquals(true to TextName("off", 1, 1), one(clipped).let { it.inactive to it.elementName })
+    }
+
+    @Test
+    fun aTextNoElementSaysTakesNoStateAndNoNameOfAnother() {
+        val c = measure {
+            Box {
+                Box(merging("off").size(200.dp, 40.dp).semantics { disabled() })
+                val m = rememberTextMeasurer()
+                Box(Modifier.size(150.dp, 40.dp).drawBehind { drawText(m, "Over it", style = TextStyle(color = pale)) })
+            }
+        }
+        assertEquals(emptyList<MeasuredText>() to listOf("Over it" to "owner"), c.texts to c.notVerified.map { it.text to it.reason })
+        val beside = measure {
+            Box {
+                Box(merging("row").size(200.dp, 40.dp))
+                val m = rememberTextMeasurer()
+                Box(Modifier.size(150.dp, 40.dp).drawBehind { drawText(m, "Over it", style = TextStyle(color = pale)) })
+            }
+        }
+        assertEquals(listOf(false to null), beside.texts.map { it.inactive to it.elementName })
+    }
+
+    @Test
+    fun twoTextsOfTheSameWordsKeepTheirOwnState() {
+        val c = measure {
+            Box {
+                Box(Modifier.semantics { disabled() }) { BasicText("Same", style = TextStyle(color = pale)) }
+                BasicText("Same", Modifier.padding(start = 12.dp, top = 6.dp), TextStyle(color = ink))
+            }
+        }
+        assertEquals(setOf(true to "#bbbbbb", false to "#222222"), c.texts.map { it.inactive to it.foreground }.toSet())
+    }
+
+    @Test
+    fun theWeightIsThatOfTheRunsOwnRange() {
+        val c = measure {
+            BasicText(buildAnnotatedString { append("Free shipping \u00b7 "); withStyle(SpanStyle(fontWeight = FontWeight.Bold, color = Color(0xFF888888))) { append("Free") }; append(" returns") }, style = TextStyle(fontSize = 20.sp))
+        }
+        assertEquals(listOf(true to true), c.texts.filter { it.text == "Free" }.map { it.bold to it.weightKnown })
+    }
+
+    /** What Android's pseudo-locale ar-XB makes of two words: marks without a width around each of them. */
+    @Test
+    fun aTextBetweenBidiMarksKeepsItsOwner() {
+        val marked = "\u200F\u202EView\u202C\u200F \u200F\u202Edetails\u202C\u200F"
+        for (direction in LayoutDirection.entries) {
+            val c = measure { CompositionLocalProvider(LocalLayoutDirection provides direction) { BasicText(marked, style = TextStyle(color = ink, fontSize = 16.sp, fontWeight = FontWeight.Bold)) } }
+            assertEquals("$direction", setOf(true to true), c.texts.map { it.bold to it.weightKnown }.toSet())
+            assertEquals("$direction", listOf(1 to 1), c.elements.map { it.count to it.measured })
+        }
+    }
+
+    @Test
+    fun theSizeKeepsItsPrecision() {
+        assertEquals(23.996, one { BasicText("Near", style = TextStyle(fontSize = 23.996.sp)) }.sizeSp, 0.0005)
+        assertEquals(24.0, one { BasicText("At", style = TextStyle(fontSize = 24.sp)) }.sizeSp, 0.0)
+        assertEquals(18.5, one { BasicText("AT", Modifier.clearAndSetSemantics { }, TextStyle(fontSize = 18.5.sp)) }.sizeSp, 0.0)
+    }
+
+    // -- drawing that the canvas only passes on
+
+    private fun View.paint(size: Float = 40f) = android.graphics.Paint().apply { color = 0xFFBBBBBB.toInt(); textSize = size }
+
+    private class Drawn(context: android.content.Context, val how: View.(Canvas) -> Unit) : View(context) {
+        override fun onDraw(canvas: Canvas) = how(canvas)
+    }
+
+    @Composable
+    private fun DrawnView(how: View.(Canvas) -> Unit) = AndroidView({ Drawn(it, how) }, Modifier.size(150.dp, 40.dp))
+
+    /** test input: the text is weak, so a result without a gap would be a wrong pass. */
+    @Test
+    fun textTheCanvasOnlyPassesOnIsAGap() {
+        fun recorded(v: View) = android.graphics.Picture().also { p -> p.beginRecording(400, 100).drawText("Recorded", 5f, 50f, v.paint()); p.endRecording() }
+        val gaps = linkedMapOf<String, @Composable () -> Unit>(
+            "Canvas.drawPicture" to { DrawnView { it.drawPicture(recorded(this)) } },
+            "Canvas.drawPicture into a rectangle" to { DrawnView { it.drawPicture(recorded(this), RectF(0f, 0f, 400f, 100f)) } },
+            "Picture.draw" to { DrawnView { recorded(this).draw(it) } },
+            "beside measured text" to { Column { Words("Beside"); DrawnView { recorded(this).draw(it) } } },
+        )
+        for ((name, content) in gaps) assertEquals(name, listOf("" to "recording"), measure(content).notVerified.map { it.text to it.reason })
+        assertEquals(
+            "a measured text", listOf("" to "glyphs"),
+            measure { DrawnView { val t = "Measured".toCharArray(); it.drawTextRun(android.graphics.text.MeasuredText.Builder(t).appendStyleRun(paint(), t.size, false).build(), 0, t.size, 0, t.size, 5f, 50f, false, paint()) } }.notVerified.map { it.text to it.reason },
+        )
+        assertEquals("a vector is no recording", emptyList<Any>(), measure { DrawnView { v -> context.getDrawable(android.R.drawable.ic_menu_search)!!.also { it.setBounds(0, 0, 50, 50) }.draw(v) } }.notVerified)
+    }
+
+    /** A View with a layer of its own is drawn into a bitmap first, by another canvas. */
+    @Test
+    fun textInAViewWithItsOwnLayerIsAGap() {
+        val c = measure { AndroidView({ TextView(it).apply { text = "Layered"; setTextColor(0xFFBBBBBB.toInt()); setLayerType(View.LAYER_TYPE_SOFTWARE, null) } }) }
+        assertEquals(emptyList<MeasuredText>() to listOf("" to "own-layer", "Layered" to "unseen"), c.texts to c.notVerified.map { it.text to it.reason })
+    }
+
+    /** The platform's own text calls the canvas a second time for a text that is being edited. */
+    @Test
+    fun aTextThatDrawsItselfIsMeasuredOnce() {
+        assertEquals("Built", one { DrawnView { it.drawText(android.text.SpannableStringBuilder("Built"), 0, 5, 5f, 50f, paint()) } }.text)
+        assertEquals(listOf("A", "b"), measure { @Suppress("DEPRECATION") DrawnView { it.drawPosText("Ab", floatArrayOf(5f, 50f, 60f, 50f), paint()) } }.texts.map { it.text })
+    }
+
+    // -- the texts the elements say, for ATF's estimate
+
+    private fun elements(content: @Composable () -> Unit) = measure(content).elements.map { Triple(it.text, it.count, it.measured) }
+
+    @Test
+    fun theElementsSayWhichOfTheirTextsWereMeasuredWhole() {
+        assertEquals(listOf(Triple("Filters", 1, 1)), elements { Words("Filters") })
+        assertEquals("one of two is covered", listOf(Triple("Filters", 2, 1)), elements { Column { Words("Filters"); Box { Words("Filters"); Box(Modifier.matchParentSize().background(Color.White)) } } })
+        assertEquals("a part has a shadow", listOf(Triple("Two parts", 1, 0)), elements { BasicText(buildAnnotatedString { append("Two "); withStyle(SpanStyle(shadow = Shadow(Color.Black, Offset(1f, 1f), 2f))) { append("parts") } }, style = TextStyle(color = ink)) })
+        assertEquals("an inactive text is not judged", listOf(Triple("Off", 1, 0)), elements { Box(Modifier.semantics { disabled() }) { Words("Off") } })
+        assertEquals("all its lines", listOf(Triple("one two three four five six", 1, 1)), elements { Words("one two three four five six", Modifier.width(80.dp)) })
+        assertEquals("an emoji, which is not judged, beside measured letters", listOf(Triple("Hi \uD83C\uDF89", 1, 0)), elements { Words("Hi \uD83C\uDF89") })
+        assertEquals("not a text the tree does not hold", emptyList<Any>(), elements { Words("hidden", Modifier.clearAndSetSemantics {}) })
+        val upper = Modifier.clearAndSetSemantics { text = AnnotatedString("Book a call") } // a label drawn in capitals says its words as they are written
+        assertEquals("a text its element says itself", listOf(Triple("Book a call", 1, 1)), elements { Words("BOOK A CALL", upper) })
+        assertEquals("in two lines", listOf(Triple("Book a call", 1, 1)), elements { Words("BOOK A CALL", upper.width(70.dp)) })
+        assertEquals("other words are not its own", listOf(Triple("Book a call", 1, 0)), elements { Words("X", upper) })
+        assertEquals("cut to one more than the longest", listOf(201), elements { Words("a ".repeat(150)) }.map { it.first.length })
+    }
+
+    @Test
+    fun atfsContrastResultHasTheTextOfItsElement() {
+        measure { Column { Words("Alone"); Box(merging("pay").semantics { role = Role.Button }) { Words("Pay now") } } }
+        val results = compose.runOnUiThread<List<AtfResult>> { runJvmAtfInWindows(compose.activity.window.decorView, WindowInspector.getGlobalWindowViews()).results }
+        assertEquals(setOf("Alone", "Pay now"), results.filter { it.check == "TextContrastCheck" }.mapNotNull { it.elementText }.toSet())
+        assertEquals("only that check's", emptyList<AtfResult>(), results.filter { it.check != "TextContrastCheck" && (it.elementText != null || it.elementTextCount != null) })
+    }
+
+    /** How many elements say a text, in every window and whatever ATF found on them: so many the kit must have measured. */
+    @Test
+    fun atfsContrastResultCountsTheElementsThatSayItsText() {
+        measure {
+            Column { Words("Alone"); Words("View details"); Words("View\u00a0 details "); Box(merging("pay").semantics { role = Role.Button }) { Words("Pay now") } }
+            Dialog(onDismissRequest = {}) { Box(Modifier.background(Color.White)) { Words("View details") } }
+        }
+        fun counts(windows: List<View>) = compose.runOnUiThread<List<AtfResult>> { runJvmAtfInWindows(compose.activity.window.decorView, windows).results }
+            .filter { it.elementText != null }.map { it.elementText!!.split(' ', '\u00a0').filter(String::isNotEmpty).joinToString(" ") to it.elementTextCount }.toSet()
+        assertEquals(setOf("Alone" to 1, "View details" to 3, "Pay now" to 1), counts(WindowInspector.getGlobalWindowViews()))
+    }
+
+    // -- the budget
+
+    @Test
+    fun aScreenAboveTheBudgetIsNotVerified() {
+        measure { Words("Too large") }
+        val c = compose.runOnUiThread<TextContrast> { WindowInspector.getGlobalWindowViews().let { w -> DrawnText.of(w, w.first(), maxPixels = 1_000) }.contrast }
+        assertEquals(TextContrast(emptyList(), c.notVerified, 0), c)
+        assertEquals(listOf("" to "too-large"), c.notVerified.map { it.text to it.reason })
+        val many = measure { DrawnView { v -> repeat(2_001) { v.drawText("x", 5f, 50f, paint()) } } }
+        assertEquals(emptyList<MeasuredText>() to listOf("too-large"), many.texts to many.notVerified.map { it.reason })
+    }
+}

@@ -80,6 +80,19 @@ describe.runIf(process.env['IZZY_DS_ANDROID_EMULATOR'] === '1')('the kit emulato
   expect(places.filter((p) => !(Number.isInteger(p) && p >= 1 && p <= cards))).toEqual([]);
   });
 
+  // The text by which an estimate of ATF is matched with the kit's measurement (text-contrast.ts, measuredEstimates; #167)
+  it('gives the text of the element, and how many elements say it, on each contrast result about a text, and on no other result', () => {
+    const all = results.flatMap((x) => (x.a11y ?? []).map((a) => ({ unit: `${x.component}/${x.state}@${x.matrixKey}`, a })));
+    const contrast = all.filter(({ a }) => a.check === 'TextContrastCheck' && !(a.type === 'NOT_RUN' && notRunDoesNotApply(a)));
+    const texts = [...new Set(contrast.map(({ a }) => a.elementText))];
+    // written past Vitest, which prints no console line of a passing test: CI's log shows what the emulator's ATF gave
+    process.stdout.write(`TextContrastCheck results about a text: ${contrast.length}, with the element's text: ${contrast.filter(({ a }) => a.elementText != null).length}; the texts: ${JSON.stringify(texts)}\n`);
+    expect(contrast.filter(({ a }) => a.elementText == null).map(({ unit, a }) => `${unit}: ${a.element} ${a.id}`)).toEqual([]);
+    expect(contrast.filter(({ a }) => !(a.elementTextCount! >= 1)).map(({ unit, a }) => `${unit}: ${a.elementText}`)).toEqual([]);
+    expect(texts).toEqual(expect.arrayContaining(['SUBSCRIBE', 'VIEW DETAILS']));
+    expect(all.filter(({ a }) => a.check !== 'TextContrastCheck' && (a.elementText !== null || a.elementTextCount !== null)).map(({ unit, a }) => `${unit}: ${a.check}`)).toEqual([]);
+  });
+
   it('records an element inside a control that is not enabled as such, and only on the inactive states', () => {
     const inactive = new Set(results.filter((x) => (x.a11y ?? []).some((a) => a.elementOrAncestorNotEnabled)).map((x) => `${x.component}/${x.state}`));
     expect([...inactive].sort()).toEqual(['Button/disabled', 'Button/loading']);

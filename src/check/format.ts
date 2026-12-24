@@ -79,8 +79,8 @@ export function formatHuman(report: CheckReport, run: FormatOptions = {}): strin
   for (const g of ev.excused) lines.push(unitLine('GAP', { unit: g.unit, detail: g.reason }, (s) => s));
   for (const u of ev.blockingFails) lines.push(unitLine('FAIL', u, text));
   for (const u of ev.skippedLocally) lines.push(unitLine('CI-ONLY', u, text));
-  // the one line a passing unit can have: what it asks of the reader
-  for (const u of report.results) if (u.outcome === 'pass' && u.advice !== undefined) lines.push(unitLine('ADVICE', { unit: u.unit, detail: u.advice }, text));
+  // what a judged unit asks of the reader: the one line a passing unit can have, and beside a failing unit's findings
+  for (const u of report.results) if ((u.outcome === 'pass' || u.outcome === 'fail') && u.advice !== undefined) lines.push(unitLine('ADVICE', { unit: u.unit, detail: u.advice }, text));
   for (const f of ev.newFindings) lines.push(findingLine('FAIL', f, text));
   for (const f of ev.observed) lines.push(findingLine('OBSERVE', f, text));
   for (const f of report.suppressions) {

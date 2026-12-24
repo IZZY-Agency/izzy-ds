@@ -1,0 +1,209 @@
+// The judge of the Android `contrast` unit (issue #167). The kit measures each text as it is drawn (its
+// TextContrastMeasure.kt) and writes the numbers into the JVM run's results (render-results.ts, TextContrast); the
+// thresholds and the words are here.
+import { withHint } from '../../check/hints.js';
+import type { CheckUnitResult, Finding, RenderConfig } from '../../core/types.js';
+import { THRESHOLDS, floor2 } from '../../tokens/contrast.js';
+import { exceptableText, TEXT_CONTRAST_RULE, type Exceptable } from './exception-rules.js';
+import { estimatedLow } from './atf-not-run.js';
+import { MAX_TEXT, type AtfResult, type MeasuredText, type RenderUnitResult, type TextContrast } from './render-results.js';
+
+/**
+ * WCAG 2.2, "large scale (text)": "with at least 18 point or 14 point bold", which Understanding 1.4.3 gives as
+ * "approximately 18.5px and 24px". An sp is taken as a CSS pixel. The size is the declared one: "Font size is the size when
+ * the content is delivered. It does not include resizing that may be done by a user."
+ */
+export const LARGE_SP = 24;
+export const LARGE_BOLD_SP = 18.5;
+
+export type ContrastLevel = keyof typeof THRESHOLDS;
+export interface ContrastUnit {
+  unit: string;
+  component: string;
+  state: string;
+  key: string; // MatrixConfig.key
+  config: RenderConfig;
+}
+
+const isLarge = (t: MeasuredText): boolean => t.sizeSp >= LARGE_SP || (t.bold && t.sizeSp >= LARGE_BOLD_SP);
+
+/** The ratio [t] needs at [level]: the spec stage's own numbers for the token pairs. */
+export const neededRatio = (t: MeasuredText, level: ContrastLevel): number => THRESHOLDS[level][isLarge(t) ? 'large-text' : 'body'];
+
+/**
+ * What a contrast unit answers outside CI, given what it answers in CI. The same: unlike a screenshot, the measurement
+ * needs no pinned image (a Mac and CI's Linux gave the same numbers but for the last digits of the ratio), so weak text
+ * fails on a developer's machine too. The one place that decides it.
+ */
+export const outsideCi = (judged: CheckUnitResult): CheckUnitResult => judged;
+
+/**
+ * Whether [t] is under the ratio it needs. The last digits of a measured ratio differ between machines (by up to 1.8e-15
+ * between a Mac and CI's Linux), so it is judged at nine decimals: a pair that lands on the threshold gets one answer.
+ */
+const isWeak = (t: MeasuredText, level: ContrastLevel): boolean => Number(t.ratio.toFixed(9)) < neededRatio(t, level);
+
+const MAX_QUOTE = 60;
+const MAX_LISTED = 5;
+const quoted = (s: string): string => {
+  const chars = [...s];
+  return JSON.stringify(chars.length <= MAX_QUOTE ? s : `${chars.slice(0, MAX_QUOTE - 1).join('')}…`);
+};
+const count = (n: number, what: string): string => `${n} ${what}${n === 1 ? '' : 's'}`;
+
+/** A size as it is printed: cut after two decimals, so that one just under a limit does not read as the limit. */
+const sp = (t: MeasuredText): string => `${Number(floor2(t.sizeSp, Infinity))} sp`;
+
+function sizeWords(t: MeasuredText): string {
+  if (isLarge(t)) return `large text of ${sp(t)}${t.sizeSp < LARGE_SP ? ' bold' : ''}`;
+  // the weight is named only where it would decide
+  const unknown = !t.weightKnown && t.sizeSp >= LARGE_BOLD_SP ? ' (its weight could not be read, so it counts as regular)' : '';
+  return `text of ${sp(t)}${unknown}`;
+}
+
+/** A text's element as it is printed: one of another window than the preview's own says so, as ATF's elements do. */
+const placeOf = (t: { element: string; window: number }): string => (t.window === 1 ? t.element : `window ${t.window}: ${t.element}`);
+
+function weakness(t: MeasuredText, level: ContrastLevel): string {
+  const need = neededRatio(t, level);
+  return `${quoted(t.text)} in ${placeOf(t)} is ${floor2(t.ratio, need)}:1 (${t.foreground} on ${t.background}); ${sizeWords(t)} needs ${need}:1 (WCAG 2.2 ${level})`;
+}
+
+/** The name for all of [texts], drawn at one place: none when one of them has none, or when they differ. */
+function oneName(texts: readonly MeasuredText[], cli: string): Exceptable {
+  const names = texts.map((t) => exceptableText(t, cli));
+  const refused = names.find((n) => 'refused' in n);
+  if (refused !== undefined) return refused;
+  const [first, ...rest] = names;
+  return rest.every((n) => JSON.stringify(n) === JSON.stringify(first)) ? first! : { refused: 'texts with different names are drawn at this place' };
+}
+
+/** One finding per place: a text drawn twice there (an outline) is one, as two findings of one element are an error. */
+function findingsOf(weak: readonly MeasuredText[], u: ContrastUnit, level: ContrastLevel, cli: string): Finding[] {
+  const places = new Map<string, MeasuredText[]>();
+  for (const t of weak) {
+    const there = places.get(placeOf(t));
+    if (there === undefined) places.set(placeOf(t), [t]);
+    else there.push(t);
+  }
+  return [...places].map(([element, texts]) => ({
+    rule: TEXT_CONTRAST_RULE,
+    scope: 'android',
+    stage: 'rendered',
+    message: `${u.component}/${u.state} at ${u.key}: ${[...new Set(texts.map((t) => weakness(t, level)))].join('; ')}`,
+    render: { component: u.component, state: u.state, config: u.config, element, check: 'contrast', exceptable: oneName(texts, cli) },
+  }));
+}
+
+// what a team can do, by the kit's reason id (RenderModel.kt, NotMeasured)
+const WHAT_TO_DO: ReadonlyMap<string, string> = new Map([
+  ['no-background', 'put an opaque surface into the preview, behind its content, such as a Surface in the page colour'],
+]);
+const BY_EYE = 'check it by eye';
+
+/** The reason the kit gives a unit whose drawing is above its budget: then nothing of it was measured. */
+const TOO_LARGE = 'too-large';
+
+type Unverified = TextContrast['notVerified'][number];
+/** Whether the words of [t] are not known: something was drawn that may hold any text. */
+const isUnseen = (t: Unverified): boolean => t.text === '';
+
+/** What was not verified, as one sentence: by reason, which texts, and what to do about them. */
+function notVerifiedAdvice(notVerified: readonly Unverified[]): string | null {
+  if (notVerified.length === 0) return null;
+  // of each reason how many, and the first few as examples: a result can hold thousands
+  const groups = new Map<string, { of: Unverified; n: number; examples: string[] }>();
+  let known = 0;
+  for (const t of notVerified) {
+    if (!isUnseen(t)) known += 1;
+    const k = JSON.stringify([t.reason, t.detail]);
+    let group = groups.get(k);
+    if (group === undefined) groups.set(k, (group = { of: t, n: 0, examples: [] }));
+    group.n += 1;
+    if (group.examples.length < MAX_LISTED) group.examples.push(isUnseen(t) ? placeOf(t) : `${quoted(t.text)} in ${placeOf(t)}`);
+  }
+  const parts = [...groups.values()].map(({ of, n, examples }) => {
+    const more = n > examples.length ? ` and ${n - examples.length} more` : '';
+    return `${of.detail}: ${examples.join(', ')}${more} (${WHAT_TO_DO.get(of.reason) ?? BY_EYE})`;
+  });
+  const what = known === 0 ? 'text in this unit may not be verified' : `the contrast of ${count(known, 'text')} is not verified${known < notVerified.length ? ', and more text may not be' : ''}`;
+  return `${what}: ${parts.join('; ')}`;
+}
+
+/** What was left out under a window that dims the screen, a dialog's or a sheet's scrim: said once, however many they are. */
+const behindDimAdvice = (n: number): string | null =>
+  n === 0 ? null : `${count(n, 'text')} under a window that dims ${n === 1 ? 'it is' : 'them are'} not judged: what lies behind a modal window cannot be used (WCAG 1.4.3)`;
+
+function summary(active: readonly MeasuredText[], inactive: number, c: TextContrast, level: ContrastLevel): string {
+  const parts: string[] = [];
+  if (active.length > 0) {
+    const lowest = active.reduce((a, b) => (b.ratio < a.ratio ? b : a));
+    parts.push(`${count(active.length, 'text')} measured, the lowest contrast is ${floor2(lowest.ratio, isWeak(lowest, level) ? neededRatio(lowest, level) : Infinity)}:1`);
+  } else if (c.notVerified.length > 0 || c.behindDim > 0) parts.push('no text measured');
+  else if (inactive === 0) parts.push('no text is drawn');
+  if (inactive > 0) parts.push(`${count(inactive, 'text')} of an inactive control not judged (WCAG 1.4.3)`);
+  return parts.join('; ');
+}
+
+/** The `contrast` unit of [r], a JVM result the stage believes. [cli]: how this project runs izzy-ds. */
+export function judgeTextContrast(r: RenderUnitResult, u: ContrastUnit, level: ContrastLevel, cli: string): CheckUnitResult {
+  const update = `${cli} update`;
+  const base = { unit: u.unit, scope: 'android' as const, stage: 'rendered' as const, findings: [] };
+  const at = `${u.component}/${u.state} at ${u.key}`;
+  const c = r.textContrast;
+  if (c === undefined) {
+    return { ...base, outcome: 'not-run', detail: `the installed kit does not measure text contrast: the kit in this project is older than this izzy-ds; run ${update}, then check again` };
+  }
+  if (c === null) {
+    return { ...base, outcome: 'error', detail: withHint(`${at}: the JVM run did not measure the text (textContrast is null)`, `run ${update}, then check again`) };
+  }
+  if (c.problem !== null) {
+    return { ...base, outcome: 'error', detail: `${at}: the measurement of the text was not completed, so no text of this unit is verified: ${c.problem}` };
+  }
+  const tooLarge = c.notVerified.find((t) => t.reason === TOO_LARGE);
+  if (tooLarge !== undefined) return { ...base, outcome: 'not-run', detail: `text contrast is not verified: ${tooLarge.detail}` };
+  if (c.strayPixels > 0) {
+    return {
+      ...base, outcome: 'error',
+      detail: `${at}: ${count(c.strayPixels, 'pixel')} of text lie where the kit measured no text, so no text of this unit is verified; this is a fault of the kit's measurement: report it to izzy-ds with this preview`,
+    };
+  }
+  const active = c.texts.filter((t) => !t.inactive);
+  const advice = [notVerifiedAdvice(c.notVerified), behindDimAdvice(c.behindDim)].filter((a) => a !== null).join('; ');
+  const findings = findingsOf(active.filter((t) => isWeak(t, level)), u, level, cli);
+  return {
+    ...base,
+    outcome: findings.length > 0 ? 'fail' : 'pass',
+    findings,
+    detail: summary(active, c.texts.length - active.length, c, level),
+    ...(advice === '' ? {} : { advice }),
+  };
+}
+
+/** A text as the two sides compare it: a line break or a run of spaces is one space, and there is none around it. */
+const asCompared = (s: string): string => s.replace(/\s+/gu, ' ').trim();
+
+/**
+ * Those of ATF's [results] that estimate too low a contrast for a text the kit measured, so that the estimate adds nothing to
+ * it. An estimate is about one element, which both sides know by the text it says ([asCompared]): every element of the JVM's
+ * screen that says it must have been measured whole, and the screen ATF read must hold no more of them than that
+ * (`elementTextCount`, which counts those it finds nothing on too): the emulator's may show another one. A text the
+ * preview never drew, one without words, and one cut at its length limit match nothing, and nothing matches where the kit
+ * may have missed text: the estimate then keeps the force a11yFailOn gives it.
+ */
+export function measuredEstimates(c: TextContrast | null | undefined, results: readonly AtfResult[]): ReadonlySet<AtfResult> {
+  const out = new Set<AtfResult>();
+  if (c === undefined || c === null || c.problem !== null || c.strayPixels > 0 || c.notVerified.some(isUnseen)) return out;
+  const said = new Map<string, { count: number; measured: number }>();
+  for (const e of c.elements) {
+    if (e.text.length > MAX_TEXT) continue;
+    const seen = said.get(asCompared(e.text));
+    said.set(asCompared(e.text), { count: e.count + (seen?.count ?? 0), measured: e.measured + (seen?.measured ?? 0) });
+  }
+  for (const a of results) {
+    if (!estimatedLow(a) || a.elementText == null || a.elementText.length > MAX_TEXT) continue;
+    const there = said.get(asCompared(a.elementText));
+    if (there !== undefined && there.measured === there.count && a.elementTextCount != null && a.elementTextCount <= there.count) out.add(a);
+  }
+  return out;
+}
