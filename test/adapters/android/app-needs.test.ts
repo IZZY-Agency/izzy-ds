@@ -2,9 +2,10 @@
 // without a build. Every project is the Compose example, or a copy of a fixture app edited by the test: test input.
 import { readdirSync, rmSync } from 'node:fs';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { androidSetupNotes, material3Note } from '../../../src/adapters/android/app-needs.js';
 import { lexGradle } from '../../../src/adapters/android/gradle-script.js';
+import { ProjectFiles } from '../../../src/adapters/android/install-io.js';
 import { androidInstallSteps } from '../../../src/adapters/android/install.js';
 import { buildRenderMatrix } from '../../../src/adapters/android/tokens/matrix.js';
 import { loadConfig } from '../../../src/core/config.js';
@@ -15,6 +16,8 @@ const MANIFEST = 'android/app/src/main/AndroidManifest.xml';
 const DEBUG_MANIFEST = 'android/app/src/debug/AndroidManifest.xml';
 const BUILD = 'android/app/build.gradle.kts';
 const M3 = '    implementation(libs.androidx.compose.material3)\n';
+// the kit's plugin, as the install applies it: the module then compiles the generated Kotlin
+const wired = (text: string) => text.replace('plugins {\n', 'plugins {\n    id("agency.izzy.ds.android")\n');
 const OPTIONS = { gradleRoot: 'android', module: ':app', variant: 'debug' };
 
 const notes = (root: string, options: Record<string, unknown> = OPTIONS) => androidSetupNotes(root, androidProjectConfig(options));
@@ -120,6 +123,7 @@ describe('android:supportsRtl (issue #170)', () => {
     ['a manifest that is not XML', (r: string) => write(r, MANIFEST, '<manifest'), /can't be read as XML/],
     ['a second document element (review)', (r: string) => write(r, MANIFEST, '<manifest/><extra/>'), /is not one <manifest> element/],
     ['two <manifest> elements', (r: string) => write(r, MANIFEST, '<manifest/><manifest/>'), /is not one <manifest> element/],
+    ['two names for the one attribute', (r: string) => edit(r, MANIFEST, (t) => t.replace('<application', `<application xmlns:b="http://schemas.android.com/apk/res/android" android:supportsRtl="true" b:supportsRtl="false"`)), /line 4: android:supportsRtl and b:supportsRtl name the same attribute/],
     ['no manifest', (r: string) => rmSync(path.join(r, MANIFEST)), /there is none/],
     ['a source set with a manifest elsewhere', (r: string) => edit(r, BUILD, (t) => t.replace('    buildFeatures {', '    sourceSets { getByName("main") { manifest.srcFile("other.xml") } }\n    buildFeatures {')), /build\.gradle\.kts, line \d+ sets where a manifest is/],
     // the review's input: sources.gradle.kts sets android.sourceSets.getByName("main").manifest.srcFile("AppManifest.xml")
@@ -140,10 +144,12 @@ describe('android:supportsRtl (issue #170)', () => {
 });
 
 describe('Material 3 (issue #161)', () => {
+  const CATALOG = 'android/gradle/libs.versions.toml';
+  const ALIAS_LINE = /^androidx-compose-material3 = .*\n/m;
   const without = (from?: string): string => {
     const root = copyFixture(from);
-    if (from === undefined) edit(root, BUILD, (t) => t.replace(M3, ''));
-    else edit(root, 'android/app/build.gradle', (t) => t.replace("    implementation 'androidx.compose.material3:material3'\n", ''));
+    if (from === undefined) edit(root, BUILD, (t) => wired(t).replace(M3, ''));
+    else edit(root, 'android/app/build.gradle', (t) => t.replace('plugins {\n', "plugins {\n    id 'agency.izzy.ds.android'\n").replace("    implementation 'androidx.compose.material3:material3'\n", ''));
     return root;
   };
   // the dependencies block of the app without Material 3, with `line` in it
@@ -153,102 +159,146 @@ describe('Material 3 (issue #161)', () => {
     return root;
   };
 
-  it('the fixture apps have it: by a catalog alias, and by coordinates in Groovy', async () => {
-    expect(await m3(copyFixture())).toEqual([]);
-    expect(await m3(copyFixture(GROOVY_FIXTURE))).toEqual([]);
-  });
-
-  it("an app without it: a problem with the line to add, by the catalog's own alias", async () => {
+  it("an app without it: could not tell, for a dependency may bring it; what was read and the line to add, by the catalog's own alias", async () => {
     expect(await m3(without())).toEqual([
       {
-        status: 'problem',
+        status: 'info',
         message:
-          `${BUILD}: its implementation and api dependencies do not have androidx.compose.material3:material3, which the generated DsMaterialTheme.kt imports. The kit compiles that file into every variant of :app, so the app does not compile, unless another library happens to bring Material 3 in. ` +
-          'Add `implementation(libs.androidx.compose.material3)` to its dependencies block.',
+          `could not tell whether :app has Material 3 (androidx.compose.material3:material3), which the generated DsMaterialTheme.kt imports and the kit compiles into every variant: ` +
+          `izzy-ds read ${BUILD} and ${CATALOG}, and found no direct declaration of it on implementation or api. A dependency, a plugin or another build file may bring it in, which only a build tells. ` +
+          `If the app does not compile without it, add \`implementation(libs.androidx.compose.material3)\` to the dependencies block of ${BUILD}.`,
       },
     ]);
   });
 
-  it('the line to add is in the dialect of the file, with a version where the app has no Compose BOM', async () => {
-    expect((await m3(without(GROOVY_FIXTURE)))[0]!.message).toContain("Add `implementation 'androidx.compose.material3:material3'` to");
+  it.each([
+    ['a published library that may export it', 'implementation("com.example:design-system:1.0")'],
+    ['a project', 'implementation(project(":design"))'],
+    ['a variable', 'implementation(compose3)'],
+    ['a condition', 'if (hasProperty("m3")) implementation("androidx.compose.material3:material3")'],
+    ['a library built on Material 3', 'implementation("androidx.compose.material3:material3-adaptive-navigation-suite")'],
+    ['Kotlin that does not compile', 'val = 42'],
+  ])('%s: still an info, never a problem (review)', async (_n, line) => {
+    expect((await m3(adding(line))).map((n) => n.status)).toEqual(['info']);
+  });
+
+  it.each([
+    ['a plugin applied by pluginManager', BUILD, '\npluginManager.apply("company.compose")\n'],
+    ['a plugin of the root build file', 'android/build.gradle.kts', '\napply(plugin = "company.android-root")\n'],
+    ['a build file with syntax izzy-ds does not know', BUILD, '\nval = 42\n'],
+  ])('%s: still an info (review)', async (_n, file, text) => {
+    const root = without();
+    edit(root, file, (t) => t + text);
+    expect((await m3(root)).map((n) => n.status)).toEqual(['info']);
+  });
+
+  it('an app without the kit\'s plugin does not compile the generated file, so there is nothing to say (review)', async () => {
+    const root = copyFixture();
+    edit(root, BUILD, (t) => t.replace(M3, ''));
+    expect(await m3(root)).toEqual([]);
+    edit(root, BUILD, (t) => t.replace('plugins {\n', 'plugins {\n    id("agency.izzy.ds.android") apply false\n'));
+    expect(await m3(root)).toEqual([]);
+  });
+
+  it('the line to add is in the dialect of the file, with a place for the version where nothing read gives one', async () => {
+    expect((await m3(without(GROOVY_FIXTURE)))[0]!.message).toContain("add `implementation 'androidx.compose.material3:material3'` to");
+    const root = without();
+    const line = async () => /add `([^`]*)`/.exec((await m3(root))[0]!.message)![1];
+    const noBom = () => edit(root, BUILD, (t) => t.replace('    implementation(platform(libs.androidx.compose.bom))\n', ''));
+    noBom();
+    // the review's input: the catalog's alias has no version, and no BOM gives one
+    edit(root, CATALOG, (t) => t.replace(ALIAS_LINE, 'androidx-compose-material3 = { module = "androidx.compose.material3:material3" }\n'));
+    expect(await line()).toBe('implementation("androidx.compose.material3:material3:<version>")');
+    edit(root, CATALOG, (t) => t.replace(ALIAS_LINE, 'androidx-compose-material3 = { module = "androidx.compose.material3:material3", version.ref = "nowhere" }\n'));
+    expect(await line()).toBe('implementation("androidx.compose.material3:material3:<version>")');
+    for (const version of ['version = "1.4.0"', 'version = { strictly = "1.4.0" }']) {
+      edit(root, CATALOG, (t) => t.replace(ALIAS_LINE, `androidx-compose-material3 = { module = "androidx.compose.material3:material3", ${version} }\n`));
+      expect(await line()).toBe('implementation(libs.androidx.compose.material3)');
+    }
     const noAlias = without();
-    edit(noAlias, 'android/gradle/libs.versions.toml', (t) => t.replace(/^androidx-compose-material3 = .*\n/m, ''));
-    expect((await m3(noAlias))[0]!.message).toContain('Add `implementation("androidx.compose.material3:material3")` to');
-    edit(noAlias, BUILD, (t) => t.replace('    implementation(platform(libs.androidx.compose.bom))\n', ''));
-    expect((await m3(noAlias))[0]!.message).toContain('Add `implementation("androidx.compose.material3:material3:<version>")` to');
+    edit(noAlias, CATALOG, (t) => t.replace(ALIAS_LINE, ''));
+    expect((await m3(noAlias))[0]!.message).toContain('add `implementation("androidx.compose.material3:material3")` to');
   });
 
   it("the kit's own fixture app, which has none: the message comes before the compile that fails (IzzyDsGeneratedLintTest)", () => {
     const file = 'build.gradle.kts';
     const text = read(path.join(KIT_DIR, 'src/test/fixtures/minimal-app'), file);
-    const settings = read(path.join(KIT_DIR, 'src/test/fixtures/minimal-app'), 'settings.gradle.kts');
-    const app = {
-      module: ':', gradleRoot: '.', moduleDir: '.', moduleFile: file, moduleText: text, moduleTokens: lexGradle(text, 'kotlin'), variant: 'debug',
-      settingsFile: 'settings.gradle.kts', settingsTokens: lexGradle(settings, 'kotlin'), scan: { files: [], otherBuilds: [], libs: null },
-    };
-    expect(material3Note(app)).toMatchObject({ status: 'problem', message: expect.stringContaining('Add `implementation("androidx.compose.material3:material3")`') });
+    const app = { module: ':', moduleDir: '.', moduleFile: file, moduleText: text, moduleTokens: lexGradle(text, 'kotlin'), variant: 'debug', libs: null, libsUnread: null, wired: true };
+    expect(material3Note(app)).toMatchObject({ status: 'info', message: expect.stringContaining('add `implementation("androidx.compose.material3:material3")`') });
   });
 
   it.each([
+    ['implementation(libs.androidx.compose.material3)'],
     ['implementation("androidx.compose.material3:material3:1.4.0")'],
+    ['implementation("androidx.compose.material3:material3:$material3Version")'],
+    ['implementation("androidx.compose.material3:material3:${versions.material3}")'],
     ['api("androidx.compose.material3:material3")'],
+    ['add("implementation", "androidx.compose.material3:material3")'],
     ['implementation(group = "androidx.compose.material3", name = "material3")'],
     ['"implementation"("androidx.compose.material3:material3")'],
     ['implementation("androidx.compose.material3:material3") { isTransitive = true }'],
-  ])('%s is Material 3', async (line) => {
+  ])('%s is a direct declaration: nothing to say', async (line) => {
     expect(await m3(adding(line))).toEqual([]);
   });
 
-  it('a catalog bundle that holds it is Material 3', async () => {
+  it('coordinates in Groovy, and a catalog bundle that holds it, are direct declarations too', async () => {
+    const groovy = copyFixture(GROOVY_FIXTURE);
+    edit(groovy, 'android/app/build.gradle', (t) => t.replace('plugins {\n', "plugins {\n    id 'agency.izzy.ds.android'\n"));
+    expect(await m3(groovy)).toEqual([]);
     const root = adding('implementation(libs.bundles.compose)');
-    edit(root, 'android/gradle/libs.versions.toml', (t) => `${t}\n[bundles]\ncompose = ["androidx-compose-ui", "androidx-compose-material3"]\n`);
+    edit(root, CATALOG, (t) => `${t}\n[bundles]\ncompose = ["androidx-compose-ui", "androidx-compose-material3"]\n`);
     expect(await m3(root)).toEqual([]);
   });
 
   it.each([
     ['debugImplementation(libs.androidx.compose.material3)', 'debugImplementation'],
     ['compileOnly("androidx.compose.material3:material3")', 'compileOnly'],
-  ])('%s is not enough: a problem that names where it is', async (line, where) => {
-    const said = await m3(adding(line));
-    expect(said.map((n) => n.status)).toEqual(['problem']);
-    expect(said[0]!.message).toMatch(new RegExp(`It is on ${where} \\(line \\d+\\) only`));
-  });
-
-  it('a commented-out line and a test dependency are not Material 3 for the app', async () => {
-    expect((await m3(adding('// implementation("androidx.compose.material3:material3")')))[0]!.status).toBe('problem');
-    expect((await m3(adding('androidTestImplementation("androidx.compose.material3:material3")')))[0]!.status).toBe('problem');
-  });
-
-  it.each([
-    ['a project dependency', 'implementation(project(":design"))', /line \d+ depends on a project/],
-    ['a typesafe project accessor', 'implementation(projects.design)', /line \d+ depends on a project/],
-    ['a variable', 'implementation(compose3)', /line \d+/],
-    ['a library of another catalog', 'implementation(tools.material3)', /line \d+/],
-    ['an alias the catalog does not have', 'implementation(libs.nothing.here)', /line \d+/],
-    ['a function of the build', 'composeDependencies()', /line \d+/],
-    ['a condition', 'if (hasProperty("m3")) implementation("androidx.compose.material3:material3")', /line \d+/],
-    ['a flavour', '"freeImplementation"("androidx.compose.material3:material3")', /freeImplementation/],
-    ['a library built on Material 3', 'implementation("androidx.compose.material3:material3-adaptive-navigation-suite")', /material3-adaptive-navigation-suite/],
-  ])('%s: it could not tell, says why with the line, and refuses nothing', async (_n, line, why) => {
+    ['"freeImplementation"("androidx.compose.material3:material3")', 'freeImplementation'],
+    ['freeImplementation("androidx.compose.material3:material3:$material3Version")', 'freeImplementation'],
+    ['testingImplementation("androidx.compose.material3:material3")', 'testingImplementation'],
+  ])('%s: an info that says where it is', async (line, where) => {
     const said = await m3(adding(line));
     expect(said.map((n) => n.status)).toEqual(['info']);
-    expect(said[0]!.message).toMatch(/^could not tell whether :app has Material 3 \(androidx\.compose\.material3:material3\)/);
-    expect(said[0]!.message).toMatch(why);
-    expect(said[0]!.message).toContain('`implementation(libs.androidx.compose.material3)`');
+    expect(said[0]!.message).toMatch(new RegExp(`on implementation or api; it is on ${where} \\(line \\d+\\)\\. `));
   });
 
   it.each([
-    ['a convention plugin', (r: string) => edit(r, BUILD, (t) => t.replace('plugins {\n', 'plugins {\n    id("example.android.compose")\n')), /applies example\.android\.compose/],
-    ['a plugin alias it cannot resolve', (r: string) => edit(r, BUILD, (t) => t.replace('plugins {\n', 'plugins {\n    alias(libs.plugins.nothing)\n')), /applies libs\.plugins\.nothing/],
-    ['a script applied from a file', (r: string) => edit(r, BUILD, (t) => `${t}\napply(from = "compose.gradle")\n`), /line \d+ applies/],
-    ['another dependencies block', (r: string) => edit(r, BUILD, (t) => `${t}\nkotlin {\n    dependencies { implementation(libs.androidx.compose.ui) }\n}\n`), /line \d+/],
-    ['the root build file adding dependencies', (r: string) => edit(r, 'android/build.gradle.kts', (t) => `${t}\nsubprojects {\n    dependencies { add("implementation", "a:b:1") }\n}\n`), /android\/build\.gradle\.kts, line \d+/],
-  ])('%s: it could not tell', async (_n, change, why) => {
+    ['implementation("androidx.compose.material3:material3:1.4.0@pom")'],
+    ['implementation("androidx.compose.material3:material3:$material3Version@pom")'],
+    ['implementation("androidx.compose.material3:material3:1.4.0:sources")'],
+    ['implementation(group = "androidx.compose.material3", name = "material3", version = "1.4.0", ext = "pom")'],
+    ['implementation("androidx.compose.material3:material3:1.4.0") { artifact { type = "pom" } }'],
+  ])('%s asks for one artifact, which may not be the library: an info (review)', async (line) => {
+    const said = await m3(adding(line));
+    expect(said.map((n) => n.status)).toEqual(['info']);
+    expect(said[0]!.message).toMatch(/line \d+ asks for one artifact of it/);
+  });
+
+  it('a commented-out line, a constraint and a test dependency are not Material 3 for the app', async () => {
+    for (const line of [
+      '// implementation("androidx.compose.material3:material3")',
+      'constraints { implementation("androidx.compose.material3:material3:1.4.0") }',
+      'androidTestImplementation("androidx.compose.material3:material3")',
+      'testFreeImplementation("androidx.compose.material3:material3")',
+    ]) {
+      const said = await m3(adding(line));
+      expect(said.map((n) => n.status), line).toEqual(['info']);
+      expect(said[0]!.message, line).toContain('on implementation or api. ');
+    }
+  });
+
+  it('doctor reads the settings, the app\'s build file and manifests and the catalog, and no other Gradle file (review)', async () => {
     const root = without();
-    change(root);
-    const said = await m3(root);
-    expect(said.map((n) => n.status)).toEqual(['info']);
-    expect(said[0]!.message).toMatch(why);
+    // over the reader's 4 MiB, in a sibling module; and a root build file no Gradle would take
+    write(root, 'android/other/build.gradle.kts', `// ${'x'.repeat(4 * 1024 * 1024)}\n`);
+    write(root, 'android/build.gradle.kts', '"""');
+    const reads = vi.spyOn(ProjectFiles.prototype, 'text');
+    const said = await notes(root);
+    const files = [...new Set(reads.mock.calls.map(([rel]) => rel))].sort();
+    reads.mockRestore();
+    expect(said).toHaveLength(2);
+    expect(said[1]!.message).toContain('no direct declaration');
+    expect(files).toEqual(['android/app/build.gradle', BUILD, DEBUG_MANIFEST, MANIFEST, CATALOG, 'android/settings.gradle', 'android/settings.gradle.kts']);
   });
 });
 
@@ -279,9 +329,11 @@ describe('the install says the same as next lines, and refuses nothing for them'
   it('an app with neither gets both messages; one with both gets none', async () => {
     const root = copyFixture();
     edit(root, BUILD, (t) => t.replace(M3, ''));
+    const steps = await next(root); // it applies the kit's plugin itself, so the module will compile the generated file
+    edit(root, BUILD, wired);
     const said = (await notes(root)).map((n) => n.message);
     expect(said).toHaveLength(2);
-    expect(await next(root)).toEqual(expect.arrayContaining(said));
+    expect(steps).toEqual(expect.arrayContaining(said));
     const fine = copyFixture();
     withRtl(fine);
     expect((await next(fine)).filter((l) => /supportsRtl|material3/.test(l))).toEqual([]);

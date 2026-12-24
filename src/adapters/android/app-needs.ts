@@ -2,39 +2,47 @@
 // `doctor` (the adapter's setupNotes) and by the install (its `next` lines), never as a refusal:
 //   - `android:supportsRtl="true"` (issue #170). Without it Android never mirrors the app's layout, and every render
 //     matrix has right-to-left configurations (buildRenderMatrix's own pseudo-locale rows, whatever the locales are).
-//   - Material 3 on `implementation` or `api` (issue #161). Every build writes DsMaterialTheme.kt, which imports it, and
-//     the kit's plugin compiles that file into every variant.
-// A `problem` is what these files show. Where something in them can hide the answer (a convention plugin, a placeholder,
-// a project dependency), the note is an `info` that names it: a build would tell, and none is run here.
+//   - Material 3 (issue #161). Every build writes DsMaterialTheme.kt, which imports it, and the kit's plugin compiles that
+//     file into every variant.
+// These files can't show what a Gradle build resolves. So a `problem` is only what they decide by themselves: a manifest
+// that says "false" and nothing read that says otherwise. All else is an `info` that names what was read and what it says.
 import { XMLValidator } from 'fast-xml-parser';
 import type { SetupNote } from '../../core/adapter.js';
 import { ConfigError, type Config } from '../../core/config.js';
 import { androidOptionsFrom } from './options.js';
-import { accessorOf, moduleOf, type Catalog } from './install-catalog.js';
+import { accessorOf, moduleOf, parseCatalog, versionOf, type Catalog, type CatalogEntry } from './install-catalog.js';
 import { composeBoms, coordsOf } from './install-gradle.js';
 import { AndroidInstallError, ProjectFiles } from './install-io.js';
-import { KNOWN_PLUGIN, libsUnreadable, scanProject, scanTokens, settingsIn, settingsMembership, type Scan } from './install-project.js';
-import { blocksNamed, closeOf, dialectOf, GradleScriptError, lexGradle, mentions, startsStatement, statementsOf, type Token } from './gradle-script.js';
+import { KIT_ID, libsUnreadable, scanTokens, SETTINGS_NAMES, settingsMembership, type CatalogRef } from './install-project.js';
+import { blocksNamed, closeOf, dialectOf, GradleScriptError, lexGradle, mentions, statementsOf, type Token } from './gradle-script.js';
+import { isRepoPath } from '../../core/safe-fs.js';
 import { ANDROID_NS, lineOf, nsAttr, scopeOf, TOOLS_NS } from './manifest-xml.js';
 import { childrenOf, RES_PARSER, startOf, tagOf, type XmlNode } from './res-xml.js';
 
 /** The app module as the install, or the config's options, found it. */
 export interface AppModule {
   module: string; // ':app'
-  gradleRoot: string;
   moduleDir: string;
   moduleFile: string;
   moduleText: string;
   moduleTokens: Token[];
   variant: string; // 'debug', or '<flavours>Debug'
-  settingsFile: string;
-  settingsTokens: Token[];
-  scan: Scan;
+  libs: CatalogRef | null; // the default version catalog, when Gradle builds it from its file and that could be read
+  libsUnread: string | null; // why it was not read, though the project may have one
+  wired: boolean; // the kit's plugin is applied to it, so it compiles the generated Kotlin
 }
 
 const join = (a: string, b: string) => (a === '.' || a === '' ? b : `${a}/${b}`);
 const problem = (message: string): SetupNote => ({ status: 'problem', message });
 const info = (message: string): SetupNote => ({ status: 'info', message });
+const isIdent = (t: Token | undefined, ...names: string[]): boolean => t?.kind === 'ident' && names.includes(t.text);
+
+// Why a file could not be read, with no path of this machine in it.
+function whyUnread(files: ProjectFiles, err: unknown): string {
+  if (err instanceof AndroidInstallError) return err.message.split(': ')[0]!;
+  const { code } = err as NodeJS.ErrnoException;
+  return typeof code === 'string' ? code : (err instanceof Error ? err.message : String(err)).replaceAll(`${files.root}/`, '');
+}
 
 // ---------------------------------------------------------------------------------------------------------------------
 // right-to-left
@@ -116,12 +124,19 @@ export async function rtlNote(files: ProjectFiles, app: AppModule): Promise<Setu
       text = await files.text(file);
     } catch (err) {
       if (!(err instanceof AndroidInstallError)) throw err;
-      doubts.push(`${file} was not read for certain (${err.message.split(': ')[0]})`);
+      doubts.push(`${file} could not be read (${whyUnread(files, err)})`);
       continue;
     }
     if (text === null) continue;
     read.push(file);
-    const says = manifestSays(file, text);
+    let says: ManifestRead;
+    try {
+      says = manifestSays(file, text);
+    } catch (err) {
+      if (!(err instanceof AndroidInstallError)) throw err;
+      doubts.push(err.message.split('. ')[0]!); // two names for one attribute, which XML does not allow (nsAttr)
+      continue;
+    }
     if (set === 'main') insert = says.insert;
     if (says.unsure !== null) doubts.push(says.unsure);
     if (says.declared !== null) said.push({ ...says.declared, certain: !maybe.includes(set) });
@@ -156,32 +171,25 @@ export async function rtlNote(files: ProjectFiles, app: AppModule): Promise<Setu
 // Material 3
 
 const M3 = 'androidx.compose.material3:material3';
-// the names of configurations a dependencies block calls; any other call there is the build's own function
-const CONFIGURATION = /^(api|implementation|compileOnly|compileOnlyApi|runtimeOnly|annotationProcessor|coreLibraryDesugaring|baselineProfile|lintChecks|lintPublish|detektPlugins|ksp\w*|kapt\w*|\w+(Api|Implementation|CompileOnly|RuntimeOnly|AnnotationProcessor))$/;
-const TESTS = /^(test|androidTest|screenshotTest)/;
-// blocks of a dependencies block that add no dependency
-const NO_DEPENDENCY = new Set(['constraints', 'components', 'modules', 'artifactTypes', 'attributesSchema']);
+// Material 3 written out, its version written, read from a variable, or left to a BOM. A fourth part or an `@` asks for
+// one artifact, which may be no library at all (docs.gradle.org, "Declaring dependencies": `org:foo:1.0:classifier@ext`).
+const M3_TEXT = /^["']+androidx\.compose\.material3:material3(?::(?:\$\{[^}]*\}|[^:@"'])*)?["']+$/;
+const M3_ARTIFACT = /^["']+androidx\.compose\.material3:material3[:@]/;
+// a test's configuration: `testImplementation`, `androidTestFreeImplementation`, and not a flavour named `testing`
+const TESTS = /^(test|androidTest|screenshotTest|testFixtures)(?=[A-Z])/;
 
-/** What one argument of a configuration names: modules, a BOM or a file (none), or why izzy-ds can't tell. */
-type Named = { modules: string[] } | { hidden: string };
+type Has = 'library' | 'artifact' | null;
 
-const isIdent = (t: Token | undefined, ...names: string[]): boolean => t?.kind === 'ident' && names.includes(t.text);
-
-function namedBy(x: Token[], libs: Catalog | null): Named {
-  const text = x.map((t) => t.text).join('');
-  if (isIdent(x[0], 'platform', 'enforcedPlatform', 'kotlin', 'files', 'fileTree') && x[1]?.text === '(') return { modules: [] };
-  if ((isIdent(x[0], 'project') && x[1]?.text === '(') || (isIdent(x[0], 'projects') && x[1]?.text === '.')) return { hidden: `depends on a project (${text}), whose own dependencies izzy-ds does not follow` };
-  if (libs !== null && isIdent(x[0], 'libs') && x[1]?.text === '.' && isIdent(x[2], 'bundles')) {
+// Whether one argument of a configuration is Material 3 itself: its coordinates, or an alias or bundle of the catalog.
+function hasM3(x: Token[], libs: Catalog | null): Has {
+  if (x.length === 1 && x[0]!.kind === 'string') return M3_TEXT.test(x[0]!.text) ? 'library' : M3_ARTIFACT.test(x[0]!.text) ? 'artifact' : null;
+  if (libs !== null && isIdent(x[0], 'libs') && isIdent(x[2], 'bundles')) {
     const accessor = x.slice(4).map((t) => t.text).join('');
     const bundle = [...(libs.tables.bundles?.entries() ?? [])].find(([key]) => accessorOf(key) === accessor)?.[1].value;
-    const modules = (Array.isArray(bundle) ? bundle : []).map((key) => {
-      const entry = typeof key === 'string' ? [...(libs.tables.libraries?.entries() ?? [])].find(([k]) => accessorOf(k) === accessorOf(key)) : undefined;
-      return entry === undefined ? null : moduleOf(entry[1]);
-    });
-    return bundle === undefined || modules.includes(null) ? { hidden: `adds ${text}, a bundle izzy-ds cannot read` } : { modules: modules as string[] };
+    const keys = (Array.isArray(bundle) ? bundle : []).map((key) => accessorOf(String(key)));
+    return [...(libs.tables.libraries?.entries() ?? [])].some(([key, entry]) => keys.includes(accessorOf(key)) && moduleOf(entry) === M3) ? 'library' : null;
   }
-  const coords = coordsOf(x, libs);
-  return coords === null ? { hidden: `adds ${text}, which izzy-ds cannot resolve` } : { modules: [coords.module] };
+  return coordsOf(x, libs)?.module === M3 ? 'library' : null;
 }
 
 // The arguments of a call, split at its own commas.
@@ -197,119 +205,66 @@ function argumentsOf(tokens: Token[]): Token[][] {
   return [...out, at].filter((x) => x.length > 0);
 }
 
-// `group = "g", name = "n"` (Kotlin) or `group: 'g', name: 'n'` (Groovy) as `g:n`; null when it is not that form.
-function byGroupAndName(args: Token[][]): string | null {
-  const value = (name: string) => args.find((x) => x.length === 3 && isIdent(x[0], name) && (x[1]!.text === '=' || x[1]!.text === ':') && x[2]!.kind === 'string')?.[2]!.value;
-  const group = value('group');
-  const name = value('name');
-  return typeof group === 'string' && typeof name === 'string' ? `${group}:${name}` : null;
+// `group = "g", name = "n"` (Kotlin) or `group: 'g', name: 'n'` (Groovy), with nothing but a version beside them.
+function hasM3ByName(args: Token[][]): Has {
+  const key = (x: Token[]) => (x[0]?.kind === 'ident' && (x[1]?.text === '=' || x[1]?.text === ':') ? x[0].text : null);
+  const value = (name: string) => args.find((x) => key(x) === name && x.length === 3)?.[2]!.value;
+  if (`${value('group')}:${value('name')}` !== M3) return null;
+  return args.every((x) => ['group', 'name', 'version'].includes(key(x) ?? '')) ? 'library' : 'artifact';
 }
 
-interface Dependencies {
-  main: string[]; // the modules on implementation and api
-  m3Elsewhere: { on: string; line: number }[]; // Material 3 on another configuration that is not a test's
-  hidden: string[]; // what may add a dependency izzy-ds does not see, each with its line
-}
-
-function dependenciesOf(app: AppModule): Dependencies {
-  const { moduleFile, moduleTokens: tokens, scan } = app;
-  const libs = scan.libs?.catalog ?? null;
-  const out: Dependencies = { main: [], m3Elsewhere: [], hidden: [] };
-  const hide = (t: Token, why: string) => out.hidden.push(`${moduleFile}, line ${t.line} ${why}`);
-  const blocks = blocksNamed(tokens, 'dependencies');
-  const buildscript = blocksNamed(tokens, 'buildscript').filter((b) => b.topLevel);
-  for (const k of mentions(tokens, 'dependencies')) {
-    if (buildscript.some((b) => k > b.open && k < b.close)) continue;
-    const block = blocks.find((b) => b.nameAt === k);
-    if (block === undefined || !block.topLevel) {
-      hide(tokens[k]!, 'has dependencies in a form izzy-ds does not read');
-      continue;
-    }
+/** Where the module's own dependencies block names Material 3: on implementation or api, or elsewhere, in words. */
+function m3In({ moduleTokens: tokens, libs }: AppModule): { direct: boolean; elsewhere: string[] } {
+  let direct = false;
+  const elsewhere: string[] = [];
+  for (const block of blocksNamed(tokens, 'dependencies').filter((b) => b.topLevel)) {
     for (const [a, b] of statementsOf(tokens, block)) {
       const head = tokens[a]!;
-      const next = tokens[a + 1];
-      if (next?.text === '{' && NO_DEPENDENCY.has(head.text)) continue;
-      const name = head.kind === 'string' ? head.value : head.kind === 'ident' ? head.text : undefined;
-      const inParens = next?.text === '(';
-      const args = a === b ? [] : tokens.slice(inParens ? a + 2 : a + 1, inParens ? closeOf(tokens, a + 1) : b + 1);
-      if (typeof name !== 'string' || !CONFIGURATION.test(name) || args.length === 0) {
-        hide(head, `has \`${head.text}\` in its dependencies, which izzy-ds does not read`);
-        continue;
+      const inParens = tokens[a + 1]?.text === '(';
+      const end = inParens ? closeOf(tokens, a + 1) : b + 1;
+      let args = argumentsOf(tokens.slice(inParens ? a + 2 : a + 1, end));
+      let on = head.kind === 'string' ? head.value : head.text;
+      if (on === 'add' && args[0]?.length === 1 && args[0][0]!.kind === 'string') {
+        on = args[0][0]!.value;
+        args = args.slice(1);
       }
-      if (TESTS.test(name)) continue;
-      const split = argumentsOf(args);
-      const pair = byGroupAndName(split);
-      for (const named of pair !== null ? [{ modules: [pair] }] : split.map((x) => namedBy(x, libs))) {
-        const isMain = name === 'implementation' || name === 'api';
-        if ('hidden' in named) {
-          if (isMain) hide(head, named.hidden);
-        } else if (isMain) out.main.push(...named.modules);
-        else if (named.modules.includes(M3)) out.m3Elsewhere.push({ on: name, line: head.line });
-      }
+      if (typeof on !== 'string' || TESTS.test(on)) continue;
+      const found = [hasM3ByName(args), ...args.map((x) => hasM3(x, libs?.catalog ?? null))].filter((h) => h !== null);
+      if (found.length === 0) continue;
+      if (!found.includes('library') || tokens.slice(end, b + 1).some((t) => isIdent(t, 'artifact'))) elsewhere.push(`line ${head.line} asks for one artifact of it, which may not be the library`);
+      else if (on === 'implementation' || on === 'api') direct = true;
+      else elsewhere.push(`it is on ${on} (line ${head.line})`);
     }
   }
-  return out;
+  return { direct, elsewhere };
 }
 
-// What the module's plugins, or a script it applies, may add.
-function appliedBy(app: AppModule): string[] {
-  const { moduleFile, moduleTokens: tokens, scan } = app;
-  const { pluginIds, unresolved } = scanTokens(moduleFile, tokens, scan.libs);
-  const plugins = [...pluginIds.filter((p) => !p.applyFalse && !KNOWN_PLUGIN.test(p.id)).map((p) => `${p.id} (line ${p.line})`), ...unresolved.filter((u) => !u.applyFalse).map((u) => `${u.expr} (line ${u.line})`)];
-  const scripts = mentions(tokens, 'apply').filter((k) => {
-    if (!startsStatement(tokens, k)) return false;
-    const at = tokens[k + 1]?.text === '(' ? k + 2 : k + 1;
-    return !(isIdent(tokens[at], 'plugin') && tokens[at + 2]?.kind === 'string'); // a plugin by id is in pluginIds
-  });
-  return [
-    ...(plugins.length === 0 ? [] : [`${moduleFile} applies ${plugins.join(', ')}, which may add dependencies of ${plugins.length === 1 ? 'its' : 'their'} own`]),
-    ...scripts.map((k) => `${moduleFile}, line ${tokens[k]!.line} applies something izzy-ds does not follow`),
-  ];
+// Whether the catalog says where this library's version comes from: a version of its own, or a `[versions]` entry that is there.
+function versioned(libs: Catalog, entry: CatalogEntry): boolean {
+  if (versionOf(libs, entry).text !== null) return true;
+  const version = typeof entry.value === 'object' && !Array.isArray(entry.value) ? entry.value.version : undefined;
+  if (typeof version !== 'object' || Array.isArray(version)) return false;
+  return typeof version.ref !== 'string' || libs.tables.versions?.get(version.ref) !== undefined;
 }
 
-// The first place in the settings, or in the build file of a project the module is inside, that may configure the module.
-function configuredFromOutside(app: AppModule): string[] {
-  const { gradleRoot, moduleFile, module, settingsFile, settingsTokens, scan } = app;
-  const parts = module.split(':').filter((p) => p !== '');
-  const dirs = parts.map((_, i) => join(gradleRoot, parts.slice(0, i).join('/')).replace(/\/$/, ''));
-  const above = scan.files.filter((f) => f.rel !== moduleFile && dirs.some((d) => f.rel === join(d, 'build.gradle.kts') || f.rel === join(d, 'build.gradle')));
-  return [{ rel: settingsFile, tokens: settingsTokens as Token[] | null }, ...above].flatMap(({ rel, tokens }) => {
-    if (tokens === null) return [`${rel} can't be read for certain`];
-    const own = ['plugins', 'buildscript', 'pluginManagement'].flatMap((n) => blocksNamed(tokens, n));
-    const k = tokens.findIndex((t, i) => isIdent(t, 'dependencies', 'apply') && !own.some((b) => i > b.open && i < b.close));
-    return k < 0 ? [] : [`${rel}, line ${tokens[k]!.line} may add dependencies to ${module}`];
-  });
-}
-
-/** The note on Material 3, or null when the module's own `implementation` or `api` has it. */
+/** The note on Material 3, or null when the module declares it itself or does not compile the generated file. */
 export function material3Note(app: AppModule): SetupNote | null {
-  const { module, moduleFile, moduleText, moduleTokens, scan } = app;
-  const deps = dependenciesOf(app);
-  if (deps.main.includes(M3)) return null;
-  const libs = scan.libs?.catalog ?? null;
-  const alias = [...(libs?.tables.libraries?.entries() ?? [])].find(([, entry]) => moduleOf(entry) === M3)?.[0];
-  const coordinates = `${M3}${composeBoms({ tokens: moduleTokens, text: moduleText, libs }).boms.length > 0 ? '' : ':<version>'}`;
+  const { module, moduleFile, moduleText, moduleTokens, libsUnread } = app;
+  if (!app.wired) return null;
+  const { direct, elsewhere } = m3In(app);
+  if (direct) return null;
+  const libs = app.libs?.catalog ?? null;
+  const bom = composeBoms({ tokens: moduleTokens, text: moduleText, libs }).boms.length > 0;
+  const alias = libs === null ? undefined : [...(libs.tables.libraries?.entries() ?? [])].find(([, entry]) => moduleOf(entry) === M3 && (bom || versioned(libs, entry)))?.[0];
   const groovy = dialectOf(moduleFile) === 'groovy';
-  const argument = alias !== undefined ? `libs.${accessorOf(alias)}` : groovy ? `'${coordinates}'` : `"${coordinates}"`;
-  const line = `\`${groovy ? `implementation ${argument}` : `implementation(${argument})`}\``;
-
-  // a library made of Material 3 may bring it in; a flavour's configuration may stand for every variant
-  const related = deps.main.filter((m) => /material3/.test(m)).map((m) => `${moduleFile} has ${m}, which may bring it in`);
-  const enough = (on: string) => !/^(debug|compileOnly|runtimeOnly)/.test(on);
-  const flavored = deps.m3Elsewhere.filter((e) => enough(e.on)).map((e) => `${moduleFile}, line ${e.line} has it on ${e.on}, and izzy-ds cannot tell whether every variant gets it`);
-  const hidden = [...flavored, ...related, ...deps.hidden, ...appliedBy(app), ...configuredFromOutside(app)];
-  if (hidden.length > 0) {
-    const shown = [...hidden.slice(0, 3), ...(hidden.length > 3 ? [`and ${hidden.length - 3} more such place${hidden.length === 4 ? '' : 's'}`] : [])];
-    const read = [moduleFile, ...(scan.libs === null ? [] : [scan.libs.file])].join(' and ');
-    return info(
-      `could not tell whether ${module} has Material 3 (${M3}), which the generated DsMaterialTheme.kt imports: izzy-ds read ${read} and did not find it on implementation or api, but ${shown.join('; ')}. ` +
-        `If the app does not compile without it, add ${line} to the dependencies block of ${moduleFile}.`,
-    );
-  }
-  const only = deps.m3Elsewhere.length === 0 ? '' : ` It is on ${deps.m3Elsewhere.map((e) => `${e.on} (line ${e.line})`).join(' and ')} only, which is not enough.`;
-  return problem(
-    `${moduleFile}: its implementation and api dependencies do not have ${M3}, which the generated DsMaterialTheme.kt imports. The kit compiles that file into every variant of ${module}, so the app does not compile, unless another library happens to bring Material 3 in.${only} ` +
-      `Add ${line} to its dependencies block.`,
+  const q = groovy ? "'" : '"';
+  const argument = alias !== undefined ? `libs.${accessorOf(alias)}` : `${q}${M3}${bom ? '' : ':<version>'}${q}`;
+  const line = groovy ? `implementation ${argument}` : `implementation(${argument})`;
+  const read = `${moduleFile}${app.libs === null ? '' : ` and ${app.libs.file}`}`;
+  return info(
+    `could not tell whether ${module} has Material 3 (${M3}), which the generated DsMaterialTheme.kt imports and the kit compiles into every variant: ` +
+      `izzy-ds read ${read}, and found no direct declaration of it on implementation or api${elsewhere.map((e) => `; ${e}`).join('')}${libsUnread === null ? '' : `; ${libsUnread}`}. A dependency, a plugin or another build file may bring it in, which only a build tells. ` +
+      `If the app does not compile without it, add \`${line}\` to the dependencies block of ${moduleFile}.`,
   );
 }
 
@@ -320,32 +275,62 @@ export async function appNeeds(files: ProjectFiles, app: AppModule): Promise<Set
   return [await rtlNote(files, app), material3Note(app)].filter((n) => n !== null);
 }
 
-// The module the config's options name, or why its files can't be read for certain.
+// The one of `names` that `dir` holds, with its text; or why there is not exactly one that can be read. Every candidate is
+// read by its own path, which refuses a link on the way: the folder is never listed.
+async function oneOf(files: ProjectFiles, dir: string, names: readonly string[]): Promise<{ file: string; text: string } | string> {
+  const found: { file: string; text: string }[] = [];
+  for (const file of names.map((n) => join(dir, n))) {
+    try {
+      const text = await files.text(file);
+      if (text !== null) found.push({ file, text });
+    } catch (err) {
+      return `${file} could not be read (${whyUnread(files, err)})`;
+    }
+  }
+  return found.length === 1 ? found[0]! : `${dir} holds ${found.length === 0 ? `no ${names.join(' or ')}` : `both ${names.join(' and ')}`}`;
+}
+
+// The module the config's options name, or why its files can't be read for certain. It reads the settings, the module's
+// build file and the default catalog, and no other Gradle file.
 async function moduleOfConfig(files: ProjectFiles, options: { gradleRoot: string; module: string; variant: string }): Promise<AppModule | string> {
   const { gradleRoot, module, variant } = options;
-  const settingsFile = await settingsIn(files, gradleRoot);
-  const settingsText = settingsFile === null ? null : await files.text(settingsFile);
-  if (settingsFile === null || settingsText === null) return `${gradleRoot} has no settings.gradle(.kts)`;
-  const settingsTokens = lexGradle(settingsText, dialectOf(settingsFile));
-  const membership = settingsMembership(settingsFile, settingsTokens, gradleRoot);
-  if (membership.modules !== null && !membership.modules.has(module)) return `${settingsFile} does not include ${module} (platforms.android.options.module)`;
+  const lex = (file: string, text: string): Token[] | string => {
+    try {
+      return lexGradle(text, dialectOf(file));
+    } catch (err) {
+      if (err instanceof GradleScriptError) return `${file}, ${err.message}`;
+      throw err;
+    }
+  };
+  const settings = await oneOf(files, gradleRoot, SETTINGS_NAMES);
+  if (typeof settings === 'string') return settings;
+  const settingsTokens = lex(settings.file, settings.text);
+  if (typeof settingsTokens === 'string') return settingsTokens;
+  const membership = settingsMembership(settings.file, settingsTokens, gradleRoot);
+  if (membership.modules !== null && !membership.modules.has(module)) return `${settings.file} does not include ${module} (platforms.android.options.module)`;
   const parts = module.split(':').filter((p) => p !== '');
   const named = parts.some((_, i) => membership.named.has(`:${parts.slice(0, i + 1).join(':')}`));
   if (membership.unread !== null && (membership.movesAny !== null || named)) return membership.unread;
   const moduleDir = join(gradleRoot, parts.join('/'));
-  const builds = (await files.list(moduleDir)).filter((e) => !e.dir && (e.name === 'build.gradle.kts' || e.name === 'build.gradle')).map((e) => join(moduleDir, e.name));
-  const moduleText = builds.length === 1 ? await files.text(builds[0]!) : null;
-  if (moduleText === null) return `${moduleDir} holds ${builds.length === 0 ? 'no build.gradle(.kts)' : 'both build.gradle and build.gradle.kts'}`;
-  const moduleFile = builds[0]!;
-  let moduleTokens: Token[];
-  try {
-    moduleTokens = lexGradle(moduleText, dialectOf(moduleFile));
-  } catch (err) {
-    if (err instanceof GradleScriptError) return `${moduleFile}, ${err.message}`;
-    throw err;
+  if (moduleDir !== '.' && !isRepoPath(moduleDir)) return `${moduleDir} is not a folder of the repository (platforms.android.options.module)`;
+  const build = await oneOf(files, moduleDir, ['build.gradle.kts', 'build.gradle']);
+  if (typeof build === 'string') return build;
+  const moduleTokens = lex(build.file, build.text);
+  if (typeof moduleTokens === 'string') return moduleTokens;
+
+  const libsFile = join(gradleRoot, 'gradle/libs.versions.toml');
+  let libsUnread = libsUnreadable(settings.file, settingsTokens);
+  let libs: CatalogRef | null = null;
+  if (libsUnread === null) {
+    try {
+      const text = await files.text(libsFile);
+      if (text !== null) libs = { file: libsFile, catalog: parseCatalog(text) };
+    } catch (err) {
+      libsUnread = `${libsFile} could not be read (${whyUnread(files, err)})`;
+    }
   }
-  const scan = await scanProject(files, gradleRoot, libsUnreadable(settingsFile, settingsTokens) === null);
-  return { module, gradleRoot, moduleDir, moduleFile, moduleText, moduleTokens, variant, settingsFile, settingsTokens, scan };
+  const wired = scanTokens(build.file, moduleTokens, libs).pluginIds.some((p) => p.id === KIT_ID && !p.applyFalse);
+  return { module, moduleDir, moduleFile: build.file, moduleText: build.text, moduleTokens, variant, libs, libsUnread, wired };
 }
 
 /** The adapter's setupNotes: both notes on the module the config names. Reads files only. */
@@ -358,14 +343,7 @@ export async function androidSetupNotes(root: string, config: Config): Promise<S
     throw err;
   }
   const files = new ProjectFiles(root, new Map());
-  let app: AppModule | string;
-  try {
-    app = await moduleOfConfig(files, options);
-  } catch (err) {
-    if (err instanceof AndroidInstallError) app = `${err.file} is not a file or folder izzy-ds reads for certain (${err.message.split(': ')[0]})`;
-    else if (err instanceof GradleScriptError) app = `the settings file of ${options.gradleRoot}, ${err.message}`;
-    else throw err;
-  }
+  const app = await moduleOfConfig(files, options);
   if (typeof app !== 'string') return appNeeds(files, app);
-  return [info(`could not tell whether ${options.module} mirrors its layout right to left (android:supportsRtl) or has Material 3 (${M3}): ${app}.`)];
+  return [info(`could not tell whether ${options.module} mirrors its layout right to left (android:${ATTR}) or has Material 3 (${M3}): ${app}.`)];
 }

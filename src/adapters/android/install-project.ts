@@ -19,8 +19,6 @@ export const KIT_DIR_REL = '.izzy-ds/android';
 export const ROBORAZZI_ID = 'io.github.takahirom.roborazzi';
 const ROBORAZZI_PLUGIN_MODULE = 'io.github.takahirom.roborazzi:roborazzi-gradle-plugin';
 const AGP_MODULE = 'com.android.tools.build:gradle';
-// plugins izzy-ds knows add no flavor and keep the tests on debug; any other may (a convention plugin)
-export const KNOWN_PLUGIN = /^(com\.android\.|org\.jetbrains\.kotlin\.|agency\.izzy\.ds\.android$|io\.github\.takahirom\.roborazzi$)/;
 const SKIP_DIRS = new Set(['build', '.gradle', 'node_modules', '.git', '.izzy-ds', '.idea', '.kotlin', '.github']);
 const MAX_FILES = 3000;
 const SETTINGS_NAMES = ['settings.gradle.kts', 'settings.gradle'];
