@@ -211,6 +211,13 @@ describe("Robolectric's Android runtime", () => {
       expect(r).toMatchObject({ status: 0, held: body, files: [r.name], asked: [`/org/robolectric/android-all-instrumented/${value('VERSION')}/${r.name}`] });
     });
 
+    // Maven Central sends some requests to another host (run 51512650321); without following, the 302 page passes for the file
+    it('from where Maven Central sends the request', async () => {
+      const r = await fetchWith((req, res) => (req.url === '/elsewhere.jar' ? res.end(body) : res.writeHead(302, { Location: '/elsewhere.jar' }).end('302 Found')));
+      expect(r).toMatchObject({ status: 0, held: body, files: [r.name] });
+      expect(r.asked).toHaveLength(2);
+    });
+
     it('not at all when it is there', async () => {
       expect(await fetchWith((_, res) => res.end(body), body)).toMatchObject({ status: 0, held: body, asked: [] });
     });

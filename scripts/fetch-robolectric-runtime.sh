@@ -31,10 +31,11 @@ mkdir -p "$(dirname "$jar")"
 part="$jar.part"
 trap 'rm -f "$part"' EXIT
 # 8 tries, 1 to 64 seconds apart, or as long as the server's Retry-After says; no new try after 10 minutes. Any error is
-# tried again, a broken transfer too; one that stalls for a minute counts as broken
-if ! answer="$(curl --fail --no-progress-meter --connect-timeout 30 --speed-limit 1024 --speed-time 60 \
+# tried again, a broken transfer too; one that stalls for a minute counts as broken. --location: Maven Central sends some
+# requests on to another host; whatever host answers, the sha512 decides
+if ! answer="$(curl --fail --location --no-progress-meter --connect-timeout 30 --speed-limit 1024 --speed-time 60 \
   --retry 7 --retry-all-errors --retry-max-time 600 --output "$part" \
-  --write-out 'HTTP %{http_code}, %{size_download} bytes, type %{content_type}, redirect to "%{redirect_url}"' \
+  --write-out 'HTTP %{http_code}, %{size_download} bytes, type %{content_type}, after %{num_redirects} redirects' \
   "https://repo1.maven.org/maven2/$folder/$name")"; then
   echo "::error::Maven Central didn't give $what"
   exit 1
