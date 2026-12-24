@@ -535,10 +535,13 @@ async function onDevice(
     : reportToResults(i.plan.map((p) => p.unit), got.report, got.crash, {
       compare: i.compare, record: i.record, xcode: i.xcode, simulator: options.simulator,
     });
+  // Why no unit's own answer stands alone in this run, or null: the runner failed, or its result bundle proves nothing.
+  let unproven: ((outcome: 'pass' | 'fail') => string) | null = null;
   if (got.runnerFailed !== null) {
-    results = demotePasses(results, `this unit ran and passed, but ${withHint(got.runnerFailed, 'a pass needs the runner to end by itself with exit 0')}`);
+    const failed = withHint(got.runnerFailed, 'a pass needs the runner to end by itself with exit 0');
+    unproven = (outcome) => `this unit ran and ${outcome === 'pass' ? 'passed' : 'failed'}, but ${failed}`;
   } else if (got.report !== null && got.proof !== null) {
-    results = demotePasses(results, `not proven by this run's result bundle (see ${UNIT.run})`);
+    unproven = () => `not proven by this run's result bundle (see ${UNIT.run})`;
     infra.push(renderedError(UNIT.run, `the runner's result bundle does not prove its passes: ${got.proof}`));
   }
 
@@ -546,14 +549,24 @@ async function onDevice(
   // From memory, never read back from the run folder (review D15): after a timeout its files may still change.
   const timings = `${JSON.stringify({ buildSeconds: Math.round(buildMs / 100) / 10, testSeconds: Math.round(testMs / 100) / 10 })}\n`;
   results = await publish(root, i, results, infra, { summary: got.summaryJson, timings });
+  // after publishing, which copies the image of each snapshot unit that failed
+  if (unproven !== null) results = demote(results, unproven);
   return [...results, tokensUnit];
 }
 
 const runAbsOf = (i: RunInput) => path.join(i.realRoot, i.runRel);
 
-/** Every unit that would pass becomes `error` with `detail`; a unit the report fails, or answered otherwise, keeps it. */
-function demotePasses(results: CheckUnitResult[], detail: string): CheckUnitResult[] {
-  return results.map((r) => (r.outcome === 'pass' ? { ...renderedError(r.unit, detail), ...(r.requires ? { requires: r.requires } : {}) } : r));
+/**
+ * Every unit that passed or failed becomes `error` with `detail`; one answered otherwise keeps its answer. A failed unit
+ * keeps its findings, which are reported as before, and its own detail. It can't stay `fail`: `check` turns a `fail` whose
+ * findings a spec's exceptions all cover into a `pass`, and nothing would then say that the run proves no pass (#173).
+ */
+function demote(results: CheckUnitResult[], detail: (outcome: 'pass' | 'fail') => string): CheckUnitResult[] {
+  return results.map((r) => {
+    if (r.outcome === 'pass') return { ...renderedError(r.unit, detail('pass')), ...(r.requires ? { requires: r.requires } : {}) };
+    if (r.outcome === 'fail') return { ...r, outcome: 'error', detail: [detail('fail'), r.detail].filter((d) => d !== undefined).join('; ') };
+    return r;
+  });
 }
 
 /** The first failing assertion of a Swift Testing or XCTest run, as xcodebuild prints it. */
