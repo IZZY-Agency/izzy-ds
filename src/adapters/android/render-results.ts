@@ -113,6 +113,9 @@ export interface MeasuredText {
   foreground: string; // #rrggbb, with `background` a pair of the weakest patch
   background: string;
   ratio: number;
+  // the name the text goes by (its test tag, or that of the element accessibility presents as one with it), how many elements
+  // have it and how many texts go by it; null when it has none, absent from a kit older than this (exception-rules.ts)
+  elementName?: { name: string; count: number; texts: number } | null | undefined;
 }
 
 /** What the kit measured, and what it could not (`reason`: an id of the kit's NotMeasured). */
@@ -218,11 +221,13 @@ const engineSchema = z.enum(['jvm', 'emulator']);
 const runSchema = z.string().regex(RUN_ID);
 
 const colourSchema = z.string().regex(/^#[0-9a-f]{6}$/);
+const kotlinCount = z.number().int().min(0).max(KOTLIN_INT);
 const windowSchema = z.number().int().min(1);
 const textContrastSchema = z.strictObject({
   texts: z.array(z.strictObject({
     text, element: text, window: windowSchema, inactive: z.boolean(), sizeSp: z.number().min(0), bold: z.boolean(), weightKnown: z.boolean(),
     foreground: colourSchema, background: colourSchema, ratio: z.number().min(1).max(21),
+    elementName: z.strictObject({ name: z.string(), count: kotlinCount, texts: kotlinCount }).nullable().optional(),
   })),
   notVerified: z.array(z.strictObject({ text: z.string(), element: text, window: windowSchema, reason: text, detail: text })),
   strayPixels: z.number().int().min(0),

@@ -17,8 +17,8 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.widget.TextView
 import androidx.compose.ui.platform.ViewRootForTest
-import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
@@ -183,8 +183,11 @@ private class Pixels(val width: Int, val height: Int, val argb: IntArray) {
 }
 private fun Bitmap.pixels() = Pixels(width, height, IntArray(width * height).also { getPixels(it, 0, width, 0, 0, width, height) })
 
-/** An element of the semantics tree, in the window's pixels. */
-private class Element(val box: RectF, val name: String, val inactive: Boolean, val layout: TextLayoutResult?, val text: String)
+/** An element of the semantics tree ([node]) or a [view], in the window's pixels, and the [text] it shows itself. */
+private class Element(val box: RectF, val name: String, val inactive: Boolean, val layout: TextLayoutResult?, val text: String, val node: SemanticsNode?, val view: View?) {
+    /** Whether [piece] is of its own text. A line that was cut ends in an ellipsis, which the text itself does not have. */
+    fun says(piece: String): Boolean = text.contains(piece) || piece.substringBefore('\u2026').trim().let { it.isNotEmpty() && it.length < piece.length && text.contains(it) }
+}
 
 private fun elementsOf(root: View): List<Element> {
     fun views(v: View): Sequence<View> = sequence {
@@ -196,15 +199,15 @@ private fun elementsOf(root: View): List<Element> {
         val at = IntArray(2).also { v.getLocationInWindow(it) }
         if (v !is ViewRootForTest) {
             val off = generateSequence(v) { it.parent as? View }.any { !it.isEnabled }
-            out += Element(RectF(at[0].toFloat(), at[1].toFloat(), at[0] + v.width.toFloat(), at[1] + v.height.toFloat()), v.javaClass.simpleName, off, null, "")
+            out += Element(RectF(at[0].toFloat(), at[1].toFloat(), at[0] + v.width.toFloat(), at[1] + v.height.toFloat()), v.javaClass.simpleName, off, null, (v as? TextView)?.text?.toString().orEmpty(), null, v)
             continue
         }
         fun walk(n: SemanticsNode, role: String?, off: Boolean) {
             val b = n.boundsInRoot
             val inactive = off || n.config.getOrNull(SemanticsProperties.Disabled) != null
             val name = n.config.getOrNull(SemanticsProperties.TestTag) ?: n.config.getOrNull(SemanticsProperties.Role)?.toString() ?: role
-            val layout = mutableListOf<TextLayoutResult>().takeIf { n.config.getOrNull(SemanticsActions.GetTextLayoutResult)?.action?.invoke(it) == true }?.firstOrNull()
-            out += Element(RectF(b.left + at[0], b.top + at[1], b.right + at[0], b.bottom + at[1]), name ?: "text", inactive, layout, layout?.layoutInput?.text?.text.orEmpty())
+            val layout = layoutOf(n)
+            out += Element(RectF(b.left + at[0], b.top + at[1], b.right + at[0], b.bottom + at[1]), name ?: "text", inactive, layout, layout?.layoutInput?.text?.text.orEmpty(), n, null)
             for (c in n.children) walk(c, name, inactive)
         }
         walk(v.semanticsOwner.unmergedRootSemanticsNode, null, false)
@@ -215,7 +218,7 @@ private fun elementsOf(root: View): List<Element> {
 /** The element a piece belongs to: one that says the same words before any other, then the smallest, then the one on top. */
 private fun List<Element>.of(p: Piece): Element? =
     withIndex().filter { (_, e) -> e.box.contains(p.band.centerX(), p.band.centerY()) }
-        .minWithOrNull(compareBy({ if (it.value.text.contains(p.text)) 0 else 1 }, { it.value.box.width() * it.value.box.height() }, { -it.index }))?.value
+        .minWithOrNull(compareBy({ if (it.value.says(p.text)) 0 else 1 }, { it.value.box.width() * it.value.box.height() }, { -it.index }))?.value
 
 /** The lightest weight the layout gives any of the places where it says [text]; null when it says it nowhere. */
 private fun TextLayoutResult.weightOf(text: String): Int? {
@@ -324,6 +327,8 @@ internal class DrawnText private constructor(val contrast: TextContrast, private
             val texts = mutableListOf<MeasuredText>()
             val inks = mutableListOf<IntArray>()
             val not = mutableListOf<UnmeasuredText>()
+            val names = ElementNames(windows)
+            val hidden = HashMap<String, Int>() // the texts drawn that no tree holds, by the name they go by
             var stray = 0
             var under = Bitmap.createBitmap(max(1, windows.first().width), max(1, windows.first().height), Bitmap.Config.ARGB_8888)
             placesOf(windows).forEachIndexed { index, place ->
@@ -356,6 +361,12 @@ internal class DrawnText private constructor(val contrast: TextContrast, private
                 for (p in pieces) {
                     val element = elements.of(Piece(p.text, p.box, RectF(p.band).apply { offset(-place.left.toFloat(), -place.top.toFloat()) }, p.gaps, p.cells, p.textSize, p.scale, p.problem))
                     val name = "${element?.name ?: "none"} at ${p.box.left.roundToInt()},${p.box.top.roundToInt()} (${p.box.width().roundToInt()}x${p.box.height().roundToInt()} px)"
+                    val elementName = when {
+                        element == null -> null
+                        !element.says(p.text) -> element.node?.let(names::ofHiddenText)?.also { hidden.merge(it.name, 1, Int::plus) }
+                        element.node != null -> names.ofText(element.node)
+                        else -> (element.view as? TextView)?.let(names::ofText)
+                    }
                     val ink = seen.ink(p, known)
                     fun unmeasured(why: NotMeasured, detail: String) { not += UnmeasuredText(p.text, name, index + 1, why.id, detail) }
                     if (p.problem != null) {
@@ -377,14 +388,15 @@ internal class DrawnText private constructor(val contrast: TextContrast, private
                         p.text, name, index + 1, element?.inactive == true,
                         declaredSp(p, root.resources.displayMetrics, root.resources.configuration.fontScale, element?.layout?.takeIf { weight != null }),
                         bold = weight != null && weight >= 700, weightKnown = weight != null,
-                        foreground = hex(patch.foreground), background = hex(patch.background), ratio = patch.ratio,
+                        foreground = hex(patch.foreground), background = hex(patch.background), ratio = patch.ratio, elementName = elementName,
                     )
                     inks += ink
                 }
                 stray += seen.itself.argb.indices.count { seen.itself.argb[it] != seen.none.argb[it] && !known[it] }
             }
             val at = IntArray(2).also { preview.getLocationInWindow(it) }
-            return DrawnText(TextContrast(texts, not, stray), inks, under.pixels(), Rect(at[0], at[1], at[0] + preview.width, at[1] + preview.height))
+            val named = texts.map { t -> t.copy(elementName = t.elementName?.let { it.copy(texts = it.texts + (hidden[it.name] ?: 0)) }) }
+            return DrawnText(TextContrast(named, not, stray), inks, under.pixels(), Rect(at[0], at[1], at[0] + preview.width, at[1] + preview.height))
         }
 
         private val WORDS = mapOf(

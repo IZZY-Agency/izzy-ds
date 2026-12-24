@@ -1,11 +1,11 @@
 // Which Android rendered rules a spec's `rendered-exceptions` may cover, and what an exception calls an element (issue
 // #173, design §7.5): the checks of Google's Accessibility Test Framework (ATF), a judge outside the kit that can be wrong
-// on an element. Never a screenshot verdict (record the golden again). A crash, a missing render, a run that failed and a
+// on an element, and the kit's own measurement of text contrast (#167), which can be right and still not decide. Never a screenshot verdict (record the golden again). A crash, a missing render, a run that failed and a
 // check that could not be done are `error` units without a rule, so no exception can name them.
 import type { RuleVerdict } from '../../core/adapter.js';
 import type { Finding } from '../../core/types.js';
 import { ATF_NOT_RUN_TABLE_VERSION } from './atf-not-run.js';
-import type { AtfResult } from './render-results.js';
+import type { AtfResult, MeasuredText } from './render-results.js';
 
 // Every check of the pinned ATF (AccessibilityCheckPreset.LATEST), by the name its rule has after `android/a11y.`. Where an
 // exception may cover it: what the check judges that evidence of one's own can refute. A check of a newer ATF is refused
@@ -30,14 +30,23 @@ export const ANDROID_CHECKS: ReadonlyMap<string, { mayBeWrong: string } | { refu
   ['WindowNotRead', { refused: 'is a window the framework could not read: a check that was not done, not a finding' }],
 ]);
 
+export const TEXT_CONTRAST_RULE = 'android/text-contrast';
+
+// The rules besides the framework's an exception may cover, and why: what the rule judges that evidence can refute.
+const OTHER_RULES: ReadonlyMap<string, { mayBeWrong: string }> = new Map([
+  [TEXT_CONTRAST_RULE, { mayBeWrong: 'whether the text must be read (WCAG 1.4.3 exempts a logo and decoration), and whether one weak patch of it, a quarter of an em wide, makes it unreadable' }],
+]);
+
 export function androidExceptionRules(rule: string): RuleVerdict {
-  // another rule than the framework's joins here, beside this pattern, with its reason (android/text-contrast, #167)
+  if (OTHER_RULES.has(rule)) return { allowed: true };
   const check = /^android\/a11y\.([^/]+)$/.exec(rule)?.[1];
-  if (check === undefined) return { allowed: false, why: "only the accessibility framework's checks, android/a11y.<Check>, can be excepted on android" };
+  if (check === undefined) return { allowed: false, why: "only android/text-contrast and the accessibility framework's checks, android/a11y.<Check>, can be excepted on android" };
   const known = ANDROID_CHECKS.get(check);
   if (known === undefined) return { allowed: false, why: `${check} is not one of the checks izzy-ds knows of the accessibility framework ${ATF_NOT_RUN_TABLE_VERSION}` };
   return 'refused' in known ? { allowed: false, why: `${check} ${known.refused}` } : { allowed: true };
 }
+
+export type Exceptable = NonNullable<NonNullable<Finding['render']>['exceptable']>;
 
 const NO_ELEMENT = /^(?:window \d+: )?none$/;
 
@@ -50,15 +59,35 @@ export const MAX_ELEMENT_NAME = 200;
  * its own will do (a test tag, or the resource name of a View's id), when it was the only one with it in all the windows of
  * the unit; the kit counted them in the call that judged the screen (ElementNames.kt). [cli] is how this project runs izzy-ds.
  */
-export function exceptable(a: AtfResult, cli: string): NonNullable<NonNullable<Finding['render']>['exceptable']> {
-  if (a.elementName === undefined) return { refused: `this project's copy of the kit is older than this izzy-ds and reports no test tag; run ${cli} update` };
+export function exceptable(a: AtfResult, cli: string): Exceptable {
+  if (a.elementName === undefined) return { refused: olderKit(cli) };
   if (a.elementName === null) {
     return { refused: NO_ELEMENT.test(a.element) ? 'the check speaks of no one element' : 'it has no test tag; give it a Modifier.testTag that no other element of the screen has' };
   }
-  const { name, count } = a.elementName;
+  return usable(a.elementName);
+}
+
+/**
+ * What a spec's exception may call the measured text [t] (#167): the name must lead to this text alone. A name of an element
+ * that holds two texts (a row's title and subtitle) would cover the one nobody looked at.
+ */
+export function exceptableText(t: MeasuredText, cli: string): Exceptable {
+  if (t.elementName === undefined) return { refused: olderKit(cli) };
+  if (t.elementName === null) return { refused: 'no test tag leads to this text; give the text a Modifier.testTag that no other element of the screen has' };
+  const { name, texts } = t.elementName;
+  const verdict = usable(t.elementName);
+  if ('refused' in verdict || texts === 1) return verdict;
+  return { refused: texts === 0 ? NOT_IN_TREE : `${texts} texts of the screen go by the name ${name}; give this text a Modifier.testTag of its own` };
+}
+
+const olderKit = (cli: string): string => `this project's copy of the kit is older than this izzy-ds and reports no test tag; run ${cli} update`;
+const NOT_IN_TREE = "its name was not in the screen's own tree when it was judged";
+
+/** The name when it is one an exception can use: of one element only, and neither blank nor too long. */
+function usable({ name, count }: { name: string; count: number }): Exceptable {
   if (name.length > MAX_ELEMENT_NAME) return { refused: `its test tag is longer than ${MAX_ELEMENT_NAME} characters; give it a shorter one` };
   if (name.trim() === '') return { refused: 'its test tag is only white space; give it one that no other element of the screen has' };
-  if (count === 0) return { refused: "its name was not in the screen's own tree when it was judged" };
+  if (count === 0) return { refused: NOT_IN_TREE };
   if (count > 1) return { refused: `${count} elements of the screen have the name ${name}; give each one a Modifier.testTag of its own` };
   return { name };
 }

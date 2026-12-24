@@ -3,9 +3,9 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { ATF_NOT_RUN_TABLE_VERSION } from '../../../src/adapters/android/atf-not-run.js';
-import { ANDROID_CHECKS, exceptable, MAX_ELEMENT_NAME } from '../../../src/adapters/android/exception-rules.js';
+import { ANDROID_CHECKS, exceptable, exceptableText, MAX_ELEMENT_NAME } from '../../../src/adapters/android/exception-rules.js';
 import { androidAdapter } from '../../../src/adapters/android/index.js';
-import type { AtfResult } from '../../../src/adapters/android/render-results.js';
+import type { AtfResult, MeasuredText } from '../../../src/adapters/android/render-results.js';
 import { parseVersionCatalog } from '../../../src/adapters/android/versions.js';
 
 const verdict = (rule: string) => androidAdapter.renderedExceptionRules?.(rule);
@@ -30,9 +30,14 @@ describe('android renderedExceptionRules', () => {
   it.each([
     'android/screenshot-changed', 'android/screenshot-missing-golden', // a comparison: record the golden again instead
     'android/rendered-exception-unmatched', 'web/axe/color-contrast', 'xandroid/a11y.TextContrastCheck',
+    'android/text-contrast/x', 'android/text-contrast.x', 'xandroid/text-contrast',
     'android/a11y.', 'android/a11y', 'android/a11y-TextContrastCheck', 'android/a11y.TextContrastCheck/x',
   ])('refuses %s', (rule) => {
-    expect(verdict(rule)).toEqual({ allowed: false, why: "only the accessibility framework's checks, android/a11y.<Check>, can be excepted on android" });
+    expect(verdict(rule)).toEqual({ allowed: false, why: "only android/text-contrast and the accessibility framework's checks, android/a11y.<Check>, can be excepted on android" });
+  });
+
+  it("allows the kit's own measurement of text contrast (#167)", () => {
+    expect(verdict('android/text-contrast')).toEqual({ allowed: true });
   });
 
   it.each(['TextContrastChek', 'textContrastCheck', 'UnexposedTextCheck', 'constructor'])('refuses android/a11y.%s, a check the table does not name', (check) => {
@@ -77,5 +82,28 @@ describe('what an exception calls an Android element', () => {
     ['a kit from before', {}, "this project's copy of the kit is older than this izzy-ds and reports no test tag; run npx izzy-ds update"],
   ])('%s: refused, and says what to do', (_what, over, refused) => {
     expect(of(over)).toEqual({ refused });
+  });
+});
+
+describe('what an exception calls a measured text', () => {
+  // test input
+  const TEXT: MeasuredText = { text: 'Pay', element: 'pay at 1,2 (3x4 px)', window: 1, inactive: false, sizeSp: 14, bold: false, weightKnown: true, foreground: '#777777', background: '#ffffff', ratio: 4.478 };
+  const of = (elementName?: MeasuredText['elementName']) => exceptableText({ ...TEXT, ...(elementName === undefined ? {} : { elementName }) }, 'npx izzy-ds');
+
+  it('the name that leads to it alone', () => {
+    expect(of({ name: 'pay', count: 1, texts: 1 })).toEqual({ name: 'pay' });
+  });
+
+  it.each<[string, MeasuredText['elementName'], string]>([
+    ['no name', null, 'no test tag leads to this text; give the text a Modifier.testTag that no other element of the screen has'],
+    ['an element that holds other texts too', { name: 'row', count: 1, texts: 2 }, '2 texts of the screen go by the name row; give this text a Modifier.testTag of its own'],
+    ['a shared name', { name: 'row', count: 3, texts: 3 }, '3 elements of the screen have the name row; give each one a Modifier.testTag of its own'],
+    ['a name the screen does not hold', { name: 'row', count: 0, texts: 1 }, "its name was not in the screen's own tree when it was judged"],
+    ['a name that leads to no text', { name: 'row', count: 1, texts: 0 }, "its name was not in the screen's own tree when it was judged"],
+    ['a name longer than any name is', { name: 'x'.repeat(201), count: 1, texts: 1 }, 'its test tag is longer than 200 characters; give it a shorter one'],
+    ['a name of white space', { name: ' ', count: 1, texts: 1 }, 'its test tag is only white space; give it one that no other element of the screen has'],
+    ['a kit from before', undefined, "this project's copy of the kit is older than this izzy-ds and reports no test tag; run npx izzy-ds update"],
+  ])('%s: refused, and says what to do', (_what, name, refused) => {
+    expect(of(name)).toEqual({ refused });
   });
 });

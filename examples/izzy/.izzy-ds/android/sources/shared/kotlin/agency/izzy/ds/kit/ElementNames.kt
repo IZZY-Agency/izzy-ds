@@ -2,16 +2,28 @@ package agency.izzy.ds.kit
 
 import android.content.res.Resources
 import android.view.View
+import android.widget.TextView
 import androidx.compose.ui.platform.ViewRootForTest
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.text.TextLayoutResult
 import com.google.android.apps.common.testing.accessibility.framework.uielement.ViewHierarchyElement
 import com.google.android.apps.common.testing.accessibility.framework.uielement.WindowHierarchyElement
 import java.util.IdentityHashMap
 
 /** The [name] an element has of its own, and how many elements of the unit's windows have it ([count]). */
 data class ElementName(val name: String, val count: Int)
+
+/** The [name] a text goes by, how many elements have it ([count]) and how many texts it leads to ([texts]). */
+data class TextName(val name: String, val count: Int, val texts: Int)
+
+/** The text a Compose node lays out itself, or `null` when it lays out none or hides it from the semantics. */
+internal fun layoutOf(node: SemanticsNode): TextLayoutResult? {
+    val out = mutableListOf<TextLayoutResult>()
+    return out.takeIf { node.config.getOrNull(SemanticsActions.GetTextLayoutResult)?.action?.invoke(it) == true }?.firstOrNull()
+}
 
 /** The longest name an exception can use (`MAX_ELEMENT_NAME` in `exception-rules.ts`); a longer one is written cut to one more. */
 const val MAX_ELEMENT_NAME = 200
@@ -36,11 +48,36 @@ class ElementNames(windows: List<View>) {
         }.groupingBy { it }.eachCount()
     }
 
+    // how many texts of the live trees go by each name
+    private val texts: Map<String, Int> by lazy(LazyThreadSafetyMode.NONE) {
+        windows.distinct().flatMap { viewsOf(it) }.flatMap { view ->
+            val composed = (view as? ViewRootForTest)?.let { nodesOf(it.semanticsOwner.unmergedRootSemanticsNode) }.orEmpty()
+                .filter { !layoutOf(it)?.layoutInput?.text?.text.isNullOrBlank() }.mapNotNull(::textTag)
+            composed + listOfNotNull((view as? TextView)?.takeIf { !it.text.isNullOrBlank() }?.let(::resourceName))
+        }.groupingBy { it }.eachCount()
+    }
+
     // every window ATF judged, as it built it
     private val audited = IdentityHashMap<WindowHierarchyElement, Boolean>()
 
     /** The name of a Compose node, or `null` when it has no test tag. */
     fun of(node: SemanticsNode): ElementName? = testTag(node)?.let(::counted)
+
+    /**
+     * The name the text that [node] lays out goes by (issue #167): its own test tag, else that of the nearest element that
+     * accessibility presents as one with it, so a Button's tag names its label. Never that of any other element around it: a
+     * tag on the whole screen would let one exception cover every text there. `null` when that element has no tag.
+     */
+    fun ofText(node: SemanticsNode): TextName? = textTag(node)?.let(::textName)
+
+    /** The name of a View's text: the resource name of its id. */
+    fun ofText(view: TextView): TextName? = resourceName(view)?.let(::textName)
+
+    /**
+     * The name of a text that the semantics hide, drawn within [node]: the tag of the nearest element presented as one, from
+     * [node] itself on. No tree holds such a text, so [TextName.texts] is without it: whoever finds them drawn adds them.
+     */
+    fun ofHiddenText(node: SemanticsNode): TextName? = tagOfWhole(node)?.let(::textName)
 
     /**
      * The name of ATF's element: its test tag, which ATF reads whether or not `testTagsAsResourceId` is on, else its resource
@@ -67,6 +104,17 @@ class ElementNames(windows: List<View>) {
         val resource: String? = element.resourceName
         return listOfNotNull(tag?.toString(), resource)
     }
+
+    private fun textName(name: String) = TextName(cut(name), counts[name] ?: 0, texts[name] ?: 0)
+
+    private fun textTag(node: SemanticsNode): String? = testTag(node) ?: tagOfWhole(node)
+
+    /**
+     * The tag of the nearest element, [node] or one around it, that accessibility presents as one with what is within it: it
+     * merges that, or clears it and has a tag instead. One that only clears it leaves it to the element around it.
+     */
+    private fun tagOfWhole(node: SemanticsNode): String? = generateSequence(node) { it.parent }
+        .firstOrNull { it.config.isMergingSemanticsOfDescendants || (it.config.isClearingSemantics && testTag(it) != null) }?.let(::testTag)
 
     private fun counted(name: String) = ElementName(cut(name), counts[name] ?: 0)
 

@@ -4,9 +4,8 @@
 import { withHint } from '../../check/hints.js';
 import type { CheckUnitResult, Finding, RenderConfig } from '../../core/types.js';
 import { THRESHOLDS, floor2 } from '../../tokens/contrast.js';
+import { exceptableText, TEXT_CONTRAST_RULE, type Exceptable } from './exception-rules.js';
 import type { MeasuredText, RenderUnitResult, TextContrast } from './render-results.js';
-
-export const TEXT_CONTRAST_RULE = 'android/text-contrast';
 
 /**
  * WCAG 2.2, "large scale (text)": "with at least 18 point or 14 point bold", which Understanding 1.4.3 gives as
@@ -58,17 +57,34 @@ function sizeWords(t: MeasuredText): string {
   return `text of ${t.sizeSp} sp${unknown}`;
 }
 
-function finding(t: MeasuredText, u: ContrastUnit, level: ContrastLevel): Finding {
+/** A text's element as it is printed: one of another window than the preview's own says so, as ATF's elements do. */
+const placeOf = (t: { element: string; window: number }): string => (t.window === 1 ? t.element : `window ${t.window}: ${t.element}`);
+
+function weakness(t: MeasuredText, level: ContrastLevel): string {
   const need = neededRatio(t, level);
-  return {
+  return `${quoted(t.text)} in ${placeOf(t)} is ${floor2(t.ratio, need)}:1 (${t.foreground} on ${t.background}); ${sizeWords(t)} needs ${need}:1 (WCAG 2.2 ${level})`;
+}
+
+/** The name for all of [texts], drawn at one place: none when one of them has none, or when they differ. */
+function oneName(texts: readonly MeasuredText[], cli: string): Exceptable {
+  const names = texts.map((t) => exceptableText(t, cli));
+  const refused = names.find((n) => 'refused' in n);
+  if (refused !== undefined) return refused;
+  const [first, ...rest] = names;
+  return rest.every((n) => JSON.stringify(n) === JSON.stringify(first)) ? first! : { refused: 'texts with different names are drawn at this place' };
+}
+
+/** One finding per place: a text drawn twice there (an outline) is one, as two findings of one element are an error. */
+function findingsOf(weak: readonly MeasuredText[], u: ContrastUnit, level: ContrastLevel, cli: string): Finding[] {
+  const places = new Map<string, MeasuredText[]>();
+  for (const t of weak) places.set(placeOf(t), [...(places.get(placeOf(t)) ?? []), t]);
+  return [...places].map(([element, texts]) => ({
     rule: TEXT_CONTRAST_RULE,
     scope: 'android',
     stage: 'rendered',
-    message:
-      `${u.component}/${u.state} at ${u.key}: ${quoted(t.text)} in ${t.element} is ${floor2(t.ratio, need)}:1 ` +
-      `(${t.foreground} on ${t.background}); ${sizeWords(t)} needs ${need}:1 (WCAG 2.2 ${level})`,
-    render: { component: u.component, state: u.state, config: u.config, element: t.element, check: 'contrast' },
-  };
+    message: `${u.component}/${u.state} at ${u.key}: ${[...new Set(texts.map((t) => weakness(t, level)))].join('; ')}`,
+    render: { component: u.component, state: u.state, config: u.config, element, check: 'contrast', exceptable: oneName(texts, cli) },
+  }));
 }
 
 // what a team can do, by the kit's reason id (RenderModel.kt, NotMeasured)
@@ -89,7 +105,7 @@ function notVerifiedAdvice(notVerified: TextContrast['notVerified']): { advice?:
     const { reason, detail } = texts[0]!;
     const named = texts.filter((t) => t.text !== ''); // a measurement that threw has no text to name
     const more = named.length > MAX_LISTED ? ` and ${named.length - MAX_LISTED} more` : '';
-    const list = named.slice(0, MAX_LISTED).map((t) => `${quoted(t.text)} in ${t.element}`).join(', ');
+    const list = named.slice(0, MAX_LISTED).map((t) => `${quoted(t.text)} in ${placeOf(t)}`).join(', ');
     return `${detail}${list === '' ? '' : `: ${list}${more}`} (${WHAT_TO_DO.get(reason) ?? BY_EYE})`;
   });
   const whole = notVerified.some((t) => t.text === '');
@@ -108,8 +124,9 @@ function summary(active: readonly MeasuredText[], inactive: number, c: TextContr
   return parts.join('; ');
 }
 
-/** The `contrast` unit of [r], a JVM result the stage believes. [update]: the command that updates the installed kit. */
-export function judgeTextContrast(r: RenderUnitResult, u: ContrastUnit, level: ContrastLevel, update: string): CheckUnitResult {
+/** The `contrast` unit of [r], a JVM result the stage believes. [cli]: how this project runs izzy-ds. */
+export function judgeTextContrast(r: RenderUnitResult, u: ContrastUnit, level: ContrastLevel, cli: string): CheckUnitResult {
+  const update = `${cli} update`;
   const base = { unit: u.unit, scope: 'android' as const, stage: 'rendered' as const, findings: [] };
   const at = `${u.component}/${u.state} at ${u.key}`;
   const c = r.textContrast;
@@ -126,7 +143,7 @@ export function judgeTextContrast(r: RenderUnitResult, u: ContrastUnit, level: C
     };
   }
   const active = c.texts.filter((t) => !t.inactive);
-  const findings = active.filter((t) => isWeak(t, level)).map((t) => finding(t, u, level));
+  const findings = findingsOf(active.filter((t) => isWeak(t, level)), u, level, cli);
   return {
     ...base,
     outcome: findings.length > 0 ? 'fail' : 'pass',

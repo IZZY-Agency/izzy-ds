@@ -10,6 +10,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
@@ -17,7 +18,7 @@ import androidx.compose.ui.window.Dialog
 
 @Composable
 private fun Screen() = Column(Modifier.fillMaxSize().background(Color.White)) {
-    BasicText("weak", style = TextStyle(color = Color(0xFF999999)))
+    BasicText("weak", Modifier.testTag("weak-text"), style = TextStyle(color = Color(0xFF999999)))
     BasicText("blurred", Modifier.blur(4.dp), TextStyle(color = Color.Black))
 }
 

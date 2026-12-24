@@ -37,7 +37,8 @@ data class ScreenshotRecord(val path: String, val roborazzi: RoborazziVerdict?)
  * [foreground] and [background] (`#rrggbb`) are a pair of that patch. [window] is 1 for the preview's own window, then 2
  * and on in the order they are drawn, as in [AtfResult.element]. [inactive]: the text belongs to a disabled element.
  * [sizeSp] is the declared size, without the user's font scale, and never larger than the truth. [bold] is false when
- * the weight is unknown ([weightKnown] false: the text's layout is hidden from the semantics).
+ * the weight is unknown ([weightKnown] false: the text's layout is hidden from the semantics). [elementName] is what a
+ * spec's exception may call it by ([ElementNames.ofText]), `null` when nothing names it.
  */
 data class MeasuredText(
     val text: String,
@@ -50,6 +51,7 @@ data class MeasuredText(
     val foreground: String,
     val background: String,
     val ratio: Double,
+    val elementName: TextName? = null,
 )
 
 /** Text whose contrast could not be measured: [reason] is one of [NotMeasured]'s ids, [detail] says it in words. */

@@ -707,7 +707,7 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
         if (typeof r === 'string') return err(r);
         if (check === 'contrast') {
           const where = { unit, component: e.component, state: e.state, key: e.config.key, config: e.config.config };
-          const judged = judgeTextContrast(r, where, config.a11yLevel, `${await cliCommand(root, config.packageDir)} update`);
+          const judged = judgeTextContrast(r, where, config.a11yLevel, cli);
           return inCi ? judged : outsideCi(judged);
         }
         if (r.screenshot === null) return err('the JVM run wrote no screenshot');

@@ -14,7 +14,7 @@ import { androidAdapter } from '../../../src/adapters/android/index.js';
 import { ADDITIONAL_OUTPUT } from '../../../src/adapters/android/emulator.js';
 import type { ProcessResult, Runner } from '../../../src/adapters/android/exec.js';
 import { androidOptionsSchema, androidOutputOptionsSchema, type AndroidOptions } from '../../../src/adapters/android/options.js';
-import { RUN_ID, RUN_LIMITS, resultFile, type AtfResult, type RenderUnitResult, type TextContrast } from '../../../src/adapters/android/render-results.js';
+import { RUN_ID, RUN_LIMITS, resultFile, type AtfResult, type MeasuredText, type RenderUnitResult, type TextContrast } from '../../../src/adapters/android/render-results.js';
 import { BUDGET_UNIT, EMULATOR_UNIT, JVM_UNIT, MATRIX_UNIT, PUBLISHED_DIR, RENDERED_CACHE, RUN_FOLDER_UNIT, newRunId, runAndroidRendered } from '../../../src/adapters/android/rendered.js';
 import { buildRenderMatrix, type MatrixConfig, type RenderMatrix } from '../../../src/adapters/android/tokens/matrix.js';
 import { SOURCE_ONLY_STAGES } from '../../../src/adapters/android/workflow.js';
@@ -1863,9 +1863,9 @@ describe('a rendered finding a spec excepts (#173)', () => {
     'rendered-exceptions: # test input', '  - platform: android', `    rule: ${rule}`, '    states: [default, disabled]', '    configurations: all', `    elements: ${elements}`,
     "    reason: 'IZZY (2026-12-24): test input'", '    evidence: [https://example.com/test-input]',
   ];
-  async function check(s: Scenario, exception: string[] = entry('android/a11y.TouchTargetSizeCheck', 'all'), how: { env?: NodeJS.ProcessEnv; deps?: Partial<Parameters<typeof runAndroidRendered>[1]> } = {}) {
+  async function check(s: Scenario, exception: string[] = entry('android/a11y.TouchTargetSizeCheck', 'all'), how: { env?: NodeJS.ProcessEnv; deps?: Partial<Parameters<typeof runAndroidRendered>[1]>; opts?: Parameters<typeof ctx>[1] } = {}) {
     const project_ = project();
-    const rendered = await runAndroidRendered(ctx(project_), { run: fakeRunner(project_, s).run, env: how.env ?? CI, runId: 'r1', ...how.deps });
+    const rendered = await runAndroidRendered(ctx(project_, how.opts), { run: fakeRunner(project_, s).run, env: how.env ?? CI, runId: 'r1', ...how.deps });
     const button = readFileSync('test/fixtures/specs/components/button.md', 'utf8').replace(/^states: .*$/m, 'states: [default, disabled]');
     const root = await makeRepo({
       '.izzy-ds/config.json': JSON.stringify({
@@ -1889,6 +1889,28 @@ describe('a rendered finding a spec excepts (#173)', () => {
     expect(unit(UNIT)).toMatchObject({ outcome: 'pass', findings: [] });
     expect(report.suppressions.map((f) => [f.rule, f.render?.element])).toEqual([['android/a11y.TouchTargetSizeCheck', 'ds.button']]);
     expect(report.exceptions).toEqual([expect.objectContaining({ status: 'matched' })]);
+  });
+
+  it("a failing unit's warnings are advice whose words hold beside its failure", async () => {
+    const { text } = await check(scene({ a11y: [SMALL, { ...SMALL, type: 'WARNING', element: 'class:android.view.View#6' }] }), entry('android/a11y.TouchTargetSizeCheck', '[nothing]'), { opts: { options: { a11yFailOn: 'error' } } });
+    expect(text).toMatch(/^FAIL +android\/a11y\.TouchTargetSizeCheck/m);
+    const advice = text.split('\n').filter((l) => l.startsWith('ADVICE') && l.includes(UNIT));
+    expect(advice).toEqual([expect.stringContaining('1 accessibility warning below the threshold (1 TouchTargetSizeCheck): platforms.android.options.a11yFailOn "error" makes no finding of a warning, "warning" does')]);
+    expect(advice[0]).not.toMatch(/pass/); // the unit fails
+  });
+
+  it.each([['in CI', CI], ["on a developer's machine", LOCAL]])('%s a measured text that is too weak can be excepted by its name (#167)', async (_where, env) => {
+    const CONTRAST = id('Button', 'default', PR_KEY, 'contrast');
+    const weak = { ...MEASURED.texts[0]!, ratio: 3, elementName: { name: 'open-link', count: 1, texts: 1 } };
+    const other = { ...weak, text: 'Other', element: 'row at 1,2 (3x4 px)', elementName: { name: 'row', count: 1, texts: 2 } };
+    const drawn = (...texts: MeasuredText[]) => scene({}, { jvm: { units: having({ textContrast: { ...MEASURED, texts } }), gallery: galleryOf() } });
+    const alone = await check(drawn(weak), entry('android/text-contrast', '[open-link]'), { env });
+    expect(alone.before.get(CONTRAST)!.outcome).toBe('fail');
+    expect(alone.unit(CONTRAST)).toMatchObject({ outcome: 'pass', findings: [] });
+    const both = await check(drawn(weak, other), entry('android/text-contrast', '[open-link, row]'), { env });
+    expect(both.unit(CONTRAST)).toMatchObject({ outcome: 'fail', findings: [{ render: { element: other.element } }] });
+    expect(both.text).toMatch(/^FAIL .*no exception can name this element: 2 texts of the screen go by the name row; give this text a Modifier\.testTag of its own/m);
+    expect((await check(drawn(weak, other), entry('android/text-contrast', 'all'), { env })).unit(CONTRAST).outcome).toBe('pass');
   });
 
   const twice = (dir: string) => cpSync(path.join(dir, resultFile('Button', 'default', PR_KEY)), path.join(dir, 'results/again.json'));

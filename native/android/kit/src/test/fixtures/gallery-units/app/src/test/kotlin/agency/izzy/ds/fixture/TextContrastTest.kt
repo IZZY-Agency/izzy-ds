@@ -5,6 +5,7 @@ package agency.izzy.ds.fixture
 import agency.izzy.ds.kit.DrawnText
 import agency.izzy.ds.kit.MeasuredText
 import agency.izzy.ds.kit.TextContrast
+import agency.izzy.ds.kit.TextName
 import agency.izzy.ds.kit.drawnText
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -15,11 +16,13 @@ import androidx.activity.ComponentActivity
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -39,11 +42,13 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTag
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -52,6 +57,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -261,5 +267,63 @@ class TextContrastTest {
         picture.eraseColor(android.graphics.Color.WHITE) // the text is gone from it
         against(picture).let { c -> assertEquals(emptyList<MeasuredText>() to listOf("drawn-differently"), c.texts to c.notVerified.map { it.reason }) }
         files.delete()
+    }
+
+    // -- the names an exception may call a text by
+
+    /** The name of each measured piece, by its words. */
+    private fun names(content: @Composable () -> Unit): Map<String, TextName?> = measure(content).texts.associate { it.text.trim() to it.elementName }
+
+    @Composable
+    private fun Words(text: String, modifier: Modifier = Modifier) = BasicText(text, modifier, TextStyle(color = ink, fontSize = 16.sp))
+
+    private fun merging(tag: String?) = (if (tag == null) Modifier else Modifier.testTag(tag)).semantics(mergeDescendants = true) {}
+
+    @Test
+    fun aTextGoesByItsOwnTagElseByThatOfTheElementThatMergesIt() {
+        assertEquals(mapOf("own" to TextName("label", 1, 1)), names { Box(merging("pay")) { Words("own", Modifier.testTag("label")) } })
+        assertEquals(mapOf("merged" to TextName("pay", 1, 1)), names { Box(merging("pay")) { Box { Words("merged") } } })
+        assertEquals("a tag on the whole screen names no text of it", mapOf("one" to null, "two" to null), names { Column(Modifier.testTag("screen")) { Words("one"); Words("two") } })
+        assertEquals("the nearest one that merges has no tag", mapOf("inner" to null), names { Box(merging("card")) { Box(merging(null)) { Words("inner") } } })
+    }
+
+    @Test
+    fun aNameSaysHowManyElementsAndHowManyTextsItLeadsTo() {
+        assertEquals(mapOf("title" to TextName("row", 1, 2), "subtitle" to TextName("row", 1, 2)), names { Column(merging("row")) { Words("title"); Words("subtitle") } })
+        assertEquals(
+            mapOf("title" to TextName("title", 1, 1), "subtitle" to TextName("row", 1, 1)),
+            names { Column(merging("row")) { Words("title", Modifier.testTag("title")); Words("subtitle") } },
+        )
+        assertEquals(mapOf("a" to TextName("same", 2, 2), "b" to TextName("same", 2, 2)), names { Column { Words("a", Modifier.testTag("same")); Words("b", Modifier.testTag("same")) } })
+        assertEquals(
+            "a text in another window counts", mapOf("here" to TextName("same", 2, 2), "there" to TextName("same", 2, 2)),
+            names { Words("here", Modifier.testTag("same")); Popup { Box(Modifier.background(Color.White)) { Words("there", Modifier.testTag("same")) } } },
+        )
+    }
+
+    @Test
+    fun aTextHiddenFromTheSemanticsGoesByTheElementThatShowsIt() {
+        val hidden = Modifier.clearAndSetSemantics {}
+        assertEquals(mapOf("label" to TextName("pay", 1, 1)), names { Box(merging("pay")) { Words("label", hidden) } })
+        assertEquals(mapOf("one" to TextName("pay", 1, 2), "two" to TextName("pay", 1, 2)), names { Column(merging("pay")) { Words("one", hidden); Words("two", hidden) } })
+        assertEquals(mapOf("seen" to TextName("pay", 1, 2), "hidden" to TextName("pay", 1, 2)), names { Column(merging("pay")) { Words("seen"); Words("hidden", hidden) } })
+        assertEquals(mapOf("label" to TextName("logo", 1, 1)), names { Box(Modifier.clearAndSetSemantics { testTag = "logo" }) { Words("label") } })
+        assertEquals(mapOf("label" to null), names { Box(Modifier.testTag("screen")) { Words("label", hidden) } })
+    }
+
+    @Test
+    fun everyPieceOfOneTextHasItsName() {
+        val lines = measure { Words("one two three four five six", Modifier.width(80.dp).testTag("long")) }.texts
+        assertTrue("more than one line: $lines", lines.size > 1)
+        assertEquals(setOf(TextName("long", 1, 1)), lines.map { it.elementName }.toSet())
+        val cut = one { BasicText("one two three four five six", Modifier.width(80.dp).testTag("cut"), TextStyle(color = ink, fontSize = 16.sp), overflow = TextOverflow.Ellipsis, maxLines = 1) }
+        assertEquals(TextName("cut", 1, 1), cut.elementName)
+    }
+
+    @Test
+    fun aViewsTextGoesByTheViewsId() {
+        fun view(id: Int) = one { AndroidView({ TextView(it).apply { text = "of a view"; textSize = 16f; setTextColor(0xFF222222.toInt()); this.id = id } }) }.elementName
+        assertEquals(TextName("android:id/text1", 1, 1), view(android.R.id.text1))
+        assertEquals(null, view(View.NO_ID))
     }
 }
