@@ -1,5 +1,6 @@
 package agency.izzy.ds.gradle
 
+import groovy.json.JsonSlurper
 import java.io.File
 import org.gradle.testkit.runner.TaskOutcome
 import org.junit.Assert.assertEquals
@@ -167,6 +168,12 @@ class IzzyDsGalleryTest : KitFixtureTest() {
             .associateBy { "${field(it, "component")}/${field(it, "state")}/${field(it, "matrixKey")}" }
     }
 
+    /** A result's text as JSON: a test that asks for a key by name does not depend on which key is written last. */
+    private fun parsed(result: String): Map<*, *> = JsonSlurper().parseText(result) as Map<*, *>
+
+    @Suppress("UNCHECKED_CAST")
+    private fun objects(list: Any?): List<Map<String, Any?>> = list as List<Map<String, Any?>>
+
     /**
      * The contrast of each text is in the unit's result, also in CI's run, which leaves ATF to the emulator (issue #167).
      * What one text gives is the fixture's TextContrastTest, which every run of these previews runs too.
@@ -176,8 +183,10 @@ class IzzyDsGalleryTest : KitFixtureTest() {
         val app = unitsApp("text-contrast")
         val results = compare(app, "tc1", "-Pizzyds.components=fixture-contrast", "-Pizzyds.a11y=off")
         fun contrastOf(state: String) = results.getValue("fixture-contrast/$state/izzy.light.ltr.default.en").also { assertTrue(it, "\"a11y\":null" in it && "\"strayPixels\":0" in it) }.substringAfter("\"textContrast\":")
+        val weak = objects((parsed(results.getValue("fixture-contrast/screen/izzy.light.ltr.default.en"))["textContrast"] as Map<*, *>)["texts"]).single { it["text"] == "weak" }
         val screen = contrastOf("screen")
-        assertTrue(screen, Regex("\"text\":\"weak\",[^}]*\"window\":1,[^}]*\"foreground\":\"#999999\",\"background\":\"#ffffff\",\"ratio\":2\\.84[^}]*\"elementName\":\\{\"name\":\"weak-text\",\"count\":1,\"texts\":1\\}").containsMatchIn(screen))
+        assertTrue(screen, Regex("\"text\":\"weak\",[^}]*\"window\":1,[^}]*\"foreground\":\"#999999\",\"background\":\"#ffffff\",\"ratio\":2\\.84").containsMatchIn(screen))
+        assertEquals(screen, listOf("weak-text", 1, 1), (weak["elementName"] as Map<*, *>).let { listOf(it["name"], it["count"], it["texts"]) })
         assertTrue(screen, Regex("\"text\":\"blurred\",[^}]*\"reason\":\"drawn-differently\"").containsMatchIn(screen))
         val dialog = contrastOf("dialog")
         assertTrue(dialog, Regex("\"text\":\"black on the scrim\",[^}]*\"window\":2,[^}]*\"foreground\":\"#000000\",\"background\":\"#666666\",\"ratio\":3\\.65").containsMatchIn(dialog))
@@ -338,11 +347,11 @@ class IzzyDsGalleryTest : KitFixtureTest() {
     fun aFindingSaysItsElementsOwnNameAndHowManyElementsHaveIt() {
         val text = compare(unitsApp("gallery-names"), "n1", "-Pizzyds.components=fixture-names").getValue("fixture-names/default/izzy.light.ltr.default.en")
         assertTrue(text, "\"a11yCompleted\":true" in text && "\"error\":null" in text)
-        val small = Regex("\\{\"check\":\"TouchTargetSizeCheck\",\"type\":\"ERROR\",[^\\n]*?\"elementName\":(null|\\{\"name\":\"([^\"]*)\",\"count\":(\\d+)\\}),\"elementPlace\":(null|\\d+)\\}")
-        val names = small.findAll(text).map { m ->
-            val name = if (m.groupValues[1] == "null") "none" else "${m.groupValues[2]} ${m.groupValues[3]}"
-            if (m.groupValues[4] == "null") name else "$name at ${m.groupValues[4]}"
-        }.toList()
+        val small = objects(parsed(text)["a11y"]).filter { it["check"] == "TouchTargetSizeCheck" && it["type"] == "ERROR" }
+        val names = small.map { a ->
+            val name = (a.getValue("elementName") as Map<*, *>?)?.let { "${it["name"]} ${it["count"]}" } ?: "none"
+            a.getValue("elementPlace")?.let { "$name at $it" } ?: name
+        }
         println("izzy-ds names: $names")
         val expected = listOf(
             "alone 1", "in-both-windows 2", "in-both-windows 2", "in-the-dialog 1", "none", "one-off-the-screen 2",
