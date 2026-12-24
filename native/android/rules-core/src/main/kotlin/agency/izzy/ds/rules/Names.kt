@@ -11,6 +11,7 @@ import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtFile
 import org.jetbrains.kotlin.psi.KtForExpression
 import org.jetbrains.kotlin.psi.KtFunctionLiteral
+import org.jetbrains.kotlin.psi.KtLabeledExpression
 import org.jetbrains.kotlin.psi.KtLambdaExpression
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
 import org.jetbrains.kotlin.psi.KtNamedDeclaration
@@ -20,7 +21,10 @@ import org.jetbrains.kotlin.psi.KtParenthesizedExpression
 import org.jetbrains.kotlin.psi.KtPrimaryConstructor
 import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.KtQualifiedExpression
+import org.jetbrains.kotlin.psi.KtReturnExpression
 import org.jetbrains.kotlin.psi.KtSafeQualifiedExpression
+import org.jetbrains.kotlin.psi.KtValueArgument
+import org.jetbrains.kotlin.psi.KtValueArgumentList
 
 /**
  * What a receiver or qualifier path is, as Kotlin reads it without types:
@@ -86,7 +90,7 @@ internal data class Callee(val name: String, val exact: Boolean, val receiver: P
  *    lower-case path with no package in evidence (see [Path.Static]).
  * Bindings are indexed once per file; a lookup compares text ranges, so nothing walks the tree again.
  */
-internal class Names(file: KtFile) {
+internal class Names(private val file: KtFile) {
     /** Explicit, non-star imports by the name they bring into the file (the alias, if any) → their full name. */
     val imports: Map<String, String> = file.importDirectives
         .filter { !it.isAllUnder && it.importedFqName != null }
@@ -250,7 +254,7 @@ internal class Names(file: KtFile) {
     /**
      * The last expression of a remembering [call]'s calculation: the argument named `calculation`, else the trailing
      * lambda, else the last positional lambda. Null when [call] is not remembering or its calculation cannot be read
-     * (a function value, an empty lambda): the value is then opaque. Shared by `DsTokenUse` and `DsRawValue`.
+     * (a function value, an empty lambda, one that [returnsEarly]): the value is then opaque. Shared by `DsTokenUse` and `DsRawValue`.
      */
     fun rememberedResult(call: KtCallExpression?): KtExpression? {
         if (call == null || !isRemembering(call)) return null
@@ -263,7 +267,37 @@ internal class Names(file: KtFile) {
                 ?: arguments.lastOrNull { it.getArgumentName() == null && lambdaIn(it.getArgumentExpression()) != null }
                     ?.let { lambdaIn(it.getArgumentExpression()) }
         }
-        return lambda?.bodyExpression?.statements?.lastOrNull()
+        return lambda?.let(::onlyResult)
+    }
+
+    /** The last expression of [lambda], when that is the only value it can give; null when it [returnsEarly]. */
+    fun onlyResult(lambda: KtLambdaExpression): KtExpression? =
+        if (returnsEarly(lambda)) null else lambda.bodyExpression?.statements?.lastOrNull()
+
+    /** True when a labelled return (`return@with 24.toDp()`) gives [lambda] another value than its last expression. */
+    private fun returnsEarly(lambda: KtLambdaExpression): Boolean = lambda in earlyReturns
+
+    private val earlyReturns: Set<KtLambdaExpression> by lazy {
+        val found = HashSet<KtLambdaExpression>()
+        forEachCodeElement(file) { element ->
+            val label = (element as? KtReturnExpression)?.getLabelName() ?: return@forEachCodeElement
+            generateSequence(element.parent) { it.parent }.filterIsInstance<KtLambdaExpression>()
+                .firstOrNull { label in labelsOf(it) }?.let(found::add)
+        }
+        found
+    }
+
+    /** The labels a lambda answers to: its own (`here@{ … }`) and the name of the function it is passed to. */
+    fun labelsOf(lambda: KtLambdaExpression): Set<String> {
+        val labels = HashSet<String>()
+        var wrapped: PsiElement = lambda
+        while (wrapped.parent is KtParenthesizedExpression || wrapped.parent is KtLabeledExpression) {
+            wrapped = wrapped.parent
+            (wrapped as? KtLabeledExpression)?.getLabelName()?.let(labels::add)
+        }
+        val owner = (wrapped.parent as? KtValueArgument)?.parent
+        calleeName((if (owner is KtValueArgumentList) owner.parent else owner) as? KtCallExpression)?.let(labels::add)
+        return labels
     }
 
     private fun lambdaIn(expression: KtExpression?): KtLambdaExpression? {

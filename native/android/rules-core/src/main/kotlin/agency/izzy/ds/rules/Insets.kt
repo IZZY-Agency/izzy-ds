@@ -51,15 +51,16 @@ internal class Insets(private val names: Names, private val declarations: () -> 
 
     /**
      * The result of `with(density) { … }` or `density.run { … }` when it is an inset read or a sum that holds one:
-     * pixels become a `Dp` only inside a `Density`. Null for any other call, which stays opaque.
+     * pixels become a `Dp` only inside a `Density`. Null for any other call, which stays opaque: a function of the
+     * project under one of these names, other arguments, or a lambda that can return another value early.
      */
     fun densityResult(call: KtCallExpression): KtExpression? {
         val callee = names.callee(call) ?: return null
-        val scoped = if (isMemberCall(call)) callee.names(KOTLIN, RUN) else callee.names(KOTLIN, WITH)
-        if (!scoped) return null
-        val lambda = call.valueArguments.lastOrNull()?.getArgumentExpression() as? KtLambdaExpression
-        val result = lambda?.bodyExpression?.statements?.lastOrNull() ?: return null
-        return result.takeIf(::sumHoldsRead)
+        val member = isMemberCall(call)
+        if (!callee.names(KOTLIN, if (member) RUN else WITH) || declarations()[calleeName(call)] != null) return null
+        if (call.valueArguments.size != (if (member) 1 else 2)) return null
+        val lambda = call.valueArguments.last().getArgumentExpression() as? KtLambdaExpression ?: return null
+        return names.onlyResult(lambda)?.takeIf(::sumHoldsRead)
     }
 
     private fun sumHoldsRead(sum: KtExpression): Boolean {
