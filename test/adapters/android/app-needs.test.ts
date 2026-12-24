@@ -1,6 +1,6 @@
 // What an app needs for the kit's right-to-left renders (issue #170) and the generated Material theme (issue #161), read
 // without a build. Every project is the Compose example, or a copy of a fixture app edited by the test: test input.
-import { readdirSync, rmSync } from 'node:fs';
+import { chmodSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { androidSetupNotes, material3Note } from '../../../src/adapters/android/app-needs.js';
@@ -320,6 +320,109 @@ describe('where the module itself cannot be read', () => {
 
   it('options the check itself refuses give no second line', async () => {
     expect(await notes(copyFixture(), { nonsense: true })).toEqual([]);
+  });
+});
+
+describe('a file that cannot be read costs its own note only (review)', () => {
+  const nextOf = async (root: string) => (await androidInstallSteps(context(root), KIT_DIR)).flatMap((s) => (s.kind === 'set-platform-config' ? (s.next ?? []) : []));
+  const unreadable: [string, (r: string, file: string) => void, RegExp][] = [
+    ['a folder in its place', (r, file) => { rmSync(path.join(r, file)); mkdirSync(path.join(r, file)); }, /is a directory/],
+    ['no permission to read it', (r, file) => chmodSync(path.join(r, file), 0o000), /EACCES/],
+  ];
+
+  it.skipIf(process.getuid?.() === 0).each(unreadable)('the main manifest, %s: doctor and the install say so, and the Material 3 note is still made', async (_n, change, why) => {
+    const root = copyFixture();
+    edit(root, BUILD, (t) => t.replace(M3, ''));
+    change(root, MANIFEST);
+    const next = await nextOf(root);
+    edit(root, BUILD, wired);
+    const said = await notes(root);
+    expect(said.map((n) => n.status)).toEqual(['info', 'info']);
+    expect(said[0]!.message).toContain(`${MANIFEST} could not be read (`);
+    expect(said[0]!.message).toMatch(why);
+    expect(said[0]!.message).not.toContain(root);
+    expect(said[1]!.message).toContain('no direct declaration');
+    expect(next).toEqual(expect.arrayContaining(said.map((n) => n.message)));
+  });
+
+  it.skipIf(process.getuid?.() === 0).each(unreadable)('the catalog, %s: the Material 3 note says so, and the right-to-left note is not touched', async (_n, change, why) => {
+    const root = copyFixture();
+    withRtl(root);
+    edit(root, BUILD, wired);
+    change(root, 'android/gradle/libs.versions.toml');
+    const said = await notes(root);
+    expect(said.map((n) => n.status)).toEqual(['info']);
+    expect(said[0]!.message).toMatch(/^could not tell whether :app has Material 3 .*android\/gradle\/libs\.versions\.toml could not be read \(/);
+    expect(said[0]!.message).toMatch(why);
+    expect(said[0]!.message).not.toContain(root);
+  });
+
+  it('a hint that fails in a way nobody foresaw never costs the install its plan', async () => {
+    const root = copyFixture();
+    const real = ProjectFiles.prototype.list;
+    let asked = 0; // the install's own scan lists this folder twice first
+    vi.spyOn(ProjectFiles.prototype, 'list').mockImplementation(function (this: ProjectFiles, rel) {
+      if (rel === 'android/app/src' && ++asked === 3) throw new Error('test input: unforeseen');
+      return real.call(this, rel);
+    });
+    try {
+      const steps = await androidInstallSteps(context(root, {}, androidProjectConfig({ ...OPTIONS, variant: 'freeStagingDebug' })), KIT_DIR);
+      const next = steps.flatMap((s) => (s.kind === 'set-platform-config' ? (s.next ?? []) : []));
+      expect(next).toContainEqual('could not tell whether :app mirrors its layout right to left (android:supportsRtl): test input: unforeseen.');
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+});
+
+describe('a folder reached through a link is never looked into (review)', () => {
+  // an app outside the checkout, with `builds` as its build files
+  const outside = (builds: string[]): string => {
+    const dir = path.join(copyFixture(), 'android');
+    rmSync(path.join(dir, 'app/build.gradle.kts'));
+    for (const b of builds) write(dir, `app/${b}`, 'plugins { }\n');
+    return dir;
+  };
+  const linked = (rel: string, target: string): string => {
+    const root = copyFixture();
+    rmSync(path.join(root, rel), { recursive: true });
+    link(root, rel, target);
+    return root;
+  };
+
+  it.each([['the module', 'android/app', 'app'], ['the Gradle root', 'android', '']])('%s: one info that names the link, the same whatever the target holds', async (_n, rel, sub) => {
+    const said: string[] = [];
+    const list = vi.spyOn(ProjectFiles.prototype, 'list');
+    for (const builds of [[], ['build.gradle.kts'], ['build.gradle', 'build.gradle.kts']]) {
+      const root = linked(rel, path.join(outside(builds), sub));
+      const n = await notes(root);
+      expect(n.map((x) => x.status)).toEqual(['info']);
+      said.push(n[0]!.message);
+    }
+    expect(list).not.toHaveBeenCalled();
+    list.mockRestore();
+    expect(said[0]).toContain(`${rel} is a link`);
+    expect(new Set(said).size).toBe(1);
+  });
+
+  it("the module's src, for a variant of several flavours: its folders are not listed", async () => {
+    const target = path.join(outside([]), 'app/src');
+    write(target, 'free/AndroidManifest.xml', debugManifest('android:supportsRtl="false"'));
+    const list = vi.spyOn(ProjectFiles.prototype, 'list');
+    const said = await rtl(linked('android/app/src', target), { ...OPTIONS, variant: 'freeStagingDebug' });
+    expect(list).not.toHaveBeenCalled();
+    list.mockRestore();
+    expect(said.map((n) => n.status)).toEqual(['info']);
+    expect(said[0]!.message).toContain('android/app/src is a link');
+    expect(said[0]!.message).not.toContain('src/free');
+  });
+
+  it('a module path that climbs out of the repository is not followed', async () => {
+    const root = copyFixture();
+    edit(root, 'android/settings.gradle.kts', (t) => t.replace('":app"', '":..:..:elsewhere"'));
+    const said = await notes(root, { ...OPTIONS, module: ':..:..:elsewhere' });
+    expect(said.map((n) => n.status)).toEqual(['info']);
+    expect(said[0]!.message).toContain('is not a folder of the repository');
   });
 });
 

@@ -12,7 +12,7 @@ import { ConfigError, type Config } from '../../core/config.js';
 import { androidOptionsFrom } from './options.js';
 import { accessorOf, moduleOf, parseCatalog, versionOf, type Catalog, type CatalogEntry } from './install-catalog.js';
 import { composeBoms, coordsOf } from './install-gradle.js';
-import { AndroidInstallError, ProjectFiles } from './install-io.js';
+import { AndroidInstallError, ProjectFiles, refuseLinks } from './install-io.js';
 import { KIT_ID, libsUnreadable, scanTokens, SETTINGS_NAMES, settingsMembership, type CatalogRef } from './install-project.js';
 import { blocksNamed, closeOf, dialectOf, GradleScriptError, lexGradle, mentions, statementsOf, type Token } from './gradle-script.js';
 import { isRepoPath } from '../../core/safe-fs.js';
@@ -112,9 +112,16 @@ export async function rtlNote(files: ProjectFiles, app: AppModule): Promise<Setu
   // a variant of several flavours ('freeStagingDebug'): its name does not tell its flavours, so a folder whose name is in
   // it may be one, ranked between the build type's and the main one in an order only the build file gives
   const certain = [...new Set(flavors === '' ? [variant, 'main'] : [variant, 'debug', flavors, 'main'])];
-  const maybe = /[A-Z]/.test(flavors)
-    ? (await files.list(join(moduleDir, 'src'))).filter((e) => e.dir && !certain.includes(e.name) && flavors.toLowerCase().includes(e.name.toLowerCase())).map((e) => e.name)
-    : [];
+  const src = join(moduleDir, 'src');
+  let maybe: string[] = [];
+  if (/[A-Z]/.test(flavors)) {
+    try {
+      await refuseLinks(files.root, src); // a listing follows a link, so it is refused before it
+    } catch (err) {
+      return unsure(`the folders of ${src} could not be read (${whyUnread(files, err)})`);
+    }
+    maybe = (await files.list(src)).filter((e) => e.dir && !certain.includes(e.name) && flavors.toLowerCase().includes(e.name.toLowerCase())).map((e) => e.name);
+  }
   const said: (Declared & { certain: boolean })[] = []; // highest rank first
   const doubts: string[] = [];
   for (const set of [...certain.slice(0, -1), ...maybe, 'main']) {
@@ -123,7 +130,6 @@ export async function rtlNote(files: ProjectFiles, app: AppModule): Promise<Setu
     try {
       text = await files.text(file);
     } catch (err) {
-      if (!(err instanceof AndroidInstallError)) throw err;
       doubts.push(`${file} could not be read (${whyUnread(files, err)})`);
       continue;
     }
@@ -270,9 +276,21 @@ export function material3Note(app: AppModule): SetupNote | null {
 
 // ---------------------------------------------------------------------------------------------------------------------
 
-/** Both notes, in the order they are printed. */
+/** Both notes, in the order they are printed. One that can't be made says so: it costs neither the other nor an install. */
 export async function appNeeds(files: ProjectFiles, app: AppModule): Promise<SetupNote[]> {
-  return [await rtlNote(files, app), material3Note(app)].filter((n) => n !== null);
+  const out: SetupNote[] = [];
+  for (const [what, make] of [
+    [`mirrors its layout right to left (android:${ATTR})`, () => rtlNote(files, app)],
+    [`has Material 3 (${M3})`, () => material3Note(app)],
+  ] as const) {
+    try {
+      const note = await make();
+      if (note !== null) out.push(note);
+    } catch (err) {
+      out.push(info(`could not tell whether ${app.module} ${what}: ${whyUnread(files, err)}.`));
+    }
+  }
+  return out;
 }
 
 // The one of `names` that `dir` holds, with its text; or why there is not exactly one that can be read. Every candidate is
