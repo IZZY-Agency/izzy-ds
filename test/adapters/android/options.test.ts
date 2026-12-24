@@ -33,7 +33,7 @@ describe('android options', () => {
       spGroups: ['font', 'letter-spacing'],
     });
     expect(androidOptionsSchema.parse({})).toEqual({
-      gradleRoot: '.', module: ':app', variant: 'debug', composeRules: false, composeLints: false, a11yFailOn: 'warning',
+      gradleRoot: '.', module: ':app', variant: 'debug', composeRules: false, composeLints: false, a11yFailOn: 'warning', gradleCache: 'basic',
       timeouts: { detektSeconds: 120, gradleMinutes: 45 },
     });
   });
@@ -58,6 +58,17 @@ describe('android options', () => {
     expect(fieldOf(opt({ outputDir: 'x' }))).toBe('platforms.android.options.outputDir');
     expect(fieldOf(opt({ colorScheme: 'auto' }))).toBe('platforms.android.options.colorScheme');
     expect(fieldOf(opt({ timeouts: { detektSeconds: 0 } }))).toBe('platforms.android.options.timeouts.detektSeconds');
+  });
+
+  it('gradleCache is basic or enhanced; any other value is refused with the two named', () => {
+    const cache = (gradleCache: unknown) => androidOptionsFrom(config({ options: { gradleCache } })).gradleCache;
+    expect(cache('basic')).toBe('basic');
+    expect(cache('enhanced')).toBe('enhanced');
+    // `external` is a value of the action's own that turns its cache off: not one of the option's
+    for (const other of ['external', 'Basic', '', true, null]) {
+      expect(fieldOf(() => cache(other)), String(other)).toBe('platforms.android.options.gradleCache');
+      expect(() => cache(other), String(other)).toThrow(/"basic".*"enhanced"/);
+    }
   });
 
   it('accepts a complete explicit map and valid package names', () => {
