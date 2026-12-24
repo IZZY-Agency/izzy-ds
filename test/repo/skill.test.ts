@@ -399,6 +399,8 @@ describe('the skill folder', () => {
     expect(tier.options).toContain(start![3]);
     expect(text).toContain(`(the default, \`${tier.default}\`, is what a pull request renders)`);
     expect(text).toMatch(/once the workflow is on the repository's default branch/);
+    // GitHub runs the workflow file of the branch the run is started for (review 1 of #201)
+    expect(text).toMatch(/runs the workflow file of the branch you name[^.]*: [^.]*bring it into a branch that was cut before/);
     expect(text).not.toMatch(/come from the first run on `main`/);
     expect(step.some((s) => s.with?.['cache-provider'] === 'basic')).toBe(true);
     expect(text).toMatch(/`cache-provider: basic`[^.]*\. The action's other cache, `enhanced`, its own default, [^.]*under Gradle's terms of use: `basic` is the default here so that /);
