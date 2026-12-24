@@ -274,6 +274,12 @@ describe('Material 3 (issue #161)', () => {
     expect(said[0]!.message).toMatch(/line \d+ asks for one artifact of it/);
   });
 
+  it('so does an artifact block in Groovy, with no parentheses', async () => {
+    const root = without(GROOVY_FIXTURE);
+    edit(root, 'android/app/build.gradle', (t) => t.replace('dependencies {\n', "dependencies {\n    implementation 'androidx.compose.material3:material3:1.4.0', { artifact { type = 'pom' } }\n"));
+    expect((await m3(root))[0]?.message).toMatch(/line \d+ asks for one artifact of it/);
+  });
+
   it('a commented-out line, a constraint and a test dependency are not Material 3 for the app', async () => {
     for (const line of [
       '// implementation("androidx.compose.material3:material3")',

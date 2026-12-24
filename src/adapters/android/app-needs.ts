@@ -237,7 +237,7 @@ function m3In({ moduleTokens: tokens, libs }: AppModule): { direct: boolean; els
       if (typeof on !== 'string' || TESTS.test(on)) continue;
       const found = [hasM3ByName(args), ...args.map((x) => hasM3(x, libs?.catalog ?? null))].filter((h) => h !== null);
       if (found.length === 0) continue;
-      if (!found.includes('library') || tokens.slice(end, b + 1).some((t) => isIdent(t, 'artifact'))) elsewhere.push(`line ${head.line} asks for one artifact of it, which may not be the library`);
+      if (!found.includes('library') || tokens.slice(a, b + 1).some((t, i) => isIdent(t, 'artifact') && tokens[a + i + 1]?.text === '{')) elsewhere.push(`line ${head.line} asks for one artifact of it, which may not be the library`);
       else if (on === 'implementation' || on === 'api') direct = true;
       else elsewhere.push(`it is on ${on} (line ${head.line})`);
     }
