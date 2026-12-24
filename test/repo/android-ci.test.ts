@@ -460,7 +460,10 @@ describe("ci.yml's android-example job", () => {
 
   it("sets up what the installed workflow sets up, by the same pins, before any command", () => {
     // but for the cache: this repository's own, not the one of the installed workflow's setup-gradle
-    expect(uses(example).filter((u) => !OURS.includes(u))).toEqual(uses(installed));
+    expect(uses(example).filter((u) => !OURS.includes(u))).toEqual(uses(installed).filter((u) => u !== ANDROID_ACTION_PINS.cache.uses));
+    // the installed one's cache step and this repository's restore and save are one action repository, at one commit
+    expect(uses(installed)).toContain(ANDROID_ACTION_PINS.cache.uses);
+    for (const ours of [RESTORE, SAVE]) expect(ours.split('@')[1]).toBe(ANDROID_ACTION_PINS.cache.uses.split('@')[1]);
     expect(steps.slice(0, 5).every((s) => s.run === undefined)).toBe(true);
     for (const pin of [ACTION_PINS.checkout.uses, ANDROID_ACTION_PINS.setupJava.uses]) {
       expect(withOf(example, pin), pin).toEqual(withOf(installed, pin));
