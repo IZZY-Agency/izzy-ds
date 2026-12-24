@@ -49,8 +49,6 @@ class TokenUseShapesTest {
                     close()
                 }) {}
                 Box(Modifier.clip(androidx.compose.foundation.shape.GenericShape { size, _ -> addOval(size.toRect()) }))
-                val ticket = GenericShape(::drawTicket)
-                Card(shape = ticket) {}
             }
         """
 
@@ -116,5 +114,23 @@ class TokenUseShapesTest {
             listOf("AbsoluteRoundedCornerShape(DsRadius.control)", "GenericShape { size, _ -> addOval(size.toRect()) }"),
             flagged(code),
         )
+    }
+
+    @Test
+    fun `a GenericShape is Compose's only in its builder form and with no declaration of that name in the file`() {
+        // test input
+        val declared = """
+            fun GenericShape(percent: Int): Shape = shapeFor(percent)
+            @Composable fun A() { Card(shape = GenericShape(50)) {} }
+        """
+        val shadowed = """
+            fun GenericShape(draw: () -> Unit): Shape = brandShape()
+            @Composable fun A() { Card(shape = GenericShape { }) {} }
+        """
+        val passed = "@Composable fun A() { Card(shape = GenericShape(50)) {}; Card(shape = GenericShape(::drawTicket)) {} }"
+
+        assertEquals(listOf("GenericShape(50)"), flagged(declared))
+        assertEquals(listOf("GenericShape { }"), flagged(shadowed))
+        assertEquals(listOf("GenericShape(50)", "GenericShape(::drawTicket)"), flagged(passed))
     }
 }

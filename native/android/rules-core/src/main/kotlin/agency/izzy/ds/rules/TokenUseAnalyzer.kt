@@ -371,9 +371,17 @@ private class TokenJudge(private val file: KtFile, settings: TokenSettings) {
             return call.valueArguments.map { it.getArgumentExpression() to it.getArgumentName()?.asName?.asString() }
         }
         if (isGradient(callee)) return gradientColors(call)
-        if (isTopLevel(callee, GENERIC_SHAPE)) return emptyList()
+        if (isShapeBuilder(call, callee)) return emptyList()
         return if (spacing) insets.densityResult(call)?.let { listOf(it to null) } else null
     }
+
+    /**
+     * `GenericShape { … }`, Compose's builder form: its one argument is the trailing lambda, and no declaration of the
+     * file takes the name.
+     */
+    private fun isShapeBuilder(call: KtCallExpression, callee: Callee): Boolean =
+        isTopLevel(callee, GENERIC_SHAPE) && call.valueArguments.size == 1 && call.lambdaArguments.size == 1 &&
+            declarations[calleeName(call)] == null
 
     private fun isGradient(callee: Callee): Boolean =
         callee.simpleName in BRUSH_GRADIENTS && callee.isMemberOf(BRUSH_OWNER.first, BRUSH_OWNER.second, callee.simpleName)
