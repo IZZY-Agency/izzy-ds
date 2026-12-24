@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import type { MeasuredText, RenderUnitResult, TextContrast } from '../../../src/adapters/android/render-results.js';
-import { LARGE_BOLD_SP, LARGE_SP, judgeTextContrast, measuredEveryText, neededRatio } from '../../../src/adapters/android/text-contrast.js';
+import type { AtfResult, MeasuredText, RenderUnitResult, TextContrast } from '../../../src/adapters/android/render-results.js';
+import { LARGE_BOLD_SP, LARGE_SP, judgeTextContrast, measuredEstimates, neededRatio } from '../../../src/adapters/android/text-contrast.js';
 import { THRESHOLDS } from '../../../src/tokens/contrast.js';
 
 // test inputs: made-up measurements of a made-up unit
@@ -19,7 +19,7 @@ const UNIT = {
 } as const;
 const CLI = 'npx izzy-ds@9.9.9';
 const judge = (c: TextContrast | null | undefined, level: 'AA' | 'AAA' = 'AA') => judgeTextContrast(result(c), UNIT, level, CLI);
-const texts = (...t: Partial<MeasuredText>[]): TextContrast => ({ texts: t.map((o) => ({ ...TEXT, ...o })), notVerified: [], strayPixels: 0 });
+const texts = (...t: Partial<MeasuredText>[]): TextContrast => ({ texts: t.map((o) => ({ ...TEXT, ...o })), notVerified: [], strayPixels: 0, elements: [], behindDim: 0, problem: null });
 const not = (reason: string, detail: string, text = 'Hello', element = 'text at 1,2 (3x4 px)') => ({ text, element, window: 1, reason, detail });
 
 describe('neededRatio: WCAG large text by the declared size', () => {
@@ -127,16 +127,50 @@ describe('judgeTextContrast', () => {
     expect(u.advice).toMatch(/an emoji has colours of its own.*; a made-up reason: "Hello".*check it by eye/);
   });
 
-  it('a measurement that did not happen names no empty text', () => {
-    const u = judge({ texts: [], notVerified: [not('not-drawn', 'java.lang.IllegalStateException: test input', '', 'none')], strayPixels: 0 });
-    expect(u.outcome).toBe('pass');
-    expect(u.advice).toBe('the contrast of this unit\'s text is not verified: java.lang.IllegalStateException: test input (check it by eye)');
-    expect(u.detail).toBe('no text measured');
+  it('a measurement that was not completed is an error, whatever stands beside it', () => {
+    const u = judge({ ...texts({ ratio: 2 }), problem: 'there is no capture to compare the measurement with' });
+    expect(u).toMatchObject({ outcome: 'error', findings: [] });
+    expect(u.detail).toBe('Button/default at izzy.light.ltr.default.en: the measurement of the text was not completed, so no text of this unit is verified: there is no capture to compare the measurement with');
+  });
+
+  it('a unit too large to measure is not run, with the reason', () => {
+    const u = judge({ ...texts(), notVerified: [not('too-large', 'the screen is 9000x9000 pixels, and at most 16000000 are measured', '', 'none')] });
+    expect(u).toMatchObject({ outcome: 'not-run', findings: [], detail: 'text contrast is not verified: the screen is 9000x9000 pixels, and at most 16000000 are measured' });
+  });
+
+  it('drawing whose words the kit cannot see is told apart from the texts it knows', () => {
+    const recording = 'a recorded picture is drawn, and text in it can\'t be seen';
+    const u = judge({ ...texts({ ratio: 9 }), notVerified: [not('recording', recording, '')] });
+    expect(u).toMatchObject({ outcome: 'pass', advice: `text in this unit may not be verified: ${recording}: text at 1,2 (3x4 px) (check it by eye)` });
+    expect(judge({ ...texts({ ratio: 9 }), notVerified: [not('recording', recording, ''), not('shadow', 'the text has a shadow')] }).advice).toBe(
+      `the contrast of 1 text is not verified, and more text may not be: ${recording}: text at 1,2 (3x4 px) (check it by eye); the text has a shadow: "Hello" in text at 1,2 (3x4 px) (check it by eye)`,
+    );
+  });
+
+  it('text under a window that dims it is counted once, and not judged', () => {
+    const u = judge({ ...texts({ ratio: 9 }), behindDim: 7 });
+    expect(u).toMatchObject({ outcome: 'pass', advice: '7 texts under a window that dims them are not judged: what lies behind a modal window cannot be used (WCAG 1.4.3)' });
+    expect(judge({ ...texts(), behindDim: 1 })).toMatchObject({ detail: 'no text measured', advice: expect.stringContaining('1 text under a window that dims it is not judged') });
+  });
+
+  it('a size just under a limit is not large, and does not print as the limit', () => {
+    const u = judge(texts({ sizeSp: 23.996, ratio: 3.54 }));
+    expect(u.findings[0]!.message).toContain('text of 23.99 sp needs 4.5:1');
+    expect(judge(texts({ sizeSp: 18.499, bold: true, ratio: 3.54 })).findings[0]!.message).toContain('text of 18.49 sp needs 4.5:1');
+  });
+
+  // copying each group's list for every record made this quadratic: seconds, before the five examples were printed
+  it('many records of one reason, or at one place, take no long time', () => {
+    const many = Array.from({ length: 100_000 }, (_, i) => not('shadow', 'the text has a shadow', `t${i % 50}`));
+    const from = performance.now();
+    expect(judge({ ...texts(), notVerified: many }).advice).toContain('and 99995 more');
+    expect(judge(texts(...Array.from({ length: 100_000 }, () => ({ ratio: 2 })))).findings).toHaveLength(1);
+    expect(performance.now() - from).toBeLessThan(2_000);
   });
 
   it('many texts of one reason are counted after the fifth, and a long text is cut', () => {
     const many = Array.from({ length: 8 }, (_, i) => not('shadow', 'the text has a shadow', `t${i}`));
-    const u = judge({ texts: [], notVerified: many, strayPixels: 0 });
+    const u = judge({ ...texts(), notVerified: many });
     expect(u.advice).toContain('"t4" in text at 1,2 (3x4 px) and 3 more');
     expect(u.advice).not.toContain('"t5"');
     expect(judge(texts({ text: 'x'.repeat(200) })).findings[0]!.message).toContain(`"${'x'.repeat(59)}…"`);
@@ -156,23 +190,49 @@ describe('judgeTextContrast', () => {
   });
 });
 
-describe('measuredEveryText: when the measurement stands in for the estimate', () => {
-  const emoji = not('emoji', 'an emoji has colours of its own and is not judged', TEXT.text, TEXT.element);
-  it('every text measured, or none drawn, inactive ones included', () => {
-    expect(measuredEveryText(texts({}, { inactive: true }))).toBe(true);
-    expect(measuredEveryText(texts())).toBe(true);
+describe("measuredEstimates: the estimates of ATF whose own text the kit measured", () => {
+  const low = (elementText: string | null | undefined, over: Partial<AtfResult> = {}): AtfResult => ({
+    check: 'TextContrastCheck', type: 'WARNING', id: 11, element: 'class:android.widget.TextView#7', elementOrAncestorNotEnabled: false,
+    elementAgainstScrollableEdge: false, elementFullSize: null, message: 'test input', ...(elementText === undefined ? {} : { elementText }), ...over,
   });
-  it('not with a missing, null or stray measurement, nor with a text that is not verified', () => {
-    expect(measuredEveryText(undefined)).toBe(false);
-    expect(measuredEveryText(null)).toBe(false);
-    expect(measuredEveryText({ ...texts({}), strayPixels: 1 })).toBe(false);
-    expect(measuredEveryText({ ...texts({}), notVerified: [not('shadow', 'the text has a shadow')] })).toBe(false);
+  const said = (...elements: TextContrast['elements']): TextContrast => ({ ...texts({}), elements });
+  const FILTERS = said({ text: 'Filters', count: 1, measured: 1 });
+  const among = (c: TextContrast | null | undefined, ...results: AtfResult[]) => [...measuredEstimates(c, results)].map((r) => results.indexOf(r));
+
+  it('only where that text was measured, not where another one of the unit was', () => {
+    expect(among(FILTERS, low('Filters'))).toEqual([0]);
+    expect(among(FILTERS, low('Filters'), low('Sort', { element: 'b' }))).toEqual([0]);
+    expect(among(said(), low('Filters'))).toEqual([]);
   });
-  it('an emoji beside measured letters does not count against it; an emoji alone does', () => {
-    expect(measuredEveryText({ ...texts({}), notVerified: [emoji] })).toBe(true);
-    expect(measuredEveryText({ ...texts(), notVerified: [emoji] })).toBe(false);
-    // letters measured in another element or window are another piece's
-    expect(measuredEveryText({ ...texts({ element: 'elsewhere' }), notVerified: [emoji] })).toBe(false);
-    expect(measuredEveryText({ ...texts({ window: 2 }), notVerified: [emoji] })).toBe(false);
+
+  it('several texts of the same words must all be measured', () => {
+    expect(among(said({ text: 'Filters', count: 2, measured: 1 }), low('Filters'))).toEqual([]);
+    expect(among(said({ text: 'Filters', count: 2, measured: 2 }), low('Filters'), low('Filters', { element: 'b' }))).toEqual([0, 1]);
+    // the emulator shows more of them than the kit measured: which one is which is not known
+    expect(among(FILTERS, low('Filters'), low('Filters', { element: 'b' }))).toEqual([]);
+    expect(among(FILTERS, low('Filters'), low('Filters', { id: 12 }))).toEqual([0, 1]); // two results of one element
+    expect(among(said({ text: 'Two  lines', count: 1, measured: 1 }, { text: 'Two\nlines', count: 1, measured: 0 }), low('Two lines'))).toEqual([]);
+  });
+
+  it('white space is one space, and nothing else is overlooked', () => {
+    expect(among(said({ text: ' Pay\n now ', count: 1, measured: 1 }), low('Pay now'))).toEqual([0]);
+    expect(among(FILTERS, low('filters'))).toEqual([]);
+    expect(among(FILTERS, low('Filters\u2026'))).toEqual([]);
+  });
+
+  it('no text, an older kit, and a text that was cut match nothing', () => {
+    const long = 'x'.repeat(201);
+    expect(among(said({ text: long, count: 1, measured: 1 }), low(long))).toEqual([]);
+    expect(among(said({ text: 'x'.repeat(200), count: 1, measured: 1 }), low('x'.repeat(200)))).toEqual([0]);
+    expect(among(FILTERS, low(null), low(undefined), low(' '))).toEqual([]);
+  });
+
+  it('nothing where the measurement is missing, was not completed, or may have missed text', () => {
+    for (const c of [undefined, null, { ...FILTERS, strayPixels: 1 }, { ...FILTERS, problem: 'test input' }, { ...FILTERS, notVerified: [not('recording', 'test input', '')] }]) expect(among(c, low('Filters'))).toEqual([]);
+    expect(among({ ...FILTERS, notVerified: [not('shadow', 'test input')] }, low('Filters'))).toEqual([0]); // another text of known words
+  });
+
+  it("only ATF's estimate: no error, other check, or inactive control", () => {
+    expect(among(FILTERS, low('Filters', { type: 'ERROR' }), low('Filters', { id: 9 }), low('Filters', { check: 'ImageContrastCheck' }), low('Filters', { elementOrAncestorNotEnabled: true }))).toEqual([]);
   });
 });

@@ -5,7 +5,8 @@ import { withHint } from '../../check/hints.js';
 import type { CheckUnitResult, Finding, RenderConfig } from '../../core/types.js';
 import { THRESHOLDS, floor2 } from '../../tokens/contrast.js';
 import { exceptableText, TEXT_CONTRAST_RULE, type Exceptable } from './exception-rules.js';
-import type { MeasuredText, RenderUnitResult, TextContrast } from './render-results.js';
+import { estimatedLow } from './atf-not-run.js';
+import { MAX_TEXT, type AtfResult, type MeasuredText, type RenderUnitResult, type TextContrast } from './render-results.js';
 
 /**
  * WCAG 2.2, "large scale (text)": "with at least 18 point or 14 point bold", which Understanding 1.4.3 gives as
@@ -50,11 +51,14 @@ const quoted = (s: string): string => {
 };
 const count = (n: number, what: string): string => `${n} ${what}${n === 1 ? '' : 's'}`;
 
+/** A size as it is printed: cut after two decimals, so that one just under a limit does not read as the limit. */
+const sp = (t: MeasuredText): string => `${Number(floor2(t.sizeSp, Infinity))} sp`;
+
 function sizeWords(t: MeasuredText): string {
-  if (isLarge(t)) return `large text of ${t.sizeSp} sp${t.sizeSp < LARGE_SP ? ' bold' : ''}`;
+  if (isLarge(t)) return `large text of ${sp(t)}${t.sizeSp < LARGE_SP ? ' bold' : ''}`;
   // the weight is named only where it would decide
   const unknown = !t.weightKnown && t.sizeSp >= LARGE_BOLD_SP ? ' (its weight could not be read, so it counts as regular)' : '';
-  return `text of ${t.sizeSp} sp${unknown}`;
+  return `text of ${sp(t)}${unknown}`;
 }
 
 /** A text's element as it is printed: one of another window than the preview's own says so, as ATF's elements do. */
@@ -77,7 +81,11 @@ function oneName(texts: readonly MeasuredText[], cli: string): Exceptable {
 /** One finding per place: a text drawn twice there (an outline) is one, as two findings of one element are an error. */
 function findingsOf(weak: readonly MeasuredText[], u: ContrastUnit, level: ContrastLevel, cli: string): Finding[] {
   const places = new Map<string, MeasuredText[]>();
-  for (const t of weak) places.set(placeOf(t), [...(places.get(placeOf(t)) ?? []), t]);
+  for (const t of weak) {
+    const there = places.get(placeOf(t));
+    if (there === undefined) places.set(placeOf(t), [t]);
+    else there.push(t);
+  }
   return [...places].map(([element, texts]) => ({
     rule: TEXT_CONTRAST_RULE,
     scope: 'android',
@@ -93,32 +101,45 @@ const WHAT_TO_DO: ReadonlyMap<string, string> = new Map([
 ]);
 const BY_EYE = 'check it by eye';
 
+/** The reason the kit gives a unit whose drawing is above its budget: then nothing of it was measured. */
+const TOO_LARGE = 'too-large';
+
+type Unverified = TextContrast['notVerified'][number];
+/** Whether the words of [t] are not known: something was drawn that may hold any text. */
+const isUnseen = (t: Unverified): boolean => t.text === '';
+
 /** What was not verified, as one sentence: by reason, which texts, and what to do about them. */
-function notVerifiedAdvice(notVerified: TextContrast['notVerified']): { advice?: string } {
-  if (notVerified.length === 0) return {};
-  const groups = new Map<string, TextContrast['notVerified']>();
+function notVerifiedAdvice(notVerified: readonly Unverified[]): string | null {
+  if (notVerified.length === 0) return null;
+  // of each reason how many, and the first few as examples: a result can hold thousands
+  const groups = new Map<string, { of: Unverified; n: number; examples: string[] }>();
+  let known = 0;
   for (const t of notVerified) {
+    if (!isUnseen(t)) known += 1;
     const k = JSON.stringify([t.reason, t.detail]);
-    groups.set(k, [...(groups.get(k) ?? []), t]);
+    let group = groups.get(k);
+    if (group === undefined) groups.set(k, (group = { of: t, n: 0, examples: [] }));
+    group.n += 1;
+    if (group.examples.length < MAX_LISTED) group.examples.push(isUnseen(t) ? placeOf(t) : `${quoted(t.text)} in ${placeOf(t)}`);
   }
-  const parts = [...groups.values()].map((texts) => {
-    const { reason, detail } = texts[0]!;
-    const named = texts.filter((t) => t.text !== ''); // a measurement that threw has no text to name
-    const more = named.length > MAX_LISTED ? ` and ${named.length - MAX_LISTED} more` : '';
-    const list = named.slice(0, MAX_LISTED).map((t) => `${quoted(t.text)} in ${placeOf(t)}`).join(', ');
-    return `${detail}${list === '' ? '' : `: ${list}${more}`} (${WHAT_TO_DO.get(reason) ?? BY_EYE})`;
+  const parts = [...groups.values()].map(({ of, n, examples }) => {
+    const more = n > examples.length ? ` and ${n - examples.length} more` : '';
+    return `${of.detail}: ${examples.join(', ')}${more} (${WHAT_TO_DO.get(of.reason) ?? BY_EYE})`;
   });
-  const whole = notVerified.some((t) => t.text === '');
-  const what = whole ? "this unit's text" : count(notVerified.length, 'text');
-  return { advice: `the contrast of ${what} is not verified: ${parts.join('; ')}` };
+  const what = known === 0 ? 'text in this unit may not be verified' : `the contrast of ${count(known, 'text')} is not verified${known < notVerified.length ? ', and more text may not be' : ''}`;
+  return `${what}: ${parts.join('; ')}`;
 }
+
+/** What was left out under a window that dims the screen, a dialog's or a sheet's scrim: said once, however many they are. */
+const behindDimAdvice = (n: number): string | null =>
+  n === 0 ? null : `${count(n, 'text')} under a window that dims ${n === 1 ? 'it is' : 'them are'} not judged: what lies behind a modal window cannot be used (WCAG 1.4.3)`;
 
 function summary(active: readonly MeasuredText[], inactive: number, c: TextContrast, level: ContrastLevel): string {
   const parts: string[] = [];
   if (active.length > 0) {
     const lowest = active.reduce((a, b) => (b.ratio < a.ratio ? b : a));
     parts.push(`${count(active.length, 'text')} measured, the lowest contrast is ${floor2(lowest.ratio, isWeak(lowest, level) ? neededRatio(lowest, level) : Infinity)}:1`);
-  } else if (c.notVerified.length > 0) parts.push('no text measured');
+  } else if (c.notVerified.length > 0 || c.behindDim > 0) parts.push('no text measured');
   else if (inactive === 0) parts.push('no text is drawn');
   if (inactive > 0) parts.push(`${count(inactive, 'text')} of an inactive control not judged (WCAG 1.4.3)`);
   return parts.join('; ');
@@ -136,6 +157,11 @@ export function judgeTextContrast(r: RenderUnitResult, u: ContrastUnit, level: C
   if (c === null) {
     return { ...base, outcome: 'error', detail: withHint(`${at}: the JVM run did not measure the text (textContrast is null)`, `run ${update}, then check again`) };
   }
+  if (c.problem !== null) {
+    return { ...base, outcome: 'error', detail: `${at}: the measurement of the text was not completed, so no text of this unit is verified: ${c.problem}` };
+  }
+  const tooLarge = c.notVerified.find((t) => t.reason === TOO_LARGE);
+  if (tooLarge !== undefined) return { ...base, outcome: 'not-run', detail: `text contrast is not verified: ${tooLarge.detail}` };
   if (c.strayPixels > 0) {
     return {
       ...base, outcome: 'error',
@@ -143,22 +169,48 @@ export function judgeTextContrast(r: RenderUnitResult, u: ContrastUnit, level: C
     };
   }
   const active = c.texts.filter((t) => !t.inactive);
+  const advice = [notVerifiedAdvice(c.notVerified), behindDimAdvice(c.behindDim)].filter((a) => a !== null).join('; ');
   const findings = findingsOf(active.filter((t) => isWeak(t, level)), u, level, cli);
   return {
     ...base,
     outcome: findings.length > 0 ? 'fail' : 'pass',
     findings,
     detail: summary(active, c.texts.length - active.length, c, level),
-    ...notVerifiedAdvice(c.notVerified),
+    ...(advice === '' ? {} : { advice }),
   };
 }
 
+/** A text as the two sides compare it: a line break or a run of spaces is one space, and there is none around it. */
+const asCompared = (s: string): string => s.replace(/\s+/gu, ' ').trim();
+
 /**
- * Whether the measurement judged every text of a unit, so that ATF's estimate of the same texts adds nothing to it. An
- * emoji beside letters that were measured does not count against it: no estimate judges an emoji either.
+ * Those of ATF's [results] that estimate too low a contrast for a text the kit measured, so that the estimate adds nothing to
+ * it. An estimate is about one element, which both sides know by the text it says ([asCompared]): every element of the JVM's
+ * screen that says it must have been measured whole, and ATF must speak of no more of them than there were. A text the
+ * preview never drew, one without words, and one cut at its length limit match nothing, and nothing matches where the kit
+ * may have missed text: the estimate then keeps the force a11yFailOn gives it.
  */
-export function measuredEveryText(c: TextContrast | null | undefined): boolean {
-  if (c === undefined || c === null || c.strayPixels > 0) return false;
-  const lettersMeasured = (n: TextContrast['notVerified'][number]) => c.texts.some((t) => t.text === n.text && t.element === n.element && t.window === n.window);
-  return c.notVerified.every((n) => n.reason === 'emoji' && lettersMeasured(n));
+export function measuredEstimates(c: TextContrast | null | undefined, results: readonly AtfResult[]): ReadonlySet<AtfResult> {
+  const out = new Set<AtfResult>();
+  if (c === undefined || c === null || c.problem !== null || c.strayPixels > 0 || c.notVerified.some(isUnseen)) return out;
+  const said = new Map<string, { count: number; measured: number }>();
+  for (const e of c.elements) {
+    if (e.text.length > MAX_TEXT) continue;
+    const seen = said.get(asCompared(e.text));
+    said.set(asCompared(e.text), { count: e.count + (seen?.count ?? 0), measured: e.measured + (seen?.measured ?? 0) });
+  }
+  const estimates = new Map<string, { results: AtfResult[]; elements: Set<string> }>();
+  for (const a of results) {
+    if (!estimatedLow(a) || a.elementText == null || a.elementText.length > MAX_TEXT) continue;
+    const text = asCompared(a.elementText);
+    let group = estimates.get(text);
+    if (group === undefined) estimates.set(text, (group = { results: [], elements: new Set() }));
+    group.results.push(a);
+    group.elements.add(JSON.stringify([a.element, a.elementPlace ?? null]));
+  }
+  for (const [text, group] of estimates) {
+    const there = said.get(text);
+    if (there !== undefined && there.measured === there.count && group.elements.size <= there.count) for (const a of group.results) out.add(a);
+  }
+  return out;
 }

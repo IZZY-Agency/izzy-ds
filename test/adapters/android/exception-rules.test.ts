@@ -95,7 +95,7 @@ describe('what an exception calls a measured text', () => {
   });
 
   it.each<[string, MeasuredText['elementName'], string]>([
-    ['no name', null, 'no test tag leads to this text; give the text a Modifier.testTag that no other element of the screen has'],
+    ['no name', null, 'no test tag leads to this text; give the text a Modifier.testTag that no other element of the screen has (the tag of an element around it counts only where that element merges its descendants)'],
     ['an element that holds other texts too', { name: 'row', count: 1, texts: 2 }, '2 texts of the screen go by the name row; give this text a Modifier.testTag of its own'],
     ['a shared name', { name: 'row', count: 3, texts: 3 }, '3 elements of the screen have the name row; give each one a Modifier.testTag of its own'],
     ['a name the screen does not hold', { name: 'row', count: 0, texts: 1 }, "its name was not in the screen's own tree when it was judged"],

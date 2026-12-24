@@ -73,7 +73,7 @@ export function exceptable(a: AtfResult, cli: string): Exceptable {
  */
 export function exceptableText(t: MeasuredText, cli: string): Exceptable {
   if (t.elementName === undefined) return { refused: olderKit(cli) };
-  if (t.elementName === null) return { refused: 'no test tag leads to this text; give the text a Modifier.testTag that no other element of the screen has' };
+  if (t.elementName === null) return { refused: 'no test tag leads to this text; give the text a Modifier.testTag that no other element of the screen has (the tag of an element around it counts only where that element merges its descendants)' };
   const { name, texts } = t.elementName;
   const verdict = usable(t.elementName);
   if ('refused' in verdict || texts === 1) return verdict;

@@ -73,7 +73,7 @@ const goldenOf = (u: Unit) => `src/test/screenshots/${u.component}.${u.state}.${
 // test input: a measurement of one text with enough contrast
 const MEASURED: TextContrast = {
   texts: [{ text: 'Save', element: 'Button at 10,20 (80x40 px)', window: 1, inactive: false, sizeSp: 16, bold: false, weightKnown: true, foreground: '#000000', background: '#ffffff', ratio: 21 }],
-  notVerified: [], strayPixels: 0,
+  notVerified: [], strayPixels: 0, elements: [{ text: 'Save', count: 1, measured: 1 }], behindDim: 0, problem: null,
 };
 
 function writeRun(root: string, dir: string, run: string, engine: 'jvm' | 'emulator', units: Unit[], planned: Unit[] | undefined, gallery?: [string, string][], moduleDir = 'app') {
@@ -317,6 +317,7 @@ describe('runAndroidRendered', () => {
       expect(older).not.toHaveProperty('requires');
       expect((await run({ textContrast: null }, env)).unit.outcome).toBe('error');
       expect((await run({ textContrast: { ...MEASURED, strayPixels: 1 } }, env)).unit.outcome).toBe('error');
+      expect((await run({ textContrast: { ...MEASURED, problem: 'there is no capture to compare the measurement with' } }, env)).unit.outcome).toBe('error');
       expect((await run({ error: 'test input: it threw' }, env)).unit).toMatchObject({ outcome: 'error', detail: expect.stringContaining('test input: it threw') });
       const all = fullUnits('pr');
       const lost = await run({}, env, { jvm: { units: all.filter((u) => u.key !== PR_KEY), planned: all, gallery: galleryOf() } });
@@ -602,11 +603,11 @@ describe('runAndroidRendered', () => {
   };
 
   describe("ATF's estimate of text contrast, beside the measurement (issue #167)", () => {
-    const low = (over: Partial<AtfResult> = {}): AtfResult => ({ check: 'TextContrastCheck', type: 'WARNING', id: 11, element: 'ds.a', elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: false, elementFullSize: null, message: 'test input: low contrast', ...over });
+    const low = (over: Partial<AtfResult> = {}): AtfResult => ({ check: 'TextContrastCheck', type: 'WARNING', id: 11, element: 'ds.a', elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: false, elementFullSize: null, message: 'test input: low contrast', elementText: 'Save', ...over });
     const unverified = (reason: string, text: string) => ({ ...MEASURED, notVerified: [{ text, element: MEASURED.texts[0]!.element, window: MEASURED.texts[0]!.window, reason, detail: 'test input' }] });
-    const SAID = "ATF's estimate finds too low a contrast at ds.a, which decides nothing: the contrast unit measured every text here";
+    const SAID = "ATF's estimate finds too low a contrast at ds.a, which decides nothing: the contrast unit measured that text";
 
-    it.each([11, 12, 15])('is advice where every text was measured, at either a11yFailOn: %i', async (id_) => {
+    it.each([11, 12, 15])('is advice where its text was measured, at either a11yFailOn: %i', async (id_) => {
       for (const failOn of ['warning', 'error'] as const) {
         const { ci, local } = await judged([low({ id: id_ }), low({ id: id_ })], failOn);
         expect(ci).toMatchObject({ outcome: 'pass', findings: [], advice: SAID });
@@ -618,6 +619,15 @@ describe('runAndroidRendered', () => {
       expect((await judged([low()], 'warning', { textContrast: unverified('emoji', MEASURED.texts[0]!.text) })).ci).toMatchObject({ outcome: 'pass', advice: SAID });
     });
 
+    // the emulator's gallery is wider than the preview, and shows a label that the preview leaves out
+    it('a text the JVM preview never drew keeps the force of its estimate, beside one that was measured', async () => {
+      const more = low({ element: 'ds.filters', elementText: 'Filters' });
+      const { ci } = await judged([low(), more], 'warning');
+      expect(ci).toMatchObject({ outcome: 'fail', findings: [{ rule: 'android/a11y.TextContrastCheck', render: { element: 'ds.filters' } }], advice: SAID });
+      expect(ci.findings).toHaveLength(1);
+      expect((await judged([more], 'warning', { textContrast: { ...MEASURED, texts: [], elements: [] } })).ci).toMatchObject({ outcome: 'fail' });
+    });
+
     it('a weak text that was measured leaves it advice: the contrast unit fails', async () => {
       expect((await judged([low()], 'warning', { textContrast: { ...MEASURED, texts: [{ ...MEASURED.texts[0]!, ratio: 2 }] } })).ci).toMatchObject({ outcome: 'pass', advice: SAID });
     });
@@ -626,8 +636,9 @@ describe('runAndroidRendered', () => {
       ['an older kit', { textContrast: undefined }],
       ['no measurement', { textContrast: null }],
       ['stray pixels', { textContrast: { ...MEASURED, strayPixels: 1 } }],
-      ['a text not verified', { textContrast: unverified('shadow', 'Other') }],
-      ['an emoji alone', { textContrast: unverified('emoji', '\u{1F389}') }],
+      ['a measurement not completed', { textContrast: { ...MEASURED, texts: [], problem: 'test input' } }],
+      ['a recorded picture', { textContrast: unverified('recording', '') }],
+      ['one of two such texts not measured', { textContrast: { ...MEASURED, elements: [{ text: 'Save', count: 2, measured: 1 }] } }],
     ])('keeps the force a11yFailOn gives it with %s', async (_why, over) => {
       expect((await judged([low()], 'warning', over)).ci).toMatchObject({ outcome: 'fail', findings: [{ rule: 'android/a11y.TextContrastCheck' }] });
       const { ci, local } = await judged([low()], 'error', over);
@@ -648,7 +659,7 @@ describe('runAndroidRendered', () => {
     });
 
     it('nothing else loses its force: an ERROR, another check, and a check that could not be done', async () => {
-      const others = [low({ type: 'ERROR' }), low({ check: 'ImageContrastCheck', element: 'ds.b' }), low({ id: 1, element: 'ds.c' })];
+      const others = [low({ type: 'ERROR' }), low({ check: 'ImageContrastCheck', element: 'ds.b', elementText: null }), low({ id: 1, element: 'ds.c' })];
       expect((await judged(others)).ci.findings).toHaveLength(3);
       expect((await judged([low({ type: 'NOT_RUN', id: 9 })])).ci.outcome).toBe('error');
       const { ci } = await judged([low(), low({ check: 'SpeakableTextPresentCheck', id: 4 })], 'error');

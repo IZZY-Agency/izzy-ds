@@ -164,15 +164,15 @@ export const contrastOnInactive = (a: AtfResult): boolean =>
 const isEstimate = (a: AtfResult): boolean => a.type === 'WARNING' && a.check === 'TextContrastCheck' && CONTRAST_ESTIMATE_IDS.has(a.id);
 
 /**
- * What a unit says of ATF's estimates of too low a contrast where the kit measured every text of it (issue #167), or null
- * without one. The measurement reads the drawing and the estimate guesses from its pixels, so there the estimate decides
- * nothing; anywhere else it is the only judge, and `a11yFailOn` decides on it.
+ * What a unit says of [estimates], ATF's estimates of too low a contrast for a text the kit measured (issue #167;
+ * `measuredEstimates`), or null without one. The measurement reads the drawing and the estimate guesses from its pixels, so
+ * there the estimate decides nothing; anywhere else it is the only judge, and `a11yFailOn` decides on it.
  */
-export function estimateAdvice(results: readonly AtfResult[]): string | null {
-  const at = [...new Set(results.filter(estimatedLow).map((a) => a.element))];
+export function estimateAdvice(estimates: ReadonlySet<AtfResult>): string | null {
+  const at = [...new Set([...estimates].map((a) => a.element))];
   if (at.length === 0) return null;
   const more = at.length > MAX_NAMED ? ` and ${at.length - MAX_NAMED} more` : '';
-  return `ATF's estimate finds too low a contrast at ${at.slice(0, MAX_NAMED).join(', ')}${more}, which decides nothing: the contrast unit measured every text here`;
+  return `ATF's estimate finds too low a contrast at ${at.slice(0, MAX_NAMED).join(', ')}${more}, which decides nothing: the contrast unit measured ${at.length === 1 ? 'that text' : 'those texts'}`;
 }
 const MAX_NAMED = 5;
 
