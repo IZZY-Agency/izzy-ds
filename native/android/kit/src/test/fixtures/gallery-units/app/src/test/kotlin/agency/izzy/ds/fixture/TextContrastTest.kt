@@ -348,6 +348,16 @@ class TextContrastTest {
         assertEquals("all that it shows is otherwise", emptyList<String>() to listOf("drawn-differently"), against(blank).let { c -> c.texts.map { it.text } to c.notVerified.map { it.reason } })
     }
 
+    /** What a dimmed window leaves of the texts under it is told; a text the window covers was not left. */
+    @Test
+    fun aTextTheWindowAboveCoversIsNotCountedAsBehindItsDim() {
+        val c = measure {
+            Column(Modifier.fillMaxSize()) { Words("At the top"); Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) { Words("In the middle") } }
+            Dialog(onDismissRequest = {}) { Box(Modifier.size(300.dp).background(Color.White)) }
+        }
+        assertEquals(1 to emptyList<String>(), c.behindDim to c.texts.map { it.text })
+    }
+
     // -- the names an exception may call a text by
 
     /** The name of each measured piece, by its words. */

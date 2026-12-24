@@ -341,7 +341,7 @@ internal class DrawnText private constructor(
                     Canvas(picture).drawColor(Color.argb((params!!.dimAmount * 255).toInt(), 0, 0, 0))
                     found.forEach { it.dimmed = true }
                 }
-                if (found.any { !it.dimmed }) putOver(windows[index], place)
+                if (found.any { !it.gone }) putOver(windows[index], place)
                 window(index, place)
             }
             under.recycle()
@@ -541,7 +541,7 @@ internal class DrawnText private constructor(
             val everywhere = (0 until height).all { y -> (0 until width).all { x -> Color.alpha(layer[x, y]) != 0 } }
             fun cover(at: Int) = layer[at % width, at / width]
             for (f in found) {
-                if (f.dimmed || f.gone) continue
+                if (f.gone) continue
                 val before = f.changed.size
                 f.changed = f.changed.only { Color.alpha(cover(it)) != 255 }
                 val ink = f.ink
@@ -555,6 +555,7 @@ internal class DrawnText private constructor(
                     f.gone = true
                     continue
                 }
+                if (f.dimmed) continue
                 // a window that veils the whole screen, and this text evenly, dims it as the window manager would (a bottom sheet's scrim)
                 if (everywhere && ink.at.isEven(::cover)) f.dimmed = true
                 for (i in ink.at.indices) {
