@@ -349,7 +349,7 @@ jobs:
             ~/.m2/repository/org/robolectric
             ~/.cache/izzy-ds/tools
           key: >-
-            android-native-${{ hashFiles(
+            cold-android-native-${{ hashFiles(
             'native/android/**/gradle-wrapper.properties',
             'native/android/**/*.gradle.kts',
             'native/android/**/libs.versions.toml',
@@ -365,7 +365,7 @@ jobs:
             'native/android/kit/src/test/kotlin/agency/izzy/ds/gradle/IzzyDsInstallShapeTest.kt',
             'native/android/kit/src/test/kotlin/agency/izzy/ds/gradle/IzzyDsModesTest.kt',
             'native/android/kit/src/test/kotlin/agency/izzy/ds/gradle/IzzyDsTokensDependencyTest.kt') }}
-          restore-keys: android-native-
+          restore-keys: cold-android-native-
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: .nvmrc
@@ -464,7 +464,7 @@ jobs:
             ~/.m2/repository/org/robolectric
             ~/.cache/izzy-ds/tools
           key: >-
-            android-example-${{ hashFiles(
+            cold-android-example-${{ hashFiles(
             'native/android/**/gradle-wrapper.properties',
             'native/android/**/*.gradle.kts',
             'native/android/**/libs.versions.toml',
@@ -477,7 +477,7 @@ jobs:
             'scripts/fetch-robolectric-runtime.sh',
             'native/android/kit/src/main/kotlin/agency/izzy/ds/gradle/IzzyDsAndroidPlugin.kt',
             'test/adapters/android/install.real.slow.test.ts') }}
-          restore-keys: android-example-
+          restore-keys: cold-android-example-
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: .nvmrc
