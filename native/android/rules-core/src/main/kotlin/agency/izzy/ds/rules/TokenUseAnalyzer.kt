@@ -52,8 +52,8 @@ object TokenUseAnalyzer {
         val found = mutableListOf<Violation>()
         forEachCodeElement(file) { element ->
             if (element !is KtCallExpression) return@forEachCodeElement
-            for ((value, parameter) in judge.sites(element)) {
-                for ((bad, label) in judge.badValues(value, parameter)) {
+            for (site in judge.sites(element)) {
+                for ((bad, label) in judge.badValues(site)) {
                     if (reported.add(bad)) {
                         found += Violation.at(RuleIds.TOKEN_USE, bad, tokenUseMessage(label, bad.text), objects)
                     }
@@ -63,6 +63,12 @@ object TokenUseAnalyzer {
         return found.sortedBy { it.element.textRange.startOffset }
     }
 }
+
+/**
+ * A constrained value, with the parameter name its message uses. In a [spacing] position a system inset is accepted
+ * too, alone or in a sum: no token can replace an amount that is known only at run time.
+ */
+private data class Site(val value: KtExpression?, val parameter: String, val spacing: Boolean)
 
 /**
  * Decides, from syntax alone, which values in [file] are allowed. Nothing here recurses with the input: values are
@@ -75,6 +81,7 @@ private class TokenJudge(private val file: KtFile, settings: TokenSettings) {
     private val names = Names(file)
     private val imports: Map<String, String> = names.imports
     private val numericAliases = NumericAliases(names)
+    private val insets = Insets(names) { declarations }
 
     private val declarations: Map<String, List<KtNamedDeclaration>> by lazy {
         val byName = HashMap<String, MutableList<KtNamedDeclaration>>()
@@ -85,7 +92,10 @@ private class TokenJudge(private val file: KtFile, settings: TokenSettings) {
     }
 
     /** The names proven to hold allowed values: parameters, and `val`s whose value is allowed. */
-    private val allowedNames: Set<String> by lazy(::resolveNames)
+    private val allowedNames: Set<String> by lazy { resolveNames(spacing = false) }
+
+    /** [allowedNames] and the names that hold a system inset (`val top = bars.calculateTopPadding()`). */
+    private val spacingNames: Set<String> by lazy { resolveNames(spacing = true) }
 
     private val modifierRooted = HashMap<KtExpression, Boolean>()
 
@@ -93,27 +103,34 @@ private class TokenJudge(private val file: KtFile, settings: TokenSettings) {
      * The constrained values of [call], each with the parameter name its message uses (positional: the call's name as
      * written). A gradient's or `SolidColor`'s colours are sites wherever the brush is built.
      */
-    fun sites(call: KtCallExpression): List<Pair<KtExpression?, String>> {
+    fun sites(call: KtCallExpression): List<Site> {
         val name = calleeName(call) ?: return emptyList()
         val callee = names.callee(call)
-        if (callee != null && isGradient(callee)) return gradientColors(call).map { (value, _) -> value to name }
-        val sites = mutableListOf<Pair<KtExpression?, String>>()
+        if (callee != null && isGradient(callee)) {
+            return gradientColors(call).map { (value, _) -> Site(value, name, spacing = false) }
+        }
+        val sites = mutableListOf<Site>()
         val everyArgument = callee != null &&
             ((isModifierCall(callee) && isModifierChain(call)) || isValueCall(callee) || isSolidColor(callee))
         val defaultsColors = callee != null && callee.simpleName.endsWith(COLORS_SUFFIX) && isDefaultsOwned(callee)
+        val spacing = everyArgument && takesSpacing(callee.simpleName)
         for (argument in call.valueArguments) {
             val named = argument.getArgumentName()?.asName?.asString()
             val value = argument.getArgumentExpression()
             when {
-                everyArgument -> sites += value to (named ?: name)
+                everyArgument -> sites += Site(value, named ?: name, spacing)
                 named == null -> Unit
                 named == STYLE_PARAMETER && isDrawStyle(value) -> Unit
-                named in CONSTRAINED_PARAMETERS -> sites += value to named
-                defaultsColors && named.endsWith(COLOR_SUFFIX) -> sites += value to named
+                named in CONSTRAINED_PARAMETERS -> sites += Site(value, named, named == CONTENT_PADDING)
+                defaultsColors && named.endsWith(COLOR_SUFFIX) -> sites += Site(value, named, spacing = false)
             }
         }
         return sites
     }
+
+    /** True when the arguments of [call], a modifier or a value call, are distances or sizes in the layout. */
+    private fun takesSpacing(call: String): Boolean =
+        call == PADDING_VALUES || call == SPACED_BY || (call in MODIFIER_CALLS && call !in DECORATION_CALLS)
 
     /** True when the file imports every name of [DRAW_STYLE_PACKAGE] (`import androidx.compose.ui.graphics.drawscope.*`). */
     private val drawStylesStarImported = file.importDirectives
@@ -156,12 +173,17 @@ private class TokenJudge(private val file: KtFile, settings: TokenSettings) {
         if (exact) name == "$DRAW_STYLE_PACKAGE.$style"
         else name == style && drawStylesStarImported && declarations[style] == null
 
+    fun badValues(site: Site): List<Pair<KtExpression, String>> {
+        val names = if (site.spacing) spacingNames else allowedNames
+        return badValues(site.value, site.parameter, site.spacing) { it in names }
+    }
+
     /**
      * The values under [start] that are not allowed, each as written (with its parentheses and signs) and with the
      * parameter its message names. A value call's or a gradient's arguments are judged in place, so a bad inner
      * argument is reported as itself.
      */
-    fun badValues(start: KtExpression?, parameter: String, lookup: (String) -> Boolean = { it in allowedNames }):
+    private fun badValues(start: KtExpression?, parameter: String, spacing: Boolean, lookup: (String) -> Boolean):
         List<Pair<KtExpression, String>> {
         val bad = mutableListOf<Pair<KtExpression, String>>()
         val pending = ArrayList<Pair<KtExpression?, String>>()
@@ -169,7 +191,7 @@ private class TokenJudge(private val file: KtFile, settings: TokenSettings) {
         while (pending.isNotEmpty()) {
             val (written, label) = pending.removeAt(pending.lastIndex)
             if (written == null) continue
-            val children = judge(unwrap(written), lookup)
+            val children = judge(unwrap(written), spacing, lookup)
             when {
                 children == null -> bad += written to label
                 else -> children.forEach { (child, name) -> pending.add(child to (name ?: label)) }
@@ -179,12 +201,14 @@ private class TokenJudge(private val file: KtFile, settings: TokenSettings) {
     }
 
     /** Null when [value] is not allowed; else what must be allowed for it to be (empty: allowed as it is). */
-    private fun judge(value: KtExpression?, lookup: (String) -> Boolean): List<Pair<KtExpression?, String?>>? =
+    private fun judge(value: KtExpression?, spacing: Boolean, lookup: (String) -> Boolean):
+        List<Pair<KtExpression?, String?>>? =
         when {
             value == null -> emptyList()
             value is KtConstantExpression || value is KtStringTemplateExpression || value is KtLambdaExpression ||
                 value is KtThrowExpression || value is KtReturnExpression -> emptyList()
             RawValueAnalyzer.judgesValue(value, foreignColorImported) -> emptyList()
+            spacing && insets.isRead(value) -> emptyList()
             value is KtIfExpression -> listOf(value.then to null, value.`else` to null)
             value is KtWhenExpression -> value.entries.map { it.expression to null }
             value is KtBlockExpression -> listOf(value.statements.lastOrNull() to null)
@@ -193,8 +217,8 @@ private class TokenJudge(private val file: KtFile, settings: TokenSettings) {
                 ?.let { listOf(value.left to null, value.right to null) }
             value is KtNameReferenceExpression -> emptyList<Pair<KtExpression?, String?>>()
                 .takeIf { isRawAlias(value) || isAllowedName(value.getReferencedName(), lookup) }
-            value is KtQualifiedExpression -> judgeQualified(value, lookup)
-            value is KtCallExpression -> valueCallArguments(value)
+            value is KtQualifiedExpression -> judgeQualified(value, spacing, lookup)
+            value is KtCallExpression -> valueCallArguments(value, spacing)
             else -> null
         }
 
@@ -218,7 +242,7 @@ private class TokenJudge(private val file: KtFile, settings: TokenSettings) {
         return calleeName(call) in LITERAL_ARGUMENT_CALLS && numericAliases.rawNumberAt(holder.getArgumentExpression()) != null
     }
 
-    private fun judgeQualified(value: KtQualifiedExpression, lookup: (String) -> Boolean):
+    private fun judgeQualified(value: KtQualifiedExpression, spacing: Boolean, lookup: (String) -> Boolean):
         List<Pair<KtExpression?, String?>>? {
         propertyRead(value)?.let { (root, segments) ->
             return emptyList<Pair<KtExpression?, String?>>().takeIf { isAllowedRead(root, segments, lookup) }
@@ -238,7 +262,7 @@ private class TokenJudge(private val file: KtFile, settings: TokenSettings) {
         return when {
             name == COPY_CALL -> listOf(receiver to null)
             owner != null && owner.name.split('.').any { DEFAULTS_OWNER.matches(it) } -> emptyList()
-            else -> valueCallArguments(call)
+            else -> valueCallArguments(call, spacing)
         }
     }
 
@@ -339,7 +363,7 @@ private class TokenJudge(private val file: KtFile, settings: TokenSettings) {
     }
 
     /** The arguments of a value call, a `Brush` gradient or `SolidColor(…)` to judge in its place; null for others. */
-    private fun valueCallArguments(call: KtCallExpression): List<Pair<KtExpression?, String?>>? {
+    private fun valueCallArguments(call: KtCallExpression, spacing: Boolean): List<Pair<KtExpression?, String?>>? {
         val callee = names.callee(call) ?: return null
         // A calculation that cannot be read leaves the call opaque, so it is reported as an unknown value.
         if (names.isRemembering(call)) return names.rememberedResult(call)?.let { listOf(it to null) }
@@ -347,17 +371,21 @@ private class TokenJudge(private val file: KtFile, settings: TokenSettings) {
             return call.valueArguments.map { it.getArgumentExpression() to it.getArgumentName()?.asName?.asString() }
         }
         if (isGradient(callee)) return gradientColors(call)
-        return null
+        if (isTopLevel(callee, GENERIC_SHAPE)) return emptyList()
+        return if (spacing) insets.densityResult(call)?.let { listOf(it to null) } else null
     }
 
     private fun isGradient(callee: Callee): Boolean =
         callee.simpleName in BRUSH_GRADIENTS && callee.isMemberOf(BRUSH_OWNER.first, BRUSH_OWNER.second, callee.simpleName)
 
     /** Compose's `SolidColor(…)`: bare, imported (an alias too) or written with its package. */
-    private fun isSolidColor(callee: Callee): Boolean {
+    private fun isSolidColor(callee: Callee): Boolean = isTopLevel(callee, SOLID_COLOR)
+
+    /** The top-level [declaration], as (package, name): bare, imported (an alias too) or written with its package. */
+    private fun isTopLevel(callee: Callee, declaration: Pair<String, String>): Boolean {
         val receiver = callee.receiver
         return (receiver == null || (receiver is Path.Static && receiver.isPackage)) &&
-            callee.names(SOLID_COLOR.first, SOLID_COLOR.second)
+            callee.names(declaration.first, declaration.second)
     }
 
     /**
@@ -455,9 +483,7 @@ private class TokenJudge(private val file: KtFile, settings: TokenSettings) {
         if (callee.simpleName == SPACED_BY) {
             return SPACED_BY_OWNERS.any { callee.isMemberOf(ARRANGEMENT_PACKAGE, it, SPACED_BY) }
         }
-        val owner = VALUE_CALLS[callee.simpleName] ?: return false
-        val receiver = callee.receiver
-        return (receiver == null || (receiver is Path.Static && receiver.isPackage)) && callee.names(owner.first, owner.second)
+        return VALUE_CALLS[callee.simpleName]?.let { isTopLevel(callee, it) } == true
     }
 
     /** A call on a Material `*Defaults` owner (`ButtonDefaults.buttonColors`, `BD.buttonColors`), or imported from one. */
@@ -517,14 +543,14 @@ private class TokenJudge(private val file: KtFile, settings: TokenSettings) {
      * then proven when its last unproven dependency is, so each dependency edge is followed once and a cycle is never
      * proven.
      */
-    private fun resolveNames(): Set<String> {
+    private fun resolveNames(spacing: Boolean): Set<String> {
         val unresolved = HashMap<String, Int>()
         val dependents = HashMap<String, MutableList<String>>()
         val ready = ArrayDeque<String>()
         for ((name, found) in declarations) {
             val reads = HashSet<String>()
             val lookup = { read: String -> reads.add(read); true }
-            if (!found.all { isAllowedDeclaration(it, lookup) }) continue
+            if (!found.all { isAllowedDeclaration(it, spacing, lookup) }) continue
             unresolved[name] = reads.size
             reads.forEach { dependents.getOrPut(it) { mutableListOf() } += name }
             if (reads.isEmpty()) ready.addLast(name)
@@ -533,7 +559,7 @@ private class TokenJudge(private val file: KtFile, settings: TokenSettings) {
         for (member in declarations.values.flatten()) {
             if (member !is KtProperty || member.parent !is KtClassBody) continue
             val reads = HashSet<String>()
-            if (!isAllowedDeclaration(member) { read -> reads.add(read); true }) continue
+            if (!isAllowedDeclaration(member, spacing) { read -> reads.add(read); true }) continue
             val key = memberKey(member)
             unresolved[key] = reads.size
             reads.forEach { dependents.getOrPut(it) { mutableListOf() } += key }
@@ -555,30 +581,34 @@ private class TokenJudge(private val file: KtFile, settings: TokenSettings) {
     /** The proof key of one class member, apart from every other declaration of its name. */
     private fun memberKey(member: KtProperty): String = "\u0000${member.textRange.startOffset}"
 
-    private fun isAllowedDeclaration(declaration: KtNamedDeclaration, lookup: (String) -> Boolean): Boolean {
+    private fun isAllowedDeclaration(
+        declaration: KtNamedDeclaration,
+        spacing: Boolean,
+        lookup: (String) -> Boolean,
+    ): Boolean {
         if (declaration is KtParameter) return true
         if (declaration is KtDestructuringDeclarationEntry) {
             // `{ (a, b) -> … }` and `for ((a, b) in …)`: parameters; `val (a, b) = x`: judged by `x`, as `val a = x`.
             val destructuring = declaration.parent as? KtDestructuringDeclaration ?: return false
             if (destructuring.parent is KtParameter) return true
             if (destructuring.isVar) return false
-            return destructuring.initializer?.let { badValues(it, "", lookup).isEmpty() } == true
+            return destructuring.initializer?.let { badValues(it, "", spacing, lookup).isEmpty() } == true
         }
         if (declaration !is KtProperty || declaration.isVar) return false
         val getter = declaration.getter?.takeIf { !it.hasBlockBody() }?.bodyExpression
         return when {
             declaration.hasDelegate() -> callOf(unwrap(declaration.delegateExpression))
                 .let { animationTarget(it) ?: names.rememberedResult(it) }
-                ?.let { badValues(it, "", lookup).isEmpty() } == true
-            declaration.initializer != null -> badValues(declaration.initializer, "", lookup).isEmpty()
-            getter != null -> badValues(getter, "", lookup).isEmpty()
+                ?.let { badValues(it, "", spacing, lookup).isEmpty() } == true
+            declaration.initializer != null -> badValues(declaration.initializer, "", spacing, lookup).isEmpty()
+            getter != null -> badValues(getter, "", spacing, lookup).isEmpty()
             else -> false
         }
     }
 }
 
 /** [expression] inside its parentheses, signs and `!!`, which change no value. */
-private fun unwrap(expression: KtExpression?): KtExpression? {
+internal fun unwrap(expression: KtExpression?): KtExpression? {
     var current = expression
     while (true) {
         current = when {
