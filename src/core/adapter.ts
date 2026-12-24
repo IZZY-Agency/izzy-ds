@@ -48,8 +48,18 @@ export interface Adapter<O = unknown> {
   // imports couldn't be followed (repo paths), so that a refusal can name them; an adapter that can't say tells none.
   dependencies(ctx: AdapterContext<O>, files: string[], onUnresolved?: (file: string) => void): Promise<Record<string, string[]> | null>;
   scan(root: string): Promise<ScanSection>; // read-only, for `adopt`
+  // what the project's own files lack for this platform's generated code or checks to work, for `doctor` (its `platforms`
+  // area). It only reads files: it starts no process, runs no build and writes nothing. A `problem` is a fact it read; what
+  // it can't tell without a build is an `info` that says what was read. Absent: the platform has no such notes
+  setupNotes?(root: string, config: Config): Promise<SetupNote[]>;
   readonly scanNotBuilt?: true; // set only while scan() isn't built (it then throws a NotBuiltError)
   installSteps(ctx: InstallContext): Promise<PlanStep[]>;
+}
+
+/** One line `doctor` prints for a platform (Adapter.setupNotes). */
+export interface SetupNote {
+  status: 'problem' | 'info';
+  message: string;
 }
 
 // Identity helper for type inference.

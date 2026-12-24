@@ -950,6 +950,51 @@ describe('read-only with the real runCheck', () => {
   }, limit(30_000));
 });
 
+// Issue #170: what an adapter reads in the project's own files that its generated code or checks need (setupNotes)
+describe("an adapter's setup notes", () => {
+  const android = { config: configJson({ outputs: ['android'], platforms: { android: { level: 'observe', source: ['android/app/src/**/*.kt'], options: { gradleRoot: 'android', module: ':app', variant: 'debug' } } } }) };
+  const noted = (platform: 'web' | 'ios' | 'android', setupNotes: NonNullable<Adapter['setupNotes']>): Adapter => ({ ...scanNotBuiltStub(platform), setupNotes });
+
+  it('android: an app without supportsRtl gets a problem, in the platforms area', async () => {
+    const r = await setUp(android);
+    // test input: the install tests' fixture app
+    fs.cpSync(path.join(import.meta.dirname, '../fixtures/android/install-app/android'), path.join(r.root, 'android'), { recursive: true });
+    const before = digestTree(r.root);
+    const items = await doctor(r, clean(r.config), {}, { adapters: [androidAdapter] });
+    expect(area(items, 'platforms')).toEqual([
+      { area: 'platforms', status: 'problem', message: expect.stringMatching(/^android: android\/app\/src\/main\/AndroidManifest\.xml: .*Add `android:supportsRtl="true"` to that <application>/) },
+    ]);
+    expect(digestTree(r.root)).toEqual(before);
+  });
+
+  it('a problem is a problem and an info is an info, each named by its platform', async () => {
+    const r = await setUp(android);
+    const items = await doctor(r, clean(r.config), {}, { adapters: [noted('android', async () => [{ status: 'problem', message: 'test input: a' }, { status: 'info', message: 'test input: b' }])] });
+    expect(area(items, 'platforms')).toEqual([
+      { area: 'platforms', status: 'problem', message: 'android: test input: a' },
+      { area: 'platforms', status: 'info', message: 'android: test input: b' },
+    ]);
+  });
+
+  it('one that throws is a problem that names its platform, and every other platform and area still reports', async () => {
+    const r = await setUp({ config: configJson({ platforms: { android: { level: 'observe', source: [] }, ios: { level: 'observe', source: [] } }, outputs: ['android', 'ios'] }) });
+    const items = await doctor(r, clean(r.config), {}, {
+      adapters: [noted('android', async () => { throw new Error('test input: unreadable'); }), noted('ios', async () => [{ status: 'info', message: 'test input: still here' }])],
+    });
+    expect(area(items, 'platforms')).toEqual([
+      { area: 'platforms', status: 'problem', message: "android: what its project files must hold couldn't be checked: test input: unreadable" },
+      { area: 'platforms', status: 'info', message: 'ios: test input: still here' },
+    ]);
+    for (const a of ['tokens', 'styling', 'readiness', 'product'] as const) expect(area(items, a), a).not.toEqual([]);
+  });
+
+  it('an adapter whose platform the config does not have is not asked', async () => {
+    const r = await setUp(android);
+    const items = await doctor(r, clean(r.config), {}, { adapters: [noted('ios', async () => [{ status: 'problem', message: 'test input' }])] });
+    expect(area(items, 'platforms')).toEqual([]);
+  });
+});
+
 // Issue #172: a read-only run starts no build, so a check that needs one is not looked at: doctor says so and counts them,
 // never calls the project healthy on them, and never says the check fails because of them.
 describe('checks that need the project\'s build', () => {

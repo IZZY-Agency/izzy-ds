@@ -523,6 +523,21 @@ async function stylingArea(root: string, config: Config, adapters: readonly Adap
   return out;
 }
 
+// What each configured platform's adapter reads in the project's own files that its generated code or checks need
+// (Adapter.setupNotes: files only, no build). One that throws is that platform's problem, and the others still report.
+async function setupArea(root: string, config: Config, adapters: readonly Adapter[]): Promise<DoctorItem[]> {
+  const out: DoctorItem[] = [];
+  for (const adapter of adapters) {
+    if (config.platforms[adapter.platform] === undefined || adapter.setupNotes === undefined) continue;
+    try {
+      append(out, (await adapter.setupNotes(root, config)).map((n) => item('platforms', n.status, `${adapter.platform}: ${n.message}`)));
+    } catch (e) {
+      out.push(item('platforms', 'problem', `${adapter.platform}: what its project files must hold couldn't be checked: ${messageOf(e)}`));
+    }
+  }
+  return out;
+}
+
 function readinessArea(config: Config, report: CheckReport, baselineExists: boolean, rendered: boolean, env: NodeJS.ProcessEnv, cli: string): DoctorItem[] {
   return readiness(config, report, baselineExists, rendered ? report : null, env).map((r) => {
     if (r.next === null) return item('readiness', 'info', `${r.scope}: at ${r.level}, the highest level`);
@@ -687,6 +702,7 @@ export async function diagnose(root: string, opts: DoctorOptions, deps: DoctorDe
   if (config !== null) {
     const c = config;
     await guard('home', () => homeArea(root, c, opts, cli, deps.git));
+    await guard('platforms', () => setupArea(root, c, deps.adapters));
     await guard('styling', () => stylingArea(root, c, deps.adapters));
     if (report !== null) {
       const r = report;

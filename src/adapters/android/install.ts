@@ -22,6 +22,7 @@ import { inConfig, yours, type RefusedOption } from '../../core/option-refusal.j
 import { isRepoPath, readTextSafe } from '../../core/safe-fs.js';
 import type { InstallContext, PlanStep } from '../../core/seams.js';
 import { BlockError, upsertBlock } from '../../lifecycle/plan/blocks.js';
+import { appNeeds } from './app-needs.js';
 import { androidDistDir, androidOptionsFrom } from './options.js';
 import { kitFiles, renderKitCatalog } from './kit-catalog.js';
 import { AndroidInstallError, ProjectFiles, refuseLinks } from './install-io.js';
@@ -29,6 +30,7 @@ import { lexOrRefuse, namespaceOf, planModule, planSettings, type Planned } from
 import { buildFileIn, findRoot, kitMentionProblem, KIT_DIR_REL, libsUnreadable, moduleCandidates, ROBORAZZI_ID, ROOT_MEANS, roborazziUnderModule, scanProject, scanTokens, SETTINGS_NAMES, settingsIn, settingsMembership, versionProblems, type Request } from './install-project.js';
 import { blocksNamed, dialectOf, lexGradle, mentions } from './gradle-script.js';
 import { XMLValidator } from 'fast-xml-parser';
+import { ANDROID_NS, lineOf, nsAttr, scopeOf, TOOLS_NS, type Scope } from './manifest-xml.js';
 import { attrsOf, childrenOf, RES_PARSER, startOf, tagOf, type XmlNode } from './res-xml.js';
 import { CI_RENDERED_SOURCES } from './versions.js';
 import { ANDROID_WORKFLOW_PATH, renderAndroidWorkflow } from './workflow.js';
@@ -46,9 +48,6 @@ const GALLERY_ACTIVITY = 'agency.izzy.ds.kit.IzzyDsGalleryActivity';
 // A comment or CDATA of a manifest blanked, the length kept
 const maskXml = (text: string): string => text.replace(/<!--[^]*?-->|<!\[CDATA\[[^]*?\]\]>/g, (m) => m.replace(/[^\r\n]/g, ' '));
 
-const ANDROID_NS = 'http://schemas.android.com/apk/res/android';
-const TOOLS_NS = 'http://schemas.android.com/tools';
-
 function activityXml(p: string, gallery: string, indent: string, eol: string): string {
   const lines = [
     '<activity',
@@ -60,31 +59,6 @@ function activityXml(p: string, gallery: string, indent: string, eol: string): s
     '</activity>',
   ];
   return lines.map((l) => `${indent}${l}${eol}`).join('');
-}
-
-const lineOf = (text: string, offset: number): number => text.slice(0, offset).split('\n').length;
-
-// The namespace bindings in scope at an element: its parent's, then its own xmlns:<prefix> attributes.
-type Scope = ReadonlyMap<string, string>;
-function scopeOf(n: XmlNode, parent: Scope): Scope {
-  const own = Object.entries(attrsOf(n)).filter(([k]) => k.startsWith('xmlns:'));
-  if (own.length === 0) return parent;
-  const s = new Map(parent);
-  for (const [k, v] of own) s.set(k.slice('xmlns:'.length), v);
-  return s;
-}
-
-// The value of the attribute `local` of namespace `ns` on an element, matched by the bindings in scope there (an attribute
-// without a prefix is in no namespace). Two attributes resolving to the same name are not namespace-well-formed XML.
-function nsAttr(file: string, text: string, n: XmlNode, scope: Scope, ns: string, local: string): string | undefined {
-  const hits = Object.entries(attrsOf(n)).filter(([k]) => {
-    const i = k.indexOf(':');
-    return i > 0 && k.slice(0, i) !== 'xmlns' && k.slice(i + 1) === local && scope.get(k.slice(0, i)) === ns;
-  });
-  if (hits.length > 1) {
-    throw new AndroidInstallError(file, `${file}, line ${lineOf(text, startOf(n))}: ${hits.map(([k]) => k).join(' and ')} name the same attribute (${ns} ${local}), which XML namespaces do not allow. Keep one, then run the install again.`);
-  }
-  return hits[0]?.[1];
 }
 
 /** What a debug manifest holds of the gallery wiring, read from its parsed structure. */
@@ -524,7 +498,9 @@ export async function androidInstallSteps(ctx: InstallContext, kitDir = path.joi
     typeof raw.javaHome === 'string'
       ? [`platforms.android.options.javaHome is ${JSON.stringify(raw.javaHome)} in .izzy-ds/config.json, which every machine shares: the CI runner has no JDK at that path (the workflow sets up Temurin 21), so the checks fail there. Remove javaHome from the config and set IZZY_DS_JAVA_HOME (or JAVA_HOME) to that JDK on your own machine instead.`]
       : [];
-  const next = [...versions.next, ...movedNext, ...variantNext, ...plan.next, ...galleryNext, ...javaNext];
+  // what the app itself must have, never a refusal: right-to-left support (issue #170)
+  const needsNext = (await appNeeds(files, { module, gradleRoot, moduleDir, moduleFile, moduleTokens, variant })).map((n) => n.message);
+  const next = [...needsNext, ...versions.next, ...movedNext, ...variantNext, ...plan.next, ...galleryNext, ...javaNext];
   steps.push({
     kind: 'set-platform-config',
     platform: 'android',

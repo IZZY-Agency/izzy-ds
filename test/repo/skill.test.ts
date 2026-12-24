@@ -365,6 +365,11 @@ describe('the skill folder', () => {
     expect(text).not.toMatch(/in every configuration of the render matrix/);
     expect(text).toMatch(/renders each preview in the configurations of the render matrix that the check's tier selects[^.]*`--tier nightly`/);
   });
+  it("the doctor row says what it reads in an Android app's own files, and what `could not tell` means", () => {
+    const row = read('SKILL.md').split('\n').find((l) => l.startsWith('| `doctor` |'))!;
+    expect(row).toMatch(/For Android[^.]*`android:supportsRtl="true"`[^.]*with the line to add/);
+    expect(row).toMatch(/`could not tell`[^.]*not a problem/);
+  });
   it("names Gradle for its terms only, never as a step", () => {
     expect(platformProblems("Another cache, under Gradle's terms of use.")).toEqual([]);
     expect(platformProblems("Another cache, under Gradle's terms of use. Then run ./gradlew build.")).toEqual(['names gradle']);
