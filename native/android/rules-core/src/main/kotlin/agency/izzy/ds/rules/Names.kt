@@ -23,6 +23,7 @@ import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.KtQualifiedExpression
 import org.jetbrains.kotlin.psi.KtReturnExpression
 import org.jetbrains.kotlin.psi.KtSafeQualifiedExpression
+import org.jetbrains.kotlin.psi.KtThisExpression
 import org.jetbrains.kotlin.psi.KtValueArgument
 import org.jetbrains.kotlin.psi.KtValueArgumentList
 
@@ -164,6 +165,68 @@ internal class Names(private val file: KtFile) {
             return (owner.parent as? KtClassBody)?.parent ?: owner
         }
         return owner
+    }
+
+    /**
+     * The property a qualified read names, walked from the same-file classes or objects [owners] through nested
+     * classes and objects (`Outer.Inner.gap`); a class's companion members are its own (`Theme.edge`). Null when no
+     * segment is a property of the owner it is read on.
+     */
+    fun memberRead(owners: List<KtNamedDeclaration>, segments: List<String>): List<KtProperty>? {
+        var current: List<KtClassOrObject> = owners.filterIsInstance<KtClassOrObject>()
+        for (segment in segments) {
+            val scopes = current.flatMap { owner -> listOf(owner) + owner.companionObjects }
+            val properties = scopes.flatMap { memberIndex(it)[segment].orEmpty() }.filterIsInstance<KtProperty>()
+            if (properties.isNotEmpty()) return properties
+            current = scopes.flatMap { memberIndex(it)[segment].orEmpty() }.filterIsInstance<KtClassOrObject>()
+            if (current.isEmpty()) return null
+        }
+        return null
+    }
+
+    private val memberIndexes = HashMap<KtClassOrObject, Map<String, List<KtNamedDeclaration>>>()
+
+    /** [owner]'s own properties, classes and objects by name, indexed once per class. */
+    private fun memberIndex(owner: KtClassOrObject): Map<String, List<KtNamedDeclaration>> =
+        memberIndexes.getOrPut(owner) {
+            owner.declarations.filter { it is KtProperty || it is KtClassOrObject }
+                .filterIsInstance<KtNamedDeclaration>()
+                .filter { it.name != null }
+                .groupBy { it.name!! }
+        }
+
+    /** Every property and class of the file that is no local, by name, for a name no [binding] in scope explains. */
+    private val members: Map<String, List<KtNamedDeclaration>> by lazy {
+        val byName = HashMap<String, MutableList<KtNamedDeclaration>>()
+        forEachCodeElement(file) { element ->
+            if ((element is KtProperty && !element.isLocal) || element is KtClassOrObject) {
+                (element as KtNamedDeclaration).name?.let { byName.getOrPut(it) { mutableListOf() } += element }
+            }
+        }
+        byName
+    }
+
+    /**
+     * The same-file properties [read] names: `percent` (the one in scope, else an inherited one), `this.percent`, or a
+     * class's or object's (`Theme.percent`). Empty when the file does not declare what it reads.
+     */
+    fun propertiesOf(read: KtExpression): List<KtProperty> {
+        val segments = ArrayList<String>()
+        var root = read
+        while (root is KtQualifiedExpression) {
+            segments.add((root.selectorExpression as? KtNameReferenceExpression)?.getReferencedName() ?: return emptyList())
+            root = root.receiverExpression
+        }
+        if (root is KtNameReferenceExpression) segments.add(root.getReferencedName())
+        else if (root !is KtThisExpression) return emptyList()
+        segments.reverse()
+        val name = segments.firstOrNull() ?: return emptyList()
+        val inScope = binding(name, read)
+        if (segments.size == 1) {
+            return if (inScope != null) listOfNotNull(inScope as? KtProperty) else members[name].orEmpty().filterIsInstance<KtProperty>()
+        }
+        if (inScope != null) return emptyList()
+        return memberRead(members[name].orEmpty().filterIsInstance<KtClassOrObject>(), segments.drop(1)).orEmpty()
     }
 
     /**

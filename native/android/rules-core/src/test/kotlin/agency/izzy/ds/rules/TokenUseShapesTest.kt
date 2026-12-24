@@ -197,4 +197,23 @@ class TokenUseShapesTest {
         assertEquals(listOf("RoundedCornerShape(50)"), flagged(code))
         assertEquals(emptyList(), raw(code))
     }
+
+    @Test
+    fun `a corner's number behind a member of the file is reported too`() {
+        // test input: an object's, a class's own and an inherited one; `state` is a value the file does not show
+        val code = """
+            object Theme { val percent = 51; object Card { val corner = if (large) 52 else 0 } }
+            open class Base { val inherited = 53; val own = 54 }
+            class Sheet : Base() { fun a() = Card(shape = RoundedCornerShape(inherited)) }
+            class Own { val own = 55; fun a() = Card(shape = CutCornerShape(this.own)) }
+            @Composable fun A(state: UiState) {
+                Card(shape = RoundedCornerShape(Theme.percent)) {}
+                Card(shape = RoundedCornerShape(Theme.Card.corner)) {}
+                Card(shape = RoundedCornerShape(state.percent)) {}
+            }
+        """
+
+        assertEquals(listOf("51", "52", "53", "55"), raw(code))
+        assertEquals(emptyList(), flagged(code))
+    }
 }

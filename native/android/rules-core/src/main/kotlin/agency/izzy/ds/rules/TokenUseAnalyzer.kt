@@ -298,7 +298,7 @@ private class TokenJudge(private val file: KtFile, settings: TokenSettings) {
         if (found != null) {
             if (segments == listOf(COMPOSITION_LOCAL_VALUE) && found.all(::isCompositionLocal)) return true
             if (found.all { it is KtClassOrObject }) {
-                val members = memberRead(found, segments)
+                val members = names.memberRead(found, segments)
                 if (members != null) return members.all { lookup(memberKey(it)) }
             }
             return lookup(name)
@@ -314,34 +314,6 @@ private class TokenJudge(private val file: KtFile, settings: TokenSettings) {
             .firstOrNull { it is KtNamedFunction || (it is KtProperty && !it.isLocal) || it is KtClassOrObject }
         return (owner as? KtCallableDeclaration)?.receiverTypeReference != null
     }
-
-    /**
-     * The property a qualified read names, walked from the same-file classes or objects [owners] through nested
-     * classes and objects (`Outer.Inner.gap`); a class's companion members are its own (`Theme.edge`). Null when no
-     * segment is a property of the owner it is read on.
-     */
-    private fun memberRead(owners: List<KtNamedDeclaration>, segments: List<String>): List<KtProperty>? {
-        var current: List<KtClassOrObject> = owners.filterIsInstance<KtClassOrObject>()
-        for (segment in segments) {
-            val scopes = current.flatMap { owner -> listOf(owner) + owner.companionObjects }
-            val properties = scopes.flatMap { memberIndex(it)[segment].orEmpty() }.filterIsInstance<KtProperty>()
-            if (properties.isNotEmpty()) return properties
-            current = scopes.flatMap { memberIndex(it)[segment].orEmpty() }.filterIsInstance<KtClassOrObject>()
-            if (current.isEmpty()) return null
-        }
-        return null
-    }
-
-    private val memberIndexes = HashMap<KtClassOrObject, Map<String, List<KtNamedDeclaration>>>()
-
-    /** [owner]'s own properties, classes and objects by name, indexed once per class. */
-    private fun memberIndex(owner: KtClassOrObject): Map<String, List<KtNamedDeclaration>> =
-        memberIndexes.getOrPut(owner) {
-            owner.declarations.filter { it is KtProperty || it is KtClassOrObject }
-                .filterIsInstance<KtNamedDeclaration>()
-                .filter { it.name != null }
-                .groupBy { it.name!! }
-        }
 
     /** A `val` initialised by Compose's `compositionLocalOf { }` or `staticCompositionLocalOf { }`. */
     private fun isCompositionLocal(declaration: KtNamedDeclaration): Boolean {

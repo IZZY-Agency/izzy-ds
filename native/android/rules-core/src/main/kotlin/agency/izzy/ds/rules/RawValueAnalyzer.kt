@@ -312,16 +312,20 @@ internal class NumericAliases(private val names: Names) {
                     pending.add(value.left)
                     pending.add(value.right)
                 }
-                is KtNameReferenceExpression -> {
-                    val property = names.binding(value.getReferencedName(), value) as? KtProperty
-                    if (property != null && !property.isVar && followed.add(property)) pending.add(contentOf(property))
-                }
+                is KtNameReferenceExpression -> follow(value, pending)
                 is KtCallExpression -> pending.add(names.rememberedResult(value))
-                is KtQualifiedExpression -> pending.add(stateRead(value) ?: names.rememberedResult(callOf(value)))
+                is KtQualifiedExpression -> {
+                    pending.add(stateRead(value) ?: names.rememberedResult(callOf(value)))
+                    follow(value, pending)
+                }
                 else -> if (isRawNumber(value)) found.add(written!!)
             }
         }
         return found
+    }
+
+    private fun follow(read: KtExpression, pending: MutableList<KtExpression?>) {
+        names.propertiesOf(read).filter { !it.isVar && followed.add(it) }.mapTo(pending, ::contentOf)
     }
 
     /** What a `val` holds: its delegate's state, its expression-bodied getter or its initializer. */
