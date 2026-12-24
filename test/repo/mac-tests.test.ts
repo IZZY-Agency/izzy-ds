@@ -14,6 +14,7 @@ const JOBS: Record<string, string[]> = {
     'test/adapters/ios/install/plist.test.ts',
     'test/adapters/ios/scan-generated.test.ts',
     'test/adapters/ios/source/placement.test.ts',
+    'test/adapters/ios/tokens/package-build.e2e.test.ts',
     'test/adapters/ios/tokens/output.test.ts',
     'test/adapters/web/compiled-check.test.ts',
     'test/adapters/web/impeccable-run.test.ts',
