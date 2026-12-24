@@ -115,6 +115,10 @@ the CLI. Unknown keys are refused.
 | `a11y[].elementOrAncestorNotEnabled` | boolean | Required. Whether the element, or an ancestor of it in ATF's hierarchy, is not enabled; `false` for a result with no element (`none`). The kit records it beside the result as ATF gave it. |
 | `a11y[].elementAgainstScrollableEdge` | boolean | Required. ATF's own `isAgainstScrollableEdge` of the element: whether it reaches an edge of a scrollable container it sits in, on a side that can still scroll, so the edge may cut it; `false` for a result with no element (`none`). |
 | `a11y[].elementFullSize` | object or `null` | Required. `{ width, height, cut }`: the element's uncut size in whole dp, as Compose lays it out (a clickable's touch area: its size, or its minimum touch target where that is larger), and whether less of its layout than that is on the screen. The kit takes it from the Compose node with the bounds, the text and the click action of ATF's element, and only when exactly one matches: `null` when none or several do, and for a result with no element. |
+| `textContrast` | object, `null` or absent | The contrast of the unit's text, which the kit measures in its JVM run as the text is drawn. `null`: not measured, as in every emulator result. Absent: a kit older than the measurement wrote the file. |
+| `textContrast.texts[]` | list | One entry per piece of text painted: `text`, `element`, `window` (1 is the preview's own), `inactive` (in a disabled element), `sizeSp` (the declared size, without the user's font scale; never larger than the truth), `bold` (weight 700 or more; `false` when unknown), `weightKnown`, `foreground` and `background` (`#rrggbb`, a pair of the weakest patch) and `ratio` (1 to 21, not rounded: the lowest contrast that holds over a quarter of an em). |
+| `textContrast.notVerified[]` | list | One entry per text the kit could not measure: `text`, `element`, `window`, `reason` (an id of the kit's `NotMeasured`) and `detail`. |
+| `textContrast.strayPixels` | integer ≥ 0 | Above 0 a text was measured at a wrong place, so no entry of `texts` can be relied on. |
 | `pseudoApplied` | boolean or `null` | Required to be `true` for `en-XA` and `ar-XB` keys. |
 | `error` | string or `null` | The throwable's text when rendering failed, or why the kit refused the preview: a name that can't be a folder's, or a `@Preview` that takes a configuration's name and renders with another locale, direction, font scale or night mode. |
 
@@ -136,6 +140,12 @@ result never adds a unit.
   asks for one, a whole PNG inside the run folder, a Roborazzi verdict whose every path lies in the repository, and
   `unchanged` with its golden present. `changed` and `added` fail with a finding; `recorded` is an error.
 - **screenshot, emulator engine** (CI): the same result checks and a whole PNG.
+- **contrast** (the JVM run, in CI and on a developer's machine alike): a result planned by this run, no `error`,
+  `textContrast` an object, `strayPixels` 0, and every entry of `texts` that is not `inactive` at the ratio it needs at
+  `a11yLevel` (the spec stage's own numbers; large text from 24 sp, or 18.5 sp bold). A text under it is a finding of
+  `android/text-contrast`. A `notVerified` text fails nothing and is named in the unit's advice. `null` and stray pixels
+  are errors. An absent key is `not-run` and asks for `update`; so is a configuration drawn only on the emulator, with
+  that reason. Neither is a pass.
 - **a11y** (CI, emulator): `a11y` not `null`, `a11yCompleted: true`, `a11yChecksRun > 0`, no `NOT_RUN` entry outside
   the table below (either group, or set aside on an element a scrollable edge cuts), and no failing entry (`ERROR`, or
   `WARNING` at `a11yFailOn: warning`; text contrast on an inactive control is set aside, below). A list holding only `SUPPRESSED` entries is `not-run` (nothing left
@@ -162,13 +172,13 @@ result id tells them apart, so:
   (`RESULT_ID_TEXT_SIZE_NOT_AVAILABLE`) and `TextContrastCheck` 4 (`RESULT_ID_COULD_NOT_GET_TEXT_COLOR`) neither fail
   the unit nor are listed in its detail, but the detail names each once: "text size not judged by ATF on Compose text",
   and "text contrast on Compose text is ATF's estimate from the screen capture's pixels, which can only warn".
-- On Compose, then, the rendered stage's text contrast is only ATF's estimate. After a 4, ATF crops the text's bounds
+- What ATF says of the contrast of Compose text is an estimate. After a 4, ATF crops the text's bounds
   from the screen capture and estimates both colours from the pixels. The estimate depends on the configuration's
   density (at density 1.0 a probe read a 10.98:1 body text as 3.57:1; at the example's 2.75 it passed), and it can only
   warn (`WARNING` 11, 12 or 15, never an `ERROR`), so at `a11yFailOn: error` it fails nothing. Its own "could not be
-  done" ids, 9, 10, 14 and 16, fail the unit (16 not on a text a scrollable edge cuts, below). The exact check is the spec stage's token contrast
-  check over the pairs declared in `tokens/contrast.json`. Neither judges a colour a component picks outside those pairs,
-  nor a disabled state's alpha: contrast is not verified on Compose.
+  done" ids, 9, 10, 14 and 16, fail the unit (16 not on a text a scrollable edge cuts, below). The exact checks are the
+  `contrast` unit, which judges the colours each text is drawn with, and the spec stage's token contrast check over the
+  pairs declared in `tokens/contrast.json`.
 - Text contrast is not judged on an inactive control: ATF's own rule for a view that is not enabled
   (`TextContrastCheck` 13; WCAG 1.4.3 exempts an inactive control). Compose marks a disabled or loading control's node not
   enabled and leaves the text inside it enabled (the label's parent, in the example's Button), so ATF never applies the
