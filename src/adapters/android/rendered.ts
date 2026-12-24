@@ -621,8 +621,8 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
       const key = unitKey(e.component, e.state, e.config.key);
       const pseudo = PSEUDO_LOCALES.has(e.config.config.locale);
 
-      // the result of one engine for this unit, or why there is none to believe
-      const resultFrom = (read: RunFolderRead, engine: string): RenderUnitResult | string => {
+      // the one result an engine wrote for this unit, or why there is none to believe
+      const written = (read: RunFolderRead, engine: string): RenderUnitResult | string => {
         const problems = read.unitProblems.get(key);
         if (problems !== undefined) return problems.join('; ');
         if (read.cut) return `the read budget stopped the scan of the ${engine} run's files, so a second result for this unit may be unseen`;
@@ -630,12 +630,19 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
         const planned = read.planned?.has(key) ?? false;
         if (r === undefined) return planned ? `the ${engine} run planned it, but this run wrote no result for it` : `the ${engine} run neither planned it nor wrote a result for it`;
         if (!planned) return `the ${engine} run wrote a result for it without planning it`;
-        if (r.error !== null) return `rendering failed: ${r.error}`;
-        if (pseudo && r.pseudoApplied !== true) {
-          return `the pseudo-locale ${e.config.config.locale} was not applied (its canary string did not resolve), so the capture shows the source text; check that pseudoLocalesEnabled is on for the ${options.variant} build type`;
-        }
         // a target at a scrollable edge that is too small whole is a finding, though ATF could not say so (atf-not-run.ts)
         return r.a11y === null ? r : { ...r, a11y: r.a11y.map(judgedAtEdge) };
+      };
+      const asAsked = (r: RenderUnitResult) => !pseudo || r.pseudoApplied === true;
+      // that result when it is of a render that worked and is the one asked for, or why not
+      const resultFrom = (read: RunFolderRead, engine: string): RenderUnitResult | string => {
+        const r = written(read, engine);
+        if (typeof r === 'string') return r;
+        if (r.error !== null) return `rendering failed: ${r.error}`;
+        if (!asAsked(r)) {
+          return `the pseudo-locale ${e.config.config.locale} was not applied (its canary string did not resolve), so the capture shows the source text; check that pseudoLocalesEnabled is on for the ${options.variant} build type`;
+        }
+        return r;
       };
       const inGallery = () => jvm.gallery?.has(entryKey(e.component, e.state)) ?? false;
 
@@ -739,7 +746,12 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
       if (choice?.kind === 'not-emulator') return notRun(choice.detail);
       if (emuFailure !== null) return err(emuFailure);
       const r = resultFrom(emu, 'emulator');
-      if (typeof r === 'string') return err(r);
+      if (typeof r === 'string') {
+        // what ATF found before the unit failed (its capture did) is still reported, beside the error
+        const late = written(emu, 'emulator');
+        const kept = check === 'a11y' && typeof late !== 'string' && asAsked(late) ? atfFindings(late, e, options.a11yFailOn) : [];
+        return { ...err(r), findings: kept };
+      }
       if (check === 'screenshot') {
         if (r.screenshot === null) return err('the emulator run wrote no screenshot');
         const folder = emu.folder!;

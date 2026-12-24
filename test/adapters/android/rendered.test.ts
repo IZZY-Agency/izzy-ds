@@ -649,6 +649,16 @@ describe('runAndroidRendered', () => {
     expect(u.ci.findings.map((f) => [f.rule, f.render?.element])).toEqual([['android/a11y.TouchTargetSizeCheck', 'ds.button']]);
   });
 
+  it('a capture that failed after ATF had read the screen: an error that keeps what ATF found', async () => {
+    const small: AtfResult = { check: 'TouchTargetSizeCheck', type: 'ERROR', id: 3, element: 'ds.button', elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: false, elementFullSize: null, message: 'test input' };
+    const late = { error: 'java.lang.IllegalStateException: test input: no capture' };
+    const { ci } = await judged([small], 'warning', late);
+    expect(ci).toMatchObject({ outcome: 'error', detail: expect.stringContaining('rendering failed: java.lang.IllegalStateException') });
+    expect(ci.findings.map((f) => [f.rule, f.render?.element])).toEqual([['android/a11y.TouchTargetSizeCheck', 'ds.button']]);
+    // found on a screen that was not the one asked for (its pseudo-locale was not applied): nothing to report of this unit
+    expect((await judged([small], 'warning', { ...late, pseudoApplied: false })).ci).toMatchObject({ outcome: 'error', findings: [] });
+  });
+
   // test input: exempt NOT_RUNs add no evidence; a result that says something does
   const SUPPRESSED: AtfResult = { check: 'TouchTargetSizeCheck', type: 'SUPPRESSED', id: 3, element: 'ds.button', elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: false, elementFullSize: null, message: 'test input' };
   const DOES_NOT_APPLY: AtfResult = { ...SUPPRESSED, type: 'NOT_RUN', id: 1, element: 'ds.label' };
