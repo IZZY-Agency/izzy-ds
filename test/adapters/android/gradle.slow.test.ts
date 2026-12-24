@@ -201,8 +201,11 @@ describe('a real Kotlin compile', () => {
     expect(done.result.code, done.result.stdout + done.result.stderr).toBe(0);
     expectKotlinBuildGone('completed', done);
 
-    // the deadline falls while the compiler works: a second after the completed run's daemon was first seen
-    const deadline = done.lifetimes.find((l) => l.kind === KOTLIN_DAEMON)!.firstMs + 1_000;
+    // The deadline falls while the compiler works: halfway between the completed run's first sight of the daemon and its
+    // end. The two builds don't keep the same time: in 18 CI runs (2026-12-23 and 24) this one's daemon came between 3.3 s
+    // before and 1.0 s after the other's, and in run 51513153413 it hadn't come 1 s after, where the deadline then was.
+    // Halfway leaves at least 6.7 s on either side in all of them.
+    const deadline = Math.round((done.lifetimes.find((l) => l.kind === KOTLIN_DAEMON)!.firstMs + done.endMs) / 2);
     const ended = await watchBuild(dir, KOTLIN_TASKS, deadline, 30_000);
     report(`ended at ${deadline} ms`, ended);
     expect(ended.result.timedOut).toBe(true);
