@@ -217,4 +217,45 @@ class TokenUseInsetsOriginTest {
 
         assertEquals(listOf("bars.calculateTopPadding().copy(24)", "top.copy(24)"), flagged(code).filter { "copy" in it })
     }
+
+    @Test
+    fun `a type the file does not declare is unknown, and accepted as an untyped receiver is`() {
+        // test input: ScreenPadding may implement PaddingValues in its own file
+        val code = """
+            import com.example.layout.ScreenPadding
+
+            typealias Bars = ScreenPadding
+            class Gutter(top: Dp) : ScreenPadding(top)
+            fun a(bars: ScreenPadding) = Modifier.padding(bars.calculateTopPadding() + DsSpace.stackXl)
+            fun b(bars: Bars?) = Modifier.padding(bars!!.calculateTopPadding())
+            fun c(bars: Gutter) = Modifier.padding(bars.calculateTopPadding())
+            fun ScreenPadding.d() = Modifier.padding(top = this.calculateTopPadding(), bottom = calculateBottomPadding())
+        """
+
+        assertEquals(emptyList(), flagged(code))
+    }
+
+    @Test
+    fun `a type the file declares with a read of its own is no inset`() {
+        // test input: the body gives the app's own amount, with or without a supertype
+        val code = """
+            class Fixed : PaddingValues { override fun calculateTopPadding(): Dp = brandGap() }
+            object Edge : ScreenPadding() { override fun calculateTopPadding(): Dp = brandGap() }
+            class Lent(own: WindowInsets) : PaddingValues by PaddingValues.Absolute(brandGap())
+            class Own : WindowInsets { override fun getTop(density: Density): Int = 24 }
+            fun a(bars: Fixed) = Modifier.padding(bars.calculateTopPadding())
+            fun b() = Modifier.padding(Edge.calculateTopPadding())
+            fun c(bars: Lent) = Modifier.padding(bars.calculateTopPadding())
+            fun d(insets: Own) = Modifier.padding(insets.asPaddingValues())
+            fun e(action: () -> Unit) = Modifier.padding(action.calculateTopPadding())
+        """
+
+        assertEquals(
+            listOf(
+                "bars.calculateTopPadding()", "Edge.calculateTopPadding()", "bars.calculateTopPadding()",
+                "insets.asPaddingValues()", "action.calculateTopPadding()",
+            ),
+            flagged(code),
+        )
+    }
 }

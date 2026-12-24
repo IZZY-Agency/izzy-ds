@@ -10,6 +10,7 @@ import org.jetbrains.kotlin.psi.KtClass
 import org.jetbrains.kotlin.psi.KtClassBody
 import org.jetbrains.kotlin.psi.KtClassOrObject
 import org.jetbrains.kotlin.psi.KtConstantExpression
+import org.jetbrains.kotlin.psi.KtDelegatedSuperTypeEntry
 import org.jetbrains.kotlin.psi.KtDestructuringDeclaration
 import org.jetbrains.kotlin.psi.KtDestructuringDeclarationEntry
 import org.jetbrains.kotlin.psi.KtExpression
@@ -375,37 +376,56 @@ internal class Insets(private val names: Names, private val declarations: () -> 
         if (owner is KtClassOrObject) isSubtype(owner, kind)
         else mayBe((owner as KtCallableDeclaration).receiverTypeReference, kind)
 
-    /** False when the declared type [reference] tells that a value is no [kind]; without one it is unknown. */
+    /**
+     * False when the declared type [reference] tells that a value is no [kind]. Without one it is unknown, and so is a
+     * type the file does not declare: it may be a subtype.
+     */
     private fun mayBe(reference: KtTypeReference?, kind: Kind): Boolean =
-        reference == null || kind.types.isEmpty() || anyIsType(listOf(reference), kind.types)
+        reference == null || kind.types.isEmpty() || anyMayBe(listOf(reference), kind)
 
     private fun isSubtype(owner: KtClassOrObject, kind: Kind): Boolean =
-        anyIsType(owner.superTypeListEntries.map { it.typeReference }, kind.types)
+        kind.types.isEmpty() || (!givesOwnAmount(owner, kind) && anyMayBe(owner.superTypeListEntries.map { it.typeReference }, kind))
 
-    /** True when a reference names one of [types], through same-file aliases, supertypes and type parameters' bounds. */
-    private fun anyIsType(references: List<KtTypeReference?>, types: Set<String>): Boolean {
+    /** Same-file aliases, type parameters' bounds and classes' supertypes are followed; one [kind] on the way is enough. */
+    private fun anyMayBe(references: List<KtTypeReference?>, kind: Kind): Boolean {
         val pending = ArrayList(references)
         val seen = HashSet<KtNamedDeclaration>()
         while (pending.isNotEmpty()) {
             val written = typeName(pending.removeAt(pending.lastIndex)) ?: continue
-            val root = written.substringBefore('.')
-            val declared = declarations()[root].orEmpty()
-                .filter { it is KtTypeAlias || it is KtClassOrObject || it is KtTypeParameter }
-            if (declared.isEmpty()) {
-                val imported = names.imports[root]
-                val full = if (imported != null) imported + written.removePrefix(root) else written
-                if (types.any { full == "$WINDOW_INSETS_PACKAGE.$it" || (imported == null && full == it) }) return true
-            }
+            val declared = if (typesNamed(written.substringBefore('.')).isEmpty()) emptyList()
+            else typesNamed(written.substringAfterLast('.'))
+            if (declared.isEmpty() && isOpen(written, kind)) return true
             for (declaration in declared) {
                 if (!seen.add(declaration)) continue
                 when (declaration) {
                     is KtTypeAlias -> pending.add(declaration.getTypeReference())
-                    is KtTypeParameter -> pending.add(declaration.extendsBound)
-                    is KtClassOrObject -> declaration.superTypeListEntries.forEach { pending.add(it.typeReference) }
+                    is KtTypeParameter -> pending.add(declaration.extendsBound ?: return true)
+                    is KtClassOrObject -> if (!givesOwnAmount(declaration, kind)) {
+                        declaration.superTypeListEntries.forEach { pending.add(it.typeReference) }
+                    }
                 }
             }
         }
         return false
+    }
+
+    private fun typesNamed(name: String): List<KtNamedDeclaration> = declarations()[name].orEmpty()
+        .filter { it is KtTypeAlias || it is KtClassOrObject || it is KtTypeParameter }
+
+    /** The type [written], which the file does not declare, is a [kind], or its name is not another inset type's. */
+    private fun isOpen(written: String, kind: Kind): Boolean {
+        val root = written.substringBefore('.')
+        val imported = names.imports[root]
+        val full = if (imported != null) imported + written.removePrefix(root) else written
+        return kind.types.any { full == "$WINDOW_INSETS_PACKAGE.$it" || (imported == null && full == it) } ||
+            full.split('.').none { it in AMOUNT_BUILDERS }
+    }
+
+    /** True when the same-file class [owner] writes one of a [kind]'s reads itself, or hands them to another value. */
+    private fun givesOwnAmount(owner: KtClassOrObject, kind: Kind): Boolean {
+        val reads = if (kind == Kind.PADDING) PADDING_READS.keys else PIXEL_READS.keys
+        return owner.superTypeListEntries.any { it is KtDelegatedSuperTypeEntry } ||
+            owner.declarations.any { it is KtNamedFunction && it.name in reads }
     }
 
     /** The dotted name of a type as written, without `?` and type arguments; null for a function type. */

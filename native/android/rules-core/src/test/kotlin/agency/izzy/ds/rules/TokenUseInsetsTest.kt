@@ -187,9 +187,7 @@ class TokenUseInsetsTest {
             fun d() { val built = Bars(); Modifier.padding(built.calculateTopPadding()) }
             fun e() { val copy = load(); val again = copy; Modifier.padding(again.calculateTopPadding()) }
             fun f() = Modifier.padding(Edge.calculateTopPadding())
-            fun g(other: ForeignBars?) = Modifier.padding(other!!.calculateTopPadding())
-            fun ForeignBars.h() = Modifier.padding(this.calculateTopPadding())
-            fun i(view: View, density: Density) = Modifier.padding(with(density) { view.getTop(this).toDp() })
+            fun Bars?.g() = Modifier.padding(this!!.calculateTopPadding())
         """
         val imported = """
             import com.example.layout.PaddingValues
@@ -203,7 +201,7 @@ class TokenUseInsetsTest {
             listOf(
                 "this.calculateTopPadding()", "calculateTopPadding()", "typed.calculateTopPadding()",
                 "built.calculateTopPadding()", "again.calculateTopPadding()", "Edge.calculateTopPadding()",
-                "other!!.calculateTopPadding()", "this.calculateTopPadding()", "with(density) { view.getTop(this).toDp() }",
+                "this!!.calculateTopPadding()",
             ),
             flagged(declared),
         )
