@@ -332,11 +332,15 @@ jobs:
           cache-disabled: true
       # What the job downloads (issue #194): Gradle's dependencies, for its own builds and for those of the kit's tests, which
       # have a Gradle home of their own; Gradle; Robolectric's Android runtime, which it fetches itself, in one try, when it
-      # isn't in this folder; and the tools izzy-ds fetches, whose sha256 it checks at every use. The key hashes the files
-      # that decide what is downloaded: the versions, the tests that name versions, the SDK level Robolectric runs. After a
-      # change of them the job starts from its last entry. Only a green job saves, and only a new key (the action's post-if
-      # is success()).
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      # isn't in this folder; and the tools izzy-ds fetches (a kept tool is safe: izzy-ds checks its sha256 at every use). The
+      # key hashes the files that decide what is downloaded: the versions, the tests that name versions, the SDK level
+      # Robolectric runs. After a change of them the job starts from its last entry.
+      # Only a green push to main saves (the job's last step), and only a new key. A pull request reads main's entry, and
+      # downloads what it changed at every run. If it saved too, each push that changes a version would add up to 3.2 GB, and
+      # main's entries would be pushed out: this one is 1.95 GB, android-example's 1.25 GB (2026-12-24), and GitHub keeps
+      # 10 GB for a repository by default.
+      - id: downloads
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.gradle/caches/modules-2
@@ -407,6 +411,17 @@ jobs:
           list="$(find ~/.gradle/caches/modules-2 ~/.gradle/wrapper ~/.m2/repository/org/robolectric ~/.cache/izzy-ds/tools native/android/kit/build/testkit/caches/modules-2 -type f \( -name '*.jar' -o -name '*.aar' -o -name '*.pom' -o -name '*.module' -o -name '*.zip.ok' \) -newer .nvmrc || true)"
           echo "downloaded in this run: $(printf '%s' "$list" | grep -c . || true) files"
           printf '%s' "$list" | head -n 100
+      # the cache of the start; no status function in the condition, so a failed job saves nothing
+      - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.downloads.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper
+            native/android/kit/build/testkit/caches/modules-2
+            ~/.m2/repository/org/robolectric
+            ~/.cache/izzy-ds/tools
+          key: ${{ steps.downloads.outputs.cache-primary-key }}
 
   # The Compose example (Plan 6 Task 26) passes izzy-ds check at strict as a team's app does: by the steps of the workflow
   # that the installer wrote into it (examples/izzy/.github/workflows/izzy-ds-android.yml, which GitHub doesn't run there),
@@ -433,7 +448,8 @@ jobs:
       - uses: gradle/actions/setup-gradle@3f5f9adaf7d9fecd50b5935e54106014257a94e6 # v6.4.0
         with:
           cache-disabled: true
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - id: downloads
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.gradle/caches/modules-2
@@ -501,3 +517,13 @@ jobs:
           list="$(find ~/.gradle/caches/modules-2 ~/.gradle/wrapper ~/.m2/repository/org/robolectric ~/.cache/izzy-ds/tools -type f \( -name '*.jar' -o -name '*.aar' -o -name '*.pom' -o -name '*.module' -o -name '*.zip.ok' \) -newer .nvmrc || true)"
           echo "downloaded in this run: $(printf '%s' "$list" | grep -c . || true) files"
           printf '%s' "$list" | head -n 100
+      # as in android-native: only a green push to main
+      - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.downloads.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper
+            ~/.m2/repository/org/robolectric
+            ~/.cache/izzy-ds/tools
+          key: ${{ steps.downloads.outputs.cache-primary-key }}

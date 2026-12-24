@@ -29,8 +29,13 @@ const withOf = (j: Job, pin: string) => (j.steps ?? []).find((s) => s.uses === p
 const WRAPPER_VALIDATION = ANDROID_ACTION_PINS.setupGradle.uses.replace('/setup-gradle@', '/wrapper-validation@');
 // v7.0.2, the action release.yml's pack job uploads with
 const UPLOAD = 'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9';
-// v6.1.0 (MIT)
-const CACHE = 'actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9';
+// v6.1.0 (MIT): restore and save are one repository at one commit
+const RESTORE = 'actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9';
+const SAVE = 'actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9';
+const OURS = [RESTORE, SAVE];
+// The one condition of the jobs' own that a step may have, on the save: a push to main, and a key that had no entry. It names
+// no status function, so GitHub adds success(): a failed job saves nothing
+const SAVES = "github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.downloads.outputs.cache-hit != 'true'";
 // Gradle's own retry of a failed download (never of a test), more patient than its 3 tries: 6, over 62 seconds
 const RETRY = '-Dorg.gradle.internal.repository.max.tentatives=6 -Dorg.gradle.internal.repository.initial.backoff=2000';
 const BUILD = 'node scripts/build-native-android.mjs --no-manifest';
@@ -60,13 +65,20 @@ describe.each([
   const patterns = [...key.matchAll(/'([^']+)'/g)].map((m) => m[1]!);
   const hashed = new Set(patterns.flatMap(matching));
 
-  it('in one cache of its own, restored before any command and saved by a green job only', () => {
-    expect(caches.map((s) => s.uses)).toEqual([CACHE]);
-    // the combined action saves in its post step, which runs on success() only: no input may change that
+  it('in one cache of its own, restored before any command', () => {
+    expect(caches.map((s) => s.uses)).toEqual(OURS);
+    expect(step?.id).toBe('downloads');
+    expect(step).not.toHaveProperty('if');
     expect(Object.keys(step!.with!).sort()).toEqual(['key', 'path', 'restore-keys']);
     expect(steps.indexOf(step!)).toBeLessThan(steps.findIndex((s) => s.run !== undefined));
     // never the enhanced cache, which is proprietary: with cache-disabled the action loads no cache at all
     expect(withOf(job(ci, id), ANDROID_ACTION_PINS.setupGradle.uses)).toEqual({ 'cache-disabled': true });
+  });
+
+  // what a pull request saved would push main's entry out of the repository's room
+  it('saved as the last step, under the restored key, by a green push to main that had no entry for it', () => {
+    const save = steps.at(-1)!;
+    expect(save).toEqual({ if: SAVES, uses: SAVE, with: { path: step?.with?.path, key: '${{ steps.downloads.outputs.cache-primary-key }}' } });
   });
 
   it("holds the folders of downloads: Gradle's, the wrapper's, Robolectric's, izzy-ds's tools, and the kit tests' Gradle home", () => {
@@ -79,7 +91,7 @@ describe.each([
   });
 
   it.skipIf(process.platform === 'win32')('ends with a list of what this run downloaded beside it, which a green job on a full cache leaves empty', () => {
-    const last = steps.at(-1)!;
+    const last = steps.at(-2)!;
     expect(last.name).toBe('What this run downloaded beside what the cache held');
     const root = tempDir('izzy-ds-downloads-');
     const cwd = path.join(root, 'repo');
@@ -156,7 +168,7 @@ describe("ci.yml's android-native job", () => {
   });
 
   it('sets up the pinned JDK, a validated Gradle wrapper, Gradle and Node, before any command', () => {
-    expect(uses(native)).toEqual([ACTION_PINS.checkout.uses, ANDROID_ACTION_PINS.setupJava.uses, WRAPPER_VALIDATION, ANDROID_ACTION_PINS.setupGradle.uses, CACHE, ACTION_PINS.setupNode.uses]);
+    expect(uses(native)).toEqual([ACTION_PINS.checkout.uses, ANDROID_ACTION_PINS.setupJava.uses, WRAPPER_VALIDATION, ANDROID_ACTION_PINS.setupGradle.uses, RESTORE, ACTION_PINS.setupNode.uses, SAVE]);
     expect((native.steps ?? []).slice(0, 6).every((s) => s.run === undefined)).toBe(true);
     expect(withOf(native, ACTION_PINS.checkout.uses)).toEqual({ 'persist-credentials': false });
     expect(withOf(native, ANDROID_ACTION_PINS.setupJava.uses)).toEqual({ distribution: 'temurin', 'java-version': '21' });
@@ -167,7 +179,7 @@ describe("ci.yml's android-native job", () => {
   // The payload the tests run on is what the release would ship: built, archived, unpacked and recorded by the release's
   // own commands, so a JAR lost on the way, or an archive the release refuses, fails here and not on a tag.
   it("builds the payload with the release's commands, then tests the unpacked payload", () => {
-    expect(runs(native).filter((r) => r !== sdkCheck?.run?.trim() && !r.includes('testkit/gradle.properties') && r !== steps.at(-1)?.run?.trim())).toEqual([
+    expect(runs(native).filter((r) => r !== sdkCheck?.run?.trim() && !r.includes('testkit/gradle.properties') && r !== steps.at(-2)?.run?.trim())).toEqual([
       'npm ci',
       'npm run build',
       BUILD,
@@ -221,10 +233,10 @@ describe("ci.yml's android-native job", () => {
     }
   });
 
-  it('has no condition and nothing that may fail, on the job or a step', () => {
+  it("has no condition but the save's, and nothing that may fail, on the job or a step", () => {
     expect(native.steps).toBeDefined();
     for (const s of [native, ...steps]) {
-      expect(s).not.toHaveProperty('if');
+      if (s !== steps.at(-1)) expect(s).not.toHaveProperty('if');
       expect(s).not.toHaveProperty('continue-on-error');
     }
   });
@@ -246,7 +258,7 @@ describe("ci.yml's android-example job", () => {
 
   it("sets up what the installed workflow sets up, by the same pins, before any command", () => {
     // but for the cache: this repository's own, not the one of the installed workflow's setup-gradle
-    expect(uses(example).filter((u) => u !== CACHE)).toEqual(uses(installed));
+    expect(uses(example).filter((u) => !OURS.includes(u))).toEqual(uses(installed));
     expect(steps.slice(0, 5).every((s) => s.run === undefined)).toBe(true);
     for (const pin of [ACTION_PINS.checkout.uses, ANDROID_ACTION_PINS.setupJava.uses]) {
       expect(withOf(example, pin), pin).toEqual(withOf(installed, pin));
@@ -265,7 +277,7 @@ describe("ci.yml's android-example job", () => {
       'IZZY_DS_SLOW_TESTS=1 npx vitest run test/adapters/android/gradle.slow.test.ts test/adapters/android/install.real.slow.test.ts',
       'examples/izzy/android/gradlew -p examples/izzy/android :app:testDebugUnitTest -Pizzyds.run=ci',
       KVM_STEP.run,
-      steps.at(-1)?.run?.trim(),
+      steps.at(-2)?.run?.trim(),
     ]);
   });
 
@@ -282,7 +294,7 @@ describe("ci.yml's android-example job", () => {
       line.replace(tier, '--tier nightly'),
     ]);
     expect(step?.id).toBe('check');
-    expect(steps.at(-3)).toBe(step);
+    expect(steps.at(-4)).toBe(step);
   });
 
   it("uploads what the installed workflow uploads, from the example's folder", () => {
@@ -293,14 +305,14 @@ describe("ci.yml's android-example job", () => {
     expect(String(ours).trim().split('\n')).toEqual(paths);
     expect(rest).toEqual(theirRest);
     expect(upload(example)?.if).toBe(theirs.if);
-    expect(steps.at(-2)).toBe(upload(example));
+    expect(steps.at(-3)).toBe(upload(example));
   });
 
-  it('has no condition but the upload\'s, and nothing that may fail', () => {
+  it('has no condition but the upload\'s and the save\'s, and nothing that may fail', () => {
     expect(example.steps).toBeDefined();
     expect(example).not.toHaveProperty('if');
     for (const s of [example, ...steps]) expect(s).not.toHaveProperty('continue-on-error');
-    for (const s of steps.filter((s) => s !== upload(example))) expect(s).not.toHaveProperty('if');
+    for (const s of steps.filter((s) => s !== upload(example) && s.uses !== SAVE)) expect(s).not.toHaveProperty('if');
   });
 });
 
@@ -321,7 +333,7 @@ describe("release.yml's native-android job", () => {
   });
 
   it('sets up the same pinned tools as ci.yml, with no cache of any kind', () => {
-    expect(uses(native)).toEqual([...uses(job(ci, 'android-native')).filter((u) => u !== CACHE), UPLOAD]);
+    expect(uses(native)).toEqual([...uses(job(ci, 'android-native')).filter((u) => !OURS.includes(u)), UPLOAD]);
     expect(withOf(native, ACTION_PINS.checkout.uses)).toEqual({ 'persist-credentials': false });
     expect(withOf(native, ANDROID_ACTION_PINS.setupJava.uses)).toEqual({ distribution: 'temurin', 'java-version': '21' });
     expect(withOf(native, ANDROID_ACTION_PINS.setupGradle.uses)).toEqual({ 'cache-disabled': true });
