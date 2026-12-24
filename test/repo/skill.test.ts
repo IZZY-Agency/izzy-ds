@@ -367,7 +367,7 @@ describe('the skill folder', () => {
   });
   it("the doctor row says what it reads in an Android app's own files, and what `could not tell` means", () => {
     const row = read('SKILL.md').split('\n').find((l) => l.startsWith('| `doctor` |'))!;
-    expect(row).toMatch(/For Android[^.]*`android:supportsRtl="true"`[^.]*with the line to add/);
+    expect(row).toMatch(/For Android[^.]*`android:supportsRtl="true"`[^.]*Material 3[^.]*with the line to add/);
     expect(row).toMatch(/`could not tell`[^.]*not a problem/);
   });
   it("names Gradle for its terms only, never as a step", () => {

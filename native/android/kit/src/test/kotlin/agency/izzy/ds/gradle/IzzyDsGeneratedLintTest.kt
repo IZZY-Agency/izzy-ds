@@ -81,4 +81,21 @@ class IzzyDsGeneratedLintTest : KitFixtureTest() {
         val warnings = result.output.lines().filter { it.startsWith("w: ") && it.contains("generated-tokens") }
         assertEquals("Kotlin compile warnings in the generated tokens", emptyList<String>(), warnings)
     }
+
+    /**
+     * Issue #161: what an app without Material 3 meets. The generated DsMaterialTheme.kt imports it and is compiled into
+     * every variant, so the compile fails in a file the team did not write. `izzy-ds doctor` and the install say it before
+     * any build, with the line to add: test/adapters/android/app-needs.test.ts reads this same fixture's build file.
+     */
+    @Test
+    fun anAppWithoutMaterial3FailsToCompileTheGeneratedMaterialTheme() {
+        val app = fixture("minimal-app", "no-material3") { it.replace("../tokens/kotlin", "../generated-tokens/kotlin") }
+        File(fixtures, "generated-tokens").copyRecursively(File(app.parentFile, "generated-tokens"))
+
+        val result = fail(app, ":compileDebugKotlin")
+
+        val errors = result.output.lines().filter { it.startsWith("e: ") }
+        assertTrue(result.output, errors.any { it.contains("DsMaterialTheme.kt") && it.contains("material3") })
+        assertEquals("errors outside DsMaterialTheme.kt", emptyList<String>(), errors.filterNot { it.contains("DsMaterialTheme.kt") })
+    }
 }

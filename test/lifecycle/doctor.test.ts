@@ -950,19 +950,22 @@ describe('read-only with the real runCheck', () => {
   }, limit(30_000));
 });
 
-// Issue #170: what an adapter reads in the project's own files that its generated code or checks need (setupNotes)
+// Issues #170, #161: what an adapter reads in the project's own files that its generated code or checks need (setupNotes)
 describe("an adapter's setup notes", () => {
   const android = { config: configJson({ outputs: ['android'], platforms: { android: { level: 'observe', source: ['android/app/src/**/*.kt'], options: { gradleRoot: 'android', module: ':app', variant: 'debug' } } } }) };
   const noted = (platform: 'web' | 'ios' | 'android', setupNotes: NonNullable<Adapter['setupNotes']>): Adapter => ({ ...scanNotBuiltStub(platform), setupNotes });
 
-  it('android: an app without supportsRtl gets a problem, in the platforms area', async () => {
+  it('android: an app without supportsRtl or Material 3 gets a problem for each, in the platforms area', async () => {
     const r = await setUp(android);
-    // test input: the install tests' fixture app
+    // test input: the install tests' fixture app, its Material 3 line removed
     fs.cpSync(path.join(import.meta.dirname, '../fixtures/android/install-app/android'), path.join(r.root, 'android'), { recursive: true });
+    const build = path.join(r.root, 'android/app/build.gradle.kts');
+    fs.writeFileSync(build, fs.readFileSync(build, 'utf8').replace('    implementation(libs.androidx.compose.material3)\n', ''));
     const before = digestTree(r.root);
     const items = await doctor(r, clean(r.config), {}, { adapters: [androidAdapter] });
     expect(area(items, 'platforms')).toEqual([
       { area: 'platforms', status: 'problem', message: expect.stringMatching(/^android: android\/app\/src\/main\/AndroidManifest\.xml: .*Add `android:supportsRtl="true"` to that <application>/) },
+      { area: 'platforms', status: 'problem', message: expect.stringMatching(/^android: android\/app\/build\.gradle\.kts: .*Add `implementation\(libs\.androidx\.compose\.material3\)` to its dependencies block/) },
     ]);
     expect(digestTree(r.root)).toEqual(before);
   });
