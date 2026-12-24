@@ -132,8 +132,8 @@ These are still open. Each must be settled before the first tag is pushed.
    `node scripts/check-release-version.mjs v<version>` exits 1, naming each place left behind, unless all four agree
    with the tag.
 2. Merge it to `main` and wait for that commit's `ci.yml` run to pass. The rendered and end-to-end tests run only in
-   `ci.yml`: its `web` and `example-web` jobs, `android-native` for Android, and `ios-checker`, `ios-testkit` and
-   `macos-suites` for iOS, on GitHub's Mac. No job runs the iOS example's own rendered check, nor the generated tokens
+   `ci.yml`: its `web` and `example-web` jobs, `android-kit`, `android-native` and `android-example` for Android, and
+   `ios-checker`, `ios-testkit` and `macos-suites` for iOS, on GitHub's Mac. No job runs the iOS example's own rendered check, nor the generated tokens
    package's own tests on the simulator: on GitHub's current `xcode-27` image a booted simulator alone overloads the
    machine, so the first does not finish there and the second finishes only sometimes. Both are measured again once the
    image is fixed
@@ -188,7 +188,7 @@ binary run. Then the native job verifies that itself, on the system that can, be
 SHA-256 of each file it verified as a job output. `pack` compares those with the files it unpacked, before the manifest,
 so what ships is what was verified. `native-android` has nothing only another system could verify: `pack` compares its
 copied files with the checkout and checks that both JARs are there and not empty; `ci.yml`'s `android-native` job runs
-the JARs of the same commit in detekt.
+the JARs of the same commit in detekt, and its `android-kit` job runs the kit's own tests.
 
 For iOS the two halves prove different things:
 
