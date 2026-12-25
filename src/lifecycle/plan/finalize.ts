@@ -52,7 +52,7 @@ const staleBlock = (version: string, cli: string) =>
 // `stopped`: why update can't run here (updateStopped), or null; then the way is by hand alone
 const modifiedKitFile = (cli: string, stopped: string | null) =>
   stopped === null
-    ? `modified since izzy-ds wrote it; run ${cli} update and apply its plan (it records a file that holds what izzy-ds writes now), then ${cli} remove again — or delete the file by hand`
+    ? `modified since izzy-ds wrote it; if the installed izzy-ds still writes this file, run ${cli} update, apply its plan, then run ${cli} remove again; otherwise look at the file, keep what you need of it and delete it by hand`
     : `modified since izzy-ds wrote it, and update can't run here (${stopped}): look at the file, and delete it by hand or restore what izzy-ds wrote, then run ${cli} remove again`;
 
 // Why update would refuse to plan in this repo, or null: its config is missing (finalizePlan refused an unreadable one

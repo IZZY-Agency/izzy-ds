@@ -708,7 +708,7 @@ describe('kit', () => {
     await writeRepoFile(r.root, 'specs/_templates/component.md', `${contents}edited (test input)\n`);
     await writeRepoFile(r.root, '.izzy-ds/journal.json', JSON.stringify({ version: 1, entries: [], pending: { id: `sha256:${'c'.repeat(64)}`, startedAt: '2026-12-05T10:00:00.000Z', done: [], backups: {} } }));
     expect(problems(await doctor(r, clean(r.config)), 'kit').map((i) => i.message)).toEqual([
-      `specs/_templates/component.md modified locally; run ${STORED_CLI} update: it shows whether izzy-ds can take the file as its own again; one that update leaves as it is needs a look by hand`,
+      'specs/_templates/component.md modified locally', // no advice to run update: it refuses while an apply is pending
       `an interrupted apply (sha256:${'c'.repeat(64)}) is pending; run ${STORED_CLI} apply --rollback`,
     ]);
   });
@@ -1377,6 +1377,38 @@ describe("review 1: update is advised only where update's own version check lets
     const bare = await setUp({ manifest: { version: 1, kit: KIT, files, blocks: {} } });
     fs.rmSync(path.join(bare.root, '.izzy-ds/config.json'));
     expect(await kit(bare)).toEqual([`${file} modified locally`]);
+  });
+
+  // review 2 of #222, finding 5: one answer for the versions area and every other one
+  it('says the same in every area: run update where it can run, else what it needs first', async () => {
+    const file = 'specs/_templates/component.md';
+    const pending = JSON.stringify({ version: 1, entries: [], pending: { id: `sha256:${'c'.repeat(64)}`, startedAt: '2026-12-05T10:00:00.000Z', done: [], backups: {} } });
+    // an older kit, a modified kit file and no PRODUCT.md: the versions, kit and product areas each have something to advise
+    const advice = async (break_: (r: Awaited<ReturnType<typeof setUp>>) => void) => {
+      const r = await setUp({ manifest: { version: 1, kit: '0.0.0-alpha.0', files: { [file]: { digest: `sha256:${'a'.repeat(64)}`, source: null } }, blocks: {} }, product: false });
+      await writeRepoFile(r.root, file, 'edited (test input)\n');
+      break_(r);
+      const items = await doctor(r, clean(r.config));
+      const of = (a: 'versions' | 'kit' | 'product') => problems(items, a).map((i) => i.message);
+      return { versions: of('versions'), kit: of('kit').filter((m) => m.startsWith(file)), product: of('product') };
+    };
+    const can = await advice(() => {});
+    expect(can.versions).toEqual([expect.stringMatching(/is running; run .* update$/)]);
+    expect(can.kit).toEqual([expect.stringMatching(/modified locally; run .* update: /)]);
+    expect(can.product).toEqual([expect.stringMatching(/^there is no PRODUCT\.md; run .* update/)]);
+    for (const [why, break_] of [
+      [/update can't run until \.izzy-ds\/config\.json can be read$/, (r) => fs.rmSync(path.join(r.root, '.izzy-ds/config.json'))],
+      [/update can't run yet: an interrupted apply \(sha256:c+\) is pending; run .* apply --rollback$/, (r) => fs.writeFileSync(path.join(r.root, '.izzy-ds/journal.json'), pending)],
+      [/update can't run until the packageDir of \.izzy-ds\/config\.json is one izzy-ds can use$/, (r) => {
+        const at = path.join(r.root, '.izzy-ds/config.json');
+        fs.writeFileSync(at, JSON.stringify({ ...(JSON.parse(fs.readFileSync(at, 'utf8')) as object), packageDir: 'my app' }));
+      }],
+    ] as [RegExp, (r: Awaited<ReturnType<typeof setUp>>) => void][]) {
+      const cannot = await advice(break_);
+      expect(cannot.versions).toEqual([expect.stringMatching(why)]);
+      expect(cannot.kit).toEqual([`${file} modified locally`]);
+      for (const m of cannot.product) expect(m).toMatch(why); // the product area needs a config: none without one
+    }
   });
 
   it('with no manifest or an invalid one, the advice says what update needs first', async () => {

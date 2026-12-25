@@ -78,7 +78,7 @@ import { impeccableRecordAfter } from '../impeccable.js';
 import { assertPlanAllowed, kitPathTrusted, readAgentLinks, type AgentLinks } from './ownership.js';
 import { APPLY_CLAIM_PATH, DIGEST_PATTERN, JOURNAL_PATH, STAGING_ROOT, backupPath, fold, isProjectEditPath, isStatePath, stagingDir, stepPath, tempNameFor } from './paths.js';
 import { walkRealPath } from '../../check/real-path.js';
-import { expectsEntry, holdsEntry, recordSteps, unrecordable } from './recorded.js';
+import { digestInPlace, expectsEntry, holdsEntry, recordSteps, unrecordable } from './recorded.js';
 import { draftedMoved, readPlan } from './plan-file.js';
 import { PlatformPatchError, mergePlatformPatch } from './platform-patch.js';
 import { assertInstallTarget, type ApprovedLockfile } from '../detect.js';
@@ -2009,6 +2009,7 @@ interface Kept {
 const NOT_LISTED = "staging's copy of the steps lists no state the apply left it in";
 // Codex A2-4: why a path the apply never wrote, changed while it ran, is left as it is.
 const NEVER_WROTE = 'it changed while izzy-ds was applying the plan, and izzy-ds never wrote it, so the change is not the apply\'s: izzy-ds left it as it is';
+const MANIFEST_REPLACED = "it was replaced while izzy-ds was applying the plan, and holds nothing the apply wrote, so izzy-ds left it as it is";
 // Every state the apply itself left `p` in (`results`), or undefined for a record from before round 8.
 const resultsOf = (record: PendingRecord, p: string): (string | null)[] | undefined =>
   record.results !== undefined && Object.hasOwn(record.results, p) ? record.results[p] : undefined;
@@ -2100,6 +2101,9 @@ async function restore(root: string, record: PendingRecord, copies: ReadonlyMap<
     if (results === undefined || results.includes(digestOf(current))) return 'act';
     // T1-2: in the process that applied, its own write is evidence even where the checkpoint can't be trusted
     if (!afterStop && wrote?.has(p) === true && unverifiedStates(record, p, ev).includes(digestOf(current))) return 'act';
+    // issue #207: the apply saves the manifest and then still checks: one that holds no state the apply left was replaced
+    // since (a checkout, a merge), though this process wrote it once, so it is never restored over
+    if (!afterStop && p === MANIFEST_PATH) throw new Error(MANIFEST_REPLACED);
     if (afterStop) {
       kept.push({ path: p, why: unverifiedStates(record, p, ev).includes(digestOf(current)) ? UNVERIFIED : null, copy: copyOf(p, data) });
       return 'done';
@@ -3677,25 +3681,34 @@ async function targetRefusal(root: string, plan: Plan): Promise<Refusal | null> 
   return null;
 }
 // Both before the manifest is saved and before the journal names the plan applied: the place, and the very bytes whose digest
-// the manifest gets, whatever a run step was allowed to change.
+// the manifest gets, whatever a run step was allowed to change. The bytes are read in that place, and the path is asked again
+// after it: a link moved during the read leads elsewhere then.
 async function assertRecordsHold(root: string, plan: Plan): Promise<void> {
-  const refusal = await targetRefusal(root, plan);
-  if (refusal !== null) throw new Error(`${refusal.path} ${refusal.why}`);
+  const inPlace = async () => {
+    const refusal = await targetRefusal(root, plan);
+    if (refusal !== null) throw new Error(`${refusal.path} ${refusal.why}`);
+  };
+  await inPlace();
   for (const p of await changedRecords(root, plan)) throw new Error(`${p} changed while izzy-ds was applying the plan; plan the command again`);
+  await inPlace();
 }
-// The `record` steps' files that no longer hold the bytes to record (one that can't be read doesn't).
+// The `record` steps' files that no longer hold the bytes to record, each in its place (one that can't be read doesn't).
 async function changedRecords(root: string, plan: Plan): Promise<string[]> {
   const out: string[] = [];
-  for (const s of recordSteps(plan)) if ((await readOrNull(root, s.path).then(digestOf, () => undefined)) !== s.digest) out.push(s.path);
+  for (const s of recordSteps(plan)) if ((await digestInPlace(root, s)) !== s.digest) out.push(s.path);
   return out;
 }
-// What a failed apply says of them: the rollback leaves each as it is, so the one who changed it, or whose command did, is told.
-async function recordsLeft(root: string, plan: Plan, failure: string): Promise<string> {
+// What a failed apply says of them: the rollback leaves each as it is, so the one who changed it is told, and that one of the
+// commands that ran (`ran`) may have: planning again helps only once it leaves the file alone.
+async function recordsLeft(root: string, plan: Plan, failure: string, ran: readonly (readonly string[])[]): Promise<string> {
   const changed = await changedRecords(root, plan);
   if (changed.length === 0) return failure;
   const unnamed = changed.filter((p) => !failure.includes(`${p} changed while`));
   const named = unnamed.length === 0 ? '' : `; ${unnamed.join(', ')} changed while izzy-ds was applying the plan`;
-  return `${failure}${named}; izzy-ds left ${changed.length === 1 ? 'it as it is' : 'them as they are'}`;
+  const [it, files] = changed.length === 1 ? ['it', 'the file as it is'] : ['them', 'the files as they are'];
+  const commands = ran.map((c) => `\`${c.join(' ')}\``).join(' or ');
+  const again = ran.length === 0 ? '' : `; if ${commands} changed ${it}, that command must leave ${files} before the plan can be made again`;
+  return `${failure}${named}; izzy-ds kept the changed bytes${again}`;
 }
 
 // Whether every path `entry`'s plan based still holds what that apply left (PR #21 review): a plan whose files were
@@ -3871,6 +3884,9 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
     await resumeManifest(root, record);
     checkpoint = await doneSteps(root, plan, journal.pending!, env);
     await assertResumable(root, plan, expected, checkpoint, record);
+    // issue #207: before a pending step runs, since its command could write through a link that leads elsewhere now
+    const moved = await targetRefusal(root, plan);
+    if (moved !== null) throw new PlanError('stale', `${moved.path} ${moved.why}; run ${cli()} apply --rollback, then plan again`);
   }
 
   // 4. the transaction
@@ -4002,7 +4018,7 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
     journal = next;
   } catch (err) {
     const failed = index === null ? 'recording the applied plan' : `step ${index + 1}`;
-    const why = await recordsLeft(root, plan, messageOf(err));
+    const why = await recordsLeft(root, plan, messageOf(err), ran);
     // the record as it is on disk (round 7, row 5): a step that failed part way may have saved folders it made
     // issue #23 (U3-2): reconciled with staging's trusted copy of the steps, as every other recovery reads it (recordOf,
     // the rollback after a stop): a stop between an earlier run's two result writes left its state in that copy alone

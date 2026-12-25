@@ -5,7 +5,7 @@
 // folder's link may lead to. Repos, records and dates are test inputs; the workflow is what the installer renders.
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderWebWorkflow } from '../../src/adapters/web/install.js';
 import { loadCompat } from '../../src/core/compat.js';
 import { sha256 } from '../../src/core/safe-fs.js';
@@ -17,6 +17,7 @@ import { JOURNAL_PATH, loadJournal } from '../../src/lifecycle/plan/journal.js';
 import { MANIFEST_PATH, loadManifest, saveManifest } from '../../src/lifecycle/plan/manifest.js';
 import { assertPlanAllowed } from '../../src/lifecycle/plan/ownership.js';
 import { planDigest, planShapeProblem, writePlan } from '../../src/lifecycle/plan/plan-file.js';
+import { digestInPlace, type RecordStep } from '../../src/lifecycle/plan/recorded.js';
 import type { ApplyStep, Plan } from '../../src/lifecycle/plan/types.js';
 import { oneName } from '../helpers/mac-only.js';
 import { tempDir } from '../helpers/temp.js';
@@ -137,7 +138,7 @@ describe('a kit file that already holds the new output, recorded at an older one
     expect(err).toBeInstanceOf(ApplyError);
     expect((err as ApplyError).message).toContain(`${WORKFLOW} changed while izzy-ds was applying the plan`);
     if (code !== 0) expect((err as ApplyError).message).toContain('npm install exited with code 1');
-    expect((err as ApplyError).message).toContain('izzy-ds left it as it is');
+    expect((err as ApplyError).message).toContain('izzy-ds kept the changed bytes; if `npm install` changed it, that command must leave the file as it is before the plan can be made again');
     expect((err as ApplyError).restored).toEqual([other]); // what the plan wrote, and nothing else
     expect(text(WORKFLOW)).toBe(edited);
     expect(text(other)).toBe('skill 1\n');
@@ -431,6 +432,93 @@ describe.skipIf(process.platform === 'win32')('finding 2: the target is checked 
       await settled(err);
     });
 
+    // review 2 of #222, finding 1: the check that fails here starts a rollback, and the manifest is another's by then
+    it('between the saved manifest and the journal, with the manifest replaced too: the replaced one is kept and named, the rest goes back', async () => {
+      const other = '.agents/skills/izzy-ds/SKILL.md';
+      const merged = '.agents/skills/izzy-ds/playbooks/merged.md';
+      await onDisk('skill 1\n', other);
+      await recorded('skill 1\n', other);
+      const p = await plan(create(SKILL, 'skill 2\n'), create(other, 'skill 2\n'));
+      expect(p.steps.map((x) => x.kind)).toEqual(['record', 'create']);
+      let replaced = '';
+      const today = () => {
+        const m = JSON.parse(text(MANIFEST_PATH)) as { files: Record<string, unknown> };
+        replaced = `${JSON.stringify({ ...m, files: { ...m.files, [merged]: { digest: sha256('merged\n'), source: null } } }, null, 2)}\n`;
+        writeFileSync(at(MANIFEST_PATH), replaced);
+        redirect();
+        return TODAY;
+      };
+      const err = await caught(applyPlan(f.root, applyOpts(f, p, { today })));
+      expect(err).toBeInstanceOf(ApplyError);
+      expect((err as ApplyError).message).toContain(copy('b'));
+      expect((err as ApplyError).message).toContain(`${MANIFEST_PATH}: `);
+      expect((err as ApplyError).message).toContain('apply --rollback');
+      expect((err as ApplyError).restored).toEqual([other]);
+      expect(text(MANIFEST_PATH)).toBe(replaced);
+      expect(text(other)).toBe('skill 1\n');
+      // and --rollback, which finishes it, keeps it as well
+      await caught(rollbackPending(f.root, f.env));
+      expect(text(MANIFEST_PATH)).toBe(replaced);
+      expect((await loadJournal(f.root)).pending).toBeNull();
+    });
+
+    // finding 2: the link moves after the last check of the place, while the bytes are read
+    it('while the last read of the bytes runs: the place is asked again, and the manifest goes back', async () => {
+      const p = await plan(create(SKILL, 'skill 2\n'));
+      const scope = [f.root, realpathSync.native(f.root), f.home, realpathSync.native(f.home)];
+      const run = async (redirectAt: number) => {
+        let reads = 0;
+        let err: unknown;
+        // counts the opens of the planned copy once the manifest is saved, and moves the link at one of them
+        await stopAt(scope, null, async () => (err = await caught(applyPlan(f.root, applyOpts(f, p)))), (op, x) => {
+          if (op === 'open' && (x[0] ?? '').endsWith(path.join('claude-a', 'skills', 'izzy-ds', 'SKILL.md')) && text(MANIFEST_PATH).includes(sha256('skill 2\n'))) {
+            reads += 1;
+            if (reads === redirectAt) redirect();
+          }
+          return false;
+        });
+        return { reads, err };
+      };
+      const manifest = text(MANIFEST_PATH);
+      const journal = existsSync(at(JOURNAL_PATH)) ? text(JOURNAL_PATH) : null;
+      const { reads, err } = await run(0); // the whole apply, to count them
+      expect(err).toMatchObject({ status: 'applied' });
+      writeFileSync(at(MANIFEST_PATH), manifest);
+      if (journal === null) rmSync(at(JOURNAL_PATH));
+      else writeFileSync(at(JOURNAL_PATH), journal);
+      const q = await plan(create(SKILL, 'skill 2\n'));
+      expect(q.digest).toBe(p.digest);
+      const last = await run(reads);
+      expect(last.err).toBeInstanceOf(ApplyError);
+      await settled(last.err);
+    });
+
+    it("the bytes are read in the plan's place, whatever the link leads to by then", async () => {
+      const p = await plan(create(SKILL, 'skill 2\n'));
+      await onDisk('the team\'s\n', copy('a'));
+      redirect(); // leads to the very bytes the plan records, in another place
+      expect(await digestInPlace(f.root, p.steps[0] as RecordStep)).toBe(sha256("the team's\n"));
+    });
+
+    // finding 4: a pending command could write through the moved link before the commit's check
+    it('while the apply is stopped before its command: the resume runs nothing, and names both places and the rollback', async () => {
+      const p = await plan(create(SKILL, 'skill 2\n'), install);
+      let stopped = false;
+      const never = fakeRunner(async () => ((stopped = true), new Promise<number>(() => undefined)));
+      const running = applyPlan(f.root, applyOpts(f, p, { runner: never.runner }));
+      void running.catch(() => undefined);
+      await vi.waitFor(() => expect(stopped).toBe(true), { timeout: 20_000 });
+      redirect();
+      const again = fakeRunner();
+      const err = await caught(applyPlan(f.root, applyOpts(f, p, { runner: again.runner })));
+      expect(again.calls).toEqual([]);
+      expect(err).toMatchObject({ name: 'PlanError', code: 'stale', message: expect.stringContaining('apply --rollback') });
+      expect((err as Error).message).toContain(copy('a'));
+      expect((err as Error).message).toContain(copy('b'));
+      await rollbackPending(f.root, f.env);
+      await settled(err);
+    });
+
     it.each([MANIFEST_PATH, JOURNAL_PATH])('while the apply is stopped right before it writes %s, then resumed', async (rel) => {
       const p = await plan(create(SKILL, 'skill 2\n'));
       const temp = tempNameFor(p.digest, 'file', rel);
@@ -441,7 +529,8 @@ describe.skipIf(process.platform === 'win32')('finding 2: the target is checked 
       expect(recordedNow()).toBe(rel === JOURNAL_PATH);
       redirect();
       const err = await caught(applyPlan(f.root, applyOpts(f, p)));
-      expect(err).toBeInstanceOf(ApplyError);
+      expect(err).toMatchObject({ name: 'PlanError', code: 'stale', message: expect.stringContaining('apply --rollback') });
+      await rollbackPending(f.root, f.env);
       await settled(err);
     });
   });

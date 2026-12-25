@@ -2,7 +2,7 @@
 // digest for it, so apply records the file's digest and writes no byte of it. Nothing written means no write guard runs, so
 // what a write would have checked, and the entry the plan was made against, are checked here: by finalizePlan and writePlan,
 // and by applyPlan under its lock, before its transaction starts and right before it saves the manifest.
-import { UnsafePathError } from '../../core/safe-fs.js';
+import { UnsafePathError, readBytesSafe, sha256 } from '../../core/safe-fs.js';
 import { walkRealPath, type RealPath } from '../../check/real-path.js';
 import type { KitManifest } from './manifest.js';
 import { MANIFEST_PATH } from './manifest.js';
@@ -56,6 +56,13 @@ export async function unrecordable(root: string, step: Pick<RecordStep, 'path' |
   const real = await realRepoPath(root, p);
   return real === step.real ? null : `leads to ${real} now, and the plan was made for ${step.real}`;
 }
+
+/**
+ * The digest of what `step`'s place holds, read there and not through the path's link again (a link moved since the place was
+ * checked would give another copy's); undefined when it can't be read.
+ */
+export const digestInPlace = (root: string, step: Pick<RecordStep, 'real'>): Promise<string | undefined> =>
+  readBytesSafe(root, step.real).then(sha256, () => undefined);
 
 const same = (a: Entry | undefined, b: Entry) => a !== undefined && a.digest === b.digest && a.source === b.source;
 const entryOf = (m: KitManifest, p: string): Entry | undefined => (Object.hasOwn(m.files, p) ? m.files[p] : undefined);

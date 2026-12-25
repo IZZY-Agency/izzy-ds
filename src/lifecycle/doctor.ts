@@ -294,7 +294,7 @@ async function readManifest(root: string): Promise<{ manifest: KitManifest | nul
   }
 }
 
-async function versionsArea(root: string, manifest: KitManifest, cli: string, packageDir: string, pkgRoot: string | undefined): Promise<DoctorItem[]> {
+async function versionsArea(root: string, manifest: KitManifest, cli: string, packageDir: string, pkgRoot: string | undefined, update: UpdateAdvice): Promise<DoctorItem[]> {
   const out: DoctorItem[] = [];
   for (const f of await checkImpeccableRecord(root, manifest, cli, packageDir)) {
     if (f.state === 'drift' && f.message !== null) out.push(item('versions', 'problem', f.message));
@@ -304,7 +304,7 @@ async function versionsArea(root: string, manifest: KitManifest, cli: string, pa
   const recorded = manifest.kit;
   const verdict = kitVersionVerdict(recorded, running);
   if (verdict.kind === 'invalid') out.push(item('versions', 'problem', verdict.why));
-  else if (verdict.kind === 'older') out.push(item('versions', 'problem', `the kit files are from izzy-ds ${recorded} and izzy-ds ${running} is running; run ${cli} update`));
+  else if (verdict.kind === 'older') out.push(item('versions', 'problem', `the kit files are from izzy-ds ${recorded} and izzy-ds ${running} is running; ${update.text}`));
   else if (verdict.kind === 'newer') {
     out.push(item('versions', 'problem', `the kit files are from izzy-ds ${recorded}, newer than the running izzy-ds ${running}; install izzy-ds ${recorded} in this project`));
   } else out.push(item('versions', 'ok', `the kit files match the running izzy-ds ${running}`));
@@ -312,18 +312,21 @@ async function versionsArea(root: string, manifest: KitManifest, cli: string, pa
 }
 
 /**
- * The advice to run `update`, only where update's own version check lets it run (review 1 D14, D20); otherwise what update
- * needs first. `manifest` null: izzy-ds hasn't set the repo up (init does); a manifest that can't be read is the kit area's.
+ * The advice to run `update`, the one answer every area prints: only where update's own checks let it run (review 1 D14, D20;
+ * issue #207: its config, its package folder and nothing pending, too); otherwise what update needs first. `blocked`: what
+ * refuses any planning (planningBlocked). `manifest` null: izzy-ds hasn't set the repo up (init does); a manifest that can't be read is the kit area's.
  */
 interface UpdateAdvice {
   runs: boolean; // whether `text` is `run <cli> update`
   text: string;
 }
-function updateAdvice(manifest: KitManifest | null, manifestProblem: string | null, configRead: boolean, running: string, cli: string): UpdateAdvice {
+function updateAdvice(manifest: KitManifest | null, manifestProblem: string | null, config: 'unread' | 'bad-package-dir' | 'ok', blocked: string | null, running: string, cli: string): UpdateAdvice {
   const not = (text: string): UpdateAdvice => ({ runs: false, text });
   if (manifestProblem !== null) return not(`update can't run until ${MANIFEST_PATH} can be read`);
   if (manifest === null) return not(`izzy-ds hasn't set up this repo, so update can't run; run ${cli} init`);
-  if (!configRead) return not(`update can't run until ${CONFIG_PATH} can be read`);
+  if (config === 'unread') return not(`update can't run until ${CONFIG_PATH} can be read`);
+  if (config === 'bad-package-dir') return not(`update can't run until the packageDir of ${CONFIG_PATH} is one izzy-ds can use`);
+  if (blocked !== null) return not(`update can't run yet: ${blocked}`);
   const verdict = kitVersionVerdict(manifest.kit, running);
   if (verdict.kind === 'same' || verdict.kind === 'older') return { runs: true, text: `run ${cli} update` };
   if (verdict.kind === 'newer') return not(`update needs izzy-ds ${manifest.kit} or newer; install it in this project first`);
@@ -555,7 +558,23 @@ function readinessArea(config: Config, report: CheckReport, setupProblems: Reado
   });
 }
 
-async function kitArea(root: string, manifest: KitManifest | null, manifestProblem: string | null, cli: string, update: UpdateAdvice, env: NodeJS.ProcessEnv, pkgRoot: string | undefined): Promise<DoctorItem[]> {
+// What is pending, as the planners classify it (the journal, this user's per-user record, the staging folders), with the way
+// out the engine names for it; null when nothing is. The kit area reports it, and update can't run before it is settled.
+async function planningBlocked(root: string, env: NodeJS.ProcessEnv, cli: string, pkgRoot: string | undefined): Promise<string | null> {
+  try {
+    const pending = await pendingRefusal(root, env, cli, pkgRoot);
+    if (pending !== null) return pending.message;
+    // a journal that doesn't load is no "nothing pending" (review 2 Y03). A system error names the file by its absolute
+    // path, so only its code is kept
+    const unread = await journalRefusal(root, cli, pkgRoot);
+    if (unread === null) return null;
+    return unread instanceof PlanError ? unread.message : `${JOURNAL_PATH} can't be read (${(unread as NodeJS.ErrnoException).code ?? 'error'})`;
+  } catch (e) {
+    return `what is pending can't be read: ${messageOf(e)}`;
+  }
+}
+
+async function kitArea(root: string, manifest: KitManifest | null, manifestProblem: string | null, cli: string, update: UpdateAdvice, blocked: string | null): Promise<DoctorItem[]> {
   const out: DoctorItem[] = [];
   if (manifestProblem !== null) out.push(item('kit', 'problem', manifestProblem));
   else if (manifest === null) out.push(item('kit', 'problem', `no izzy-ds manifest (${MANIFEST_PATH}): izzy-ds hasn't set up this repo; run ${cli} init`));
@@ -584,23 +603,7 @@ async function kitArea(root: string, manifest: KitManifest | null, manifestProbl
       }
     }
   }
-  // what is pending, as the planners classify it (the journal, this user's per-user record, the staging folders), with
-  // the way out the engine names for it
-  try {
-    const pending = await pendingRefusal(root, env, cli, pkgRoot);
-    if (pending !== null) out.push(item('kit', 'problem', pending.message));
-    else {
-      // a journal that doesn't load is no "nothing pending" (review 2 Y03). A system error names the file by its
-      // absolute path, so only its code is kept
-      const unread = await journalRefusal(root, cli, pkgRoot);
-      if (unread !== null) {
-        const why = unread instanceof PlanError ? unread.message : `${JOURNAL_PATH} can't be read (${(unread as NodeJS.ErrnoException).code ?? 'error'})`;
-        out.push(item('kit', 'problem', why));
-      }
-    }
-  } catch (e) {
-    out.push(item('kit', 'problem', `what is pending can't be read: ${messageOf(e)}`));
-  }
+  if (blocked !== null) out.push(item('kit', 'problem', blocked));
   if (out.length === 0) out.push(item('kit', 'ok', 'every kit file is as izzy-ds set it up, and no apply is pending'));
   return out;
 }
@@ -700,8 +703,10 @@ export async function diagnose(root: string, opts: DoctorOptions, deps: DoctorDe
     const c = config;
     await guard('tokens', () => tokensArea(root, c, cli));
   }
-  if (manifest !== null) await guard('versions', () => versionsArea(root, manifest, cli, packageDir, deps.pkgRoot));
-  const update = updateAdvice(manifest, manifestProblem, config !== null, kitVersion(deps.pkgRoot), cli);
+  const blocked = await planningBlocked(root, env, cli, deps.pkgRoot);
+  const usable = config === null ? 'unread' : packageDirProblem !== null ? 'bad-package-dir' : 'ok';
+  const update = updateAdvice(manifest, manifestProblem, usable, blocked, kitVersion(deps.pkgRoot), cli);
+  if (manifest !== null) await guard('versions', () => versionsArea(root, manifest, cli, packageDir, deps.pkgRoot, update));
   let kitHook = true; // unknown until the hooks area says otherwise: trust is then checked
   await guard('hooks', async () => {
     const hooks = await hooksArea(root, manifest, packageDir, update);
@@ -720,7 +725,7 @@ export async function diagnose(root: string, opts: DoctorOptions, deps: DoctorDe
       await guard('readiness', async () => readinessArea(c, r, setupProblems, await baselineLoaded(root), opts.rendered, env, cli));
     }
   }
-  await guard('kit', () => kitArea(root, manifest, manifestProblem, cli, update, env, deps.pkgRoot));
+  await guard('kit', () => kitArea(root, manifest, manifestProblem, cli, update, blocked));
   if (config !== null) {
     const c = config;
     await guard('product', () => productArea(root, c, update));
