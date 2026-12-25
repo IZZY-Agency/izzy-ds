@@ -110,6 +110,7 @@ class StrokeWidthTest {
         "fun DrawScope.a() = Stroke(size.run { minDimension / 12f })",
         "fun DrawScope.a() = Stroke(size.run { minOf(width, this.height) / 12f })",
         "fun DrawScope.a() = Stroke(DsBorder.width.toPx().let { it * 2 })",
+        "fun DrawScope.a(line: Float?) = Stroke(line?.let { it * 2 } ?: DsBorder.width.toPx())",
     )
 
     @Test

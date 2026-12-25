@@ -157,9 +157,9 @@ internal class PixelAmounts(
         .ifEmpty { factors.filter { isRuntime(unwrap(it)) || isRuntime(tip(it)) } }
         .ifEmpty { factors.filter(runtime::from) }
 
-    /** The subject and the result of `x.let { … }`: `it` passes wherever it stands, so `x` is judged itself. */
+    /** The subject and the result of `x.let { … }` and `x?.let { … }`: `it` passes wherever it stands, so `x` is judged itself. */
     private fun letParts(value: KtExpression): List<KtExpression?>? {
-        val call = callOf(value) ?: return null
+        val call = (value as? KtQualifiedExpression)?.selectorExpression as? KtCallExpression ?: return null
         val subject = letSubject(call) ?: return null
         val lambda = call.valueArguments.single().getArgumentExpression() as? KtLambdaExpression ?: return null
         return names.onlyResult(lambda)?.let { listOf(it, subject) }
