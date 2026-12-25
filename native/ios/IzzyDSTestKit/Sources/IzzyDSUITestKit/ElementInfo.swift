@@ -128,6 +128,11 @@ public func isInSystemBar(
     return nodeIndex(type, identifier: identifier, label: label, frame: frame, in: infos).map { infos[$0].inSystemBar } ?? false
 }
 
+extension ElementInfo {
+    /// The name an issue gives this element.
+    var printedName: String { elementName(identifier: identifier, type: elementType, label: label) }
+}
+
 /// How an element is named in an issue: its identifier, else `<type>:<label>`.
 func elementName(identifier: String, type: XCUIElement.ElementType, label: String) -> String {
     identifier.isEmpty ? "\(typeName(type)):\(label)" : identifier

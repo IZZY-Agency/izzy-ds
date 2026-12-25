@@ -68,12 +68,20 @@ public struct Issue: Codable, Sendable, Equatable {
     /// other issue.
     public let identifier: String?
     public let identifierCount: Int?
+    /// Of an audit's issue whose element has an identifier: how many elements without one are printed as that identifier
+    /// (`button:Open` for a button labelled Open), the larger number of the same two trees; 0 of an element without an
+    /// identifier. `nil` on every other issue.
+    public let lookalikeCount: Int?
 
-    public init(rule: String, message: String, element: String, identifier: String? = nil, identifierCount: Int? = nil) {
+    public init(
+        rule: String, message: String, element: String, identifier: String? = nil, identifierCount: Int? = nil,
+        lookalikeCount: Int? = nil
+    ) {
         self.rule = rule
         self.message = message
         self.element = element
         self.identifier = identifier
         self.identifierCount = identifierCount
+        self.lookalikeCount = lookalikeCount
     }
 }

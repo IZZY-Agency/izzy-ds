@@ -274,7 +274,7 @@ describe('runIosRendered', () => {
   it('a kit copy older than the CLI, whose runner reports no identifiers: a finding says so, and which command brings the new one', async () => {
     const t = await setup({ runner: (plan) => { firstFails(plan); return done(0); } });
     const f = (await t.run()).flatMap((u) => u.findings);
-    expect(f.map((x) => x.render?.exceptable)).toEqual([{ refused: expect.stringMatching(/^this project's copy of the test kit is older than this izzy-ds and reports no accessibilityIdentifier; run npx izzy-ds@\S+ update$/) as string }]);
+    expect(f.map((x) => x.render?.exceptable)).toEqual([{ refused: expect.stringMatching(/^this project's copy of the test kit is older than this izzy-ds and doesn't show that an accessibilityIdentifier is this element's alone; run npx izzy-ds@\S+ update$/) as string }]);
   });
 
   it('a kit copy older than the CLI, whose runner writes neither `launches` nor `notes`: its units pass, with no advice', async () => {

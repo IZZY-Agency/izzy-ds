@@ -13,6 +13,9 @@ export interface Issue {
   // trees read before and after that audit call have it, 0 when they do not show the element itself. Absent on every other issue, and from a kit copy installed before the two were added.
   identifier?: string | undefined;
   identifierCount?: number | undefined;
+  // In the same trees, the elements without an identifier that are printed as this one's (`button:Open`). Absent from an
+  // older copy, whose count was of the tree after the audit alone.
+  lookalikeCount?: number | undefined;
 }
 export interface UnitReport {
   id: string;
@@ -54,7 +57,7 @@ export const runReportSchema: ZodType<RunReport> = z.strictObject({
     detail: z.string().optional(),
     audits: z.array(z.string()),
     issues: z.array(z.strictObject({
-      rule: z.string(), message: z.string(), element: z.string(), identifier: z.string().optional(), identifierCount: z.number().int().min(0).optional(),
+      rule: z.string(), message: z.string(), element: z.string(), identifier: z.string().optional(), identifierCount: z.number().int().min(0).optional(), lookalikeCount: z.number().int().min(0).optional(),
     })),
     snapshot: z.enum(['compared', 'recorded', 'skipped']),
     // Absent from a kit copy installed before the two were added, which nothing stops from running: it launched a unit once.

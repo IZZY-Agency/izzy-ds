@@ -109,6 +109,16 @@ describe('in the check', () => {
     expect(other.text).toMatch(/^EXCEPT .*; it can't name open-link \(2\): an exception names this element open-link/m);
   });
 
+  // #208: elements of one name are printed with a number, and a team lists the name without it
+  it('it says so too of an element printed with a number, when no exception can name it', async () => {
+    const { text } = await check("['row']", [finding('row (2)', NONE)]);
+    expect(text).toMatch(/^EXCEPT .*; it can't name row \(2\): test input: it has no name of its own/m);
+    // one that has a name of its own is another element than the listed one: nothing to say of it
+    for (const f of [finding('row (2)', { name: 'row (2)' }), finding('row (2)'), finding('row (0)', NONE), finding('row (2) b', NONE), finding('arrow (2)', NONE)]) {
+      expect((await check("['row']", [f])).text).not.toContain("it can't name");
+    }
+  });
+
   it('a nightly run says the same in the unmatched finding, instead of asking to remove the exception', async () => {
     const { report, text } = await check("['button:Open']", [finding('button:Open', NONE), finding('button:Open', NONE, 'hover')], 'nightly');
     expect(report.exceptions[0]!.status).toBe('unmatched');

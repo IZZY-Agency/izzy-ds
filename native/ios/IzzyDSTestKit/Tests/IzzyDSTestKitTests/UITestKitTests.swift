@@ -441,14 +441,27 @@ private final class FakeSnapshot: NSObject, XCUIElementSnapshot {
     @Test @MainActor func anIdentifierOfItsOwnIsCountedOnce() {
         let link = FakeSnapshot(.link, id: "test-input.link", label: "Open")
         #expect(issue(link, in: [FakeSnapshot(.other, [link]), FakeSnapshot(.link, id: "test-input.other", label: "Open")])
-            == IzzyDSUITestKit.Issue(rule: "ios/a11y-contrast", message: "test input", element: "test-input.link", identifier: "test-input.link", identifierCount: 1))
+            == IzzyDSUITestKit.Issue(rule: "ios/a11y-contrast", message: "test input", element: "test-input.link", identifier: "test-input.link", identifierCount: 1, lookalikeCount: 0))
+    }
+
+    // #208, case 2: a button without an identifier is printed `button:Open`, and another control has that as its own
+    @Test @MainActor func anElementPrintedAsTheIdentifierIsCountedBesideIt() {
+        let unnamed = FakeSnapshot(.button, label: "Open"), literal = FakeSnapshot(.link, id: "button:Open", label: "Other", at: CGPoint(x: 0, y: 50))
+        let both = issue(literal, in: [unnamed, literal])
+        #expect([both.identifierCount, both.lookalikeCount] == [1, 1])
+        #expect(issue(literal, before: [unnamed, literal], in: [literal]).lookalikeCount == 1)
+        #expect(issue(literal, in: [literal]).lookalikeCount == 0)
+        // the other way round there is no identifier to be mistaken for
+        #expect(issue(unnamed, in: [unnamed, literal]).lookalikeCount == 0)
+        // another type, or another label, is printed otherwise
+        #expect(issue(literal, in: [literal, FakeSnapshot(.link, label: "Open"), FakeSnapshot(.button, label: "open")]).lookalikeCount == 0)
     }
 
     @Test @MainActor func twoButtonsOfOneLabelHaveNone() {
         let one = FakeSnapshot(.button, label: "Open"), two = FakeSnapshot(.button, label: "Open", at: CGPoint(x: 0, y: 50))
         for button in [one, two] {
             #expect(issue(button, in: [one, two])
-                == IzzyDSUITestKit.Issue(rule: "ios/a11y-contrast", message: "test input", element: "button:Open", identifier: "", identifierCount: 0))
+                == IzzyDSUITestKit.Issue(rule: "ios/a11y-contrast", message: "test input", element: "button:Open", identifier: "", identifierCount: 0, lookalikeCount: 0))
         }
     }
 
@@ -459,7 +472,7 @@ private final class FakeSnapshot: NSObject, XCUIElementSnapshot {
     }
 
     @Test @MainActor func anElementOrATreeThatCouldNotBeReadProvesNothing() {
-        #expect(issue(nil, in: []) == IzzyDSUITestKit.Issue(rule: "ios/a11y-contrast", message: "test input", element: "", identifier: "", identifierCount: 0))
+        #expect(issue(nil, in: []) == IzzyDSUITestKit.Issue(rule: "ios/a11y-contrast", message: "test input", element: "", identifier: "", identifierCount: 0, lookalikeCount: 0))
         let link = FakeSnapshot(.link, id: "test-input.link")
         #expect(auditIssue(.contrast, message: "test input", element: link, before: [], after: []).identifierCount == 0)
     }

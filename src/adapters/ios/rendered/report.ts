@@ -87,18 +87,31 @@ function distinctNames(issues: Issue[]): Issue[] {
  * names, can be another control's on the next run, and the exception would then cover what nobody looked at. So only the
  * element's own accessibility identifier will do, when the trees read before and after that audit call both show this very
  * element and no other one with it (AuditRecorder.swift): each unit is judged by its own trees, and what they did not show
- * is refused.
+ * is refused. No form of an identifier is: apps do have `tab:home` or `cell:3`.
  */
 function exceptable(i: Issue, cli: string): NonNullable<NonNullable<Finding['render']>['exceptable']> {
-  const { identifier, identifierCount: n } = i;
+  const { identifier, identifierCount: n, lookalikeCount: lookalikes } = i;
   if (i.element === '') return { refused: 'the runner could not read which element it is' };
-  if (identifier === undefined || n === undefined) return { refused: `this project's copy of the test kit is older than this izzy-ds and reports no accessibilityIdentifier; run ${cli} update` };
+  // a copy without lookalikeCount counted in one tree only, after the audit
+  if (identifier === undefined || n === undefined || lookalikes === undefined) return { refused: `this project's copy of the test kit is older than this izzy-ds and doesn't show that an accessibilityIdentifier is this element's alone; run ${cli} update` };
   if (identifier === '') return { refused: 'it has no accessibilityIdentifier; give it one that no other element of the screen has' };
   if (identifier.trim() === '') return { refused: 'its accessibilityIdentifier is only white space; give it one that no other element of the screen has' };
   if (identifier.startsWith(CANVAS)) return { refused: "it is the gallery's canvas, the whole screen" };
   if (n === 0) return { refused: "the screen's tree did not show this very element both before and after it was judged: it came, went or moved meanwhile" };
   if (n > 1) return { refused: `${n} elements of the screen have its accessibilityIdentifier; give each one of its own` };
+  if (lookalikes > 0) return { refused: lookalikeText(identifier, lookalikes) };
   return { name: identifier };
+}
+
+/**
+ * Why the identifier `button:Open` is no name while an element without one is printed as it (#208): a list copied from the
+ * other one's finding would cover this element. A printed name is `<type>:<label>`, and no type has a colon.
+ */
+function lookalikeText(identifier: string, n: number): string {
+  const colon = identifier.indexOf(':');
+  const which = `(${identifier.slice(0, colon)}, label ${JSON.stringify(identifier.slice(colon + 1))})`;
+  const others = n === 1 ? `an element without one ${which} is` : `${n} elements without one ${which} are`;
+  return `this element has the accessibilityIdentifier ${identifier}, and ${others} printed as ${identifier} too; give ${n === 1 ? 'that one' : 'those'} an accessibilityIdentifier, or rename this one's`;
 }
 
 function finding(u: PlannedUnit, i: Issue, cli: string): Finding {
