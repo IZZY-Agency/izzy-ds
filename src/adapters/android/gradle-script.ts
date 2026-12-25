@@ -522,8 +522,11 @@ export function bindingOf(tokens: readonly Token[], x: string): 'same' | 'other'
   else if (block === undefined) return 'other';
   const call = tokens[j]?.text ?? '';
   let last = j;
-  if (how === '=' && /^(create|register|maybeCreate|getByName|named)$/.test(call) && tokens[j + 1]?.text === '(' && tokens[j + 2]?.value === x && tokens[j + 3]?.text === ')') last = j + 3;
-  else if (how !== 'by' || !/^(creating|registering|getting)$/.test(call)) return 'other';
+  if (how === '=' && /^(create|register|maybeCreate|getByName|named)$/.test(call) && tokens[j + 1]?.text === '(' && tokens[j + 2]?.value === x && tokens[j + 3]?.text === ')') {
+    last = j + 3;
+    // a provider's `.get()` is the configuration it provides; any other call after it may make another one
+    if (/^(register|named)$/.test(call) && tokens.slice(j + 4, j + 8).map((t) => t.text).join('') === '.get()') last = j + 7;
+  } else if (how !== 'by' || !/^(creating|registering|getting)$/.test(call)) return 'other';
   if (tokens[last + 1]?.text === '{') last = closeOf(tokens, last + 1);
   return endsStatement(tokens, last) ? 'same' : 'other';
 }

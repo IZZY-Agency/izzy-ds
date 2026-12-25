@@ -491,6 +491,9 @@ describe('Material 3 (issue #161)', () => {
     ['val ui by configurations.creating { isCanBeResolved = false }\nconfigurations.implementation { extendsFrom(ui) }'],
     ['val ui: Configuration by configurations.creating\nconfigurations.implementation { extendsFrom(ui) }'],
     ['val ui = configurations.register("ui")\nconfigurations.implementation { extendsFrom(ui) }'],
+    // review 2: the provider's `.get()` is the same configuration
+    ['configurations.create("ui")\nval ui = configurations.named("ui").get()\nconfigurations.implementation { extendsFrom(ui) }', '"ui"(libs.androidx.compose.material3)'],
+    ['val ui = configurations.register("ui").get()\nconfigurations.implementation { extendsFrom(ui) }'],
     ['configurations {\n    val ui = create("ui")\n    implementation { extendsFrom(ui) }\n}', '"ui"(libs.androidx.compose.material3)'],
     [`${UI}val implementation by configurations.getting\nimplementation.extendsFrom(ui)`],
     [`${UI}project.configurations.implementation { extendsFrom(configurations.named("ui").get()) }`],
@@ -528,6 +531,7 @@ describe('Material 3 (issue #161)', () => {
     ['a dependency on such a variable', 'val ui = configurations.create("previewUi")\nconfigurations.create("ui")\nconfigurations["implementation"].extendsFrom(configurations["ui"])'],
     ['a variable bound by something else', 'val ui = pick()\nconfigurations.implementation { extendsFrom(ui) }'],
     ['a variable bound twice', 'var ui = configurations.create("ui")\nui = configurations.create("previewUi")\nconfigurations.implementation { extendsFrom(ui) }'],
+    ['a variable of a call after get()', 'val ui = configurations.named("ui").get().copy()\nconfigurations.implementation { extendsFrom(ui) }', '"ui"(libs.androidx.compose.material3)'],
     ['a variable of a chained call', 'val ui = configurations.create("ui").copy()\nconfigurations.implementation { extendsFrom(ui) }'],
     ['a variable of a function', 'fun f() {\n    val ui = configurations.create("ui")\n}\nconfigurations.implementation { extendsFrom(ui) }'],
     ['a variable nothing binds', 'configurations.implementation { extendsFrom(ui) }'],
