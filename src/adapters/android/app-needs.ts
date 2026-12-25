@@ -305,7 +305,7 @@ function m3In({ moduleTokens, libs }: AppModule): { direct: boolean; elsewhere: 
     if (!reaches.has(on) && TESTS.test(on)) continue;
     const found = [hasM3ByName(args), ...args.map((x) => hasM3(x, libs?.catalog ?? null))].filter((h) => h !== null);
     if (found.length === 0) continue;
-    if (!found.includes('library') || tokens.some((t, i) => isIdent(t, 'artifact') && tokens[i + 1]?.text === '{')) elsewhere.push(`line ${line} asks for one artifact of it, which may not be the library`);
+    if (!found.includes('library') || tokens.some((t, i) => isIdent(t, 'artifact') && ['{', '('].includes(tokens[i + 1]?.text ?? ''))) elsewhere.push(`line ${line} asks for one artifact of it, which may not be the library`);
     else if (reaches.has(on)) direct = true;
     else elsewhere.push(`it is on ${on} (line ${line})`);
   }
