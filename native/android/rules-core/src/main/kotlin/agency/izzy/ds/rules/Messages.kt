@@ -40,8 +40,8 @@ internal fun rawPixelMessage(position: Position, parameter: String, text: String
     else "Use a registry token instead of the raw inset '$shown' for '$parameter'$INSET_FORMS"
 }
 
-/** The sides of one `WindowInsets(…)` are all pixels or all `Dp`, so a token beside a side in pixels is converted. */
-private const val INSET_FORMS = ": <token>.roundToPx() where the other sides are pixels, or <token> where every side is a Dp"
+/** `WindowInsets(…)` takes its sides in pixels, which a token becomes in a `Density`, or as `Dp`. */
+private const val INSET_FORMS = ": <token>.roundToPx() in a Density scope for a side in pixels, or a Dp <token> for the Dp overload"
 
 /** `DsTokenUse` on a side of a `WindowInsets(…)`, as [tokenUseMessage]. */
 fun insetUseMessage(parameter: String, text: String): String = tokenUseMessage(parameter, text) + INSET_FORMS

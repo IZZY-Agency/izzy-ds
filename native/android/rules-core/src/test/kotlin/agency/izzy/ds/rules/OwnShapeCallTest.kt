@@ -52,10 +52,13 @@ class OwnShapeCallTest {
     )
 
     @Test
-    fun `an overload that leaves nothing out needs no default`() = assertEach(
+    fun `of several overloads every default counts`() = assertEach(
         listOf(
             "fun ticket(r: Dp): Shape = RoundedCornerShape(r)\nfun ticket(r: Dp, s: Dp = brandGap()): Shape = RoundedCornerShape(r, s, r, s)\nfun a() = Modifier.clip(ticket(DsRadius.control))" to
-                emptyList(),
+                listOf("token brandGap()"),
+            "fun ring(r: Dp): Shape = RoundedCornerShape(r)\nfun ring(r: Int, s: Int = 24): Shape = RoundedCornerShape(r, s, r, s)\nobject Ticket : Shape by ring(0)\nfun a() = Modifier.clip(Ticket)" to
+                listOf("token Ticket"),
+            "class Ring(r: Dp) : Shape { constructor(r: Int, s: Int = 24) : this(DsRadius.card) }\nfun a() = Modifier.clip(Ring(0))" to listOf("token Ring(0)"),
         ),
     )
 
@@ -76,6 +79,17 @@ class OwnShapeCallTest {
             "object Stub : Shape by Ticket\nobject Ticket : Shape by Stub\nfun a() = Modifier.clip(Ticket)" to listOf("token Ticket"),
         ),
     )
+
+    @Test
+    fun `many calls share the judgment of the defaults they use`() {
+        // test input: each helper's default calls the one before it, and each is used once at a site and once in a val
+        val n = 4_000
+        val helpers = "fun f0(s: Shape = RectangleShape): Shape = s\n" + (1..n).joinToString("\n") { "fun f$it(s: Shape = f${it - 1}()): Shape = s" }
+        val sites = (0..n).joinToString("\n") { "fun a$it() { Modifier.clip(f$it()); val s$it = f$it(); Modifier.clip(s$it) }" }
+
+        assertEquals(emptyList(), found("$helpers\n$sites"))
+        assertEquals(listOf("raw 8.dp"), found("$helpers\n$sites".replace("s: Shape = RectangleShape", "s: Shape = RoundedCornerShape(8.dp)")))
+    }
 
     @Test
     fun `many calls share one walk of a long chain of aliases`() {

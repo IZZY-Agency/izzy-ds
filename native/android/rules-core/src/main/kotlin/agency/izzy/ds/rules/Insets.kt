@@ -104,7 +104,11 @@ internal class Insets(private val names: Names, private val declarations: () -> 
             read = unwrap(held.initializer)
         }
         val call = selectedCall(read)?.takeIf { it.valueArguments.size == 1 && calleeName(it) in COMPAT_READS } ?: return false
-        val type = resolvedType(declaredType((read as? KtQualifiedExpression)?.receiverExpression)) ?: return false
+        val written = declaredType((read as? KtQualifiedExpression)?.receiverExpression)
+        val type = resolvedType(written) ?: return false
+        // A class of the file, nested ones too, can be what the name means.
+        val rivals = typesNamed(typeName(written)!!.substringBefore('.')) + typesNamed(COMPAT_INSETS.second)
+        if (rivals.any { it is KtClassOrObject }) return false
         return isMemberCall(call) && names.isImported(type, type.contains('.'), COMPAT_INSETS.first, COMPAT_INSETS.second)
     }
 

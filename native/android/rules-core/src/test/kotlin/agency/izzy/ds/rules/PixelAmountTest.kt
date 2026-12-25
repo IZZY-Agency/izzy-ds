@@ -294,17 +294,17 @@ class PixelAmountTest {
         assertEquals(
             listOf(
                 "Use a registry token through toPx(), or Stroke.HairlineWidth, instead of the raw stroke width '3f'",
-                "Use a registry token instead of the raw inset '24' for 'top': <token>.roundToPx() where the other sides are pixels, or <token> where every side is a Dp",
-                "Use a registry token instead of the raw inset '25' for 'left': <token>.roundToPx() where the other sides are pixels, or <token> where every side is a Dp",
-                "Use a registry token instead of the raw inset '26' for 'right': <token>.roundToPx() where the other sides are pixels, or <token> where every side is a Dp",
+                "Use a registry token instead of the raw inset '24' for 'top': <token>.roundToPx() in a Density scope for a side in pixels, or a Dp <token> for the Dp overload",
+                "Use a registry token instead of the raw inset '25' for 'left': <token>.roundToPx() in a Density scope for a side in pixels, or a Dp <token> for the Dp overload",
+                "Use a registry token instead of the raw inset '26' for 'right': <token>.roundToPx() in a Density scope for a side in pixels, or a Dp <token> for the Dp overload",
             ),
             RawValueAnalyzer.analyze(file).map { it.message },
         )
         assertEquals(
             listOf(
                 "Use a registry token through toPx(), or Stroke.HairlineWidth, for 'strokeWidth' (found 'brandLine()')",
-                "Use a registry token for 'top' (found 'brandGap()'): <token>.roundToPx() where the other sides are pixels, or <token> where every side is a Dp",
-                "Use a registry token for 'bottom' (found 'brandGap()'): <token>.roundToPx() where the other sides are pixels, or <token> where every side is a Dp",
+                "Use a registry token for 'top' (found 'brandGap()'): <token>.roundToPx() in a Density scope for a side in pixels, or a Dp <token> for the Dp overload",
+                "Use a registry token for 'bottom' (found 'brandGap()'): <token>.roundToPx() in a Density scope for a side in pixels, or a Dp <token> for the Dp overload",
             ),
             TokenUseAnalyzer.analyze(file, settings).map { it.message },
         )

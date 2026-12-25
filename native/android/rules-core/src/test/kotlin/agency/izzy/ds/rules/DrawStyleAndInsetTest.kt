@@ -65,10 +65,22 @@ class DrawStyleAndInsetTest {
     )
 
     @Test
+    fun `an alias of the AndroidX type counts unless the file declares a class of its name`() {
+        val alias = "import androidx.compose.foundation.layout.WindowInsets\nimport androidx.core.view.WindowInsetsCompat as Compat\n"
+        val copy = "fun copy(i: Compat) = WindowInsets(top = i.getInsets(1).top)"
+        val nested = "class Screen { class Compat { fun getInsets(mask: Int) = androidx.core.graphics.Insets.of(0, 24, 0, 0) }; $copy }"
+
+        assertEquals(emptyList(), TokenUseAnalyzer.analyze(parse(alias + copy), settings).map { it.element.text })
+        assertEquals(listOf("i.getInsets(1).top"), TokenUseAnalyzer.analyze(parse(alias + nested), settings).map { it.element.text })
+    }
+
+    @Test
     fun `what only looks like an AndroidX inset is reported`() = assertEach(
         "fun a() = WindowInsets(top = brand.getInsets(types).top)" to listOf("token brand.getInsets(types).top"),
         "fun a(insets: BrandInsets) = WindowInsets(top = insets.getInsets(types).top)" to listOf("token insets.getInsets(types).top"),
         "fun a(insets: WindowInsetsCompat) = WindowInsets(top = insets.getInsets(types).top + 8)" to listOf("raw 8"),
+        "class Screen { class WindowInsetsCompat { fun getInsets(mask: Int) = Insets.of(0, 24, 0, 0) }; fun copy(i: WindowInsetsCompat) = WindowInsets(top = i.getInsets(1).top) }" to
+            listOf("token i.getInsets(1).top"),
         "class WindowInsetsCompat\nfun a(insets: WindowInsetsCompat) = WindowInsets(top = insets.getInsets(types).size)" to
             listOf("token insets.getInsets(types).size"),
     )

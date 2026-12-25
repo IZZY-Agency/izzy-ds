@@ -299,34 +299,47 @@ internal class NumericAliases(private val names: Names, private val pixels: Pixe
         return current
     }
 
-    private val followed = HashSet<KtProperty>()
-    private val followedPixels = HashSet<KtExpression>()
+    /** The expressions walked in each position: a later site that comes to one gives nothing new. */
+    private val visited = HashMap<Position, HashSet<KtExpression>>()
+    private val spent = HashSet<KtExpression>()
 
     /**
      * Every raw number the shape or pixel [argument] can be or adds up from, as written: through the branches, sums, remembered
      * values and same-file `val`s that `DsTokenUse` reads for a token, so a number it leaves here is never lost. Each
-     * `val` is followed once per file: a later argument that names it gives nothing new. In a pixel [position] the parts
-     * [PixelAmounts.parts] names are read too, and a factor is no amount.
+     * expression is walked once per file and position. In a pixel [position] the parts [PixelAmounts.parts] names are
+     * read too, a factor is no amount, and what [PixelAmounts.isOpaque] is not followed. An argument of more than
+     * [MAX_SITE_EXPRESSIONS] is an unknown value ([isSpent]) and gives nothing.
      */
     fun unreadNumbersIn(argument: KtExpression, position: Position = Position.PLAIN): List<KtExpression> {
         val found = ArrayList<KtExpression>()
         val pending = ArrayList<KtExpression?>()
+        val walked = visited.getOrPut(position) { HashSet() }
+        var left = MAX_SITE_EXPRESSIONS
         pending.add(argument)
         while (pending.isNotEmpty()) {
-            val written = pending.removeAt(pending.lastIndex)
+            val written = pending.removeAt(pending.lastIndex) ?: continue
+            if (!walked.add(written)) continue
+            if (left-- == 0) {
+                spent.add(argument)
+                return emptyList()
+            }
             val value = unwrap(written)
+            if (pixels.isOpaque(value, position)) continue
             val parts = pixels.parts(value, position)
             if (parts != null) {
                 pending.addAll(parts)
                 continue
             }
             if (position == Position.STROKE && pixels.isGeometry(value)) continue
-            if (isRawNumber(value)) found.add(written!!)
+            if (isRawNumber(value)) found.add(written)
             pending.addAll(operands(value))
             if (value is KtNameReferenceExpression || value is KtQualifiedExpression) follow(value, pending, position)
         }
         return found
     }
+
+    /** True when [argument], once walked, was longer than the budget. */
+    fun isSpent(argument: KtExpression): Boolean = argument in spent
 
     /** What [value] can be or adds up from, as written in its place. */
     private fun operands(value: KtExpression?): List<KtExpression?> = when (value) {
@@ -348,8 +361,8 @@ internal class NumericAliases(private val names: Names, private val pixels: Pixe
     fun holdsRawNumber(argument: KtExpression): Boolean = rawNumbers.from(argument)
 
     private fun follow(read: KtExpression, pending: MutableList<KtExpression?>, position: Position) {
-        if (position.pixels) pixels.held(read).filterNotNullTo(ArrayList()).filterTo(pending, followedPixels::add)
-        else names.propertiesOf(read).filter { !it.isVar && followed.add(it) }.mapTo(pending, names::contentOf)
+        if (position.pixels) pending.addAll(pixels.held(read))
+        else names.propertiesOf(read).filter { !it.isVar }.mapTo(pending, names::contentOf)
     }
 
     /** `animateIntAsState(50).value`, `remember { derivedStateOf { 50 } }.value`: the state's content. */

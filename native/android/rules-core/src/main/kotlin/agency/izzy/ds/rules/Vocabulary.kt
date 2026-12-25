@@ -239,8 +239,15 @@ val GEOMETRY_MEMBERS = COMPONENTS.values.flatten().toSet() + setOf("minDimension
 /** The owner of a generated token (`DsBorder`), for the rule that has no registry. */
 val TOKEN_OWNER = Regex("Ds[A-Z]\\w*")
 
+/**
+ * The most expressions a rule visits for one judged value. Each is visited once, so only a value of a length nobody
+ * writes comes near; one that is longer is an unknown value.
+ */
+const val MAX_SITE_EXPRESSIONS = 50_000
+
 /** What a `Density` multiplies an amount by, and the types that are one or hold one. */
 val DENSITY_MEMBERS = setOf("density", "fontScale")
+val LOCAL_DENSITY = "androidx.compose.ui.platform" to "LocalDensity"
 val DENSITY_TYPES = DRAW_SCOPE_TYPES + setOf("Density", "DisplayMetrics", "Configuration")
 
 /** `Density`'s conversions of a `Dp` to pixels, by name: the project's own say the same. */

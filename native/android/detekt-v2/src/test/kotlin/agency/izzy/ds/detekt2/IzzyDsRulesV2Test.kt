@@ -98,14 +98,14 @@ class IzzyDsRulesV2Test {
         assertEquals(
             listOf(
                 "Use a registry token through toPx(), or Stroke.HairlineWidth, for 'strokeWidth' (found 'brandLine()')",
-                "Use a registry token for 'top' (found 'brandGap()'): <token>.roundToPx() where the other sides are pixels, or <token> where every side is a Dp",
+                "Use a registry token for 'top' (found 'brandGap()'): <token>.roundToPx() in a Density scope for a side in pixels, or a Dp <token> for the Dp overload",
             ),
             tokens.lint(reported).map { it.message.substringBefore(" [izzy-ds:") },
         )
         assertEquals(
             listOf(
                 "Use a registry token through toPx(), or Stroke.HairlineWidth, instead of the raw stroke width '2f'",
-                "Use a registry token instead of the raw inset '24' for 'top': <token>.roundToPx() where the other sides are pixels, or <token> where every side is a Dp",
+                "Use a registry token instead of the raw inset '24' for 'top': <token>.roundToPx() in a Density scope for a side in pixels, or a Dp <token> for the Dp overload",
             ),
             DsRawValue(Config.empty).lint(reported).map { it.message.substringBefore(" [izzy-ds:") },
         )
