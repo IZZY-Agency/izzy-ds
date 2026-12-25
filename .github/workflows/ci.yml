@@ -476,9 +476,7 @@ jobs:
       # IZZY_DS_ANDROID_PAYLOAD=1: native-dist/android is the payload under test, so these compare with it or take the kit
       # from it. Here: two builds, and a build in another folder, give the very bytes of the unpacked JARs
       - run: IZZY_DS_ANDROID_E2E=1 IZZY_DS_ANDROID_PAYLOAD=1 npx vitest run test/scripts/build-native-android.e2e.test.ts
-      # two slow suites with real Gradle builds (issue #135), on the sources of this checkout. Before the first command that
-      # leaves a Gradle daemon (the next one): the Kotlin compiler daemon beside it serves gradle.slow's own build, which then
-      # starts none, and the test is about the one it starts (issue #205)
+      # two slow suites with real Gradle builds (issue #135), on the sources of this checkout
       - run: IZZY_DS_SLOW_TESTS=1 npx vitest run test/adapters/android/gradle.slow.test.ts test/adapters/android/install.real.slow.test.ts
       - run: native/android/gradlew -p native/android check
       - run: node dist/cli/index.js tools fetch android --all
