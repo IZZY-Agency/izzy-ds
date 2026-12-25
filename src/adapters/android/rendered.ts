@@ -365,7 +365,7 @@ function atfFindings(r: RenderUnitResult, e: Expected, failOn: AndroidOptions['a
       scope: 'android',
       stage: 'rendered',
       message: `${e.component}/${e.state} at ${e.config.key}: ${a.check} ${said.sort().join('; ')}`,
-      render: { component: e.component, state: e.state, config: e.config.config, element, check: 'a11y', ...names },
+      render: { component: e.component, state: e.state, config: e.config.config, element, check: 'a11y', ...names, ...(element === a.element ? {} : { numbered: a.element }) },
     };
   });
 }

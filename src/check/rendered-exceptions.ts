@@ -116,9 +116,14 @@ export function misnamed(x: InForce, results: readonly CheckUnitResult[]): strin
   const said = new Set<string>();
   for (const r of results) {
     for (const f of r.findings) {
-      if (!placed(spec, e, f) || covers(spec, e, f) || f.render.element === undefined || !e.elements.includes(f.render.element)) continue;
-      const { element, exceptable } = f.render;
-      if (exceptable !== undefined) said.add(`${element}: ${'refused' in exceptable ? exceptable.refused : `an exception names this element ${exceptable.name}`}`);
+      if (!placed(spec, e, f) || covers(spec, e, f) || f.render.element === undefined) continue;
+      const { element, exceptable, numbered } = f.render;
+      if (exceptable === undefined) continue;
+      const refused = 'refused' in exceptable;
+      // `row (2)` is the second element named row, for someone who lists row; one with a name of its own is another element.
+      // Only its adapter knows that: `row (2)` can be an element's own name too
+      const listed = e.elements.includes(element) ? element : refused && numbered !== undefined && e.elements.includes(numbered) ? numbered : undefined;
+      if (listed !== undefined) said.add(`${listed}: ${refused ? exceptable.refused : `an exception names this element ${exceptable.name}`}`);
     }
   }
   return said.size === 0 ? undefined : `it can't name ${[...said].sort().join('; ')}`;
