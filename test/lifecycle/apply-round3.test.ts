@@ -245,67 +245,78 @@ describe('row 7: takeovers of a dead lock are serialised', () => {
     };
   }
   const settle = (p: Promise<unknown>) => p.then(() => 'done', () => 'refused');
-  const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  /**
+   * Counts the runs that hold `lock` at once, by the renames that take it and release it. Not inside withApplyLock's
+   * callback: there a run has the checkout claim too (Codex review A1-2), which refuses a second one whatever the apply
+   * lock let through. A lock moved away as a dead run's leaves the run that took it a holder.
+   */
+  function countHolders(lock: string): { most: () => number; restore: () => void } {
+    const fsp = fs.promises as unknown as { rename: (a: string, b: string) => Promise<void> };
+    const real = fsp.rename;
+    let holders = 0;
+    let most = 0;
+    fsp.rename = async (from, to) => {
+      await real(from, to);
+      if (to === lock) most = Math.max(most, (holders += 1));
+      else if (from === lock && to.endsWith('-released')) holders -= 1;
+    };
+    syncBuiltinESMExports();
+    return {
+      most: () => most,
+      restore: () => {
+        fsp.rename = real;
+        syncBuiltinESMExports();
+      },
+    };
+  }
 
   it('A, B and C never hold the lock at once when A moves a lock B has just taken over', async () => {
     const realRoot = realpathSync.native(f.root);
     const lock = applyLockPath(realRoot, f.env);
     await mkdir(lock, { recursive: true });
     await writeRepoFile(lock, 'owner.json', ownerJson(deadPid())); // a dead holder's lock
-    let holders = 0;
-    let most = 0;
-    const gates: (() => void)[] = [];
-    let over = false; // once it is, a run that enters late leaves at once
-    // a run that holds the lock until its gate opens: `inside` once it does, `ended` once it is done or refused
-    const start = (): { inside: Promise<void>; ended: Promise<string> } => {
+    let open!: () => void;
+    const gate = new Promise<void>((r) => (open = r));
+    const outcomes: Promise<string>[] = [];
+    // a run that keeps the lock until the gate opens; `settled` once it is inside, done or refused
+    const start = (): { settled: Promise<unknown> } => {
       let enter!: () => void;
       const inside = new Promise<void>((r) => (enter = r));
-      const ended = settle(
-        withApplyLock(realRoot, f.env, async () => {
-          holders += 1;
-          most = Math.max(most, holders);
-          enter();
-          if (!over) await new Promise<void>((open) => gates.push(open));
-          holders -= 1;
-        }),
-      );
+      const ended = settle(withApplyLock(realRoot, f.env, () => (enter(), gate)));
       outcomes.push(ended);
-      return { inside, ended };
+      return { settled: Promise.race([inside, ended]) };
     };
-    const outcomes: Promise<string>[] = [];
+    const count = countHolders(lock);
     // A is held right before it moves the dead lock away
     const first = holdRename((from, to) => from === lock && to.startsWith(`${lock}.tmp-`));
     // every step below waits for what the runs do, never for a time: a slow runner takes longer, and that is all
     try {
       const a = start();
-      await Promise.race([first.held, a.ended]); // held, or A ended without coming by there
+      await Promise.race([first.held, a.settled]);
       expect(first.hit(), 'A was held right before it moved the dead lock').toBe(true);
-      // B takes the dead lock over meanwhile, and holds it (or is refused)
-      const b = start();
-      await Promise.race([b.inside, b.ended]);
+      // B comes meanwhile: it is refused, or (the bug) takes the dead lock over and holds it
+      await start().settled;
       first.restore();
-      // A then moves whatever is at the name; the next rename into the name (A putting it back, or taking it) is held
+      // A then moves whatever is at the name; its next rename into the name, to take it, is held
       const second = holdRename((from, to) => to === lock && from.startsWith(`${lock}.tmp-`));
       try {
         first.release();
-        await Promise.race([second.held, a.inside, a.ended]);
+        await Promise.race([second.held, a.settled]);
         expect(second.hit(), 'the next rename into the name was held').toBe(true);
-        // C takes the name while it is free
-        const c = start();
-        await Promise.race([c.inside, c.ended]);
+        await start().settled; // C takes the name while it is free
       } finally {
         second.release();
         second.restore();
       }
-      await pause(200); // room for a second holder to enter beside the first
+      await a.settled; // A has tried to take it beside C
     } finally {
       first.restore();
       first.release();
-      over = true;
-      for (const open of gates.splice(0)) open();
+      open();
       await Promise.all(outcomes);
+      count.restore();
     }
-    expect(most).toBeLessThanOrEqual(1);
+    expect(count.most()).toBe(1);
   }, limit(30_000));
 
   it('never takes over a takeover lock a stopped run left; it names the way out', async () => {
