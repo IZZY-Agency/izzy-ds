@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { AtfResult, MeasuredText, RenderUnitResult, TextContrast } from '../../../src/adapters/android/render-results.js';
-import { LARGE_BOLD_SP, LARGE_SP, judgeTextContrast, measuredEstimates, neededRatio, textDigest } from '../../../src/adapters/android/text-contrast.js';
+import { LARGE_BOLD_SP, LARGE_SP, judgeTextContrast, measuredEstimates, neededRatio, otherTextEstimates, textDigest } from '../../../src/adapters/android/text-contrast.js';
 import { THRESHOLDS } from '../../../src/tokens/contrast.js';
 
 // test inputs: made-up measurements of a made-up unit
@@ -207,6 +207,13 @@ describe('judgeTextContrast', () => {
   });
 });
 
+it('a failure of a text with an outline gives the ratio with it too', () => {
+  const said = (over: Partial<MeasuredText>) => judgeTextContrast(result(texts({ ratio: 1, foreground: '#ffffff', ...over })), UNIT, 'AA', 'npx izzy-ds').findings[0]!.message;
+  expect(said({ outlinedRatio: 4.4 })).toContain('is 1.00:1 (#ffffff on #ffffff), and 4.40:1 with its outline;');
+  expect(said({ outlinedRatio: 4.4999 })).toContain('4.49:1 with its outline');
+  expect(said({ outlinedRatio: null })).not.toContain('outline');
+});
+
 describe("measuredEstimates: the estimates of ATF whose own text the kit measured", () => {
   const low = (elementText: string | null | undefined, over: Partial<AtfResult> = {}): AtfResult => ({
     check: 'TextContrastCheck', type: 'WARNING', id: 11, element: 'class:android.widget.TextView#7', elementOrAncestorNotEnabled: false,
@@ -279,11 +286,27 @@ describe("measuredEstimates: the estimates of ATF whose own text the kit measure
     expect(among({ ...FILTERS, notVerified: [not('shadow', 'test input')] }, low('Filters'))).toEqual([0]); // another text of known words
   });
 
-  it('the estimate stays for a text that is weak without the copy around it: that one is not verified', () => {
-    const one = (o: Partial<MeasuredText>): TextContrast => ({ ...texts({ text: 'Lock', ...o }), elements: [{ text: 'Lock up', count: 1, measured: 1 }, { text: 'Filters', count: 1, measured: 1 }] });
-    expect(among(one({ ratio: 1, outlinedRatio: 21 }), low('Lock up'), low('Filters'))).toEqual([1]);
-    expect(among(one({ ratio: 15, outlinedRatio: 21 }), low('Lock up'), low('Filters'))).toEqual([0, 1]);
-    expect(among(one({ ratio: 1, outlinedRatio: null }), low('Lock up'), low('Filters'))).toEqual([0, 1]);
+  it('the estimate stays for an element with a text that is weak without its outline, which the kit says on that element', () => {
+    const long = 'x'.repeat(201);
+    const digest = 'sha256:' + '1'.repeat(64);
+    const beside = (outlined: number | null | undefined): TextContrast => ({
+      ...texts({ text: 'OK', ratio: 1, outlinedRatio: 21 }),
+      elements: [{ text: 'OK', count: 1, measured: 1, digest: null, ...(outlined === undefined ? {} : { outlined }) }, { text: long, count: 1, measured: 1, digest, ...(outlined === undefined ? {} : { outlined: null }) }, { text: 'It is OK', count: 1, measured: 1, digest: null, ...(outlined === undefined ? {} : { outlined: null }) }],
+    });
+    const results = [low('OK'), low(long, { elementTextDigest: digest }), low('It is OK')];
+    expect(among(beside(1), ...results)).toEqual([1, 2]);
+    expect(among(beside(15), ...results)).toEqual([0, 1, 2]);
+    // a label that is drawn in other words than it says: its pieces hold nothing of its text
+    expect(among({ ...texts({ text: 'VIEWDETAILS', ratio: 1, outlinedRatio: 21 }), elements: [{ text: 'View details', count: 1, measured: 1, digest: null, outlined: 1 }] }, low('View details'))).toEqual([]);
+    expect(among(beside(undefined), ...results)).toEqual([]); // an older kit does not say whose the outline is
+  });
+
+  it('an estimate of a text the kit read in no element is told apart', () => {
+    const other = (c: TextContrast | null, ...results: AtfResult[]) => [...otherTextEstimates(c, results)].map((r) => results.indexOf(r));
+    expect(other(FILTERS, low('Filters'), low('Filters, 3 chosen'), low(null), low('Off', { elementOrAncestorNotEnabled: true }))).toEqual([1]);
+    expect(other(said({ text: 'Filters', count: 1, measured: 0 }), low('Filters'))).toEqual([]);
+    for (const c of [null, { ...FILTERS, problem: 'test input' }, { ...FILTERS, strayPixels: 1 }, { ...FILTERS, notVerified: [not('too-large', 'test input', '')] }]) expect(other(c, low('Sort'))).toEqual([]);
+    expect(other(FILTERS, low('x'.repeat(201)))).toEqual([]); // cut by an older kit: which text it is, is not known
   });
 
   it("only ATF's estimate: no error, other check, or inactive control", () => {

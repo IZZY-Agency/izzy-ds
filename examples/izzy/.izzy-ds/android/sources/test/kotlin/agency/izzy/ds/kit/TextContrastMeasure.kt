@@ -337,6 +337,7 @@ private class Found(val run: Run, val window: Int, val owner: Owner, val element
     var emoji = false
     var dimmed = false
     var gone = false // nothing of it can be seen
+    var part = run.cut // some of its letters are clipped off or hidden
 
     val place = "${cutText(owner.element?.name ?: "text")} at ${run.box.left.roundToInt()},${run.box.top.roundToInt()} (${run.box.width().roundToInt()}x${run.box.height().roundToInt()} px)"
     fun unmeasured(why: NotMeasured) = UnmeasuredText(cutText(run.text), place, window, why.id, WORDS.getValue(why))
@@ -368,7 +369,7 @@ private val WORDS = mapOf(
     NotMeasured.DRAWN_DIFFERENTLY to "the capture shows this text otherwise than the measurement drew it (a blur or another effect of its layer)",
 )
 
-/** An element that says a text, and the runs of it that were drawn; [whole]: they are all of it that shows. */
+/** An element that says a text, and the runs of it that were drawn; [whole]: they are all of it. */
 private class Said(val text: String, val whole: Boolean, val runs: List<Found>)
 
 /** The drawing is larger than the kit measures. */
@@ -385,13 +386,17 @@ internal class DrawnText private constructor(
         if (problem != null) return TextContrast(emptyList(), emptyList(), 0, emptyList(), 0, problem.take(MAX_PROBLEM))
         val shown = found.filter { !it.gone && !it.dimmed }
         val measured = shown.filter { it.problem == null && it.ink != null }
+        val texts = measured.associateWith { it.measured() }
         val whole = said.groupBy { it.text }.map { (text, all) ->
-            ElementText(cutText(text), all.size, all.count { s -> s.runs.isNotEmpty() && s.whole && s.runs.all { it in measured && !it.inactive && !it.emoji } }, digestOfCut(text))
+            ElementText(
+                cutText(text), all.size, all.count { s -> s.runs.isNotEmpty() && s.whole && s.runs.all { it in texts && !it.part && !it.inactive && !it.emoji } }, digestOfCut(text),
+                outlined = all.flatMap { it.runs }.mapNotNull(texts::get).filter { it.outlinedRatio != null }.minOfOrNull { it.ratio },
+            )
         }
         val not = shown.mapNotNull { f -> f.problem?.let(f::unmeasured) } + shown.filter { it.emoji }.map { it.unmeasured(NotMeasured.EMOJI) } + others
         if (max(whole.size, not.size) > MAX_RUNS) return tooLarge("more than $MAX_RUNS texts, or gaps in their measurement, are in the unit")
         return TextContrast(
-            measured.map { it.measured() }, not,
+            texts.values.toList(), not,
             stray, whole, found.count { it.dimmed && !it.gone }, null,
         )
     }
@@ -413,6 +418,7 @@ internal class DrawnText private constructor(
                 f.gone = true // the picture shows nothing of it
                 continue
             }
+            if (!ink.at.all(::isShown)) f.part = true
             val there = f.changed.only(::isShown)
             val a = Rows(drawn)
             val b = Rows(shot)
@@ -522,7 +528,7 @@ internal class DrawnText private constructor(
             return DrawnText(named, others, said.map { s -> Said(s.text, s.whole, s.runs.map(now::getValue)) }, stray, picture, Rect(at[0], at[1], at[0] + preview.width, at[1] + preview.height), null)
         }
 
-        private fun Found.named(name: TextName) = Found(run, window, owner, name, inactive, size, weight, thin).also { it.ink = ink; it.changed = changed; it.problem = problem; it.emoji = emoji; it.dimmed = dimmed; it.gone = gone }
+        private fun Found.named(name: TextName) = Found(run, window, owner, name, inactive, size, weight, thin).also { it.ink = ink; it.changed = changed; it.problem = problem; it.emoji = emoji; it.dimmed = dimmed; it.gone = gone; it.part = part }
 
         /** Draws a window at its [place] over what is under it, on a [bitmap] that shows the screen from [left], [top] on. */
         private fun draw(root: View, place: Rect, bitmap: Bitmap, left: Int, top: Int, textAs: TextAs, over: Bitmap?, ids: Canvas? = null, only: Int? = null): TextCanvas {
@@ -649,7 +655,7 @@ internal class DrawnText private constructor(
                 var inked = 0
                 var changes = 0
                 for (y in r.top until r.bottom) for (x in r.left until r.right) {
-                    if (isInk(x, y)) inked++
+                    if (isInk(x, y)) inked++ else if (marks[x - region.left, y - region.top] and 0xFFFFFF == i + 1) f.part = true
                     if (isChanged(x, y)) changes++
                 }
                 keep(inked + changes)
@@ -838,6 +844,7 @@ internal class DrawnText private constructor(
                 if (f.gone) return@forEachIndexed
                 val before = f.changed.size
                 f.changed = f.changed.only { Color.alpha(cover(it)) != 255 }
+                if (f.changed.size < before) f.part = true
                 val scrim = inert[i] && f.changed.isNotEmpty() && f.changed.all { Color.alpha(cover(it)) != 0 }
                 val ink = f.ink
                 if (ink == null) {
@@ -855,6 +862,7 @@ internal class DrawnText private constructor(
                 if (inert[i]) {
                     ink.keep { Color.alpha(cover(it)) == 0 }
                     f.changed = f.changed.only { Color.alpha(cover(it)) == 0 }
+                    f.part = true
                     if (ink.isEmpty) f.dimmed = true
                 } else {
                     ink.veil(::cover)

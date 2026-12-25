@@ -113,7 +113,7 @@ describe('the result file format (the fixture Tasks 22 and 24 test their Kotlin 
   it('reads what the kit measured of the text, and its absence, which is an older kit, apart from null, which is not measured', () => {
     // test input
     const text = { text: 'Pay', element: 'Button at 44,120 (264x132 px)', window: 1, inactive: false, sizeSp: 14, bold: false, weightKnown: false, foreground: '#777777', background: '#ffffff', ratio: 4.478089453577214 };
-    const textContrast = { texts: [text], notVerified: [{ text: 'Go', element: 'none', window: 2, reason: 'emoji', detail: 'test input' }], strayPixels: 0, elements: [{ text: 'Pay', count: 2, measured: 1 }, { text: 'Go', count: 1, measured: 1, digest: 'sha256:' + 'a'.repeat(64) }], behindDim: 3, problem: null };
+    const textContrast = { texts: [text], notVerified: [{ text: 'Go', element: 'none', window: 2, reason: 'emoji', detail: 'test input' }], strayPixels: 0, elements: [{ text: 'Pay', count: 2, measured: 1 }, { text: 'Go', count: 1, measured: 1, digest: 'sha256:' + 'a'.repeat(64), outlined: 1.5 }], behindDim: 3, problem: null };
     expect(renderUnitResultSchema.parse(result({ textContrast })).textContrast).toEqual(textContrast);
     for (const outlinedRatio of [null, 21]) expect(renderUnitResultSchema.parse(result({ textContrast: { ...textContrast, texts: [{ ...text, outlinedRatio }] } })).textContrast!.texts[0]!.outlinedRatio).toBe(outlinedRatio);
     expect(renderUnitResultSchema.parse(result({ textContrast: null })).textContrast).toBeNull();
@@ -137,6 +137,8 @@ describe('the result file format (the fixture Tasks 22 and 24 test their Kotlin 
     expect(of({ notVerified: [{ ...gap, detail: 'x'.repeat(2001) }] })).toBe(false);
     expect(of({ problem: 'x'.repeat(2001) })).toBe(false);
     expect(of({ elements: [{ ...said, digest: 'a'.repeat(64) }] })).toBe(false);
+    expect(of({ elements: [{ ...said, outlined: null }] })).toBe(true);
+    expect(of({ elements: [{ ...said, outlined: 0.5 }] })).toBe(false);
   });
 
   it('holds the limits the kit writes by', () => {

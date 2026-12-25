@@ -42,6 +42,9 @@ import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.layout.Row
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.CompositingStrategy
@@ -337,7 +340,7 @@ class TextContrastTest {
         assertEquals("a shadowed superscript", listOf(Triple("10 m2", 1, 0)), wholly { BasicText(raised(Shadow(Color.Black, Offset(1f, 1f), 2f)), style = style) })
         assertEquals("pieces", listOf(Triple("base strong", 1, 1)), wholly { BasicText(buildAnnotatedString { append("base "); withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append("strong") } }, style = style) })
         assertEquals("more than one line", listOf(Triple("$words $words\n$words", 1, 1)), wholly { BasicText("$words $words\n$words", Modifier.width(120.dp), style) })
-        assertEquals("cut", listOf(Triple("$words $words", 1, 1)), wholly { BasicText("$words $words", Modifier.width(120.dp), style, overflow = TextOverflow.Ellipsis, maxLines = 2) })
+        assertEquals("cut", listOf(Triple("$words $words", 1, 0)), wholly { BasicText("$words $words", Modifier.width(120.dp), style, overflow = TextOverflow.Ellipsis, maxLines = 2) })
     }
 
     /** A capture of the preview alone can show a sliver of a text, or nothing of it: only what it shows can bear the measurement out. */
@@ -900,6 +903,31 @@ class TextContrastTest {
         assertEquals("in two lines", listOf(Triple("Book a call", 1, 1)), elements { Words("BOOK A CALL", upper.width(70.dp)) })
         assertEquals("other words are not its own", listOf(Triple("Book a call", 1, 0)), elements { Words("X", upper) })
         assertEquals("cut to one more than the longest", listOf(201), elements { Words("a ".repeat(150)) }.map { it.first.length })
+    }
+
+    /** What the kit saw only a part of says nothing of the rest, which another screen may show. */
+    @Test
+    fun aTextSeenInPartIsNotMeasuredWhole() {
+        val label = "Dark here, and weak where it is cut"
+        val cut = Modifier.width(60.dp).clipToBounds().wrapContentWidth(Alignment.Start, unbounded = true)
+        fun seen(content: @Composable () -> Unit) = measure(content).let { c -> c.texts.size to c.elements.map { it.count to it.measured } }
+        val part = 1 to listOf(1 to 0)
+        assertEquals("cut by a clip", part, seen { Words(label, cut) })
+        assertEquals("cut by a shape", part, seen { Words("Label", Modifier.drawWithContent { clipPath(Path().apply { addOval(Rect(0f, 0f, 20.dp.toPx(), size.height)) }) { this@drawWithContent.drawContent() } }) })
+        assertEquals("cut by the ellipsis", part, seen { BasicText(label, Modifier.width(80.dp), TextStyle(color = ink, fontSize = 16.sp), overflow = TextOverflow.Ellipsis, maxLines = 1) })
+        assertEquals("a line below the edge", part, seen { Box(Modifier.size(80.dp, 20.dp).clipToBounds()) { Words("one two three four", Modifier.wrapContentHeight(Alignment.Top, unbounded = true)) } }.let { minOf(1, it.first) to it.second })
+        assertEquals("half under a box", part, seen { Box { Words(label); Box(Modifier.matchParentSize().padding(start = 60.dp).background(Color.White)) } })
+        assertEquals("half under a window", part, seen { Box { Words(label); Box(Modifier.padding(start = 60.dp)) { Popup { Box(Modifier.size(300.dp, 60.dp).background(Color.White)) } } } })
+        assertEquals("the outline's lowest ratio is told of the element that has it", listOf("Plain" to null, "Lock up" to 1.0), measure {
+            Column {
+                Words("Plain")
+                val m = List(2) { rememberTextMeasurer() } // one gives the first drawing's colour again
+                Box(Modifier.clearAndSetSemantics { text = AnnotatedString("Lock up") }.size(150.dp, 40.dp).drawBehind {
+                    for ((i, look) in listOf(Color.Black to Stroke(6f), Color.White to null).withIndex()) look.let { (colour, wide) -> drawText(m[i], "LOCK UP", style = TextStyle(color = colour, fontSize = 16.sp, drawStyle = wide)) }
+                })
+            }
+        }.elements.map { it.text to it.outlined })
+        assertEquals("whole in a card with round corners", 1 to listOf(1 to 1), seen { Box(Modifier.clip(RoundedCornerShape(12.dp)).background(Color.White).padding(8.dp)) { Words(label) } })
     }
 
     @Test

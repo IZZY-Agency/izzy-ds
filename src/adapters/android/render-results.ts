@@ -121,7 +121,7 @@ export interface MeasuredText {
   // the name the text goes by (its test tag, or that of the nearest element that merges its descendants), how many elements
   // have it and how many texts go by it; null when it has none, absent from a kit older than this (exception-rules.ts)
   elementName?: { name: string; count: number; texts: number } | null | undefined;
-  // the ratio with a copy of the same words around the letters, such as their outline, counted as what lies beside them; null
+  // the ratio with copies of the same words that border the letters, their outline, counted as what lies beside them; null
   // without a copy or where it adds nothing, absent from a kit older than this. `ratio` alone is then no verdict of failure
   outlinedRatio?: number | null | undefined;
 }
@@ -132,10 +132,11 @@ export interface TextContrast {
   notVerified: { text: string; element: string; window: number; reason: string; detail: string }[];
   strayPixels: number; // above 0 a text was measured at a wrong place, so no entry of `texts` can be relied on
   // the texts the unit's elements say, which is what ATF knows a text by (`elementText`): how many elements say each, and of
-  // how many of them every piece was measured and belongs to no inactive control
+  // how many of them all the letters were measured, none cut off or hidden, and belong to no inactive control
   // `digest`: of the whole text (textDigest), where it is written cut; null where it is not, absent from a kit older than this
-  elements: { text: string; count: number; measured: number; digest?: string | null | undefined }[];
-  behindDim: number; // pieces of text left out because a window above dims them
+  // `outlined`: the lowest ratio, alone, of their pieces that have an outline (`outlinedRatio`); null without one, absent as above
+  elements: { text: string; count: number; measured: number; digest?: string | null | undefined; outlined?: number | null | undefined }[];
+  behindDim: number; // pieces of text left out because a window above takes their input and dims or tints them
   problem: string | null; // why the measurement was not completed, and then nothing else is there; null: it was
 }
 
@@ -261,7 +262,7 @@ const textContrastSchema = z.strictObject({
   })).max(MAX_TEXTS),
   notVerified: z.array(z.strictObject({ text: pieceOfText, element: place, window: windowSchema, reason: text.max(100), detail: reasonInWords })).max(MAX_TEXTS),
   strayPixels: z.number().int().min(0),
-  elements: z.array(z.strictObject({ text: pieceOfText.min(1), count: kotlinCount, measured: kotlinCount, digest: digestSchema.nullable().optional() })).max(MAX_TEXTS),
+  elements: z.array(z.strictObject({ text: pieceOfText.min(1), count: kotlinCount, measured: kotlinCount, digest: digestSchema.nullable().optional(), outlined: z.number().min(1).max(21).nullable().optional() })).max(MAX_TEXTS),
   behindDim: kotlinCount,
   problem: reasonInWords.nullable(),
 });

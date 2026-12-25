@@ -174,6 +174,14 @@ export function estimateAdvice(estimates: ReadonlySet<AtfResult>): string | null
   const more = at.length > MAX_NAMED ? ` and ${at.length - MAX_NAMED} more` : '';
   return `ATF's estimate finds too low a contrast at ${at.slice(0, MAX_NAMED).join(', ')}${more}, which decides nothing: the contrast unit measured ${at.length === 1 ? 'that text' : 'those texts'}`;
 }
+
+/** What a unit says of [estimates] of a text the contrast unit read in no element (`otherTextEstimates`), or null without one. */
+export function otherTextAdvice(estimates: ReadonlySet<AtfResult>): string | null {
+  const at = [...new Set([...estimates].map((a) => a.element))];
+  if (at.length === 0) return null;
+  const more = at.length > MAX_NAMED ? ` and ${at.length - MAX_NAMED} more` : '';
+  return `ATF's estimate at ${at.slice(0, MAX_NAMED).join(', ')}${more} is about ${at.length === 1 ? 'a text' : 'texts'} the contrast unit found in no element, so what that unit says is not about ${at.length === 1 ? 'it' : 'them'}`;
+}
 const MAX_NAMED = 5;
 
 /** Whether [a] is ATF's estimate that an active text has too low a contrast. */

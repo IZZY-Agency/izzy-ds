@@ -62,8 +62,12 @@ data class MeasuredText(
 /** Text whose contrast could not be measured: [reason] is one of [NotMeasured]'s ids, [detail] says it in words. [text] is empty where its words are not known. */
 data class UnmeasuredText(val text: String, val element: String, val window: Int, val reason: String, val detail: String)
 
-/** The [text] that [count] elements of the unit lay out, and how many of them were [measured] whole, each piece of their text, and are not inactive. [digest]: [digestOfCut] the text. */
-data class ElementText(val text: String, val count: Int, val measured: Int, val digest: String? = null)
+/**
+ * The [text] that [count] elements of the unit lay out, and how many of them were [measured] whole and are not inactive: all the
+ * letters they have, none cut off by a clip, an ellipsis or the edge of the screen, or hidden. [digest]: [digestOfCut] the text.
+ * [outlined]: the lowest ratio, alone, of their pieces that have an outline ([MeasuredText.outlinedRatio]); `null` without one.
+ */
+data class ElementText(val text: String, val count: Int, val measured: Int, val digest: String? = null, val outlined: Double? = null)
 
 /** The longest text that is written; a longer one is cut to one more, so that izzy-ds can tell (`MAX_TEXT` in `render-results.ts`). */
 const val MAX_TEXT = 200

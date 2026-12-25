@@ -49,7 +49,7 @@ fun resultJson(result: RenderUnitResult): String = jsonValue(
                 "texts" to c.texts.map { t -> linkedMapOf("text" to t.text, "element" to t.element, "window" to t.window, "inactive" to t.inactive, "sizeSp" to t.sizeSp, "bold" to t.bold, "weightKnown" to t.weightKnown, "foreground" to t.foreground, "background" to t.background, "ratio" to t.ratio, "elementName" to t.elementName?.let { linkedMapOf("name" to it.name, "count" to it.count, "texts" to it.texts) }, "outlinedRatio" to t.outlinedRatio) },
                 "notVerified" to c.notVerified.map { t -> linkedMapOf("text" to t.text, "element" to t.element, "window" to t.window, "reason" to t.reason, "detail" to t.detail) },
                 "strayPixels" to c.strayPixels,
-                "elements" to c.elements.map { e -> linkedMapOf("text" to e.text, "count" to e.count, "measured" to e.measured, "digest" to e.digest) },
+                "elements" to c.elements.map { e -> linkedMapOf("text" to e.text, "count" to e.count, "measured" to e.measured, "digest" to e.digest, "outlined" to e.outlined) },
                 "behindDim" to c.behindDim,
                 "problem" to c.problem,
             )
@@ -92,7 +92,7 @@ fun resultFrom(json: Map<*, *>): RenderUnitResult {
                     UnmeasuredText(str(t, "text"), str(t, "element"), (t["window"] as Long).toInt(), str(t, "reason"), str(t, "detail"))
                 },
                 strayPixels = (c["strayPixels"] as Long).toInt(),
-                elements = (c["elements"] as List<*>).map { e -> (e as Map<*, *>).let { ElementText(str(it, "text"), (it["count"] as Long).toInt(), (it["measured"] as Long).toInt(), strOrNull(it, "digest")) } },
+                elements = (c["elements"] as List<*>).map { e -> (e as Map<*, *>).let { ElementText(str(it, "text"), (it["count"] as Long).toInt(), (it["measured"] as Long).toInt(), strOrNull(it, "digest"), (it["outlined"] as Number?)?.toDouble()) } },
                 behindDim = (c["behindDim"] as Long).toInt(),
                 problem = strOrNull(c, "problem"),
             )

@@ -32,9 +32,9 @@ internal enum class TextAs { ITSELF, NOTHING, LETTERS, BLACK, WHITE }
  * baseline, are in the pixels of the canvas, uncut by any clip. [scale]: what the layers around it do to [textSize].
  * [cells]: the left and the right edge of the place of each letter, one after the other, of a run that is measured. [letters]:
  * the box of its ink, uncut too. [layer]: the innermost layer it is drawn in, 0 for none. [sheer]: its own paint, or a mask,
- * can let through what lies under its letters.
+ * can let through what lies under its letters. [cut]: a clip, or the edge of the screen, takes a part of its ink.
  */
-internal class Run(val text: String, val box: RectF, val start: PointF, val first: Int, val textSize: Float, val scale: Float, val xHeight: Float, val problem: NotMeasured?, val cells: FloatArray = FloatArray(0), val letters: RectF = RectF(), val layer: Int = 0, val sheer: Boolean = false) {
+internal class Run(val text: String, val box: RectF, val start: PointF, val first: Int, val textSize: Float, val scale: Float, val xHeight: Float, val problem: NotMeasured?, val cells: FloatArray = FloatArray(0), val letters: RectF = RectF(), val layer: Int = 0, val sheer: Boolean = false, val cut: Boolean = false) {
     val em get() = textSize * scale
 
     /** Whether it can't be told from the order they are drawn in which of the two people see where their letters meet. */
@@ -62,6 +62,10 @@ internal class TextCanvas(bitmap: Bitmap, private val drawAs: TextAs, private va
     private val layers = ArrayDeque<Pair<Int, Int>>() // those of all open layers, each with its number
     private var layersMade = 0
     private val masks = ArrayDeque<Int>() // those a shader clips in
+    private val shapes = ArrayDeque<Shape>() // the clips that are open and that [getClipBounds] tells only the bounds of
+
+    /** What a clip leaves, or takes away ([out]), in the canvas's own pixels, and the save count it was made in. */
+    private class Shape(val count: Int, val path: Path, val out: Boolean)
     private var within = false // a call of the platform's own text drawing, which can call this canvas again
 
     private fun layer(count: Int, paint: Paint?): Int = count.also {
@@ -95,6 +99,7 @@ internal class TextCanvas(bitmap: Bitmap, private val drawAs: TextAs, private va
     private fun closed() {
         while (filtered.isNotEmpty() && filtered.last() >= saveCount) filtered.removeLast()
         while (layers.isNotEmpty() && layers.last().first >= saveCount) layers.removeLast()
+        while (shapes.isNotEmpty() && shapes.last().count > saveCount) shapes.removeLast()
         while (masks.isNotEmpty() && masks.last() > saveCount) masks.removeLast()
         if (ids != null && ids.saveCount > saveCount) ids.restoreToCount(saveCount)
     }
@@ -111,16 +116,21 @@ internal class TextCanvas(bitmap: Bitmap, private val drawAs: TextAs, private va
         }
         return result
     }
+    private fun shape(path: Path, out: Boolean = false) {
+        if (drawAs == TextAs.ITSELF) shapes.addLast(Shape(saveCount, Path(path).apply { transform(here()) }, out))
+    }
+    private fun without(rect: RectF) = shape(Path().apply { addRect(rect, Path.Direction.CW) }, out = true)
+
     override fun clipRect(rect: RectF): Boolean = clipped(super.clipRect(rect)) { it.clipRect(rect) }
     override fun clipRect(rect: Rect): Boolean = clipped(super.clipRect(rect)) { it.clipRect(rect) }
     override fun clipRect(left: Float, top: Float, right: Float, bottom: Float): Boolean = clipped(super.clipRect(left, top, right, bottom)) { it.clipRect(left, top, right, bottom) }
     override fun clipRect(left: Int, top: Int, right: Int, bottom: Int): Boolean = clipped(super.clipRect(left, top, right, bottom)) { it.clipRect(left, top, right, bottom) }
-    override fun clipOutRect(rect: RectF): Boolean = clipped(super.clipOutRect(rect)) { it.clipOutRect(rect) }
-    override fun clipOutRect(rect: Rect): Boolean = clipped(super.clipOutRect(rect)) { it.clipOutRect(rect) }
-    override fun clipOutRect(left: Float, top: Float, right: Float, bottom: Float): Boolean = clipped(super.clipOutRect(left, top, right, bottom)) { it.clipOutRect(left, top, right, bottom) }
-    override fun clipOutRect(left: Int, top: Int, right: Int, bottom: Int): Boolean = clipped(super.clipOutRect(left, top, right, bottom)) { it.clipOutRect(left, top, right, bottom) }
-    override fun clipPath(path: Path): Boolean = clipped(super.clipPath(path)) { it.clipPath(path) }
-    override fun clipOutPath(path: Path): Boolean = clipped(super.clipOutPath(path)) { it.clipOutPath(path) }
+    override fun clipOutRect(rect: RectF): Boolean = clipped(super.clipOutRect(rect)) { it.clipOutRect(rect) }.also { without(rect) }
+    override fun clipOutRect(rect: Rect): Boolean = clipped(super.clipOutRect(rect)) { it.clipOutRect(rect) }.also { without(RectF(rect)) }
+    override fun clipOutRect(left: Float, top: Float, right: Float, bottom: Float): Boolean = clipped(super.clipOutRect(left, top, right, bottom)) { it.clipOutRect(left, top, right, bottom) }.also { without(RectF(left, top, right, bottom)) }
+    override fun clipOutRect(left: Int, top: Int, right: Int, bottom: Int): Boolean = clipped(super.clipOutRect(left, top, right, bottom)) { it.clipOutRect(left, top, right, bottom) }.also { without(RectF(left.toFloat(), top.toFloat(), right.toFloat(), bottom.toFloat())) }
+    override fun clipPath(path: Path): Boolean = clipped(super.clipPath(path)) { it.clipPath(path) }.also { shape(path) }
+    override fun clipOutPath(path: Path): Boolean = clipped(super.clipOutPath(path)) { it.clipOutPath(path) }.also { shape(path, out = true) }
 
     // A shader can clip to a part of each pixel, which the ids can't say: what is drawn within is not measured.
     override fun clipShader(shader: Shader) {
@@ -135,16 +145,16 @@ internal class TextCanvas(bitmap: Bitmap, private val drawAs: TextAs, private va
     // what Compose clips with
     @Deprecated("Deprecated in Java")
     @Suppress("DEPRECATION")
-    override fun clipRect(rect: RectF, op: Region.Op): Boolean = clipped(super.clipRect(rect, op)) { it.clipRect(rect, op) }
+    override fun clipRect(rect: RectF, op: Region.Op): Boolean = clipped(super.clipRect(rect, op)) { it.clipRect(rect, op) }.also { if (op == Region.Op.DIFFERENCE) without(rect) }
     @Deprecated("Deprecated in Java")
     @Suppress("DEPRECATION")
-    override fun clipRect(rect: Rect, op: Region.Op): Boolean = clipped(super.clipRect(rect, op)) { it.clipRect(rect, op) }
+    override fun clipRect(rect: Rect, op: Region.Op): Boolean = clipped(super.clipRect(rect, op)) { it.clipRect(rect, op) }.also { if (op == Region.Op.DIFFERENCE) without(RectF(rect)) }
     @Deprecated("Deprecated in Java")
     @Suppress("DEPRECATION")
-    override fun clipRect(left: Float, top: Float, right: Float, bottom: Float, op: Region.Op): Boolean = clipped(super.clipRect(left, top, right, bottom, op)) { it.clipRect(left, top, right, bottom, op) }
+    override fun clipRect(left: Float, top: Float, right: Float, bottom: Float, op: Region.Op): Boolean = clipped(super.clipRect(left, top, right, bottom, op)) { it.clipRect(left, top, right, bottom, op) }.also { if (op == Region.Op.DIFFERENCE) without(RectF(left, top, right, bottom)) }
     @Deprecated("Deprecated in Java")
     @Suppress("DEPRECATION")
-    override fun clipPath(path: Path, op: Region.Op): Boolean = clipped(super.clipPath(path, op)) { it.clipPath(path, op) }
+    override fun clipPath(path: Path, op: Region.Op): Boolean = clipped(super.clipPath(path, op)) { it.clipPath(path, op) }.also { shape(path, out = op == Region.Op.DIFFERENCE) }
 
     @Suppress("DEPRECATION")
     private fun here(): Matrix = matrix
@@ -166,24 +176,33 @@ internal class TextCanvas(bitmap: Bitmap, private val drawAs: TextAs, private va
             paint.shadowLayerRadius > 0f && Color.alpha(paint.shadowLayerColor) > 0 -> NotMeasured.SHADOW
             else -> null
         }
+        val cells = if (problem == null && drawAs == TextAs.ITSELF) cellsOf(text, x, rtl, paint, advance) else FloatArray(0)
+        // no call gives the bounds of letters that are drawn from right to left, so their places say how far they reach
+        val ink = Rect().also { paint.getTextBounds(text, 0, text.length, it) }.let { b -> RectF(cells.minOrNull() ?: x, y + b.top, cells.maxOrNull() ?: (x + advance), y + b.bottom) }
+        if (paint.style != Paint.Style.FILL) ink.inset(-paint.strokeWidth / 2, -paint.strokeWidth / 2)
         return Run(
             text, RectF(x, y + paint.fontMetrics.ascent, x + advance, y + paint.fontMetrics.descent).also { m.mapRect(it) }, PointF(start[0], start[1]), first,
-            paint.textSize, scale, (if (letter.isEmpty) paint.textSize / 2 else -letter.top.toFloat()) * scale,
-            problem, if (problem == null && drawAs == TextAs.ITSELF) cellsOf(text, x, rtl, paint, advance, m) else FloatArray(0),
-            lettersOf(text, x, y, paint).also { m.mapRect(it) }, layers.lastOrNull()?.second ?: 0,
-            masks.isNotEmpty() || paint.alpha < 255 || paint.shader != null || paint.blendMode.let { it != null && it != BlendMode.SRC_OVER },
+            paint.textSize, scale, (if (letter.isEmpty) paint.textSize / 2 else -letter.top.toFloat()) * scale, problem,
+            cells = FloatArray(cells.size).also { out ->
+                for (i in cells.indices step 2) floatArrayOf(cells[i], 0f, cells[i + 1], 0f).let { m.mapPoints(it); out[i] = min(it[0], it[2]); out[i + 1] = max(it[0], it[2]) }
+            },
+            letters = RectF(ink).also { m.mapRect(it) }, layer = layers.lastOrNull()?.second ?: 0,
+            sheer = masks.isNotEmpty() || paint.alpha < 255 || paint.shader != null || paint.blendMode.let { it != null && it != BlendMode.SRC_OVER },
+            cut = drawAs == TextAs.ITSELF && isCut(ink, m),
         )
     }
 
-    /** The box of the ink of a run whose left edge is [x], before anything clips it. */
-    private fun lettersOf(text: String, x: Float, y: Float, paint: Paint): RectF {
-        val box = Rect().also { paint.getTextBounds(text, 0, text.length, it) }
-        val more = if (paint.style == Paint.Style.FILL) 0f else paint.strokeWidth / 2
-        return RectF(box).apply { offset(x, y); inset(-more, -more) }
+    /** Whether a clip that is open takes a part of the box [ink]. */
+    private fun isCut(ink: RectF, m: Matrix): Boolean {
+        if (ink.isEmpty) return false
+        val left = clipBounds
+        if (ink.left < left.left || ink.top < left.top || ink.right > left.right || ink.bottom > left.bottom) return true
+        val box = Path().apply { addRect(ink, Path.Direction.CW); transform(m) }
+        return shapes.any { s -> !Path().apply { op(box, s.path, if (s.out) Path.Op.INTERSECT else Path.Op.DIFFERENCE) }.isEmpty }
     }
 
     /** Where each letter of a run stands. What is drawn as one, such as a letter with its accent or a ligature, is one: only its first character takes room. */
-    private fun cellsOf(text: String, x: Float, rtl: Boolean, paint: Paint, advance: Float, m: Matrix): FloatArray {
+    private fun cellsOf(text: String, x: Float, rtl: Boolean, paint: Paint, advance: Float): FloatArray {
         val wide = FloatArray(text.length)
         paint.getTextRunAdvances(text.toCharArray(), 0, text.length, 0, text.length, rtl, wide, 0)
         val out = mutableListOf<Float>()
@@ -192,9 +211,8 @@ internal class TextCanvas(bitmap: Bitmap, private val drawAs: TextAs, private va
             val from = at
             at += wide[i]
             if (wide[i] == 0f || text[i].isWhitespace() || isMark(text[i])) continue
-            val edges = floatArrayOf(if (rtl) x + advance - at else x + from, 0f, if (rtl) x + advance - from else x + at, 0f).also { m.mapPoints(it) }
-            out += min(edges[0], edges[2])
-            out += max(edges[0], edges[2])
+            out += if (rtl) x + advance - at else x + from
+            out += if (rtl) x + advance - from else x + at
         }
         return out.toFloatArray()
     }

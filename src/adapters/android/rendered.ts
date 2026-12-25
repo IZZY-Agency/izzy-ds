@@ -17,7 +17,7 @@ import type { CheckUnitResult, Finding, RenderConfig, Tier } from '../../core/ty
 import { renderedUnitId } from '../../check/units.js';
 import { withHint } from '../../check/hints.js';
 import { SPEC_NAME } from '../../spec/parse.js';
-import { contrastOnInactive, estimateAdvice, judgedAtEdge, judgeNotes, notRunAtScrollableEdge, notRunDoesNotApply, notRunNotAvailable } from './atf-not-run.js';
+import { contrastOnInactive, estimateAdvice, judgedAtEdge, judgeNotes, notRunAtScrollableEdge, notRunDoesNotApply, notRunNotAvailable, otherTextAdvice } from './atf-not-run.js';
 import { ADDITIONAL_OUTPUT, chooseEmulator, collectEmulatorResults, type EmulatorChoice, type EmulatorRead } from './emulator.js';
 import type { ProcessResult, Runner } from './exec.js';
 import { androidExceptionRules, exceptable } from './exception-rules.js';
@@ -43,7 +43,7 @@ import {
   type RenderUnitResult,
   type RunFolderRead,
 } from './render-results.js';
-import { judgeTextContrast, measuredEstimates, outsideCi } from './text-contrast.js';
+import { judgeTextContrast, measuredEstimates, otherTextEstimates, outsideCi } from './text-contrast.js';
 import { RENDER_MATRIX_FILE, loadRenderMatrix } from './tokens/output.js';
 import type { MatrixConfig, RenderMatrix } from './tokens/matrix.js';
 import { CI_RENDERED_SOURCES, KIT_DIR, PREVIEW_TESTER_SOURCE } from './versions.js';
@@ -270,7 +270,8 @@ function localAtf(r: RenderUnitResult | string): string {
   if (typeof r === 'string' || r.a11y === null) return `local JVM ATF: unavailable (${why})`;
   const measured = measuredEstimates(r.textContrast, r.a11y);
   const estimate = estimateAdvice(measured);
-  const notes = [...(estimate === null ? [] : [estimate]), ...judgeNotes(r.a11y)]; // on every path: what a rule set aside is in no other list
+  const other = otherTextAdvice(otherTextEstimates(r.textContrast, r.a11y));
+  const notes = [...[estimate, other].filter((s) => s !== null), ...judgeNotes(r.a11y)]; // on every path: what a rule set aside is in no other list
   if (why !== null) {
     // what ATF did find before or beside the gap is still said, and nothing found is not
     const found = localItems(r.a11y, measured);
@@ -307,8 +308,8 @@ const countedWarning = (a: AtfResult, measured: Measured): boolean => a.type ===
  * estimate of a text that was [measured], or nothing. A failing unit carries it too, for when an exception
  * covers its findings and makes it pass, so it says nothing of the outcome.
  */
-function warningAdvice(results: readonly AtfResult[], failOn: AndroidOptions['a11yFailOn'], measured: Measured): { advice?: string } {
-  const said = [failOn === 'error' ? belowThreshold(results, measured) : null, estimateAdvice(measured)].filter((s) => s !== null);
+function warningAdvice(results: readonly AtfResult[], failOn: AndroidOptions['a11yFailOn'], measured: Measured, other: ReadonlySet<AtfResult>): { advice?: string } {
+  const said = [failOn === 'error' ? belowThreshold(results, measured) : null, estimateAdvice(measured), otherTextAdvice(other)].filter((s) => s !== null);
   return said.length === 0 ? {} : { advice: said.join('; ') };
 }
 
@@ -799,7 +800,8 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
       if (check === 'contrast') return gap(`text contrast is not verified: ${e.config.key} is drawn only on the emulator, and the kit measures text in its JVM run`);
       // what the kit measured of this unit's text: ATF's estimate of the contrast of one it measured decides nothing
       const drawn = e.config.screenshotEngine === 'jvm' ? resultFrom(jvm, 'JVM') : null;
-      const measuredOf = (results: readonly AtfResult[]) => measuredEstimates(drawn === null || typeof drawn === 'string' ? null : drawn.textContrast, results);
+      const drawnText = drawn === null || typeof drawn === 'string' ? null : drawn.textContrast;
+      const measuredOf = (results: readonly AtfResult[]) => measuredEstimates(drawnText, results);
       // the gallery decides a11y units and emulator-engine screenshots
       if (!inGallery()) return gap(`no gallery entry for ${e.component}/${e.state}`);
       if (!inCi) {
@@ -842,10 +844,10 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
         .map((a) => `${a.check} ${a.id}`))];
       if (skipped.length > 0) return { ...err(withNotes(`ATF reported NOT_RUN for ${skipped.join(', ')}: a check that should have run did not, so this unit is not verified`)), findings };
       const noted = notes.length === 0 ? {} : { detail: notes.join('; ') };
-      if (findings.length > 0) return { ...base(unit), outcome: 'fail', findings, requires: 'ci-environment', ...noted, ...warningAdvice(r.a11y, options.a11yFailOn, measured) };
+      if (findings.length > 0) return { ...base(unit), outcome: 'fail', findings, requires: 'ci-environment', ...noted, ...warningAdvice(r.a11y, options.a11yFailOn, measured, otherTextEstimates(drawnText, r.a11y)) };
       const suppressed = suppressedOnly(r.a11y);
       if (suppressed !== null) return notRun(withNotes(suppressed));
-      return { ...pass(), ...noted, ...warningAdvice(r.a11y, options.a11yFailOn, measured) };
+      return { ...pass(), ...noted, ...warningAdvice(r.a11y, options.a11yFailOn, measured, otherTextEstimates(drawnText, r.a11y)) };
     };
 
     const out: CheckUnitResult[] = [];

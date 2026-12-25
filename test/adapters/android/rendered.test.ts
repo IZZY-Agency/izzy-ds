@@ -628,7 +628,7 @@ describe('runAndroidRendered', () => {
     it('a text the JVM preview never drew keeps the force of its estimate, beside one that was measured', async () => {
       const more = low({ element: 'ds.filters', elementText: 'Filters' });
       const { ci } = await judged([low(), more], 'warning');
-      expect(ci).toMatchObject({ outcome: 'fail', findings: [{ rule: 'android/a11y.TextContrastCheck', render: { element: 'ds.filters' } }], advice: SAID });
+      expect(ci).toMatchObject({ outcome: 'fail', findings: [{ rule: 'android/a11y.TextContrastCheck', render: { element: 'ds.filters' } }], advice: `${SAID}; ATF's estimate at ds.filters is about a text the contrast unit found in no element, so what that unit says is not about it` });
       expect(ci.findings).toHaveLength(1);
       expect((await judged([more], 'warning', { textContrast: { ...MEASURED, texts: [], elements: [] } })).ci).toMatchObject({ outcome: 'fail' });
     });

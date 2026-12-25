@@ -74,7 +74,8 @@ const placeOf = (t: { element: string; window: number }): string => (t.window ==
 
 function weakness(t: MeasuredText, level: ContrastLevel): string {
   const need = neededRatio(t, level);
-  return `${quoted(t.text)} in ${placeOf(t)} is ${floor2(t.ratio, need)}:1 (${t.foreground} on ${t.background}); ${sizeWords(t)} needs ${need}:1 (WCAG 2.2 ${level})`;
+  const outlined = t.outlinedRatio == null ? '' : `, and ${floor2(t.outlinedRatio, need)}:1 with its outline`;
+  return `${quoted(t.text)} in ${placeOf(t)} is ${floor2(t.ratio, need)}:1 (${t.foreground} on ${t.background})${outlined}; ${sizeWords(t)} needs ${need}:1 (WCAG 2.2 ${level})`;
 }
 
 /** The name for all of [texts], drawn at one place: none when one of them has none, or when they differ. */
@@ -205,26 +206,51 @@ const wholeDigest = (text: string, digest: string | null | undefined): string | 
  * screen that says it must have been measured whole, and the screen ATF read must hold no more of them than that
  * (`elementTextCount`, which counts those it finds nothing on too): the emulator's may show another one. A text the
  * preview never drew, one without words, and one an older kit cut at its length limit match nothing, and nothing matches where the kit
- * may have missed text: the estimate then keeps the force a11yFailOn gives it. So it does for an element with a text that is
- * weak, at the strictest level, without the copy drawn around it ([hangsOnItsCopy]).
+ * may have missed text: the estimate then keeps the force a11yFailOn gives it. So it does for an element of which a piece is
+ * weak, at the strictest level, without its outline, which the kit says on the element (`outlined`); where an older kit does
+ * not say whose an outline is, it does for all.
  */
 export function measuredEstimates(c: TextContrast | null | undefined, results: readonly AtfResult[]): ReadonlySet<AtfResult> {
   const out = new Set<AtfResult>();
-  if (c === undefined || c === null || c.problem !== null || c.strayPixels > 0 || c.notVerified.some(isUnseen)) return out;
-  const said = new Map<string, { count: number; measured: number }>();
+  if (!isWhole(c)) return out;
+  const said = saidIn(c);
+  if (c.texts.some((t) => t.outlinedRatio != null) && c.elements.some((e) => e.outlined === undefined)) return out;
+  for (const a of results) {
+    const digest = estimatedText(a);
+    const there = digest === null ? undefined : said.get(digest);
+    if (there !== undefined && there.measured === there.count && a.elementTextCount != null && a.elementTextCount <= there.count && there.outlined >= THRESHOLDS.AAA.body) out.add(a);
+  }
+  return out;
+}
+
+/**
+ * Those of ATF's [results] that estimate too low a contrast for a text no element says in the kit's drawing: what the two read of an
+ * element can differ (it can have more than one text), and another screen can hold other elements. Such an estimate is about a
+ * text the contrast unit says nothing of. None where the texts are not all known.
+ */
+export function otherTextEstimates(c: TextContrast | null | undefined, results: readonly AtfResult[]): ReadonlySet<AtfResult> {
+  if (!isWhole(c)) return new Set();
+  const said = saidIn(c);
+  return new Set(results.filter((a) => {
+    const digest = estimatedText(a);
+    return digest !== null && !said.has(digest);
+  }));
+}
+
+/** Whether the kit may have missed no text: it was completed, and every text it saw is known by its words. */
+const isWhole = (c: TextContrast | null | undefined): c is TextContrast => c != null && c.problem === null && c.strayPixels === 0 && !c.notVerified.some(isUnseen);
+
+/** The digest of the text [a] estimates too low a contrast for, or null when it is no such estimate or the text is not known. */
+const estimatedText = (a: AtfResult): string | null => (!estimatedLow(a) || a.elementText == null || asCompared(a.elementText) === '' ? null : wholeDigest(a.elementText, a.elementTextDigest));
+
+/** What the elements of [c] say, by the digest of the text. */
+function saidIn(c: TextContrast): ReadonlyMap<string, { count: number; measured: number; outlined: number }> {
+  const said = new Map<string, { count: number; measured: number; outlined: number }>();
   for (const e of c.elements) {
     const digest = wholeDigest(e.text, e.digest);
     if (digest === null) continue;
-    const seen = said.get(digest);
-    said.set(digest, { count: e.count + (seen?.count ?? 0), measured: e.measured + (seen?.measured ?? 0) });
+    const seen = said.get(digest) ?? { count: 0, measured: 0, outlined: Infinity };
+    said.set(digest, { count: e.count + seen.count, measured: e.measured + seen.measured, outlined: Math.min(e.outlined ?? Infinity, seen.outlined) });
   }
-  const undecided = c.texts.filter((t) => t.outlinedRatio != null && t.ratio < THRESHOLDS.AAA.body).map((t) => t.text);
-  const holds = (whole: string, part: string): boolean => Math.max(whole.length, part.length) > MAX_TEXT || asCompared(whole).toLowerCase().includes(asCompared(part).toLowerCase());
-  for (const a of results) {
-    if (!estimatedLow(a) || a.elementText == null) continue;
-    const digest = wholeDigest(a.elementText, a.elementTextDigest);
-    const there = digest === null ? undefined : said.get(digest);
-    if (there !== undefined && there.measured === there.count && a.elementTextCount != null && a.elementTextCount <= there.count && !undecided.some((t) => holds(a.elementText!, t))) out.add(a);
-  }
-  return out;
+  return said;
 }
