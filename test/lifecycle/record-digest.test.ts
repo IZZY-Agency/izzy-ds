@@ -118,6 +118,39 @@ describe('a kit file that already holds the new output, recorded at an older one
     expect(file()).toEqual(was);
   });
 
+  // the rule of every run step, which plan.diff states ("don't edit files while it runs"): what changes meanwhile is the command's
+  it('a change of the file while a command runs is never recorded, and is undone as the command\'s', async () => {
+    const p = await plan(create(), install);
+    const { runner } = fakeRunner(async () => (await onDisk(`${now}# a line the command added\n`), 0));
+    const err = await caught(applyPlan(f.root, applyOpts(f, p, { runner })));
+    expect(err).toBeInstanceOf(ApplyError);
+    expect((err as ApplyError).message).toContain(`${WORKFLOW} changed while izzy-ds was applying the plan`);
+    expect((err as ApplyError).restored).toEqual([WORKFLOW]);
+    expect(text(WORKFLOW)).toBe(now);
+    expect((await entry())?.digest).toBe(sha256(before));
+    expect((await loadJournal(f.root)).pending).toBeNull();
+  });
+
+  it("the team's edit of it after the apply was killed is never recorded over, and --rollback leaves it", async () => {
+    const undo = selfReadsAsDead();
+    try {
+      const p = await plan(create());
+      const manifestTemp = tempNameFor(p.digest, 'file', MANIFEST_PATH);
+      const scope = [f.root, realpathSync.native(f.root), f.home, realpathSync.native(f.home)];
+      const stop = await stopAt(scope, { n: 1, after: false }, () => applyPlan(f.root, applyOpts(f, p)), (op, args) => op === 'open' && (args[0] ?? '').endsWith(manifestTemp));
+      expect(stop.stopped).toBe(true);
+      const edited = `${now}# a line of the team's\n`;
+      await onDisk(edited);
+      expect(await caught(applyPlan(f.root, applyOpts(f, p)))).toMatchObject({ name: 'PlanError', code: 'stale' });
+      expect(await rollbackPending(f.root, f.env)).toEqual([]);
+      expect(text(WORKFLOW)).toBe(edited);
+      expect((await entry())?.digest).toBe(sha256(before));
+      expect((await loadJournal(f.root)).pending).toBeNull();
+    } finally {
+      undo();
+    }
+  });
+
   it('is recorded once when a plan names it twice', async () => {
     const p = await plan(create(), create());
     expect(p.steps).toEqual([record()]);

@@ -265,7 +265,7 @@ type PendingRecord = z.infer<typeof transactionSchema>;
 // before the apply begins (baseOnDisk), and is the install's to change, so it is no read-only input
 const LOCKFILE_NAMES = new Set(['package-lock.json', 'pnpm-lock.yaml', 'yarn.lock']);
 // a `record` step writes nothing at its path (issue #207), so that is an input too: its bytes are checked again before the
-// manifest records them, and a rollback never writes there
+// manifest records them, and a rollback writes there only to undo what a run step's command changed
 const readsOf = (plan: Plan): string[] => {
   const touched = new Set(plan.steps.flatMap((st) => (st.kind === 'record' || stepPath(st) === null ? [] : [stepPath(st)!])));
   const installs = plan.packageManager !== null && plan.steps.some((st) => st.kind === 'run' && st.command[0] === PM_COMMANDS[plan.packageManager!].install[0]);
