@@ -12,7 +12,7 @@ import { PLAN_DIFF_PATH, PLAN_PATH, type ApplyStep, type Plan } from '../../src/
 import { applyLockPath, checkUserStateFile, ensureUserStateDir, pendingRecordPath, userStateDir } from '../../src/lifecycle/user-dir.js';
 import { writeRepoFile } from '../support/repo.js';
 import { applyOpts, draft, dropFixture, fakeRunner, makeFixture, planned, selfReadsAsDead, type Fixture } from './helpers/apply-fixture.js';
-import { cliAt } from './helpers/printed.js';
+import { WITHOUT_MANIFEST, cliAt } from './helpers/printed.js';
 import { limit } from '../helpers/limits.js';
 
 // Task 3, round 10 (task-3-round10.md), the round-9 re-reviewer's repros (r9-review/repros.md in the ledger). Every repo,
@@ -482,7 +482,7 @@ describe.skipIf(process.platform === 'win32')('row 1: each refusal left after a 
     it(`${rel} is a link: restore it`, async () => {
       await base();
       const target = linkAway(rel);
-      await follow([{ message: `${rel} is a link to ${target}; restore it, then run ${cliAt(f.root)} apply --rollback`, fix: putBack(rel) }], ['docs/x.md']);
+      await follow([{ message: `${rel} is a link to ${target}; restore it, then run ${cliAt(f.root)} apply --rollback${rel === MANIFEST_PATH ? WITHOUT_MANIFEST : ''}`, fix: putBack(rel) }], ['docs/x.md']);
     });
   }
 
@@ -494,7 +494,7 @@ describe.skipIf(process.platform === 'win32')('row 1: each refusal left after a 
       fs.rmdirSync(at(MANIFEST_PATH));
       renameSync(aside(MANIFEST_PATH), at(MANIFEST_PATH));
     };
-    await follow([{ message: `${MANIFEST_PATH} is not a regular file; restore it, then run ${cliAt(f.root)} apply --rollback`, fix }], ['docs/x.md']);
+    await follow([{ message: `${MANIFEST_PATH} is not a regular file; restore it, then run ${cliAt(f.root)} apply --rollback${WITHOUT_MANIFEST}`, fix }], ['docs/x.md']);
   });
 
   for (const [what, text] of [

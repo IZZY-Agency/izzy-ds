@@ -16,3 +16,6 @@ export const pinned = (root: string): string => `env -C / npx --prefix=/ izzy-ds
 // pinned2: the form a stored text (a check finding's message, a unit's detail, a build error before the terminal rewrites
 // it) names izzy-ds in for a test repo with no local install: cliCommand's npx fallback, no checkout path.
 export const STORED_CLI = `npx izzy-ds@${kitVersion()}`;
+
+/** The end of the refusal of a manifest that is no regular file (issue #223): what to do without the file to restore. */
+export const WITHOUT_MANIFEST = "; if you can't restore it, remove it and run the same command, which names the copy from before a stopped apply";
