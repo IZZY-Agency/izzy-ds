@@ -49,9 +49,8 @@ describe("a dead holder's lock that can't be moved away (A1-12)", () => {
     fs.writeFileSync(path.join(lock, 'owner.json'), JSON.stringify({ pid: dead, startedAt: '2026-11-27T10:00:00.000Z', host: hostname() }) + '\n', { mode: 0o600 });
     stuck.add(lock);
     try {
-      const run = withUserStateLock(dir, 'held', async () => 'taken');
-      const outcome = await Promise.race([run.then((v) => `resolved ${v}`, (e: Error) => e.message), new Promise<string>((r) => setTimeout(() => r('still looping after 20 s'), 20_000))]);
-      expect(outcome).toMatch(new RegExp(`${lock.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} .*can't be moved away`));
+      // no clock here: taken over again and again, it would end with another message (after 30 s of takeovers) or never
+      await expect(withUserStateLock(dir, 'held', async () => 'taken')).rejects.toThrow(new RegExp(`${lock.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} .*can't be moved away`));
     } finally {
       stuck.delete(lock);
     }
