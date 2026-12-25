@@ -89,7 +89,7 @@ internal class PixelAmounts(
 
     /** `drawLine(…)`, a member: no import, no type or package before it, and no function of the file has its name. */
     private fun isDrawCall(call: KtCallExpression, callee: Callee): Boolean =
-        !callee.exact && (callee.receiver == null || callee.receiver == Path.Value) && names.rivals(call).isEmpty()
+        !callee.exact && (callee.receiver == null || callee.receiver == Path.Value) && !names.isDeclared(calleeName(call))
 
     /**
      * True when the unnamed arguments of a draw call are `DrawScope`'s, whose fourth is the width. Others of the name
@@ -213,18 +213,18 @@ internal class PixelAmounts(
     private fun isDensityScope(subject: KtExpression): Boolean {
         val value = unwrap(subject)
         return subjectType(value) in DENSITY_TYPES || (names.path(tip(value)) as? Path.Static)?.startsWith(LOCAL_DENSITY.first, LOCAL_DENSITY.second) == true ||
-            (value is KtNameReferenceExpression && value.getReferencedName() in DENSITY_MEMBERS && names.declared(value.getReferencedName(), value).isEmpty())
+            (value is KtNameReferenceExpression && value.getReferencedName() in DENSITY_MEMBERS && !names.isDeclared(value.getReferencedName()))
     }
 
     /** `x` in Kotlin's `x.run { … }`. */
     private fun runSubject(call: KtCallExpression): KtExpression? {
-        if (!isMemberCall(call) || call.valueArguments.size != 1 || names.rivals(call).isNotEmpty()) return null
+        if (!isMemberCall(call) || call.valueArguments.size != 1 || names.isDeclared(calleeName(call))) return null
         return (call.parent as KtQualifiedExpression).receiverExpression.takeIf { names.callee(call)?.names(KOTLIN, RUN) == true }
     }
 
     /** `x` in Kotlin's `x.let { … }`. */
     private fun letSubject(call: KtCallExpression): KtExpression? {
-        if (!isMemberCall(call) || call.valueArguments.size != 1 || names.rivals(call).isNotEmpty()) return null
+        if (!isMemberCall(call) || call.valueArguments.size != 1 || names.isDeclared(calleeName(call))) return null
         val isLet = names.callee(call)?.names(KOTLIN, LET) == true
         return (call.parent as KtQualifiedExpression).receiverExpression.takeIf { isLet }
     }
@@ -239,7 +239,7 @@ internal class PixelAmounts(
         val call = callOf(value) ?: return null
         val callee = names.callee(call) ?: return null
         val name = callee.simpleName
-        if (names.rivals(call).isNotEmpty() || call.valueArguments.any { it.getSpreadElement() != null }) return null
+        if (names.isDeclared(calleeName(call)) || call.valueArguments.any { it.getSpreadElement() != null }) return null
         val operands = call.valueArguments.map { it.getArgumentExpression() }
         if (isMemberCall(call) && callee.receiver?.let { it is Path.Static && it.isPackage } != true) {
             val clamps = DP_CLAMPS[name] == operands.size && CLAMP_PACKAGES.any { callee.names(it, name) }
@@ -341,7 +341,7 @@ internal class PixelAmounts(
         if (binding is KtParameter) return true
         if (binding is KtDestructuringDeclarationEntry) return binding.parent.parent is KtParameter
         if (isReceiverSize(root)) return true
-        if (binding != null || names.declared(name, root).isNotEmpty()) return false
+        if (binding != null || names.isDeclared(name)) return false
         if (name == IMPLICIT_LAMBDA_PARAMETER && names.imports[name] == null) return true
         val path = (names.path(value) as? Path.Static)?.name?.split('.') ?: return false
         return path.dropLast(1).any { DEFAULTS_OWNER.matches(it) } ||
@@ -404,7 +404,7 @@ internal class PixelAmounts(
         val call = callOf(value) ?: return null
         val callee = names.callee(call) ?: return null
         return COMPONENTS[callee.simpleName]?.takeIf {
-            callee.isTopLevel(GEOMETRY_PACKAGE to callee.simpleName) && names.rivals(call).isEmpty()
+            callee.isTopLevel(GEOMETRY_PACKAGE to callee.simpleName) && !names.isDeclared(calleeName(call))
         }
     }
 
@@ -586,7 +586,7 @@ internal class PixelAmounts(
 
     private fun isDrawingCall(call: KtCallExpression?): Boolean {
         val callee = call?.let(names::callee) ?: return false
-        return callee.simpleName in DRAWING_CALLS && callee.isUnder(COMPOSE_PREFIX) && names.rivals(call).isEmpty()
+        return callee.simpleName in DRAWING_CALLS && callee.isUnder(COMPOSE_PREFIX) && !names.isDeclared(calleeName(call))
     }
 
     /** True when `with([subject]) { … }` makes the drawing's scope or context the receiver. */

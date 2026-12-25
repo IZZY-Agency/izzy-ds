@@ -1,6 +1,7 @@
 package agency.izzy.ds.rules
 
 import org.jetbrains.kotlin.psi.KtDotQualifiedExpression
+import org.jetbrains.kotlin.psi.KtNamedDeclaration
 import org.jetbrains.kotlin.psi.psiUtil.collectDescendantsOfType
 import org.junit.jupiter.api.Assertions.assertTimeoutPreemptively
 import org.junit.jupiter.api.function.ThrowingSupplier
@@ -448,9 +449,10 @@ class RawValueAnalyzerTest {
     fun `leaves a receiver with an incomplete declared type unresolved`() {
         // test input: broken code, as an editor holds it while typing
         val file = parse("fun f(state: () ->) = state.value.copy(0.5f)")
+        val declarations = file.collectDescendantsOfType<KtNamedDeclaration>().groupBy { it.name.orEmpty() }
         val copy = file.collectDescendantsOfType<KtDotQualifiedExpression> { "copy" in it.selectorExpression?.text.orEmpty() }
 
-        assertEquals(false, ColorSources(Names(file)).isColor(copy.last().receiverExpression))
+        assertEquals(false, ColorSources(declarations).isColor(copy.last().receiverExpression))
     }
 
     @Test

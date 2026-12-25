@@ -25,13 +25,13 @@ import org.jetbrains.kotlin.psi.KtUserType
  * `State<Color>`; and a parameter or property declared `: Color` (`Color?`, fully qualified), delegated
  * `by animateColorAsState(…)`, or initialised with a colour source. An unlabelled `this.<name>` reads as `<name>`.
  */
-internal class ColorSources(private val names: Names) {
-    private val colorNames = HashMap<KtNamedDeclaration, Boolean>()
-    private val colorStateNames = HashMap<KtNamedDeclaration, Boolean>()
+internal class ColorSources(private val declarations: Map<String, List<KtNamedDeclaration>>) {
+    private val colorNames = HashMap<String, Boolean>()
+    private val colorStateNames = HashMap<String, Boolean>()
 
     fun isColor(expression: KtExpression?): Boolean =
         when (val target = withoutThis(expression)) {
-            is KtCallExpression -> calleeName(target) == COLOR_OWNER && !names.isOwnCall(target)
+            is KtCallExpression -> calleeName(target) == COLOR_OWNER
             is KtNameReferenceExpression -> everyDeclaration(target, colorNames, ::isColorDeclaration)
             is KtDotQualifiedExpression -> isQualifiedColor(target)
             else -> false
@@ -43,7 +43,7 @@ internal class ColorSources(private val names: Names) {
         if (selector is KtCallExpression && calleeName(selector) == COLOR_OWNER) {
             return qualifiedName(receiver) in VALUE_OWNER_PACKAGES[COLOR_OWNER].orEmpty()
         }
-        if (valueOwner(receiver, names) == COLOR_OWNER) return true
+        if (valueOwner(receiver) == COLOR_OWNER) return true
         if (selector is KtNameReferenceExpression && selector.getReferencedName() == STATE_VALUE &&
             isColorState(receiver)
         ) {
@@ -96,21 +96,14 @@ internal class ColorSources(private val names: Names) {
 
     private fun everyDeclaration(
         reference: KtNameReferenceExpression,
-        resolved: MutableMap<KtNamedDeclaration, Boolean>,
+        resolved: MutableMap<String, Boolean>,
         test: (KtNamedDeclaration) -> Boolean,
     ): Boolean {
         val name = reference.getReferencedName()
-        val found = if (reference.parent.let { it is KtDotQualifiedExpression && it.selectorExpression == reference }) {
-            names.declaredMember(name, reference)
-        } else {
-            names.declared(name, reference)
-        }
-        return found.isNotEmpty() && found.all { declaration ->
-            resolved[declaration] ?: run {
-                resolved[declaration] = false // in progress: a cycle back to this declaration resolves to false
-                test(declaration).also { resolved[declaration] = it }
-            }
-        }
+        resolved[name]?.let { return it }
+        resolved[name] = false // in progress: a cycle back to this name resolves to false
+        val found = declarations[name].orEmpty()
+        return (found.isNotEmpty() && found.all(test)).also { resolved[name] = it }
     }
 
     private fun declaredType(declaration: KtNamedDeclaration): KtTypeReference? =

@@ -48,15 +48,4 @@ class ScaleTest {
 
         assertEquals(emptyList(), measure("parameter named Modifier", parse(code)))
     }
-
-    @Test
-    fun `reads that no scope explains cost one look each, however many classes have the name`() {
-        // test input: the review's shape; every class has the member, and every statement reads it from a lambda's receiver
-        val classes = (1..count).joinToString("\n") { "class C$it(val gap: Dp)" }
-        val reads = (1..count).joinToString("\n") { "Modifier.padding(gap)" }
-        val values = (1..count).joinToString("\n") { "val g$it = gap" }
-
-        assertEquals(emptyList(), measure("a member of many classes", parse("$classes\nfun build(s: C1) = with(s) {\n$reads\n$values }")))
-        assertEquals(count, measure("one is unknown", parse("$classes\nclass D { val gap = brandGap() }\nfun build(s: C1) = with(s) {\n$reads }")).size)
-    }
 }

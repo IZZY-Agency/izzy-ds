@@ -15,7 +15,6 @@ import org.jetbrains.kotlin.psi.KtLiteralStringTemplateEntry
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
 import org.jetbrains.kotlin.psi.KtNamedFunction
 import org.jetbrains.kotlin.psi.KtParenthesizedExpression
-import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.KtQualifiedExpression
 import org.jetbrains.kotlin.psi.KtStringTemplateExpression
 import org.jetbrains.kotlin.psi.KtThisExpression
@@ -120,8 +119,8 @@ private class TextSinks(file: KtFile) {
 
     /**
      * The value of `contentDescription = …` (or another spoken property) that sets a semantics property: the nearest
-     * enclosing lambda that is not a [RECEIVERLESS_SCOPES] one is a `semantics { }` lambda, and no local
-     * has the property's name.
+     * enclosing lambda that is not a [RECEIVERLESS_SCOPES] one is a `semantics { }` lambda, and no local declared
+     * inside that lambda has the property's name.
      */
     fun semanticsValue(assignment: KtBinaryExpression): KtExpression? {
         if (assignment.operationToken != KtTokens.EQ) return null
@@ -137,12 +136,10 @@ private class TextSinks(file: KtFile) {
             val callee = owner?.let(names::callee)
             if (isSemantics(callee)) {
                 val local = if (target is KtNameReferenceExpression) names.binding(property, target) else null
-                // A local comes before the lambda's receiver, wherever it is declared; a member of a class around it does not.
-                val shadowed = local != null &&
-                    (lambda.textRange.contains(local.textRange) || (local is KtProperty && local.isLocal && local.isVar))
+                val shadowed = local != null && lambda.textRange.contains(local.textRange)
                 return assignment.right.takeIf { !shadowed }
             }
-            if (!names.keepsReceiver(owner, lambda)) return null
+            if (!isReceiverless(callee)) return null
         }
         return null
     }
@@ -181,7 +178,7 @@ private class TextSinks(file: KtFile) {
      */
     private fun isComposeAnimation(callee: Callee?): Boolean {
         if (callee == null || callee.simpleName !in ANIMATION_FUNCTIONS) return false
-        if (!callee.isUnder("$ANIMATION_PACKAGE.")) return false
+        if (callee.exact && !callee.name.startsWith("$ANIMATION_PACKAGE.")) return false
         // A top-level one is never called on a value: `foreign.animateFloatAsState(…)` is some other function.
         val topLevel = ANIMATE_AS_STATE.matches(callee.simpleName) || callee.simpleName in TOP_LEVEL_ANIMATION_FUNCTIONS
         return !topLevel || callee.receiver !is Path.Value
@@ -202,7 +199,7 @@ private class TextSinks(file: KtFile) {
     private fun isInAnnotatedStringBuilder(call: KtCallExpression): Boolean {
         val receiver = (call.parent as? KtQualifiedExpression)?.takeIf { it.selectorExpression == call }?.receiverExpression
         if (receiver != null && !isOwnThis(receiver, setOf(ANNOTATED_STRING_BUILDER))) return false
-        for ((lambda, owner) in names.enclosingLambdas(call)) {
+        for ((_, owner) in names.enclosingLambdas(call)) {
             val callee = owner?.let(names::callee)
             if (callee != null && callee.simpleName == ANNOTATED_STRING_BUILDER &&
                 callee.names(ANNOTATED_STRING_PACKAGE, ANNOTATED_STRING_BUILDER)
@@ -211,7 +208,7 @@ private class TextSinks(file: KtFile) {
             }
             val builderScope = callee != null && callee.simpleName in ANNOTATED_STRING_SCOPES &&
                 callee.isUnder(ANNOTATED_STRING_PACKAGE)
-            if (!builderScope && !names.keepsReceiver(owner, lambda)) return false
+            if (!builderScope && !isReceiverless(callee)) return false
         }
         return false
     }
