@@ -1,11 +1,13 @@
 // The Android install steps (Plan 6 Task 11): what is refused first, then the plan on the fixture app, its edits of the
 // project's Gradle files, and that a second run changes nothing. Every project is the fixture app edited to the shape a
 // test needs (test input); the kit is the real native/android/kit.
-import { readFileSync, renameSync, symlinkSync } from 'node:fs';
+import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { loadCompat } from '../../../src/core/compat.js';
 import { kitFiles, renderKitCatalog } from '../../../src/adapters/android/kit-catalog.js';
+import { lexGradle } from '../../../src/adapters/android/gradle-script.js';
+import { scanTokens } from '../../../src/adapters/android/install-project.js';
 import { AndroidInstallError, androidInstallSteps } from '../../../src/adapters/android/install.js';
 import type { PlanStep } from '../../../src/core/seams.js';
 import { expandRepoGlobs } from '../../../src/core/glob.js';
@@ -274,6 +276,18 @@ describe('androidInstallSteps: a project it must not touch is refused, naming th
       edit(root, SETTINGS, (t) => t.replace('include(":app")', 'include(":app", ":other")'));
       write(root, 'android/other/build.gradle.kts', 'plugins {\n    alias(tools.plugins.android)\n}\n');
       expect(await refusal(root, {}, androidProjectConfig({ gradleRoot: 'android' }))).toMatch(/android\/other\/build\.gradle\.kts, line 2[^]*tools\.plugins\.android[^]*platforms\.android\.options\.module/);
+    });
+
+    // review 2: a helper of the module's own that only has the name `alias`
+    it('an alias(…) outside a plugins block asks for no plugin: the app is found, and nothing is left unresolved', async () => {
+      const root = copyFixture();
+      edit(root, APP, (s) => `${s.replace('alias(libs.plugins.android.application)', 'id("com.android.application")')}\nfun alias(name: String) = name\nval label = alias("release")\n`);
+      expect((await steps(root, androidProjectConfig({ gradleRoot: 'android', variant: 'debug' }))).length).toBeGreaterThan(0);
+    });
+
+    it("the scanner takes an alias(…) for a plugin request in a module's plugins block and in pluginManagement's, and nowhere else", () => {
+      const script = 'pluginManagement {\n    plugins {\n        alias(a.plugins.one)\n    }\n}\nplugins {\n    alias(a.plugins.two)\n}\nfun alias(name: String) = name\nval label = alias("release")\ndependencies {\n    alias(a.plugins.three)\n}\n';
+      expect(scanTokens('settings.gradle.kts', lexGradle(script, 'kotlin'), null).unresolved.map((u) => u.expr)).toEqual(['a.plugins.one', 'a.plugins.two']);
     });
 
     it('a file that is too large for izzy-ds to read is refused whole', async () => {
@@ -587,5 +601,73 @@ describe('androidInstallSteps: running the steps twice changes nothing', () => {
     applyFileSteps(root, await steps(root));
     expect(read(root, APP)).toContain('id("agency.izzy.ds.android")');
     expect(read(root, SETTINGS)).toContain('includeBuild("../.izzy-ds/android")');
+  });
+});
+
+describe('a version catalog or Gradle file the install cannot read (issue #209)', () => {
+  const folder = (r: string, file: string) => { rmSync(path.join(r, file)); mkdirSync(path.join(r, file)); };
+  const locked = (r: string, file: string) => chmodSync(path.join(r, file), 0o000);
+  const catalogs = (r: string, text: string) => edit(r, SETTINGS, (t) => `${t}\ndependencyResolutionManagement {\n    ${text}\n}\n`);
+  // the settings build `libs` from another file, and nothing is at the default catalog's place
+  const imported = (): string => {
+    const root = copyFixture();
+    renameSync(path.join(root, CATALOG), path.join(root, 'android/gradle/other.versions.toml'));
+    catalogs(root, 'versionCatalogs {\n        create("libs") {\n            from(files("gradle/other.versions.toml"))\n        }\n    }');
+    return root;
+  };
+
+  it.skipIf(process.getuid?.() === 0).each([
+    ['the default catalog, a folder in its place', CATALOG, folder, 'is a directory'],
+    ['the default catalog, no permission to read it', CATALOG, locked, 'EACCES'],
+    ['the root build file, no permission to read it', ROOT_BUILD, locked, 'EACCES'],
+    ['the settings file, no permission to read it', SETTINGS, locked, 'EACCES'],
+    ["the module's build file, no permission to read it", APP, locked, 'EACCES'],
+    ['a build file no script names, no permission to read it', 'android/archive/old.gradle.kts', locked, 'EACCES'],
+  ])('%s: a refusal that names the file, why, and what to do', async (_n, file, change, why) => {
+    const root = copyFixture();
+    if (file === ROOT_BUILD || file.includes('archive')) write(root, file, '');
+    change(root, file);
+    const said = await refusal(root);
+    expect(said.startsWith(`${file} could not be read (`)).toBe(true);
+    expect(said).toContain(why);
+    expect(said).toContain('izzy-ds reads every Gradle file and version catalog of this build to decide its edits');
+    expect(said).toContain(`Make ${file} a file you can read, or move it out of the build's folder, and run the install again.`);
+    expect(said).not.toContain(root);
+  });
+
+  // Gradle 9.7.1 reads the default catalog wherever it exists, so it is read here whatever the settings add (review 1)
+  it('a catalog of another file goes on where nothing is at the default place, and is refused where a folder is', async () => {
+    const root = imported();
+    expect(integrateOf(await steps(root), APP)).toBeDefined();
+    mkdirSync(path.join(root, CATALOG));
+    expect((await refusal(root)).startsWith(`${CATALOG} could not be read (`)).toBe(true);
+  });
+
+  it('a renamed accessor is still the default catalog: a link in its place is refused, and its aliases stay unresolved (review 1)', async () => {
+    const root = copyFixture();
+    catalogs(root, 'defaultLibrariesExtensionName.set("deps")');
+    edit(root, APP, (t) => t.replaceAll('libs.', 'deps.'));
+    const next = (await steps(root)).flatMap((s) => (s.kind === 'set-platform-config' ? (s.next ?? []) : []));
+    expect(next.join('\n')).toContain('could not resolve the plugin alias deps.plugins.android.application');
+    // review 2: the refusal to choose a module names that limit, not a catalog left unread
+    const chosen = await refusal(root, {}, androidProjectConfig({ gradleRoot: 'android', variant: 'debug' }));
+    expect(chosen).toContain('(defaultLibrariesExtensionName): izzy-ds reads gradle/libs.versions.toml, but does not resolve aliases written with another accessor than libs)');
+    renameSync(path.join(root, CATALOG), path.join(root, 'shared.toml'));
+    symlinkSync('../../shared.toml', path.join(root, CATALOG));
+    expect(await refusal(root)).toContain(`${CATALOG} is a link`);
+  });
+
+  it.skipIf(process.getuid?.() === 0)('while other builds are looked at for a suggestion, one that cannot be read is no candidate, and the search goes on (review 1)', async () => {
+    const root = copyFixture();
+    renameSync(path.join(root, 'android/app'), path.join(root, 'moved'));
+    write(root, APP, 'plugins { }\n');
+    for (const build of ['closed', 'mobile']) {
+      write(root, `android/${build}/settings.gradle.kts`, 'include(":app")\n');
+      write(root, `android/${build}/app/build.gradle.kts`, 'plugins {\n    id("com.android.application")\n}\n');
+    }
+    locked(root, 'android/closed/settings.gradle.kts');
+    const err = await androidInstallSteps(context(root, {}, androidProjectConfig({ gradleRoot: 'android', variant: 'debug' })), KIT_DIR).then(() => null, (e: unknown) => e);
+    expect(err).toBeInstanceOf(AndroidInstallError);
+    expect((err as AndroidInstallError).option).toEqual({ key: 'gradleRoot', example: 'android/mobile' });
   });
 });
