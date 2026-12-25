@@ -104,7 +104,7 @@ class ElementNames(windows: List<View>) {
             text?.let { digestOf(it.toString()) }
         }.groupingBy { it }.eachCount()
         val beside = audited.entries.flatMap { (window, live) ->
-            window.allViews.flatMap { e -> live.match(e).let { m -> if (m.known) namesOf(e).distinct().filter { it != m.named?.name }.map(::cut) else emptyList() } }
+            window.allViews.flatMap { e -> live.match(e).let { m -> if (m.unknown == null) namesOf(e).distinct().filter { it != m.named?.name }.map(::cut) else emptyList() } }
         }.groupingBy { it }.eachCount()
         val seen = audited.keys.flatMap { it.allViews }.flatMap { namesOf(it).distinct().map(::cut) }.groupingBy { it }.eachCount()
         return results.map { r ->
@@ -119,8 +119,7 @@ class ElementNames(windows: List<View>) {
     private fun namesOf(element: ViewHierarchyElement): List<String> {
         // Typed explicitly, as in [toAtfResult]: the getters carry an annotation that is not on an app's classpath.
         val tag: CharSequence? = element.testTag
-        val resource: String? = element.resourceName
-        return listOfNotNull(tag?.toString(), resource)
+        return listOfNotNull(tag?.toString()?.ifEmpty { null }, resourceOf(element))
     }
 
     private fun textName(name: String) = TextName(cut(name), counts[name] ?: 0, texts[name] ?: 0)
@@ -136,8 +135,14 @@ class ElementNames(windows: List<View>) {
 
 }
 
-/** A Compose node's own test tag. */
-internal fun testTagOf(node: SemanticsNode): String? = node.config.getOrNull(SemanticsProperties.TestTag)
+/** A Compose node's own test tag. An empty one names nothing. */
+internal fun testTagOf(node: SemanticsNode): String? = node.config.getOrNull(SemanticsProperties.TestTag)?.ifEmpty { null }
+
+/** The resource name of ATF's element, where an empty test tag is one too and names nothing. */
+internal fun resourceOf(element: ViewHierarchyElement): String? {
+    val resource: String? = element.resourceName // typed explicitly, as in [toAtfResult]
+    return resource?.ifEmpty { null }
+}
 
 /** As the platform names a view to accessibility: nothing for an id that is no resource, such as a generated one. */
 internal fun resourceNameOf(view: View): String? = try {

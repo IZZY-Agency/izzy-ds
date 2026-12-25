@@ -1043,7 +1043,7 @@ class TextContrastTest {
     @Test
     fun atfsContrastResultHasTheTextOfItsElement() {
         measure { Column { Words("Alone"); Box(merging("pay").semantics { role = Role.Button }) { Words("Pay now") } } }
-        val results = compose.runOnUiThread<List<AtfResult>> { runJvmAtfInWindows(compose.activity.window.decorView, WindowInspector.getGlobalWindowViews()).results }
+        val results = compose.runOnUiThread<List<AtfResult>> { runJvmAtfInWindows(compose.activity.window.decorView) { WindowInspector.getGlobalWindowViews() }.results }
         assertEquals(setOf("Alone", "Pay now"), results.filter { it.check == "TextContrastCheck" }.mapNotNull { it.elementText }.toSet())
         assertEquals("only that check's", emptyList<AtfResult>(), results.filter { it.check != "TextContrastCheck" && (it.elementText != null || it.elementTextCount != null) })
     }
@@ -1055,7 +1055,7 @@ class TextContrastTest {
             Column { Words("Alone"); Words("View details"); Words("View\u00a0 details "); Box(merging("pay").semantics { role = Role.Button }) { Words("Pay now") } }
             Dialog(onDismissRequest = {}) { Box(Modifier.background(Color.White)) { Words("View details") } }
         }
-        fun counts(windows: List<View>) = compose.runOnUiThread<List<AtfResult>> { runJvmAtfInWindows(compose.activity.window.decorView, windows).results }
+        fun counts(windows: List<View>) = compose.runOnUiThread<List<AtfResult>> { runJvmAtfInWindows(compose.activity.window.decorView) { windows }.results }
             .filter { it.elementText != null }.map { it.elementText!!.split(' ', '\u00a0').filter(String::isNotEmpty).joinToString(" ") to it.elementTextCount }.toSet()
         assertEquals(setOf("Alone" to 1, "View details" to 3, "Pay now" to 1), counts(WindowInspector.getGlobalWindowViews()))
     }
@@ -1078,7 +1078,7 @@ class TextContrastTest {
     fun aLongTextIsKnownByTheDigestOfAllOfIt() {
         val long = "One senior team brings the thinking, the plan and the execution. ".repeat(4)
         val c = measure { Column { Words(long.trim()); Words(long.replace(". ", ".\n")); Words(long + "Then more."); Words("Short") } }
-        val results = compose.runOnUiThread<List<AtfResult>> { runJvmAtfInWindows(compose.activity.window.decorView, WindowInspector.getGlobalWindowViews()).results }
+        val results = compose.runOnUiThread<List<AtfResult>> { runJvmAtfInWindows(compose.activity.window.decorView) { WindowInspector.getGlobalWindowViews() }.results }
         val digest = "sha256:5f8da9ccdbb7959d459e3c3ed3fb5b2fb42d1a3fa7f5579def61f6960fe58ca3"
         assertEquals(listOf(digest, digest), c.elements.filter { it.text.startsWith("One") }.map { it.digest }.take(2))
         assertEquals(3, c.elements.filter { it.text.startsWith("One") }.count { it.digest != null && it.count == 1 && it.measured == 1 })

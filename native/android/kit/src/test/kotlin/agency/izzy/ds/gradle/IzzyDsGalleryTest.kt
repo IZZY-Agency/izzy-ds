@@ -363,7 +363,7 @@ class IzzyDsGalleryTest : KitFixtureTest() {
         }
         println("izzy-ds names: $names")
         val order = File(app, "build/test-results/testDebugUnitTest/TEST-agency.izzy.ds.fixture.ElementOrderTest.xml").readText()
-        assertTrue(order.take(400), "tests=\"1\"" in order && "failures=\"0\"" in order && "errors=\"0\"" in order && "skipped=\"0\"" in order)
+        assertTrue(order.take(400), "tests=\"2\"" in order && "failures=\"0\"" in order && "errors=\"0\"" in order && "skipped=\"0\"" in order)
         val expected = listOf(
             "alone 1", "in-both-windows 2", "in-both-windows 2", "in-the-dialog 1", "none", "one-off-the-screen 2",
             "android:id/button1 1 at 1",
@@ -386,10 +386,10 @@ class IzzyDsGalleryTest : KitFixtureTest() {
             assertTrue(text, "\"a11yCompleted\":true" in text && "\"error\":null" in text)
             return objects(parsed(text)["a11y"]).filter { it["check"] == "TouchTargetSizeCheck" && it["type"] == "ERROR" }.map { a ->
                 val count = (a["elementName"] as Map<*, *>?)?.get("count")
-                "${a["element"]} in ${a["elementWindow"]} at ${a["elementPlace"]} of $count ${a["elementUnplaced"] ?: "placed"}"
+                "${"${a["element"]}".replace(Regex("#\\d+$"), "")} in ${a["elementWindow"]} at ${a["elementPlace"]} of $count ${a["elementUnplaced"] ?: "placed"}"
             }.sorted()
         }
-        val states = listOf("scrolled-out", "hidden-view", "drawn-twice", "window-prefix", "numbering", "restless")
+        val states = listOf("scrolled-out", "hidden-view", "drawn-twice", "window-prefix", "numbering", "restless", "restless-words", "unread-again", "window-opened", "empty-tag")
         val expected = mapOf(
             "scrolled-out" to listOf("row in 1 at 2 of 2 placed"),
             "hidden-view" to listOf("android:id/button3 in 1 at null of 2 virtual"),
@@ -397,6 +397,10 @@ class IzzyDsGalleryTest : KitFixtureTest() {
             "window-prefix" to listOf("row in 2 at 1 of 1 placed", "window 2: row in 1 at 1 of 1 placed"),
             "numbering" to listOf("row in 1 at 1 of 2 placed", "row in 1 at 2 of 2 placed"),
             "restless" to listOf("row in 1 at null of 1 tree-changed"),
+            "restless-words" to listOf("row in 1 at null of 1 tree-changed"),
+            "unread-again" to listOf("row in 1 at null of 1 tree-unread"), // and the finding is there
+            "window-opened" to listOf("row in 1 at null of 1 windows-changed"),
+            "empty-tag" to listOf("class:android.view.View in 1 at null of null placed"),
         )
         assertEquals(expected.toString(), states.associateWith(::small).toString())
     }

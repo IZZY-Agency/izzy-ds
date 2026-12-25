@@ -37,17 +37,23 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.zIndex
 
 // every target is too small, and stays so ([TooSmall]), as the framework gives no result for one that is large enough
-private fun Modifier.target(tag: String) = size(30.dp).testTag(tag).clickable(role = Role.Button) {}
+// and each has a [width] of its own, which the framework's message says: what shows which one it is, whatever it is called
+private fun Modifier.target(tag: String, width: Int) = testTag(tag).unnamed(width)
 
-/** Shows the screen: rows of one tag of which the first is scrolled fully out, one drawn above its neighbours, views, a list. */
+private fun Modifier.unnamed(width: Int) = size(width.dp, 30.dp).clickable(role = Role.Button) {}
+
+/**
+ * Shows the screen: rows of one tag of which the first is scrolled fully out, one drawn above its neighbours, views, a list, and
+ * under them two without a name and two with a tag that is no resource name, as in an app that does not ask for that.
+ */
 @OptIn(ExperimentalComposeUiApi::class)
 fun ComponentActivity.showElementOrder() = setContent {
     TooSmall { Screen() }
     Dialog(onDismissRequest = {}) {
         TooSmall { // again: a dialog provides its own view configuration
             Column(Modifier.semantics { testTagsAsResourceId = true }) {
-                Box(Modifier.target("row"))
-                Box(Modifier.target("in the dialog"))
+                Box(Modifier.target("row", 14))
+                Box(Modifier.target("in the dialog", 15))
             }
         }
     }
@@ -55,24 +61,28 @@ fun ComponentActivity.showElementOrder() = setContent {
 
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
-private fun Screen() {
+private fun Screen() = Column {
     Column(Modifier.semantics { testTagsAsResourceId = true }) {
         Column(Modifier.testTag("scrolling").height(100.dp).verticalScroll(ScrollState(Int.MAX_VALUE))) {
-            Box(Modifier.target("row"))
+            Box(Modifier.target("row", 11))
             Box(Modifier.size(30.dp, 400.dp))
-            Box(Modifier.target("row"))
-            Box(Modifier.target("row"))
+            Box(Modifier.target("row", 12))
+            Box(Modifier.target("row", 13))
         }
         Row {
-            Box(Modifier.zIndex(1f).target("above"))
-            Box(Modifier.target("beside"))
-            AndroidView({ smallButton(it, android.R.id.button1) }, Modifier.size(30.dp))
+            Box(Modifier.zIndex(1f).target("above", 16))
+            Box(Modifier.target("beside", 17))
+            AndroidView({ smallButton(it, android.R.id.button1) }, Modifier.size(18.dp, 30.dp))
             AndroidView({ smallButton(it, android.R.id.button2).apply { visibility = View.INVISIBLE } }, Modifier.size(30.dp))
-            AndroidView({ smallButton(it, android.R.id.button1) }, Modifier.size(30.dp))
+            AndroidView({ smallButton(it, android.R.id.button1) }, Modifier.size(19.dp, 30.dp))
         }
-        LazyColumn(Modifier.testTag("list").height(100.dp)) { items(List(20) { it }) { Box(Modifier.target("item")) } }
+        LazyColumn(Modifier.testTag("list").height(100.dp)) { items(List(20) { it }) { Box(Modifier.target("item", 20 + it)) } }
         Untagged("text")
     }
+    Box(Modifier.unnamed(40))
+    Box(Modifier.target("no resource", 41))
+    Box(Modifier.target("no resource", 42))
+    Box(Modifier.unnamed(43))
 }
 
 /** Without the 48 dp Compose gives a smaller target where there is room. */
@@ -90,19 +100,39 @@ private fun smallButton(context: Context, viewId: Int) =
 private fun Untagged(text: String) = BasicText(text)
 
 /**
- * Each element of the screen and the dialog that has a name (the views of the window's own frame aside, which an engine and a
- * theme choose), as window, name and place, and how many elements of both windows have the name; in the order of the
- * framework's results of one check, which gives one for every element that is too small or takes no click. An element that no
- * live node or View is, or that two are, has another count, another place or none.
+ * Each element of the screen and the dialog that is one of theirs (the views of the window's own frame aside, which an engine
+ * and a theme choose): its window, what it is printed by, its own name, its place, how many elements of both windows have the
+ * name, and the width the framework says it has, which is the target's own. In the order of the framework's results of one
+ * check, which gives one for every element that is too small or takes no click. An element that no live node or View is, or that
+ * two are, has another count, another place or none. The number behind a class counts the frame's views too, so it is left out,
+ * and the order of the list stands for it.
  */
 fun elementOrder(results: List<AtfResult>): List<String> = results
-    .filter { it.check == "TouchTargetSizeCheck" && it.elementName != null && (!it.element.startsWith("android:id/") || "button" in it.element) }
-    .map { "${it.elementWindow} ${it.element} at ${it.elementPlace ?: it.elementUnplaced} of ${it.elementName!!.count}" }
+    .filter { it.check == "TouchTargetSizeCheck" && (if (it.elementName == null) it.type == "ERROR" else !it.element.startsWith("android:id/") || "button" in it.element) }
+    .map {
+        val own = it.elementName?.let { n -> "${n.name} of ${n.count}" } ?: "no name"
+        val width = Regex("(\\d+)dp x ").find(it.message)?.let { m -> "${m.groupValues[1]} wide" } ?: "no target"
+        "${it.elementWindow} ${it.element.replace(Regex("#\\d+$"), "")} at ${it.elementPlace ?: it.elementUnplaced}, $own, $width"
+    }
 
 /** What [elementOrder] is on every engine. */
 val ELEMENT_ORDER = listOf(
-    "1 scrolling at 1 of 1", "1 row at 2 of 4", "1 row at 3 of 4",
-    "1 beside at 1 of 1", "1 android:id/button1 at 1 of 2", "1 android:id/button1 at 2 of 2", "1 above at 1 of 1", // the last drawn
-    "1 list at 1 of 1", "1 item at 1 of 4", "1 item at 2 of 4", "1 item at 3 of 4", "1 item at 4 of 4",
-    "2 row at 1 of 4", "2 in the dialog at 1 of 1",
+    "1 scrolling at 1, scrolling of 1, no target",
+    "1 row at 2, row of 4, 12 wide",
+    "1 row at 3, row of 4, 13 wide",
+    "1 beside at 1, beside of 1, 17 wide",
+    "1 android:id/button1 at 1, android:id/button1 of 2, 18 wide",
+    "1 android:id/button1 at 2, android:id/button1 of 2, 19 wide",
+    "1 above at 1, above of 1, 16 wide", // the last drawn
+    "1 list at 1, list of 1, no target",
+    "1 item at 1, item of 4, 20 wide",
+    "1 item at 2, item of 4, 21 wide",
+    "1 item at 3, item of 4, 22 wide",
+    "1 item at 4, item of 4, 23 wide",
+    "1 class:android.widget.Button at null, no name, 40 wide",
+    "1 class:android.widget.Button at null, no resource of 2, 41 wide",
+    "1 class:android.widget.Button at null, no resource of 2, 42 wide",
+    "1 class:android.widget.Button at null, no name, 43 wide",
+    "2 row at 1, row of 4, 14 wide",
+    "2 in the dialog at 1, in the dialog of 1, 15 wide",
 )

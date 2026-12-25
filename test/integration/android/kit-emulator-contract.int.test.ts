@@ -3,7 +3,7 @@
 // Android tooling and exactly one emulator (ANDROID_SERIAL names it), so it runs only with IZZY_DS_ANDROID_EMULATOR=1.
 // The same run has device-tests/WindowTouchesTest.kt: which windows take the touches of the screen under them (#215),
 // and device-tests/ElementOrderDeviceTest.kt: which live node each element is, and their order (#214).
-import { readFileSync } from 'node:fs';
+import { globSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { contrastOnInactive, notRunAtScrollableEdge, notRunDoesNotApply, notRunNotAvailable } from '../../../src/adapters/android/atf-not-run.js';
@@ -30,6 +30,7 @@ describe.runIf(process.env['IZZY_DS_ANDROID_EMULATOR'] === '1')('the kit emulato
   const run = 'emulator-contract';
   let read: EmulatorRead;
   let results: RenderUnitResult[] = [];
+  const started = Date.now();
 
   beforeAll(async () => {
     const p = '-Pandroid.testInstrumentationRunnerArguments.';
@@ -40,6 +41,19 @@ describe.runIf(process.env['IZZY_DS_ANDROID_EMULATOR'] === '1')('the kit emulato
     read = await collectEmulatorResults(EXAMPLE, 'android/app/build', 'debug', run, new ReadBudget());
     results = [...read.results.values()];
   }, 15 * 60_000);
+
+  // A class the runner does not find, or one that is skipped, fails no Gradle run: the device tests' own report has to say
+  // that each ran (review 1 of #233, finding 13)
+  it("ran this repository's own device tests, none of them skipped", () => {
+    const reports = globSync('android/app/build/outputs/androidTest-results/connected/**/TEST-*.xml', { cwd: EXAMPLE }).map((f) => path.join(EXAMPLE, f)).filter((f) => statSync(f).mtimeMs >= started);
+    expect(reports).toHaveLength(1);
+    const cases = [...readFileSync(reports[0]!, 'utf8').matchAll(/<testcase\b([^>]*?)(\/>|>([\s\S]*?)<\/testcase>)/g)].map((m) => ({ of: /\bclassname="([^"]*)"/.exec(m[1]!)?.[1], ran: !/<(?:skipped|failure|error)\b/.test(m[3] ?? '') }));
+    for (const name of ['ElementOrderDeviceTest', 'WindowTouchesTest']) {
+      const own = cases.filter((c) => c.of === `agency.izzy.ds.kit.repo.${name}`);
+      expect(own.length, name).toBeGreaterThan(0);
+      expect(own.every((c) => c.ran), name).toBe(true);
+    }
+  });
 
   it('plans and answers every gallery state in every nightly configuration, with no file the reader refuses', () => {
     const keys = MATRIX.configs.filter((c) => c.tiers.includes('nightly')).map((c) => c.key);

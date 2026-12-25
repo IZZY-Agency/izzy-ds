@@ -1,6 +1,5 @@
 package agency.izzy.ds.kit.repo
 
-import agency.izzy.ds.kit.ElementNames
 import agency.izzy.ds.kit.runAtfInWindows
 import agency.izzy.ds.kit.runEmulatorAtf
 import android.view.inspector.WindowInspector
@@ -29,9 +28,7 @@ class ElementOrderDeviceTest {
         repeat(3) {
             val atf = compose.runOnUiThread {
                 val root = compose.activity.window.decorView
-                val windows = WindowInspector.getGlobalWindowViews()
-                val names = ElementNames(listOf(root) + windows)
-                runAtfInWindows(root, windows, names) { view -> runEmulatorAtf(view, Locale.ENGLISH, names) }
+                runAtfInWindows(root, { WindowInspector.getGlobalWindowViews() }) { view, names -> runEmulatorAtf(view, Locale.ENGLISH, names) }
             }
             assertTrue("every window was read: ${atf.results.filter { it.check == "WindowNotRead" }}", atf.completed)
             assertEquals(ELEMENT_ORDER.joinToString("\n"), elementOrder(atf.results).joinToString("\n"))

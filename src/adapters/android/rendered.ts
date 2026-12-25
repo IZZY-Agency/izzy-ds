@@ -20,7 +20,7 @@ import { SPEC_NAME } from '../../spec/parse.js';
 import { contrastOnInactive, estimateAdvice, judgedAtEdge, judgeNotes, notRunAtScrollableEdge, notRunDoesNotApply, notRunNotAvailable, otherTextAdvice } from './atf-not-run.js';
 import { ADDITIONAL_OUTPUT, chooseEmulator, collectEmulatorResults, type EmulatorChoice, type EmulatorRead } from './emulator.js';
 import type { ProcessResult, Runner } from './exec.js';
-import { elementKey, elementName, printedElement, unplacedWhy } from './element-names.js';
+import { elementKey, elementName, printedElement, unknownAdvice, unplacedWhy } from './element-names.js';
 import { androidExceptionRules, exceptable } from './exception-rules.js';
 import { gradleLaunch } from './gradle.js';
 import { androidDistDir, type AndroidOptions } from './options.js';
@@ -272,7 +272,7 @@ function localAtf(r: RenderUnitResult | string): string {
   const measured = measuredEstimates(r.textContrast, r.a11y);
   const estimate = estimateAdvice(measured);
   const other = otherTextAdvice(otherTextEstimates(r.textContrast, r.a11y));
-  const notes = [...[estimate, other].filter((s) => s !== null), ...judgeNotes(r.a11y)]; // on every path: what a rule set aside is in no other list
+  const notes = [...[estimate, other, unknownAdvice(r.a11y)].filter((s) => s !== null), ...judgeNotes(r.a11y)]; // on every path: what a rule set aside is in no other list
   if (why !== null) {
     // what ATF did find before or beside the gap is still said, and nothing found is not
     const found = localItems(r.a11y, measured);
@@ -292,7 +292,7 @@ function localItems(results: readonly AtfResult[], measured: Measured): string[]
     if (windowNotRead(a)) continue; // the reason the run is not a completed one (atfGap)
     if (notRunDoesNotApply(a)) continue; // the check does not apply here: neither a problem nor news
     if (namedByNote(a) || measured.has(a)) continue; // named once below, by its note
-    const k = a.type === 'NOT_RUN' ? `NOT_RUN ${a.check} ${a.id} at ${elementName(a)}` : `${a.type} ${a.check} at ${elementName(a)}`;
+    const k = a.type === 'NOT_RUN' ? `NOT_RUN ${a.check} ${a.id} at ${printedElement(a)}` : `${a.type} ${a.check} at ${printedElement(a)}`;
     counts.set(k, (counts.get(k) ?? 0) + 1);
   }
   const items = [...counts].map(([k, n]) => `${n} ${k}`);
@@ -310,7 +310,7 @@ const countedWarning = (a: AtfResult, measured: Measured): boolean => a.type ===
  * covers its findings and makes it pass, so it says nothing of the outcome.
  */
 function warningAdvice(results: readonly AtfResult[], failOn: AndroidOptions['a11yFailOn'], measured: Measured, other: ReadonlySet<AtfResult>): { advice?: string } {
-  const said = [failOn === 'error' ? belowThreshold(results, measured) : null, estimateAdvice(measured), otherTextAdvice(other)].filter((s) => s !== null);
+  const said = [failOn === 'error' ? belowThreshold(results, measured) : null, estimateAdvice(measured), otherTextAdvice(other), unknownAdvice(results)].filter((s) => s !== null);
   return said.length === 0 ? {} : { advice: said.join('; ') };
 }
 
@@ -323,13 +323,12 @@ function belowThreshold(results: readonly AtfResult[], measured: Measured): stri
   return `${total} accessibility warning${total === 1 ? '' : 's'} below the threshold (${named}): platforms.android.options.a11yFailOn "error" makes no finding of a warning, "warning" does`;
 }
 
-function atfFindings(r: RenderUnitResult, e: Expected, failOn: AndroidOptions['a11yFailOn'], measured: Measured, cli: string): Finding[] {
+function atfFindings(r: RenderUnitResult, e: Expected, failOn: AndroidOptions['a11yFailOn'], measured: Measured): Finding[] {
   const failing = (a: AtfResult) => a.type === 'ERROR' || (failOn === 'warning' && countedWarning(a, measured));
   // one finding per check and element, with every message ATF gave of it: two of one id would make the unit an error
-  const groups = new Map<string | AtfResult, { a: AtfResult; said: string[] }>();
+  const groups = new Map<string, { a: AtfResult; said: string[] }>();
   for (const a of (r.a11y ?? []).filter(failing)) {
-    const element = elementKey(a);
-    const key = typeof element === 'string' ? `${a.check} ${element}` : element;
+    const key = `${a.check} ${elementKey(a)}`;
     const said = `${a.type} at ${printedElement(a)}: ${a.message}`;
     const group = groups.get(key);
     if (group === undefined) groups.set(key, { a, said: [said] });
@@ -339,8 +338,8 @@ function atfFindings(r: RenderUnitResult, e: Expected, failOn: AndroidOptions['a
     const rule = `android/a11y.${a.check}`;
     const element = printedElement(a);
     const numbered = element === elementName(a) ? {} : { numbered: elementName(a) };
-    const why = unplacedWhy(a, cli);
-    const names = androidExceptionRules(rule).allowed ? { exceptable: exceptable(a, cli) } : {};
+    const why = unplacedWhy(a);
+    const names = androidExceptionRules(rule).allowed ? { exceptable: exceptable(a) } : {};
     return {
       rule,
       scope: 'android',
@@ -798,7 +797,7 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
       if (typeof r === 'string') {
         // what ATF found before the unit failed (its capture did) is still reported, beside the error
         const late = written(emu, 'emulator');
-        const kept = check === 'a11y' && typeof late !== 'string' && asAsked(late) ? atfFindings(late, e, options.a11yFailOn, measuredOf(late.a11y ?? []), cli) : [];
+        const kept = check === 'a11y' && typeof late !== 'string' && asAsked(late) ? atfFindings(late, e, options.a11yFailOn, measuredOf(late.a11y ?? [])) : [];
         return { ...err(r), findings: kept };
       }
       if (check === 'screenshot') {
@@ -810,7 +809,7 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
       // a pass needs ATF's own evidence: it completed on the screen and ran at least one check (R01)
       // where a check could not be done the unit stays an error, and what ATF did find on the screen is still reported
       const measured = measuredOf(r.a11y ?? []);
-      const findings = atfFindings(r, e, options.a11yFailOn, measured, cli);
+      const findings = atfFindings(r, e, options.a11yFailOn, measured);
       const gapInAtf = atfGap(r, 'emulator');
       if (r.a11y === null) return { ...err(gapInAtf!), findings };
       // the notes are in the detail whatever the outcome: what a rule set aside is in no other list
@@ -831,6 +830,10 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
       return { ...pass(), ...noted, ...warningAdvice(r.a11y, options.a11yFailOn, measured, otherTextEstimates(drawnText, r.a11y)) };
     };
 
+    // Nothing an older kit says of an element can be relied on (olderResult), so none of it is judged: one answer for the run
+    if (jvm.olderKit || emu.olderKit) {
+      return [{ ...base(JVM_UNIT), outcome: 'not-run', findings: [], detail: `the installed kit does not say which element of the screen each result is on: the kit in this project is older than this izzy-ds; run ${cli} update, then check again` }];
+    }
     const out: CheckUnitResult[] = [];
     for (const e of expected.values()) for (const check of CHECKS) out.push(await answer(e, check));
     out.push(...extraUnits.values());

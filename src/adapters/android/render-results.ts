@@ -140,6 +140,12 @@ export interface TextContrast {
   problem: string | null; // why the measurement was not completed, and then nothing else is there; null: it was
 }
 
+/**
+ * A part a view draws itself, beside another element of its name (`virtual`); a window whose tree gave another answer
+ * (`tree-changed`), or none (`tree-unread`), when it was read again; a window that opened or closed meanwhile (`windows-changed`).
+ */
+export type Unplaced = 'virtual' | 'tree-changed' | 'tree-unread' | 'windows-changed';
+
 export interface AtfResult {
   check: string;
   type: 'ERROR' | 'WARNING' | 'INFO' | 'NOT_RUN' | 'RESOLVED' | 'SUPPRESSED';
@@ -158,18 +164,18 @@ export interface AtfResult {
   elementFullSize: { width: number; height: number; cut: boolean } | null;
   message: string;
   // the element's own name (its test tag, or a View's resource name) and how many elements of the unit's windows have it;
-  // null when it has none, absent from a kit older than this (exception-rules.ts, exceptable)
-  elementName?: { name: string; count: number } | null | undefined;
+  // null when it has none (exception-rules.ts, exceptable)
+  elementName: { name: string; count: number } | null;
   // for an element printed by its resource name: which of the elements of its window with that name it is, from 1, in the
   // order of the live tree, failing or not, on the screen or not; null for one printed by its class and place, and for one
-  // the kit could not place; absent from a kit older than this
-  elementPlace?: number | null | undefined;
-  // the unit's window the element is in, from 1, the preview's own; absent from a kit of before #214, which wrote it into
-  // `element` (`window 2: row`) and counted the place among the elements the framework had
-  elementWindow?: number | undefined;
-  // why the kit could not tell which element of its name this is: a part a view draws itself, beside another element of that
-  // name, or a tree that gave another answer when it was read again; null otherwise (element-names.ts, unplacedWhy)
-  elementUnplaced?: 'virtual' | 'tree-changed' | null | undefined;
+  // the kit could not place
+  elementPlace: number | null;
+  elementWindow: number; // the unit's window the element is in, from 1, the preview's own
+  // why the kit could not tell which element this is (element-names.ts, unplacedWhy); null when it could
+  elementUnplaced: Unplaced | null;
+  // ATF's number of the element in its window, null for a result on no element. Another element has it once the screen
+  // changes: it tells the elements without a place apart in one report, and nothing is known by it from run to run
+  elementId: number | null;
   // on a TextContrastCheck result, the text of its element (cut as MAX_TEXT says); null on any other, and for an element
   // without text; absent from a kit older than this
   elementText?: string | null | undefined;
@@ -232,23 +238,22 @@ const atfResultSchema = z.strictObject({
   elementAgainstScrollableEdge: z.boolean(),
   elementFullSize: z.strictObject({ width: z.number().int().min(0), height: z.number().int().min(0), cut: z.boolean() }).nullable(),
   message: z.string(),
-  elementName: z.strictObject({ name: z.string(), count: z.number().int().min(0).max(KOTLIN_INT) }).nullable().optional(),
-  elementPlace: z.number().int().min(1).max(KOTLIN_INT).nullable().optional(),
+  elementName: z.strictObject({ name: z.string(), count: z.number().int().min(0).max(KOTLIN_INT) }).nullable(),
+  elementPlace: z.number().int().min(1).max(KOTLIN_INT).nullable(),
   elementText: z.string().max(MAX_TEXT + 1).nullable().optional(),
   elementTextCount: z.number().int().min(1).max(KOTLIN_INT).nullable().optional(),
   elementTextDigest: digestSchema.nullable().optional(),
-  elementWindow: z.number().int().min(1).max(KOTLIN_INT).optional(),
-  elementUnplaced: z.enum(['virtual', 'tree-changed']).nullable().optional(),
-}).refine((a) => {
-  // the kit writes the four together since #214; before it neither of the last two
-  const since = a.elementWindow !== undefined;
-  return since === (a.elementUnplaced !== undefined) && (!since || (a.elementName !== undefined && a.elementPlace !== undefined));
-}, { message: "an element's window, name and place, and why it has none, not all given", path: ['elementWindow'] }).refine((a) => a.elementUnplaced == null || a.elementPlace === null, {
+  elementWindow: z.number().int().min(1).max(KOTLIN_INT),
+  elementUnplaced: z.enum(['virtual', 'tree-changed', 'tree-unread', 'windows-changed']).nullable(),
+  elementId: z.number().int().min(0).max(KOTLIN_INT).nullable(),
+}).refine((a) => a.elementUnplaced === null || a.elementPlace === null, {
   message: 'a place of an element that has none', path: ['elementUnplaced'],
+}).refine((a) => a.elementId !== null || (a.elementName === null && a.elementPlace === null && a.elementUnplaced === null), {
+  message: 'a name or a place without an element', path: ['elementId'],
 }).refine((a) => {
   // the count of a name covers every element the place is counted among, where the name is the printed one
   const named = a.elementName;
-  return named == null || a.elementPlace == null || named.name !== (a.elementWindow === undefined ? a.element.replace(/^window \d+: /, '') : a.element) || a.elementPlace <= named.count;
+  return named === null || a.elementPlace === null || named.name !== a.element || a.elementPlace <= named.count;
 }, { message: 'a place larger than the count of elements with that name', path: ['elementPlace'] }) satisfies z.ZodType<AtfResult>;
 
 const verdictSchema = z.strictObject({
@@ -326,10 +331,11 @@ export interface RunFolderRead {
   problems: string[]; // what can't be tied to a unit
   planned: Set<string> | null; // unitKeys; null when no planned file of this run was found
   gallery: Set<string> | null; // entryKeys; null when no gallery file of this run was found
+  olderKit: boolean; // a result of this run is of a kit from before #214, so none of the run's is judged (olderResult)
   cut: boolean; // the read budget stopped the scan: a file for any unit may be unseen, so none of these answers passes
 }
 
-export const emptyRead = (): RunFolderRead => ({ written: false, results: new Map(), unitProblems: new Map(), problems: [], planned: null, gallery: null, cut: false });
+export const emptyRead = (): RunFolderRead => ({ written: false, results: new Map(), unitProblems: new Map(), problems: [], planned: null, gallery: null, olderKit: false, cut: false });
 
 /**
  * The value of a kit file's JSON, and whether an object in it repeats a member name. JSON.parse keeps the last copy, so a
@@ -353,6 +359,17 @@ function namedUnit(value: unknown): string | null {
   const v = value as Record<string, unknown>;
   const part = (x: unknown): x is string => typeof x === 'string' && identityText(x);
   return part(v.component) && part(v.state) && part(v.matrixKey) ? unitKey(v.component, v.state, v.matrixKey) : null;
+}
+
+// The three keys an accessibility result has since #214, always together: a result with some of them is malformed. Without
+// them it says neither its window nor why it has no place, so an exception or a baseline entry could take it for another's.
+const SINCE_NAMES = ['elementWindow', 'elementUnplaced', 'elementId'];
+
+/** Whether `value` is a result of this run that an older kit wrote: one with an accessibility result without any of the keys. */
+function olderResult(value: unknown, runId: string, engine: string): boolean {
+  const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+  if (!isObject(value) || value['version'] !== 1 || value['run'] !== runId || value['engine'] !== engine || !Array.isArray(value['a11y'])) return false;
+  return value['a11y'].some((a) => isObject(a) && typeof a['check'] === 'string' && !SINCE_NAMES.some((k) => k in a));
 }
 
 /**
@@ -437,6 +454,10 @@ export async function readRunFolder(
     const unit = namedUnit(value);
     if (refused !== null) return problem(kind, unit, `${rel}: ${refused}`);
     if (kind === 'result') {
+      if (olderResult(value, runId, engine)) {
+        read.olderKit = true;
+        return;
+      }
       const parsed = renderUnitResultSchema.safeParse(value);
       if (!parsed.success) {
         const issue = parsed.error.issues[0]!;

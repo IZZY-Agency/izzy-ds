@@ -18,6 +18,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
@@ -87,12 +88,12 @@ private fun FixtureNumbering() = WithoutWidening {
     }
 }
 
-/** A view that describes another part of itself each time it is asked, as one that names its parts by a clock would. */
-private class Restless(context: Context) : View(context) {
+/** A view that describes a part of itself by [describe], which is told how often it was asked before. */
+private class SelfDescribed(context: Context, private val describe: AccessibilityNodeInfo.(asked: Int) -> Unit) : View(context) {
     private var asked = 0
     override fun getAccessibilityNodeProvider(): AccessibilityNodeProvider = object : AccessibilityNodeProvider() {
         override fun createAccessibilityNodeInfo(virtualViewId: Int): AccessibilityNodeInfo {
-            val host = this@Restless
+            val host = this@SelfDescribed
             if (virtualViewId == HOST_VIEW_ID) {
                 return AccessibilityNodeInfo(host).also {
                     host.onInitializeAccessibilityNodeInfo(it)
@@ -102,10 +103,20 @@ private class Restless(context: Context) : View(context) {
             return AccessibilityNodeInfo(host, virtualViewId).also {
                 it.setParent(host)
                 it.packageName = context.packageName
-                it.className = "test.Part${asked++}"
+                it.className = "test.Part"
                 it.isVisibleToUser = true
+                it.describe(asked++)
             }
         }
+    }
+}
+
+/** A row that is too small, beside a view that describes itself by [describe]. */
+@Composable
+private fun RowBeside(describe: AccessibilityNodeInfo.(asked: Int) -> Unit) = WithoutWidening {
+    Row(named) {
+        SmallTarget("a row", Modifier.padding(5.dp).testTag("row"))
+        AndroidView({ SelfDescribed(it, describe) }, Modifier.padding(5.dp).size(30.dp))
     }
 }
 
@@ -113,9 +124,34 @@ private class Restless(context: Context) : View(context) {
 @Preview(name = "izzy.light.ltr.default.en", locale = "en")
 @DsState("fixture-shared-names", "restless")
 @Composable
-private fun FixtureRestless() = WithoutWidening {
-    Row(named) {
-        SmallTarget("a row", Modifier.padding(5.dp).testTag("row"))
-        AndroidView({ Restless(it) }, Modifier.padding(5.dp).size(30.dp))
-    }
+private fun FixtureRestless() = RowBeside { asked -> className = "test.Part$asked" }
+
+/** One whose parts keep their class and place, and say something else each time. */
+@Preview(name = "izzy.light.ltr.default.en", locale = "en")
+@DsState("fixture-shared-names", "restless-words")
+@Composable
+private fun FixtureRestlessWords() = RowBeside { asked -> contentDescription = "part $asked" }
+
+/** A view that fails when the kit reads the tree again, after the framework has read and judged it. */
+@Preview(name = "izzy.light.ltr.default.en", locale = "en")
+@DsState("fixture-shared-names", "unread-again")
+@Composable
+private fun FixtureUnreadAgain() = RowBeside {
+    // by who asks: how often the framework asks in its own one reading is its own affair
+    check(Throwable().stackTrace.none { "LiveTree" in it.className }) { "the part cannot be read twice" }
 }
+
+/** A view that opens a window when accessibility first asks for it. */
+@Preview(name = "izzy.light.ltr.default.en", locale = "en")
+@DsState("fixture-shared-names", "window-opened")
+@Composable
+private fun FixtureWindowOpened() {
+    val context = LocalContext.current
+    RowBeside { asked -> if (asked == 0) android.app.Dialog(context).show() }
+}
+
+/** An empty tag names nothing: the element is one without a name. */
+@Preview(name = "izzy.light.ltr.default.en", locale = "en")
+@DsState("fixture-shared-names", "empty-tag")
+@Composable
+private fun FixtureEmptyTag() = WithoutWidening { Column(named) { SmallTarget("a target", Modifier.padding(5.dp).testTag("")) } }

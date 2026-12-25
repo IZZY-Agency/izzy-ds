@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { NAMELESS_ELEMENT } from './atf-fixtures.js';
 import type { AtfResult, MeasuredText, RenderUnitResult, TextContrast } from '../../../src/adapters/android/render-results.js';
 import { LARGE_BOLD_SP, LARGE_SP, judgeTextContrast, measuredEstimates, neededRatio, otherTextEstimates, textDigest, WHITE_SPACE } from '../../../src/adapters/android/text-contrast.js';
 import { THRESHOLDS } from '../../../src/tokens/contrast.js';
@@ -219,7 +220,7 @@ it('a failure of a text with an outline gives the ratio with it too', () => {
 describe("measuredEstimates: the estimates of ATF whose own text the kit measured", () => {
   const low = (elementText: string | null | undefined, over: Partial<AtfResult> = {}): AtfResult => ({
     check: 'TextContrastCheck', type: 'WARNING', id: 11, element: 'class:android.widget.TextView#7', elementOrAncestorNotEnabled: false,
-    elementAgainstScrollableEdge: false, elementFullSize: null, message: 'test input', ...(elementText === undefined ? {} : { elementText, elementTextCount: 1 }), ...over,
+    elementAgainstScrollableEdge: false, elementFullSize: null, ...NAMELESS_ELEMENT, message: 'test input', ...(elementText === undefined ? {} : { elementText, elementTextCount: 1 }), ...over,
   });
   const said = (...elements: TextContrast['elements']): TextContrast => ({ ...texts({}), elements });
   const FILTERS = said({ text: 'Filters', count: 1, measured: 1 });

@@ -16,8 +16,9 @@ import java.util.Locale
  * [elementName] the name of the element's own and how many elements have it ([ElementNames]), `null` when it has none, and
  * [elementWindow] the unit's window it is in, from 1, [elementPlace] which of the elements of that window with its resource
  * name it is and [elementUnplaced] why that is not known ([ElementPlace]; both `null` for one printed by its class, whose
- * number is its own, in a tree that can be told). An element is told apart by these, not by what [element] looks like: a tag can hold any text (issue
- * #214). [elementText] is
+ * number is its own, in a tree that can be told). [elementId] is ATF's number of the element within its window, `null` where
+ * there is none: izzy-ds prints it for an element that has no place, and knows no element by it. An element is told apart by
+ * these, not by what [element] looks like: a tag can hold any text (issue #214). [elementText] is
  * the element's text on a result of the text contrast check alone, `null` when it has none: izzy-ds looks for it among the
  * texts the kit measured ([TextContrast.elements]). [elementTextCount] is how many elements of the windows ATF judged say
  * that text, counted when it has judged them all ([ElementNames.settled]); `null` when it could not read every window.
@@ -44,13 +45,14 @@ data class AtfResult(
     val elementTextDigest: String? = null,
     val elementWindow: Int = 1,
     val elementUnplaced: String? = null,
+    val elementId: Int? = null,
 )
 
 /**
  * The element's resource name when it has one, else `class:<className>#<index>`. [index] is ATF's id of the element
  * within its window ([ViewHierarchyElement.getId]), so two unnamed elements of one class stay apart.
  */
-fun elementId(e: ViewHierarchyElement, index: Int): String = e.resourceName ?: "class:${e.className}#$index"
+fun elementId(e: ViewHierarchyElement, index: Int): String = resourceOf(e) ?: "class:${e.className}#$index"
 
 /**
  * The ATF checks a run over a screen evaluates, by class name, sorted: those of the LATEST preset, which
@@ -95,6 +97,7 @@ fun AccessibilityViewCheckResult.toAtfResult(nodes: ComposeNodes?, names: Elemen
         elementName = if (e == null || live == null) null else names?.of(e, live),
         elementPlace = place?.place,
         elementUnplaced = place?.unplaced,
+        elementId = e?.id,
         elementText = text?.toString()?.takeIf { it.isNotBlank() }?.let(::cutText),
         elementTextDigest = text?.toString()?.let(::digestOfCut),
     )
