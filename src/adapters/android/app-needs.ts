@@ -129,6 +129,19 @@ async function unmodelled(files: ProjectFiles, { module, gradleRoot, moduleFile,
   return null;
 }
 
+// Where `name` stands in a variant's name as whole words of its camel case ('staging' and 'stagingDebug' in
+// 'freeStagingDebug', not 'stag'), or null. The first part of a variant's name is written as it is; the others start with
+// a capital.
+function wordsOf(variant: string, name: string): { from: number; to: number } | null {
+  const starts = [...variant.matchAll(/^.|[A-Z]|(?<=[A-Za-z])[0-9]/g)].map((m) => m.index);
+  for (const from of starts) {
+    const to = from + name.length;
+    if (to !== variant.length && !starts.includes(to)) continue;
+    if (variant.slice(from, to) === (from === 0 ? name : `${name[0]!.toUpperCase()}${name.slice(1)}`)) return { from, to };
+  }
+  return null;
+}
+
 /**
  * The note on `android:supportsRtl`, or null when the module's manifests set it to true. Every manifest of the variant is
  * read before any decides, ranked as the manifest merger ranks them (developer.android.com, "Manage manifest files"):
@@ -154,12 +167,12 @@ export async function rtlNote(files: ProjectFiles, app: AppModule): Promise<Setu
   // the options take any text here, and paths are made of it below
   if (!/^[A-Za-z_][A-Za-z0-9_-]*$/.test(variant)) return unsure(`platforms.android.options.variant ${JSON.stringify(variant)} is not a variant's name`);
 
-  // a variant of several flavours ('freeStagingDebug'): its name does not tell its flavours, so a folder whose name is in
-  // it may be one, ranked between the build type's and the main one in an order only the build file gives
+  // a variant of several flavours ('freeStagingDebug'): its name does not tell how it is made up, so a folder named by whole
+  // words of it may be one of its source sets: a build type where the name ends, else a flavour
   const certain = [...new Set(flavors === '' ? [variant, 'main'] : [variant, 'debug', flavors, 'main'])];
   const src = join(moduleDir, 'src');
-  let maybe: string[] = [];
-  const doubts: string[] = [];
+  let maybe: { name: string; from: number; to: number }[] = [];
+  let unlisted: string | null = null;
   if (/[A-Z]/.test(flavors)) {
     try {
       await refuseLinks(files.root, src); // a listing follows a link, so it is refused before it
@@ -168,20 +181,30 @@ export async function rtlNote(files: ProjectFiles, app: AppModule): Promise<Setu
     }
     // a link is kept: reading its manifest below refuses it, so it is a doubt and never followed (issue #209)
     try {
-      maybe = (await files.entries(src)).filter((e) => e.kind !== 'file' && !certain.includes(e.name) && flavors.toLowerCase().includes(e.name.toLowerCase())).map((e) => e.name);
+      maybe = (await files.entries(src)).flatMap((e) => {
+        const at = e.kind === 'file' || certain.includes(e.name) ? null : wordsOf(variant, e.name);
+        return at === null ? [] : [{ name: e.name, ...at }];
+      });
+      maybe.sort((a, b) => a.from - b.from || b.to - a.to); // the first flavour of the name ranks highest
     } catch (err) {
-      doubts.push(`the folders of ${src} could not be listed (${whyUnread(files, err)}), and one of them may be a flavour of ${variant}`);
+      unlisted = `the folders of ${src} could not be listed (${whyUnread(files, err)}), and one of them may be a source set of ${variant}`;
     }
   }
+  const isType = (m: { to: number }) => m.to === variant.length;
+  const types = maybe.filter(isType).map((m) => m.name);
+  const single = maybe.filter((m) => !isType(m)).map((m) => m.name);
+  const ranked = [variant, ...types, ...certain.slice(1, -1), ...single, 'main']; // highest first, as the merger ranks them
   const literal = (d: Declared) => (/^(true|True|TRUE)$/.test(d.value) ? true : /^(false|False|FALSE)$/.test(d.value) ? false : null);
-  const said: (Declared & { certain: boolean })[] = []; // highest rank first
-  for (const set of [...certain.slice(0, -1), ...maybe, 'main']) {
+  const said: (Declared & { certain: boolean; rank: number })[] = []; // highest rank first
+  const doubts: { rank: number; why: string; unread: boolean }[] = [];
+  if (unlisted !== null) doubts.push({ rank: ranked.length - 1.5, why: unlisted, unread: true }); // what it hides is a flavour: right above main
+  for (const [rank, set] of ranked.entries()) {
     const file = manifestOf(set);
     let text: string | null;
     try {
       text = await files.text(file);
     } catch (err) {
-      doubts.push(`${file}${maybe.includes(set) ? `, which may be a flavour of ${variant},` : ''} could not be read (${whyUnread(files, err)})`);
+      doubts.push({ rank, why: `${file}${certain.includes(set) ? '' : `, which may be a source set of ${variant},`} could not be read (${whyUnread(files, err)})`, unread: true });
       continue;
     }
     if (text === null) continue;
@@ -192,17 +215,20 @@ export async function rtlNote(files: ProjectFiles, app: AppModule): Promise<Setu
     } catch (err) {
       if (!(err instanceof AndroidInstallError)) throw err;
       if (set === 'main') inMain = true;
-      doubts.push(err.message.split('. ')[0]!); // two names for one attribute, which XML does not allow (nsAttr)
+      doubts.push({ rank, why: err.message.split('. ')[0]!, unread: false }); // two names for one attribute, which XML does not allow (nsAttr)
       continue;
     }
     if (set === 'main') {
       insert = says.insert;
       inMain = says.declared !== null && literal(says.declared) === true;
     }
-    if (says.unsure !== null) doubts.push(says.unsure);
-    if (says.declared !== null) said.push({ ...says.declared, certain: !maybe.includes(set) });
+    if (says.unsure !== null) doubts.push({ rank, why: says.unsure, unread: false });
+    if (says.declared !== null) said.push({ ...says.declared, certain: certain.includes(set), rank });
   }
-  if (doubts.length > 0) return unsure(doubts.join('; '));
+  // what ranks below a manifest that decides can only agree with it, or fail the build: it is no doubt
+  const decides = said.find((d) => d.certain && literal(d) !== null)?.rank ?? Infinity;
+  const open = doubts.filter((d) => d.rank <= decides).sort((a, b) => a.rank - b.rank);
+  if (open.length > 0) return unsure(open.map((d) => d.why).join('; '), inMain || open.some((d) => d.unread));
   const moved = [...mentions(moduleTokens, 'manifest'), ...mentions(moduleTokens, 'setRoot')].sort((a, b) => a - b)[0];
   if (moved !== undefined) return unsure(`${moduleFile}, line ${moduleTokens[moved]!.line} sets where a manifest is, which izzy-ds does not follow`);
   if (read.length === 0) return unsure(`izzy-ds looked for the module's own manifest at ${main}, and there is none`);
@@ -210,8 +236,8 @@ export async function rtlNote(files: ProjectFiles, app: AppModule): Promise<Setu
   const sets = (d: Declared) => `${d.file}, line ${d.line} sets ${d.name}="${d.value}"`;
   const top = said[0];
   if (top === undefined) return unsure(`no manifest izzy-ds read for ${variant} (${read.join(', ')}) sets ${insert.split(' ').at(-1)!.split('=')[0]}, and a library's manifest, which only a build merges in, may`);
-  const open = said.find((d) => literal(d) === null);
-  if (open !== undefined) return unsure(`${sets(open)}, whose value only a build resolves`);
+  const unresolved = said.find((d) => literal(d) === null);
+  if (unresolved !== undefined) return unsure(`${sets(unresolved)}, whose value only a build resolves`);
   if (said.some((d) => literal(d) !== literal(top))) {
     if (top.certain && top.replaces && literal(top) === true) return null;
     const each = read.map((file) => said.filter((d) => d.file === file).map(sets)[0] ?? `${file} does not set it`);

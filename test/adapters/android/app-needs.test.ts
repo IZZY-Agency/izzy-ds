@@ -621,15 +621,39 @@ describe('a folder reached through a link is never looked into (review)', () => 
       said.push(n[0]!.message);
     }
     expect(said[0]).toContain('android/app/src/free is a link');
-    expect(said[0]).toContain('which may be a flavour of freeStagingDebug');
+    expect(said[0]).toContain('which may be a source set of freeStagingDebug');
+    expect(said[0]).toContain("look for android:supportsRtl in the app's merged manifest");
+    expect(said[0]).not.toContain('write `');
     expect(new Set(said).size).toBe(1);
   });
 
-  it('a link in src that is no part of the variant\'s name changes nothing', async () => {
+  // a source set of freeStagingDebug is named by whole words of it (review 1): flavours free and staging, or a build type
+  // stagingDebug; `Free` is none, for the first flavour's name begins the variant's as it is written
+  it.each([
+    ['free', 'info'], ['staging', 'info'], ['Staging', 'info'], ['debug', 'info'], ['freeStaging', 'info'], ['stagingDebug', 'info'], ['freeStagingDebug', 'info'],
+    ['ree', 'problem'], ['stag', 'problem'], ['Free', 'problem'], ['freeStag', 'problem'], ['paid', 'problem'],
+  ])('src/%s, a link, over a main "false" of freeStagingDebug: %s', async (name, status) => {
     const root = copyFixture();
     withRtl(root, 'false');
-    link(root, 'android/app/src/paid', outside([]));
-    expect((await rtl(root, FLAVOURED)).map((n) => n.status)).toEqual(['problem']);
+    link(root, `android/app/src/${name}`, outside([]));
+    expect((await rtl(root, FLAVOURED)).map((n) => n.status)).toEqual([status]);
+  });
+
+  // review 1: a manifest that ranks above the doubt settles the value, for a lower one can only agree or fail the build
+  it.each([
+    ['debug', 'true', 'free', []],
+    ['debug', 'false', 'free', ['problem']],
+    ['freeStaging', 'true', 'staging', []],
+    ['freeStagingDebug', 'true', 'debug', []],
+    ['debug', 'true', 'freeStaging', []],
+    ['debug', 'true', 'stagingDebug', ['info']],
+    ['debug', 'true', 'freeStagingDebug', ['info']],
+    ['freeStaging', 'true', 'debug', ['info']],
+  ])('src/%s says "%s" and src/%s is a link: %j', async (says, value, linked2, statuses) => {
+    const root = copyFixture();
+    write(root, `android/app/src/${says}/AndroidManifest.xml`, debugManifest(`android:supportsRtl="${value}" tools:replace="android:supportsRtl"`));
+    link(root, `android/app/src/${linked2}`, outside([]));
+    expect((await rtl(root, FLAVOURED)).map((n) => n.status)).toEqual(statuses);
   });
 
   it.skipIf(process.getuid?.() === 0).each(['false', 'true'])('a src that can be entered and not listed, over a main "%s": an info that says so (issue #209)', async (value) => {
@@ -641,8 +665,13 @@ describe('a folder reached through a link is never looked into (review)', () => 
     try {
       const said = await rtl(root, FLAVOURED);
       expect(said.map((n) => n.status)).toEqual(['info']);
-      expect(said[0]!.message).toContain('the folders of android/app/src could not be listed (EACCES), and one of them may be a flavour of freeStagingDebug');
-      expect(said[0]!.message.includes('write `android:supportsRtl="true"`')).toBe(value === 'false'); // where main says it, there is nothing to write
+      expect(said[0]!.message).toContain('the folders of android/app/src could not be listed (EACCES), and one of them may be a source set of freeStagingDebug');
+      expect(said[0]!.message).toContain("look for android:supportsRtl in the app's merged manifest");
+      expect(said[0]!.message).not.toContain('write `');
+      // the build type's manifest is read by its name and ranks above the flavours' folders the listing may hide
+      write(root, DEBUG_MANIFEST, REPLACED);
+      expect(await rtl(root, FLAVOURED)).toEqual([]);
+      rmSync(path.join(root, DEBUG_MANIFEST));
       // a variant of one flavour or none needs no listing: every folder it has is known by its name
       expect((await rtl(root)).map((n) => n.status)).toEqual(value === 'false' ? ['problem'] : []);
     } finally {
