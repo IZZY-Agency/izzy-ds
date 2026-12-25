@@ -6,17 +6,26 @@ import org.jetbrains.kotlin.psi.KtBinaryExpression
 import org.jetbrains.kotlin.psi.KtBlockExpression
 import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtCallableDeclaration
+import org.jetbrains.kotlin.psi.KtClassOrObject
+import org.jetbrains.kotlin.psi.KtConstantExpression
 import org.jetbrains.kotlin.psi.KtDestructuringDeclaration
 import org.jetbrains.kotlin.psi.KtDestructuringDeclarationEntry
 import org.jetbrains.kotlin.psi.KtExpression
+import org.jetbrains.kotlin.psi.KtFunctionLiteral
 import org.jetbrains.kotlin.psi.KtIfExpression
+import org.jetbrains.kotlin.psi.KtLambdaExpression
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
 import org.jetbrains.kotlin.psi.KtNamedDeclaration
+import org.jetbrains.kotlin.psi.KtNamedFunction
 import org.jetbrains.kotlin.psi.KtParameter
+import org.jetbrains.kotlin.psi.KtPrimaryConstructor
 import org.jetbrains.kotlin.psi.KtProperty
+import org.jetbrains.kotlin.psi.KtPropertyAccessor
 import org.jetbrains.kotlin.psi.KtQualifiedExpression
 import org.jetbrains.kotlin.psi.KtThisExpression
+import org.jetbrains.kotlin.psi.KtTypeReference
 import org.jetbrains.kotlin.psi.KtWhenExpression
+import org.jetbrains.kotlin.psi.ValueArgument
 
 /**
  * What a judged value sets, which decides what may stand there besides a token. [insets]: a system inset, an amount
@@ -41,12 +50,12 @@ internal class PixelSite(val value: KtExpression, val label: String, val positio
 /**
  * The bare pixel amounts `DsTokenUse` and `DsRawValue` judge together: one list of the sites, and one reading of what
  * is written there, so each amount is reported by exactly one of the two. [isToken] tells a registry token; the raw
- * rule, which has no registry, passes none: a token there only matters under `toPx()`, which both see.
+ * rule, which has no registry, goes by the name of its owner.
  */
 internal class PixelAmounts(
     private val names: Names,
     private val insets: Insets,
-    private val isToken: (KtExpression) -> Boolean = { false },
+    private val isToken: (KtExpression) -> Boolean = names::looksLikeToken,
 ) {
     /**
      * The width of a `Stroke(…)`, the `strokeWidth` of `drawLine` and `drawPoints` (the only calls of `DrawScope` that
@@ -88,44 +97,79 @@ internal class PixelAmounts(
      */
     private fun hasDrawArguments(call: KtCallExpression): Boolean {
         val second = call.valueArguments.getOrNull(1)?.getArgumentExpression()
-        if (calleeName(call) == DRAW_POINTS) return isStaticOf(second, POINT_MODE)
+        if (calleeName(call) == DRAW_POINTS) return isPointMode(second)
         return isOffset(second) || isOffset(call.valueArguments.getOrNull(2)?.getArgumentExpression())
     }
 
     private fun isOffset(value: KtExpression?): Boolean {
+        val end = originOf(value, OFFSET) ?: return true
+        if (end is KtNameReferenceExpression && end.getReferencedName() == DRAW_CENTER && isGeometry(end)) return true
+        return names.calleeOf(end)?.isTopLevel(OFFSET) == true || isStaticOf(end, OFFSET)
+    }
+
+    private fun isPointMode(value: KtExpression?): Boolean =
+        value != null && originOf(value, POINT_MODE).let { it == null || isStaticOf(it, POINT_MODE) }
+
+    /** Where the names [value] goes through end, or null as soon as one of them is declared with the type [type]. */
+    private fun originOf(value: KtExpression?, type: Pair<String, String>): KtExpression? {
         var current = unwrap(value)
         val seen = HashSet<KtNamedDeclaration>()
         while (current is KtNameReferenceExpression) {
-            val binding = names.binding(current.getReferencedName(), current) as? KtCallableDeclaration
-                ?: return current.getReferencedName() == DRAW_CENTER && isGeometry(current)
-            if (typeName(binding) == OFFSET.second) return true
-            current = unwrap((binding as? KtProperty)?.initializer.takeIf { seen.add(binding) })
+            val binding = names.binding(current.getReferencedName(), current) as? KtCallableDeclaration ?: break
+            if (typeName(binding.typeReference) == type.second) return null
+            current = unwrap((binding as? KtProperty)?.initializer.takeIf { seen.add(binding) } ?: break)
         }
-        return names.calleeOf(current)?.isTopLevel(OFFSET) == true || isStaticOf(current, OFFSET)
+        return current ?: value
     }
 
     /** `PointMode.Lines`, `Offset.Zero`: a member of the type [owner], as (package, name). */
     private fun isStaticOf(value: KtExpression?, owner: Pair<String, String>): Boolean =
         (names.path(unwrap(value)) as? Path.Static)?.startsWith(owner.first, owner.second) == true
 
-    /** The simple name of a declared type as written, without `?`. */
-    private fun typeName(declaration: KtCallableDeclaration): String? =
-        declaration.typeReference?.text?.removeSuffix("?")?.substringAfterLast('.')
+    /** The simple name of a type as written, without `?` and type arguments. */
+    private fun typeName(type: KtTypeReference?): String? =
+        type?.text?.removeSuffix("?")?.substringBefore('<')?.substringAfterLast('.')
 
     /**
      * The amounts a pixel [value] is made of, each to be judged in its place; null when [value] is no such expression:
      * - `x.toPx()`, `x.toPx().roundToInt()`: `x`;
-     * - `with(density) { … }`, `density.run { … }`: the result;
+     * - `box.width`, for a `val box = Size(a, b)` of the file: `a`;
+     * - `with(density) { … }`, `density.run { … }`: the result; for a stroke `x.let { … }` too, with `x`;
      * - `maxOf(a, b)`, `a.coerceAtLeast(b)`, `ceil(a)`, `Size(a, b)`: every operand;
-     * - a product or a quotient, for a stroke alone: the operands that hold the drawing's geometry or a token. The
-     *   others are factors, which are no amounts. A calculation without either is opaque.
+     * - a product or a quotient, for a stroke alone: its [amounts]. The others are factors, which are no amounts. A
+     *   calculation without an amount is opaque.
      */
     fun parts(value: KtExpression?, position: Position): List<KtExpression?>? {
         if (!position.pixels || value == null) return null
         convertedValue(value, PIXEL_CONVERSIONS)?.let { return listOf(it) }
+        component(value, position)?.let { return it }
         (callOf(value)?.let(insets::scopeResult))?.let { return listOf(it) }
-        mathOperands(value)?.let { return it }
-        return if (position == Position.STROKE) factors(value)?.filter(::isGrounded)?.ifEmpty { null } else null
+        mathOperands(value)?.let { return if (position == Position.STROKE) withoutFloor(value, it) else it }
+        if (position != Position.STROKE) return null
+        return letParts(value) ?: factors(value)?.let(::amounts)?.ifEmpty { null }
+    }
+
+    /**
+     * The [factors] that are amounts of a stroke: those that hold the drawing's geometry or a token; without one, the
+     * runtime values, which pass alone; without a bare one of these, the sums that hold one (`(line + 2f) * 0.5f`).
+     */
+    private fun amounts(factors: List<KtExpression>): List<KtExpression> = factors.filter(grounded::from)
+        .ifEmpty { factors.filter { isRuntime(unwrap(it)) || isRuntime(tip(it)) } }
+        .ifEmpty { factors.filter(runtime::from) }
+
+    /** The subject and the result of `x.let { … }`: `it` passes wherever it stands, so `x` is judged itself. */
+    private fun letParts(value: KtExpression): List<KtExpression?>? {
+        val call = callOf(value) ?: return null
+        val subject = letSubject(call) ?: return null
+        val lambda = call.valueArguments.single().getArgumentExpression() as? KtLambdaExpression ?: return null
+        return names.onlyResult(lambda)?.let { listOf(it, subject) }
+    }
+
+    /** `x` in Kotlin's `x.let { … }`. */
+    private fun letSubject(call: KtCallExpression): KtExpression? {
+        if (!isMemberCall(call) || call.valueArguments.size != 1 || names.isDeclared(calleeName(call))) return null
+        val isLet = names.callee(call)?.names(KOTLIN, LET) == true
+        return (call.parent as KtQualifiedExpression).receiverExpression.takeIf { isLet }
     }
 
     /** `x` in `x.toPx()`, for a call without arguments named one of [conversions]. */
@@ -144,9 +188,34 @@ internal class PixelAmounts(
             val clamps = DP_CLAMPS[name] == operands.size && CLAMP_PACKAGES.any { callee.names(it, name) }
             return if (clamps) operands + (value as KtQualifiedExpression).receiverExpression else null
         }
-        if (callee.isTopLevel(LERP)) return operands.dropLast(1).ifEmpty { null } // the last is the fraction
+        if (callee.isTopLevel(LERP)) {
+            return call.valueArguments.filterIndexed { index, argument -> !isParameter(index, argument, LERP_FRACTION) }
+                .map { it.getArgumentExpression() }.ifEmpty { null }
+        }
         val known = PIXEL_FUNCTIONS[name].orEmpty().any { callee.isTopLevel(it to name) }
         return operands.takeIf { known && it.isNotEmpty() }
+    }
+
+    private fun isParameter(index: Int, argument: ValueArgument, parameter: Pair<Int, String>): Boolean {
+        val name = argument.getArgumentName()?.asName?.asString()
+        return if (name != null) name == parameter.second else index == parameter.first
+    }
+
+    /** The [operands] of [value] without a lower bound of one pixel, which keeps a line visible and is no amount. */
+    private fun withoutFloor(value: KtExpression, operands: List<KtExpression?>): List<KtExpression?> {
+        val call = callOf(value) ?: return operands
+        val function = names.callee(call)?.simpleName
+        if (function !in FLOORS) return operands
+        val bound = FLOORS[function]
+        val floors = call.valueArguments.filterIndexed { index, argument -> bound == null || isParameter(index, argument, bound) }
+            .mapNotNull { it.getArgumentExpression() }.filter(::isOne)
+        return operands.filter { it !in floors }.takeIf { rest -> rest.any { !isNumericLiteral(it) } } ?: operands
+    }
+
+    /** `1f`, or a `val` that is; a sign makes it another number. */
+    private fun isOne(value: KtExpression): Boolean {
+        val number = (if (value is KtNameReferenceExpression) tip(value) else value) as? KtConstantExpression
+        return isNumericLiteral(number) && number?.text?.trimEnd('f', 'F', 'L')?.toDoubleOrNull() == 1.0
     }
 
     /** What a product multiplies and a quotient divides, through nested ones; null when [value] is neither. */
@@ -167,43 +236,131 @@ internal class PixelAmounts(
         return factors
     }
 
-    private val grounded = HashMap<KtExpression, Boolean>()
-
     /**
-     * True when [start] holds an amount a stroke may be a share of: the drawing's geometry, a token, or anything that
-     * goes through `toPx()` (which is judged in its place), through the `val`s, branches and sums on the way.
+     * Whether a value holds an amount a stroke may be a share of: the drawing's geometry, a token, or anything that
+     * goes through `toPx()` or is a component of a size of the file (which are judged in their place).
      */
-    private fun isGrounded(start: KtExpression): Boolean {
-        // Each value seen, with the one it was reached from: all of those hold what it holds, so each is walked once.
-        val reachedFrom = HashMap<KtExpression, KtExpression?>()
-        val pending = ArrayList<Pair<KtExpression?, KtExpression?>>().apply { add(start to null) }
-        while (pending.isNotEmpty()) {
-            val (written, from) = pending.removeAt(pending.lastIndex)
-            val value = unwrap(written) ?: continue
-            if (grounded[value] == false || value in reachedFrom) continue
-            reachedFrom[value] = from
-            if (grounded[value] == true || isGeometry(value) || isToken(value) || convertedValue(value, TO_PIXELS) != null) {
-                generateSequence(value) { reachedFrom[it] }.forEach { grounded[it] = true }
-                return true
-            }
-            sources(value).forEach { pending.add(it to value) }
-        }
-        reachedFrom.keys.forEach { grounded[it] = false }
-        return false
+    private val grounded = Reach(::sources) { value ->
+        if (convertedValue(value, PIXEL_CONVERSIONS) != null) convertedValue(value, TO_PIXELS) != null
+        else isGeometry(value) || isToken(value) || selection(value)?.let { (whole, _) -> built.from(whole) } == true
     }
+
+    /** Whether a value holds one known only at run time. A sum with `1f` is a fraction (`1f - progress`), no amount. */
+    private val runtime = Reach(
+        { value -> if (value is KtBinaryExpression && (isOneOrNull(value.left) || isOneOrNull(value.right))) emptyList() else sources(value) },
+        ::isRuntime,
+    )
+
+    private fun isOneOrNull(value: KtExpression?): Boolean = value != null && isOne(value)
+
+    /** Whether a value holds a `Size(…)` or an `Offset(…)` the file builds. */
+    private val built = Reach(::sources) { componentsOf(it) != null }
 
     private fun sources(value: KtExpression): List<KtExpression?> = when {
         value is KtIfExpression -> listOf(value.then, value.`else`)
         value is KtWhenExpression -> value.entries.map { it.expression }
         value is KtBlockExpression -> listOf(value.statements.lastOrNull())
         value is KtBinaryExpression -> factors(value) ?: listOf(value.left, value.right).takeIf { value.operationToken in READ_THROUGH }.orEmpty()
-        else -> parts(value, Position.INSET) ?: names.rememberedResult(callOf(value))?.let(::listOf) ?: held(value)
+        else -> convertedValue(value, PIXEL_CONVERSIONS)?.let(::listOf) ?: callOf(value)?.let(insets::scopeResult)?.let(::listOf)
+            ?: letParts(value) ?: mathOperands(value) ?: names.rememberedResult(callOf(value))?.let(::listOf) ?: held(value)
     }
 
     /**
-     * What the `val` holds that a read starts at: `radius`, `box.width`, and `val (w, h) = size`. A read of one member
-     * gives all of it: which argument of `Size(a, b)` a member is, is not told apart.
+     * A value that passes alone because it is known only at run time: a parameter or `it`, `this` in an extension, a
+     * CompositionLocal or a component's default, or a property of one.
      */
+    private fun isRuntime(value: KtExpression?): Boolean {
+        var root = value
+        while (root is KtQualifiedExpression) {
+            if (root.selectorExpression !is KtNameReferenceExpression) return false
+            root = root.receiverExpression
+        }
+        if (root is KtThisExpression) {
+            return root !== value && root.getLabelName() == null && names.isInExtension(root)
+        }
+        val name = (root as? KtNameReferenceExpression)?.getReferencedName() ?: return false
+        val binding = names.binding(name, root)
+        if (binding is KtParameter) return true
+        if (binding is KtDestructuringDeclarationEntry) return binding.parent.parent is KtParameter
+        if (binding != null || names.isDeclared(name)) return false
+        if (name == IMPLICIT_LAMBDA_PARAMETER && names.imports[name] == null) return true
+        val path = (names.path(value) as? Path.Static)?.name?.split('.') ?: return false
+        return path.dropLast(1).any { DEFAULTS_OWNER.matches(it) } ||
+            path.zipWithNext().any { (owner, member) -> COMPOSITION_LOCAL.matches(owner) && member == COMPOSITION_LOCAL_VALUE }
+    }
+
+    private val tips = HashMap<KtExpression, KtExpression>()
+
+    /** Where [start] ends when each step names or remembers exactly one value: `end` in `val a = end; val b = a`. */
+    private fun tip(start: KtExpression?): KtExpression? {
+        var current = unwrap(start) ?: return null
+        val path = LinkedHashSet<KtExpression>()
+        while (path.add(current)) {
+            val known = tips[current]
+            if (known != null) {
+                current = known
+                break
+            }
+            current = unwrap(names.choices(current)?.singleOrNull()) ?: break
+        }
+        path.forEach { tips[it] = current }
+        return current
+    }
+
+    /** What is read of a size or a point: [value]'s receiver, and its member or the place it has in a destructuring. */
+    private fun selection(value: KtExpression): Pair<KtExpression?, Any?>? {
+        if (value is KtQualifiedExpression) {
+            val selector = value.selectorExpression
+            val call = selector as? KtCallExpression
+            if (call != null && (call.valueArguments.isNotEmpty() || calleeName(call) in PIXEL_CONVERSIONS)) return null
+            return value.receiverExpression to (selector as? KtNameReferenceExpression)?.getReferencedName()
+        }
+        val entry = (value as? KtNameReferenceExpression)?.let { names.binding(it.getReferencedName(), it) } as? KtDestructuringDeclarationEntry
+        val declaration = entry?.parent as? KtDestructuringDeclaration ?: return null
+        return declaration.initializer?.let { it to declaration.entries.indexOf(entry) }
+    }
+
+    /** The names of the components of `Size(…)` or `Offset(…)`, Compose's; null for any other [value]. */
+    private fun componentsOf(value: KtExpression?): List<String>? {
+        val call = callOf(value) ?: return null
+        val callee = names.callee(call) ?: return null
+        return COMPONENTS[callee.simpleName]?.takeIf {
+            callee.isTopLevel(GEOMETRY_PACKAGE to callee.simpleName) && !names.isDeclared(calleeName(call))
+        }
+    }
+
+    /**
+     * The component [value] reads of a size or a point the file builds, wherever it can come from: `a` for the `width`
+     * of `Size(a, b)`. Where it cannot be told which one it is (`box.minDimension`, `(box * 2f).width`) a stroke's
+     * width has no part to judge: a number of the other component would be no amount of its own. Null when the file
+     * builds none.
+     */
+    private fun component(value: KtExpression, position: Position): List<KtExpression?>? {
+        val (whole, member) = selection(value) ?: return null
+        if (!built.from(whole)) return null
+        val found = ArrayList<KtExpression?>()
+        val pending = ArrayList<KtExpression?>().apply { add(whole) }
+        val seen = HashSet<KtExpression>()
+        while (pending.isNotEmpty()) {
+            val source = tip(pending.removeAt(pending.lastIndex)) ?: continue
+            if (!seen.add(source)) continue
+            val components = componentsOf(source)
+            val choices = if (components == null) names.choices(source) else null
+            when {
+                choices != null -> pending.addAll(choices)
+                components != null -> {
+                    val index = if (member is Int) member else components.indexOf(member)
+                    val argument = components.getOrNull(index)?.let { argument(callOf(source)!!, index, it)?.first }
+                    if (argument != null) found.add(argument) else if (position != Position.STROKE) return null
+                }
+                !built.from(source) -> found.add(source)
+                position != Position.STROKE -> return null
+            }
+        }
+        return found
+    }
+
+    /** What the `val` holds that a read starts at, all of it: `radius`, `box.width`, and `val (w, h) = size`. */
     fun held(read: KtExpression): List<KtExpression?> {
         var root: KtExpression? = read
         while (root is KtQualifiedExpression) root = root.receiverExpression
@@ -214,8 +371,8 @@ internal class PixelAmounts(
 
     /**
      * True for a read of the drawing's own size: `size.minDimension`, `center.x`, `drawContext.size.width`, bare, on
-     * `this` or on a parameter declared as a `DrawScope`. A `size` that the file declares where it is read, or imports,
-     * is another one. One that comes from elsewhere is not seen: an inherited `size`, or that of a `with(list) { … }`.
+     * `this` or on a parameter declared as a `DrawScope`, and what `size.let { … }` and `size.run { … }` read of it.
+     * Whose `size` a bare one is, [isDrawings] tells.
      */
     fun isGeometry(value: KtExpression?): Boolean {
         val segments = ArrayList<String>()
@@ -228,28 +385,121 @@ internal class PixelAmounts(
             root = unwrap(root.receiverExpression)
         }
         segments.reverse()
-        when (root) {
-            is KtThisExpression -> if (segments.isEmpty() || isMember(segments.first(), root)) return false
+        if (root is KtThisExpression || root is KtNameReferenceExpression) {
+            subjectOf(root)?.let { if (isGeometry(it)) return true }
+        }
+        val isOwn = when (root) {
+            is KtThisExpression -> isDrawings(segments.firstOrNull() ?: return false, root)
             is KtNameReferenceExpression -> {
-                val name = root.getReferencedName()
-                val binding = names.binding(name, root)
-                if (binding == null && names.imports[name] == null) segments.add(0, name)
-                else if (binding !is KtParameter || typeName(binding) !in DRAW_SCOPE_TYPES) return false
+                val binding = names.binding(root.getReferencedName(), root)
+                if (binding is KtParameter && typeName(binding.typeReference) in DRAW_SCOPE_TYPES) true
+                else {
+                    segments.add(0, root.getReferencedName())
+                    segments.first() in DRAW_MEMBERS && isDrawings(segments.first(), root)
+                }
             }
-            else -> return false
+            else -> false
         }
         val first = segments.firstOrNull()
-        return first in DRAW_GEOMETRY || (first == DRAW_CONTEXT && segments.getOrNull(1) == DRAW_SIZE)
+        return isOwn && (first in DRAW_GEOMETRY || (first == DRAW_CONTEXT && segments.getOrNull(1) == DRAW_SIZE))
     }
 
-    /** True when `this.name` at [at] can be a property of a class of the file, not a local or a plain parameter. */
-    private fun isMember(name: String, at: PsiElement): Boolean = when (val binding = names.binding(name, at)) {
-        is KtProperty -> !binding.isLocal
-        is KtParameter -> binding.hasValOrVar()
-        else -> false
+    /**
+     * The value a scope function hands to its lambda under the name [root]: `x` for `it` or `box` in `x.let { box -> … }`,
+     * and for `this` or a bare member of a size in `x.run { … }`.
+     */
+    private fun subjectOf(root: KtExpression): KtExpression? {
+        if (root is KtNameReferenceExpression) {
+            val name = root.getReferencedName()
+            val binding = names.binding(name, root)
+            if (binding is KtParameter) {
+                val lambda = (binding.parent?.parent as? KtFunctionLiteral)?.parent as? KtLambdaExpression
+                return lambda?.let(names::ownerOf)?.let(::letSubject)
+            }
+            if (binding != null) return null
+            if (name == IMPLICIT_LAMBDA_PARAMETER) return insets.implicitParameterCall(root)?.let(::letSubject)
+            if (name !in GEOMETRY_MEMBERS) return null
+        } else if ((root as KtThisExpression).getLabelName() != null) {
+            return null
+        }
+        val receiver = names.enclosingLambdas(root).map { (lambda) -> names.ownerOf(lambda) }.firstOrNull { !hasNoReceiver(it) }
+        return receiver?.takeIf { isMemberCall(it) && names.callee(it)?.names(KOTLIN, RUN) == true }?.let(insets::scopeSubject)
     }
+
+    private fun hasNoReceiver(call: KtCallExpression?): Boolean =
+        isReceiverless(call?.let(names::callee)) || names.isRemembering(call)
+
+    /**
+     * True when [name] (`size`), bare or on the `this` that [root] is, can be the drawing's. A local or a parameter of
+     * the name is not. Else the nearest receiver that is known decides: a lambda that draws or an extension on a
+     * `DrawScope` has the drawing's; an extension on another type, a class of the file with a member of the name, a
+     * subject with a `size` ([SIZED_TYPES]) have their own. A lambda of a function that is not known may draw, so with
+     * nothing nearer it does. A `with(x) { … }` whose `x` is not known leaves the receivers around it in reach.
+     */
+    private fun isDrawings(name: String, root: KtExpression): Boolean {
+        val isThis = root is KtThisExpression
+        val label = (root as? KtThisExpression)?.getLabelName()
+        val binding = if (isThis) null else names.binding(name, root)
+        if (isLocal(binding, root)) return false
+        var unknown = false
+        var scoped = false
+        for (owner in generateSequence(root.parent) { it.parent }) {
+            if (owner is KtLambdaExpression) {
+                if (label != null && label !in names.labelsOf(owner)) continue
+                val call = names.ownerOf(owner)
+                if (isDrawingCall(call)) return true
+                if (label == null && hasNoReceiver(call)) continue
+                val subject = insets.scopeSubject(call)
+                if (subject == null) {
+                    if (label != null) return true
+                    unknown = true
+                } else {
+                    if (isDrawScope(subject)) return true
+                    if (isThis || subjectType(subject) in SIZED_TYPES) return false
+                    scoped = true
+                }
+            } else if (owner is KtClassOrObject) {
+                if (label != null && owner.name != label) continue
+                if (hasMember(owner, name)) return false
+                if (label != null) return true
+            } else if (owner is KtCallableDeclaration && owner.receiverTypeReference != null && (label == null || owner.name == label)) {
+                return typeName(owner.receiverTypeReference) in DRAW_SCOPE_TYPES || (label == null && unknown)
+            }
+        }
+        // A top-level or an imported one, else an inherited one or one of another file.
+        return binding == null && (isThis || names.imports[name] == null) && (unknown || !scoped)
+    }
+
+    /** True when [binding] is a local or a parameter at [at]. A constructor's plain parameter ends where a function begins. */
+    private fun isLocal(binding: KtNamedDeclaration?, at: PsiElement): Boolean = when {
+        binding is KtProperty -> binding.isLocal
+        binding !is KtParameter -> binding != null
+        binding.hasValOrVar() -> false
+        binding.parent?.parent !is KtPrimaryConstructor -> true
+        else -> generateSequence(at.parent) { it.parent }.takeWhile { it !is KtClassOrObject }
+            .none { it is KtNamedFunction || it is KtPropertyAccessor }
+    }
+
+    private fun hasMember(owner: KtClassOrObject, name: String): Boolean =
+        names.memberRead(listOf(owner), listOf(name)) != null || owner.primaryConstructorParameters.any { it.hasValOrVar() && it.name == name }
+
+    private fun isDrawingCall(call: KtCallExpression?): Boolean {
+        val callee = call?.let(names::callee) ?: return false
+        return callee.simpleName in DRAWING_CALLS && callee.isUnder(COMPOSE_PREFIX) && !names.isDeclared(calleeName(call))
+    }
+
+    /** True when `with([subject]) { … }` makes the drawing's scope or context the receiver. */
+    private fun isDrawScope(subject: KtExpression): Boolean {
+        val value = unwrap(subject)
+        if (value is KtNameReferenceExpression && value.getReferencedName() == DRAW_CONTEXT) return isDrawings(DRAW_CONTEXT, value)
+        return subjectType(value) in DRAW_SCOPE_TYPES || (value is KtThisExpression && isDrawings(DRAW_SIZE, value))
+    }
+
+    private fun subjectType(subject: KtExpression?): String? = (unwrap(subject) as? KtNameReferenceExpression)
+        ?.let { names.binding(it.getReferencedName(), it) as? KtCallableDeclaration }?.let { typeName(it.typeReference) }
 
     private companion object {
         val PRODUCTS = setOf(KtTokens.MUL, KtTokens.DIV)
+        val DRAW_MEMBERS = DRAW_GEOMETRY + DRAW_CONTEXT
     }
 }

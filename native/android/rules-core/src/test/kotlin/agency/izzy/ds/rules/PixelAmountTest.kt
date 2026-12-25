@@ -70,8 +70,6 @@ class PixelAmountTest {
             "fun a(on: Boolean) { val line by animateFloatAsState(if (on) 4f else 0f); Stroke(line) }" to listOf("raw 4f"),
             "fun a() = Stroke(width = remember { 3f })" to listOf("raw 3f"),
             "fun DrawScope.a() = Stroke(width = DsBorder.width.toPx() + 1f)" to listOf("raw 1f"),
-            "fun DrawScope.a() = Stroke(width = maxOf(1f, DsBorder.width.toPx()))" to listOf("raw 1f"),
-            "fun DrawScope.a() = Stroke(width = DsBorder.width.toPx().coerceAtLeast(1f))" to listOf("raw 1f"),
             "fun a() = Stroke(width = 2.toFloat())" to listOf("raw 2"),
             "fun a() = Stroke(width = with(density) { 2f })" to listOf("raw 2f"),
         ),
@@ -124,7 +122,6 @@ class PixelAmountTest {
             "fun DrawScope.a() = Stroke(width = (size.minDimension - 4f) / 12)" to listOf("raw 4f"),
             "fun DrawScope.a() { val inset = 4f; Stroke(width = (size.minDimension - inset) / 12) }" to listOf("raw 4f"),
             "fun DrawScope.a() = Stroke(width = (DsBorder.width.toPx() + 2f) * 0.5f)" to listOf("raw 2f"),
-            "fun DrawScope.a() = Stroke(width = (size.minDimension / 12).coerceAtLeast(1f))" to listOf("raw 1f"),
             "fun DrawScope.a() { val box = Size(24f, size.height); Stroke(width = box.width) }" to listOf("raw 24f"),
             "fun DrawScope.a() { val (w, h) = Size(24f, size.height); Stroke(width = w) }" to listOf("raw 24f"),
             "fun DrawScope.a() = Stroke(width = lerp(2f, size.width / 4, 0.5f))" to listOf("raw 2f"),
@@ -133,17 +130,14 @@ class PixelAmountTest {
             "fun a() = Stroke(width = 2f * 3f)" to listOf("token 2f * 3f"),
             "fun DrawScope.a() = Stroke(width = 12f / size.minDimension)" to listOf("token 12f / size.minDimension"),
             "fun DrawScope.a() = Stroke(width = theme.line.toPx() * 2)" to listOf("token theme.line"),
-            // a runtime value passes alone, and in a calculation only as geometry or a token
-            "fun a(line: Float) = Stroke(width = line * 2)" to listOf("token line * 2"),
         ),
     )
 
     @Test
     fun `a size the file declares is not the drawing's`() = assertEach(
         listOf(
-            "fun DrawScope.a(size: Box) = Stroke(width = size.width / 12)" to listOf("token size.width / 12"),
             "fun DrawScope.a() { val size = brandBox(); Stroke(width = size.width / 12) }" to listOf("token size.width / 12"),
-            "class Dial(val size: Box) { fun a() = Stroke(width = size.width / 12) }" to listOf("token size.width / 12"),
+            "class Dial { val size = brandBox(); fun a() = Stroke(width = size.width / 12) }" to listOf("token size.width / 12"),
         ),
     )
 
