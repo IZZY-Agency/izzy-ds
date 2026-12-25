@@ -401,6 +401,10 @@ class IzzyDsGalleryTest : KitFixtureTest() {
         assertEquals(expected.toString(), states.associateWith(::small).toString())
     }
 
+    /** Each error of a result: its check, its element's whole name but for the number behind a class, and that one's window. */
+    private fun errorsAndWindows(result: String): List<String> = objects(parsed(result)["a11y"]).filter { it["type"] == "ERROR" }
+        .map { "${it["check"]} at ${"${it["element"]}".replace(Regex("#\\d+$"), "")} in ${it["elementWindow"]}" }
+
     /**
      * Roborazzi's picture shows every window a preview opens, so the accessibility run covers them too: the dialog and
      * the popup each hold a 30 dp target, and the content under them has no finding. An element of another window says so,
@@ -412,10 +416,9 @@ class IzzyDsGalleryTest : KitFixtureTest() {
         val results = compare(app, "w1", "-Pizzyds.components=fixture-dialog,fixture-popup")
         for ((component, window) in listOf("fixture-dialog" to "in the dialog", "fixture-popup" to "in the popup")) {
             val text = results.getValue("$component/default/izzy.light.ltr.default.en")
-            val errors = Regex("\"check\":\"(\\w+)\",\"type\":\"ERROR\",\"id\":\\d+,\"element\":\"([^\"]+)\"").findAll(text).map { it.groupValues.drop(1) }.toList()
+            val errors = errorsAndWindows(text)
             println("izzy-ds $component ($window): $errors")
-            assertEquals("$component: $text", listOf("TouchTargetSizeCheck"), errors.map { it[0] })
-            assertTrue("$errors", errors.single()[1].startsWith("window 2: "))
+            assertEquals("$component: $text", listOf("TouchTargetSizeCheck at class:android.view.View in 2"), errors)
             assertTrue(text, "\"a11yCompleted\":true" in text && "\"error\":null" in text)
         }
     }
@@ -429,10 +432,9 @@ class IzzyDsGalleryTest : KitFixtureTest() {
         val app = unitsApp("gallery-unreadable-window")
         val text = compare(app, "u1", "-Pizzyds.components=fixture-unreadable-dialog")
             .getValue("fixture-unreadable-dialog/default/izzy.light.ltr.default.en")
-        val errors = Regex("\"check\":\"(\\w+)\",\"type\":\"ERROR\",\"id\":\\d+,\"element\":\"([^\"]+)\"").findAll(text).map { it.groupValues.drop(1) }.toList()
+        val errors = errorsAndWindows(text)
         println("izzy-ds unreadable dialog: $errors")
-        assertEquals(text, listOf("TouchTargetSizeCheck", "TouchTargetSizeCheck"), errors.map { it[0] })
-        assertEquals("$errors", listOf(false, true), errors.map { it[1].startsWith("window 3: ") })
+        assertEquals(text, listOf("TouchTargetSizeCheck at class:android.view.View in 1", "TouchTargetSizeCheck at class:android.view.View in 3"), errors)
         assertTrue(text, "\"check\":\"WindowNotRead\",\"type\":\"NOT_RUN\",\"id\":0,\"element\":\"window 2\"" in text)
         assertTrue(text, "java.lang.IllegalStateException: the dialog cannot be read" in text)
         assertTrue(text, "\"a11yCompleted\":false" in text && "\"error\":null" in text && "\"type\":\"added\"" in text)
