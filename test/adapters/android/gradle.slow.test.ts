@@ -10,10 +10,10 @@
 // what gradle.ts promises.
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { runProcess } from '../../../src/adapters/android/exec.js';
 import { gradleLaunch } from '../../../src/adapters/android/gradle.js';
 import { locateJava, probeJava } from '../../../src/adapters/android/java.js';
@@ -57,6 +57,15 @@ function marked(mark: string): Proc[] {
     .map((line) => /^\s*(\d+)\s+(.*)$/.exec(line))
     .filter((m): m is RegExpExecArray => m !== null && m[2]!.includes(`${MARK}=${mark}`) && !m[2]!.startsWith('ps '))
     .map((m) => ({ pid: Number(m[1]), kind: kindOf(m[2]!) }));
+}
+
+/** Waits for `what`, up to `limitMs`; whether it came true. */
+async function until(what: () => boolean, limitMs: number): Promise<boolean> {
+  for (const end = Date.now() + limitMs; !what(); ) {
+    if (Date.now() > end) return false;
+    await new Promise((r) => setTimeout(r, POLL_MS));
+  }
+  return true;
 }
 
 const marks: string[] = [];
@@ -133,7 +142,8 @@ async function watchBuild(dir: string, tasks: string[], { deadlineWhen, waitMs, 
   const watcher = setInterval(look, POLL_MS);
   const result = await run;
   ended = true;
-  const endMs = Date.now() - start;
+  const endedAt = Date.now();
+  const endMs = endedAt - start;
   while (marked(mark).length > 0 && Date.now() - start < endMs + waitMs) {
     look();
     await new Promise((r) => setTimeout(r, POLL_MS));
@@ -142,7 +152,7 @@ async function watchBuild(dir: string, tasks: string[], { deadlineWhen, waitMs, 
   look();
   const left = marked(mark);
   const lastMs = Math.max(endMs, ...[...seen.values()].map((l) => l.lastMs));
-  return { result, reached, endMs, goneAfterMs: lastMs - endMs, left, lifetimes: [...seen.entries()].map(([pid, l]) => ({ pid, ...l })) };
+  return { result, reached, endedAt, endMs, goneAfterMs: lastMs - endMs, left, lifetimes: [...seen.entries()].map(([pid, l]) => ({ pid, ...l })) };
 }
 
 /** The build was ended by the deadline the test asked for, not by the guard against a hang and not by itself. */
@@ -225,6 +235,10 @@ describe('a real Gradle build ended at its deadline', () => {
 const KOTLIN_TASKS = [':detekt-v1:compileKotlin', '--rerun-tasks', '--no-build-cache'];
 const KOTLIN_GONE_WITHIN_MS = 10_000;
 const KOTLIN_DAEMON = 'Kotlin compiler daemon';
+// What a Kotlin 2.4.21 daemon writes in its log (CompileServiceImpl.kt). A compile whose client is gone ends in an error:
+// it can't report to anyone.
+const STARTS = /Starting compilation with args/g;
+const OVER = /Done with result|SEVERE: Exception: /g;
 
 /**
  * What a watched Kotlin build must show: the compiler daemon was observed (else the run says nothing about it), it was
@@ -267,12 +281,44 @@ function ownKotlinDaemon() {
   };
 }
 
+// How many copies of the kit's own rules the shared case compiles: enough that the compile is far from its end when the
+// deadline falls at its start (172,000 lines, 17-21 s on a fast Mac).
+const COPIES = 40;
+
+/** A copy of native/android in a new folder, as nobody has built it. */
+function kitCopy(): string {
+  const dir = realpathSync(tempDir('izzy-gradle-kotlin-'));
+  cpSync(KIT, dir, { recursive: true, filter: (src) => !/[/\\](build|\.gradle)$/.test(src) });
+  return dir;
+}
+
+/** Test input: the kit's rules again and again, each copy in a package of its own. */
+function addCopies(dir: string): void {
+  const rules = path.join(dir, 'rules-core/src/main/kotlin/agency/izzy/ds/rules');
+  const files = [rules, path.join(dir, 'rules-core/psi-embeddable')].flatMap((from) =>
+    readdirSync(from, { recursive: true, encoding: 'utf8' }).filter((f) => f.endsWith('.kt')).map((f) => path.join(from, f)));
+  for (let i = 1; i <= COPIES; i++) {
+    const to = path.join(dir, `rules-core/src/main/kotlin/copies/r${i}`);
+    mkdirSync(to, { recursive: true });
+    for (const f of files) writeFileSync(path.join(to, path.basename(f)), readFileSync(f, 'utf8').replaceAll('agency.izzy.ds.rules', `agency.izzy.ds.rules${i}`));
+  }
+}
+
+const classFiles = (dir: string): string[] => {
+  const build = path.join(dir, 'detekt-v1/build');
+  return existsSync(build) ? readdirSync(build, { recursive: true, encoding: 'utf8' }).filter((f) => f.endsWith('.class')) : [];
+};
+
 describe('a real Kotlin compile', () => {
+  // one for both tests: what Gradle prepares in a new home takes longer than some of the builds
+  let env: NodeJS.ProcessEnv = {};
+  beforeAll(() => {
+    if (!('skip' in jdk)) env = { GRADLE_USER_HOME: ownGradleHome() };
+  });
+
   it('leaves no process of the build alive after it ends, completed or at its deadline', { timeout: 2 * HANG_MS + 120_000 }, async (t) => {
     if ('skip' in jdk) t.skip(`needs JDK 21: ${jdk.skip}`);
-    const dir = realpathSync(tempDir('izzy-gradle-kotlin-'));
-    cpSync(KIT, dir, { recursive: true, filter: (src) => !/[/\\](build|\.gradle)$/.test(src) });
-    const env = { GRADLE_USER_HOME: ownGradleHome() };
+    const dir = kitCopy();
 
     const first = ownKotlinDaemon();
     const done = await watchBuild(dir, [...KOTLIN_TASKS, ...first.args], { waitMs: 30_000, env });
@@ -293,5 +339,54 @@ describe('a real Kotlin compile', () => {
     expectEndedAtDeadline(ended, 'its Kotlin compile');
     expect(compiledAtDeadline, 'the compile was over before the deadline').toBe(false);
     expectKotlinBuildGone('ended while it compiled', ended);
+  });
+
+  // Issue #205. The daemon belongs to the other build and stays, as it should; our compile in it must not. It is
+  // cancelled because the Gradle build process exits by itself once its client is gone: its JVM then deletes the file
+  // that says the compile session is alive, and the daemon looks for that file every second (CompileServiceImpl.kt).
+  // Measured in 14 builds ended at different points: the compile stopped 0.7-4.2 s after. The limit: Kotlin does not look
+  // for a cancellation while it generates a module's bytecode, so a compile ended there runs on to the end of that step.
+  // This one is ended as it starts, far from there.
+  it("is cancelled at its deadline in another build's daemon, which stays", { timeout: 2 * HANG_MS + 120_000 }, async (t) => {
+    if ('skip' in jdk) t.skip(`needs JDK 21: ${jdk.skip}`);
+    const daemon = ownKotlinDaemon();
+    const count = (what: RegExp) => daemon.log().match(what)?.length ?? 0;
+
+    // the other build: it has compiled in the daemon, and keeps it for as long as it runs
+    const theirs = kitCopy();
+    appendFileSync(path.join(theirs, 'detekt-v1/build.gradle.kts'), `\n${SLEEPS.replace('doLast {', 'dependsOn("compileKotlin")\n    doLast {')}`);
+    let release = false;
+    const other = watchBuild(theirs, [':detekt-v1:hang', ...daemon.args], { deadlineWhen: () => release, waitMs: 30_000, env });
+    const theirMark = marks.at(-1)!;
+    try {
+      const holds = () => existsSync(path.join(theirs, 'detekt-v1/task.started'));
+      const died = await Promise.race([other, until(holds, HANG_MS).then(() => null)]);
+      expect(holds(), `the other build never came to hold its Kotlin daemon\n${died?.result.stdout}${died?.result.stderr}`).toBe(true);
+
+      const ours = kitCopy();
+      addCopies(ours);
+      const compiles = count(STARTS);
+      const overBefore = count(OVER);
+      const deadlineWhen = () => count(STARTS) > compiles;
+      const ended = await watchBuild(ours, [...KOTLIN_TASKS, ...daemon.args], { deadlineWhen, waitMs: 15_000, env });
+      report("ended while it compiled in another build's daemon", ended);
+      expectEndedAtDeadline(ended, "its Kotlin compile in the other build's daemon");
+      expect(ended.lifetimes.filter((l) => l.kind === KOTLIN_DAEMON), 'the build started a daemon of its own').toEqual([]);
+      expect(ended.left).toEqual([]);
+      expect(ended.goneAfterMs).toBeLessThanOrEqual(GONE_WITHIN_MS);
+
+      const stopped = await until(() => count(OVER) > overBefore, HANG_MS);
+      const afterMs = Date.now() - ended.endedAt;
+      process.stdout.write(`  the compile was over ${afterMs} ms after the end at the latest\n`);
+      expect(stopped, `the daemon still compiles ${HANG_MS} ms after the build's end`).toBe(true);
+      // a compile that runs to its end writes its classes, whether or not anyone is there to be told
+      expect(classFiles(ours).length, 'the daemon compiled the ended build to its end').toBe(0);
+      expect(afterMs).toBeLessThanOrEqual(KOTLIN_GONE_WITHIN_MS);
+      expect(marked(theirMark).map((p) => p.kind), "the other build's processes").toContain(KOTLIN_DAEMON);
+    } finally {
+      release = true;
+      report('the other build', await other);
+    }
+    expect((await other).left).toEqual([]);
   });
 });

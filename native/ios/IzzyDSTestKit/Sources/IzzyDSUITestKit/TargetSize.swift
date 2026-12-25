@@ -19,7 +19,8 @@ public func targetSizeIssues(
     _ elements: [ElementInfo], minTarget: Double,
     isHittable: (MarkedContainer) -> Bool = { _ in false }, note: (String) -> Void = { _ in }
 ) -> [Issue] {
-    elements.compactMap { element in
+    elements.indices.compactMap { index in
+        let element = elements[index]
         guard !element.inSystemBar else { return nil }
         // A stock system control is exempt itself, whatever its identifier, and so are its parts.
         guard !element.inSystemControl, !systemControlTypes.contains(element.elementType) else { return nil }
@@ -40,7 +41,7 @@ public func targetSizeIssues(
         return Issue(
             rule: "ios/target-size",
             message: "\(points(width))×\(points(height)) pt is under \(m)×\(m) pt",
-            element: name
+            element: name, elementNumber: elementNumber(at: index, in: elements)
         )
     }
 }

@@ -147,5 +147,5 @@ public func checkCanvas(expected: String, got: String?) -> CanvasCheck {
 }
 
 public func fontIssues(_ missing: [String]) -> [Issue] {
-    missing.map { Issue(rule: "ios/font-not-registered", message: "\($0) is not in UIFont.familyNames", element: $0) }
+    missing.map { Issue(rule: "ios/font-not-registered", message: "\($0) is not in UIFont.familyNames", element: $0, elementNumber: 1) }
 }

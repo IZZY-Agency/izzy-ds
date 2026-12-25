@@ -29,26 +29,49 @@ private fun percentEncode(value: String): String = buildString {
 fun rawValueMessage(text: String): String =
     "Use a registry token instead of the raw value '${text.trim().replace(WHITESPACE, " ")}'"
 
-/** `DsTokenUse`: [parameter] is what the value sets (a named argument, else the call), [text] the value found. */
+/**
+ * `DsTokenUse` on a name of the token owners that the registry does not have: [parameter] is what the value sets (a named
+ * argument, else the call), [text] the value found.
+ */
 fun tokenUseMessage(parameter: String, text: String): String =
     "Use a registry token for '$parameter' (found '${text.trim().replace(WHITESPACE, " ")}')"
+
+/** [tokenUseMessage] for a value at [position]: where pixels are taken, with what a token looks like there. */
+internal fun tokenUseMessage(position: Position, parameter: String, text: String): String = when (position) {
+    Position.STROKE -> "Use a registry token through toPx(), or Stroke.HairlineWidth, for '$parameter' (found '${text.trim().replace(WHITESPACE, " ")}')"
+    Position.INSET -> tokenUseMessage(parameter, text) + ": $INSET_FORMS"
+    else -> tokenUseMessage(parameter, text)
+}
+
+/**
+ * `DsTokenUse` on a value the rule cannot follow, which may be right: it reads one file without types. The message says so,
+ * [write] is what a token looks like at the position, and the exception is the one the adapter reads a reason from.
+ */
+private fun notFollowedMessage(parameter: String, text: String, write: String): String =
+    "Cannot tell that '${text.trim().replace(WHITESPACE, " ")}' is a registry token for '$parameter': the rule reads this file " +
+        "alone and does not see what it is. Write $write; if the value is right, say why: // izzy-ds: <reason> on the line " +
+        "above @Suppress(\"${RuleIds.TOKEN_USE}\")"
+
+/** [notFollowedMessage] for a value at [position]. */
+internal fun unknownValueMessage(position: Position, parameter: String, text: String): String =
+    notFollowedMessage(
+        parameter, text,
+        when (position) {
+            Position.STROKE -> "a token through toPx(), or Stroke.HairlineWidth"
+            Position.INSET -> INSET_FORMS
+            else -> "the token here"
+        },
+    )
 
 /** `DsRawValue` on a number of pixels that [parameter] is set to at [position]: a token is a `Dp`, so the message says how it gets there. */
 internal fun rawPixelMessage(position: Position, parameter: String, text: String): String {
     val shown = text.trim().replace(WHITESPACE, " ")
     return if (position == Position.STROKE) "Use a registry token through toPx(), or Stroke.HairlineWidth, instead of the raw stroke width '$shown'"
-    else "Use a registry token instead of the raw inset '$shown' for '$parameter'$INSET_FORMS"
+    else "Use a registry token instead of the raw inset '$shown' for '$parameter': $INSET_FORMS"
 }
 
 /** `WindowInsets(…)` takes its sides in pixels, which a token becomes in a `Density`, or as `Dp`. */
-private const val INSET_FORMS = ": <token>.roundToPx() in a Density scope for a side in pixels, or a Dp <token> for the Dp overload"
-
-/** `DsTokenUse` on a side of a `WindowInsets(…)`, as [tokenUseMessage]. */
-fun insetUseMessage(parameter: String, text: String): String = tokenUseMessage(parameter, text) + INSET_FORMS
-
-/** `DsTokenUse` on a stroke's width, as [tokenUseMessage]. */
-fun strokeUseMessage(parameter: String, text: String): String =
-    "Use a registry token through toPx(), or Stroke.HairlineWidth, for '$parameter' (found '${text.trim().replace(WHITESPACE, " ")}')"
+private const val INSET_FORMS = "<token>.roundToPx() in a Density scope for a side in pixels, or a Dp <token> for the Dp overload"
 
 /** `DsHardcodedText`: [text] is the literal as written, shown on one line. */
 fun hardcodedTextMessage(text: String): String =

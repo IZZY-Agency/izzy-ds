@@ -8,6 +8,9 @@ import type { Adapter } from '../../src/core/adapter.js';
 import type { RenderedException, Spec } from '../../src/core/seams.js';
 import type { CheckUnitResult, Finding, RenderConfig, Tier } from '../../src/core/types.js';
 import { iosAdapter } from '../../src/adapters/ios/index.js';
+import { reportToResults } from '../../src/adapters/ios/rendered/report.js';
+import { acceptFinding } from '../../src/check/baseline-ops.js';
+import { saveBaseline, withAccepted } from '../../src/check/baseline.js';
 import { CACHE_DIR } from '../../src/check/cache.js';
 import { formatHuman } from '../../src/check/format.js';
 import { covers } from '../../src/check/rendered-exceptions.js';
@@ -107,6 +110,49 @@ describe('in the check', () => {
     expect(beside.text).toMatch(/^EXCEPT .*matched 1 finding; nothing at hover; it can't name button:Open: test input: it has no name of its own/m);
     const other = await check("['open-link (2)']", [finding('open-link (2)', { name: 'open-link' })]);
     expect(other.text).toMatch(/^EXCEPT .*; it can't name open-link \(2\): an exception names this element open-link/m);
+  });
+
+  // #208: elements of one name are printed with a number, and a team lists the name without it. The adapter says that it
+  // put the number there (review 1 of #219, finding 8): `row (2)` is also a name that an element can have of its own
+  it('it says so too of an element its adapter printed with a number, under the name the exception lists', async () => {
+    const numbered = (f: Finding, name = 'row'): Finding => ({ ...f, render: { ...f.render!, numbered: name } });
+    const { text } = await check("['row']", [finding('row', NONE), numbered(finding('row (2)', NONE))]);
+    expect(text).toMatch(/^EXCEPT .*; it can't name row: test input: it has no name of its own  \[/m);
+    expect((await check("['row (2)']", [numbered(finding('row (2)', NONE))])).text).toMatch(/^EXCEPT .*; it can't name row \(2\): test input: it has no name of its own/m);
+    // no number of an adapter's, another name's, or an element that has a name of its own: nothing to say of it
+    for (const f of [finding('row (2)', NONE), numbered(finding('arrow (2)', NONE), 'arrow'), numbered(finding('row (2)', { name: 'row (2)' })), finding('row (2)')]) {
+      expect((await check("['row']", [f])).text).not.toContain("it can't name");
+    }
+  });
+
+  // review 1 of #219, finding 2: a team copies the printed name of a button without an identifier. Test input: the audit's
+  // issue as the iOS kit reports it, read by the real adapter
+  it('iOS: an exception that lists the printed name of an element without an identifier is told that it needs one, on its first run', async () => {
+    const unit = { id: 'ios:rendered:Button/default@izzy,light,ltr,default,en', component: 'Button', state: 'default', config: LIGHT };
+    const audits = ['contrast', 'element-detection', 'hit-region', 'sufficient-element-description', 'dynamic-type', 'text-clipped', 'trait'];
+    const issue = { rule: RULE, message: 'Contrast failed', element: 'button:Open', identifier: '', identifierCount: 0, lookalikeCount: 0, elementNumber: 1 };
+    const results = reportToResults([unit], { version: 1, units: [{ id: unit.id, status: 'ran', audits, issues: [issue], snapshot: 'compared', launches: 1, notes: [] }] }, null,
+      { compare: true, record: 'never', xcode: '27.0', simulator: { device: 'iPhone 17', runtime: 'iOS 27.0' }, cli: 'npx izzy-ds@0.0.0' });
+    const { report, text } = await check("['button:Open']", results.flatMap((r) => r.findings));
+    expect(report.exceptions.map((x) => x.status)).toEqual(['not-judged']);
+    expect(report.evaluation.exitCode).toBe(1);
+    expect(text).toMatch(/^EXCEPT .*; it can't name button:Open: an exception names an element by its accessibilityIdentifier, and this one has none; give it one that no other element of the screen has/m);
+  });
+
+  // review 1 of #219, finding 3: test input: the entry was accepted on the first `button:`, then a finding comes whose
+  // element the kit could not place; it prints the same and has the same id
+  it('a baseline entry does not hold a finding whose element could not be placed, and --accept refuses it', async () => {
+    const WHY = 'test input: the kit could not tell which one it is on';
+    const lost: Finding = { ...finding('button:', NONE), render: { ...finding('button:', NONE).render!, unplaced: WHY } };
+    const { report: first, root } = await check("['nothing']", [finding('button:', NONE)]);
+    await saveBaseline(root, withAccepted({ version: 1, entries: [] }, first.findings, 'IZZY: test input', '2026-12-25'));
+    expect((await check("['nothing']", [finding('button:', NONE)], 'pr', { root })).report.findings.map((f) => f.baselined)).toEqual([true]);
+    const { report, text } = await check("['nothing']", [lost], 'pr', { root, readOnly: false });
+    expect(report.findings.map((f) => [f.id, f.baselined])).toEqual([[first.findings[0]!.id, false]]);
+    expect(report.evaluation.exitCode).toBe(1);
+    expect(text).toMatch(new RegExp(`^FAIL .*\\(no baseline entry can hold this finding: ${WHY}\\)`, 'm'));
+    // the entry with its id does not make it "already in the baseline"
+    await expect(acceptFinding(root, report.findings[0]!.id, 'IZZY: test input', '2026-12-25', async () => 'izzy-ds')).rejects.toThrow(WHY);
   });
 
   it('a nightly run says the same in the unmatched finding, instead of asking to remove the exception', async () => {

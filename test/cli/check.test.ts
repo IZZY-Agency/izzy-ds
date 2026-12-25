@@ -697,6 +697,22 @@ describe('repo text on error lines and in the --accept messages is escaped', () 
     oneCleanLine(r.err);
   });
 
+  // review 1 of #219, finding 4. Test input: a finding on the second element printed as `row`, as an adapter numbers it
+  it('--accept of a finding whose element is known by its number says how long that name holds', async () => {
+    const root = await repo();
+    const numbered = (render: Partial<NonNullable<Finding['render']>>): Finding => ({ rule: 'web/x', scope: 'web', stage: 'rendered', message: 'm', render: { component: 'Button', state: 'default', config: { brand: 'izzy', appearance: 'light', direction: 'ltr', textSize: 'default', locale: 'en' }, ...render } });
+    await check(root, {}, { adapters: [failingWeb([numbered({ element: 'row (2)', numbered: 'row' }), numbered({ element: 'other (2)' })])] });
+    const { findings } = await lastReport();
+    const accepted = async (element: string) => {
+      const id = shortId(findings.find((f) => f.render?.element === element)!.id);
+      return [id, (await check(root, { accept: id, reason: REASON_OK })).out];
+    };
+    const [id, out] = await accepted('row (2)');
+    expect(out).toBe(`baseline: accepted ${id} web/x; row (2) is the element's place among those printed as row, so the entry is as stable as the screen: when an element of that name is added, removed or moved before it, the entry covers another one. An identifier of its own (accessibilityIdentifier on iOS, Modifier.testTag on Android) makes it durable\n`);
+    const [plain, said] = await accepted('other (2)'); // its own name
+    expect(said).toBe(`baseline: accepted ${plain} web/x\n`);
+  });
+
   it('the --accept echo and the already-baselined message, with a rule from the last report', async () => {
     const root = await repo();
     await check(root, {}, { adapters: [failingWeb([sourceFinding({ rule: `web/x${OSC}` })])] });

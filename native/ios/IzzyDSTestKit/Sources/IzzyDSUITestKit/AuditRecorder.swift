@@ -83,22 +83,24 @@ public func runAudit(
     return AuditOutcome(issues: collected.issues, audits: auditNames(types), failure: nil)
 }
 
-/// `runAudit` for issues that are judged against the app's tree: for each call, `perform` only collects what the audit
-/// raises, and when it has returned, or thrown, `tree` is read once and `judge` turns each into an issue or drops it.
-/// So the tree belongs to that call of that unit and is never one read earlier. A call that raised nothing reads none.
+/// `runAudit` for issues that are judged against the app's tree. For each call, `tree` is read right before it and, when
+/// the call raised something, once more when it has returned or thrown; `perform` only collects what the audit raises, and
+/// `judge` turns each into an issue or drops it, with both trees. So they belong to that call of that unit, and an element
+/// that was gone when the audit had ended is still in the first one (#208). A reading takes about 10 ms (Xcode 27.0).
 @MainActor
 func auditStep<Raised, Tree>(
     types: XCUIAccessibilityAuditType,
     perform: (_ types: XCUIAccessibilityAuditType, _ collect: @escaping (Raised) -> Void) throws -> Void,
     tree: () -> Tree,
-    judge: (Raised, Tree) -> Issue?
+    judge: (Raised, _ before: Tree, _ after: Tree) -> Issue?
 ) -> AuditOutcome {
     runAudit(types: types) { call, deliver in
         let collected = Collected<Raised>()
+        let before = tree()
         defer {
             if !collected.raised.isEmpty {
-                let now = tree()
-                collected.raised.compactMap { judge($0, now) }.forEach(deliver)
+                let after = tree()
+                collected.raised.compactMap { judge($0, before, after) }.forEach(deliver)
             }
         }
         try perform(call) { collected.raised.append($0) }
@@ -127,25 +129,46 @@ public func reportsAuditIssue(
 }
 
 /// An audit issue as the report holds it: `element` is the snapshot of the issue's element, `nil` when it can't be read,
-/// and `infos` the app's tree as it was when the audit call had returned.
+/// and `before` and `after` the app's tree as it was right before the audit call and when it had returned.
+///
+/// XCTest binds the issue's element to the element itself, not to its identifier (its `debugDescription`: "Descendant with
+/// identity binding to AX element", Xcode 27.0). So an identifier is this element's alone (`identifierCount` 1) only when
+/// each tree holds this very element once and no other one with its identifier. The count is the larger of the two trees'; it is
+/// 0 when neither has a second one but a tree doesn't show the element itself, which then came, went or moved. An element
+/// without an identifier that is printed as this one is counted apart (`lookalikeCount`), in the same two trees. A tree that
+/// could not be read is empty, as the app's own holds at least the app, and the issue says so (`treeUnread`).
 @MainActor
 func auditIssue(
-    _ type: XCUIAccessibilityAuditType, message: String, element: (any XCUIElementSnapshot)?, in infos: [ElementInfo]
+    _ type: XCUIAccessibilityAuditType, message: String, element: (any XCUIElementSnapshot)?,
+    before: [ElementInfo], after: [ElementInfo]
 ) -> Issue {
     let identifier = element?.identifier ?? ""
+    var count = 0
+    var lookalikes = 0
+    if let element, !identifier.isEmpty {
+        let trees = [before, after]
+        let most = { (counted: (ElementInfo) -> Bool) in trees.map { $0.filter(counted).count }.max() ?? 0 }
+        count = most { $0.identifier == identifier }
+        lookalikes = most { $0.identifier.isEmpty && $0.printedName == identifier }
+        if count == 1, !trees.allSatisfy({ nodeIndex(of: element, in: $0) != nil }) { count = 0 }
+    }
     return Issue(
         rule: auditRuleName(type), message: message,
         element: element.map { elementName(identifier: identifier, type: $0.elementType, label: $0.label) } ?? "",
-        identifier: identifier, identifierCount: identifier.isEmpty ? 0 : infos.filter { $0.identifier == identifier }.count
+        identifier: identifier, identifierCount: count, lookalikeCount: lookalikes,
+        elementNumber: element.flatMap { nodeIndex(of: $0, in: after) }.map { elementNumber(at: $0, in: after) } ?? 0,
+        treeUnread: before.isEmpty || after.isEmpty ? true : nil
     )
 }
 
 /// Turns XCTest's audit issues into report issues.
 @MainActor
 enum AuditRecorder {
-    static func issue(_ issue: XCUIAccessibilityAuditIssue, in infos: [ElementInfo]) -> Issue {
+    static func issue(_ issue: XCUIAccessibilityAuditIssue, before: [ElementInfo], after: [ElementInfo]) -> Issue {
         // snapshot() throws instead of failing the test when the element is gone
-        auditIssue(issue.auditType, message: issue.compactDescription, element: try? issue.element?.snapshot(), in: infos)
+        auditIssue(
+            issue.auditType, message: issue.compactDescription, element: try? issue.element?.snapshot(), before: before, after: after
+        )
     }
 
     /// Whether the issue's element is enabled, from its snapshot. XCTest reports a disabled SwiftUI button's contrast

@@ -100,19 +100,55 @@ private func textEntries(below node: any XCUIElementSnapshot) -> Int {
     node.children.reduce(0) { $0 + (textEntryTypes.contains($1.elementType) ? 1 : 0) + textEntries(below: $1) }
 }
 
+/// Which node of the tree `infos` is the element `element` is a snapshot of. XCUITest gives an element no key that a tree's
+/// node has too, so it is found by its type, identifier, label and frame, which an element that stands still keeps through
+/// an audit (measured on iOS 27.0, also after the Dynamic Type audit); `nil` when no node has them all, or several.
+@MainActor
+func nodeIndex(of element: any XCUIElementSnapshot, in infos: [ElementInfo]) -> Int? {
+    nodeIndex(element.elementType, identifier: element.identifier, label: element.label, frame: element.frame, in: infos)
+}
+
+private func nodeIndex(
+    _ type: XCUIElement.ElementType, identifier: String, label: String, frame: CGRect, in infos: [ElementInfo]
+) -> Int? {
+    let matches = infos.indices.filter {
+        infos[$0].elementType == type && infos[$0].identifier == identifier && infos[$0].label == label && infos[$0].frame == frame
+    }
+    return matches.count == 1 ? matches[0] : nil
+}
+
+/// The number izzy-ds prints behind the name of `infos[index]`, `button: (2)`, when it is not the first element of that
+/// name: its place among them in the tree's own order, depth first, moved on past a number that would make another
+/// element's own name. It depends on the elements of the screen and never on which of them fail.
+func elementNumber(at index: Int, in infos: [ElementInfo]) -> Int {
+    let names = infos.map(\.printedName)
+    let name = names[index]
+    var number = names[...index].filter { $0 == name }.count
+    guard number > 1 else { return 1 }
+    // the made names that are some element's own, ascending: the number moves on past each one it reaches
+    let taken = Set(names).compactMap { own -> Int? in
+        guard own.hasPrefix("\(name) ("), own.hasSuffix(")"), let n = Int(own.dropFirst(name.count + 2).dropLast()), n > 1,
+              own == "\(name) (\(n))" else { return nil }
+        return n
+    }
+    for n in taken.sorted() where n <= number { number += 1 }
+    return number
+}
+
 /// Whether the element an audit issue names lies inside a system bar. XCUITest gives an element no parent
-/// (`XCUIElement.h`, Xcode 27.0), so the element is matched to the app's snapshot tree by its type, identifier, label
-/// and frame. It fails closed: only when exactly one node matches, and that node is inside a bar, is the answer yes; no
+/// (`XCUIElement.h`, Xcode 27.0), so the element is matched to the app's snapshot tree (`nodeIndex`). It fails closed: only when exactly one node matches, and that node is inside a bar, is the answer yes; no
 /// match, or several (one may be outside a bar), counts as outside, so the issue is reported. `infos` must be the
 /// application's own tree, root first; any other answers no.
 public func isInSystemBar(
     _ type: XCUIElement.ElementType, identifier: String, label: String, frame: CGRect, in infos: [ElementInfo]
 ) -> Bool {
     guard infos.first?.elementType == .application else { return false }
-    let matches = infos.filter {
-        $0.elementType == type && $0.identifier == identifier && $0.label == label && $0.frame == frame
-    }
-    return matches.count == 1 && matches[0].inSystemBar
+    return nodeIndex(type, identifier: identifier, label: label, frame: frame, in: infos).map { infos[$0].inSystemBar } ?? false
+}
+
+extension ElementInfo {
+    /// The name an issue gives this element.
+    var printedName: String { elementName(identifier: identifier, type: elementType, label: label) }
 }
 
 /// How an element is named in an issue: its identifier, else `<type>:<label>`.

@@ -417,8 +417,8 @@ export function mentions(tokens: readonly Token[], name: string): number[] {
 }
 
 /** The statements directly inside a block: [first token index, last token index] of each, in order. */
-export function statementsOf(tokens: readonly Token[], block: Pick<Block, 'open' | 'close'>): [number, number][] {
-  const inner = tokens[block.open]!.depth + 1;
+export const statementsOf = (tokens: readonly Token[], block: Pick<Block, 'open' | 'close'>): [number, number][] => statementsAt(tokens, block, tokens[block.open]!.depth + 1);
+function statementsAt(tokens: readonly Token[], block: Pick<Block, 'open' | 'close'>, inner: number): [number, number][] {
   const out: [number, number][] = [];
   let first = -1;
   let last = -1;
@@ -461,6 +461,20 @@ export interface Declaration {
   tokens: Token[]; // the whole statement
 }
 export const declarationsIn = (tokens: Token[]): Declaration[] => callsIn(tokens, blocksNamed(tokens, 'dependencies').filter((b) => b.topLevel));
+/**
+ * Whether a declaration's own closure has a statement that calls `name` with a closure: `name { … }` or `name({ … })`,
+ * each with or without Groovy's `it.`. A closure parameter that has a name of its own is not read.
+ */
+export function closureCalls({ tokens }: Pick<Declaration, 'tokens'>, name: string): boolean {
+  const [first] = tokens;
+  // the closure after the call or its last argument: `x(…) { … }`, `x 'a', { … }`, `x('a', { … })`
+  const open = tokens.findIndex((t, i) => t.kind === 'punct' && t.text === '{' && (t.depth === first!.depth || (t.depth === first!.depth + 1 && tokens[1]?.text === '(' && tokens[i - 1]?.text === ',')));
+  if (open < 0) return false;
+  return statementsOf(tokens, { open, close: closeOf(tokens, open) }).some(([first]) => {
+    const a = tokens[first]!.text === 'it' && tokens[first + 1]?.text === '.' ? first + 2 : first;
+    return tokens[a]?.kind === 'ident' && tokens[a]!.text === name && (tokens[a + 1]?.text === '{' || (tokens[a + 1]?.text === '(' && tokens[a + 2]?.text === '{'));
+  });
+}
 /** The same of the `constraints { }` blocks inside it, which declare no dependency but may raise or pin one's version. */
 export function constraintsIn(tokens: Token[]): Declaration[] {
   const outer = blocksNamed(tokens, 'dependencies').filter((b) => b.topLevel);
@@ -481,6 +495,111 @@ function callsIn(tokens: Token[], blocks: Block[]): Declaration[] {
       }
       if (typeof on === 'string') out.push({ on, args, line: head.line, tokens: tokens.slice(a, b + 1) });
     }
+  }
+  return out;
+}
+
+/** The top-level statements of a script: [first token index, last token index] of each, in order. */
+export const topStatements = (tokens: readonly Token[]): [number, number][] => statementsAt(tokens, { open: -1, close: tokens.length }, 0);
+
+const configurationsBlocks = (tokens: readonly Token[]): Block[] => blocksNamed(tokens, 'configurations').filter((b) => b.topLevel);
+const DECLARES = new Set(['val', 'var', 'def']);
+
+/**
+ * What the file binds the name `x` to: `same`, where its one binding is a top-level statement (or one directly in the
+ * `configurations { }` block) that makes it the configuration of that very name (`val x by configurations.creating`,
+ * `val x = configurations.create("x")`); `other` for any other binding, or more than one; null where nothing binds it.
+ */
+export function bindingOf(tokens: readonly Token[], x: string): 'same' | 'other' | null {
+  const at = mentions(tokens, x).filter((k) => {
+    if (tokens[k - 1]?.text === '.') return false;
+    const next = tokens[k + 1]?.text;
+    return isWord(tokens, k - 1, DECLARES) || next === 'by' || (next === '=' && tokens[k + 2]?.text !== '=');
+  });
+  if (at.length === 0) return null;
+  const k = at[0]!;
+  const block = configurationsBlocks(tokens).find((b) => k > b.open && k < b.close);
+  if (at.length > 1 || !isWord(tokens, k - 1, DECLARES) || !startsStatement(tokens, k - 1) || tokens[k]!.depth !== (block === undefined ? 0 : 1)) return 'other';
+  let j = k + 1;
+  if (tokens[j]?.text === ':') while (j < tokens.length && !['by', '='].includes(tokens[j]!.text) && !startsStatement(tokens, j)) j++; // a type
+  const how = tokens[j++]?.text;
+  if (tokens[j]?.text === 'project' && tokens[j + 1]?.text === '.') j += 2;
+  if (tokens[j]?.text === 'configurations' && tokens[j + 1]?.text === '.') j += 2;
+  else if (block === undefined) return 'other';
+  const call = tokens[j]?.text ?? '';
+  let last = j;
+  if (how === '=' && /^(create|register|maybeCreate|getByName|named)$/.test(call) && tokens[j + 1]?.text === '(' && tokens[j + 2]?.value === x && tokens[j + 3]?.text === ')') {
+    last = j + 3;
+    // a provider's `.get()` is the configuration it provides; any other call after it may make another one
+    if (/^(register|named)$/.test(call) && tokens.slice(j + 4, j + 8).map((t) => t.text).join('') === '.get()') last = j + 7;
+  } else if (how !== 'by' || !/^(creating|registering|getting)$/.test(call)) return 'other';
+  if (tokens[last + 1]?.text === '{') last = closeOf(tokens, last + 1);
+  return endsStatement(tokens, last) ? 'same' : 'other';
+}
+
+// The name of the configuration an expression names in one written-out step: `"ui"`, `configurations.ui`,
+// `configurations["ui"]`, `getByName("ui")`, `named("ui")`, each with or without `.get()`, or a name standing alone where
+// `alone` says it is the configuration's own; null for anything else.
+function configurationNamed(x: readonly Token[], alone: (name: string) => boolean): string | null {
+  const text = (from: number, ...want: (string | null)[]) => x.length === from + want.length && want.every((w, i) => w === null || x[from + i]!.text === w);
+  const last = x.slice(-4).map((t) => t.text).join('');
+  if (last === '.get()' && x.length > 4) return configurationNamed(x.slice(0, -4), alone);
+  if (x[0]?.text === 'project' && x[1]?.text === '.' && x[2]?.text === 'configurations') return configurationNamed(x.slice(2), alone);
+  const literal = (t: Token | undefined) => (t?.kind === 'string' ? (t.value ?? null) : null);
+  let at = 0;
+  if (x[0]?.text === 'configurations') {
+    if (text(1, '[', null, ']')) return literal(x[2]);
+    if (x[1]?.text !== '.') return null;
+    at = 2;
+  }
+  if (x.length === at + 1) return x[at]!.kind !== 'ident' ? literal(x[at]) : at > 0 || alone(x[at]!.text) ? x[at]!.text : null;
+  return text(at, 'getByName', '(', null, ')') || text(at, 'named', '(', null, ')') ? literal(x[at + 2]) : null;
+}
+
+/**
+ * What the build file itself says one configuration extends: every `extendsFrom` that is a statement of the file, or of its
+ * `configurations { }` block, on a configuration named there, or directly in that configuration's own block. One under a
+ * condition, in another project's block or on a computed name is not one, and nothing is where the build file replaces
+ * such a list (`setExtendsFrom`, `extendsFrom =`). A name standing alone is followed where the file binds it to the
+ * configuration of that name, or where nothing binds it and the `configurations { }` block has it: declared there (`ui`,
+ * as Groovy makes one), or as the configuration a statement of that block is about.
+ */
+export function extensionsIn(tokens: Token[]): { of: string; from: string }[] {
+  if (mentions(tokens, 'setExtendsFrom').length > 0 || mentions(tokens, 'extendsFrom').some((k) => tokens[k + 1]?.text === '=')) return [];
+  const out: { of: string; from: string }[] = [];
+  const blocks = configurationsBlocks(tokens);
+  const declared = new Set(blocks.flatMap((b) => statementsOf(tokens, b)).filter(([a, b]) => tokens[a]!.kind === 'ident' && (a === b || (tokens[a + 1]!.text === '{' && closeOf(tokens, a + 1) === b))).map(([a]) => tokens[a]!.text));
+  const isParent = (name: string) => (bindingOf(tokens, name) ?? (declared.has(name) ? 'same' : 'other')) === 'same';
+  // the arguments of the `extendsFrom` at `k`, whose statement ends at `b`
+  const add = (of: string, k: number, b: number) => {
+    const inParens = tokens[k + 1]?.text === '(';
+    if (inParens && closeOf(tokens, k + 1) !== b) return;
+    for (const x of argumentsOf(inParens ? tokens.slice(k + 2, b) : tokens.slice(k + 1, b + 1))) {
+      const from = configurationNamed(x, isParent);
+      if (from !== null) out.push({ of, from });
+    }
+  };
+  const statements = [topStatements(tokens), ...blocks.map((b) => statementsOf(tokens, b))].flat();
+  for (const [a, b] of statements) {
+    const isReceiver = (name: string) => (bindingOf(tokens, name) ?? (tokens[a]!.depth > 0 ? 'same' : 'other')) === 'same';
+    const outer = (want: (t: Token, k: number) => boolean) => {
+      for (let k = a; k <= b; k++) if (tokens[k]!.depth === tokens[a]!.depth && want(tokens[k]!, k)) return k;
+      return -1;
+    };
+    const call = outer((t, k) => t.kind === 'ident' && t.text === 'extendsFrom' && tokens[k - 1]?.text === '.');
+    if (call > a) {
+      const of = configurationNamed(tokens.slice(a, call - 1), isReceiver);
+      if (of !== null) add(of, call, b);
+      continue;
+    }
+    const open = outer((t) => t.kind === 'punct' && t.text === '{');
+    if (open <= a || closeOf(tokens, open) !== b) continue;
+    // `val implementation by configurations.getting { … }`, or the configuration's own name before its block
+    const head = tokens.slice(a, open);
+    const words = head.map((t) => t.text).join(' ');
+    const of = /^val \S+ by configurations \. (getting|creating)$/.test(words) ? head[1]!.text : configurationNamed(words.endsWith(' . configure') ? head.slice(0, -2) : head, isReceiver);
+    if (of === null) continue;
+    for (const [c, d] of statementsOf(tokens, { open, close: b })) if (tokens[c]!.kind === 'ident' && tokens[c]!.text === 'extendsFrom') add(of, c, d);
   }
   return out;
 }

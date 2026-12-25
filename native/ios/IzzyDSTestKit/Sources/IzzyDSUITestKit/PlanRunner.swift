@@ -78,13 +78,13 @@ public enum IzzyDSPlanRunner {
             }
         } tree: {
             (try? app.snapshot()).map(elementInfos) ?? []
-        } judge: { (issue: XCUIAccessibilityAuditIssue, infos: [ElementInfo]) in
+        } judge: { (issue: XCUIAccessibilityAuditIssue, before: [ElementInfo], after: [ElementInfo]) in
             // An issue's element still resolves after its audit call has returned (measured on iOS 27.0).
             reportsAuditIssue(
                 issue.auditType, elementEnabled: AuditRecorder.isEnabled(issue.element),
                 elementType: AuditRecorder.elementType(issue.element),
-                elementInSystemBar: AuditRecorder.isInSystemBar(issue.element, in: infos)
-            ) ? AuditRecorder.issue(issue, in: infos) : nil
+                elementInSystemBar: AuditRecorder.isInSystemBar(issue.element, in: after)
+            ) ? AuditRecorder.issue(issue, before: before, after: after) : nil
         }
         issues += audit.issues
         if let failure = audit.failure { return failed(failure, issues, audits: audit.audits) }

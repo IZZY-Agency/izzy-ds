@@ -130,8 +130,8 @@ export async function checkCommand(opts: CheckCliOptions, io: CommandIO, extras:
     if (opts.accept !== undefined) {
       // a refusal is printed only: printedCli's form for the reader's folder, worked out only when one names it
       const printed = async () => printedCli(root, (await loadConfig(root)).packageDir, undefined, io.root);
-      const entry = await acceptFinding(root, opts.accept, opts.reason!, io.today(), printed);
-      io.out(line(`baseline: accepted ${shortId(entry.id)} ${entry.identity.rule}`));
+      const { entry, note } = await acceptFinding(root, opts.accept, opts.reason!, io.today(), printed);
+      io.out(line(`baseline: accepted ${shortId(entry.id)} ${entry.identity.rule}${note === undefined ? '' : `; ${note}`}`));
       return 0;
     }
     const scope = await scopeOf(opts, io, root);

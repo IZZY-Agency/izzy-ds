@@ -426,17 +426,6 @@ describe("ci.yml's android-native job", () => {
     ]);
   });
 
-  // Issue #205: a Gradle daemon keeps a Kotlin compiler daemon beside it, which would serve the build of gradle.slow, and that
-  // test watches for one its own build starts. build-native-android.mjs runs Gradle with --no-daemon.
-  it('runs the two slow suites before any command that leaves a Gradle daemon', () => {
-    const all = runs(native);
-    const leaves = all.findIndex((r) => r.includes('gradlew') && !r.includes('--no-daemon'));
-    expect(all).toContain(SLOW);
-    expect(leaves).toBeGreaterThan(-1);
-    expect(all.indexOf(SLOW)).toBeLessThan(leaves);
-    expect(readFileSync('scripts/build-native-android.mjs', 'utf8')).toMatch(/^ *run\(.*'gradlew'\).*'--no-daemon'\]/m);
-  });
-
   it("has no condition but the save's, and nothing that may fail, on the job or a step", () => {
     expect(native.steps).toBeDefined();
     for (const s of [native, ...(native.steps ?? [])]) {

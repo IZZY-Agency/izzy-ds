@@ -27,7 +27,7 @@ import { androidDistDir, androidOptionsFrom } from './options.js';
 import { kitFiles, renderKitCatalog } from './kit-catalog.js';
 import { AndroidInstallError, ProjectFiles, refuseLinks } from './install-io.js';
 import { lexOrRefuse, namespaceOf, planModule, planSettings, type Planned } from './install-gradle.js';
-import { buildFileIn, findRoot, kitMentionProblem, KIT_DIR_REL, KNOWN_PLUGIN, libsUnreadable, moduleCandidates, ROBORAZZI_ID, ROOT_MEANS, roborazziUnderModule, scanProject, scanTokens, SETTINGS_NAMES, settingsIn, settingsMembership, VARIANT_SHAPERS, versionProblems, type Request } from './install-project.js';
+import { buildFileIn, findRoot, gradleText, kitMentionProblem, KIT_DIR_REL, KNOWN_PLUGIN, libsUnreadable, moduleCandidates, ROBORAZZI_ID, ROOT_MEANS, roborazziUnderModule, scanProject, scanTokens, SETTINGS_NAMES, settingsIn, settingsMembership, VARIANT_SHAPERS, versionProblems, type Request } from './install-project.js';
 import { blocksNamed, dialectOf, lexGradle, mentions } from './gradle-script.js';
 import { XMLValidator } from 'fast-xml-parser';
 import { ANDROID_NS, lineOf, nsAttr, scopeOf, TOOLS_NS, type Scope } from './manifest-xml.js';
@@ -219,7 +219,7 @@ const ctxPlannedSources = (files: ProjectFiles, moduleDir: string, sourceSets: r
 async function holdsApp(files: ProjectFiles, dir: string): Promise<boolean> {
   try {
     const settings = await settingsIn(files, dir);
-    const text = settings === null ? null : await files.text(settings);
+    const text = settings === null ? null : await gradleText(files, settings);
     if (settings === null || text === null) return false;
     const tokens = lexOrRefuse(settings, text, 'none');
     const membership = settingsMembership(settings, tokens, dir);
@@ -257,7 +257,7 @@ export async function androidInstallSteps(ctx: InstallContext, kitDir = path.joi
     for (const name of SETTINGS_NAMES) await refuseLinks(root, join(gradleRoot, name));
     throw new AndroidInstallError(gradleRoot, (d) => `${gradleRoot} has no settings.gradle(.kts), so it is not a Gradle root. Set platforms.android.options.gradleRoot${inConfig(d)} to the folder that holds it.`, yours('gradleRoot', 'folder', ROOT_MEANS));
   }
-  const settingsText = (await files.text(settingsFile))!;
+  const settingsText = (await gradleText(files, settingsFile))!;
   // the Gradle command the `next` lines print: the root's wrapper when it has one, else an installed Gradle
   const rootEntries = await files.list(gradleRoot);
   const gradleCmd = rootEntries.some((e) => !e.dir && e.name === 'gradlew') ? './gradlew' : 'gradle';
@@ -268,7 +268,11 @@ export async function androidInstallSteps(ctx: InstallContext, kitDir = path.joi
   const libsWhy = libsUnreadable(settingsFile, settingsTokens);
   const scan = await scanProject(files, gradleRoot, libsWhy === null);
   const scanned = scan.files;
-  const libsNote = libsWhy === null ? '' : ` (${libsWhy}, so izzy-ds does not read gradle/libs.versions.toml)`;
+  // a renamed accessor leaves the default catalog the one Gradle builds: what izzy-ds lacks is the other name
+  const libsNote =
+    libsWhy === null ? ''
+    : mentions(settingsTokens, 'defaultLibrariesExtensionName').length > 0 ? ` (${libsWhy}: izzy-ds reads gradle/libs.versions.toml, but does not resolve aliases written with another accessor than libs)`
+    : ` (${libsWhy}, so izzy-ds does not read gradle/libs.versions.toml)`;
   // review codex-1 #2: the module a retry names is an app module izzy-ds identified (the first, where it found several),
   // else the developer's to choose, never ":app" or the first include whatever it is
   const includes = membership.modules === null ? [] : [...membership.modules.keys()];
@@ -340,7 +344,7 @@ export async function androidInstallSteps(ctx: InstallContext, kitDir = path.joi
     throw new AndroidInstallError(moduleDir, `${moduleDir} holds ${listed.length === 0 ? 'no build.gradle(.kts)' : 'both build.gradle and build.gradle.kts'}, so izzy-ds cannot tell which file Gradle reads for ${module}. Set platforms.android.options.module to the app module, and keep one build file in it.`, appModule());
   }
   const moduleFile = join(moduleDir, listed[0]!);
-  const moduleText = (await files.text(moduleFile))!;
+  const moduleText = scanned.find((f) => f.rel === moduleFile)?.text ?? (await gradleText(files, moduleFile))!; // the scan leaves some folders out
   const dialect = dialectOf(moduleFile);
   const pluginLine = dialect === 'kotlin' ? `id("agency.izzy.ds.android")` : `id 'agency.izzy.ds.android'`;
   const moduleTokens = lexOrRefuse(moduleFile, moduleText, `in ${moduleFile}, add \`${pluginLine}\` to the plugins block, an \`izzyDs { }\` block and an \`androidTestImplementation(platform(<your Compose BOM>))\` line.`);

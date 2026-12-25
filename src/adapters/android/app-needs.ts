@@ -14,9 +14,9 @@ import { androidOptionsFrom } from './options.js';
 import { COMPOSE_NEED, composeNotes, type SaidBy } from './compose-min.js';
 import { accessorOf, moduleOf, parseCatalog, versionOf, type Catalog, type CatalogEntry } from './install-catalog.js';
 import { composeBoms, coordsOf } from './install-gradle.js';
-import { AndroidInstallError, ProjectFiles, refuseLinks } from './install-io.js';
-import { KIT_ID, KNOWN_PLUGIN, libsUnreadable, scanTokens, SETTINGS_NAMES, settingsMembership, type CatalogRef } from './install-project.js';
-import { declarationsIn, dialectOf, GradleScriptError, lexGradle, mentions, type Token } from './gradle-script.js';
+import { AndroidInstallError, ProjectFiles, refuseLinks, whyUnread } from './install-io.js';
+import { applyFalseAfter, KIT_ID, KNOWN_PLUGIN, libsUnreadable, scanTokens, SETTINGS_NAMES, settingsMembership, type CatalogRef } from './install-project.js';
+import { bindingOf, blocksNamed, closeOf, closureCalls, declarationsIn, dialectOf, endsStatement, extensionsIn, GradleScriptError, lexGradle, mentions, startsStatement, statementsOf, topStatements, type Token } from './gradle-script.js';
 import { isRepoPath } from '../../core/safe-fs.js';
 import { ANDROID_NS, lineOf, nsAttr, scopeOf, TOOLS_NS } from './manifest-xml.js';
 import { childrenOf, RES_PARSER, startOf, tagOf, type XmlNode } from './res-xml.js';
@@ -39,13 +39,6 @@ const join = (a: string, b: string) => (a === '.' || a === '' ? b : `${a}/${b}`)
 const problem = (message: string): SetupNote => ({ status: 'problem', message });
 const info = (message: string): SetupNote => ({ status: 'info', message });
 const isIdent = (t: Token | undefined, ...names: string[]): boolean => t?.kind === 'ident' && names.includes(t.text);
-
-// Why a file could not be read, with no path of this machine in it.
-function whyUnread(files: ProjectFiles, err: unknown): string {
-  if (err instanceof AndroidInstallError) return err.message.split(': ')[0]!;
-  const { code } = err as NodeJS.ErrnoException;
-  return typeof code === 'string' ? code : (err instanceof Error ? err.message : String(err)).replaceAll(`${files.root}/`, '');
-}
 
 // ---------------------------------------------------------------------------------------------------------------------
 // right-to-left
@@ -136,6 +129,19 @@ async function unmodelled(files: ProjectFiles, { module, gradleRoot, moduleFile,
   return null;
 }
 
+// Where `name` stands in a variant's name as whole words of its camel case ('staging' and 'stagingDebug' in
+// 'freeStagingDebug', not 'stag'), or null. A digit goes on with its word and a run of capitals is one ('prod2', 'US' in
+// 'prod2PaidUSDebug'). The first part of a variant's name is written as it is; the others start with a capital.
+function wordsOf(variant: string, name: string): { from: number; to: number } | null {
+  const starts = [...variant.matchAll(/^.|(?<=[a-z0-9])[A-Z]|(?<=[A-Z])[A-Z](?=[a-z])/g)].map((m) => m.index);
+  for (const from of starts) {
+    const to = from + name.length;
+    if (to !== variant.length && !starts.includes(to)) continue;
+    if (variant.slice(from, to) === (from === 0 ? name : `${name[0]!.toUpperCase()}${name.slice(1)}`)) return { from, to };
+  }
+  return null;
+}
+
 /**
  * The note on `android:supportsRtl`, or null when the module's manifests set it to true. Every manifest of the variant is
  * read before any decides, ranked as the manifest merger ranks them (developer.android.com, "Manage manifest files"):
@@ -161,29 +167,45 @@ export async function rtlNote(files: ProjectFiles, app: AppModule): Promise<Setu
   // the options take any text here, and paths are made of it below
   if (!/^[A-Za-z_][A-Za-z0-9_-]*$/.test(variant)) return unsure(`platforms.android.options.variant ${JSON.stringify(variant)} is not a variant's name`);
 
-  // a variant of several flavours ('freeStagingDebug'): its name does not tell its flavours, so a folder whose name is in
-  // it may be one, ranked between the build type's and the main one in an order only the build file gives
+  // a variant of several flavours ('freeStagingDebug'): its name does not tell how it is made up, so a folder named by whole
+  // words of it may be one of its source sets: a build type where the name ends, else a flavour
   const certain = [...new Set(flavors === '' ? [variant, 'main'] : [variant, 'debug', flavors, 'main'])];
   const src = join(moduleDir, 'src');
-  let maybe: string[] = [];
+  let maybe: { name: string; from: number; to: number }[] = [];
+  let unlisted: string | null = null;
   if (/[A-Z]/.test(flavors)) {
     try {
       await refuseLinks(files.root, src); // a listing follows a link, so it is refused before it
     } catch (err) {
       return unsure(`the folders of ${src} could not be read (${whyUnread(files, err)})`);
     }
-    maybe = (await files.list(src)).filter((e) => e.dir && !certain.includes(e.name) && flavors.toLowerCase().includes(e.name.toLowerCase())).map((e) => e.name);
+    // a link is kept: reading its manifest below refuses it, so it is a doubt and never followed (issue #209)
+    try {
+      maybe = (await files.entries(src)).flatMap((e) => {
+        const at = e.kind === 'file' || certain.includes(e.name) ? null : wordsOf(variant, e.name);
+        return at === null ? [] : [{ name: e.name, ...at }];
+      });
+      maybe.sort((a, b) => a.from - b.from || b.to - a.to); // the first flavour of the name ranks highest
+    } catch (err) {
+      unlisted = `the folders of ${src} could not be listed (${whyUnread(files, err)}), and one of them may be a source set of ${variant}`;
+    }
   }
+  const isType = (m: { to: number }) => m.to === variant.length;
+  const types = maybe.filter(isType).map((m) => m.name);
+  const single = maybe.filter((m) => !isType(m)).map((m) => m.name);
+  const ranked = [variant, ...types, ...certain.slice(1, -1), ...single, 'main']; // highest first, as the merger ranks them
   const literal = (d: Declared) => (/^(true|True|TRUE)$/.test(d.value) ? true : /^(false|False|FALSE)$/.test(d.value) ? false : null);
-  const said: (Declared & { certain: boolean })[] = []; // highest rank first
-  const doubts: string[] = [];
-  for (const set of [...certain.slice(0, -1), ...maybe, 'main']) {
+  const said: (Declared & { certain: boolean; rank: number })[] = []; // highest rank first
+  const doubts: { rank: number; why: string; unread: boolean }[] = [];
+  // which folders there are is unknown, so is which manifest decides: no rank of the ones read by name is above this
+  if (unlisted !== null) doubts.push({ rank: -1, why: unlisted, unread: true });
+  for (const [rank, set] of ranked.entries()) {
     const file = manifestOf(set);
     let text: string | null;
     try {
       text = await files.text(file);
     } catch (err) {
-      doubts.push(`${file} could not be read (${whyUnread(files, err)})`);
+      doubts.push({ rank, why: `${file}${certain.includes(set) ? '' : `, which may be a source set of ${variant},`} could not be read (${whyUnread(files, err)})`, unread: true });
       continue;
     }
     if (text === null) continue;
@@ -194,17 +216,20 @@ export async function rtlNote(files: ProjectFiles, app: AppModule): Promise<Setu
     } catch (err) {
       if (!(err instanceof AndroidInstallError)) throw err;
       if (set === 'main') inMain = true;
-      doubts.push(err.message.split('. ')[0]!); // two names for one attribute, which XML does not allow (nsAttr)
+      doubts.push({ rank, why: err.message.split('. ')[0]!, unread: false }); // two names for one attribute, which XML does not allow (nsAttr)
       continue;
     }
     if (set === 'main') {
       insert = says.insert;
       inMain = says.declared !== null && literal(says.declared) === true;
     }
-    if (says.unsure !== null) doubts.push(says.unsure);
-    if (says.declared !== null) said.push({ ...says.declared, certain: !maybe.includes(set) });
+    if (says.unsure !== null) doubts.push({ rank, why: says.unsure, unread: false });
+    if (says.declared !== null) said.push({ ...says.declared, certain: certain.includes(set), rank });
   }
-  if (doubts.length > 0) return unsure(doubts.join('; '));
+  // what ranks below a manifest that decides can only agree with it, or fail the build: it is no doubt
+  const decides = said.find((d) => d.certain && literal(d) !== null)?.rank ?? Infinity;
+  const open = doubts.filter((d) => d.rank <= decides).sort((a, b) => a.rank - b.rank);
+  if (open.length > 0) return unsure(open.map((d) => d.why).join('; '), inMain || open.some((d) => d.unread));
   const moved = [...mentions(moduleTokens, 'manifest'), ...mentions(moduleTokens, 'setRoot')].sort((a, b) => a - b)[0];
   if (moved !== undefined) return unsure(`${moduleFile}, line ${moduleTokens[moved]!.line} sets where a manifest is, which izzy-ds does not follow`);
   if (read.length === 0) return unsure(`izzy-ds looked for the module's own manifest at ${main}, and there is none`);
@@ -212,8 +237,8 @@ export async function rtlNote(files: ProjectFiles, app: AppModule): Promise<Setu
   const sets = (d: Declared) => `${d.file}, line ${d.line} sets ${d.name}="${d.value}"`;
   const top = said[0];
   if (top === undefined) return unsure(`no manifest izzy-ds read for ${variant} (${read.join(', ')}) sets ${insert.split(' ').at(-1)!.split('=')[0]}, and a library's manifest, which only a build merges in, may`);
-  const open = said.find((d) => literal(d) === null);
-  if (open !== undefined) return unsure(`${sets(open)}, whose value only a build resolves`);
+  const unresolved = said.find((d) => literal(d) === null);
+  if (unresolved !== undefined) return unsure(`${sets(unresolved)}, whose value only a build resolves`);
   if (said.some((d) => literal(d) !== literal(top))) {
     if (top.certain && top.replaces && literal(top) === true) return null;
     const each = read.map((file) => said.filter((d) => d.file === file).map(sets)[0] ?? `${file} does not set it`);
@@ -227,6 +252,73 @@ export async function rtlNote(files: ProjectFiles, app: AppModule): Promise<Setu
   return problem(
     `${deciding.file}, line ${deciding.line}: its <application> sets ${deciding.name}="${deciding.value}", so Android never mirrors this app's layout, and every right-to-left configuration of the rendered checks would show it left to right. ` +
       `Write \`${deciding.name}="true"\` there.`,
+  );
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// the kit's plugin
+
+// Where the module applies the kit: `sure` for a request in its plugins block, by the id or by an alias the catalog
+// resolves, or a top-level statement that applies the id written out (`pluginManager.apply("…")`, `plugins.apply("…")`,
+// `apply(plugin = "…")`, `apply { plugin("…") }`); else the line of such a call anywhere else, which may never run, or
+// whose argument only begins with the id.
+function kitApplied(file: string, tokens: Token[], libs: CatalogRef | null): { sure: boolean; elsewhere: number | null } {
+  if (scanTokens(file, tokens, libs).kit.some(({ k }) => inPlugins(tokens, k) && !applyFalseAfter(tokens, k))) return { sure: true, elsewhere: null };
+  const own = (k: number) => (tokens[k - 1]?.text !== '.' ? k : isIdent(tokens[k - 2], 'project') && tokens[k - 3]?.text !== '.' ? k - 2 : null); // `x` or `project.x`: another project's is not ours
+  const tops = topStatements(tokens);
+  let elsewhere: number | null = null;
+  for (const [id, t] of tokens.entries()) {
+    if (t.kind !== 'string' || t.value !== KIT_ID) continue;
+    const paren = tokens[id - 1]?.text === '(';
+    const named = isIdent(tokens[id - 2], 'plugin') && ['=', ':'].includes(tokens[id - 1]!.text); // apply(plugin = "…")
+    const callee = named ? id - 2 : paren ? id - 2 : id - 1;
+    let start: number | null = null; // the first token of the whole call
+    let direct = true;
+    if (named) {
+      let apply = callee - 1;
+      while (apply > 0 && !isIdent(tokens[apply], 'apply') && !startsStatement(tokens, apply)) apply--; // past its other arguments
+      if (isIdent(tokens[apply], 'apply')) start = own(apply);
+    } else if (isIdent(tokens[callee], 'apply') && tokens[callee - 1]?.text === '.' && isIdent(tokens[callee - 2], 'pluginManager', 'plugins')) start = own(callee - 2);
+    else if (isIdent(tokens[callee], 'plugin') && tokens[callee - 1]?.text !== '.') {
+      const top = tops.find(([a, b]) => a < callee && callee < b);
+      const apply = top === undefined ? -1 : tokens.findIndex((x, k) => k >= top[0] && isIdent(x, 'apply'));
+      const block = tokens[apply + 1]?.text === '{';
+      start = block ? own(apply) : callee;
+      direct = block && statementsOf(tokens, { open: apply + 1, close: closeOf(tokens, apply + 1) }).some(([a]) => a === callee);
+    }
+    if (start === null) continue;
+    const whole = [')', ','].includes(tokens[id + 1]?.text ?? '') || endsStatement(tokens, id); // nothing is made of the id
+    if (whole && direct && tops.some(([a]) => a === start)) return { sure: true, elsewhere: null };
+    elsewhere ??= t.line;
+  }
+  return { sure: false, elsewhere };
+}
+const inPlugins = (tokens: Token[], k: number): boolean => blocksNamed(tokens, 'plugins').some((b) => b.topLevel && k > b.open && k < b.close);
+
+/**
+ * The note on the kit's plugin, where the module is not sure to apply it and may: it does so where izzy-ds does not
+ * follow it, or its plugins block has aliases that could not be resolved.
+ * The two notes below are then not made, and this one says so.
+ */
+function kitNote({ module, moduleFile, moduleTokens, libs, libsUnread, wired }: AppModule): SetupNote | null {
+  if (wired) return null;
+  const why: string[] = [];
+  const { elsewhere } = kitApplied(moduleFile, moduleTokens, libs);
+  if (elsewhere !== null) why.push(`${moduleFile}, line ${elsewhere} applies it in a way izzy-ds does not follow (outside the plugins block, only a top-level statement with the id written out is sure to apply it)`);
+  const open = scanTokens(moduleFile, moduleTokens, libs).unresolved.filter((u) => !u.applyFalse && inPlugins(moduleTokens, u.k));
+  for (const catalog of new Set(open.map((u) => u.expr.split('.')[0]!))) {
+    const of = open.filter((u) => u.expr.split('.')[0] === catalog);
+    const reason =
+      catalog !== 'libs' && /^\w+$/.test(catalog) ? `of the version catalog ${catalog}, and izzy-ds reads only the default one, by the name libs`
+      : catalog === 'libs' && libsUnread !== null ? `and ${libsUnread}`
+      : 'which izzy-ds cannot resolve';
+    why.push(`${moduleFile} applies ${of.map((u) => `${u.expr} (line ${u.line})`).join(', ')}, ${reason}`);
+  }
+  if (why.length === 0) return null;
+  const line = dialectOf(moduleFile) === 'groovy' ? `id '${KIT_ID}'` : `id("${KIT_ID}")`;
+  return info(
+    `could not tell whether ${module} applies the kit's plugin (${KIT_ID}), so izzy-ds did not check it for Material 3 (${M3}) or for the Compose the kit needs (${COMPOSE_NEED}): ` +
+      `${why.join('; ')}. If it does, apply it by \`${line}\` in the plugins block, as the install does, and run doctor again.`,
   );
 }
 
@@ -263,16 +355,22 @@ function hasM3ByName(args: Token[][]): Has {
   return args.every((x) => ['group', 'name', 'version'].includes(key(x) ?? '')) ? 'library' : 'artifact';
 }
 
-/** Where the module's own dependencies block names Material 3: on implementation or api, or elsewhere, in words. */
+/**
+ * Where the module's own dependencies block names Material 3: on implementation or api, or on a configuration the build file
+ * itself says one of them extends (one step), or elsewhere, in words.
+ */
 function m3In({ moduleTokens, libs }: AppModule): { direct: boolean; elsewhere: string[] } {
   let direct = false;
   const elsewhere: string[] = [];
-  for (const { on, args, line, tokens } of declarationsIn(moduleTokens)) {
-    if (TESTS.test(on)) continue;
+  const reaches = new Set(extensionsIn(moduleTokens).filter((e) => e.of === 'implementation' || e.of === 'api').map((e) => e.from));
+  for (const declaration of declarationsIn(moduleTokens)) {
+    const { on, args, line, tokens } = declaration;
+    const reached = on === 'implementation' || on === 'api' || (reaches.has(on) && (tokens[0]!.text !== on || bindingOf(moduleTokens, on) !== 'other')); // a variable may be another one
+    if (!reached && TESTS.test(on)) continue;
     const found = [hasM3ByName(args), ...args.map((x) => hasM3(x, libs?.catalog ?? null))].filter((h) => h !== null);
     if (found.length === 0) continue;
-    if (!found.includes('library') || tokens.some((t, i) => isIdent(t, 'artifact') && tokens[i + 1]?.text === '{')) elsewhere.push(`line ${line} asks for one artifact of it, which may not be the library`);
-    else if (on === 'implementation' || on === 'api') direct = true;
+    if (!found.includes('library') || closureCalls(declaration, 'artifact')) elsewhere.push(`line ${line} asks for one artifact of it, which may not be the library`);
+    else if (reached) direct = true;
     else elsewhere.push(`it is on ${on} (line ${line})`);
   }
   return { direct, elsewhere };
@@ -314,6 +412,7 @@ export async function appNeeds(files: ProjectFiles, app: AppModule, by: SaidBy):
   const out: SetupNote[] = [];
   for (const [what, make] of [
     [`mirrors its layout right to left (android:${ATTR})`, () => rtlNote(files, app)],
+    [`applies the kit's plugin (${KIT_ID})`, () => kitNote(app)],
     [`has Material 3 (${M3})`, () => material3Note(app)],
     [`has the Compose the kit needs (${COMPOSE_NEED})`, () => composeNotes(files, app, by)],
   ] as const) {
@@ -381,7 +480,7 @@ async function moduleOfConfig(files: ProjectFiles, options: { gradleRoot: string
       libsUnread = `${libsFile} could not be read (${whyUnread(files, err)})`;
     }
   }
-  const wired = scanTokens(build.file, moduleTokens, libs).pluginIds.some((p) => p.id === KIT_ID && !p.applyFalse);
+  const wired = kitApplied(build.file, moduleTokens, libs).sure;
   return { module, gradleRoot, moduleDir, moduleFile: build.file, moduleText: build.text, moduleTokens, variant, libs, libsUnread, wired };
 }
 
