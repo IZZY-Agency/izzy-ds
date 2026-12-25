@@ -4,7 +4,9 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.Rect
+import android.graphics.Region
 import android.os.Build
 import android.util.DisplayMetrics
 import android.util.TypedValue
@@ -75,15 +77,16 @@ private fun placesOf(windows: List<View>): List<Rect> {
     return windows.indices.map { place(it, emptySet()) }
 }
 
-/**
- * Whether a window at [place] leaves nothing to use on a [screen] under it: it takes the touches there. That is what makes a
- * Dialog, Material's bottom sheet and a menu modal, and a full-screen Popup too; accessibility leaves out a window whose
- * whole area others take the touches of (AccessibilityController, Android 15). A window that is not touchable lets them all
- * through, and one that is not touch modal (FLAG_NOT_FOCUSABLE implies it) those beside it.
- */
-private fun WindowManager.LayoutParams.takesTheTouchesOf(screen: Rect, place: Rect): Boolean =
-    (flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) == 0 &&
-        ((flags and (WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)) == 0 || place.contains(screen))
+/** The part of a window that takes touches, `null` for the whole of it. No API reads back what `setTouchableRegion` was given: where it can't be read, the window is taken for one that takes none. */
+private fun touchableRegionOf(root: View): Region? {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return null // no app can set one
+    val surface = root.rootSurfaceControl ?: return null
+    return try {
+        surface.javaClass.getDeclaredField("mTouchableRegion").apply { isAccessible = true }.get(surface) as Region?
+    } catch (_: Exception) {
+        Region()
+    }
+}
 
 /** Numbers one after the other, without an object for each: a text has tens of thousands of pixels. */
 private class Ints {
@@ -101,9 +104,6 @@ private class Ints {
     fun toIntArray() = all.copyOf(size)
 }
 private inline fun IntArray.only(which: (Int) -> Boolean): IntArray = Ints().also { out -> for (n in this) if (which(n)) out += n }.toIntArray()
-/** Whether they are all the same, and there is one. */
-private inline fun IntArray.isEven(of: (Int) -> Int): Boolean = isNotEmpty() && of(this[0]).let { first -> all { of(it) == first } }
-
 /**
  * The gaps of a text, which are no ink: the pixels between two of its letters, in the columns where no letter has any. Kept as
  * ranges of a row, each in one colour of the letters, the nearest one's, and one of the background: a range begins at
@@ -150,14 +150,6 @@ private class Ink(val width: Int, var at: IntArray, var letters: IntArray, var b
             beside = beside?.let { all -> IntArray(kept.size) { all[kept[it]] } }
         }
         gaps = Gaps().also { new -> gaps.forEach { p, g -> if (which(p)) new.add(p, gaps.letters[g], gaps.behind[g]) } }
-    }
-
-    /** Whether [of] is the same for each of its pixels. */
-    inline fun isEven(of: (Int) -> Int): Boolean {
-        if (!at.isEven(of)) return false
-        val first = of(at[0])
-        gaps.forEach { p, _ -> if (of(p) != first) return false }
-        return true
     }
 
     /** Puts a colour, that may let some of them through, over each pixel. */
@@ -527,12 +519,12 @@ internal class DrawnText private constructor(
         fun run(): DrawnText {
             placesOf(windows).forEachIndexed { index, place ->
                 val params = windows[index].layoutParams as? WindowManager.LayoutParams
-                val dims = index > 0 && params != null && (params.flags and WindowManager.LayoutParams.FLAG_DIM_BEHIND) != 0 && params.dimAmount > 0f
-                val inert = params != null && params.takesTheTouchesOf(Rect(0, 0, width, height), place)
-                if (dims) {
-                    val dim = Color.argb((params!!.dimAmount * 255).toInt(), 0, 0, 0)
+                val region = touchableRegionOf(windows[index])
+                val inert = found.map { f -> index > 0 && params != null && f.changed.isNotEmpty() && f.changed.all { params.takesInputAt(it % width, it / width, place, region) } }
+                if (index > 0 && params != null && (params.flags and WindowManager.LayoutParams.FLAG_DIM_BEHIND) != 0 && params.dimAmount > 0f) {
+                    val dim = Color.argb((params.dimAmount * 255).toInt(), 0, 0, 0)
                     Canvas(picture).drawColor(dim)
-                    if (inert) found.forEach { it.dimmed = true } else found.forEach { f -> f.ink?.veil { dim } }
+                    found.forEachIndexed { i, f -> if (inert[i]) f.dimmed = true else f.ink?.veil { dim } }
                 }
                 if (found.any { !it.gone }) putOver(windows[index], place, inert)
                 window(index, place)
@@ -553,9 +545,17 @@ internal class DrawnText private constructor(
             bitmap.eraseColor(Color.TRANSPARENT)
             if (over != null) Canvas(bitmap).drawBitmap(over, -left.toFloat(), -top.toFloat(), null)
             val canvas = TextCanvas(bitmap, textAs, ids)
-            canvas.translate((place.left - left).toFloat(), (place.top - top).toFloat())
-            root.draw(canvas)
+            canvas.drawWindow(root, place.left - left, place.top - top)
             return canvas
+        }
+
+        /** Draws the window [root] with the alpha its own params give all of it, which the system applies to its surface. */
+        private fun Canvas.drawWindow(root: View, left: Int, top: Int) {
+            val alpha = ((root.layoutParams as? WindowManager.LayoutParams)?.alpha ?: 1f).coerceIn(0f, 1f)
+            if (alpha < 1f) saveLayer(null, Paint().also { it.alpha = (alpha * 255).roundToInt() }) else save()
+            translate(left.toFloat(), top.toFloat())
+            root.draw(this)
+            restore()
         }
 
         private fun window(index: Int, place: Rect) {
@@ -748,33 +748,39 @@ internal class DrawnText private constructor(
 
         /**
          * Puts a window over the texts found below it: what it covers of them is gone, and what shows through it has the colours
-         * it leaves. [inert]: it takes the touches of the screen, so that an even veil of it is a scrim.
+         * it leaves. Of a text whose input it takes ([inert]) only the letters it does not paint over are judged: the colours of
+         * the others are no longer their own, and nobody can use them there (a dialog's or a sheet's scrim).
          */
-        private fun putOver(root: View, place: Rect, inert: Boolean) {
+        private fun putOver(root: View, place: Rect, inert: List<Boolean>) {
             without.eraseColor(Color.TRANSPARENT)
-            Canvas(without).let { it.translate(place.left.toFloat(), place.top.toFloat()); root.draw(it) }
+            Canvas(without).drawWindow(root, place.left, place.top)
             val layer = Rows(without)
-            val everywhere = inert && (0 until height).all { y -> (0 until width).all { x -> Color.alpha(layer[x, y]) != 0 } }
             fun cover(at: Int) = layer[at % width, at / width]
-            for (f in found) {
-                if (f.gone) continue
+            found.forEachIndexed { i, f ->
+                if (f.gone) return@forEachIndexed
                 val before = f.changed.size
                 f.changed = f.changed.only { Color.alpha(cover(it)) != 255 }
+                val scrim = inert[i] && f.changed.isNotEmpty() && f.changed.all { Color.alpha(cover(it)) != 0 }
                 val ink = f.ink
                 if (ink == null) {
                     if (before > 0 && f.changed.isEmpty()) f.gone = true
-                    if (!f.gone && everywhere && f.changed.isEven(::cover)) f.dimmed = true
-                    continue
+                    if (scrim) f.dimmed = true
+                    return@forEachIndexed
                 }
                 ink.keep { Color.alpha(cover(it)) != 255 }
                 if (ink.isEmpty) {
                     f.gone = true
-                    continue
+                    return@forEachIndexed
                 }
-                if (f.dimmed) continue
-                // a window that veils the whole screen, and this text evenly, dims it as the window manager would (a bottom sheet's scrim)
-                if (everywhere && ink.isEven(::cover)) f.dimmed = true
-                ink.veil(::cover)
+                if (scrim) f.dimmed = true
+                if (f.dimmed) return@forEachIndexed
+                if (inert[i]) {
+                    ink.keep { Color.alpha(cover(it)) == 0 }
+                    f.changed = f.changed.only { Color.alpha(cover(it)) == 0 }
+                    if (ink.isEmpty) f.dimmed = true
+                } else {
+                    ink.veil(::cover)
+                }
             }
             for (f in found) if (f.gone) {
                 f.ink = null

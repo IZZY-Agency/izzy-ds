@@ -5,12 +5,15 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.content.res.Resources
+import android.graphics.Rect
+import android.graphics.Region
+import android.view.WindowManager
 import androidx.compose.ui.unit.LayoutDirection
 import java.util.Locale
 
 /*
  * What both engines find out about a unit in the same way: the settings it renders with, whether a pseudo-locale applied,
- * the locale ATF reads, the app's gallery and an error's text.
+ * the locale ATF reads, the app's gallery, an error's text and which window has the input at a place.
  */
 
 private const val CANARY = "izzy_ds_pseudo_canary"
@@ -90,4 +93,18 @@ internal fun describe(t: Throwable): String {
     val causes = generateSequence(t) { it.cause }.take(4).joinToString(" <- ") { "${it::class.java.name}: ${it.message}" }
     val at = t.stackTrace.take(3).joinToString(" ", prefix = " at ") { "${it.className}.${it.methodName}:${it.lineNumber}" }
     return causes + at
+}
+
+/**
+ * Whether a window with these params and this [frame] takes the input at [x], [y] of the screen from the windows under it:
+ * the touches there and the keys. That is what makes a Dialog, Material's bottom sheet and a menu modal. A window that is not
+ * focusable leaves the keys to those under it, so a control there still works; one that is not touchable takes no touch at
+ * all. Beside its frame a window takes the touches where it is touch modal, and within it where its touchable [region] is,
+ * in the window's own pixels: `null` for the whole of it, as where an app sets none (`AttachedSurfaceControl.setTouchableRegion`;
+ * Android 15 cuts it out of a touch modal window too, `WindowState.getSurfaceTouchableRegion`).
+ */
+internal fun WindowManager.LayoutParams.takesInputAt(x: Int, y: Int, frame: Rect, region: Region?): Boolean = when {
+    (flags and (WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)) != 0 -> false
+    !frame.contains(x, y) -> (flags and WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL) == 0
+    else -> region == null || region.contains(x - frame.left, y - frame.top)
 }

@@ -42,6 +42,8 @@ import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -544,8 +546,7 @@ class TextContrastTest {
         val under = measure { BasicText("Beneath", style = TextStyle(color = pale)); WholeScreen { Box(Modifier.fillMaxSize().background(scrim)) } }
         assertEquals("under a scrim the window draws itself", emptyList<MeasuredText>() to 1, under.texts to under.behindDim)
         val band = measure { BasicText("Beneath", style = TextStyle(color = Color.Black)); WholeScreen { Box(Modifier.fillMaxSize().drawBehind { drawRect(Color.White.copy(alpha = 0.5f), size = Size(size.width, 60.dp.toPx())) }) } }
-        assertEquals("a band over the text alone is no scrim", listOf("Beneath") to 0, band.texts.map { it.text } to band.behindDim)
-        assertEquals(3.95, band.texts.single().ratio, 0.1)
+        assertEquals("a band over the text alone is as good a scrim", emptyList<MeasuredText>() to 1, band.texts to band.behindDim)
     }
 
     /** The window of the Dialog this is in, with [on] set and [off] cleared of its flags. */
@@ -555,10 +556,7 @@ class TextContrastTest {
         SideEffect { window.setFlags(on, on or off) }
     }
 
-    /**
-     * Only a window that takes the touches meant for the screen leaves nothing to use under it, and only then its paint, or the
-     * dim behind it, is a scrim. A tint that lets them through is a colour over text people still use.
-     */
+    /** Only a window that takes the input meant for the screen leaves nothing to use under it: another one's paint, or the dim behind it, is a colour over text people still use. */
     @Test
     fun aWindowThatLetsTheScreenBeUsedDimsNothing() {
         val whole = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
@@ -573,10 +571,67 @@ class TextContrastTest {
         assertEquals("a dim beside a small window that lets the touches around it through", judged, under { Dialog({}) { Flags(LayoutParams.FLAG_NOT_TOUCH_MODAL); Box(Modifier.size(80.dp).background(Color.White)) } })
         assertEquals("a dialog", inert, under { Dialog({}) { Box(Modifier.size(80.dp).background(Color.White)) } })
         assertEquals("a window over the whole screen that takes the touches", inert, under { Dialog({}, whole) { Flags(LayoutParams.FLAG_NOT_TOUCH_MODAL, LayoutParams.FLAG_DIM_BEHIND); Box(Modifier.fillMaxSize().background(tint)) } })
-        assertEquals("a popup over the whole screen", inert, under { Popup(offset = with(LocalDensity.current) { IntOffset(-8.dp.roundToPx(), -8.dp.roundToPx()) }) { Box(Modifier.fillMaxSize().background(tint)) } })
+        assertEquals("a popup over the whole screen, which leaves it the keys", judged, under { Popup(offset = with(LocalDensity.current) { IntOffset(-8.dp.roundToPx(), -8.dp.roundToPx()) }) { Box(Modifier.fillMaxSize().background(tint)) } })
         // the text is judged in the colours the dim leaves: black of 0.6 over #777777 on white
         val dimmed = measure { Box(Modifier.fillMaxSize().background(Color.White)) { BasicText("Beneath", style = TextStyle(color = Color(0xFF777777))) }; Dialog({}) { Flags(untouchable); Box(Modifier.size(80.dp).background(Color.White)) } }.texts.single()
         assertEquals("#303030" to "#666666", dimmed.foreground to dimmed.background)
+    }
+
+    /** The window of the Dialog this is in, over [part] of the screen from the edge [at] on, and only what is within it takes the touches. */
+    @Composable
+    private fun Panel(part: Float, at: Int, tint: Color = Color(0x1A3355FF), region: android.graphics.Region? = null, content: @Composable () -> Unit = {}) = Dialog({}, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        val view = LocalView.current
+        val window = (view.parent as DialogWindowProvider).window
+        SideEffect { window.setFlags(LayoutParams.FLAG_NOT_TOUCH_MODAL, LayoutParams.FLAG_NOT_TOUCH_MODAL or LayoutParams.FLAG_DIM_BEHIND); window.setGravity(at) }
+        if (region != null) LaunchedEffect(Unit) { view.rootSurfaceControl!!.setTouchableRegion(region) }
+        Box(Modifier.fillMaxWidth().height((891 * part).dp).background(tint)) { content() }
+    }
+
+    /**
+     * A text is left out only where a window both takes the input at its place, the touches there and the keys, and lies over it
+     * with its paint: then its colours are no longer its own, and nobody can use it. One of the two alone leaves it judged.
+     */
+    @Test
+    fun aTextIsLeftOutWhereAWindowTakesItsInputAndItsColours() {
+        val style = TextStyle(color = Color(0xFF777777), fontSize = 16.sp)
+        fun over(above: @Composable () -> Unit) = measure {
+            Box(Modifier.fillMaxSize().background(Color.White)) { BasicText("Top", style = style); BasicText("Middle", Modifier.align(Alignment.Center), style); BasicText("Bottom", Modifier.align(Alignment.BottomStart), style) }
+            above()
+        }.let { c -> c.texts.map { it.text } to c.behindDim }
+        val all = listOf("Top", "Middle", "Bottom") to 0
+        val none = emptyList<String>() to 3
+        assertEquals("a popup that does not take the keys", all, over { Popup { Box(Modifier.fillMaxSize().background(Color(0x1A3355FF))) } })
+        assertEquals("one that does", none, over { Popup(properties = PopupProperties(focusable = true)) { Box(Modifier.fillMaxSize().background(Color(0x1A3355FF))) } })
+        assertEquals("a menu beside the texts", all, over { Popup(offset = IntOffset(0, 300), properties = PopupProperties(focusable = true)) { Box(Modifier.size(80.dp).background(Color.White)) } })
+        assertEquals("a sheet's scrim with a hole over a text", listOf("Top") to 2, over { WholeScreen { Box(Modifier.fillMaxSize().drawBehind { drawRect(Color.Black.copy(alpha = 0.3f), Offset(0f, 100.dp.toPx())) }) } })
+        assertEquals("a panel over all but a strip", listOf("Top") to 2, over { Panel(0.9f, android.view.Gravity.BOTTOM) })
+        assertEquals("two panels that leave nothing between them", none, over { Panel(0.6f, android.view.Gravity.BOTTOM); Panel(0.5f, android.view.Gravity.TOP) })
+        assertEquals("two panels with a strip between them", listOf("Middle") to 2, over { Panel(0.4f, android.view.Gravity.BOTTOM); Panel(0.4f, android.view.Gravity.TOP) })
+        val split = measure { Box { Words("Half of it in the hole"); WholeScreen { Box(Modifier.fillMaxSize().drawBehind { drawRect(Color.White.copy(alpha = 0.9f), Offset(60.dp.toPx(), 0f)) }) } } }
+        assertTrue("only the letters in the hole are judged: $split", split.texts.single().ratio > 15 && split.behindDim == 0)
+        val toolbar = android.graphics.Region(0, 0, 10_000, 200)
+        assertEquals("a panel that takes the touches of its toolbar only", listOf("Middle", "Bottom") to 1, over { Panel(1f, android.view.Gravity.TOP, region = toolbar) })
+        assertEquals("the same where it is touch modal", listOf("Middle", "Bottom") to 1, over {
+            WholeScreen { val view = LocalView.current; LaunchedEffect(Unit) { view.rootSurfaceControl!!.setTouchableRegion(toolbar) }; Box(Modifier.fillMaxSize().background(Color(0x1A3355FF))) }
+        })
+    }
+
+    /** The alpha of a window's own layout params: an opaque panel in it is a veil. */
+    @Test
+    fun aWindowsOwnAlphaLetsTheTextUnderItThrough() {
+        val c = measure {
+            Box(Modifier.fillMaxSize().background(Color.White)) { BasicText("Beneath", style = TextStyle(color = Color(0xFF777777), fontSize = 16.sp)) }
+            Dialog({}, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+                val window = (LocalView.current.parent as DialogWindowProvider).window
+                val still = LayoutParams.FLAG_NOT_TOUCHABLE or LayoutParams.FLAG_NOT_FOCUSABLE
+                SideEffect { window.setFlags(still, still or LayoutParams.FLAG_DIM_BEHIND); window.attributes = window.attributes.also { it.alpha = 0.25f } }
+                Box(Modifier.fillMaxSize().background(Color.White)) { BasicText("In it", Modifier.align(Alignment.Center), TextStyle(color = Color.Black, fontSize = 16.sp)) }
+            }
+        }
+        assertEquals("$c", listOf("Beneath", "In it"), c.texts.map { it.text })
+        // #777777 under a quarter of white is #999999, and black at a quarter over white #bfbfbf
+        assertEquals(2.85, c.texts[0].ratio, 0.05)
+        assertEquals(1.84, c.texts[1].ratio, 0.05)
     }
 
     // -- which element a text belongs to
