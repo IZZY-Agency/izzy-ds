@@ -55,7 +55,7 @@ const OFF_LINUX_WEB = 'test/adapters/web/run-rendered.slow.test.ts';
 // Tests that skip themselves by a bare skip(), how many in each file: they need what a Mac's volume does not give (names
 // kept apart, an inode used again) or a JDK, and Linux runs them.
 const BARE_SKIPS: Record<string, number> = {
-  'test/adapters/android/gradle.slow.test.ts': 2,
+  'test/adapters/android/gradle.slow.test.ts': 3,
   'test/core/safe-fs.test.ts': 2,
   'test/lifecycle/apply-round16.test.ts': 1,
   'test/lifecycle/apply-round4.test.ts': 1,
