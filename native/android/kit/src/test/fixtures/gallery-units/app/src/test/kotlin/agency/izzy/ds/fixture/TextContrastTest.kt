@@ -1104,6 +1104,10 @@ class TextContrastTest {
         assertEquals(0 to listOf("too-large"), timed("300 texts at one place") {
             AndroidView({ Drawn(it) { c -> repeat(300) { i -> c.drawText("|    |", 5f + i % 3, 3000f, paint(3000f)) } } }, large)
         })
+        val still = PopupProperties(flags = LayoutParams.FLAG_NOT_TOUCHABLE or LayoutParams.FLAG_NOT_FOCUSABLE)
+        fun tinted(windows: Int): @Composable () -> Unit = { Words("Beneath"); repeat(windows) { Popup(properties = still) { Box(large.background(Color(0x083355FF))) } } }
+        assertEquals("a few windows are measured", 1 to emptyList<String>(), timed("a text under three windows without text", tinted(3)))
+        assertEquals("each window is drawn whole, with text or without", 0 to listOf("too-large"), timed("a text under 40 windows without text", tinted(40)))
         val thin = timed("two copies, narrow and tall") {
             AndroidView({ Drawn(it) { c -> c.scale(0.02f, 40f); repeat(2) { c.drawText("| | | | |", 100f, 60f, paint(60f).apply { letterSpacing = 40f }) } } }, large)
         }

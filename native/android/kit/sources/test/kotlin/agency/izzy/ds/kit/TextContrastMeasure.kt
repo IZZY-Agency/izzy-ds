@@ -559,9 +559,15 @@ internal class DrawnText private constructor(
     private fun far(a: Int, b: Int) = max(abs(Color.red(a) - Color.red(b)), max(abs(Color.green(a) - Color.green(b)), abs(Color.blue(a) - Color.blue(b)))) > 64
 
     internal companion object {
-        /** The largest screen that is measured, and the most that all windows with text come to: eight such tablets of 3520 x 2200. */
+        /** The largest screen that is measured: a tablet of 3520 x 2200 has half of it. */
         const val MAX_PIXELS = 16_000_000L
-        const val MAX_WORK = 64_000_000L
+
+        /**
+         * The most pixels that are drawn, in all the drawings of all the windows, each counted before it is made: a window with text
+         * takes about 13 times the screen and one without 5 times. So there is room for four windows with text on the largest screen, for
+         * nine on such a tablet and for some 30 on a phone.
+         */
+        const val MAX_WORK = 1_000_000_000L
 
         /**
          * The most that is kept of all texts at a time: each pixel of a letter counts twice, as its ink and as what it changes, and
@@ -614,7 +620,7 @@ internal class DrawnText private constructor(
         private val others = mutableListOf<UnmeasuredText>()
         private val said = mutableListOf<Said>()
         private var stray = 0
-        private var work = 0L
+        private val work = Budget(DrawnText.MAX_WORK * maxPixels / DrawnText.MAX_PIXELS, "drawing its windows again takes more than ${DrawnText.MAX_WORK * maxPixels / DrawnText.MAX_PIXELS} pixels")
         private val room = Room()
 
         // The drawings, each used again for every window: at most these three and the two of a window's region live at a time.
@@ -635,6 +641,7 @@ internal class DrawnText private constructor(
                 // as the picture has it: a dim that rounds to nothing paints nothing, and leaves nothing out
                 val shade = if (index == 0 || params == null || (params.flags and WindowManager.LayoutParams.FLAG_DIM_BEHIND) == 0) 0 else (params.dimAmount * 255).toInt().coerceIn(0, 255)
                 if (shade > 0) {
+                    work.take(width.toLong() * height)
                     val dim = Color.argb(shade, 0, 0, 0)
                     Canvas(picture).drawColor(dim)
                     found.forEachIndexed { i, f -> if (inert[i]) f.dimmed = true else f.ink?.veil { dim } }
@@ -655,6 +662,7 @@ internal class DrawnText private constructor(
 
         /** Draws a window at its [place] over what is under it, on a [bitmap] that shows the screen from [left], [top] on. */
         private fun draw(root: View, place: Rect, bitmap: Bitmap, left: Int, top: Int, textAs: TextAs, over: Bitmap?, ids: Canvas? = null, only: Int? = null, marked: (Int) -> Unit = {}): TextCanvas {
+            work.take((if (over == null) 1L else 2L) * bitmap.width * bitmap.height)
             bitmap.eraseColor(Color.TRANSPARENT)
             if (over != null) Canvas(bitmap).drawBitmap(over, -left.toFloat(), -top.toFloat(), null)
             val canvas = TextCanvas(bitmap, textAs, ids, only, marked)
@@ -682,8 +690,6 @@ internal class DrawnText private constructor(
             if (found.size + runs.size > MAX_RUNS) throw TooLarge("more than $MAX_RUNS pieces of text are drawn")
             val here = runs.map { found(it, index, place, elements) }
             if (here.any { it.problem == null || it.problem !in WHERE_UNKNOWN }) {
-                work += width.toLong() * height
-                if (work > MAX_WORK * maxPixels / MAX_PIXELS) throw TooLarge("the windows with text come to $work pixels")
                 measure(root, place, here)
             }
             found += here
@@ -821,7 +827,7 @@ internal class DrawnText private constructor(
                 }
                 if (f.ink == null) room.kept.give(at.size)
             }
-            outlines(here, region, letters, ::owner)
+            outlines(here, region, letters, shown.size, ::owner)
         }
 
         /**
@@ -858,12 +864,12 @@ internal class DrawnText private constructor(
          * beside them or slides past borders little or nothing. The outline has the letters beside it in turn.
          * Where a run is drawn as another's outline, and the pixels do not bear it out, neither is measured.
          */
-        private fun outlines(here: List<Found>, region: Rect, letters: Rows, owner: (Int, Int) -> Int) {
+        private fun outlines(here: List<Found>, region: Rect, letters: Rows, alone: Int, owner: (Int, Int) -> Int) {
             val words = here.map { it.run.text }
             val same = words.groupingBy { it }.eachCount()
             /** Of each pixel at the edge of run [i] that is no letter of its own beyond it: where that is, and whose. */
             fun edges(i: Int, ink: Ink, of: (Int, Int, Int) -> Unit) {
-                room.steps.take(16L * ink.at.size)
+                room.steps.take((16L + 4 * alone) * ink.at.size) // each of the four beside it is looked for in all that were drawn alone
                 for (n in ink.at.indices) {
                     val x = ink.at[n] % width - region.left
                     val y = ink.at[n] / width - region.top
@@ -983,6 +989,7 @@ internal class DrawnText private constructor(
          * the others are no longer their own, and nobody can use them there (a dialog's or a sheet's scrim).
          */
         private fun putOver(root: View, place: Rect, inert: List<Boolean>) {
+            work.take(2L * width * height) // drawn, and read
             without.eraseColor(Color.TRANSPARENT)
             Canvas(without).drawWindow(root, place.left, place.top)
             val layer = Rows(without)
