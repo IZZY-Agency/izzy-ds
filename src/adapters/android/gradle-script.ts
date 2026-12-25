@@ -461,6 +461,14 @@ export interface Declaration {
   tokens: Token[]; // the whole statement
 }
 export const declarationsIn = (tokens: Token[]): Declaration[] => callsIn(tokens, blocksNamed(tokens, 'dependencies').filter((b) => b.topLevel));
+/** Whether a declaration's own closure has a statement that calls `name` with a closure: `name { … }` or `name({ … })`. */
+export function closureCalls({ tokens }: Declaration, name: string): boolean {
+  const [first] = tokens;
+  // the closure after the call or its last argument: `x(…) { … }`, `x 'a', { … }`, `x('a', { … })`
+  const open = tokens.findIndex((t, i) => t.kind === 'punct' && t.text === '{' && (t.depth === first!.depth || (t.depth === first!.depth + 1 && tokens[1]?.text === '(' && tokens[i - 1]?.text === ',')));
+  if (open < 0) return false;
+  return statementsOf(tokens, { open, close: closeOf(tokens, open) }).some(([a]) => tokens[a]!.kind === 'ident' && tokens[a]!.text === name && (tokens[a + 1]?.text === '{' || (tokens[a + 1]?.text === '(' && tokens[a + 2]?.text === '{')));
+}
 /** The same of the `constraints { }` blocks inside it, which declare no dependency but may raise or pin one's version. */
 export function constraintsIn(tokens: Token[]): Declaration[] {
   const outer = blocksNamed(tokens, 'dependencies').filter((b) => b.topLevel);

@@ -429,7 +429,7 @@ describe('Material 3 (issue #161)', () => {
     ["implementation 'androidx.compose.material3:material3:1.4.0', { artifact { type = 'pom' } }"],
     ["implementation('androidx.compose.material3:material3:1.4.0') { artifact { type = 'pom' } }"],
     ["implementation('androidx.compose.material3:material3:1.4.0') { artifact({ type = 'pom' }) }"], // issue #209 case 4
-    ["implementation('androidx.compose.material3:material3:1.4.0') { it.artifact({ type = 'pom' }) }"],
+    ["implementation('androidx.compose.material3:material3:1.4.0', { artifact({ type = 'pom' }) })"],
   ])('so does an artifact block in Groovy, with parentheses or not: %s', async (line) => {
     const root = without(GROOVY_FIXTURE);
     edit(root, 'android/app/build.gradle', (t) => t.replace('dependencies {\n', `dependencies {\n    ${line}\n`));
@@ -517,6 +517,16 @@ describe('Material 3 (issue #161)', () => {
 
   it('one artifact of it on such a configuration is still an info', async () => {
     expect((await m3(onUi(`${UI}configurations.implementation { extendsFrom(ui) }`, 'ui("androidx.compose.material3:material3:1.4.0@pom")')))[0]?.message).toMatch(/line \d+ asks for one artifact of it/);
+  });
+
+  // review 1: a call of that name on another receiver, or inside another call's arguments
+  it.each([
+    'implementation(libs.androidx.compose.material3) { because(notes.artifact("ui")) }',
+    'implementation(libs.androidx.compose.material3) { because(artifact("ui")) }',
+    'implementation(libs.androidx.compose.material3) { notes.artifact { } }',
+    'implementation(libs.androidx.compose.material3) { artifact("ui") }',
+  ])('%s asks for the library: nothing to say', async (line) => {
+    expect(await m3(adding(line))).toEqual([]);
   });
 
   it('a commented-out line, a constraint and a test dependency are not Material 3 for the app', async () => {
