@@ -177,9 +177,11 @@ export function judgeTextContrast(r: RenderUnitResult, u: ContrastUnit, level: C
       detail: `${at}: ${count(c.strayPixels, 'pixel')} of text lie where the kit measured no text, so no text of this unit is verified; this is a fault of the kit's measurement: report it to izzy-ds with this preview`,
     };
   }
-  const judged = c.texts.filter((t) => t.inactive || !hangsOnItsCopy(t, level));
+  const judged: MeasuredText[] = [];
+  const undecided: MeasuredText[] = [];
+  for (const t of c.texts) (t.inactive || !hangsOnItsCopy(t, level) ? judged : undecided).push(t);
   const active = judged.filter((t) => !t.inactive);
-  const notVerified = [...c.notVerified, ...c.texts.filter((t) => !judged.includes(t)).map(({ text, element, window }) => ({ text, element, window, ...OUTLINED }))];
+  const notVerified = [...c.notVerified, ...undecided.map(({ text, element, window }) => ({ text, element, window, ...OUTLINED }))];
   const advice = [notVerifiedAdvice(notVerified), behindDimAdvice(c.behindDim)].filter((a) => a !== null).join('; ');
   const findings = findingsOf(active.filter((t) => isWeak(t, level)), u, level, cli);
   return {
