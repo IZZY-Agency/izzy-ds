@@ -1,8 +1,10 @@
 package agency.izzy.ds.kit.repo
 
 import agency.izzy.ds.kit.takesInputAt
+import agency.izzy.ds.kit.touchableRegionOf
 import android.graphics.Rect
 import android.graphics.Region
+import android.os.Build
 import android.os.SystemClock
 import android.view.InputDevice
 import android.view.InputEvent
@@ -16,6 +18,8 @@ import androidx.activity.ComponentActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
@@ -34,6 +38,9 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.unit.dp
@@ -58,6 +65,8 @@ class WindowTouchesTest {
     private var above by mutableStateOf<(@Composable () -> Unit)?>(null)
     private var window: View? = null // that of the content [above]
     private val focus = FocusRequester()
+    private var middle = 0 to 0 // of the content [above], in the pixels of its window
+    private var within = 0 // the touches that reached it
     private var touches = 0
     private var keys = 0
 
@@ -73,7 +82,10 @@ class WindowTouchesTest {
     private fun Content(modifier: Modifier) {
         val view = LocalView.current
         SideEffect { window = view.rootView }
-        Box(modifier)
+        Box(
+            modifier.onGloballyPositioned { c -> middle = c.boundsInWindow().center.let { it.x.toInt() to it.y.toInt() } }
+                .pointerInput(Unit) { awaitEachGesture { awaitFirstDown(); within++ } },
+        )
     }
 
     @Composable
@@ -145,6 +157,24 @@ class WindowTouchesTest {
         return window!! to last
     }
 
+    /** Touches [x], [y] until the touch [arrives]: the system gives its input a window, and what becomes of one, only some frames after the app has it. */
+    private fun ready(case: Case, what: String, x: Int, y: Int, arrives: () -> Boolean) = compose.waitUntil("the window was not ready: ${case.name}, $what at $x, $y", 10_000) {
+        touch(x, y)
+        compose.waitForIdle()
+        onUi(arrives)
+    }
+
+    /**
+     * What the kit's own reader must say of a window that was given [region]. It reads a field of the platform's, which the
+     * platform may refuse to an app on a device: then the kit takes the window for one that takes no touch.
+     */
+    private fun readable(view: View, region: Region): Region = try {
+        view.rootSurfaceControl!!.javaClass.getDeclaredField("mTouchableRegion")
+        region
+    } catch (_: NoSuchFieldException) {
+        Region()
+    }
+
     @Test
     fun theInputReachesTheScreenWhereTheKitSaysIt() {
         compose.setContent {
@@ -161,12 +191,20 @@ class WindowTouchesTest {
             compose.waitForIdle()
             val (view, frame) = settled(case)
             val region = if (case.region) Region(0, 0, 1, 1) else null
+            // a window nobody can touch has nothing to wait for: the screen has the touches before it is there, and after
+            if (onUi { (view.layoutParams as LayoutParams).flags and LayoutParams.FLAG_NOT_TOUCHABLE } == 0) {
+                val (x, y) = onUi { frame.left + middle.first to frame.top + middle.second }
+                val before = onUi { within }
+                ready(case, "a touch of its content", x, y) { within > before }
+            }
             if (region != null) {
                 onUi { view.rootSurfaceControl!!.setTouchableRegion(region); view.requestLayout() }
-                compose.waitForIdle()
+                val before = onUi { touches }
+                ready(case, "a touch outside its touchable region", frame.left + frame.width() / 4, frame.top + frame.height() / 4) { touches > before }
+                val read = onUi { touchableRegionOf(view) }
+                assertEquals("${case.name}: the region the kit reads", onUi { readable(view, region) }, read)
+                println("izzy-ds region: the platform ${if (read!!.isEmpty) "refuses it" else "gives it"} on Android ${Build.VERSION.SDK_INT}")
             }
-            // the system hands a window's new place and region to its input only with the next frames
-            InstrumentationRegistry.getInstrumentation().uiAutomation.waitForIdle(500, 10_000)
             val screen = onUi { frameOf(compose.activity.window.decorView) }
             val (x, y) = when (case.at) {
                 At.WITHIN -> frame.centerX() to frame.centerY()

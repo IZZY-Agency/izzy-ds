@@ -7,6 +7,8 @@ import android.content.res.Configuration
 import android.content.res.Resources
 import android.graphics.Rect
 import android.graphics.Region
+import android.os.Build
+import android.view.View
 import android.view.WindowManager
 import androidx.compose.ui.unit.LayoutDirection
 import java.util.Locale
@@ -107,4 +109,15 @@ internal fun WindowManager.LayoutParams.takesInputAt(x: Int, y: Int, frame: Rect
     (flags and (WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)) != 0 -> false
     !frame.contains(x, y) -> (flags and WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL) == 0
     else -> region == null || region.contains(x - frame.left, y - frame.top)
+}
+
+/** The part of a window that takes touches, `null` for the whole of it. No API reads back what `setTouchableRegion` was given: where it can't be read, the window is taken for one that takes none. */
+internal fun touchableRegionOf(root: View): Region? {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return null // no app can set one
+    val surface = root.rootSurfaceControl ?: return null
+    return try {
+        surface.javaClass.getDeclaredField("mTouchableRegion").apply { isAccessible = true }.get(surface) as Region?
+    } catch (_: Exception) {
+        Region()
+    }
 }

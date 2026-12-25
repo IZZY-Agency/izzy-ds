@@ -6,7 +6,6 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Rect
-import android.graphics.Region
 import android.os.Build
 import android.util.DisplayMetrics
 import android.util.TypedValue
@@ -75,17 +74,6 @@ private fun placesOf(windows: List<View>): List<Rect> {
         places[i] = out
     }
     return windows.indices.map { place(it, emptySet()) }
-}
-
-/** The part of a window that takes touches, `null` for the whole of it. No API reads back what `setTouchableRegion` was given: where it can't be read, the window is taken for one that takes none. */
-private fun touchableRegionOf(root: View): Region? {
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return null // no app can set one
-    val surface = root.rootSurfaceControl ?: return null
-    return try {
-        surface.javaClass.getDeclaredField("mTouchableRegion").apply { isAccessible = true }.get(surface) as Region?
-    } catch (_: Exception) {
-        Region()
-    }
 }
 
 /** The drawing is larger than the kit measures. */
