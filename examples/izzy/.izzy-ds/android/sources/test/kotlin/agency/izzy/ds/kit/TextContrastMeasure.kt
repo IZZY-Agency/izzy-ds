@@ -95,6 +95,9 @@ private class Ints {
         all[size++] = n
     }
     operator fun get(i: Int) = all[i]
+    fun grow(i: Int) {
+        all[i]++
+    }
     fun toIntArray() = all.copyOf(size)
 }
 private inline fun IntArray.only(which: (Int) -> Boolean): IntArray = Ints().also { out -> for (n in this) if (which(n)) out += n }.toIntArray()
@@ -102,22 +105,60 @@ private inline fun IntArray.only(which: (Int) -> Boolean): IntArray = Ints().als
 private inline fun IntArray.isEven(of: (Int) -> Int): Boolean = isNotEmpty() && of(this[0]).let { first -> all { of(it) == first } }
 
 /**
- * Pixels of a text: [at], as y * [width] + x of the screen, with the letters' colour and the background there. Those in
- * [gaps] are no ink: they lie between two letters, where no letter has ink in the whole column, with the colour of the
- * nearest one. [beside]: where a copy of the same words is drawn around the letters, the colour of it near each pixel that
- * differs most from the letters', and the background where there is none near.
+ * The gaps of a text, which are no ink: the pixels between two of its letters, in the columns where no letter has any. Kept as
+ * ranges of a row, each in one colour of the letters, the nearest one's, and one of the background: a range begins at
+ * [from] (y * width + x) and is [long] pixels wide. They go row by row, as the ink does.
  */
-private class Ink(val width: Int, var at: IntArray, var letters: IntArray, var behind: IntArray, var gaps: BitSet, var beside: IntArray?) {
-    fun keep(which: (Int) -> Boolean) {
-        val kept = IntArray(at.size) { it }.only(which)
-        if (kept.size == at.size) return
-        at = IntArray(kept.size) { at[kept[it]] }
-        letters = IntArray(kept.size) { letters[kept[it]] }
-        behind = IntArray(kept.size) { behind[kept[it]] }
-        beside = beside?.let { all -> IntArray(kept.size) { all[kept[it]] } }
-        gaps = BitSet().also { new -> kept.forEachIndexed { i, old -> if (gaps[old]) new.set(i) } }
+private class Gaps {
+    val from = Ints()
+    val long = Ints()
+    val letters = Ints()
+    val behind = Ints()
+    val size get() = from.size
+
+    fun add(at: Int, letter: Int, back: Int) {
+        val last = size - 1
+        if (last >= 0 && from[last] + long[last] == at && letters[last] == letter && behind[last] == back) return long.grow(last)
+        from += at
+        long += 1
+        letters += letter
+        behind += back
     }
-    val isEmpty get() = gaps.cardinality() == at.size
+
+    /** Each pixel of them, with the number of its range. */
+    inline fun forEach(of: (Int, Int) -> Unit) {
+        for (g in 0 until size) for (at in from[g] until from[g] + long[g]) of(at, g)
+    }
+}
+
+/**
+ * Pixels of a text: [at], as y * [width] + x of the screen, row by row, with the letters' colour and the background there.
+ * [beside]: where a copy of the same words is drawn around the letters, the colour of it near each pixel that differs most
+ * from the letters', and the background where there is none near.
+ */
+private class Ink(val width: Int, var at: IntArray, var letters: IntArray, var behind: IntArray, var beside: IntArray?, var gaps: Gaps) {
+    /** What it takes of [DrawnText.MAX_KEPT]. */
+    val size get() = at.size + gaps.size
+    val isEmpty get() = at.isEmpty()
+
+    inline fun keep(which: (Int) -> Boolean) {
+        val kept = IntArray(at.size) { it }.only { which(at[it]) }
+        if (kept.size < at.size) {
+            at = IntArray(kept.size) { at[kept[it]] }
+            letters = IntArray(kept.size) { letters[kept[it]] }
+            behind = IntArray(kept.size) { behind[kept[it]] }
+            beside = beside?.let { all -> IntArray(kept.size) { all[kept[it]] } }
+        }
+        gaps = Gaps().also { new -> gaps.forEach { p, g -> if (which(p)) new.add(p, gaps.letters[g], gaps.behind[g]) } }
+    }
+
+    /** Whether [of] is the same for each of its pixels. */
+    inline fun isEven(of: (Int) -> Int): Boolean {
+        if (!at.isEven(of)) return false
+        val first = of(at[0])
+        gaps.forEach { p, _ -> if (of(p) != first) return false }
+        return true
+    }
 
     /** Puts a colour, that may let some of them through, over each pixel. */
     inline fun veil(of: (Int) -> Int) {
@@ -128,6 +169,7 @@ private class Ink(val width: Int, var at: IntArray, var letters: IntArray, var b
             behind[i] = blend(c, behind[i])
             beside?.let { it[i] = blend(c, it[i]) }
         }
+        gaps = Gaps().also { new -> gaps.forEach { p, g -> of(p).let { c -> new.add(p, blend(c, gaps.letters[g]), blend(c, gaps.behind[g])) } } }
     }
 }
 
@@ -153,49 +195,87 @@ private class Colours(val ratio: Double, val foreground: Int, val background: In
  */
 private fun weakestPatch(ink: Ink, em: Float, xHeight: Float, thin: Int, cells: FloatArray, outlined: Boolean = false): Colours {
     val beside = if (outlined) ink.beside else null
+    val gaps = ink.gaps
     val ratios = DoubleArray(ink.at.size) { i -> contrast(ink.letters[i], ink.behind[i]).let { if (beside == null) it else max(it, contrast(ink.letters[i], beside[i])) } }
+    val gapRatios = DoubleArray(gaps.size) { contrast(gaps.letters[it], gaps.behind[it]) }
     fun pair(i: Int) = Colours(ratios[i], ink.letters[i], ink.behind[i])
-    val levels = ratios.distinct().sorted()
+    val levels = levelsOf(ratios, gapRatios)
     if (levels.size == 1) return pair(0)
-    val left = ink.at.minOf { it % ink.width }
-    val top = ink.at.minOf { it / ink.width }
-    val wide = ink.at.maxOf { it % ink.width } - left + 1
-    val high = ink.at.maxOf { it / ink.width } - top + 1
-    fun x(i: Int) = ink.at[i] % ink.width - left
-    fun y(i: Int) = ink.at[i] / ink.width - top
+    var left = ink.at.minOf { it % ink.width }
+    var right = ink.at.maxOf { it % ink.width }
+    var top = ink.at.first() / ink.width
+    var bottom = ink.at.last() / ink.width
+    for (g in 0 until gaps.size) {
+        left = min(left, gaps.from[g] % ink.width)
+        right = max(right, gaps.from[g] % ink.width + gaps.long[g] - 1)
+        top = min(top, gaps.from[g] / ink.width)
+        bottom = max(bottom, gaps.from[g] / ink.width)
+    }
+    val wide = right - left + 1
+    val high = bottom - top + 1
     val isGap = BooleanArray(wide)
-    val across = IntArray((wide + 1) * high) // how much ink each row has up to each column
-    for (i in ink.at.indices) if (ink.gaps[i]) isGap[x(i)] = true else across[y(i) * (wide + 1) + x(i) + 1] = 1
-    for (r in 0 until high) for (c in 0 until wide) across[r * (wide + 1) + c + 1] += across[r * (wide + 1) + c]
-    val filled = down(ink, wide, high, left, top) { true }
+    for (g in 0 until gaps.size) (gaps.from[g] % ink.width - left).let { isGap.fill(true, it, it + gaps.long[g]) }
+    val inkOfRow = rowsOf(ink.at.size, high) { ink.at[it] / ink.width - top }
+    val gapsOfRow = rowsOf(gaps.size, high) { gaps.from[it] / ink.width - top }
+    val hasInk = BooleanArray(wide).also { all -> for (at in ink.at) all[at % ink.width - left] = true }
     val quarter = ceil(em / 4).toInt().coerceAtLeast(1)
-    val inked = (0 until wide).count { !isGap[it] && filled[high * wide + it] > 0 }
+    val inked = hasInk.count { it }
     val need = if (inked < quarter) (inked + 1) / 2 else quarter
     val height = max(ceil(xHeight / 4).toInt(), thin + 1)
 
-    /** Whether some patch has no pixel above [level]. */
+    /** How much ink the row has from the column [from] up to [until]: its pixels stand in order. */
+    fun inkIn(row: Int, from: Int, until: Int): Int {
+        fun before(column: Int): Int = ink.at.binarySearch((row + top) * ink.width + column + left, inkOfRow[row], inkOfRow[row + 1]).let { if (it < 0) -it - 1 else it }
+        return before(until) - before(from)
+    }
+
+    /** Whether some patch has no pixel above [level]. The rows it looks at are counted column by column, and nothing is kept for each pixel. */
     fun weakAt(level: Double): Boolean {
-        val strong = down(ink, wide, high, left, top) { ratios[it] > level }
-        fun any(sums: IntArray, c: Int, from: Int, until: Int) = sums[until * wide + c] != sums[from * wide + c]
+        val filled = IntArray(wide)
+        val strong = IntArray(wide)
+        fun row(r: Int, by: Int) {
+            for (i in inkOfRow[r] until inkOfRow[r + 1]) {
+                val c = ink.at[i] % ink.width - left
+                filled[c] += by
+                if (ratios[i] > level) strong[c] += by
+            }
+            for (g in gapsOfRow[r] until gapsOfRow[r + 1]) {
+                val from = gaps.from[g] % ink.width - left
+                val above = gapRatios[g] > level
+                for (c in from until from + gaps.long[g]) {
+                    filled[c] += by
+                    if (above) strong[c] += by
+                }
+            }
+        }
         fun look(from: Int, until: Int, whole: Boolean): Boolean {
             var start = 0
             var count = 0
-            var gaps = 0
+            var between = 0
             for (c in 0..wide) {
-                if (c < wide && (!any(filled, c, from, until) || (isGap[c] && any(strong, c, from, until)))) continue
-                if (c < wide && !any(strong, c, from, until)) {
-                    if (isGap[c]) gaps++ else count++
+                if (c < wide && (filled[c] == 0 || (isGap[c] && strong[c] > 0))) continue
+                if (c < wide && strong[c] == 0) {
+                    if (isGap[c]) between++ else count++
                     continue
                 }
                 // every row of the patch holds ink of it, half as much as the patch is wide: more than the feet of the letters stand there
-                if (count + min(gaps, need / 2) >= need && (whole || (from until until).all { r -> across[r * (wide + 1) + c] - across[r * (wide + 1) + start] >= (need + 1) / 2 })) return true
+                if (count + min(between, need / 2) >= need && (whole || (from until until).all { r -> inkIn(r, start, c) >= (need + 1) / 2 })) return true
                 start = c + 1
                 count = 0
-                gaps = 0
+                between = 0
             }
             return false
         }
-        return look(0, high, true) || (0..high - height).any { look(it, it + height, false) }
+        for (r in 0 until min(height, high)) row(r, 1)
+        for (from in 0..high - height) {
+            if (look(from, from + height, false)) return true
+            row(from, -1)
+            if (from + height < high) row(from + height, 1)
+        }
+        filled.fill(0)
+        strong.fill(0)
+        for (r in 0 until high) row(r, 1)
+        return look(0, high, true)
     }
     var low = 0
     var up = levels.size - 1
@@ -205,7 +285,26 @@ private fun weakestPatch(ink: Ink, em: Float, xHeight: Float, thin: Int, cells: 
     }
     val letter = weakestLetter(ink, ratios, cells)
     if (letter != null && ratios[letter] < levels[low]) return pair(letter)
-    return pair(ratios.indices.filter { ratios[it] == levels[low] }.let { all -> all.firstOrNull { !ink.gaps[it] } ?: all.first() })
+    val there = ratios.indexOfFirst { it == levels[low] }
+    return if (there >= 0) pair(there) else gapRatios.indexOfFirst { it == levels[low] }.let { Colours(gapRatios[it], gaps.letters[it], gaps.behind[it]) }
+}
+
+/** The different numbers of [a] and [b], the least first. */
+private fun levelsOf(a: DoubleArray, b: DoubleArray): DoubleArray {
+    val all = a.copyOf(a.size + b.size)
+    b.copyInto(all, a.size)
+    all.sort()
+    var n = 0
+    for (x in all) if (n == 0 || all[n - 1] != x) all[n++] = x
+    return all.copyOf(n)
+}
+
+/** Where each of [high] rows begins among [size] things that stand row by row, and where the last one ends. */
+private inline fun rowsOf(size: Int, high: Int, row: (Int) -> Int): IntArray {
+    val out = IntArray(high + 1)
+    for (i in 0 until size) out[row(i) + 1]++
+    for (r in 0 until high) out[r + 1] += out[r]
+    return out
 }
 
 /**
@@ -214,26 +313,18 @@ private fun weakestPatch(ink: Ink, em: Float, xHeight: Float, thin: Int, cells: 
  */
 private fun weakestLetter(ink: Ink, ratios: DoubleArray, cells: FloatArray): Int? {
     val inked = BitSet()
-    for (i in ink.at.indices) if (!ink.gaps[i]) inked.set(ink.at[i])
+    for (at in ink.at) inked.set(at)
     val cellAt = IntArray(ink.width) { -1 }
     for (c in 0 until cells.size / 2) for (x in max(0, (cells[2 * c] - 0.5f).roundToInt()) until min(ink.width, (cells[2 * c + 1] - 0.5f).roundToInt())) if (cellAt[x] < 0) cellAt[x] = c
     val best = IntArray(cells.size / 2) { -1 }
     for (i in ink.at.indices) {
         val x = ink.at[i] % ink.width
         val c = cellAt[x]
-        if (c < 0 || ink.gaps[i]) continue
+        if (c < 0) continue
         if (x > 0 && cellAt[x - 1] != c && inked[ink.at[i] - 1] || x + 1 < ink.width && cellAt[x + 1] != c && inked[ink.at[i] + 1]) continue
         if (best[c] < 0 || ratios[i] > ratios[best[c]]) best[c] = i
     }
     return best.filter { it >= 0 }.minByOrNull { ratios[it] }
-}
-
-/** For each column, how many of the pixels that [counts] takes lie above each row. */
-private inline fun down(ink: Ink, wide: Int, high: Int, left: Int, top: Int, counts: (Int) -> Boolean): IntArray {
-    val out = IntArray(wide * (high + 1))
-    for (i in ink.at.indices) if (counts(i)) out[(ink.at[i] / ink.width - top + 1) * wide + ink.at[i] % ink.width - left] = 1
-    for (r in 1..high) for (c in 0 until wide) out[r * wide + c] += out[(r - 1) * wide + c]
-    return out
 }
 
 /** Whether [other] draws the same words as this run, or a part of them, at the same place: an outline, a shadow made by hand. */
@@ -346,7 +437,7 @@ internal class DrawnText private constructor(
             val ink = f.ink
             if (f.problem != null || ink == null || f.gone || f.dimmed) continue
             fun isShown(at: Int) = at % drawn.width - dx in 0 until shot.width && at / drawn.width - dy in 0 until shot.height
-            if (ink.at.indices.none { !ink.gaps[it] && isShown(ink.at[it]) }) {
+            if (ink.at.none(::isShown)) {
                 f.gone = true // the picture shows nothing of it
                 continue
             }
@@ -370,6 +461,12 @@ internal class DrawnText private constructor(
         /** The largest screen that is measured, and the most that all windows with text come to: eight such tablets of 3520 x 2200. */
         const val MAX_PIXELS = 16_000_000L
         const val MAX_WORK = 64_000_000L
+
+        /**
+         * The most that is kept of all texts at a time: each pixel of a letter counts twice, as its ink and as what it changes, and
+         * each range of a gap once ([Gaps]). That is 8 to 16 bytes each, and a test's heap may have 256 MB.
+         */
+        const val MAX_KEPT = 6_000_000L
 
         /** The longest account of a failure that is written, as the adapter's schema has it. */
         const val MAX_PROBLEM = 2_000
@@ -409,6 +506,13 @@ internal class DrawnText private constructor(
         private val said = mutableListOf<Said>()
         private var stray = 0
         private var work = 0L
+        private var kept = 0L
+
+        /** Counts what is about to be kept, before it is. */
+        private fun keep(more: Int) {
+            kept += more
+            if (kept > MAX_KEPT) throw TooLarge("the letters, and the gaps between them, come to more than $MAX_KEPT pixels to keep")
+        }
 
         // The drawings, each used again for every window: at most these three and the two of a window's region live at a time.
         private var picture = blank(width, height)
@@ -551,24 +655,31 @@ internal class DrawnText private constructor(
                 if (f.problem != null && f.problem in WHERE_UNKNOWN) return@forEachIndexed
                 val r = margins[i]
                 val own = (0xFF shl 24) or (i + 1)
-                val at = Ints()
-                val inks = Ints()
-                val backs = Ints()
-                val changed = Ints()
-                var bare = false
+                fun isInk(x: Int, y: Int) = ids[x - region.left, y - region.top] == own && visible[(y - region.top) * w + x - region.left]
+                fun isChanged(x: Int, y: Int) = ids[x - region.left, y - region.top].let { it == 0 || it == own } && drawn[x, y] != behind[x, y]
+                var inked = 0
+                var changes = 0
                 for (y in r.top until r.bottom) for (x in r.left until r.right) {
-                    val rx = x - region.left
-                    val ry = y - region.top
-                    val id = ids[rx, ry]
-                    if (id != 0 && id != own) continue
-                    if (drawn[x, y] != behind[x, y]) changed += y * width + x
-                    if (id != own || !visible[ry * w + rx]) continue
-                    at += y * width + x
-                    inks += letters[rx, ry]
-                    backs += behind[x, y]
+                    if (isInk(x, y)) inked++
+                    if (isChanged(x, y)) changes++
+                }
+                keep(inked + changes)
+                val at = IntArray(inked)
+                val inks = IntArray(inked)
+                val backs = IntArray(inked)
+                val changed = IntArray(changes)
+                var bare = false
+                inked = 0
+                changes = 0
+                for (y in r.top until r.bottom) for (x in r.left until r.right) {
+                    if (isChanged(x, y)) changed[changes++] = y * width + x
+                    if (!isInk(x, y)) continue
+                    at[inked] = y * width + x
+                    inks[inked] = letters[x - region.left, y - region.top]
+                    backs[inked++] = behind[x, y]
                     if (Color.alpha(behind[x, y]) != 255) bare = true
                 }
-                f.changed = changed.toIntArray()
+                f.changed = changed
                 f.emoji = f.problem == null && mayHoldEmoji(f.run.text) && f.run.box.let { b ->
                     (max(r.top, b.top.toInt()) until min(r.bottom, b.bottom.toInt() + 1)).any { y -> (max(r.left, b.left.toInt()) until min(r.right, b.right.toInt() + 1)).any { x -> ownColours[(y - region.top) * w + x - region.left] } }
                 }
@@ -595,19 +706,19 @@ internal class DrawnText private constructor(
             return around
         }
 
-        /** The ink, and the pixels of the columns between its letters that hold none. */
-        private fun withGaps(at: Ints, letters: Ints, backs: Ints, behind: Rows, copies: Around?): Ink {
+        /** The ink, and the gaps between its letters: the columns that hold none, from its first row to its last. */
+        private fun withGaps(at: IntArray, letters: IntArray, backs: IntArray, behind: Rows, copies: Around?): Ink {
             val colourAt = HashMap<Int, Int>() // of each column with ink, one of its letters' colours
-            for (i in 0 until at.size) colourAt.putIfAbsent(at[i] % width, letters[i])
-            val columns = colourAt.keys.sorted()
-            val inked = at.size
-            for (y in at[0] / width..at[inked - 1] / width) for ((a, b) in columns.zipWithNext()) for (x in a + 1 until b) {
-                at += y * width + x
-                letters += colourAt.getValue(if (x - a < b - x) a else b)
-                backs += behind[x, y]
+            for (i in at.indices) colourAt.putIfAbsent(at[i] % width, letters[i])
+            val apart = colourAt.keys.sorted().zipWithNext().filter { (a, b) -> b - a > 1 }
+            val gaps = Gaps()
+            for (y in at.first() / width..at.last() / width) {
+                val before = gaps.size
+                for ((a, b) in apart) for (x in a + 1 until b) gaps.add(y * width + x, colourAt.getValue(if (x - a < b - x) a else b), behind[x, y])
+                keep(gaps.size - before)
             }
-            val beside = copies?.let { c -> IntArray(at.size) { i -> if (i < inked) c.near(at[i] % width, at[i] / width, letters[i]) ?: backs[i] else backs[i] } }
-            return Ink(width, at.toIntArray(), letters.toIntArray(), backs.toIntArray(), BitSet().also { it.set(inked, at.size) }, beside)
+            val beside = copies?.let { c -> IntArray(at.size) { i -> c.near(at[i] % width, at[i] / width, letters[i]) ?: backs[i] } }
+            return Ink(width, at, letters, backs, beside, gaps)
         }
 
         /** Whether [f], of which no letter was found, still changes a pixel in its box that is not at another run's edge. */
@@ -655,16 +766,21 @@ internal class DrawnText private constructor(
                     if (!f.gone && everywhere && f.changed.isEven(::cover)) f.dimmed = true
                     continue
                 }
-                ink.keep { Color.alpha(cover(ink.at[it])) != 255 }
+                ink.keep { Color.alpha(cover(it)) != 255 }
                 if (ink.isEmpty) {
                     f.gone = true
                     continue
                 }
                 if (f.dimmed) continue
                 // a window that veils the whole screen, and this text evenly, dims it as the window manager would (a bottom sheet's scrim)
-                if (everywhere && ink.at.isEven(::cover)) f.dimmed = true
+                if (everywhere && ink.isEven(::cover)) f.dimmed = true
                 ink.veil(::cover)
             }
+            for (f in found) if (f.gone) {
+                f.ink = null
+                f.changed = IntArray(0)
+            }
+            kept = found.sumOf { it.changed.size.toLong() + (it.ink?.size ?: 0) }
         }
     }
 }

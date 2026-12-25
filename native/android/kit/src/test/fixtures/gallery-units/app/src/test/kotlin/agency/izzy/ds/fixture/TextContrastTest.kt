@@ -25,6 +25,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
@@ -126,7 +128,7 @@ class TextContrastTest {
         return compose.runOnUiThread<TextContrast> {
             val windows: List<View> = WindowInspector.getGlobalWindowViews()
             drawnText(windows, windows.first()).contrast
-        }.also { assertEquals("stray pixels", 0, it.strayPixels) }
+        }.also { assertEquals("stray pixels", 0 to null, it.strayPixels to it.problem) }
     }
 
     private fun one(content: @Composable () -> Unit): MeasuredText =
@@ -785,5 +787,21 @@ class TextContrastTest {
         assertEquals(listOf("" to "too-large"), c.notVerified.map { it.text to it.reason })
         val many = measure { DrawnView { v -> repeat(2_001) { v.drawText("x", 5f, 50f, paint()) } } }
         assertEquals(emptyList<MeasuredText>() to listOf("too-large"), many.texts to many.notVerified.map { it.reason })
+    }
+
+    /** Two tall letters far apart: what lies between them is kept as ranges of one colour, not pixel by pixel. */
+    @Test
+    @Config(qualifiers = "w4000dp-h4000dp-160dpi")
+    fun aVeryLargePreviewIsMeasuredOrSaysWhyNot() {
+        fun huge(words: String, size: Int, behind: Brush) = compose.run {
+            val c = measure { Box(Modifier.requiredSize(3984.dp).background(behind)) { BasicText(words, style = TextStyle(color = ink, fontSize = size.sp), softWrap = false) } }
+            c.texts.map { it.ratio } to c.notVerified.map { it.reason to it.detail }
+        }
+        val apart = huge("|   |", 3000, Brush.verticalGradient(listOf(Color.White, Color.Black)))
+        assertEquals(emptyList<Pair<String, String>>(), apart.second)
+        assertTrue("$apart", apart.first.single() < 4.5)
+        // more than there is room for: refused before it is kept
+        val heavy = huge("\u2588\u2588", 2800, SolidColor(Color.White))
+        assertEquals(emptyList<Double>() to listOf("too-large" to "the letters, and the gaps between them, come to more than 6000000 pixels to keep"), heavy)
     }
 }
