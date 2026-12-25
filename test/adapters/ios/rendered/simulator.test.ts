@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { readSummary, runPlanTestProblem, summaryProblem, withResultBundle } from '../../../../src/adapters/ios/rendered/result-bundle.js';
-import { bootIfNeeded, findSimulator, shutdownSimulator } from '../../../../src/adapters/ios/rendered/simulator.js';
+import { bootIfNeeded, findSimulator, NoSimulatorError, shutdownSimulator } from '../../../../src/adapters/ios/rendered/simulator.js';
 import { IosToolError } from '../../../../src/adapters/ios/toolchain.js';
 import { simulatorOrSkip } from '../../../helpers/ios-simulator.js';
 import { fakeExec, done } from './support.js';
@@ -35,7 +35,6 @@ describe('findSimulator', () => {
   it.each([
     ['unavailable', { isAvailable: false }],
     ['without availability', { isAvailable: undefined }],
-    ['with a udid that is not a UUID', { udid: '-test-input' }],
   ])('a matching record %s is no simulator, and nothing but the list runs (D13)', async (_name, over) => {
     const doc = JSON.parse(LIST) as { devices: Record<string, Record<string, unknown>[]> };
     const rt = doc.devices['com.apple.CoreSimulator.SimRuntime.iOS-27-0']!;
@@ -43,6 +42,26 @@ describe('findSimulator', () => {
     const { exec, calls } = fakeExec(() => done(0, JSON.stringify(doc)));
     await expect(findSimulator('iPhone 17', 'iOS 27.0', ENV, exec)).rejects.toThrow(/no available simulator "iPhone 17" on iOS 27\.0/);
     expect(calls).toHaveLength(1);
+  });
+
+  // issue #208, case 4: simctl lists the device, so it is not absent, and the suite that skips without it must not skip
+  it('an available device whose udid is not a UUID is an error of the lookup, not an absent device', async () => {
+    const doc = JSON.parse(LIST) as { devices: Record<string, { name: string; udid: string }[]> };
+    const rt = doc.devices['com.apple.CoreSimulator.SimRuntime.iOS-27-0']!;
+    const mine = rt.find((d) => d.name === 'iPhone 17')!;
+    const twin = { ...mine };
+    mine.udid = '-test-input';
+    const why = 'xcrun simctl list gives the available simulator "iPhone 17" on iOS 27.0 the udid "-test-input", which is not a UUID, so izzy-ds can\'t use it';
+    for (const devices of [rt, [...rt, twin]]) { // also beside a sound device of that name: simctl's list is broken either way
+      doc.devices['com.apple.CoreSimulator.SimRuntime.iOS-27-0'] = devices;
+      const { exec, calls } = fakeExec(() => done(0, JSON.stringify(doc)));
+      const err: unknown = await findSimulator('iPhone 17', 'iOS 27.0', ENV, exec).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(IosToolError);
+      expect(err).not.toBeInstanceOf(NoSimulatorError);
+      expect((err as Error).message).toBe(why);
+      expect(calls).toHaveLength(1); // the udid never reaches a command (D13)
+      await expect(simulatorOrSkip('some.e2e', 'iPhone 17', 'iOS 27.0', ENV, exec)).rejects.toThrow(why);
+    }
   });
 
   it('a device of that name under another runtime is not the pinned one (D13)', async () => {
