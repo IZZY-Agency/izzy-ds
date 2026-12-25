@@ -36,6 +36,13 @@ fun rawValueMessage(text: String): String =
 fun tokenUseMessage(parameter: String, text: String): String =
     "Use a registry token for '$parameter' (found '${text.trim().replace(WHITESPACE, " ")}')"
 
+/** [tokenUseMessage] for a value at [position]: where pixels are taken, with what a token looks like there. */
+internal fun tokenUseMessage(position: Position, parameter: String, text: String): String = when (position) {
+    Position.STROKE -> "Use a registry token through toPx(), or Stroke.HairlineWidth, for '$parameter' (found '${text.trim().replace(WHITESPACE, " ")}')"
+    Position.INSET -> tokenUseMessage(parameter, text) + ": $INSET_FORMS"
+    else -> tokenUseMessage(parameter, text)
+}
+
 /**
  * `DsTokenUse` on a value the rule cannot follow, which may be right: it reads one file without types. The message says so,
  * [write] is what a token looks like at the position, and the exception is the one the adapter reads a reason from.

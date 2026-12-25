@@ -140,7 +140,14 @@ class UncertainNameTest {
         "$TWEEN\nclass Motion { fun tween(durationMillis: Int) = durationMillis }\nclass Other { fun demo() = this.tween(120) }" to listOf("raw 120"),
     )
 
+    @Test
+    fun `a wrapper of the file under Compose's name is judged by its parameters' names alone`() = assertEach(
+        "$WRAPPER\n@Composable fun demo() = Text(\"Hello\")" to emptyList(),
+        "$WRAPPER\n@Composable fun demo() = Text(title = \"Hello\")" to listOf("text \"Hello\""),
+    )
+
     private companion object {
+        const val WRAPPER = "import androidx.compose.material3.Text as M3Text\n@Composable fun Text(title: String) = M3Text(title)"
         const val TWEEN = "import androidx.compose.animation.core.tween"
         const val SEMANTICS = "import androidx.compose.ui.semantics.paneTitle\nimport androidx.compose.ui.semantics.semantics"
         const val REMEMBER = "import androidx.compose.runtime.remember"

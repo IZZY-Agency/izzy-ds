@@ -132,7 +132,8 @@ internal class Names(private val file: KtFile) {
     /**
      * What the file declares that the bare [name] can be at [at], among what [accepts] takes: the innermost local or member
      * that is visible there; else a constructor's parameter that a supertype can have made a member of; else, when an
-     * explicit import has the name, the declaration of the file that it names, if it is one; else the top-level ones. Empty for what a supertype, a lambda's receiver or another file gives.
+     * explicit import has the name, the declaration of the file that it names, if it is one; else the top-level ones.
+     * Empty for what a supertype, a lambda's receiver or another file gives.
      */
     private fun visible(name: String, at: PsiElement, accepts: (KtNamedDeclaration) -> Boolean): List<KtNamedDeclaration> =
         scopes.inner(name, at, accepts)?.declarations ?: scopes.handedOver(name, at).filter(accepts).ifEmpty {

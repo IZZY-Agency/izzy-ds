@@ -155,7 +155,7 @@ private class TokenJudge(private val file: KtFile, settings: TokenSettings) {
 
     /** What to say of [bad]: a token's name that the registry does not have is wrong; any other value is one not followed. */
     fun message(position: Position, label: String, bad: KtExpression): String =
-        if (names.looksLikeToken(bad)) tokenUseMessage(label, bad.text) else unknownValueMessage(position, label, bad.text)
+        if (names.looksLikeToken(bad)) tokenUseMessage(position, label, bad.text) else unknownValueMessage(position, label, bad.text)
 
     fun badValues(site: Site): List<Pair<KtExpression, String>> {
         val proven = allowed.getOrPut(site.position) { prove(site.position) }

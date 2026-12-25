@@ -56,6 +56,29 @@ class MessagesTest {
         )
     }
 
+    @Test
+    fun `a token that the registry does not have is told what a token looks like at its position`() {
+        // test input: a layout distance, a stroke's width and an inset's side
+        val code = """
+            import androidx.compose.foundation.layout.WindowInsets
+            import androidx.compose.ui.graphics.drawscope.Stroke
+
+            fun a() = Modifier.padding(DsSpace.unknownGap)
+            fun b() = Stroke(width = DsSpace.unknownGap.value)
+            fun c() = WindowInsets(top = DsSpace.unknownGap)
+        """.trimIndent()
+
+        assertEquals(
+            listOf(
+                "Use a registry token for 'padding' (found 'DsSpace.unknownGap')",
+                "Use a registry token through toPx(), or Stroke.HairlineWidth, for 'width' (found 'DsSpace.unknownGap.value')",
+                "Use a registry token for 'top' (found 'DsSpace.unknownGap'): " +
+                    "<token>.roundToPx() in a Density scope for a side in pixels, or a Dp <token> for the Dp overload",
+            ),
+            TokenUseAnalyzer.analyze(parse(code), TokenSettings(setOf("DsSpace.inlineMd"), emptySet())).map { it.message },
+        )
+    }
+
     // The adapter's decodeIzzySuffix reads these exact strings: every character of a signature that could end the
     // suffix or a field (`]`, `;`, `=`) or upset percent-decoding is encoded.
     @Test
