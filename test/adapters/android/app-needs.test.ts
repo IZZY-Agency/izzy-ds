@@ -401,6 +401,73 @@ describe('Material 3 (issue #161)', () => {
     expect((await m3(root))[0]?.message).toMatch(/line \d+ asks for one artifact of it/);
   });
 
+  // issue #209 case 2: a configuration of the team's own that implementation extends, one step, written out
+  const onUi = (extending: string, declaring = 'ui(libs.androidx.compose.material3)', from?: string): string => {
+    const root = without(from);
+    edit(root, from === undefined ? BUILD : 'android/app/build.gradle', (t) => `${t.replace('dependencies {\n', `dependencies {\n    ${declaring}\n`)}\n${extending}\n`);
+    return root;
+  };
+  const UI = 'val ui by configurations.creating\n';
+  it.each([
+    [`${UI}configurations.implementation { extendsFrom(ui) }`],
+    [`${UI}configurations.implementation.get().extendsFrom(ui)`],
+    [`${UI}configurations.implementation.configure { extendsFrom(ui) }`],
+    [`${UI}configurations { implementation { extendsFrom(ui) } }`],
+    [`${UI}configurations { implementation.get().extendsFrom(ui) }`],
+    [`${UI}configurations { "implementation" { extendsFrom(ui) } }`],
+    [`${UI}configurations.api { extendsFrom(ui) }`],
+    [`${UI}val other by configurations.creating\nconfigurations.implementation { extendsFrom(other, ui) }`],
+    ['val ui = configurations.create("ui")\nconfigurations.getByName("implementation").extendsFrom(ui)'],
+    ['configurations.create("ui")\nconfigurations.named("implementation") { extendsFrom(configurations.getByName("ui")) }', '"ui"(libs.androidx.compose.material3)'],
+    ['configurations.create("ui")\nconfigurations["implementation"].extendsFrom(configurations["ui"])', 'add("ui", libs.androidx.compose.material3)'],
+    [`${UI}val implementation by configurations.getting { extendsFrom(ui) }`],
+    [`${UI}val implementation by configurations.getting\nimplementation.extendsFrom(ui)`],
+    [`${UI}project.configurations.implementation { extendsFrom(configurations.named("ui").get()) }`],
+  ])('%s: what is on ui is on implementation too, and there is nothing to say (issue #209)', async (extending, declaring?: string) => {
+    expect(await m3(onUi(extending, declaring))).toEqual([]);
+  });
+
+  it.each([
+    ['configurations { ui; implementation.extendsFrom ui }'],
+    ['configurations {\n    ui\n    implementation.extendsFrom(ui)\n}'],
+    ['configurations {\n    ui\n    implementation { extendsFrom ui }\n}'],
+    ['configurations { ui }\nconfigurations.implementation.extendsFrom(configurations.ui)'],
+    ['configurations { ui }\nconfigurations.implementation.extendsFrom configurations.ui'],
+    ["configurations { ui }\nconfigurations.named('implementation') { extendsFrom(configurations.ui) }"],
+  ])('Groovy, %s: nothing to say either', async (extending) => {
+    expect(await m3(onUi(extending, "ui 'androidx.compose.material3:material3:1.4.0'", GROOVY_FIXTURE))).toEqual([]);
+  });
+
+  it.each([
+    ['no extendsFrom', UI],
+    ['one in a comment', `${UI}// configurations.implementation { extendsFrom(ui) }`],
+    ['the other way round', `${UI}ui.extendsFrom(configurations.implementation.get())`],
+    ['another configuration', `${UI}configurations.testImplementation { extendsFrom(ui) }`],
+    ['a second step', `${UI}val base by configurations.creating\nbase.extendsFrom(ui)\nconfigurations.implementation { extendsFrom(base) }`],
+    ['a name the build works out', `${UI}configurations.named(target) { extendsFrom(ui) }`],
+    ['a parent the build works out', `${UI}configurations.implementation { extendsFrom(pick(ui)) }`],
+    ['a condition around it', `${UI}if (wide) {\n    configurations.implementation { extendsFrom(ui) }\n}`],
+    ['a condition inside it', `${UI}configurations.implementation { if (wide) extendsFrom(ui) }`],
+    ['another project', `${UI}subprojects {\n    configurations.implementation { extendsFrom(ui) }\n}`],
+    ['another project by its name', `${UI}project(":other").configurations.implementation { extendsFrom(ui) }`],
+    ['a list that replaces it', `${UI}configurations.implementation { extendsFrom(ui) }\nconfigurations.implementation.get().setExtendsFrom(emptySet())`],
+    ['an assignment that replaces it', `${UI}configurations.implementation { extendsFrom(ui) }\nconfigurations.implementation.get().extendsFrom = emptySet()`],
+  ])('%s: still an info that says where it is', async (_n, extending) => {
+    const said = await m3(onUi(extending));
+    expect(said.map((n) => n.status)).toEqual(['info']);
+    expect(said[0]!.message).toMatch(/it is on ui \(line \d+\)/);
+  });
+
+  // `a b c` is `a(b).c` in Groovy, and Gradle's own upgrade guide (6.0) warns that this form does not do what it says
+  it("Groovy's `implementation extendsFrom ui`, with no dot, is not followed", async () => {
+    const said = await m3(onUi('configurations {\n    ui\n    implementation extendsFrom ui\n}', "ui 'androidx.compose.material3:material3:1.4.0'", GROOVY_FIXTURE));
+    expect(said[0]?.message).toMatch(/it is on ui \(line \d+\)/);
+  });
+
+  it('one artifact of it on such a configuration is still an info', async () => {
+    expect((await m3(onUi(`${UI}configurations.implementation { extendsFrom(ui) }`, 'ui("androidx.compose.material3:material3:1.4.0@pom")')))[0]?.message).toMatch(/line \d+ asks for one artifact of it/);
+  });
+
   it('a commented-out line, a constraint and a test dependency are not Material 3 for the app', async () => {
     for (const line of [
       '// implementation("androidx.compose.material3:material3")',

@@ -16,7 +16,7 @@ import { accessorOf, moduleOf, parseCatalog, versionOf, type Catalog, type Catal
 import { composeBoms, coordsOf } from './install-gradle.js';
 import { AndroidInstallError, ProjectFiles, refuseLinks, whyUnread } from './install-io.js';
 import { KIT_ID, KNOWN_PLUGIN, libsUnreadable, scanTokens, SETTINGS_NAMES, settingsMembership, type CatalogRef } from './install-project.js';
-import { declarationsIn, dialectOf, GradleScriptError, lexGradle, mentions, type Token } from './gradle-script.js';
+import { declarationsIn, dialectOf, extensionsIn, GradleScriptError, lexGradle, mentions, type Token } from './gradle-script.js';
 import { isRepoPath } from '../../core/safe-fs.js';
 import { ANDROID_NS, lineOf, nsAttr, scopeOf, TOOLS_NS } from './manifest-xml.js';
 import { childrenOf, RES_PARSER, startOf, tagOf, type XmlNode } from './res-xml.js';
@@ -292,16 +292,21 @@ function hasM3ByName(args: Token[][]): Has {
   return args.every((x) => ['group', 'name', 'version'].includes(key(x) ?? '')) ? 'library' : 'artifact';
 }
 
-/** Where the module's own dependencies block names Material 3: on implementation or api, or elsewhere, in words. */
+/**
+ * Where the module's own dependencies block names Material 3: on implementation or api, or on a configuration the build file
+ * itself says one of them extends (one step), or elsewhere, in words.
+ */
 function m3In({ moduleTokens, libs }: AppModule): { direct: boolean; elsewhere: string[] } {
   let direct = false;
   const elsewhere: string[] = [];
+  const reaches = new Set(['implementation', 'api']);
+  for (const { from } of extensionsIn(moduleTokens).filter((e) => e.of === 'implementation' || e.of === 'api')) reaches.add(from);
   for (const { on, args, line, tokens } of declarationsIn(moduleTokens)) {
-    if (TESTS.test(on)) continue;
+    if (!reaches.has(on) && TESTS.test(on)) continue;
     const found = [hasM3ByName(args), ...args.map((x) => hasM3(x, libs?.catalog ?? null))].filter((h) => h !== null);
     if (found.length === 0) continue;
     if (!found.includes('library') || tokens.some((t, i) => isIdent(t, 'artifact') && tokens[i + 1]?.text === '{')) elsewhere.push(`line ${line} asks for one artifact of it, which may not be the library`);
-    else if (on === 'implementation' || on === 'api') direct = true;
+    else if (reaches.has(on)) direct = true;
     else elsewhere.push(`it is on ${on} (line ${line})`);
   }
   return { direct, elsewhere };
