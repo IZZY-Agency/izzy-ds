@@ -7,13 +7,18 @@
 // still alive; it holds no izzy-ds result that is read.
 //
 // Kotlin: the compiler's default execution strategy is `daemon`, a process of its own that Gradle's `--no-daemon`
-// does not change (kotlinlang.org, "Compiler execution strategy"); it stops with the Gradle process that uses it, after
-// `shutdownDelayMilliseconds` (default 1 s) once its clients are gone (kotlinlang.org, "Kotlin daemon", Lifetime). So
-// the strategy is left as the project sets it: forcing `in-process` would move compilation into the build process's
-// heap, which a project sized for a separate compiler may not have. The limit: up to about 10 s after the build ends,
-// completed or at its deadline, a Kotlin compiler daemon it started is still alive (measured 1.3-1.8 s after a
-// completed build and 3.2-3.4 s after a deadline, compiling the kit's detekt-v1 module with Kotlin 2.4.21).
-// test/adapters/android/gradle.slow.test.ts runs these real builds (IZZY_DS_SLOW_TESTS=1) and asserts both limits.
+// does not change (kotlinlang.org, "Compiler execution strategy"). The strategy is left as the project sets it: forcing
+// `in-process` would move compilation into the build process's heap, which a project sized for a separate compiler may not
+// have. What a check leaves in the compiler daemon (measured with Kotlin 2.4.21 and Gradle 9.7.1, issue #205):
+//   - A daemon the build started stops once its clients are gone, after `shutdownDelayMilliseconds` (default 1 s;
+//     kotlinlang.org, "Kotlin daemon", Lifetime). The limit: it is still alive up to about 10 s after the build ends,
+//     completed or at its deadline (1.3-1.8 s after a completed build, 3.1-3.4 s after a deadline, with the kit's detekt-v1).
+//   - A daemon another build started, which the check's build used because it fits, stays: it is that build's. Our compile
+//     in it is cancelled, because the Gradle build process exits by itself once its client is gone (0.7-4.2 s after the
+//     deadline in 14 runs). The limit: Kotlin does not look for a cancellation while it generates a module's bytecode, so
+//     a compile ended there runs on to the end of that step. A forked build process that dies without exiting (a crash,
+//     SIGKILL) would leave its compile running to the end; izzy-ds never signals that process.
+// test/adapters/android/gradle.slow.test.ts runs these real builds (IZZY_DS_SLOW_TESTS=1) and asserts the limits.
 import { constants } from 'node:fs';
 import { access, lstat, realpath } from 'node:fs/promises';
 import path from 'node:path';
