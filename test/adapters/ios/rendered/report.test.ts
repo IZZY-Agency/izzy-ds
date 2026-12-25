@@ -190,6 +190,21 @@ describe('reportToResults', () => {
       expect(read([lost, { ...lost, message: 'another' }]).detail).toBe('2 findings of ios/a11y-contrast are on elements printed as button:Open, and the screen\'s tree could not be read when they were judged, so nothing shows which element each is on; run the check again');
     });
 
+    // review 2 of #219, finding 6
+    it('an element that could not be read keeps that the tree could not be read either, and to run the check again', () => {
+      const lost = audit('', { identifier: '', identifierCount: 0, lookalikeCount: 0, elementNumber: 0 });
+      const unread = { ...lost, treeUnread: true as const };
+      const refused = 'the runner could not read which element it is, and the screen\'s tree could not be read when it was judged; run the check again';
+      const unplaced = 'the screen\'s tree could not be read when it was judged, so nothing shows which element it is on; run the check again';
+      for (const issues of [[unread], [unread, unread], [lost, unread]]) {
+        const { findings } = read(issues);
+        expect(findings.map((f) => [f.render?.element, f.render?.exceptable, f.render?.unplaced])).toEqual([['', { refused }, unplaced]]);
+        expect(() => withAccepted({ version: 1, entries: [] }, [...fingerprintAll(findings)].map(([f, p]) => ({ ...f, ...p, baselined: false })), 'IZZY: test input', '2026-12-25')).toThrow(/names no element/);
+      }
+      expect(read([{ ...unread, rule: 'ios/a11y-raw-4' }]).findings[0]!.render).toMatchObject({ unplaced }); // no exception for that rule
+      expect(read([lost]).findings[0]!.render!.unplaced).toBeUndefined();
+    });
+
     it('nothing, with the reason, in every other case', () => {
       expect(called(labelled('Open'))).toEqual([NO_ID]);
       expect(called(own('card-link', 3))).toEqual([{ refused: '3 elements of the screen have its accessibilityIdentifier; give each one of its own' }]);

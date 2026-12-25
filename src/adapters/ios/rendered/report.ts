@@ -66,7 +66,7 @@ function componentFindings(u: PlannedUnit, issues: Issue[], cli: string): { find
   const findings = [...groups.values()].map((all) => {
     const first = all[0]!;
     if (all.length === 1) return finding(u, first, cli);
-    if (first.element === '') return finding(u, { ...first, message: `${all.length} elements that could not be named: ${all.map((x) => x.message).sort().join('; ')}` }, cli);
+    if (first.element === '') return finding(u, { ...(all.find((i) => i.treeUnread === true) ?? first), message: `${all.length} elements that could not be named: ${all.map((x) => x.message).sort().join('; ')}` }, cli);
     if (all.some((i) => !i.elementNumber)) problems.push(sameName(all, cli));
     // of findings that may be on several elements, none has a name for an exception unless each has
     const speaker = all.find((i) => 'refused' in exceptable(i, cli)) ?? first;
@@ -82,10 +82,12 @@ const printed = (i: Issue): string => (i.element !== '' && i.elementNumber !== u
 
 /**
  * Why nobody knows which element of its name an issue is on (review 1 of #219): it is printed as the first one, whose
- * baseline entry must not hold it. Undefined when the kit gave its number; one without a name is refused for that already.
+ * baseline entry must not hold it. Undefined when the kit gave its number. One without a name is refused for that already, so
+ * it says only what else is known: that the tree could not be read (review 2 of #219).
  */
 function unplaced(i: Issue, cli: string): string | undefined {
-  if (i.element === '' || i.elementNumber) return undefined;
+  if (i.element === '') return i.treeUnread === true ? `${UNREAD} it was judged, so nothing shows which element it is on; run the check again` : undefined;
+  if (i.elementNumber) return undefined;
   if (i.elementNumber === undefined) return `this project's copy of the test kit is older than this izzy-ds and does not say which of the elements printed as ${i.element} it is on; run ${cli} update`;
   return i.treeUnread === true
     ? `${UNREAD} it was judged, so nothing shows which of the elements printed as ${i.element} it is on; run the check again`
@@ -110,7 +112,7 @@ function sameName(all: Issue[], cli: string): string {
  */
 function exceptable(i: Issue, cli: string): NonNullable<NonNullable<Finding['render']>['exceptable']> {
   const { identifier, identifierCount: n, lookalikeCount: lookalikes } = i;
-  if (i.element === '') return { refused: 'the runner could not read which element it is' };
+  if (i.element === '') return { refused: `the runner could not read which element it is${i.treeUnread === true ? `, and ${UNREAD} it was judged; run the check again` : ''}` };
   // a copy without lookalikeCount counted in one tree only, after the audit
   if (identifier === undefined || n === undefined || lookalikes === undefined) return { refused: `this project's copy of the test kit is older than this izzy-ds and doesn't show that an accessibilityIdentifier is this element's alone; run ${cli} update` };
   if (identifier === '') return { refused: 'an exception names an element by its accessibilityIdentifier, and this one has none; give it one that no other element of the screen has' };
