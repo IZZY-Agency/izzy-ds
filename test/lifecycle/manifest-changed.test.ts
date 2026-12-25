@@ -121,6 +121,32 @@ async function nothingLeft(point = ''): Promise<void> {
   const unmarked = existsSync(staging) ? readdirSync(staging).filter((id) => !existsSync(at(backupPath(`sha256:${id}`, '.izzy-ds/kept.txt')))) : [];
   expect(unmarked, point).toEqual([]);
 }
+/** `act` right before the n-th look (lstat) at the manifest's path while `run` runs; null only counts: `count` is the looks before its delete. */
+async function looks(n: number | null, act: () => void, run: () => Promise<unknown> = () => rollbackPending(f.root, f.env)): Promise<{ count: number; said: string }> {
+  const real = promises.lstat;
+  let count = 0;
+  let beforeUnlink = 0;
+  const unlink = promises.unlink;
+  const isIt = (p: unknown) => typeof p === 'string' && p.endsWith(path.join('.izzy-ds', 'manifest.json')) && !p.includes('staging');
+  Object.assign(promises, {
+    lstat: async (...a: Parameters<typeof real>) => {
+      if (isIt(a[0]) && ++count === n) act();
+      return real(...a);
+    },
+    unlink: async (p: string) => {
+      if (isIt(p)) beforeUnlink = count;
+      return unlink(p);
+    },
+  });
+  syncBuiltinESMExports();
+  try {
+    const said = message(await caught(run()));
+    return { count: beforeUnlink, said };
+  } finally {
+    Object.assign(promises, { lstat: real, unlink });
+    syncBuiltinESMExports();
+  }
+}
 /** The rollback finished: the manifest is `kept`, named with the copy from before the apply, and the kit file is as before. */
 async function keepsAndNames(plan: Plan, kind: Kind, kept: string | null, before: string, run: () => Promise<unknown> = () => rollbackPending(f.root, f.env), point = ''): Promise<void> {
   const said = message(await caught(run()));
@@ -394,6 +420,94 @@ describe('a remove stopped after its journal was saved, then a changed manifest'
   });
 });
 
+/** A remove of the one kit file, not yet applied. */
+async function makeRemove() {
+  await writeRepoFile(f.root, KIT, 'old\n');
+  await saveManifest(f.root, { version: 1, kit: '0.0.0', files: { [KIT]: OLD_ENTRY }, blocks: {} });
+  const before = text(MANIFEST_PATH)!;
+  const plan = await planned(f, draft('remove', [remove]));
+  const run = () => applyPlan(f.root, applyOpts(f, plan, { consented: true }));
+  const copies = () => [text(backupPath(plan.digest, MANIFEST_PATH)), text(backupPath(plan.digest, KIT))];
+  return { plan, before, run, copies };
+}
+const gone = async () => {
+  expect([text(KIT), text(MANIFEST_PATH), text(JOURNAL_PATH)]).toEqual([null, null, null]);
+  await nothingLeft();
+  expect(existsSync(at('.izzy-ds/staging'))).toBe(false);
+};
+const isFile = (rel: string, p = '') => p.endsWith(path.join(...rel.split('/'))) && !p.includes('staging');
+
+// The clean-up of a committed remove: the manifest's delete, with its check inside it, then the sweep of the copies, then
+// the journal. A refusal before the delete leaves the copies.
+describe("a committed remove's clean-up", { timeout: SLOW }, () => {
+  it.each(['the apply itself', 'a retry after a stop'])('a manifest replaced at the last look before its delete, %s: kept, the copies too', async (who) => {
+    const arrange = async () => {
+      const r = await makeRemove();
+      if (who === 'the apply itself') return { ...r, clean: r.run };
+      const journaled: Op = (op, a) => op === 'rename' && isFile(JOURNAL_PATH, a.at(-1)) && text(MANIFEST_PATH) !== r.before;
+      expect((await stopAt(scope(), { n: 1, after: true }, r.run, journaled)).stopped).toBe(true);
+      return { ...r, clean: () => rollbackPending(f.root, f.env) as Promise<unknown> };
+    };
+    const first = await arrange();
+    const { count } = await looks(null, () => undefined, first.clean);
+    expect(count).toBeGreaterThan(0);
+    await gone();
+    await dropFixture(f);
+    f = await makeFixture();
+    const { plan, before, clean, copies } = await arrange();
+    let merged = '';
+    const { said } = await looks(count, () => void (merged = merge()), clean);
+    expect(merged).not.toBe('');
+    expect(text(MANIFEST_PATH)).toBe(merged);
+    expect(said).toContain(`the remove ${plan.digest} was applied, but ${MANIFEST_PATH} changed since`);
+    expect(copies()).toEqual([before, 'old\n']);
+    rmSync(at(MANIFEST_PATH));
+    await rollbackPending(f.root, f.env);
+    await gone();
+  });
+
+  const POINTS: Record<string, Op> = {
+    "the manifest's delete": (op, a) => op === 'unlink' && isFile(MANIFEST_PATH, a[0]),
+    'the sweep of the copies': (op, a) => op === 'rm' && (a[0] ?? '').includes(`${path.sep}staging${path.sep}`),
+    "the journal's delete": (op, a) => op === 'unlink' && isFile(JOURNAL_PATH, a[0]),
+  };
+  // whether the copies are still there at each stop
+  const STOPS = [
+    ["the manifest's delete", false, true],
+    ["the manifest's delete", true, true],
+    ['the sweep of the copies', false, true],
+    ['the sweep of the copies', true, false],
+    ["the journal's delete", false, false],
+    ["the journal's delete", true, false],
+  ] as const;
+  const stopped = async (point: string, after: boolean) => {
+    const r = await makeRemove();
+    expect((await stopAt(scope(), { n: 1, after }, r.run, POINTS[point]!)).stopped).toBe(true);
+    return r;
+  };
+
+  it.each(STOPS)('stopped at %s (after it: %s): the copies there until the manifest is deleted, and a retry finishes', async (point, after, there) => {
+    const { before, copies } = await stopped(point, after);
+    expect(copies()).toEqual(there ? [before, 'old\n'] : [null, null]);
+    await rollbackPending(f.root, f.env);
+    await gone();
+  });
+
+  // past the journal's delete there is no remove left to finish
+  it.each(STOPS.slice(0, -1))('stopped at %s (after it: %s), then a manifest merged in: a retry refuses, with what copies there were', async (point, after, there) => {
+    const { plan, before, copies } = await stopped(point, after);
+    const merged = merge();
+    const said = message(await caught(rollbackPending(f.root, f.env)));
+    expect(said).toContain(`the remove ${plan.digest} was applied, but ${MANIFEST_PATH} changed since`);
+    expect(text(MANIFEST_PATH)).toBe(merged);
+    expect(copies()).toEqual(there ? [before, 'old\n'] : [null, null]);
+    expect((await loadJournal(f.root)).entries.at(-1)).toMatchObject({ command: 'remove' });
+    rmSync(at(MANIFEST_PATH));
+    await rollbackPending(f.root, f.env);
+    await gone();
+  });
+});
+
 // The bytes behind the link are the expected ones, so only a look at the path itself, not through it, tells
 describe.skipIf(process.platform === 'win32')("a link put in the manifest's place, to a file with the same bytes", { timeout: SLOW }, () => {
   const link = () => {
@@ -426,33 +540,27 @@ describe.skipIf(process.platform === 'win32')("a link put in the manifest's plac
   });
 });
 
+// The target holds what the manifest held before the apply: read through the link, there would be nothing to restore
+describe.skipIf(process.platform === 'win32')("a link in the manifest's place at a rollback's first read of it", { timeout: SLOW }, () => {
+  it.each(['usable', 'gone'])('the staged copy %s: the link stays and is reported', async (copy) => {
+    const plan = await make('create');
+    const before = text(MANIFEST_PATH)!;
+    await killedBefore(plan, JOURNAL_PATH);
+    if (copy === 'gone') rmSync(at(backupPath(plan.digest, MANIFEST_PATH)));
+    const link = () => {
+      writeFileSync(at('elsewhere.json'), before);
+      rmSync(at(MANIFEST_PATH));
+      symlinkSync('../elsewhere.json', at(MANIFEST_PATH));
+    };
+    // the kit file is restored before the manifest is looked at
+    const said = message(await acting(() => rollbackPending(f.root, f.env), opens(plan, KIT), link));
+    expect(lstatSync(at(MANIFEST_PATH)).isSymbolicLink()).toBe(true);
+    expect(said).toContain(`${MANIFEST_PATH}: `);
+    expect(text(KIT)).toBe('old\n');
+  });
+});
+
 describe("a manifest replaced while a rollback deletes the apply's own", { timeout: SLOW }, () => {
-  // `beforeLast`: the replacement right before the n-th look (lstat) at the manifest's path; none given only counts them
-  const looks = async (n: number | null, act: () => void): Promise<{ count: number; said: string }> => {
-    const real = promises.lstat;
-    let count = 0;
-    let beforeUnlink = 0;
-    const unlink = promises.unlink;
-    const isIt = (p: unknown) => typeof p === 'string' && p.endsWith(path.join('.izzy-ds', 'manifest.json')) && !p.includes('staging');
-    Object.assign(promises, {
-      lstat: async (...a: Parameters<typeof real>) => {
-        if (isIt(a[0]) && ++count === n) act();
-        return real(...a);
-      },
-      unlink: async (p: string) => {
-        if (isIt(p)) beforeUnlink = count;
-        return unlink(p);
-      },
-    });
-    syncBuiltinESMExports();
-    try {
-      const said = message(await caught(rollbackPending(f.root, f.env)));
-      return { count: beforeUnlink, said };
-    } finally {
-      Object.assign(promises, { lstat: real, unlink });
-      syncBuiltinESMExports();
-    }
-  };
   const stoppedAfterItsFirst = async () => {
     const plan = await planned(f, draft('update', [create]));
     await killedBefore(plan, JOURNAL_PATH);

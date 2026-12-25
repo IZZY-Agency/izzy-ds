@@ -2123,6 +2123,8 @@ async function restore(root: string, record: PendingRecord, copies: ReadonlyMap<
   const kept: Kept[] = [];
   const copyOf = (p: string, data: Bytes | null) => (data === null ? null : p === MANIFEST_PATH ? manifestCopy(record.id) : (record.backups[p] ?? backupPath(record.id, p)));
   const realRoot = await resolveInside(root, '.');
+  // issue #223: every look at the manifest's bytes here is manifestBytes', never through a link put in its place
+  const read = (p: string): Promise<Bytes | null> => (p === MANIFEST_PATH ? manifestBytes(root) : readOrNull(root, p));
   // 'done' when nothing is to be written; throws the content guard's refusal in the process that applied
   const decide = (p: string, data: Bytes | null, current: Bytes | null): 'done' | 'act' => {
     if (digestOf(current) === digestOf(data)) return 'done';
@@ -2157,7 +2159,7 @@ async function restore(root: string, record: PendingRecord, copies: ReadonlyMap<
   // when it holds its version from before the apply; a conflict when it holds no state the apply left it in; otherwise it
   // is kept as it is (after a stop) or listed (in the process that applied), with the reason
   const unputtable = async (p: string, missing: string, before: string | null | undefined) => {
-    const now = await readOrNull(root, p).then(
+    const now = await read(p).then(
       (b) => ({ digest: digestOf(b) }),
       () => null,
     );
@@ -2175,7 +2177,7 @@ async function restore(root: string, record: PendingRecord, copies: ReadonlyMap<
     try {
       // the bytes first: reading changes nothing, and a path that needs nothing, or is the team's, needs no folder of the
       // apply's (round 9, row 2). One that can't be read here (it leads out of the repo) is decided after the checks
-      const early = await readOrNull(root, p).then(
+      const early = await read(p).then(
         (b) => ({ bytes: b }),
         () => null,
       );
@@ -2220,7 +2222,7 @@ async function restore(root: string, record: PendingRecord, copies: ReadonlyMap<
       const leaf = await lstat(path.join(realRoot, ...p.split('/'))).catch(() => null);
       if (leaf?.isSymbolicLink()) throw new Error('it is now a link');
       if (leaf?.isDirectory()) throw new Error('it is now a folder');
-      const current = early !== null ? early.bytes : await readOrNull(root, p);
+      const current = early !== null ? early.bytes : await read(p);
       if (early === null && decide(p, data, current) === 'done') return;
       // issue #223: the manifest is asked once more, inside the write or the delete, right before it is replaced or removed
       const still = p === MANIFEST_PATH ? manifestStill(root, digestOf(current), MANIFEST_MOVED) : undefined;
@@ -2496,8 +2498,8 @@ async function cleanUpApplied(root: string, digest: string, env: NodeJS.ProcessE
 // Finishing a remove (Task 16). A remove commits as every plan does: the manifest, then the journal entry with `pending`
 // cleared (applyLocked, step 7), so up to that write a stop or a failure is rolled back from the staged copies, the
 // journal and the manifest among them, and nothing is removed. Past it the remove is applied, and what is left is its
-// clean-up: cleanUpApplied (staging, plan.diff and plan.json), then the manifest, then the journal, then this user's record
-// last. Review 1, R01: the record's `removing` (written with `completed`, before the journal names the remove applied) holds
+// clean-up: the manifest, then cleanUpApplied (staging, plan.diff and plan.json), then the journal, then this user's record
+// last (issue #223: the staged copies outlive a manifest that can't be deleted). Review 1, R01: the record's `removing` (written with `completed`, before the journal names the remove applied) holds
 // the digests of the manifest and the journal the commit left; each of the two deletes happens under the checkout lock,
 // and only while the file still holds that digest and the record still claims this remove. A journal whose last entry is a
 // remove, with nothing pending, is a remove stopped in that clean-up only with such a record: every apply and --rollback
@@ -2564,14 +2566,17 @@ async function removeManifestChanged(root: string, id: string): Promise<PlanErro
   return new PlanError('pending', withHint(failure, there ? `the version from before the remove is ${copy} until then` : ''));
 }
 async function finishRemove(root: string, entry: JournalEntry, env: NodeJS.ProcessEnv, claimed: PendingRecord | null, stopped = true): Promise<void> {
-  // both state files before anything is swept (issue #223): a refusal leaves the staged copies
-  const manifestChanged = async () => (await provesRemoval(root, entry, env, MANIFEST_PATH)) === null && (await provesRemoval(root, entry, env, JOURNAL_PATH)) !== null;
   if ((await provesRemoval(root, entry, env, JOURNAL_PATH)) === null) throw await removeUnproven(root, entry.id);
-  if (await manifestChanged()) throw await removeManifestChanged(root, entry.id);
+  // issue #223: the manifest goes first, asked once more inside its delete, and the copies are swept only after it: a
+  // refusal leaves them
+  const proven = await provesRemoval(root, entry, env, MANIFEST_PATH);
+  if (proven === null) throw await removeManifestChanged(root, entry.id);
+  await removeFileSafe(root, MANIFEST_PATH, {
+    beforeUnlink: async () => {
+      if (digestOf(await manifestBytes(root)) !== proven.removing!.manifest) throw await removeManifestChanged(root, entry.id);
+    },
+  });
   await cleanUpApplied(root, entry.id, env, claimed?.id === entry.id ? claimed : null, true);
-  if (await manifestChanged()) throw await removeManifestChanged(root, entry.id);
-  if ((await provesRemoval(root, entry, env, MANIFEST_PATH)) === null) throw await removeUnproven(root, entry.id);
-  await removeFileSafe(root, MANIFEST_PATH);
   if ((await provesRemoval(root, entry, env, JOURNAL_PATH)) === null) throw await removeUnproven(root, entry.id);
   await removeFileSafe(root, JOURNAL_PATH); // while it is there, the next run knows the remove isn't finished
   await dropRemovalRecord(root, env, entry.id);
