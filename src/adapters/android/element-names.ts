@@ -3,7 +3,7 @@
 // printed name, as a test tag can hold any text. The printed name says the same three, and a baseline entry knows an element
 // by it alone, so no two elements may be printed alike: a tag written like something izzy-ds makes is printed in quotes, and
 // a backslash or a character that does not print is written so that it can be told from the same thing typed out.
-import { escapeControls } from '../../check/format.js';
+import { escapeControls } from '../../core/escape.js';
 import type { AtfResult, Unplaced } from './render-results.js';
 
 /** The longest name an exception can use. The kit cuts a longer one to one character more (ElementNames.kt). */
