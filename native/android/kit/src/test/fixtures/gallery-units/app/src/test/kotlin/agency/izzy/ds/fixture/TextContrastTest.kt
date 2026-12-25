@@ -726,6 +726,31 @@ class TextContrastTest {
         assertTrue("an outline that can't be told from the page is no weak text: $dark", dark.texts.all { (it.outlinedRatio ?: it.ratio) > 7 })
     }
 
+    /** An outline is drawn of the very same text; and one that is thinner than the pixels can show is not told from the letters. */
+    @Test
+    @Config(qualifiers = "w411dp-h891dp-160dpi")
+    fun anOutlineTooThinToSeeLeavesTheLettersNotVerified() {
+        fun drawn(vararg looks: Pair<Int, Float?>, size: Float = 16f, words: List<String> = listOf("Lock up", "Lock up")) = measure {
+            DrawnView { c ->
+                looks.forEachIndexed { i, (colour, wide) ->
+                    c.drawText(words[i], 5f, 30f, paint(size).apply { color = colour; if (wide != null) { style = android.graphics.Paint.Style.STROKE; strokeWidth = wide }; if (words[i] == "A B") wordSpacing = -measureText(" ") })
+                }
+            }
+        }
+        val black = 0xFF000000.toInt() // the page is white, and so are the letters
+        val white = 0xFFFFFFFF.toInt()
+        val wrong = mutableListOf<String>()
+        for (size in listOf(11f, 16f, 28f)) for (wide in listOf(0f, 0.25f, 0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f, 3f)) for (last in listOf("letters", "outline")) {
+            val c = if (last == "letters") drawn(black to wide, white to null, size = size) else drawn(white to null, black to wide, size = size)
+            val letters = c.texts.filter { it.foreground == "#ffffff" }
+            println("izzy-ds thin outline: $size px, $wide px wide, the $last last: ${c.texts.map { Triple(it.foreground, it.ratio, it.outlinedRatio) }} ${c.notVerified.map { it.reason }}")
+            if (letters.any { (it.outlinedRatio ?: it.ratio) < 4.5 } || letters.isEmpty() && c.notVerified.none { it.reason == "outline-thin" }) wrong += "$size px, $wide px wide, the $last last: $c"
+        }
+        assertEquals("letters people read by their outline", emptyList<String>(), wrong)
+        val other = drawn(black to 4f, white to null, words = listOf("A B", "AB")).texts.single { it.foreground == "#ffffff" }
+        assertEquals("another text around them", null to true, other.outlinedRatio to (other.ratio < 1.5))
+    }
+
     /** Where a later window paints over a part of the outline, nobody can tell what is left of it: it lends the letters nothing, and they are not verified. */
     @Test
     fun aWindowOverTheOutlineLeavesTheLettersNotVerified() {

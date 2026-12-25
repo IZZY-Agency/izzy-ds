@@ -33,12 +33,16 @@ internal enum class TextAs { ITSELF, NOTHING, LETTERS, BLACK, WHITE }
  * [cells]: the left and the right edge of the place of each letter, one after the other, of a run that is measured. [letters]:
  * the box of its ink, uncut too. [layer]: the innermost layer it is drawn in, 0 for none. [sheer]: its own paint, or a mask,
  * can let through what lies under its letters. [cut]: a clip, or the edge of the screen, takes a part of its ink.
+ * [stroked]: its letters are drawn as lines, as an outline is.
  */
-internal class Run(val text: String, val box: RectF, val start: PointF, val first: Int, val textSize: Float, val scale: Float, val xHeight: Float, val problem: NotMeasured?, val cells: FloatArray = FloatArray(0), val letters: RectF = RectF(), val layer: Int = 0, val sheer: Boolean = false, val cut: Boolean = false) {
+internal class Run(val text: String, val box: RectF, val start: PointF, val first: Int, val textSize: Float, val scale: Float, val xHeight: Float, val problem: NotMeasured?, val cells: FloatArray = FloatArray(0), val letters: RectF = RectF(), val layer: Int = 0, val sheer: Boolean = false, val cut: Boolean = false, val stroked: Boolean = false) {
     val em get() = textSize * scale
 
     /** Whether it can't be told from the order they are drawn in which of the two people see where their letters meet. */
     fun mixesWith(other: Run) = (sheer || other.sheer || layer != other.layer) && !letters.isEmpty && !other.letters.isEmpty && RectF.intersects(within(letters), within(other.letters))
+
+    /** Whether one of the two is the other's outline by the way they are drawn, whatever the pixels show of it: whole, of the same text and at the same place. */
+    fun outlines(other: Run) = stroked != other.stroked && text == other.text && em == other.em && !cut && !other.cut && abs(start.x - other.start.x) < 0.5f && abs(start.y - other.start.y) < 0.5f
     private fun within(box: RectF) = RectF(box).apply { inset(min(1f, width() / 4), min(1f, height() / 4)) } // letters side by side touch
 }
 
@@ -189,7 +193,7 @@ internal class TextCanvas(bitmap: Bitmap, private val drawAs: TextAs, private va
             },
             letters = RectF(ink).also { m.mapRect(it) }, layer = layers.lastOrNull()?.second ?: 0,
             sheer = masks.isNotEmpty() || paint.alpha < 255 || paint.shader != null || paint.blendMode.let { it != null && it != BlendMode.SRC_OVER },
-            cut = drawAs == TextAs.ITSELF && isCut(ink, m),
+            cut = drawAs == TextAs.ITSELF && isCut(ink, m), stroked = paint.style != Paint.Style.FILL,
         )
     }
 

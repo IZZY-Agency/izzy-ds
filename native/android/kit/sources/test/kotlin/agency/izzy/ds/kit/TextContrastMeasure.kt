@@ -483,6 +483,7 @@ private val WORDS = mapOf(
     NotMeasured.MASKED to "a shader clips the text, which can leave a part of each pixel of it",
     NotMeasured.LAYERED to "another text shares pixels with it through a layer, a mask or a colour that lets one of them through, so it can't be told what people see of each",
     NotMeasured.OUTLINE_COVERED to "a window above lies over a part of the outline that a copy of its words gives it, so it can't be told what is left of it",
+    NotMeasured.OUTLINE_THIN to "a copy of its words is drawn at its place as an outline, too thin for its pixels to be told from those of the letters",
     NotMeasured.NO_BACKGROUND to "nothing opaque is drawn behind the text",
     NotMeasured.DRAWN_DIFFERENTLY to "the capture shows this text otherwise than the measurement drew it (a blur or another effect of its layer)",
 )
@@ -852,12 +853,13 @@ internal class DrawnText private constructor(
         }
 
         /**
-         * Finds the letters that have an outline ([Ink.beside]): another run of the same words, or more than one, that borders at
+         * Finds the letters that have an outline ([Ink.beside]): another run of the very same text, or more than one, that borders at
          * least three quarters of their edge, counted pixel by pixel. A shadow borders about half of it, and a copy that stands
          * beside them or slides past borders little or nothing. The outline has the letters beside it in turn.
+         * Where a run is drawn as another's outline, and the pixels do not bear it out, neither is measured.
          */
         private fun outlines(here: List<Found>, region: Rect, letters: Rows, owner: (Int, Int) -> Int) {
-            val words = here.map { bare(it.run.text) }
+            val words = here.map { it.run.text }
             val same = words.groupingBy { it }.eachCount()
             /** Of each pixel at the edge of run [i] that is no letter of its own beyond it: where that is, and whose. */
             fun edges(i: Int, ink: Ink, of: (Int, Int, Int) -> Unit) {
@@ -888,6 +890,10 @@ internal class DrawnText private constructor(
                     around.getOrPut(i, ::BitSet).set(o + 1)
                     around.getOrPut(o, ::BitSet).set(i + 1)
                 }
+            }
+            here.forEachIndexed { i, f ->
+                if (f.drew == 0 || same.getValue(words[i]) < 2) return@forEachIndexed
+                for (o in 0 until i) if (here[o].drew > 0 && f.run.outlines(here[o].run) && !outlined[if (f.run.stroked) o else i]) for (it in listOf(f, here[o])) if (it.problem == null) it.problem = NotMeasured.OUTLINE_THIN
             }
             for ((i, copies) in around) {
                 val ink = here[i].ink!!
