@@ -796,8 +796,9 @@ internal class DrawnText private constructor(
                     (max(r.top, b.top.toInt()) until min(r.bottom, b.bottom.toInt() + 1)).any { y -> (max(r.left, b.left.toInt()) until min(r.right, b.right.toInt() + 1)).any { x -> ownColours[(y - region.top) * w + x - region.left] } }
                 }
                 when {
-                    // a shadowed, turned or masked text that changes no pixel is not visible; the others may be there unseen by this comparison
-                    f.problem == NotMeasured.SHADOW || f.problem == NotMeasured.ROTATED || f.problem == NotMeasured.MASKED -> f.gone = changed.size == 0
+                    // a shadowed or turned text that changes no pixel is not visible; the others may be there unseen by this comparison
+                    f.problem == NotMeasured.SHADOW || f.problem == NotMeasured.ROTATED -> f.gone = changed.size == 0
+                    f.problem == NotMeasured.MASKED -> f.gone = r.isEmpty // off the screen
                     f.problem == NotMeasured.COLOUR_FILTER || f.problem == NotMeasured.LAYERED -> Unit
                     at.size == 0 -> if (f.emoji) Unit else if (isOwnChange(f, region, ::owner)) f.problem = NotMeasured.NO_INK else f.gone = true
                     bare && f.problem == null -> f.problem = NotMeasured.NO_BACKGROUND

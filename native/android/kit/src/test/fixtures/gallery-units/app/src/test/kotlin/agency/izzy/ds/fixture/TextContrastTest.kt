@@ -687,17 +687,19 @@ class TextContrastTest {
     /** A shader can clip to a part of each pixel, which no map of whole pixels holds. */
     @Test
     fun aTextUnderAShadersClipIsNotVerified() {
-        fun masked(under: Boolean) = measure {
+        fun masked(under: Boolean, page: Int = android.graphics.Color.WHITE, colour: Int = 0xFFBBBBBB.toInt()) = measure {
             DrawnView { c ->
+                c.drawRect(0f, 0f, 200f, 110f, android.graphics.Paint().apply { color = page })
                 if (under) c.drawText("Label", 5f, 50f, paint())
                 c.save()
                 c.clipShader(android.graphics.LinearGradient(0f, 0f, 400f, 0f, 0x40000000, 0xBF000000.toInt(), android.graphics.Shader.TileMode.CLAMP))
-                c.drawText("Label", 5f, 50f, paint())
+                c.drawText("Label", 5f, 50f, paint().apply { color = colour })
                 c.restore()
-                c.drawText("After", 5f, 100f, paint())
+                c.drawText("After", 280f, 50f, paint())
             }
         }.let { c -> c.texts.map { it.text } to c.notVerified.map { it.text to it.reason } }
         assertEquals(listOf("After") to listOf("Label" to "masked"), masked(false))
+        assertEquals("in the colour of the page, which changes no pixel", listOf("After") to listOf("Label" to "masked"), masked(false, android.graphics.Color.BLACK, android.graphics.Color.BLACK))
         assertEquals("nor is the one it lies over", listOf("After") to listOf("Label" to "layered", "Label" to "masked"), masked(true))
     }
 
