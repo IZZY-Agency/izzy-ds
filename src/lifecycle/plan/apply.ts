@@ -3704,11 +3704,11 @@ async function recordsLeft(root: string, plan: Plan, failure: string, ran: reado
   const changed = await changedRecords(root, plan);
   if (changed.length === 0) return failure;
   const unnamed = changed.filter((p) => !failure.includes(`${p} changed while`));
-  const named = unnamed.length === 0 ? '' : `; ${unnamed.join(', ')} changed while izzy-ds was applying the plan`;
+  const named = unnamed.length === 0 ? '' : `${unnamed.join(', ')} changed while izzy-ds was applying the plan`;
   const [it, files] = changed.length === 1 ? ['it', 'the file as it is'] : ['them', 'the files as they are'];
   const commands = ran.map((c) => `\`${c.join(' ')}\``).join(' or ');
-  const again = ran.length === 0 ? '' : `; if ${commands} changed ${it}, that command must leave ${files} before the plan can be made again`;
-  return `${failure}${named}; izzy-ds kept the changed bytes${again}`;
+  const again = ran.length === 0 ? '' : `if ${commands} changed ${it}, that command must leave ${files} before the plan can be made again`;
+  return withHint(withHint(withHint(failure, named), 'izzy-ds kept the changed bytes'), again);
 }
 
 // Whether every path `entry`'s plan based still holds what that apply left (PR #21 review): a plan whose files were
