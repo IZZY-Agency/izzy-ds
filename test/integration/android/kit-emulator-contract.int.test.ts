@@ -1,6 +1,7 @@
 // The kit's emulator accessibility test against the format izzy-ds reads and its judge (Plan 6 Task 24): a real connected
 // run of the Compose example on a booted API 35 emulator, collected and read by the stage's own code. It needs the
 // Android tooling and exactly one emulator (ANDROID_SERIAL names it), so it runs only with IZZY_DS_ANDROID_EMULATOR=1.
+// The same run has device-tests/WindowTouchesTest.kt: which windows take the touches of the screen under them (#215).
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { beforeAll, describe, expect, it } from 'vitest';
@@ -32,8 +33,8 @@ describe.runIf(process.env['IZZY_DS_ANDROID_EMULATOR'] === '1')('the kit emulato
   beforeAll(async () => {
     const p = '-Pandroid.testInstrumentationRunnerArguments.';
     await runWithin(path.join(EXAMPLE, 'android/gradlew'), [
-      '-p', path.join(EXAMPLE, 'android'), '--no-daemon', '--console=plain', ':app:connectedDebugAndroidTest',
-      `${p}class=agency.izzy.ds.kit.IzzyDsGalleryA11yTest`, `${p}izzyds.tier=nightly`, `${p}izzyds.components=Button:Card:ServicesList`, `${p}izzyds.run=${run}`,
+      '-p', path.join(EXAMPLE, 'android'), '--no-daemon', '--console=plain', '--init-script', path.join(import.meta.dirname, 'device-tests.init.gradle'), ':app:connectedDebugAndroidTest',
+      `${p}class=agency.izzy.ds.kit.IzzyDsGalleryA11yTest,agency.izzy.ds.kit.repo.WindowTouchesTest`, `${p}izzyds.tier=nightly`, `${p}izzyds.components=Button:Card:ServicesList`, `${p}izzyds.run=${run}`,
     ], { cwd: REPO, timeoutMs: 14 * 60_000, afterTimeout: () => stopOnDevice([APP, `${APP}.test`]) });
     read = await collectEmulatorResults(EXAMPLE, 'android/app/build', 'debug', run, new ReadBudget());
     results = [...read.results.values()];

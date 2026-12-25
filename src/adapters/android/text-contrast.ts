@@ -2,6 +2,7 @@
 // TextContrastMeasure.kt) and writes the numbers into the JVM run's results (render-results.ts, TextContrast); the
 // thresholds and the words are here.
 import { withHint } from '../../check/hints.js';
+import { sha256 } from '../../core/safe-fs.js';
 import type { CheckUnitResult, Finding, RenderConfig } from '../../core/types.js';
 import { THRESHOLDS, floor2 } from '../../tokens/contrast.js';
 import { exceptableText, TEXT_CONTRAST_RULE, type Exceptable } from './exception-rules.js';
@@ -43,6 +44,13 @@ export const outsideCi = (judged: CheckUnitResult): CheckUnitResult => judged;
  */
 const isWeak = (t: MeasuredText, level: ContrastLevel): boolean => Number(t.ratio.toFixed(9)) < neededRatio(t, level);
 
+/**
+ * Whether [t] can't be judged for a copy of its words that is drawn around it, as an outline is: it is weak alone, and with
+ * the copy counted as what lies beside its letters it is not. What people read is then the two together.
+ */
+const hangsOnItsCopy = (t: MeasuredText, level: ContrastLevel): boolean => t.outlinedRatio != null && isWeak(t, level) && !isWeak({ ...t, ratio: t.outlinedRatio }, level);
+const OUTLINED = { reason: 'outlined', detail: 'the same words are drawn around it, as an outline is, and it is weak without that' };
+
 const MAX_QUOTE = 60;
 const MAX_LISTED = 5;
 const quoted = (s: string): string => {
@@ -66,7 +74,8 @@ const placeOf = (t: { element: string; window: number }): string => (t.window ==
 
 function weakness(t: MeasuredText, level: ContrastLevel): string {
   const need = neededRatio(t, level);
-  return `${quoted(t.text)} in ${placeOf(t)} is ${floor2(t.ratio, need)}:1 (${t.foreground} on ${t.background}); ${sizeWords(t)} needs ${need}:1 (WCAG 2.2 ${level})`;
+  const outlined = t.outlinedRatio == null ? '' : `, and ${floor2(t.outlinedRatio, need)}:1 with its outline`;
+  return `${quoted(t.text)} in ${placeOf(t)} is ${floor2(t.ratio, need)}:1 (${t.foreground} on ${t.background})${outlined}; ${sizeWords(t)} needs ${need}:1 (WCAG 2.2 ${level})`;
 }
 
 /** The name for all of [texts], drawn at one place: none when one of them has none, or when they differ. */
@@ -168,42 +177,86 @@ export function judgeTextContrast(r: RenderUnitResult, u: ContrastUnit, level: C
       detail: `${at}: ${count(c.strayPixels, 'pixel')} of text lie where the kit measured no text, so no text of this unit is verified; this is a fault of the kit's measurement: report it to izzy-ds with this preview`,
     };
   }
-  const active = c.texts.filter((t) => !t.inactive);
-  const advice = [notVerifiedAdvice(c.notVerified), behindDimAdvice(c.behindDim)].filter((a) => a !== null).join('; ');
+  const judged: MeasuredText[] = [];
+  const undecided: MeasuredText[] = [];
+  for (const t of c.texts) (t.inactive || !hangsOnItsCopy(t, level) ? judged : undecided).push(t);
+  const active = judged.filter((t) => !t.inactive);
+  const notVerified = [...c.notVerified, ...undecided.map(({ text, element, window }) => ({ text, element, window, ...OUTLINED }))];
+  const advice = [notVerifiedAdvice(notVerified), behindDimAdvice(c.behindDim)].filter((a) => a !== null).join('; ');
   const findings = findingsOf(active.filter((t) => isWeak(t, level)), u, level, cli);
   return {
     ...base,
     outcome: findings.length > 0 ? 'fail' : 'pass',
     findings,
-    detail: summary(active, c.texts.length - active.length, c, level),
+    detail: summary(active, judged.length - active.length, { ...c, notVerified }, level),
     ...(advice === '' ? {} : { advice }),
   };
 }
 
+/** What counts as white space between words, as the kit has it too: the languages' own lists differ (`WHITE_SPACE` in its RenderModel.kt). */
+export const WHITE_SPACE = '\u0009\u000a\u000b\u000c\u000d\u001c\u001d\u001e\u001f\u0020\u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff';
+const WHITE = new RegExp(`[${WHITE_SPACE}]+`, 'gu');
+
 /** A text as the two sides compare it: a line break or a run of spaces is one space, and there is none around it. */
-const asCompared = (s: string): string => s.replace(/\s+/gu, ' ').trim();
+const asCompared = (s: string): string => s.replace(WHITE, ' ').replace(/^ | $/gu, '');
+
+/** What a text is matched by, however long it is; the kit writes it for one it cuts (`digestOf` in its RenderModel.kt). */
+export const textDigest = (s: string): string => sha256(asCompared(s));
+
+/** The digest of the whole of a text the kit wrote with the [digest] of what it cut; null where it is cut and has none. */
+const wholeDigest = (text: string, digest: string | null | undefined): string | null => digest ?? (text.length > MAX_TEXT ? null : textDigest(text));
 
 /**
  * Those of ATF's [results] that estimate too low a contrast for a text the kit measured, so that the estimate adds nothing to
- * it. An estimate is about one element, which both sides know by the text it says ([asCompared]): every element of the JVM's
+ * it. An estimate is about one element, which both sides know by the text it says ([textDigest]): every element of the JVM's
  * screen that says it must have been measured whole, and the screen ATF read must hold no more of them than that
  * (`elementTextCount`, which counts those it finds nothing on too): the emulator's may show another one. A text the
- * preview never drew, one without words, and one cut at its length limit match nothing, and nothing matches where the kit
- * may have missed text: the estimate then keeps the force a11yFailOn gives it.
+ * preview never drew, one without words, and one an older kit cut at its length limit match nothing, and nothing matches where the kit
+ * may have missed text: the estimate then keeps the force a11yFailOn gives it. So it does for an element of which a piece is
+ * weak, at the strictest level, without its outline, which the kit says on the element (`outlined`); where an older kit does
+ * not say whose an outline is, it does for all.
  */
 export function measuredEstimates(c: TextContrast | null | undefined, results: readonly AtfResult[]): ReadonlySet<AtfResult> {
   const out = new Set<AtfResult>();
-  if (c === undefined || c === null || c.problem !== null || c.strayPixels > 0 || c.notVerified.some(isUnseen)) return out;
-  const said = new Map<string, { count: number; measured: number }>();
-  for (const e of c.elements) {
-    if (e.text.length > MAX_TEXT) continue;
-    const seen = said.get(asCompared(e.text));
-    said.set(asCompared(e.text), { count: e.count + (seen?.count ?? 0), measured: e.measured + (seen?.measured ?? 0) });
-  }
+  if (!isWhole(c)) return out;
+  const said = saidIn(c);
+  if (c.texts.some((t) => t.outlinedRatio != null) && c.elements.some((e) => e.outlined === undefined)) return out;
   for (const a of results) {
-    if (!estimatedLow(a) || a.elementText == null || a.elementText.length > MAX_TEXT) continue;
-    const there = said.get(asCompared(a.elementText));
-    if (there !== undefined && there.measured === there.count && a.elementTextCount != null && a.elementTextCount <= there.count) out.add(a);
+    const digest = estimatedText(a);
+    const there = digest === null ? undefined : said.get(digest);
+    if (there !== undefined && there.measured === there.count && a.elementTextCount != null && a.elementTextCount <= there.count && there.outlined >= THRESHOLDS.AAA.body) out.add(a);
   }
   return out;
+}
+
+/**
+ * Those of ATF's [results] that estimate too low a contrast for a text no element says in the kit's drawing: what the two read of an
+ * element can differ (it can have more than one text), and another screen can hold other elements. Such an estimate is about a
+ * text the contrast unit says nothing of. None where the texts are not all known.
+ */
+export function otherTextEstimates(c: TextContrast | null | undefined, results: readonly AtfResult[]): ReadonlySet<AtfResult> {
+  if (!isWhole(c)) return new Set();
+  const said = saidIn(c);
+  return new Set(results.filter((a) => {
+    const digest = estimatedText(a);
+    return digest !== null && !said.has(digest);
+  }));
+}
+
+/** Whether the kit may have missed no text: it was completed, and every text it saw is known by its words. */
+const isWhole = (c: TextContrast | null | undefined): c is TextContrast => c != null && c.problem === null && c.strayPixels === 0 && !c.notVerified.some(isUnseen);
+
+/** The digest of the text [a] estimates too low a contrast for, or null when it is no such estimate or the text is not known. */
+const estimatedText = (a: AtfResult): string | null => (!estimatedLow(a) || a.elementText == null || asCompared(a.elementText) === '' ? null : wholeDigest(a.elementText, a.elementTextDigest));
+
+/** What the elements of [c] say, by the digest of the text. */
+function saidIn(c: TextContrast): ReadonlyMap<string, { count: number; measured: number; outlined: number }> {
+  const said = new Map<string, { count: number; measured: number; outlined: number }>();
+  for (const e of c.elements) {
+    const digest = wholeDigest(e.text, e.digest);
+    if (digest === null) continue;
+    const seen = said.get(digest) ?? { count: 0, measured: 0, outlined: Infinity };
+    said.set(digest, { count: e.count + seen.count, measured: e.measured + seen.measured, outlined: Math.min(e.outlined ?? Infinity, seen.outlined) });
+  }
+  return said;
 }
