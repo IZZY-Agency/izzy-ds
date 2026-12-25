@@ -42,6 +42,7 @@ import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
+import androidx.compose.foundation.layout.Row
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.nativeCanvas
@@ -677,6 +678,52 @@ class TextContrastTest {
         assertEquals("nor is the one it lies over", listOf("After") to listOf("Label" to "layered", "Label" to "masked"), masked(true))
     }
 
+    /** Only a copy that borders most of the letters is their outline: these stand beside them, and lend them nothing. */
+    @Test
+    fun aCopyThatDoesNotBorderTheLettersIsNoOutline() {
+        val weak = Color(0xFFCCCCCC)
+        fun pair(copy: String, x: Int, y: Int, text: String, style: TextStyle = TextStyle(fontSize = 16.sp)) = measure {
+            Box(Modifier.padding(20.dp)) { BasicText(copy, Modifier.offset { IntOffset(x, y) }, style.copy(color = Color.Black)); BasicText(text, style = style.copy(color = weak)) }
+        }.texts.single { it.foreground == "#cccccc" }.let { it.outlinedRatio to (it.ratio < 2) }
+        val alone = null to true
+        for (size in listOf(16, 40)) for (x in listOf(6, 9, 12)) assertEquals("an I that slides past, $size sp, $x px", alone, pair("I", x, 0, "I", TextStyle(fontSize = size.sp)))
+        assertEquals("a hard shadow", alone, pair("Lock up", 3, 3, "Lock up"))
+        assertEquals("a longer text around it", alone, pair("Lock up", 0, 0, "Lock", TextStyle(fontSize = 16.sp, drawStyle = Stroke(6f))).let { it.first to true })
+        assertEquals("a short word twice in a row", listOf(null, null), measure { Row { Words("OK", weak = true); Words("OK") } }.texts.map { it.outlinedRatio })
+        val made = measure {
+            Box(Modifier.padding(20.dp)) {
+                for (dx in listOf(-3, 0, 3)) for (dy in listOf(-3, 0, 3)) if (dx != 0 || dy != 0) BasicText("Lock up", Modifier.offset { IntOffset(dx, dy) }, TextStyle(fontSize = 16.sp, color = Color.Black))
+                BasicText("Lock up", style = TextStyle(fontSize = 16.sp, color = Color.White))
+            }
+        }.texts.single { it.foreground == "#ffffff" }
+        assertTrue("an outline made of eight copies: ${made.outlinedRatio}", made.outlinedRatio!! > 7)
+        val dark = measure { Box(Modifier.background(Color.Black).padding(8.dp)) { for ((colour, wide) in listOf(Color.Black to Stroke(6f), Color.White to null)) BasicText("Lock up", style = TextStyle(color = colour, fontSize = 16.sp, drawStyle = wide)) } }
+        assertTrue("an outline that can't be told from the page is no weak text: $dark", dark.texts.all { (it.outlinedRatio ?: it.ratio) > 7 })
+    }
+
+    /** What a later window paints over the outline, it takes from the letters. */
+    @Test
+    fun aWindowOverTheOutlineTakesItsContrast() {
+        fun drawn(above: Boolean) = measure {
+            Box {
+                DrawnView { c ->
+                    c.drawText("Lock", 10f, 60f, paint(60f).apply { color = android.graphics.Color.BLACK; style = android.graphics.Paint.Style.STROKE; strokeWidth = 8f })
+                    c.drawText("Lock", 10f, 60f, paint(60f).apply { color = android.graphics.Color.WHITE })
+                }
+                if (above) Popup {
+                    DrawnView { c ->
+                        val hole = android.graphics.Path().also { paint(60f).getTextPath("Lock", 0, 4, 10f, 60f, it) }
+                        c.clipOutPath(hole)
+                        c.drawColor(android.graphics.Color.WHITE)
+                    }
+                }
+            }
+        }.texts.single { it.foreground == "#ffffff" }
+        assertTrue("without the window", drawn(false).outlinedRatio!! > 7)
+        val covered = drawn(true)
+        assertTrue("white letters with only white beside them: $covered", covered.ratio < 1.5 && (covered.outlinedRatio ?: 1.0) < 1.5)
+    }
+
     // -- which element a text belongs to
 
     @Test
@@ -757,7 +804,7 @@ class TextContrastTest {
             assertTrue("black around it, $size $weight: ${fillLast.outlinedRatio}", fillLast.outlinedRatio!! > 7)
         }
         assertTrue("the outline over the letters", drawn(Color.White to null, Color.Black to 1f, size = 28, weight = FontWeight.Black).getValue(white).outlinedRatio!! > 7)
-        assertTrue("a copy beside them, as a hard shadow", drawn(Color.Black to null, Color.White to null, off = -3).getValue(white).outlinedRatio!! > 7)
+        assertEquals("a copy beside them, as a hard shadow", null, drawn(Color.Black to null, Color.White to null, off = -3).getValue(white).outlinedRatio)
         assertEquals("the outline itself", null, drawn(Color.Black to 2f, Color.White to null).getValue("#000000").outlinedRatio)
         assertEquals("a bolder drawing in the same colour", listOf(null), drawn(grey to 1f, grey to null).values.map { it.outlinedRatio })
         assertTrue("an outline as weak as the letters", drawn(Color(0xFFDDDDDD) to 2f, Color.White to null).getValue(white).outlinedRatio!! < 1.5)
