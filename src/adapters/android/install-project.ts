@@ -297,16 +297,19 @@ export interface Scan {
   libs: CatalogRef | null; // the default catalog, when it is the one Gradle builds
 }
 
-// A file of the build the install must read before it decides anything. The default catalog above all: from it come the
-// plugins the aliases name (the kit's own, which an edit would then request twice), the Android Gradle plugin's version
-// (a refusal when it is too old) and the Compose BOM an edit copies to the instrumented tests. So one that is there and
-// can't be read is a refusal, never an install without it (issue #209).
-async function buildText(files: ProjectFiles, rel: string): Promise<string | null> {
+/**
+ * The text of a Gradle file or version catalog of the build, or null when there is none: the one reader for everything the
+ * install decides from. The default catalog above all: from it come the plugins the aliases name (the kit's own, which an
+ * edit would then request twice), the Android Gradle plugin's version (a refusal when it is too old) and the Compose BOM
+ * an edit copies to the instrumented tests. One that is there and can't be read is a refusal, never an install without it
+ * (issue #209). Which files a script applies is not followed, so a file no script names is one of them too.
+ */
+export async function gradleText(files: ProjectFiles, rel: string): Promise<string | null> {
   try {
     return await files.text(rel);
   } catch (err) {
     if (err instanceof AndroidInstallError) throw err;
-    throw new AndroidInstallError(rel, `${rel} could not be read (${whyUnread(files, err)}). izzy-ds reads the build's Gradle files and version catalogs before it edits one, for the plugins, their versions and the Compose BOM, so the install changes nothing. Make ${rel} a regular file you can read, and run the install again.`);
+    throw new AndroidInstallError(rel, `${rel} could not be read (${whyUnread(files, err)}). izzy-ds reads every Gradle file and version catalog of this build to decide its edits, so the install changes nothing. Make ${rel} a file you can read, or move it out of the build's folder, and run the install again.`);
   }
 }
 
@@ -320,11 +323,11 @@ export async function scanProject(files: ProjectFiles, gradleRoot: string, libsR
   }
   list.sort();
   const libsFile = join(gradleRoot, 'gradle/libs.versions.toml');
-  const libsText = libsReadable ? await buildText(files, libsFile) : null; // not the catalog Gradle builds: nothing is read from it here
-  const libs: CatalogRef | null = libsText !== null ? { file: libsFile, catalog: parseCatalog(libsText) } : null;
+  const libsText = await gradleText(files, libsFile); // Gradle reads it wherever it exists, whatever the settings add or call it
+  const libs: CatalogRef | null = libsReadable && libsText !== null ? { file: libsFile, catalog: parseCatalog(libsText) } : null;
   const out: ScannedFile[] = [];
   for (const rel of list) {
-    const text = await buildText(files, rel);
+    const text = await gradleText(files, rel);
     if (text === null) continue;
     if (rel.endsWith('.toml')) {
       out.push({ rel, text, tokens: null, lexError: null, requests: [], kit: catalogKit(rel, text), unresolved: [], pluginIds: [] });
