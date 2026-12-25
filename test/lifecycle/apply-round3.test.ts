@@ -244,7 +244,22 @@ describe('row 7: takeovers of a dead lock are serialised', () => {
       },
     };
   }
-  const settle = (p: Promise<unknown>) => p.then(() => 'done', () => 'refused');
+  /** Runs that keep the apply lock until `end`. A run is `settled` once it is inside, done or refused (the error it ended with). */
+  function holdingRuns(realRoot: string): { start: () => { settled: Promise<unknown> }; end: () => Promise<unknown> } {
+    let open!: () => void;
+    const gate = new Promise<void>((r) => (open = r));
+    const outcomes: Promise<unknown>[] = [];
+    return {
+      start: () => {
+        let enter!: () => void;
+        const inside = new Promise<string>((r) => (enter = () => r('inside')));
+        const ended = withApplyLock(realRoot, f.env, () => (enter(), gate)).then(() => 'done', (e: unknown) => e);
+        outcomes.push(ended);
+        return { settled: Promise.race([inside, ended]) };
+      },
+      end: () => (open(), Promise.all(outcomes)),
+    };
+  }
   /**
    * Counts the runs that hold `lock` at once, by the renames that take it and release it. Not inside withApplyLock's
    * callback: there a run has the checkout claim too (Codex review A1-2), which refuses a second one whatever the apply
@@ -275,17 +290,7 @@ describe('row 7: takeovers of a dead lock are serialised', () => {
     const lock = applyLockPath(realRoot, f.env);
     await mkdir(lock, { recursive: true });
     await writeRepoFile(lock, 'owner.json', ownerJson(deadPid())); // a dead holder's lock
-    let open!: () => void;
-    const gate = new Promise<void>((r) => (open = r));
-    const outcomes: Promise<string>[] = [];
-    // a run that keeps the lock until the gate opens; `settled` once it is inside, done or refused
-    const start = (): { settled: Promise<unknown> } => {
-      let enter!: () => void;
-      const inside = new Promise<void>((r) => (enter = r));
-      const ended = settle(withApplyLock(realRoot, f.env, () => (enter(), gate)));
-      outcomes.push(ended);
-      return { settled: Promise.race([inside, ended]) };
-    };
+    const { start, end } = holdingRuns(realRoot);
     const count = countHolders(lock);
     // A is held right before it moves the dead lock away
     const first = holdRename((from, to) => from === lock && to.startsWith(`${lock}.tmp-`));
@@ -312,11 +317,39 @@ describe('row 7: takeovers of a dead lock are serialised', () => {
     } finally {
       first.restore();
       first.release();
-      open();
-      await Promise.all(outcomes);
+      await end();
       count.restore();
     }
     expect(count.most()).toBe(1);
+  }, limit(30_000));
+
+  // The takeover lock alone doesn't stop this one: B gets it after A is through with it, so B must read the lock again.
+  it('B leaves the lock alone when A took it over after B judged it dead', async () => {
+    const realRoot = realpathSync.native(f.root);
+    const lock = applyLockPath(realRoot, f.env);
+    await mkdir(lock, { recursive: true });
+    await writeRepoFile(lock, 'owner.json', ownerJson(deadPid())); // a dead holder's lock
+    const { start, end } = holdingRuns(realRoot);
+    const count = countHolders(lock);
+    // B has judged the lock dead and is held right before it takes the takeover lock
+    const judged = holdRename((from, to) => to === `${lock}.takeover`);
+    let refusal: unknown;
+    try {
+      const b = start();
+      await Promise.race([judged.held, b.settled]);
+      expect(judged.hit(), 'B was held right before it took the takeover lock').toBe(true);
+      expect(await start().settled, 'A took the dead lock over').toBe('inside');
+      expect(existsSync(`${lock}.takeover`), 'A let the takeover lock go').toBe(false);
+      judged.release();
+      refusal = await b.settled;
+    } finally {
+      judged.release();
+      judged.restore();
+      await end();
+      count.restore();
+    }
+    expect(count.most()).toBe(1);
+    expect(refusal).toMatchObject({ name: 'PlanError', code: 'locked', message: expect.stringContaining(lock) as string });
   }, limit(30_000));
 
   it('never takes over a takeover lock a stopped run left; it names the way out', async () => {
