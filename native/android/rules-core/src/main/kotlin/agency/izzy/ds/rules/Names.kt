@@ -128,26 +128,35 @@ internal class Names(private val file: KtFile) {
 
     /**
      * What the file declares that the bare [name] can be at [at], among what [accepts] takes: the innermost local or member
-     * that is visible there; else, when an explicit import has the name, the declaration of the file that it names, if it is
-     * one; else the top-level ones. Empty for what a supertype, a lambda's receiver or another file gives.
+     * that is visible there; else a constructor's parameter that a supertype can have made a member of; else, when an
+     * explicit import has the name, the declaration of the file that it names, if it is one; else the top-level ones. Empty for what a supertype, a lambda's receiver or another file gives.
      */
     private fun visible(name: String, at: PsiElement, accepts: (KtNamedDeclaration) -> Boolean): List<KtNamedDeclaration> =
-        scopes.inner(name, at, accepts).ifEmpty {
+        scopes.inner(name, at, accepts)?.declarations ?: scopes.handedOver(name, at).filter(accepts).ifEmpty {
             val imported = imports[name]
             (if (imported != null) ownByFullName[imported].orEmpty() else scopes.topLevel(name)).filter(accepts)
         }
 
     /**
-     * The declarations that a value or a qualifier named [name] can be at [at]. A name that nothing visible explains, and no
-     * import, can still be inherited or a lambda's receiver's: then every property of the name in the file counts, and all
-     * must hold what is asked of it.
+     * The declarations that a value or a qualifier named [name] can be at [at]. Where the file does not settle that (a name
+     * nothing visible explains and no import has, or a member where another receiver can have the name,
+     * [Scopes.Inner.isCertain]), every property of the name in the file counts, and all must hold what is asked of it.
      */
     fun declared(name: String, at: PsiElement): List<KtNamedDeclaration> = once(reads, at) {
-        visible(name, at, Scopes::isRead).ifEmpty {
-            if (name in imports) emptyList() else scopes.members(name).filter(Scopes::isVariable)
-        }
+        val inner = scopes.inner(name, at, Scopes::isRead)
+        val isCertain = if (inner != null) inner.isCertain || inner.declarations.none(Scopes::isVariable) else scopes.handedOver(name, at).isEmpty()
+        if (isCertain) nearest(name, at) else memberValues(name).ifEmpty { nearest(name, at) }
     }
 
+    /** [declared], but a member that is visible is taken for the one read, whatever receiver is nearer. */
+    private fun nearest(name: String, at: PsiElement): List<KtNamedDeclaration> =
+        visible(name, at, Scopes::isRead).ifEmpty { if (name in imports) emptyList() else memberValues(name) }
+
+    /** Every property of a class or object of the file named [name]. */
+    private fun memberValues(name: String): List<KtNamedDeclaration> =
+        memberValues.getOrPut(name) { scopes.members(name).filter(Scopes::isVariable) }
+
+    private val memberValues = HashMap<String, List<KtNamedDeclaration>>()
     private val reads = HashMap<PsiElement, List<KtNamedDeclaration>>()
     private val variables = HashMap<PsiElement, List<KtNamedDeclaration>>()
 
@@ -166,9 +175,9 @@ internal class Names(private val file: KtFile) {
     /** True when the bare [call] calls a declaration of the file. */
     fun isOwnCall(call: KtCallExpression): Boolean = !isMemberCall(call) && callee(call).let { it == null || it.own.isNotEmpty() }
 
-    /** The members that `this.<name>` can read at [at]: the innermost one, else as [declared]. */
+    /** The members that `this.<name>` can read at [at]: the class's own where `this` is certain, else as [declared]. */
     fun declaredMember(name: String, at: PsiElement): List<KtNamedDeclaration> =
-        scopes.inner(name, at) { Scopes.isMember(it) && Scopes.isRead(it) }.ifEmpty { scopes.members(name).filter(Scopes::isVariable) }
+        scopes.ofThis(name, at, Scopes::isRead).ifEmpty { memberValues(name) }.ifEmpty { scopes.handedOver(name, at) }
 
     /** The classes, aliases and type parameters of the file that a type written [name] can be at [at]. */
     fun types(name: String, at: PsiElement): List<KtNamedDeclaration> = visible(name, at, Scopes::isType)
@@ -266,7 +275,10 @@ internal class Names(private val file: KtFile) {
         else if (root !is KtThisExpression) return emptyList()
         segments.reverse()
         val name = segments.firstOrNull() ?: return emptyList()
-        val found = if (root is KtThisExpression) declaredMember(name, read) else declared(name, read)
+        val found = when {
+            root !is KtThisExpression -> nearest(name, read)
+            else -> scopes.inner(name, read) { Scopes.isMember(it) && Scopes.isRead(it) }?.declarations ?: memberValues(name)
+        }
         if (segments.size == 1) return found.filterIsInstance<KtProperty>()
         if (found.any { it !is KtClassOrObject }) return emptyList()
         return memberRead(found, segments.drop(1)).orEmpty()

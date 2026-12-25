@@ -22,6 +22,7 @@ import org.jetbrains.kotlin.psi.KtNamedFunction
 import org.jetbrains.kotlin.psi.KtNullableType
 import org.jetbrains.kotlin.psi.KtObjectDeclaration
 import org.jetbrains.kotlin.psi.KtParameter
+import org.jetbrains.kotlin.psi.KtParameterList
 import org.jetbrains.kotlin.psi.KtPrimaryConstructor
 import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.KtPropertyAccessor
@@ -34,21 +35,34 @@ import org.jetbrains.kotlin.psi.KtUserType
 
 /**
  * Where each declaration of [file] can be named without a qualifier, by the linked scopes of the Kotlin specification:
- * a parameter in its function, lambda or loop body; a constructor's plain parameter in the class's initializers; a local
+ * a parameter in its function, lambda or loop body, and in the defaults after it; a constructor's parameter in the class's
+ * header and initializers, where a `val` one is no member yet; a local
  * after it to the end of its block; a member in its class, but not in a nested class, which has no instance of it; what an
  * object, a companion or a nested class is, in nested classes too; anything else at the top level.
  *
  * It says nothing about a name that comes from a supertype, the receiver of a lambda or another file: the caller holds
- * that for unknown. The file is indexed once, and a lookup is a binary search among the declarations of one name.
+ * that for unknown, and [Inner.isCertain] says where such a name can come before a member. The file is indexed once, and a lookup is a binary search among the declarations of one name.
  */
 internal class Scopes(private val file: KtFile) {
-    /** [range] without its [holes]; of two scopes that begin together, the one of the higher [rank] is inside. */
-    private class Scope(val declaration: KtNamedDeclaration, val range: IntRange, val rank: Int, val holes: List<IntRange>) {
+    /**
+     * [range] without its [holes]; of two scopes that begin together, the one of the higher [rank] is inside. A member's has
+     * the class it is a member of as [owner]: it is read on an instance, a parameter or a local is not.
+     */
+    private class Scope(
+        val declaration: KtNamedDeclaration, val range: IntRange, val rank: Int, val holes: List<IntRange>, val owner: KtClassOrObject? = null,
+    ) {
         /** The nearest scope of the same name around this one. */
         var outer: Scope? = null
 
         fun holds(offset: Int): Boolean = offset in range && !contains(holes, offset)
     }
+
+    /**
+     * The innermost local declarations or members of a name. [isCertain] when nothing nearer can have it by a type the file
+     * does not state: always for a local, and for a member outside every lambda, extension and class with a supertype
+     * inside its own class.
+     */
+    class Inner(val declarations: List<KtNamedDeclaration>, val isMember: Boolean, val isCertain: Boolean)
 
     private val byName: Map<String, List<KtNamedDeclaration>> by lazy {
         val found = HashMap<String, MutableList<KtNamedDeclaration>>()
@@ -78,24 +92,68 @@ internal class Scopes(private val file: KtFile) {
 
     /**
      * The local declarations and members named [name] that [at] sees first and that [accepts] takes: the innermost one, with
-     * the others of its own scope (overloads). Empty when only the top level, an import or another file can have it.
+     * the others of its own scope (overloads). Null when only the top level, an import or another file can have it.
      */
-    fun inner(name: String, at: PsiElement, accepts: (KtNamedDeclaration) -> Boolean): List<KtNamedDeclaration> {
-        if (scopesNamed(name).isEmpty()) return emptyList()
-        val first = holding(name, at).firstOrNull { accepts(it.declaration) } ?: return emptyList()
-        return generateSequence(first) { it.outer }.takeWhile { it.range == first.range && it.rank == first.rank }
+    fun inner(name: String, at: PsiElement, accepts: (KtNamedDeclaration) -> Boolean): Inner? {
+        val first = holding(scopesNamed(name), at).firstOrNull { accepts(it.declaration) } ?: return null
+        val found = generateSequence(first) { it.outer }.takeWhile { it.range == first.range && it.rank == first.rank }
             .map { it.declaration }.filter(accepts).toList()
+        return Inner(found, first.owner != null, first.owner == null || !isReceiverBetween(at, first))
     }
+
+    /** The members that `this.<name>` is at [at], when `this` is certain: the instance of the class around it. */
+    fun ofThis(name: String, at: PsiElement, accepts: (KtNamedDeclaration) -> Boolean): List<KtNamedDeclaration> {
+        val owner = holding(receivers, at).firstOrNull()?.declaration ?: return emptyList()
+        return inner(name, at) { memberOwner(it) == owner && accepts(it) }?.declarations.orEmpty()
+    }
+
+    /** The plain constructor parameters [name] that a class around [at] can have handed over to its supertype. */
+    fun handedOver(name: String, at: PsiElement): List<KtNamedDeclaration> =
+        holding(handed.getOrPut(name) { linked(named(name).mapNotNull(::handedScope)) }, at).map { it.declaration }.toList()
+
+    private val handed = HashMap<String, List<Scope>>()
+
+    private fun handedScope(declaration: KtNamedDeclaration): Scope? {
+        val owner = (declaration as? KtParameter)?.takeIf { !it.hasValOrVar() }?.let(::constructedBy) ?: return null
+        return if (owner.superTypeListEntries.isEmpty()) null else Scope(declaration, rangeOf(owner), INSIDE, emptyList())
+    }
+
+    /** True when [at] has a receiver nearer than the class of [scope], which can have a member of any name. */
+    private fun isReceiverBetween(at: PsiElement, scope: Scope): Boolean = holding(receivers, at)
+        .takeWhile { it.declaration != scope.owner && it.range.first >= scope.range.first && it.range.last <= scope.range.last }
+        .any { bringsNames(it.declaration) }
+
+    /** Everything that can give `this` a meaning: classes, extensions, and lambdas, whose types the file does not state. */
+    private val receivers: List<Scope> by lazy {
+        val found = ArrayList<Scope>()
+        forEachCodeElement(file) { element ->
+            val range = when {
+                element is KtFunctionLiteral -> element
+                element is KtClassOrObject -> element.body
+                element is KtNamedFunction && element.receiverTypeReference != null -> element
+                element is KtProperty && element.receiverTypeReference != null -> element
+                else -> null
+            }
+            if (range != null) found += Scope(element as KtNamedDeclaration, rangeOf(range), INSIDE, emptyList())
+        }
+        linked(found)
+    }
+
+    /** False for a class that has only the members it writes. */
+    private fun bringsNames(receiver: KtNamedDeclaration): Boolean =
+        receiver !is KtClassOrObject || receiver.superTypeListEntries.isNotEmpty()
+
+    private fun memberOwner(declaration: KtNamedDeclaration): KtClassOrObject? =
+        if (declaration is KtParameter) constructedBy(declaration) else (declaration.parent as? KtClassBody)?.parent as? KtClassOrObject
 
     /** Every declaration of [name] that [at] sees and [accepts] takes, the innermost first and the top level last. */
     fun around(name: String, at: PsiElement, accepts: (KtNamedDeclaration) -> Boolean): List<KtNamedDeclaration> =
-        holding(name, at).map { it.declaration }.filter(accepts).toList() + topLevel(name).filter(accepts)
+        holding(scopesNamed(name), at).map { it.declaration }.filter(accepts).toList() + topLevel(name).filter(accepts)
 
-    private fun scopesNamed(name: String): List<Scope> = scopes.getOrPut(name) { scopesOf(name) }
+    private fun scopesNamed(name: String): List<Scope> = scopes.getOrPut(name) { linked(named(name).flatMap(::scopesOf)) }
 
-    /** The scopes of [name] that hold [at], the innermost first. */
-    private fun holding(name: String, at: PsiElement): Sequence<Scope> {
-        val known = scopesNamed(name)
+    /** Those of [known] that hold [at], the innermost first. */
+    private fun holding(known: List<Scope>, at: PsiElement): Sequence<Scope> {
         val offset = at.textRange.startOffset
         val next = known.binarySearchBy(offset + 1) { it.range.first }
         return generateSequence(known.getOrNull(if (next < 0) -next - 2 else firstOf(known, next) - 1)) { it.outer }
@@ -110,9 +168,8 @@ internal class Scopes(private val file: KtFile) {
     }
 
     /** Scopes are nested or apart, so the ones around an offset are the last one that begins before it and those around that. */
-    private fun scopesOf(name: String): List<Scope> {
-        val sorted = named(name).mapNotNull(::scopeOf)
-            .sortedWith(compareBy({ it.range.first }, { -it.range.last }, { it.rank }))
+    private fun linked(scopes: List<Scope>): List<Scope> {
+        val sorted = scopes.sortedWith(compareBy({ it.range.first }, { -it.range.last }, { it.rank }))
         val open = ArrayList<Scope>()
         for (scope in sorted) {
             while (open.isNotEmpty() && scope.range.first !in open.last().range) open.removeAt(open.lastIndex)
@@ -120,6 +177,12 @@ internal class Scopes(private val file: KtFile) {
             open.add(scope)
         }
         return sorted
+    }
+
+    /** A `val` of a constructor is two names: the parameter in the header and the initializers, and the member after them. */
+    private fun scopesOf(declaration: KtNamedDeclaration): List<Scope> {
+        val owner = (declaration as? KtParameter)?.takeIf { it.hasValOrVar() }?.let(::constructedBy)
+        return listOfNotNull(scopeOf(declaration), owner?.let { memberScope(declaration, it) })
     }
 
     private fun scopeOf(declaration: KtNamedDeclaration): Scope? {
@@ -146,11 +209,17 @@ internal class Scopes(private val file: KtFile) {
     }
 
     private fun parameterScope(parameter: KtParameter): Scope? {
-        val owner = (parameter.parent?.parent as? KtPrimaryConstructor)?.parent as? KtClassOrObject
-            ?: return parameterRange(parameter)?.let { Scope(parameter, it, INSIDE, emptyList()) }
-        if (parameter.hasValOrVar()) return Scope(parameter, rangeOf(owner), MEMBER, barriersOf(owner))
-        return Scope(parameter, rangeOf(owner), INSIDE, bodiesOf(owner))
+        val owner = constructedBy(parameter) ?: return parameterRange(parameter)?.let { Scope(parameter, it, INSIDE, listOfNotNull(before(parameter))) }
+        return Scope(parameter, rangeOf(owner), INSIDE, listOfNotNull(before(parameter)) + bodiesOf(owner))
     }
+
+    /** The class whose primary constructor [parameter] is of. */
+    private fun constructedBy(parameter: KtParameter): KtClassOrObject? =
+        (parameter.parent?.parent as? KtPrimaryConstructor)?.parent as? KtClassOrObject
+
+    /** The parameters up to [parameter] with their defaults, which do not see it. */
+    private fun before(parameter: KtParameter): IntRange? =
+        (parameter.parent as? KtParameterList)?.let { it.textRange.startOffset until parameter.textRange.endOffset }
 
     private fun parameterRange(parameter: KtParameter): IntRange? {
         val owner = generateSequence(parameter.parent) { it.parent }.firstOrNull {
@@ -164,12 +233,12 @@ internal class Scopes(private val file: KtFile) {
         // A companion object's members are named throughout its class.
         if (owner is KtObjectDeclaration && owner.isCompanion()) {
             val named = (owner.parent as? KtClassBody)?.parent ?: owner
-            return Scope(declaration, rangeOf(named), AROUND, emptyList())
+            return Scope(declaration, rangeOf(named), AROUND, emptyList(), owner)
         }
-        if (owner is KtObjectDeclaration || isStatic(declaration)) return Scope(declaration, rangeOf(owner), MEMBER, emptyList())
+        if (owner is KtObjectDeclaration || isStatic(declaration)) return Scope(declaration, rangeOf(owner), MEMBER, emptyList(), owner)
         // The header (a supertype's arguments, a parameter's default) has no instance yet.
-        val header = owner.textRange.startOffset until (owner.body ?: owner).textRange.startOffset
-        return Scope(declaration, rangeOf(owner), MEMBER, listOf(header) + barriersOf(owner))
+        val header = owner.textRange.startOffset until (owner.body?.textRange?.startOffset ?: owner.textRange.endOffset)
+        return Scope(declaration, rangeOf(owner), MEMBER, listOf(header) + barriersOf(owner), owner)
     }
 
     private fun isStatic(declaration: KtNamedDeclaration): Boolean =
@@ -188,12 +257,9 @@ internal class Scopes(private val file: KtFile) {
         found.sortedBy { it.first }
     }
 
-    /**
-     * What of [owner] runs later than its construction, where a plain constructor parameter is gone. A class with a supertype
-     * can have handed it over, and inherits a member of the name then: the parameter stands for that one.
-     */
+    /** What of [owner] runs later than its construction, where a constructor's parameter is gone. */
     private fun bodiesOf(owner: KtClassOrObject): List<IntRange> = bodies.getOrPut(owner) {
-        if (owner.superTypeListEntries.isNotEmpty()) emptyList() else owner.declarations.flatMap { member ->
+        owner.declarations.flatMap { member ->
             if (member is KtProperty) listOfNotNull(member.getter, member.setter)
             else listOfNotNull(member.takeIf { it is KtNamedFunction || it is KtSecondaryConstructor || it is KtClassOrObject })
         }.map(::rangeOf).sortedBy { it.first }

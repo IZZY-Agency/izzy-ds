@@ -1,29 +1,13 @@
 package agency.izzy.ds.rules
 
-import java.time.Duration
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import org.junit.jupiter.api.Assertions.assertTimeoutPreemptively
 
 /**
  * A name is the declaration that is visible where it stands (issue #102): a local or a member before an explicit import,
  * the import before the file's own top level, and that before a star import. All inputs are test inputs.
  */
 class ScopeTest {
-    private val settings = TokenSettings(setOf("DsSpace.inlineMd", "DsRadius.control", "DsBorder.widthDefault"), emptySet())
-
-    /** Every rule's findings on [code] in document order: `raw 2f`, `token gap`, `text "Hello"`. */
-    private fun found(code: String): List<String> {
-        val file = parse(code.trimIndent())
-        assertEquals(emptyList(), ParseHealthAnalyzer.analyze(file).map { it.message }, "the fixture must parse")
-        return assertTimeoutPreemptively<List<Violation>>(Duration.ofSeconds(10)) {
-            RawValueAnalyzer.analyze(file) + TokenUseAnalyzer.analyze(file, settings) + HardcodedTextAnalyzer.analyze(file)
-        }.sortedBy { it.element.textRange.startOffset }.map { NAMES.getValue(it.ruleId) + " " + it.element.text }
-    }
-
-    private fun assertEach(vararg rows: Pair<String, List<String>>) =
-        assertEquals(rows.toList(), rows.map { (code, _) -> code to found(code) })
-
     // --- values ---
 
     @Test
@@ -237,9 +221,5 @@ class ScopeTest {
             "sealed class Cut(val gap: Dp) { class One : Cut(x) { fun a() = Modifier.padding(gap) } }",
             "val gap = DsSpace.inlineMd\nfun a() = Modifier.padding(gap)",
         )
-        val NAMES = mapOf(RuleIds.RAW_VALUE to "raw", RuleIds.TOKEN_USE to "token", RuleIds.HARDCODED_TEXT to "text")
-        const val STROKE = "import androidx.compose.ui.graphics.drawscope.Stroke"
-        const val TEXT = "import androidx.compose.material3.Text"
-        const val CORNER = "import androidx.compose.foundation.shape.RoundedCornerShape"
     }
 }
