@@ -991,4 +991,42 @@ class TextContrastTest {
         val heavy = huge("\u2588\u2588", 2800, SolidColor(Color.White))
         assertEquals(emptyList<Double>() to listOf("too-large" to "the letters, and the gaps between them, come to more than 6000000 pixels to keep"), heavy)
     }
+
+    private fun lines(colour: (Int) -> Int) = android.graphics.BitmapShader(Bitmap.createBitmap(IntArray(64) { colour(it) }, 64, 1, Bitmap.Config.ARGB_8888), android.graphics.Shader.TileMode.REPEAT, android.graphics.Shader.TileMode.REPEAT)
+
+    /** A window above can split each range of a gap into as many as it has pixels: counted before they are made. */
+    @Test
+    @Config(qualifiers = "w4000dp-h4000dp-160dpi")
+    fun aWindowThatSplitsTheGapsStaysInTheBudget() {
+        val still = PopupProperties(flags = LayoutParams.FLAG_NOT_TOUCHABLE or LayoutParams.FLAG_NOT_FOCUSABLE)
+        fun under(veil: Brush) = measure {
+            Box(Modifier.requiredSize(3984.dp).background(Color.White)) { BasicText("|    |", style = TextStyle(color = ink, fontSize = 3000.sp), softWrap = false) }
+            Popup(properties = still) { Box(Modifier.requiredSize(3984.dp).background(veil)) }
+        }.let { c -> c.texts.size to c.notVerified.map { it.reason } }
+        assertEquals("one colour", 1 to emptyList<String>(), under(SolidColor(Color(0x203355FF))))
+        assertEquals("a gradient, which is drawn as a fine pattern", 0 to listOf("too-large"), under(Brush.horizontalGradient(listOf(Color(0x203355FF), Color(0x60FF5533)))))
+        assertEquals("a line of its own colour for each pixel", 0 to listOf("too-large"), under(androidx.compose.ui.graphics.ShaderBrush(lines { if (it % 2 == 0) 0x20FF0000 else 0x200000FF })))
+    }
+
+    /** The search has an end too: many texts over the same large area, or one that is hard to search. */
+    @Test
+    @Config(qualifiers = "w4000dp-h4000dp-160dpi")
+    fun theWorkOfTheMeasurementHasAnEnd() {
+        fun timed(what: String, content: @Composable () -> Unit): Pair<Int, List<String>> {
+            val start = System.nanoTime()
+            val c = measure(content)
+            val took = (System.nanoTime() - start) / 1_000_000_000
+            println("izzy-ds work: $what took $took s: ${c.texts.size} texts, ${c.notVerified.map { it.detail }}")
+            assertTrue("$what took $took s", took < 60)
+            return c.texts.size to c.notVerified.map { it.reason }
+        }
+        val large = Modifier.requiredSize(3900.dp)
+        assertEquals(0 to listOf("too-large"), timed("300 texts at one place") {
+            AndroidView({ Drawn(it) { c -> repeat(300) { i -> c.drawText("|    |", 5f + i % 3, 3000f, paint(3000f)) } } }, large)
+        })
+        val thin = timed("two copies, narrow and tall") {
+            AndroidView({ Drawn(it) { c -> c.scale(0.02f, 40f); repeat(2) { c.drawText("| | | | |", 100f, 60f, paint(60f).apply { letterSpacing = 40f }) } } }, large)
+        }
+        assertTrue("$thin", thin.first + thin.second.size > 0)
+    }
 }

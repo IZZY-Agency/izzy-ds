@@ -88,28 +88,68 @@ private fun touchableRegionOf(root: View): Region? {
     }
 }
 
-/** Numbers one after the other, without an object for each: a text has tens of thousands of pixels. */
+/** The drawing is larger than the kit measures. */
+private class TooLarge(message: String) : Exception(message)
+
+/** So much of something as there is; [why] says what is refused once it is used up. */
+private class Budget(private val most: Long, private val why: String) {
+    private var used = 0L
+
+    /** Takes [more] of it, before it is used. */
+    fun take(more: Long) {
+        used += more
+        if (used > most) throw TooLarge(why)
+    }
+    fun take(more: Int) = take(more.toLong())
+    fun give(back: Int) {
+        used -= back
+    }
+}
+
+/** What a unit may take: [kept], in what it holds at a time ([DrawnText.MAX_KEPT]), and [steps], in what is looked at ([DrawnText.MAX_STEPS]). */
+private class Room {
+    val kept = Budget(DrawnText.MAX_KEPT, "the letters, and the gaps between them, come to more than ${DrawnText.MAX_KEPT} pixels to keep")
+    var steps = steps()
+        private set
+
+    /** The result is made more than once, and each time takes the same steps. */
+    fun again() {
+        steps = steps()
+    }
+    private fun steps() = Budget(DrawnText.MAX_STEPS, "the search for the weakest part of its texts takes more than ${DrawnText.MAX_STEPS} steps")
+}
+
+/** Numbers one after the other, without an object for each: a text has tens of thousands of pixels. In pieces, so that growing copies nothing large. */
 private class Ints {
-    private var all = IntArray(1024)
+    private val pieces = ArrayList<IntArray>()
     var size = 0
         private set
     operator fun plusAssign(n: Int) {
-        if (size == all.size) all = all.copyOf(size * 2)
-        all[size++] = n
+        val piece = size shr 12
+        val i = size and 4095
+        if (piece == pieces.size) pieces.add(IntArray(64)) else if (i == pieces[piece].size) pieces[piece] = pieces[piece].copyOf(i * 2)
+        pieces[piece][i] = n
+        size++
     }
-    operator fun get(i: Int) = all[i]
+    operator fun get(i: Int) = pieces[i shr 12][i and 4095]
     fun grow(i: Int) {
-        all[i]++
+        pieces[i shr 12][i and 4095]++
     }
-    fun toIntArray() = all.copyOf(size)
 }
-private inline fun IntArray.only(which: (Int) -> Boolean): IntArray = Ints().also { out -> for (n in this) if (which(n)) out += n }.toIntArray()
+private inline fun IntArray.only(which: (Int) -> Boolean): IntArray {
+    val out = IntArray(count { which(it) })
+    var n = 0
+    for (p in this) if (n < out.size && which(p)) out[n++] = p
+    return out
+}
+
 /**
  * The gaps of a text, which are no ink: the pixels between two of its letters, in the columns where no letter has any. Kept as
  * ranges of a row, each in one colour of the letters, the nearest one's, and one of the background: a range begins at
- * [from] (y * width + x) and is [long] pixels wide. They go row by row, as the ink does.
+ * [from] (y * width + x) and is [long] pixels wide. They go row by row, as the ink does. Each is taken from the [room] before it
+ * is made.
  */
-private class Gaps {
+private class Gaps(private val room: Room) {
     val from = Ints()
     val long = Ints()
     val letters = Ints()
@@ -119,15 +159,22 @@ private class Gaps {
     fun add(at: Int, letter: Int, back: Int) {
         val last = size - 1
         if (last >= 0 && from[last] + long[last] == at && letters[last] == letter && behind[last] == back) return long.grow(last)
+        room.kept.take(1)
         from += at
         long += 1
         letters += letter
         behind += back
     }
 
-    /** Each pixel of them, with the number of its range. */
-    inline fun forEach(of: (Int, Int) -> Unit) {
-        for (g in 0 until size) for (at in from[g] until from[g] + long[g]) of(at, g)
+    /** The gaps that [add] makes of each pixel of these, and of the number of its range; until they are made, both are kept. */
+    inline fun made(add: Gaps.(Int, Int) -> Unit): Gaps {
+        val new = Gaps(room)
+        for (g in 0 until size) {
+            room.steps.take(long[g])
+            for (at in from[g] until from[g] + long[g]) new.add(at, g)
+        }
+        room.kept.give(size)
+        return new
     }
 }
 
@@ -141,7 +188,7 @@ private class Beside(val from: IntArray, val colours: IntArray)
  * Pixels of a text: [at], as y * [width] + x of the screen, row by row, with the letters' colour and the background there.
  * [beside]: what lies around the letters, where a copy of the same words is drawn around them.
  */
-private class Ink(val width: Int, var at: IntArray, var letters: IntArray, var behind: IntArray, var gaps: Gaps) {
+private class Ink(val width: Int, var at: IntArray, var letters: IntArray, var behind: IntArray, var gaps: Gaps, val room: Room) {
     var beside: Beside? = null
 
     /** What it takes of [DrawnText.MAX_KEPT]. */
@@ -154,12 +201,15 @@ private class Ink(val width: Int, var at: IntArray, var letters: IntArray, var b
     inline fun keep(which: (Int) -> Boolean) {
         val kept = IntArray(at.size) { it }.only { which(at[it]) }
         if (kept.size < at.size) {
+            val each = if (beside == null) 1 else 2
+            room.kept.take(kept.size * each)
+            room.kept.give(at.size * each)
             at = IntArray(kept.size) { at[kept[it]] }
             letters = IntArray(kept.size) { letters[kept[it]] }
             behind = IntArray(kept.size) { behind[kept[it]] }
             beside = beside?.let { all -> Beside(IntArray(kept.size) { all.from[kept[it]] }, IntArray(kept.size) { all.colours[kept[it]] }) }
         }
-        gaps = Gaps().also { new -> gaps.forEach { p, g -> if (which(p)) new.add(p, gaps.letters[g], gaps.behind[g]) } }
+        gaps = gaps.made { p, g -> if (which(p)) add(p, gaps.letters[g], gaps.behind[g]) }
     }
 
     /** Puts a colour, that may let some of them through, over each pixel; and over what lies beside the letters the colour there, which may hide it. */
@@ -171,7 +221,7 @@ private class Ink(val width: Int, var at: IntArray, var letters: IntArray, var b
             letters[i] = blend(c, letters[i])
             behind[i] = blend(c, behind[i])
         }
-        gaps = Gaps().also { new -> gaps.forEach { p, g -> of(p).let { c -> new.add(p, blend(c, gaps.letters[g]), blend(c, gaps.behind[g])) } } }
+        gaps = gaps.made { p, g -> of(p).let { c -> add(p, blend(c, gaps.letters[g]), blend(c, gaps.behind[g])) } }
     }
 }
 
@@ -195,13 +245,18 @@ private class Colours(val ratio: Double, val foreground: Int, val background: In
  * rows that a rule of 1 dp can touch. [cells]: where its letters stand ([Run.cells]). [outlined]: a copy of the text around it
  * ([Ink.beside]) counts as what lies beside its letters.
  */
-private fun weakestPatch(ink: Ink, em: Float, xHeight: Float, thin: Int, cells: FloatArray, outlined: Boolean = false): Colours {
+private fun weakestPatch(ink: Ink, em: Float, xHeight: Float, thin: Int, cells: FloatArray, room: Room, outlined: Boolean = false): Colours {
     val beside = if (outlined) ink.beside?.colours else null
     val gaps = ink.gaps
     val ratios = DoubleArray(ink.at.size) { i -> contrast(ink.letters[i], ink.behind[i]).let { if (beside == null) it else max(it, contrast(ink.letters[i], beside[i])) } }
-    val gapRatios = DoubleArray(gaps.size) { contrast(gaps.letters[it], gaps.behind[it]) }
+    val known = Ratios()
+    fun gapRatio(g: Int) = known.of(gaps.letters[g], gaps.behind[g])
     fun pair(i: Int) = Colours(ratios[i], ink.letters[i], ink.behind[i])
-    val levels = levelsOf(ratios, gapRatios)
+    val levels = Levels(room.kept).run {
+        for (r in ratios) add(r)
+        for (g in 0 until gaps.size) add(gapRatio(g))
+        sorted()
+    }
     if (levels.size == 1) return pair(0)
     var left = ink.at.minOf { it % ink.width }
     var right = ink.at.maxOf { it % ink.width }
@@ -233,8 +288,12 @@ private fun weakestPatch(ink: Ink, em: Float, xHeight: Float, thin: Int, cells: 
 
     /** Whether some patch has no pixel above [level]. The rows it looks at are counted column by column, and nothing is kept for each pixel. */
     fun weakAt(level: Double): Boolean {
+        room.steps.take(3L * (ink.at.size + gaps.size) + wide.toLong() * (max(0, high - height) + 2))
         val filled = IntArray(wide)
         val strong = IntArray(wide)
+        // of the gaps, where the count of a column differs from that of the one before it: a range has two ends however wide it is
+        val filledStep = IntArray(wide + 1)
+        val strongStep = IntArray(wide + 1)
         fun row(r: Int, by: Int) {
             for (i in inkOfRow[r] until inkOfRow[r + 1]) {
                 val c = ink.at[i] % ink.width - left
@@ -243,10 +302,13 @@ private fun weakestPatch(ink: Ink, em: Float, xHeight: Float, thin: Int, cells: 
             }
             for (g in gapsOfRow[r] until gapsOfRow[r + 1]) {
                 val from = gaps.from[g] % ink.width - left
-                val above = gapRatios[g] > level
-                for (c in from until from + gaps.long[g]) {
-                    filled[c] += by
-                    if (above) strong[c] += by
+                val above = gapRatio(g) > level
+                val until = from + gaps.long[g]
+                filledStep[from] += by
+                filledStep[until] -= by
+                if (above) {
+                    strongStep[from] += by
+                    strongStep[until] -= by
                 }
             }
         }
@@ -254,13 +316,19 @@ private fun weakestPatch(ink: Ink, em: Float, xHeight: Float, thin: Int, cells: 
             var start = 0
             var count = 0
             var between = 0
+            var gapsFilled = 0
+            var gapsStrong = 0
             for (c in 0..wide) {
-                if (c < wide && (filled[c] == 0 || (isGap[c] && strong[c] > 0))) continue
-                if (c < wide && strong[c] == 0) {
+                gapsFilled += filledStep[c]
+                gapsStrong += strongStep[c]
+                val isStrong = c < wide && strong[c] + gapsStrong > 0
+                if (c < wide && (filled[c] + gapsFilled == 0 || (isGap[c] && isStrong))) continue
+                if (c < wide && !isStrong) {
                     if (isGap[c]) between++ else count++
                     continue
                 }
                 // every row of the patch holds ink of it, half as much as the patch is wide: more than the feet of the letters stand there
+                if (count + min(between, need / 2) >= need && !whole) room.steps.take(until - from)
                 if (count + min(between, need / 2) >= need && (whole || (from until until).all { r -> inkIn(r, start, c) >= (need + 1) / 2 })) return true
                 start = c + 1
                 count = 0
@@ -274,8 +342,7 @@ private fun weakestPatch(ink: Ink, em: Float, xHeight: Float, thin: Int, cells: 
             row(from, -1)
             if (from + height < high) row(from + height, 1)
         }
-        filled.fill(0)
-        strong.fill(0)
+        for (counts in arrayOf(filled, strong, filledStep, strongStep)) counts.fill(0)
         for (r in 0 until high) row(r, 1)
         return look(0, high, true)
     }
@@ -288,17 +355,57 @@ private fun weakestPatch(ink: Ink, em: Float, xHeight: Float, thin: Int, cells: 
     val letter = weakestLetter(ink, ratios, cells)
     if (letter != null && ratios[letter] < levels[low]) return pair(letter)
     val there = ratios.indexOfFirst { it == levels[low] }
-    return if (there >= 0) pair(there) else gapRatios.indexOfFirst { it == levels[low] }.let { Colours(gapRatios[it], gaps.letters[it], gaps.behind[it]) }
+    return if (there >= 0) pair(there) else (0 until gaps.size).first { gapRatio(it) == levels[low] }.let { Colours(levels[low], gaps.letters[it], gaps.behind[it]) }
 }
 
-/** The different numbers of [a] and [b], the least first. */
-private fun levelsOf(a: DoubleArray, b: DoubleArray): DoubleArray {
-    val all = a.copyOf(a.size + b.size)
-    b.copyInto(all, a.size)
-    all.sort()
-    var n = 0
-    for (x in all) if (n == 0 || all[n - 1] != x) all[n++] = x
-    return all.copyOf(n)
+/** The contrast of pairs of colours, of which the last few thousand are remembered: a gap has millions of ranges and few pairs. */
+private class Ratios {
+    private val pairs = LongArray(4096) { -1 }
+    private val ratios = DoubleArray(4096)
+    fun of(a: Int, b: Int): Double {
+        val pair = ((a and 0xFFFFFF).toLong() shl 24) or (b and 0xFFFFFF).toLong()
+        val at = ((pair * -0x61c8864680b583ebL) ushr 52).toInt()
+        if (pairs[at] != pair) {
+            pairs[at] = pair
+            ratios[at] = contrast(a, b)
+        }
+        return ratios[at]
+    }
+}
+
+/** The different numbers among those added; what they need beyond a few thousand is taken from [kept] until they are [sorted]. */
+private class Levels(private val kept: Budget) {
+    private var all = DoubleArray(4096)
+    private var n = 0
+    private var taken = 0
+    private var last = Double.NaN
+
+    fun add(x: Double) {
+        if (x == last) return
+        last = x
+        if (n == all.size) {
+            compact()
+            if (n > all.size / 2) {
+                kept.take(all.size * 2)
+                taken += all.size * 2
+                all = all.copyOf(all.size * 2)
+            }
+        }
+        all[n++] = x
+    }
+    private fun compact() {
+        all.sort(0, n)
+        var m = 0
+        for (i in 0 until n) if (m == 0 || all[m - 1] != all[i]) all[m++] = all[i]
+        n = m
+    }
+
+    /** All of them, the least first. */
+    fun sorted(): DoubleArray {
+        compact()
+        kept.give(taken)
+        return all.copyOf(n)
+    }
 }
 
 /** Where each of [high] rows begins among [size] things that stand row by row, and where the last one ends. */
@@ -341,12 +448,14 @@ private class Found(val run: Run, val window: Int, val owner: Owner, val element
 
     val place = "${cutText(owner.element?.name ?: "text")} at ${run.box.left.roundToInt()},${run.box.top.roundToInt()} (${run.box.width().roundToInt()}x${run.box.height().roundToInt()} px)"
     fun unmeasured(why: NotMeasured) = UnmeasuredText(cutText(run.text), place, window, why.id, WORDS.getValue(why))
-    fun measured(): MeasuredText {
-        val patch = weakestPatch(checkNotNull(ink), run.em, run.xHeight, thin, run.cells)
+    fun measured(room: Room): MeasuredText {
+        val ink = checkNotNull(ink)
+        val patch = weakestPatch(ink, run.em, run.xHeight, thin, run.cells, room)
+        val outlined = if (ink.beside == null) null else weakestPatch(ink, run.em, run.xHeight, thin, run.cells, room, outlined = true).ratio
         return MeasuredText(
             cutText(run.text), place, window, inactive, size, bold = weight != null && weight >= 700, weightKnown = weight != null,
             foreground = hex(patch.foreground), background = hex(patch.background), ratio = patch.ratio, elementName = elementName,
-            outlinedRatio = if (checkNotNull(ink).beside == null) null else weakestPatch(checkNotNull(ink), run.em, run.xHeight, thin, run.cells, outlined = true).ratio.takeIf { it > patch.ratio },
+            outlinedRatio = outlined?.takeIf { it > patch.ratio },
         )
     }
 }
@@ -372,21 +481,25 @@ private val WORDS = mapOf(
 /** An element that says a text, and the runs of it that were drawn; [whole]: they are all of it. */
 private class Said(val text: String, val whole: Boolean, val runs: List<Found>)
 
-/** The drawing is larger than the kit measures. */
-private class TooLarge(message: String) : Exception(message)
-
 /** The measurement, before it is compared with the capture: that a text's pixels look the same there. */
 internal class DrawnText private constructor(
     private val found: List<Found>, private val others: List<UnmeasuredText>, private val said: List<Said>, private val stray: Int,
-    private val finished: Bitmap?, private val preview: Rect, private val problem: String?,
+    private val finished: Bitmap?, private val preview: Rect, private val problem: String?, private val room: Room = Room(),
 ) {
     val contrast: TextContrast get() = result(problem)
 
-    private fun result(problem: String?): TextContrast {
+    private fun result(problem: String?): TextContrast = try {
+        room.again()
+        made(problem)
+    } catch (e: TooLarge) {
+        tooLarge(e.message!!)
+    }
+
+    private fun made(problem: String?): TextContrast {
         if (problem != null) return TextContrast(emptyList(), emptyList(), 0, emptyList(), 0, problem.take(MAX_PROBLEM))
         val shown = found.filter { !it.gone && !it.dimmed }
         val measured = shown.filter { it.problem == null && it.ink != null }
-        val texts = measured.associateWith { it.measured() }
+        val texts = measured.associateWith { it.measured(room) }
         val whole = said.groupBy { it.text }.map { (text, all) ->
             ElementText(
                 cutText(text), all.size, all.count { s -> s.runs.isNotEmpty() && s.whole && s.runs.all { it in texts && !it.part && !it.inactive && !it.emoji } }, digestOfCut(text),
@@ -442,9 +555,13 @@ internal class DrawnText private constructor(
 
         /**
          * The most that is kept of all texts at a time: each pixel of a letter counts twice, as its ink and as what it changes, and
-         * each range of a gap once ([Gaps]). That is 8 to 16 bytes each, and a test's heap may have 256 MB.
+         * each range of a gap once ([Gaps]); while they are made anew, old and new; and so do the different ratios of a text while it is
+         * searched, two for each. That is 8 to 16 bytes each, and a test's heap may have 256 MB.
          */
         const val MAX_KEPT = 6_000_000L
+
+        /** The most pixels that are looked at, in all the texts: about ten seconds. A text is searched a few times over its area, and texts can lie over each other. */
+        const val MAX_STEPS = 1_000_000_000L
 
         /** The most runs of a window that are drawn alone to see what each shows; of more, that meet others through a layer, none is measured. */
         const val MAX_MIXED = 24
@@ -488,13 +605,7 @@ internal class DrawnText private constructor(
         private val said = mutableListOf<Said>()
         private var stray = 0
         private var work = 0L
-        private var kept = 0L
-
-        /** Counts what is about to be kept, before it is. */
-        private fun keep(more: Int) {
-            kept += more
-            if (kept > MAX_KEPT) throw TooLarge("the letters, and the gaps between them, come to more than $MAX_KEPT pixels to keep")
-        }
+        private val room = Room()
 
         // The drawings, each used again for every window: at most these three and the two of a window's region live at a time.
         private var picture = blank(width, height)
@@ -525,7 +636,7 @@ internal class DrawnText private constructor(
             val named = found.map { f -> hidden[f.elementName?.name]?.let { n -> f.named(f.elementName!!.copy(texts = f.elementName.texts + n)) } ?: f }
             val now = found.zip(named).toMap()
             val at = IntArray(2).also { preview.getLocationInWindow(it) }
-            return DrawnText(named, others, said.map { s -> Said(s.text, s.whole, s.runs.map(now::getValue)) }, stray, picture, Rect(at[0], at[1], at[0] + preview.width, at[1] + preview.height), null)
+            return DrawnText(named, others, said.map { s -> Said(s.text, s.whole, s.runs.map(now::getValue)) }, stray, picture, Rect(at[0], at[1], at[0] + preview.width, at[1] + preview.height), null, room)
         }
 
         private fun Found.named(name: TextName) = Found(run, window, owner, name, inactive, size, weight, thin).also { it.ink = ink; it.changed = changed; it.problem = problem; it.emoji = emoji; it.dimmed = dimmed; it.gone = gone; it.part = part }
@@ -652,13 +763,14 @@ internal class DrawnText private constructor(
                 val r = margins[i]
                 fun isInk(x: Int, y: Int) = owner(x - region.left, y - region.top) == i + 1 && visible[(y - region.top) * w + x - region.left]
                 fun isChanged(x: Int, y: Int) = drawn[x, y] != behind[x, y] && (owner(x - region.left, y - region.top).let { it == 0 || it == i + 1 } || shown[i]?.get((y - region.top) * w + x - region.left) == true)
+                room.steps.take(2L * r.width() * r.height() * (1 + shown.size))
                 var inked = 0
                 var changes = 0
                 for (y in r.top until r.bottom) for (x in r.left until r.right) {
                     if (isInk(x, y)) inked++ else if (marks[x - region.left, y - region.top] and 0xFFFFFF == i + 1) f.part = true
                     if (isChanged(x, y)) changes++
                 }
-                keep(inked + changes)
+                room.kept.take(inked + changes)
                 val at = IntArray(inked)
                 val inks = IntArray(inked)
                 val backs = IntArray(inked)
@@ -686,6 +798,7 @@ internal class DrawnText private constructor(
                     bare && f.problem == null -> f.problem = NotMeasured.NO_BACKGROUND
                     else -> f.ink = withGaps(at, inks, backs, behind)
                 }
+                if (f.ink == null) room.kept.give(at.size)
             }
             outlines(here, region, letters, ::owner)
         }
@@ -727,6 +840,7 @@ internal class DrawnText private constructor(
             val same = words.groupingBy { it }.eachCount()
             /** Of each pixel at the edge of run [i] that is no letter of its own beyond it: where that is, and whose. */
             fun edges(i: Int, ink: Ink, of: (Int, Int, Int) -> Unit) {
+                room.steps.take(16L * ink.at.size)
                 for (n in ink.at.indices) {
                     val x = ink.at[n] % width - region.left
                     val y = ink.at[n] / width - region.top
@@ -756,7 +870,8 @@ internal class DrawnText private constructor(
             }
             for ((i, copies) in around) {
                 val ink = here[i].ink!!
-                keep(ink.at.size)
+                room.kept.take(ink.at.size)
+                room.steps.take(16L * ink.at.size)
                 // From the edge inwards, each pixel takes what the nearest one has beside it. Of an outline that is the letters it goes
                 // round, however near its other side is: it is seen by them where it has the colour of the page.
                 val from = IntArray(ink.at.size) { -1 }
@@ -796,13 +911,13 @@ internal class DrawnText private constructor(
             val colourAt = HashMap<Int, Int>() // of each column with ink, one of its letters' colours
             for (i in at.indices) colourAt.putIfAbsent(at[i] % width, letters[i])
             val apart = colourAt.keys.sorted().zipWithNext().filter { (a, b) -> b - a > 1 }
-            val gaps = Gaps()
+            val gaps = Gaps(room)
+            val rows = at.last() / width - at.first() / width + 1
+            room.steps.take(rows * apart.sumOf { (a, b) -> (b - a).toLong() })
             for (y in at.first() / width..at.last() / width) {
-                val before = gaps.size
                 for ((a, b) in apart) for (x in a + 1 until b) gaps.add(y * width + x, colourAt.getValue(if (x - a < b - x) a else b), behind[x, y])
-                keep(gaps.size - before)
             }
-            return Ink(width, at, letters, backs, gaps)
+            return Ink(width, at, letters, backs, gaps, room)
         }
 
         /** Whether [f], of which no letter was found, still changes a pixel in its box that is not at another run's edge. */
@@ -843,7 +958,7 @@ internal class DrawnText private constructor(
             found.forEachIndexed { i, f ->
                 if (f.gone) return@forEachIndexed
                 val before = f.changed.size
-                f.changed = f.changed.only { Color.alpha(cover(it)) != 255 }
+                f.leave { Color.alpha(cover(it)) != 255 }
                 if (f.changed.size < before) f.part = true
                 val scrim = inert[i] && f.changed.isNotEmpty() && f.changed.all { Color.alpha(cover(it)) != 0 }
                 val ink = f.ink
@@ -861,7 +976,7 @@ internal class DrawnText private constructor(
                 if (f.dimmed) return@forEachIndexed
                 if (inert[i]) {
                     ink.keep { Color.alpha(cover(it)) == 0 }
-                    f.changed = f.changed.only { Color.alpha(cover(it)) == 0 }
+                    f.leave { Color.alpha(cover(it)) == 0 }
                     f.part = true
                     if (ink.isEmpty) f.dimmed = true
                 } else {
@@ -869,10 +984,17 @@ internal class DrawnText private constructor(
                 }
             }
             for (f in found) if (f.gone) {
+                room.kept.give(f.changed.size + (f.ink?.size ?: 0))
                 f.ink = null
                 f.changed = IntArray(0)
             }
-            kept = found.sumOf { it.changed.size.toLong() + (it.ink?.size ?: 0) }
+        }
+
+        /** Keeps of what the text changes only the pixels [which] says. */
+        private inline fun Found.leave(which: (Int) -> Boolean) {
+            val before = changed.size
+            changed = changed.only(which)
+            room.kept.give(before - changed.size)
         }
     }
 }
