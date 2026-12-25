@@ -939,7 +939,9 @@ class TextContrastTest {
         assertEquals("cut by the ellipsis", part, seen { BasicText(label, Modifier.width(80.dp), TextStyle(color = ink, fontSize = 16.sp), overflow = TextOverflow.Ellipsis, maxLines = 1) })
         assertEquals("a line below the edge", part, seen { Box(Modifier.size(80.dp, 20.dp).clipToBounds()) { Words("one two three four", Modifier.wrapContentHeight(Alignment.Top, unbounded = true)) } }.let { minOf(1, it.first) to it.second })
         assertEquals("half under a box", part, seen { Box { Words(label); Box(Modifier.matchParentSize().padding(start = 60.dp).background(Color.White)) } })
+        assertEquals("its end under another text's letters", 2 to listOf(1 to 0, 1 to 1), seen { Box { Words(label); Words("\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588", Modifier.padding(start = 60.dp)) } })
         assertEquals("half under a window", part, seen { Box { Words(label); Box(Modifier.padding(start = 60.dp)) { Popup { Box(Modifier.size(300.dp, 60.dp).background(Color.White)) } } } })
+        assertEquals("whole beside a menu, which takes its input and paints nothing over it", 1 to listOf(1 to 1), seen { Words(label); Popup(offset = IntOffset(0, 300), properties = PopupProperties(focusable = true)) { Box(Modifier.size(80.dp).background(Color.White)) } })
         assertEquals("the outline's lowest ratio is told of the element that has it", listOf("Plain" to null, "Lock up" to 1.0), measure {
             Column {
                 Words("Plain")

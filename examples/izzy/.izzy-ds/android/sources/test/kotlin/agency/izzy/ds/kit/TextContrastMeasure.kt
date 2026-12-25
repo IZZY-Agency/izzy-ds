@@ -444,7 +444,11 @@ private class Found(val run: Run, val window: Int, val owner: Owner, val element
     var emoji = false
     var dimmed = false
     var gone = false // nothing of it can be seen
-    var part = run.cut // some of its letters are clipped off or hidden
+    var part = run.cut // a clip, or the edge of the picture, takes some of its letters
+    var drew = 0 // the pixels of its letters as it was drawn, before anything lay over them
+
+    /** Whether every pixel its letters were drawn with is still its own, and seen. */
+    val isWhole get() = !part && ink.let { it != null && it.at.size >= drew }
 
     /** Whether all its places are such: those of its letters, which may have the colour of what is behind them, and what else it changes. */
     inline fun isAll(which: (Int) -> Boolean) = (ink != null || changed.isNotEmpty()) && ink.let { it == null || it.at.all(which) } && changed.all(which)
@@ -505,7 +509,7 @@ internal class DrawnText private constructor(
         val texts = measured.associateWith { it.measured(room) }
         val whole = said.groupBy { it.text }.map { (text, all) ->
             ElementText(
-                cutText(text), all.size, all.count { s -> s.runs.isNotEmpty() && s.whole && s.runs.all { it in texts && !it.part && !it.inactive && !it.emoji } }, digestOfCut(text),
+                cutText(text), all.size, all.count { s -> s.runs.isNotEmpty() && s.whole && s.runs.all { it in texts && it.isWhole && !it.inactive && !it.emoji } }, digestOfCut(text),
                 outlined = all.flatMap { it.runs }.mapNotNull(texts::get).filter { it.outlinedRatio != null }.minOfOrNull { it.ratio },
             )
         }
@@ -644,13 +648,13 @@ internal class DrawnText private constructor(
             return DrawnText(named, others, said.map { s -> Said(s.text, s.whole, s.runs.map(now::getValue)) }, stray, picture, Rect(at[0], at[1], at[0] + preview.width, at[1] + preview.height), null, room)
         }
 
-        private fun Found.named(name: TextName) = Found(run, window, owner, name, inactive, size, weight, thin).also { it.ink = ink; it.changed = changed; it.problem = problem; it.emoji = emoji; it.dimmed = dimmed; it.gone = gone; it.part = part }
+        private fun Found.named(name: TextName) = Found(run, window, owner, name, inactive, size, weight, thin).also { it.ink = ink; it.changed = changed; it.problem = problem; it.emoji = emoji; it.dimmed = dimmed; it.gone = gone; it.part = part; it.drew = drew }
 
         /** Draws a window at its [place] over what is under it, on a [bitmap] that shows the screen from [left], [top] on. */
-        private fun draw(root: View, place: Rect, bitmap: Bitmap, left: Int, top: Int, textAs: TextAs, over: Bitmap?, ids: Canvas? = null, only: Int? = null): TextCanvas {
+        private fun draw(root: View, place: Rect, bitmap: Bitmap, left: Int, top: Int, textAs: TextAs, over: Bitmap?, ids: Canvas? = null, only: Int? = null, marked: (Int) -> Unit = {}): TextCanvas {
             bitmap.eraseColor(Color.TRANSPARENT)
             if (over != null) Canvas(bitmap).drawBitmap(over, -left.toFloat(), -top.toFloat(), null)
-            val canvas = TextCanvas(bitmap, textAs, ids, only)
+            val canvas = TextCanvas(bitmap, textAs, ids, only, marked)
             canvas.drawWindow(root, place.left - left, place.top - top)
             return canvas
         }
@@ -755,7 +759,15 @@ internal class DrawnText private constructor(
             }
             val shown = shownOfThoseThatMix(root, place, here, region, one, two)
             two.eraseColor(Color.TRANSPARENT)
-            draw(root, place, one, region.left, region.top, TextAs.LETTERS, under, Canvas(two)).check(here)
+            room.steps.take(margins.sumOf { it.width().toLong() * it.height() }) // here, as nothing may be thrown while a view draws itself
+            val row = IntArray(w)
+            draw(root, place, one, region.left, region.top, TextAs.LETTERS, under, Canvas(two)) { i ->
+                val r = margins[i]
+                for (y in r.top until r.bottom) {
+                    two.getPixels(row, 0, w, r.left - region.left, y - region.top, r.width(), 1)
+                    for (x in 0 until r.width()) if (row[x] and 0xFFFFFF == i + 1) here[i].drew++
+                }
+            }.check(here)
             val letters = Rows(one)
             val marks = Rows(two)
             /** The number of the run, its index + 1, whose letter has this pixel, though something may lie over it; 0 for none. */
@@ -772,7 +784,7 @@ internal class DrawnText private constructor(
                 var inked = 0
                 var changes = 0
                 for (y in r.top until r.bottom) for (x in r.left until r.right) {
-                    if (isInk(x, y)) inked++ else if (marks[x - region.left, y - region.top] and 0xFFFFFF == i + 1) f.part = true
+                    if (isInk(x, y)) inked++
                     if (isChanged(x, y)) changes++
                 }
                 room.kept.take(inked + changes)
@@ -966,7 +978,6 @@ internal class DrawnText private constructor(
                 if (f.gone) return@forEachIndexed
                 val before = f.changed.size
                 f.leave { Color.alpha(cover(it)) != 255 }
-                if (f.changed.size < before) f.part = true
                 val scrim = inert[i] && f.isAll { Color.alpha(cover(it)) != 0 }
                 val ink = f.ink
                 if (ink == null) {
@@ -984,7 +995,6 @@ internal class DrawnText private constructor(
                 if (inert[i]) {
                     ink.keep { Color.alpha(cover(it)) == 0 }
                     f.leave { Color.alpha(cover(it)) == 0 }
-                    f.part = true
                     if (ink.isEmpty) f.dimmed = true
                 } else {
                     ink.veil(::cover)

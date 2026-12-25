@@ -54,9 +54,10 @@ internal fun mayHoldEmoji(text: String) = text.any { it.code >= 0x2030 || it.cod
 /**
  * A canvas that sees each piece of text. The letters of the run with the index i are drawn a second time on [ids], in the
  * colour i + 1 and within the same clip, so that each pixel of them is known to be that run's. [only]: the one run that is
- * drawn as [drawAs] says, and all others are drawn themselves.
+ * drawn as [drawAs] says, and all others are drawn themselves. [marked] is told the index of each run as soon as its letters
+ * are on [ids], before a later text can lie over them.
  */
-internal class TextCanvas(bitmap: Bitmap, private val drawAs: TextAs, private val ids: Canvas? = null, private val only: Int? = null) : Canvas(bitmap) {
+internal class TextCanvas(bitmap: Bitmap, private val drawAs: TextAs, private val ids: Canvas? = null, private val only: Int? = null, private val marked: (Int) -> Unit = {}) : Canvas(bitmap) {
     val runs = mutableListOf<Run>()
     private val filtered = ArrayDeque<Int>() // the save counts of the open layers that have a colour filter
     private val layers = ArrayDeque<Pair<Int, Int>>() // those of all open layers, each with its number
@@ -252,6 +253,7 @@ internal class TextCanvas(bitmap: Bitmap, private val drawAs: TextAs, private va
                     if (ids != null) {
                         ids.setMatrix(here())
                         mark(ids, letters(paint, text, runs.size).apply { alpha = 255; colorFilter = null; xfermode = null })
+                        marked(runs.size - 1)
                     }
                 }
                 TextAs.BLACK -> draw(letters(paint, text, Color.BLACK))
