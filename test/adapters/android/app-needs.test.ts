@@ -268,16 +268,33 @@ describe('Material 3 (issue #161)', () => {
 
   // issue #209 case 3: the kit's plugin applied by a team's own rewrite of the line the install adds
   const APPLIED = 'plugins {\n    id("agency.izzy.ds.android")\n';
-  it.each(['pluginManager.apply("agency.izzy.ds.android")', 'project.pluginManager.apply("agency.izzy.ds.android")', 'plugins.apply("agency.izzy.ds.android")'])('%s applies the kit too: the info is made (issue #209)', async (line) => {
+  it.each(['pluginManager.apply("agency.izzy.ds.android")', 'project.pluginManager.apply("agency.izzy.ds.android")', 'plugins.apply("agency.izzy.ds.android")', 'apply(plugin = "agency.izzy.ds.android")', 'apply { plugin("agency.izzy.ds.android") }', 'project.apply(plugin = "agency.izzy.ds.android")'])('%s applies the kit too: the info is made (issue #209)', async (line) => {
     const root = without();
     edit(root, BUILD, (t) => `${t.replace(APPLIED, 'plugins {\n')}\n${line}\n`);
     expect((await m3(root)).map((n) => n.message)).toEqual([expect.stringMatching(/^could not tell whether :app has Material 3 /)]);
   });
 
-  it("so does Groovy's pluginManager.apply with no parentheses", async () => {
+  it.each(["pluginManager.apply 'agency.izzy.ds.android'", "apply plugin: 'agency.izzy.ds.android'", "apply(plugin: 'agency.izzy.ds.android')", "apply from: 'other.gradle', plugin: 'agency.izzy.ds.android'", "apply { plugin 'agency.izzy.ds.android' }"])('so does Groovy, %s', async (line) => {
     const root = without(GROOVY_FIXTURE);
-    edit(root, 'android/app/build.gradle', (t) => `${t.replace("    id 'agency.izzy.ds.android'\n", '')}\npluginManager.apply 'agency.izzy.ds.android'\n`);
-    expect((await m3(root)).map((n) => n.status)).toEqual(['info']);
+    edit(root, 'android/app/build.gradle', (t) => `${t.replace("    id 'agency.izzy.ds.android'\n", '')}\n${line}\n`);
+    expect((await m3(root)).map((n) => n.message)).toEqual([expect.stringMatching(/^could not tell whether :app has Material 3 /)]);
+  });
+
+  // review 1: only a top-level statement is sure to run
+  it.each([
+    'if (wide) {\n    pluginManager.apply("agency.izzy.ds.android")\n}',
+    'if (wide) pluginManager.apply("agency.izzy.ds.android")',
+    'fun kit() {\n    pluginManager.apply("agency.izzy.ds.android")\n}',
+    'fun kit() = pluginManager.apply("agency.izzy.ds.android")',
+    'if (wide) {\n    apply(plugin = "agency.izzy.ds.android")\n}',
+    'fun kit() {\n    apply { plugin("agency.izzy.ds.android") }\n}',
+    'apply { if (wide) plugin("agency.izzy.ds.android") }',
+  ])('%s: one info that izzy-ds does not follow it, and neither kit note', async (code) => {
+    const root = without();
+    edit(root, BUILD, (t) => `${t.replace(APPLIED, 'plugins {\n')}\n${code}\n`);
+    const said = (await notes(root)).filter((n) => !/supportsRtl/.test(n.message));
+    expect(said.map((n) => n.status)).toEqual(['info']);
+    expect(said[0]!.message).toMatch(/^could not tell whether :app applies the kit's plugin .*build\.gradle\.kts, line \d+ applies it in a way izzy-ds does not follow/);
   });
 
   it.each(['pluginManager.apply(kitId)', '// pluginManager.apply("agency.izzy.ds.android")', 'project(":other").pluginManager.apply("agency.izzy.ds.android")', 'pluginManager.withPlugin("agency.izzy.ds.android") { }'])('%s does not say that this module applies it', async (line) => {
@@ -310,6 +327,19 @@ describe('Material 3 (issue #161)', () => {
     expect(said[0]!.message).toContain('androidx.compose.ui:ui-test');
     expect(said[0]!.message).toContain('`id("agency.izzy.ds.android")`');
     expect(said[0]!.message).not.toContain(root);
+  });
+
+  // review 1: a renamed default catalog, and an alias of it, or a helper that only has the name
+  it('the reason names the catalog the alias is of, and an alias(…) outside the plugins block is none', async () => {
+    const root = copyFixture();
+    edit(root, 'android/settings.gradle.kts', (t) => `${t}\ndependencyResolutionManagement {\n    defaultLibrariesExtensionName.set("deps")\n}\n`);
+    edit(root, BUILD, (t) => `${t.replace(/plugins \{[^}]*\}/, 'plugins {\n    id("com.android.application")\n}')}\nfun alias(name: String) = name\nval kind = alias("release")\nval other = alias(deps.plugins.izzy.ds)\n`);
+    expect(await about(root, /applies the kit's plugin/)).toEqual([]);
+    edit(root, BUILD, (t) => t.replace('plugins {\n', 'plugins {\n    alias(deps.plugins.izzy.ds)\n'));
+    const [said, ...more] = await about(root, /applies the kit's plugin/);
+    expect(more).toEqual([]);
+    expect(said!.message).toMatch(/applies deps\.plugins\.izzy\.ds \(line \d+\), of the version catalog deps, and izzy-ds reads only the default one, by the name libs/);
+    expect(said!.message).not.toContain('alias(…)');
   });
 
   it('no such line where no alias is left open: the kit by its id, or every alias with apply false', async () => {

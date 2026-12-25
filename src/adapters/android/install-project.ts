@@ -46,6 +46,7 @@ export interface Request {
 export interface Unresolved {
   file: string;
   line: number;
+  k: number; // token index of the request
   expr: string; // the alias expression, e.g. tools.plugins.lint
   applyFalse: boolean; // requested with apply false: never what makes its project an app
 }
@@ -235,7 +236,7 @@ export function scanTokens(rel: string, tokens: Token[], libs: CatalogRef | null
           ? [...(libs.catalog.tables.plugins?.entries() ?? [])].find(([key]) => accessorOf(key) === parts.slice(2).join('.'))
           : undefined;
       if (entry === undefined) {
-        unresolved.push({ file: rel, line: t.line, expr: expr === '' ? 'alias(…)' : expr, applyFalse: applyFalseAfter(tokens, k) });
+        unresolved.push({ file: rel, line: t.line, k, expr: expr === '' ? 'alias(…)' : expr, applyFalse: applyFalseAfter(tokens, k) });
         return;
       }
       const id = pluginIdOf(entry[1]);

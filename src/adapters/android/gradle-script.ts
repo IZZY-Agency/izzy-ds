@@ -485,6 +485,9 @@ function callsIn(tokens: Token[], blocks: Block[]): Declaration[] {
   return out;
 }
 
+/** The top-level statements of a script: [first token index, last token index] of each, in order. */
+export const topStatements = (tokens: readonly Token[]): [number, number][] => statementsAt(tokens, { open: -1, close: tokens.length }, 0);
+
 const configurationsBlocks = (tokens: readonly Token[]): Block[] => blocksNamed(tokens, 'configurations').filter((b) => b.topLevel);
 const DECLARES = new Set(['val', 'var', 'def']);
 
@@ -559,7 +562,7 @@ export function extensionsIn(tokens: Token[]): { of: string; from: string }[] {
       if (from !== null) out.push({ of, from });
     }
   };
-  const statements = [statementsAt(tokens, { open: -1, close: tokens.length }, 0), ...blocks.map((b) => statementsOf(tokens, b))].flat();
+  const statements = [topStatements(tokens), ...blocks.map((b) => statementsOf(tokens, b))].flat();
   for (const [a, b] of statements) {
     const isReceiver = (name: string) => (bindingOf(tokens, name) ?? (tokens[a]!.depth > 0 ? 'same' : 'other')) === 'same';
     const outer = (want: (t: Token, k: number) => boolean) => {

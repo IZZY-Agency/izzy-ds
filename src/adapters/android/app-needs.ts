@@ -15,8 +15,8 @@ import { COMPOSE_NEED, composeNotes, type SaidBy } from './compose-min.js';
 import { accessorOf, moduleOf, parseCatalog, versionOf, type Catalog, type CatalogEntry } from './install-catalog.js';
 import { composeBoms, coordsOf } from './install-gradle.js';
 import { AndroidInstallError, ProjectFiles, refuseLinks, whyUnread } from './install-io.js';
-import { KIT_ID, KNOWN_PLUGIN, libsUnreadable, scanTokens, SETTINGS_NAMES, settingsMembership, type CatalogRef } from './install-project.js';
-import { bindingOf, declarationsIn, dialectOf, extensionsIn, GradleScriptError, lexGradle, mentions, type Token } from './gradle-script.js';
+import { applyFalseAfter, KIT_ID, KNOWN_PLUGIN, libsUnreadable, scanTokens, SETTINGS_NAMES, settingsMembership, type CatalogRef } from './install-project.js';
+import { bindingOf, blocksNamed, closeOf, declarationsIn, dialectOf, extensionsIn, GradleScriptError, lexGradle, mentions, startsStatement, statementsOf, topStatements, type Token } from './gradle-script.js';
 import { isRepoPath } from '../../core/safe-fs.js';
 import { ANDROID_NS, lineOf, nsAttr, scopeOf, TOOLS_NS } from './manifest-xml.js';
 import { childrenOf, RES_PARSER, startOf, tagOf, type XmlNode } from './res-xml.js';
@@ -257,31 +257,62 @@ export async function rtlNote(files: ProjectFiles, app: AppModule): Promise<Setu
 // ---------------------------------------------------------------------------------------------------------------------
 // the kit's plugin
 
-// Whether the module applies the kit: a plugin request by its id or by an alias the catalog resolves, or the same call on
-// the project's own plugin manager with the id written out.
-function appliesKit(file: string, tokens: Token[], libs: CatalogRef | null): boolean {
-  if (scanTokens(file, tokens, libs).pluginIds.some((p) => p.id === KIT_ID && !p.applyFalse)) return true;
-  return mentions(tokens, 'apply').some((k) => {
-    const id = tokens[tokens[k + 1]?.text === '(' ? k + 2 : k + 1];
-    if (id?.kind !== 'string' || id.value !== KIT_ID || tokens[k - 1]?.text !== '.' || !isIdent(tokens[k - 2], 'pluginManager', 'plugins')) return false;
-    const own = tokens[k - 3]?.text !== '.' ? k - 2 : isIdent(tokens[k - 4], 'project') ? k - 4 : null; // project(":other").pluginManager is another's
-    return own !== null && tokens[own - 1]?.text !== '.';
-  });
+// Where the module applies the kit: `sure` for a request in its plugins block, by the id or by an alias the catalog
+// resolves, or a top-level statement that applies the id written out (`pluginManager.apply("…")`, `plugins.apply("…")`,
+// `apply(plugin = "…")`, `apply { plugin("…") }`); else the line of such a call anywhere else, which may never run.
+function kitApplied(file: string, tokens: Token[], libs: CatalogRef | null): { sure: boolean; elsewhere: number | null } {
+  if (scanTokens(file, tokens, libs).kit.some(({ k }) => inPlugins(tokens, k) && !applyFalseAfter(tokens, k))) return { sure: true, elsewhere: null };
+  const own = (k: number) => (tokens[k - 1]?.text !== '.' ? k : isIdent(tokens[k - 2], 'project') && tokens[k - 3]?.text !== '.' ? k - 2 : null); // `x` or `project.x`: another project's is not ours
+  const tops = topStatements(tokens);
+  let elsewhere: number | null = null;
+  for (const [id, t] of tokens.entries()) {
+    if (t.kind !== 'string' || t.value !== KIT_ID) continue;
+    const paren = tokens[id - 1]?.text === '(';
+    const named = isIdent(tokens[id - 2], 'plugin') && ['=', ':'].includes(tokens[id - 1]!.text); // apply(plugin = "…")
+    const callee = named ? id - 2 : paren ? id - 2 : id - 1;
+    let start: number | null = null; // the first token of the whole call
+    let direct = true;
+    if (named) {
+      let apply = callee - 1;
+      while (apply > 0 && !isIdent(tokens[apply], 'apply') && !startsStatement(tokens, apply)) apply--; // past its other arguments
+      if (isIdent(tokens[apply], 'apply')) start = own(apply);
+    } else if (isIdent(tokens[callee], 'apply') && tokens[callee - 1]?.text === '.' && isIdent(tokens[callee - 2], 'pluginManager', 'plugins')) start = own(callee - 2);
+    else if (isIdent(tokens[callee], 'plugin') && tokens[callee - 1]?.text !== '.') {
+      const top = tops.find(([a, b]) => a < callee && callee < b);
+      const apply = top === undefined ? -1 : tokens.findIndex((x, k) => k >= top[0] && isIdent(x, 'apply'));
+      const block = tokens[apply + 1]?.text === '{';
+      start = block ? own(apply) : callee;
+      direct = block && statementsOf(tokens, { open: apply + 1, close: closeOf(tokens, apply + 1) }).some(([a]) => a === callee);
+    }
+    if (start === null) continue;
+    if (direct && tops.some(([a]) => a === start)) return { sure: true, elsewhere: null };
+    elsewhere ??= t.line;
+  }
+  return { sure: false, elsewhere };
 }
+const inPlugins = (tokens: Token[], k: number): boolean => blocksNamed(tokens, 'plugins').some((b) => b.topLevel && k > b.open && k < b.close);
 
 /**
- * The note on the kit's plugin: the module is not seen to apply it, but applies aliases of a catalog that could not be
- * read, and one may be it. The two notes below are then not made, and this one says so.
+ * The note on the kit's plugin, where the module is not sure to apply it and may: it does so where izzy-ds does not
+ * follow it, or its plugins block has aliases that could not be resolved because the default catalog could not be read.
+ * The two notes below are then not made, and this one says so.
  */
 function kitNote({ module, moduleFile, moduleTokens, libs, libsUnread, wired }: AppModule): SetupNote | null {
-  if (wired || libsUnread === null) return null;
-  const open = scanTokens(moduleFile, moduleTokens, libs).unresolved.filter((u) => !u.applyFalse);
-  if (open.length === 0) return null;
+  if (wired) return null;
+  const why: string[] = [];
+  const { elsewhere } = kitApplied(moduleFile, moduleTokens, libs);
+  if (elsewhere !== null) why.push(`${moduleFile}, line ${elsewhere} applies it in a way izzy-ds does not follow (outside the plugins block, only a top-level statement is sure to run)`);
+  const open = libsUnread === null ? [] : scanTokens(moduleFile, moduleTokens, libs).unresolved.filter((u) => !u.applyFalse && inPlugins(moduleTokens, u.k));
+  for (const catalog of new Set(open.map((u) => u.expr.split('.')[0]!))) {
+    const of = open.filter((u) => u.expr.split('.')[0] === catalog);
+    const reason = catalog === 'libs' ? `and ${libsUnread}` : /^\w+$/.test(catalog) ? `of the version catalog ${catalog}, and izzy-ds reads only the default one, by the name libs` : 'which izzy-ds cannot resolve';
+    why.push(`${moduleFile} applies ${of.map((u) => `${u.expr} (line ${u.line})`).join(', ')}, ${reason}`);
+  }
+  if (why.length === 0) return null;
   const line = dialectOf(moduleFile) === 'groovy' ? `id '${KIT_ID}'` : `id("${KIT_ID}")`;
   return info(
     `could not tell whether ${module} applies the kit's plugin (${KIT_ID}), so izzy-ds did not check it for Material 3 (${M3}) or for the Compose the kit needs (${COMPOSE_NEED}): ` +
-      `${moduleFile} applies ${open.map((u) => `${u.expr} (line ${u.line})`).join(', ')}, and ${libsUnread}. ` +
-      `If one of them is the kit's plugin, write it as \`${line}\`, as the install does, and run doctor again.`,
+      `${why.join('; ')}. If it does, apply it by \`${line}\` in the plugins block, as the install does, and run doctor again.`,
   );
 }
 
@@ -442,7 +473,7 @@ async function moduleOfConfig(files: ProjectFiles, options: { gradleRoot: string
       libsUnread = `${libsFile} could not be read (${whyUnread(files, err)})`;
     }
   }
-  const wired = appliesKit(build.file, moduleTokens, libs);
+  const wired = kitApplied(build.file, moduleTokens, libs).sure;
   return { module, gradleRoot, moduleDir, moduleFile: build.file, moduleText: build.text, moduleTokens, variant, libs, libsUnread, wired };
 }
 
