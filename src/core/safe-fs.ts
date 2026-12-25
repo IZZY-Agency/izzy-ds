@@ -380,8 +380,11 @@ function assertTempName(rel: string, temp: string): void {
  * pattern: a regular file already at that name is the caller's own leftover and is removed first; anything else there
  * is refused (round 7, row 4). `opts.mode` gives the file those permission bits, whatever the umask: set on the temp file
  * before it is renamed into place, so no reader ever finds the file with another mode (Plan 3 Task 3, round 15, row 5).
+ * `opts.beforeRename` is the caller's last word: it runs once the temp file is complete, with only the directory's own check
+ * between it and the rename; when it throws, the temp file is removed, `rel` stays as it is, and the error is the caller's
+ * (issue #223: what is there now is no longer what the caller read).
  */
-export async function writeFileSafe(root: string, rel: string, data: string | Uint8Array, opts: { temp?: string; mode?: number } = {}): Promise<void> {
+export async function writeFileSafe(root: string, rel: string, data: string | Uint8Array, opts: { temp?: string; mode?: number; beforeRename?: () => Promise<void> } = {}): Promise<void> {
   if (opts.temp !== undefined) assertTempName(rel, opts.temp);
   const { dir, dest } = await locate(root, rel);
   // The leaf before any mkdir: in a directory that already exists, a symlink there is refused before anything is
@@ -410,6 +413,7 @@ export async function writeFileSafe(root: string, rel: string, data: string | Ui
     } finally {
       await fh.close();
     }
+    await opts.beforeRename?.();
     await assertDirUnchanged(dir, rel);
     await fsp.rename(tmp, dest); // replaces the entry itself; never follows a symlink at `dest`
   } catch (err) {

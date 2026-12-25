@@ -278,6 +278,28 @@ describe('writeFileSafe', () => {
     expect(fs.statSync(file).mode & 0o777).toBe(0o600);
   });
 
+  // issue #223: the caller's last word before its file takes the place
+  it('beforeRename runs once the temp file is complete, and the file takes its place after it', async () => {
+    fs.writeFileSync(path.join(root, 'f.txt'), 'old');
+    const seen: string[][] = [];
+    const beforeRename = async () => void seen.push([read(root, 'f.txt'), ...tmpFiles(root).map((t) => read(root, t))]);
+    await writeFileSafe(root, 'f.txt', 'new', { beforeRename });
+    expect(seen).toEqual([['old', 'new']]);
+    expect(read(root, 'f.txt')).toBe('new');
+    expect(tmpFiles(root)).toEqual([]);
+  });
+
+  it.each([undefined, '.izzy-tmp-0123456789abcdef'])('a beforeRename that throws leaves the target as it is, no temp file, and its own error (temp name: %s)', async (temp) => {
+    fs.writeFileSync(path.join(root, 'f.txt'), 'old');
+    const refusal = new Error('changed since it was read (test input)');
+    const opts = { ...(temp === undefined ? {} : { temp }), beforeRename: () => Promise.reject(refusal) };
+    await expect(writeFileSafe(root, 'f.txt', 'new', opts)).rejects.toBe(refusal);
+    expect(read(root, 'f.txt')).toBe('old');
+    await expect(writeFileSafe(root, 'none.txt', 'new', opts)).rejects.toBe(refusal);
+    expect(fs.existsSync(path.join(root, 'none.txt'))).toBe(false);
+    expect(tmpFiles(root)).toEqual([]);
+  });
+
   it('write cleans up its temp file when the rename fails', async () => {
     fs.mkdirSync(path.join(root, 't'));
     await expect(writeFileSafe(root, 't', 'x')).rejects.toThrow();

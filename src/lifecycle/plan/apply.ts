@@ -1776,9 +1776,9 @@ async function stateModes(root: string, rel: string): Promise<void> {
   for (let i = 1; i < segments.length; i++) await modeOf(path.join(realRoot, ...segments.slice(0, i)), 0o755);
 }
 // Every journal save: under the temp name derived for the transaction `id`, 0644 before it is renamed into place, then its
-// folder's mode and, as root, the owner.
-async function writeJournal(root: string, journal: Journal, id: string): Promise<void> {
-  await saveJournal(root, journal, tempNameFor(id, 'file', JOURNAL_PATH), process.platform === 'win32' ? undefined : 0o644);
+// folder's mode and, as root, the owner. `beforeRename`: the commit's last check (issue #223, manifestStill).
+async function writeJournal(root: string, journal: Journal, id: string, beforeRename?: () => Promise<void>): Promise<void> {
+  await saveJournal(root, journal, tempNameFor(id, 'file', JOURNAL_PATH), process.platform === 'win32' ? undefined : 0o644, beforeRename);
   await stateModes(root, JOURNAL_PATH);
   await ownLikeFolder(root, JOURNAL_PATH);
 }
@@ -2009,6 +2009,9 @@ interface Kept {
 const NOT_LISTED = "staging's copy of the steps lists no state the apply left it in";
 // Codex A2-4: why a path the apply never wrote, changed while it ran, is left as it is.
 const NEVER_WROTE = 'it changed while izzy-ds was applying the plan, and izzy-ds never wrote it, so the change is not the apply\'s: izzy-ds left it as it is';
+const SOMETHING_ELSE = 'by something else (a merge or a checkout, for example)';
+const MANIFEST_UNLISTED = 'the record of this apply, from an older izzy-ds, lists no state the apply left it in';
+const MANIFEST_MOVED = `it changed while izzy-ds was rolling the apply back, ${SOMETHING_ELSE}`;
 const MANIFEST_REPLACED = "it was replaced while izzy-ds was applying the plan, and holds nothing the apply wrote, so izzy-ds left it as it is";
 // Every state the apply itself left `p` in (`results`), or undefined for a record from before round 8.
 const resultsOf = (record: PendingRecord, p: string): (string | null)[] | undefined =>
@@ -2066,6 +2069,22 @@ async function evidenceOf(root: string, record: PendingRecord, journal: Journal 
   return cp === null ? untrusted : counted(cp);
 }
 
+// Issue #223: the manifest is one file that every plan of the repository changes, so a merge or a checkout can change it
+// while an apply is stopped, or while it runs. The transaction never takes such a manifest in: adding its own entries to it
+// would make the whole a state of its own, which a rollback then replaces with the copy from before the apply, and the
+// merged entries are gone. So the manifest it reads (on a resume, before any step; at the commit, before the save) must be,
+// whole, one it left (ownStates: the one it began with, the one it saved, what a run step left), and the one it replaces or
+// journals over must be the one it read or saved (manifestStill). Whether `now` is such a state; a record that lists none
+// (from before round 8) vouches for the one it began with alone.
+async function manifestIsOwn(root: string, record: PendingRecord, journal: Journal, env: NodeJS.ProcessEnv, now: string | null): Promise<boolean> {
+  return (ownStates(record, MANIFEST_PATH, await evidenceOf(root, record, journal, env)) ?? [record.manifest]).includes(now);
+}
+const MANIFEST_CHANGED = `${MANIFEST_PATH} changed while izzy-ds was applying the plan, ${SOMETHING_ELSE}; izzy-ds overwrote nothing in it; once the apply is rolled back, plan again`;
+// The check right before a rename (writeFileSafe's beforeRename): the manifest still holds `digest` (null: absent).
+const manifestStill = (root: string, digest: string | null, why: string) => async (): Promise<void> => {
+  if ((await stateDigest(root, MANIFEST_PATH)) !== digest) throw new Error(why);
+};
+
 // Puts every touched path back as its copy holds it (a null copy: the path didn't exist, so it is removed), then the
 // manifest. Every copy is checked before anything is written. Only paths that differ are written, each on its own, and
 // every path the record has is accounted for (review I-3; round 3, row 6). Each path's outcome is decided first, from its
@@ -2098,6 +2117,8 @@ async function restore(root: string, record: PendingRecord, copies: ReadonlyMap<
       kept.push({ path: p, why: NOT_LISTED, copy: copyOf(p, data) });
       return 'done';
     }
+    // issue #223: nor is a manifest replaced that no list of states says the apply left (a record from before round 8)
+    if (results === undefined && p === MANIFEST_PATH) throw new Error(MANIFEST_UNLISTED);
     if (results === undefined || results.includes(digestOf(current))) return 'act';
     // T1-2: in the process that applied, its own write is evidence even where the checkpoint can't be trusted
     if (!afterStop && wrote?.has(p) === true && unverifiedStates(record, p, ev).includes(digestOf(current))) return 'act';
@@ -2186,11 +2207,15 @@ async function restore(root: string, record: PendingRecord, copies: ReadonlyMap<
       if (leaf?.isDirectory()) throw new Error('it is now a folder');
       const current = early !== null ? early.bytes : await readOrNull(root, p);
       if (early === null && decide(p, data, current) === 'done') return;
-      if (data === null) await removeFileSafe(root, p);
-      else {
+      // issue #223: the manifest is asked once more right before it is replaced or removed
+      const still = p === MANIFEST_PATH ? manifestStill(root, digestOf(current), MANIFEST_MOVED) : undefined;
+      if (data === null) {
+        await still?.();
+        await removeFileSafe(root, p);
+      } else {
         // round 15, row 5: with its mode when the apply began, whatever the umask (a file the apply deleted is made again)
         const bits = process.platform === 'win32' || record.modes === undefined || !Object.hasOwn(record.modes, p) ? undefined : record.modes[p];
-        await writeFileSafe(root, p, data, { temp: tempNameFor(record.id, 'file', p), ...(bits === undefined ? {} : { mode: bits }) });
+        await writeFileSafe(root, p, data, { temp: tempNameFor(record.id, 'file', p), ...(bits === undefined ? {} : { mode: bits }), ...(still === undefined ? {} : { beforeRename: still }) });
         await ownLikeFolder(root, p); // round 12, row 1(c)
       }
       restored.push(p);
@@ -3882,6 +3907,13 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
   const skipped = [...(prior?.skipped ?? [])];
   if (record !== null) {
     await resumeManifest(root, record);
+    // issue #223: a manifest something else changed since is refused before any step or save, never taken in
+    if (!(await manifestIsOwn(root, record, journal, env, await stateDigest(root, MANIFEST_PATH)))) {
+      throw new PlanError(
+        'stale',
+        `${MANIFEST_PATH} changed while the apply was interrupted, ${SOMETHING_ELSE}; izzy-ds overwrote nothing in it; run ${cli()} apply --rollback, which keeps it as it is, then plan again`,
+      );
+    }
     checkpoint = await doneSteps(root, plan, journal.pending!, env);
     await assertResumable(root, plan, expected, checkpoint, record);
     // issue #207: before a pending step runs, since its command could write through a link that leads elsewhere now
@@ -3983,7 +4015,10 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
     // undoes the writes and leaves the edit (restore skips a read-only input)
     await assertReadsHold(root, plan);
     // what an impeccable install step left on disk is read now, after every step ran, so the record exists only when the run succeeded
-    const before = await loadManifest(root);
+    // issue #223: read once, and only a manifest this transaction left is built on
+    const held = await readOrNull(root, MANIFEST_PATH);
+    if (!(await manifestIsOwn(root, record, journal, env, digestOf(held)))) throw new Error(MANIFEST_CHANGED);
+    const before = parseManifest(held === null ? null : text(held));
     // issue #207: again right before the manifest is saved, on a resumed apply too, whose record step is done already
     const refusal = entryRefusal(plan, before, true);
     if (refusal !== null) throw new Error(`${refusal.path} ${refusal.why}`);
@@ -3997,24 +4032,25 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
     // reverts it rather than taking it for the team's (round 8, row 2). Begin recorded the one with no run step's change
     // Codex IMP-7: a manifest the plan leaves as it was (the same contents, compared canonically) keeps its bytes: a compact
     // or older-formatted one is never rewritten by a plan that changes nothing in it
-    const unchanged = (await readOrNull(root, MANIFEST_PATH)) !== null && canonicalJson(manifest) === canonicalJson(before);
+    const unchanged = held !== null && canonicalJson(manifest) === canonicalJson(before);
+    const saved = unchanged ? digestOf(held) : sha256(manifestText(manifest)); // what the manifest holds from here on
     if (!unchanged) {
       // T2-2: the commit is the step after the last; its planned manifest is the apply's own once the checkpoint names it
       await writeProgress(root, record.id, { done: plan.steps.length, writing: plan.steps.length, skipped }, env);
-      record = await recordResults(root, record, env, [[MANIFEST_PATH, sha256(manifestText(manifest))]], plan.steps.length);
+      record = await recordResults(root, record, env, [[MANIFEST_PATH, saved]], plan.steps.length);
       wrote.add(MANIFEST_PATH);
-      await saveManifest(root, manifest, tempNameFor(record.id, 'file', MANIFEST_PATH));
+      await saveManifest(root, manifest, tempNameFor(record.id, 'file', MANIFEST_PATH), manifestStill(root, digestOf(held), MANIFEST_CHANGED));
       await ownLikeFolder(root, MANIFEST_PATH);
     }
     const entry = await journalEntry(root, plan, expected, (opts.today ?? todayUTC)());
     // saved first, assigned after (round 4, row 5): if the save fails, the rollback works on the journal as it is on disk
     const next: Journal = { ...journal, entries: [...journal.entries, entry], pending: null };
     // R01: a remove's record binds the two state files its commit leaves, so its clean-up deletes only those
-    const removing = plan.command === 'remove' ? { manifest: await stateDigest(root, MANIFEST_PATH), journal: sha256(journalText(next)) } : undefined;
+    const removing = plan.command === 'remove' ? { manifest: saved, journal: sha256(journalText(next)) } : undefined;
     record = await markCompleted(root, record, env, entry, removing); // Codex A2-5: the per-user evidence first, then the journal
     await assertReadsHold(root, plan); // S4-5: and again at the commit boundary, right before the journal names it applied
     await assertRecordsHold(root, plan); // issue #207: a refusal here takes the saved manifest back
-    await writeJournal(root, next, record.id);
+    await writeJournal(root, next, record.id, manifestStill(root, saved, MANIFEST_CHANGED)); // issue #223
     journal = next;
   } catch (err) {
     const failed = index === null ? 'recording the applied plan' : `step ${index + 1}`;

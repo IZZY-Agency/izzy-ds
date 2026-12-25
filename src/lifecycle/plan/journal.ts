@@ -166,6 +166,7 @@ export async function loadJournal(root: string): Promise<Journal> {
 /** The journal's bytes as saveJournal writes them (a remove's record binds the digest of the journal it commits: review 1, R01). */
 export const journalText = (j: Journal): string => prettyJson(validate(j));
 
-export async function saveJournal(root: string, j: Journal, temp?: string, mode?: number): Promise<void> {
-  await writeFileSafe(root, JOURNAL_PATH, journalText(j), { ...(temp === undefined ? {} : { temp }), ...(mode === undefined ? {} : { mode }) });
+/** `beforeRename`: what must still hold when the journal takes its place (writeFileSafe; issue #223). */
+export async function saveJournal(root: string, j: Journal, temp?: string, mode?: number, beforeRename?: () => Promise<void>): Promise<void> {
+  await writeFileSafe(root, JOURNAL_PATH, journalText(j), { ...(temp === undefined ? {} : { temp }), ...(mode === undefined ? {} : { mode }), ...(beforeRename === undefined ? {} : { beforeRename }) });
 }
