@@ -561,6 +561,7 @@ describe.skipIf(process.platform === 'win32')('at every disk call of an apply', 
     ops: number;
     commits: Set<number>; // the commit's own calls on the manifest and the journal
     begun: number; // the rename that makes the transaction pending
+    claimed: number; // the rename that names it in the checkout's lock: killed before it, an apply is only told to roll back
     save: number; // the rename of the manifest's save
     journaled: number; // the rename that ends the transaction
     command: [number, number]; // the last read of the manifest before the command, and the first after it
@@ -588,11 +589,13 @@ describe.skipIf(process.platform === 'win32')('at every disk call of an apply', 
       ops: calls.length,
       commits: new Set(nth((c, n) => n >= from && n <= journaled && names.includes(c.name))),
       begun: journals[0]!,
+      claimed: nth((c, n) => n > journals[0]! && c.op === 'rename' && c.name === 'owner.json')[0]!,
       save: save!,
       journaled,
       command: [reads.findLast((n) => n <= ranAt)!, reads.find((n) => n > ranAt)!] as [number, number],
     };
-    expect(found.begun).toBeLessThan(found.command[0]);
+    expect(found.claimed).toBeGreaterThan(found.begun);
+    expect(found.claimed).toBeLessThan(found.command[0]);
     expect(found.command[1]).toBeLessThan(found.save);
     expect(found.save).toBeLessThan(found.journaled);
     return found;
@@ -634,7 +637,7 @@ describe.skipIf(process.platform === 'win32')('at every disk call of an apply', 
   });
 
   it('killed before or after the call, merged, applied again, rolled back: refused while the transaction is pending, the merged entry there whatever was applied', { timeout: LIMIT }, async () => {
-    const { ops, commits } = await counted();
+    const { ops, commits, claimed } = await counted();
     let refused = 0;
     let points = 0;
     for (let n = 1; n <= ops; n++) {
@@ -651,7 +654,9 @@ describe.skipIf(process.platform === 'win32')('at every disk call of an apply', 
         expect(await hasMerged(), `${point}, applied again`).toBe(true);
         if (pending) {
           refused += 1;
-          expect(again, point).toMatchObject({ name: 'PlanError', code: 'stale', message: expect.stringContaining(`${MANIFEST_PATH} changed while the apply was interrupted`) });
+          const [code, says] = n < claimed || (n === claimed && !after) ? ['pending', `the apply ${p.digest} stopped before it finished`] : ['stale', `${MANIFEST_PATH} changed while the apply was interrupted`];
+          expect(again, point).toMatchObject({ name: 'PlanError', code, message: expect.stringContaining(says) });
+          expect(text(MANIFEST_PATH), point).toBe(merged);
           await keepsAndNames(p, 'create', merged, before);
           continue;
         }
