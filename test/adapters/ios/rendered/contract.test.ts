@@ -80,6 +80,9 @@ describe('the run plan and report contract', () => {
       ['a shared one, its element not told from another', AUDIT, 'row', proof('row', 2, 0, 0)],
       ['an element that a tree does not show', AUDIT, 'gone', proof('gone', 0, 0, 0)],
       ['an element that only the later tree shows', AUDIT, 'new', proof('new', 0, 0, 1)],
+      ['one the later tree does not show once, that an element without one is printed as', AUDIT, 'button:Open', proof('button:Open', 0, 1, 2)],
+      // a made number moves on past an element's own name: two of `row` beside one named `row (2)` are `row` and `row (3)`
+      ['a shared one whose number is above its count', AUDIT, 'row', proof('row', 2, 0, 3)],
       ['an element without an identifier', AUDIT, 'button:Open', proof('', 0, 0, 2)],
       ['one without a label either, not placed', AUDIT, 'type-99:', proof('', 0, 0, 0)],
       ['an element that could not be read', AUDIT, '', proof('', 0, 0, 0)],
@@ -101,6 +104,9 @@ describe('the run plan and report contract', () => {
       ['a proven identifier with no number', AUDIT, 'checkout', proof('checkout', 1, 0)],
       ['a proven identifier whose element is not placed', AUDIT, 'checkout', proof('checkout', 1, 0, 0)],
       ['a proven identifier on a second element of its name', AUDIT, 'checkout', proof('checkout', 1, 0, 2)],
+      // review 2 of #219, finding 4: at most one element is printed so, and there is a second one
+      ['a second element of a name that no tree holds twice', AUDIT, 'checkout', proof('checkout', 0, 0, 2)],
+      ['the same beside a tree that could not be read', AUDIT, 'checkout', proof('checkout', 0, 0, 2, true)],
       ['a count without an identifier', AUDIT, 'button:Open', proof('', 1, 0, 1)],
       ['a look-alike without an identifier', AUDIT, 'button:Open', proof('', 0, 1, 1)],
       ['a name that is an identifier, reported as none', AUDIT, 'checkout', proof('', 0, 0, 1)],

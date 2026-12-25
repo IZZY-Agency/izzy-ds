@@ -74,7 +74,10 @@ function proofProblem({ rule, element, identifier, identifierCount: count, looka
     return /^[A-Za-z0-9-]+:/.test(element) ? undefined : 'an element without an identifier is named by its type and label';
   }
   if (element !== identifier) return 'an element with an identifier is named by it';
-  if (count !== 1 || lookalikes === undefined) return undefined;
+  if (lookalikes === undefined) return undefined;
+  // no tree holds two elements printed as it (a count of 0 can stand for one, AuditRecorder.swift), so none is a second one
+  if (Math.max(count, 1) + lookalikes === 1 && number! > 1) return 'the only element of its name is number 1';
+  if (count !== 1) return undefined;
   if (treeUnread === true) return 'an identifier is not proven by a tree that could not be read';
   // both trees show it, so it has a number; and nothing else prints as it unless a look-alike does
   return lookalikes === 0 ? (number === 1 ? undefined : 'the only element of its name is number 1') : number! > 0 ? undefined : 'an element that both trees show has a number';
