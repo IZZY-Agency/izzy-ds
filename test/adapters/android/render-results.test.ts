@@ -113,11 +113,12 @@ describe('the result file format (the fixture Tasks 22 and 24 test their Kotlin 
   it('reads what the kit measured of the text, and its absence, which is an older kit, apart from null, which is not measured', () => {
     // test input
     const text = { text: 'Pay', element: 'Button at 44,120 (264x132 px)', window: 1, inactive: false, sizeSp: 14, bold: false, weightKnown: false, foreground: '#777777', background: '#ffffff', ratio: 4.478089453577214 };
-    const textContrast = { texts: [text], notVerified: [{ text: 'Go', element: 'none', window: 2, reason: 'emoji', detail: 'test input' }], strayPixels: 0, elements: [{ text: 'Pay', count: 2, measured: 1 }], behindDim: 3, problem: null };
+    const textContrast = { texts: [text], notVerified: [{ text: 'Go', element: 'none', window: 2, reason: 'emoji', detail: 'test input' }], strayPixels: 0, elements: [{ text: 'Pay', count: 2, measured: 1 }, { text: 'Go', count: 1, measured: 1, digest: 'sha256:' + 'a'.repeat(64), outlined: 1.5 }], behindDim: 3, problem: null };
     expect(renderUnitResultSchema.parse(result({ textContrast })).textContrast).toEqual(textContrast);
+    for (const outlinedRatio of [null, 21]) expect(renderUnitResultSchema.parse(result({ textContrast: { ...textContrast, texts: [{ ...text, outlinedRatio }] } })).textContrast!.texts[0]!.outlinedRatio).toBe(outlinedRatio);
     expect(renderUnitResultSchema.parse(result({ textContrast: null })).textContrast).toBeNull();
     expect(renderUnitResultSchema.parse(result()).textContrast).toBeUndefined();
-    for (const wrong of [{ ...text, ratio: 0.9 }, { ...text, ratio: 21.5 }, { ...text, foreground: 'grey' }, { ...text, window: 0 }, { ...text, more: 1 }]) {
+    for (const wrong of [{ ...text, ratio: 0.9 }, { ...text, ratio: 21.5 }, { ...text, foreground: 'grey' }, { ...text, window: 0 }, { ...text, outlinedRatio: 0.5 }, { ...text, outlinedRatio: '4' }, { ...text, more: 1 }]) {
       expect(renderUnitResultSchema.safeParse(result({ textContrast: { ...textContrast, texts: [wrong as typeof text] } })).success).toBe(false);
     }
   });
@@ -132,9 +133,14 @@ describe('the result file format (the fixture Tasks 22 and 24 test their Kotlin 
       expect(of({ [key]: Array.from({ length: MAX_TEXTS }, () => one) }), key).toBe(true);
       expect(of({ [key]: Array.from({ length: MAX_TEXTS + 1 }, () => one) }), key).toBe(false);
       expect(of({ [key]: [{ ...one, text: 'x'.repeat(MAX_TEXT + 2) }] }), key).toBe(false);
+      expect(of({ [key]: [{ ...one, text: `${'x'.repeat(MAX_TEXT)}\u{1F389}` }] }), key).toBe(true); // the cut splits no character
+      expect(of({ [key]: [{ ...one, text: `${'x'.repeat(MAX_TEXT + 1)}\u{1F389}` }] }), key).toBe(false);
     }
     expect(of({ notVerified: [{ ...gap, detail: 'x'.repeat(2001) }] })).toBe(false);
     expect(of({ problem: 'x'.repeat(2001) })).toBe(false);
+    expect(of({ elements: [{ ...said, digest: 'a'.repeat(64) }] })).toBe(false);
+    expect(of({ elements: [{ ...said, outlined: null }] })).toBe(true);
+    expect(of({ elements: [{ ...said, outlined: 0.5 }] })).toBe(false);
   });
 
   it('holds the limits the kit writes by', () => {

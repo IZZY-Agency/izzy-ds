@@ -1,6 +1,8 @@
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { AtfResult, MeasuredText, RenderUnitResult, TextContrast } from '../../../src/adapters/android/render-results.js';
-import { LARGE_BOLD_SP, LARGE_SP, judgeTextContrast, measuredEstimates, neededRatio } from '../../../src/adapters/android/text-contrast.js';
+import { LARGE_BOLD_SP, LARGE_SP, judgeTextContrast, measuredEstimates, neededRatio, otherTextEstimates, textDigest, WHITE_SPACE } from '../../../src/adapters/android/text-contrast.js';
 import { THRESHOLDS } from '../../../src/tokens/contrast.js';
 
 // test inputs: made-up measurements of a made-up unit
@@ -62,6 +64,23 @@ describe('judgeTextContrast', () => {
     expect(mixed).toHaveLength(1);
     expect(mixed[0]!.render!.exceptable).toEqual({ refused: expect.stringContaining('texts with different names') });
     expect(judge(texts({}, { elementName: null })).findings[0]!.render!.exceptable).toHaveProperty('refused');
+  });
+
+  // white letters in a black outline on white, drawn as two texts: 1:1 on their page, 21:1 on their outline
+  it('letters that are weak alone but not with the copy of them drawn around them are not verified, and no finding', () => {
+    const fill = { foreground: '#ffffff', ratio: 1, outlinedRatio: 21 };
+    const u = judge(texts(fill, { foreground: '#000000', ratio: 21 }));
+    expect(u).toMatchObject({ outcome: 'pass', findings: [], detail: '1 text measured, the lowest contrast is 21.00:1' });
+    expect(u.advice).toBe('the contrast of 1 text is not verified: the same words are drawn around it, as an outline is, and it is weak without that: "Save" in Button at 10,20 (80x40 px) (check it by eye)');
+    expect(judge(texts(fill)).detail).toBe('no text measured');
+    expect(judge(texts({ ...fill, inactive: true })).advice).toBeUndefined();
+  });
+
+  it('letters that are weak with the copy around them too are a finding, and letters that need no copy are measured', () => {
+    expect(judge(texts({ ratio: 1, outlinedRatio: 4.4 })).outcome).toBe('fail');
+    expect(judge(texts({ ratio: 3.5, outlinedRatio: 5 }), 'AA').advice).toContain('not verified');
+    expect(judge(texts({ ratio: 5, outlinedRatio: 6 }), 'AAA').outcome).toBe('fail');
+    expect(judge(texts({ ratio: 5, outlinedRatio: 6 }), 'AA')).toEqual(judge(texts({ ratio: 5 }), 'AA'));
   });
 
   it('a text of another window says so, as the framework\'s elements do', () => {
@@ -190,6 +209,13 @@ describe('judgeTextContrast', () => {
   });
 });
 
+it('a failure of a text with an outline gives the ratio with it too', () => {
+  const said = (over: Partial<MeasuredText>) => judgeTextContrast(result(texts({ ratio: 1, foreground: '#ffffff', ...over })), UNIT, 'AA', 'npx izzy-ds').findings[0]!.message;
+  expect(said({ outlinedRatio: 4.4 })).toContain('is 1.00:1 (#ffffff on #ffffff), and 4.40:1 with its outline;');
+  expect(said({ outlinedRatio: 4.4999 })).toContain('4.49:1 with its outline');
+  expect(said({ outlinedRatio: null })).not.toContain('outline');
+});
+
 describe("measuredEstimates: the estimates of ATF whose own text the kit measured", () => {
   const low = (elementText: string | null | undefined, over: Partial<AtfResult> = {}): AtfResult => ({
     check: 'TextContrastCheck', type: 'WARNING', id: 11, element: 'class:android.widget.TextView#7', elementOrAncestorNotEnabled: false,
@@ -228,7 +254,41 @@ describe("measuredEstimates: the estimates of ATF whose own text the kit measure
     expect(among(FILTERS, low('Filters\u2026'))).toEqual([]);
   });
 
-  it('no text, an older kit, and a text that was cut match nothing', () => {
+  // of the kit's own test (TextContrastTest.kt): the two sides must make the same digest of the same words
+  const PARAGRAPH = 'One senior team brings the thinking, the plan and the execution. '.repeat(4).trim();
+  const DIGEST = 'sha256:5f8da9ccdbb7959d459e3c3ed3fb5b2fb42d1a3fa7f5579def61f6960fe58ca3';
+
+  it('a text over the length limit is matched by the digest of all of it, whatever its first 200 characters are', () => {
+    const cut = PARAGRAPH.slice(0, 201);
+    const long = said({ text: cut, count: 1, measured: 1, digest: DIGEST });
+    expect(among(long, low(cut, { elementTextDigest: DIGEST }))).toEqual([0]);
+    expect(among(long, low(cut, { elementTextDigest: DIGEST, elementTextCount: 2 }))).toEqual([]);
+    expect(among(long, low(cut, { elementTextDigest: 'sha256:' + '0'.repeat(64) }), low(cut, { elementTextDigest: null }), low(cut))).toEqual([]);
+    expect(among(said({ text: cut, count: 1, measured: 1, digest: DIGEST }, { text: cut, count: 1, measured: 0, digest: 'sha256:' + '0'.repeat(64) }), low(cut, { elementTextDigest: DIGEST }))).toEqual([0]);
+    expect(among(said({ text: cut, count: 1, measured: 0, digest: DIGEST }), low(cut, { elementTextDigest: DIGEST }))).toEqual([]);
+  });
+
+  it('a text that is over the limit only by its white space on one side is the same text', () => {
+    const spaced = 'Pay' + ' '.repeat(300) + 'now';
+    const digest = textDigest('Pay now');
+    expect(among(said({ text: spaced.slice(0, 201), count: 1, measured: 1, digest }), low('Pay now'))).toEqual([0]);
+    expect(among(said({ text: 'Pay now', count: 1, measured: 1 }), low(spaced.slice(0, 201), { elementTextDigest: digest }))).toEqual([0]);
+    expect(textDigest(PARAGRAPH.replaceAll('. ', '.\n\u00a0 '))).toBe(DIGEST);
+  });
+
+  it('both sides take the same characters for white space, whichever side is over the limit', () => {
+    const kotlin = readFileSync(path.join(import.meta.dirname, '../../../native/android/kit/sources/shared/kotlin/agency/izzy/ds/kit/RenderModel.kt'), 'utf8');
+    const list = JSON.parse(/const val WHITE_SPACE = ("[^"]+")/.exec(kotlin)![1]!) as string;
+    expect(WHITE_SPACE).toBe(list);
+    expect([...WHITE_SPACE].filter((c) => !/\s/u.test(c))).toEqual(['\u001c', '\u001d', '\u001e', '\u001f', '\u0085']);
+    expect(Array.from({ length: 0x10000 }, (_, i) => String.fromCharCode(i)).filter((c) => /\s/u.test(c) && !WHITE_SPACE.includes(c))).toEqual([]);
+    for (const c of WHITE_SPACE) expect(textDigest(`${c}One${c.repeat(3)}two${c}`)).toBe(textDigest('One two'));
+    const over = `One${'\u001c'.repeat(250)}two`;
+    expect(among(said({ text: over.slice(0, 201), count: 1, measured: 1, digest: textDigest('One two') }), low('One two'))).toEqual([0]);
+    expect(among(said({ text: 'One\u001ctwo', count: 1, measured: 1 }), low(over.slice(0, 201), { elementTextDigest: textDigest('One two') }))).toEqual([0]);
+  });
+
+  it('no text, an older kit, and a text that was cut without a digest match nothing', () => {
     const long = 'x'.repeat(201);
     expect(among(said({ text: long, count: 1, measured: 1 }), low(long))).toEqual([]);
     expect(among(said({ text: 'x'.repeat(200), count: 1, measured: 1 }), low('x'.repeat(200)))).toEqual([0]);
@@ -238,6 +298,29 @@ describe("measuredEstimates: the estimates of ATF whose own text the kit measure
   it('nothing where the measurement is missing, was not completed, or may have missed text', () => {
     for (const c of [undefined, null, { ...FILTERS, strayPixels: 1 }, { ...FILTERS, problem: 'test input' }, { ...FILTERS, notVerified: [not('recording', 'test input', '')] }]) expect(among(c, low('Filters'))).toEqual([]);
     expect(among({ ...FILTERS, notVerified: [not('shadow', 'test input')] }, low('Filters'))).toEqual([0]); // another text of known words
+  });
+
+  it('the estimate stays for an element with a text that is weak without its outline, which the kit says on that element', () => {
+    const long = 'x'.repeat(201);
+    const digest = 'sha256:' + '1'.repeat(64);
+    const beside = (outlined: number | null | undefined): TextContrast => ({
+      ...texts({ text: 'OK', ratio: 1, outlinedRatio: 21 }),
+      elements: [{ text: 'OK', count: 1, measured: 1, digest: null, ...(outlined === undefined ? {} : { outlined }) }, { text: long, count: 1, measured: 1, digest, ...(outlined === undefined ? {} : { outlined: null }) }, { text: 'It is OK', count: 1, measured: 1, digest: null, ...(outlined === undefined ? {} : { outlined: null }) }],
+    });
+    const results = [low('OK'), low(long, { elementTextDigest: digest }), low('It is OK')];
+    expect(among(beside(1), ...results)).toEqual([1, 2]);
+    expect(among(beside(15), ...results)).toEqual([0, 1, 2]);
+    // a label that is drawn in other words than it says: its pieces hold nothing of its text
+    expect(among({ ...texts({ text: 'VIEWDETAILS', ratio: 1, outlinedRatio: 21 }), elements: [{ text: 'View details', count: 1, measured: 1, digest: null, outlined: 1 }] }, low('View details'))).toEqual([]);
+    expect(among(beside(undefined), ...results)).toEqual([]); // an older kit does not say whose the outline is
+  });
+
+  it('an estimate of a text the kit read in no element is told apart', () => {
+    const other = (c: TextContrast | null, ...results: AtfResult[]) => [...otherTextEstimates(c, results)].map((r) => results.indexOf(r));
+    expect(other(FILTERS, low('Filters'), low('Filters, 3 chosen'), low(null), low('Off', { elementOrAncestorNotEnabled: true }))).toEqual([1]);
+    expect(other(said({ text: 'Filters', count: 1, measured: 0 }), low('Filters'))).toEqual([]);
+    for (const c of [null, { ...FILTERS, problem: 'test input' }, { ...FILTERS, strayPixels: 1 }, { ...FILTERS, notVerified: [not('too-large', 'test input', '')] }]) expect(other(c, low('Sort'))).toEqual([]);
+    expect(other(FILTERS, low('x'.repeat(201)))).toEqual([]); // cut by an older kit: which text it is, is not known
   });
 
   it("only ATF's estimate: no error, other check, or inactive control", () => {

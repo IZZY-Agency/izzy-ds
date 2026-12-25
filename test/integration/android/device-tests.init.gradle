@@ -1,0 +1,8 @@
+// Adds this repository's own device tests (device-tests/) to the example's connected run, in the example's app module: the
+// libraries they need are there only in the kit's emulator run (RunModes.kt), so the example can't hold them itself.
+def tests = new File(gradle.startParameter.initScripts.find { it.name == 'device-tests.init.gradle' }.parentFile, 'device-tests')
+allprojects {
+    plugins.withId('com.android.application') {
+        android.sourceSets.androidTest.kotlin.srcDir(tests)
+    }
+}
