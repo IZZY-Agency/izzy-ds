@@ -119,7 +119,7 @@ class StrokeWidthTest {
         "fun DrawScope.a() = Stroke(size.run { minDimension / 12f + 2f })" to listOf("raw 2f"),
         "fun DrawScope.a() = Stroke(3f.let { it * 2 })" to listOf("raw 3f"),
         "fun DrawScope.a() = Stroke(brandLine().let { it * 2 })" to listOf("token brandLine()"),
-        "fun DrawScope.a() = Stroke(size.run { 2f * density })" to listOf("token 2f * density"),
+        "fun DrawScope.a() = Stroke(size.run { 2f * density })" to listOf("raw 2f"),
     )
 
     // ---- Factors, floors, lerp ----
@@ -153,6 +153,22 @@ class StrokeWidthTest {
         "fun a() = Stroke((DsBorder.width.value + 2f) * density)" to listOf("raw 2f"),
         "fun a() = Stroke((DsBorder.width.value - 1f) * LocalDensity.current.density)" to listOf("raw 1f"),
         "fun a() = Stroke(DsBorder.width.value * density)" to emptyList(),
+    )
+
+    @Test
+    fun `a density converts an amount and is none, so a number it multiplies is one`() = assertEach(
+        "fun a(density: Density) = Stroke(2f * density.density)" to listOf("raw 2f"),
+        "fun a() = Stroke(2f * LocalDensity.current.density)" to listOf("raw 2f"),
+        "fun a() = Stroke(LocalDensity.current.fontScale * 2f)" to listOf("raw 2f"),
+        "fun a() { val scale = LocalDensity.current.density; val line = 2f; Stroke(line * scale) }" to listOf("raw 2f"),
+        "fun a(density: Density, line: Float) = Stroke((line + 1f) * density.density)" to listOf("raw 1f"),
+        "fun a(density: Density) = Stroke(brandLine() * density.density)" to listOf("token brandLine()"),
+        "fun a(density: Density) = Stroke(DsBorder.width.value * density.density)" to emptyList(),
+        "fun a(density: Density, line: Float) = Stroke(line * density.density)" to emptyList(),
+        "fun DrawScope.a(line: Float) = Stroke(line * density)" to emptyList(),
+        "fun DrawScope.a(density: Density) = Stroke(size.minDimension / 12 * density.density)" to emptyList(),
+        // a member of that name on another type is a runtime value like any other
+        "fun a(dots: DotStyle) = Stroke(2f * dots.density)" to emptyList(),
     )
 
     @Test

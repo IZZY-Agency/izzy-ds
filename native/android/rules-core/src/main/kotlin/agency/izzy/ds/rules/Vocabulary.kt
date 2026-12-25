@@ -239,6 +239,10 @@ val GEOMETRY_MEMBERS = COMPONENTS.values.flatten().toSet() + setOf("minDimension
 /** The owner of a generated token (`DsBorder`), for the rule that has no registry. */
 val TOKEN_OWNER = Regex("Ds[A-Z]\\w*")
 
+/** What a `Density` multiplies an amount by, and the types that are one or hold one. */
+val DENSITY_MEMBERS = setOf("density", "fontScale")
+val DENSITY_TYPES = DRAW_SCOPE_TYPES + setOf("Density", "DisplayMetrics", "Configuration")
+
 /** `Density`'s conversions of a `Dp` to pixels, by name: the project's own say the same. */
 val TO_PIXELS = setOf("toPx", "roundToPx")
 

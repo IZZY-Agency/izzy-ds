@@ -82,7 +82,7 @@ class PixelAmountTest {
             "fun DrawScope.a() = Stroke(width = brandLine().toPx())" to listOf("token brandLine()"),
             "fun DrawScope.a() = drawLine(DsColor.line, from, to, strokeWidth = theme.line)" to listOf("token theme.line"),
             "fun a() { var line = 2f; Stroke(line) }" to listOf("token line"),
-            "fun a() = Stroke(width = 2f * density)" to listOf("token 2f * density"),
+            "fun a() = Stroke(width = 2f * density)" to listOf("raw 2f"),
         ),
     )
 

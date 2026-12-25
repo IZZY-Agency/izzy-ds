@@ -151,11 +151,33 @@ internal class PixelAmounts(
 
     /**
      * The [factors] that are amounts of a stroke: those that hold the drawing's geometry or a token; without one, the
-     * runtime values, which pass alone; without a bare one of these, the sums that hold one (`(line + 2f) * 0.5f`).
+     * runtime values, which pass alone; without a bare one of these, the sums that hold one (`(line + 2f) * 0.5f`). A
+     * density only converts what it multiplies, so beside one a number is an amount: `2f * density`.
      */
-    private fun amounts(factors: List<KtExpression>): List<KtExpression> = factors.filter(grounded::from)
-        .ifEmpty { factors.filter { isRuntime(unwrap(it)) || isRuntime(tip(it)) } }
-        .ifEmpty { factors.filter(runtime::from) }
+    private fun amounts(factors: List<KtExpression>): List<KtExpression> {
+        val converted = factors.filterNot { isDensity(unwrap(it)) || isDensity(tip(it)) }
+        return converted.filter(grounded::from)
+            .ifEmpty { converted.filter { isRuntime(unwrap(it)) || isRuntime(tip(it)) } }
+            .ifEmpty { converted.filter(runtime::from) }
+            .ifEmpty {
+                if (converted.size == factors.size) emptyList()
+                else converted.filter { isNumericLiteral(tip(it)) }.ifEmpty { converted }
+            }
+    }
+
+    /**
+     * `density.density`, `LocalDensity.current.fontScale`, or a bare one of a `Density`. On a value the file declares
+     * with another type the name is a property like any other.
+     */
+    private fun isDensity(value: KtExpression?): Boolean {
+        if (value is KtNameReferenceExpression) {
+            val name = value.getReferencedName()
+            return name in DENSITY_MEMBERS && names.binding(name, value) == null && names.imports[name] == null
+        }
+        val member = ((value as? KtQualifiedExpression)?.selectorExpression as? KtNameReferenceExpression)?.getReferencedName()
+        return member in DENSITY_MEMBERS &&
+            subjectType((value as KtQualifiedExpression).receiverExpression).let { it == null || it in DENSITY_TYPES }
+    }
 
     /** The subject and the result of `x.let { … }` and `x?.let { … }`: `it` passes wherever it stands, so `x` is judged itself. */
     private fun letParts(value: KtExpression): List<KtExpression?>? {
