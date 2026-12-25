@@ -252,6 +252,22 @@ describe('runPlanTestProblem', () => {
     expect(await problem(under(node('Attachment', 'a'), node('Runtime Warning', 'b'), node('Device', 'iPhone 17')))).toBeNull();
   });
 
+  // review 2 of #219, finding 5. Test input: the recorded result with nodes of xcresulttool's schema below it. Not recorded.
+  it('a run record below the test has to agree that it passed', async () => {
+    const under = (...nodes: { nodeType: string; name: string; result?: string }[]) => problem(PASSED.replace('"nodeType":"Test Case"', `"nodeType":"Test Case","children":${JSON.stringify(nodes)}`));
+    const said = (what: string) => `the runner's own test RunPlanUITests/testRunPlan() is called passed, but its own record is not: ${what}`;
+    expect(await under({ nodeType: 'Test Case Run', name: 'a', result: 'Failed' })).toBe(said('a: Failed'));
+    expect(await under({ nodeType: 'Test Case Run', name: 'a' })).toBe(said('a: no result'));
+    expect(await under({ nodeType: 'Device', name: 'iPhone 17', result: 'Skipped' })).toBe(said('iPhone 17: Skipped'));
+    expect(await under({ nodeType: 'Test Case Run', name: 'a', result: 'Passed' })).toBeNull();
+    // one run on one device in one configuration is one run; a device without a result says nothing against it
+    expect(await under({ nodeType: 'Test Plan Configuration', name: 'c', result: 'Passed' }, { nodeType: 'Device', name: 'd' }, { nodeType: 'Test Case Run', name: 'a', result: 'Passed' })).toBeNull();
+    // a repetition and a run are two execution records
+    expect(await under({ nodeType: 'Test Case Run', name: 'a', result: 'Passed' }, { nodeType: 'Repetition', name: 'Retry 1', result: 'Passed' })).toMatch(/repeated runs.*a: Passed; Retry 1: Passed$/);
+    // what is no record of a run is not judged
+    expect(await under({ nodeType: 'Expected Failure', name: 'x', result: 'Failed' })).toBeNull();
+  });
+
   // issue #208, case 3: the scheme leaves the kit's target out, and another target's test has the same class and method
   it('a passing test of the same class and method in another target is no proof', async () => {
     expect(JSON.parse(ELSEWHERE)).toMatchObject({ testNodes: [{ children: [{ name: 'TeamUITests', children: [{ children: [{ nodeIdentifier: 'RunPlanUITests/testRunPlan()', result: 'Passed' }] }] }] }] });

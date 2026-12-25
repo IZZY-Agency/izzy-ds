@@ -98,13 +98,14 @@ const RUN_PLAN_TEST = 'RunPlanUITests/testRunPlan()';
 const RUN_PLAN_TARGET = 'IzzyDSRunnerUITests';
 export const RUN_PLAN_TEST_URL = `test://com.apple.xcode/IzzyDSRunner/${RUN_PLAN_TARGET}/RunPlanUITests/testRunPlan`;
 
-// What xcresulttool lists below a test that ran several times: a repetition or retry (recorded), and by its schema a run, a
-// configuration of a test plan or a device. The check asks xcodebuild for none of them.
-const RUN_NODES = ['Repetition', 'Test Case Run', 'Test Plan Configuration', 'Device'];
+// What xcresulttool can list below a test about its runs: a repetition or retry (recorded) and, by its schema, a run; and
+// where it ran, a configuration of a test plan or a device. The check asks xcodebuild for none of them.
+const RUN_NODES = ['Repetition', 'Test Case Run'];
+const PLACE_NODES = ['Test Plan Configuration', 'Device'];
 
 /**
  * Why the runner's bundle does not show that the test which runs the plan passed; null when it does. The proof is one result
- * of one run (review 1 of #219): of two, nothing tells which wrote the report.
+ * of one run (review 1 of #219): of two, nothing tells which wrote the report. A record of that run has to agree with it.
  */
 export async function runPlanTestProblem(bundlePath: string, env: Record<string, string>, exec: Exec): Promise<string | null> {
   const r = await testResults('tests', bundlePath, env, exec);
@@ -126,7 +127,12 @@ export async function runPlanTestProblem(bundlePath: string, env: Record<string,
     return `it holds no ${RUN_PLAN_TEST} of the target ${RUN_PLAN_TARGET}, the test that runs the plan${elsewhere}`;
   }
   const below = all(test.children ?? []);
-  const runs = RUN_NODES.map((type) => below.filter((n) => n.nodeType === type)).find((of) => of.length > 1 || of[0]?.nodeType === 'Repetition');
-  if (runs !== undefined) return `it shows repeated runs of ${RUN_PLAN_TEST}, so nothing shows which one wrote the report: ${said(runs, (n) => n.name ?? n.nodeType)}`;
-  return test.result === 'Passed' ? null : `the runner's own test ${RUN_PLAN_TEST} was not passed: ${test.result ?? 'no result'}`;
+  const runs = below.filter((n) => RUN_NODES.includes(n.nodeType));
+  const places = PLACE_NODES.map((type) => below.filter((n) => n.nodeType === type));
+  const several = [runs, ...places].find((of) => of.length > 1 || of[0]?.nodeType === 'Repetition');
+  if (several !== undefined) return `it shows repeated runs of ${RUN_PLAN_TEST}, so nothing shows which one wrote the report: ${said(several, (n) => n.name ?? n.nodeType)}`;
+  if (test.result !== 'Passed') return `the runner's own test ${RUN_PLAN_TEST} was not passed: ${test.result ?? 'no result'}`;
+  // a place without a result says nothing; a run without one does not say that it passed
+  const against = [...runs.filter((n) => n.result !== 'Passed'), ...places.flat().filter((n) => n.result !== undefined && n.result !== 'Passed')];
+  return against.length === 0 ? null : `the runner's own test ${RUN_PLAN_TEST} is called passed, but its own record is not: ${said(against, (n) => n.name ?? n.nodeType)}`;
 }
