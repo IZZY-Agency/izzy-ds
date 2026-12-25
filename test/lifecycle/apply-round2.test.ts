@@ -13,6 +13,7 @@ import { PLAN_DIFF_PATH, PLAN_PATH, PlanError, type ApplyStep } from '../../src/
 import { applyLockPath, pendingRecordPath } from '../../src/lifecycle/user-dir.js';
 import { writeRepoFile } from '../support/repo.js';
 import { applyOpts, draft, dropFixture, fakeRunner, makeFixture, planned, selfReadsAsDead, stopAt, type Fixture } from './helpers/apply-fixture.js';
+import { countLockWaits } from './helpers/lock-waits.js';
 import { readTree } from './helpers/tree.js';
 import { cliAt } from './helpers/printed.js';
 import { limit } from '../helpers/limits.js';
@@ -210,13 +211,17 @@ describe('M-5: one lock primitive for the apply lock and both record locks', () 
       const scope = [f.home, realpathSync.native(f.home)];
       const { stopped } = await stopAt(scope, { n: 1, after: false }, () => applyPlan(f.root, applyOpts(f, plan)), (op, args) => op === 'rename' && path.basename(args[1] ?? '') === path.basename(pendingRecordPath(f.env)));
       expect(stopped).toBe(true);
-      const started = Date.now();
-      expect((await applyPlan(f.root, applyOpts(f, plan))).status).toBe('applied');
-      // Held up means waiting for the record lock: RECORD_LOCK_WAIT_MS (src/lifecycle/user-dir.ts), 10 s, and then a
-      // refusal. The bound only has to tell that wait from the apply's own work, which takes about a second on CI's
-      // Windows job and took 5.1 s in a slow spell of that runner (run 49596144706, where files beside this one ran 3 to
-      // 5 times slower too), so it sits below the wait and not at 3 s.
-      expect(Date.now() - started).toBeLessThan(8000);
+      expect(existsSync(`${pendingRecordPath(f.env)}.lock`)).toBe(true); // what the killed run left for the next to meet
+      // Held up means waiting for a live holder of the record lock. The waits themselves are counted, never the time: on a
+      // slow runner the apply's own work takes longer than the lock's whole wait of 10 s (issue #216).
+      const waits = countLockWaits();
+      try {
+        const outcome = await applyPlan(f.root, applyOpts(f, plan)).catch((e: unknown) => e);
+        expect(waits.count, 'waits for a live holder of a lock').toBe(0);
+        expect(outcome).toMatchObject({ status: 'applied' });
+      } finally {
+        waits.undo();
+      }
     } finally {
       undo();
     }

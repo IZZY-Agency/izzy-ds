@@ -245,9 +245,7 @@ describe('row 7: takeovers of a dead lock are serialised', () => {
     };
   }
   const settle = (p: Promise<unknown>) => p.then(() => 'done', () => 'refused');
-  const until = async (cond: () => boolean, ms = 3000) => {
-    for (const end = Date.now() + ms; !cond() && Date.now() < end; ) await new Promise((r) => setTimeout(r, 5));
-  };
+  const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
   it('A, B and C never hold the lock at once when A moves a lock B has just taken over', async () => {
     const realRoot = realpathSync.native(f.root);
@@ -257,48 +255,53 @@ describe('row 7: takeovers of a dead lock are serialised', () => {
     let holders = 0;
     let most = 0;
     const gates: (() => void)[] = [];
-    const inside = new Set<string>();
-    const hold = (name: string) => () =>
-      new Promise<void>((resolve) => {
-        holders += 1;
-        most = Math.max(most, holders);
-        inside.add(name);
-        gates.push(() => {
+    let over = false; // once it is, a run that enters late leaves at once
+    // a run that holds the lock until its gate opens: `inside` once it does, `ended` once it is done or refused
+    const start = (): { inside: Promise<void>; ended: Promise<string> } => {
+      let enter!: () => void;
+      const inside = new Promise<void>((r) => (enter = r));
+      const ended = settle(
+        withApplyLock(realRoot, f.env, async () => {
+          holders += 1;
+          most = Math.max(most, holders);
+          enter();
+          if (!over) await new Promise<void>((open) => gates.push(open));
           holders -= 1;
-          resolve();
-        });
-      });
+        }),
+      );
+      outcomes.push(ended);
+      return { inside, ended };
+    };
+    const outcomes: Promise<string>[] = [];
     // A is held right before it moves the dead lock away
     const first = holdRename((from, to) => from === lock && to.startsWith(`${lock}.tmp-`));
-    const outcomes: Promise<string>[] = [];
+    // every step below waits for what the runs do, never for a time: a slow runner takes longer, and that is all
     try {
-      outcomes.push(settle(withApplyLock(realRoot, f.env, hold('A'))));
-      await Promise.race([first.held, until(() => false, 3000)]);
+      const a = start();
+      await Promise.race([first.held, a.ended]); // held, or A ended without coming by there
       expect(first.hit(), 'A was held right before it moved the dead lock').toBe(true);
-      // B takes the dead lock over meanwhile, and holds it
-      const b = withApplyLock(realRoot, f.env, hold('B'));
-      outcomes.push(settle(b));
-      await Promise.race([b.then(() => undefined, () => undefined), until(() => inside.has('B'))]);
+      // B takes the dead lock over meanwhile, and holds it (or is refused)
+      const b = start();
+      await Promise.race([b.inside, b.ended]);
       first.restore();
       // A then moves whatever is at the name; the next rename into the name (A putting it back, or taking it) is held
       const second = holdRename((from, to) => to === lock && from.startsWith(`${lock}.tmp-`));
       try {
         first.release();
-        await Promise.race([second.held, until(() => false, 1500)]);
+        await Promise.race([second.held, a.inside, a.ended]);
         expect(second.hit(), 'the next rename into the name was held').toBe(true);
         // C takes the name while it is free
-        outcomes.push(settle(withApplyLock(realRoot, f.env, hold('C'))));
-        await until(() => inside.has('C'), 1500);
+        const c = start();
+        await Promise.race([c.inside, c.ended]);
       } finally {
         second.release();
         second.restore();
       }
-      await until(() => false, 200);
+      await pause(200); // room for a second holder to enter beside the first
     } finally {
       first.restore();
       first.release();
-      for (const open of gates.splice(0)) open();
-      await until(() => false, 50);
+      over = true;
       for (const open of gates.splice(0)) open();
       await Promise.all(outcomes);
     }

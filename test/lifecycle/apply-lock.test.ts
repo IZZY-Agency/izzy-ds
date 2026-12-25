@@ -98,17 +98,20 @@ async function freezeAt(match: (from: string, to: string) => boolean, take: () =
   const fsp = fs.promises as unknown as { rename: (from: string, to: string) => Promise<void> };
   const real = fsp.rename;
   let hit = false;
+  let signal!: () => void;
+  const frozen = new Promise<void>((r) => (signal = r));
   fsp.rename = async (from, to) => {
     if (!hit && match(String(from), String(to))) {
       hit = true;
+      signal();
       return new Promise<void>(() => undefined);
     }
     return real(from, to);
   };
   syncBuiltinESMExports();
   try {
-    void take().catch(() => undefined);
-    for (let i = 0; i < 300 && !hit; i++) await new Promise((r) => setTimeout(r, 10));
+    // until it freezes, however long the runner takes, or ends without having come by there
+    await Promise.race([frozen, take().catch(() => undefined)]);
     expect(hit, 'the run reached the point it freezes at').toBe(true);
   } finally {
     fsp.rename = real;
