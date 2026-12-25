@@ -460,9 +460,15 @@ export interface Declaration {
   line: number;
   tokens: Token[]; // the whole statement
 }
-export function declarationsIn(tokens: Token[]): Declaration[] {
+export const declarationsIn = (tokens: Token[]): Declaration[] => callsIn(tokens, blocksNamed(tokens, 'dependencies').filter((b) => b.topLevel));
+/** The same of the `constraints { }` blocks inside it, which declare no dependency but may raise or pin one's version. */
+export function constraintsIn(tokens: Token[]): Declaration[] {
+  const outer = blocksNamed(tokens, 'dependencies').filter((b) => b.topLevel);
+  return callsIn(tokens, blocksNamed(tokens, 'constraints').filter((b) => outer.some((o) => b.open > o.open && b.close < o.close)));
+}
+function callsIn(tokens: Token[], blocks: Block[]): Declaration[] {
   const out: Declaration[] = [];
-  for (const block of blocksNamed(tokens, 'dependencies').filter((b) => b.topLevel)) {
+  for (const block of blocks) {
     for (const [a, b] of statementsOf(tokens, block)) {
       const head = tokens[a]!;
       const inParens = tokens[a + 1]?.text === '(';

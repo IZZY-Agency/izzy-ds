@@ -11,7 +11,7 @@ import { XMLValidator } from 'fast-xml-parser';
 import type { SetupNote } from '../../core/adapter.js';
 import { ConfigError, type Config } from '../../core/config.js';
 import { androidOptionsFrom } from './options.js';
-import { COMPOSE_NEED, composeNote } from './compose-min.js';
+import { COMPOSE_NEED, composeNotes } from './compose-min.js';
 import { accessorOf, moduleOf, parseCatalog, versionOf, type Catalog, type CatalogEntry } from './install-catalog.js';
 import { composeBoms, coordsOf } from './install-gradle.js';
 import { AndroidInstallError, ProjectFiles, refuseLinks } from './install-io.js';
@@ -315,11 +315,11 @@ export async function appNeeds(files: ProjectFiles, app: AppModule): Promise<Set
   for (const [what, make] of [
     [`mirrors its layout right to left (android:${ATTR})`, () => rtlNote(files, app)],
     [`has Material 3 (${M3})`, () => material3Note(app)],
-    [`has the Compose the kit needs (${COMPOSE_NEED})`, () => composeNote(app)],
+    [`has the Compose the kit needs (${COMPOSE_NEED})`, () => composeNotes(files, app)],
   ] as const) {
     try {
-      const note = await make();
-      if (note !== null) out.push(note);
+      const said = await make();
+      if (said !== null) out.push(...(Array.isArray(said) ? said : [said]));
     } catch (err) {
       out.push(info(`could not tell whether ${app.module} ${what}: ${whyUnread(files, err)}.`));
     }

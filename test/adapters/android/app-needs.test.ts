@@ -16,8 +16,9 @@ const MANIFEST = 'android/app/src/main/AndroidManifest.xml';
 const DEBUG_MANIFEST = 'android/app/src/debug/AndroidManifest.xml';
 const BUILD = 'android/app/build.gradle.kts';
 const M3 = '    implementation(libs.androidx.compose.material3)\n';
-// the kit's plugin, as the install applies it: the module then compiles the generated Kotlin
-const wired = (text: string) => text.replace('plugins {\n', 'plugins {\n    id("agency.izzy.ds.android")\n');
+// the kit's plugin and the instrumented tests' BOM, as the install adds them: the module then compiles the generated Kotlin
+const wired = (text: string) =>
+  text.replace('plugins {\n', 'plugins {\n    id("agency.izzy.ds.android")\n').replace(/( +)implementation(\(platform\(.*\n)/, '$&$1androidTestImplementation$2');
 const OPTIONS = { gradleRoot: 'android', module: ':app', variant: 'debug' };
 
 const notes = (root: string, options: Record<string, unknown> = OPTIONS) => androidSetupNotes(root, androidProjectConfig(options));
@@ -423,7 +424,7 @@ describe('a file that cannot be read costs its own note only (review)', () => {
     const said = await notes(root);
     expect(said.map((n) => n.status)).toEqual(['info', 'info']);
     expect(said[0]!.message).toMatch(/^could not tell whether :app has Material 3 .*android\/gradle\/libs\.versions\.toml could not be read \(/);
-    expect(said[1]!.message).toMatch(/^could not tell whether :app has the Compose the kit needs .*android\/gradle\/libs\.versions\.toml could not be read \(/);
+    expect(said[1]!.message).toMatch(/^could not tell whether :app's unit and instrumented tests have the Compose the kit needs .*android\/gradle\/libs\.versions\.toml could not be read \(/);
     for (const { message } of said) {
       expect(message).toMatch(why);
       expect(message).not.toContain(root);
