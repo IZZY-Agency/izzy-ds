@@ -34,6 +34,8 @@ const PASSED_TESTS = readFileSync('test/adapters/ios/rendered/fixtures/xcresult-
 // one real run of a changed runner: its run-plan test skipped itself after writing the report, another test passed, exit 0
 const SKIPPED_SUMMARY = readFileSync('test/adapters/ios/rendered/fixtures/xcresult-summary-skipped-beside-a-pass.json', 'utf8');
 const SKIPPED_TESTS = readFileSync('test/adapters/ios/rendered/fixtures/xcresult-tests-skipped-beside-a-pass.json', 'utf8');
+// one real run of a scheme without the kit's target, beside another target whose test has the same class and method (#208)
+const ELSEWHERE_TESTS = readFileSync('test/adapters/ios/rendered/fixtures/xcresult-tests-in-another-target.json', 'utf8');
 const FIRST_FAILURE = (JSON.parse(FAILED_SUMMARY) as { testFailures: { failureText: string }[] }).testFailures[0]!.failureText;
 const ALL7 = ['contrast', 'element-detection', 'hit-region', 'sufficient-element-description', 'dynamic-type', 'text-clipped', 'trait'];
 const BUNDLE = 'agency.izzy.test';
@@ -390,6 +392,7 @@ describe('runIosRendered', () => {
     it.each([
       ['skipped itself after its report, beside a test that passed', () => done(0, SKIPPED_SUMMARY), () => done(0, SKIPPED_TESTS), /RunPlanUITests\/testRunPlan\(\) was not passed: Skipped/],
       ['is not in the bundle', undefined, () => done(0, PASSED_TESTS.replaceAll('RunPlanUITests', 'OtherUITests')), /holds no RunPlanUITests\/testRunPlan\(\)/],
+      ['passed in a target that is not the kit\'s', undefined, () => done(0, ELSEWHERE_TESTS), /holds no RunPlanUITests\/testRunPlan\(\) of the target IzzyDSRunnerUITests/],
       ['can\'t be looked up', undefined, () => done(1, '', 'test input: no bundle'), /xcrun xcresulttool exited 1: test input: no bundle/],
     ])('is an error when the run-plan test %s, though the runner exited 0', async (_name, summary, tests, why) => {
       const units = await (await setup({ runner: (plan) => { firstFails(plan); return done(0); }, tests, ...(summary === undefined ? {} : { summary }) })).run();

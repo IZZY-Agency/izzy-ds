@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { readSummary, runPlanTestProblem, summaryProblem, withResultBundle } from '../../../../src/adapters/ios/rendered/result-bundle.js';
+import { readSummary, RUN_PLAN_TEST_URL, runPlanTestProblem, summaryProblem, withResultBundle } from '../../../../src/adapters/ios/rendered/result-bundle.js';
 import { bootIfNeeded, findSimulator, NoSimulatorError, shutdownSimulator } from '../../../../src/adapters/ios/rendered/simulator.js';
 import { IosToolError } from '../../../../src/adapters/ios/toolchain.js';
 import { simulatorOrSkip } from '../../../helpers/ios-simulator.js';
@@ -209,6 +209,7 @@ describe('withResultBundle (the one write outside the repository)', () => {
 describe('runPlanTestProblem', () => {
   const PASSED = readFileSync('test/adapters/ios/rendered/fixtures/xcresult-tests-passed.json', 'utf8');
   const SKIPPED = readFileSync('test/adapters/ios/rendered/fixtures/xcresult-tests-skipped-beside-a-pass.json', 'utf8');
+  const ELSEWHERE = readFileSync('test/adapters/ios/rendered/fixtures/xcresult-tests-in-another-target.json', 'utf8');
   const problem = (stdout: string) => runPlanTestProblem('/test-input/result.xcresult', ENV, fakeExec(() => done(0, stdout)).exec);
 
   it('null when the run-plan test passed; it asks the bundle for its tests', async () => {
@@ -225,8 +226,23 @@ describe('runPlanTestProblem', () => {
     expect(await problem(PASSED.replace('"nodeType":"Test Case","result":"Passed"', '"nodeType":"Test Case"'))).toMatch(/was not passed: no result/);
   });
 
+  // issue #208, case 3: the scheme leaves the kit's target out, and another target's test has the same class and method
+  it('a passing test of the same class and method in another target is no proof', async () => {
+    expect(JSON.parse(ELSEWHERE)).toMatchObject({ testNodes: [{ children: [{ name: 'TeamUITests', children: [{ children: [{ nodeIdentifier: 'RunPlanUITests/testRunPlan()', result: 'Passed' }] }] }] }] });
+    expect(await problem(ELSEWHERE)).toBe('it holds no RunPlanUITests/testRunPlan() of the target IzzyDSRunnerUITests, the test that runs the plan, but one of another target (test://com.apple.xcode/IzzyDSRunner/TeamUITests/RunPlanUITests/testRunPlan)');
+    // test input: a node without the URL that names its target proves nothing either
+    expect(await problem(PASSED.replace(/"nodeIdentifierURL":"[^"]*testRunPlan",/, ''))).toBe('it holds no RunPlanUITests/testRunPlan() of the target IzzyDSRunnerUITests, the test that runs the plan, but one that names no target');
+  });
+
+  it('the target it looks for is the one the kit\'s runner project has', () => {
+    const project = readFileSync('native/ios/IzzyDSTestKit/Runner/IzzyDSRunner.xcodeproj/project.pbxproj', 'utf8');
+    const uiTests = /\{\s*isa = PBXNativeTarget;(?:(?!\n\t\t\};)[^])*?\n\t\t\tname = (\w+);(?:(?!\n\t\t\};)[^])*?productType = "com\.apple\.product-type\.bundle\.ui-testing"/.exec(project)?.[1];
+    expect(RUN_PLAN_TEST_URL).toBe(`test://com.apple.xcode/IzzyDSRunner/${uiTests}/RunPlanUITests/testRunPlan`);
+    expect(readFileSync('native/ios/IzzyDSTestKit/Runner/UITests/RunPlanUITests.swift', 'utf8')).toMatch(/class RunPlanUITests: XCTestCase \{[^]*func testRunPlan\(\)/);
+  });
+
   it('says so when the bundle has no such test, or its list can\'t be read', async () => {
-    expect(await problem('{"testNodes":[]}')).toBe('it holds no RunPlanUITests/testRunPlan(), the test that runs the plan');
+    expect(await problem('{"testNodes":[]}')).toBe('it holds no RunPlanUITests/testRunPlan() of the target IzzyDSRunnerUITests, the test that runs the plan');
     expect(await problem('not json')).toMatch(/a test list izzy-ds can't read/);
     expect(await runPlanTestProblem('/b', ENV, fakeExec(() => done(1, '', 'boom')).exec)).toBe('xcrun xcresulttool exited 1: boom');
   });

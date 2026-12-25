@@ -86,13 +86,17 @@ export function summaryProblem(s: Summary, udid: string, own: Own): string | nul
 }
 
 // `xcresulttool get test-results tests`, the same schema: the test plan's tree, of which only the test cases matter here.
-interface TestNode { nodeType: string; nodeIdentifier?: string | undefined; result?: string | undefined; children?: TestNode[] | undefined }
+interface TestNode { nodeType: string; nodeIdentifier?: string | undefined; nodeIdentifierURL?: string | undefined; result?: string | undefined; children?: TestNode[] | undefined }
 const testNode: z.ZodType<TestNode> = z.lazy(() => z.object({
-  nodeType: z.string(), nodeIdentifier: z.string().optional(), result: z.string().optional(), children: z.array(testNode).optional(),
+  nodeType: z.string(), nodeIdentifier: z.string().optional(), nodeIdentifierURL: z.string().optional(), result: z.string().optional(), children: z.array(testNode).optional(),
 }));
 const testsSchema = z.object({ testNodes: z.array(testNode) });
-// The one test of the runner's project that runs the plan and writes the report (Runner/UITests/RunPlanUITests.swift).
+// The one test of the runner's project that runs the plan and writes the report (Runner/UITests/RunPlanUITests.swift). Its
+// `nodeIdentifier` names class and method only; the URL names the project and the target too, so a test of the same class
+// and method in another target is not taken for it (#208). Both names are the kit's own: the check runs that project.
 const RUN_PLAN_TEST = 'RunPlanUITests/testRunPlan()';
+const RUN_PLAN_TARGET = 'IzzyDSRunnerUITests';
+export const RUN_PLAN_TEST_URL = `test://com.apple.xcode/IzzyDSRunner/${RUN_PLAN_TARGET}/RunPlanUITests/testRunPlan`;
 
 /** Why the runner's bundle does not show that the test which runs the plan passed; null when it does. */
 export async function runPlanTestProblem(bundlePath: string, env: Record<string, string>, exec: Exec): Promise<string | null> {
@@ -105,8 +109,13 @@ export async function runPlanTestProblem(bundlePath: string, env: Record<string,
     return 'xcrun xcresulttool printed a test list izzy-ds can\'t read (not the schema 0.4.0 shape)';
   }
   const all = (of: TestNode[]): TestNode[] => of.flatMap((n) => [n, ...all(n.children ?? [])]);
-  const runs = all(nodes).filter((n) => n.nodeType === 'Test Case' && n.nodeIdentifier === RUN_PLAN_TEST);
-  if (runs.length === 0) return `it holds no ${RUN_PLAN_TEST}, the test that runs the plan`;
+  const named = all(nodes).filter((n) => n.nodeType === 'Test Case' && n.nodeIdentifier === RUN_PLAN_TEST);
+  const runs = named.filter((n) => n.nodeIdentifierURL === RUN_PLAN_TEST_URL);
+  if (runs.length === 0) {
+    const url = named[0]?.nodeIdentifierURL;
+    const elsewhere = named.length === 0 ? '' : url === undefined ? ', but one that names no target' : `, but one of another target (${url})`;
+    return `it holds no ${RUN_PLAN_TEST} of the target ${RUN_PLAN_TARGET}, the test that runs the plan${elsewhere}`;
+  }
   const other = runs.find((n) => n.result !== 'Passed'); // one per configuration of a test plan
   return other === undefined ? null : `the runner's own test ${RUN_PLAN_TEST} was not passed: ${other.result ?? 'no result'}`;
 }
