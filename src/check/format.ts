@@ -47,8 +47,11 @@ function rawLocation(f: Finding): string {
 }
 
 const findingLine = (t: string, f: Finding, text: Text): string => {
-  const note = exceptionNameNote(f); // how, or why not, a spec's exception can name the element, when the line's name isn't it
-  return `${tag(t)}${escapeControls(f.rule)}  ${location(f)}  ${text(escapeControls(f.message))}${note === undefined ? '' : `  (${text(escapeControls(note))})`}  [${shortId((f as FingerprintedFinding).id)}]`;
+  // how, or why not, a spec's exception can name the element, when the line's name isn't it; and why no baseline can hold it
+  const unplaced = f.render?.unplaced;
+  const notes = [exceptionNameNote(f), unplaced === undefined ? undefined : `no baseline entry can hold this finding: ${unplaced}`];
+  const said = notes.map((n) => (n === undefined ? '' : `  (${text(escapeControls(n))})`)).join('');
+  return `${tag(t)}${escapeControls(f.rule)}  ${location(f)}  ${text(escapeControls(f.message))}${said}  [${shortId((f as FingerprintedFinding).id)}]`;
 };
 
 /**

@@ -521,8 +521,9 @@ async function finish(input: FinishInput): Promise<CheckReport> {
     let copy = copies.get(f);
     if (copy === undefined) {
       const { id, identity } = ids.get(f)!;
-      // the kit's own findings about rendered exceptions are never baselined, whatever the file holds
-      copy = { ...f, id, identity, baselined: accepted.has(id) && !isExceptionRule(f.rule) };
+      // the kit's own findings about rendered exceptions are never baselined, whatever the file holds; nor is one whose
+      // element its adapter could not tell from others of its name, as the entry can be another one's
+      copy = { ...f, id, identity, baselined: accepted.has(id) && !isExceptionRule(f.rule) && f.render?.unplaced === undefined };
       if (f.suppression !== undefined && (f.suppression.reason?.trim() ?? '') === '') copy.message = `suppressed without a reason: ${f.message}`;
       copies.set(f, copy);
     }

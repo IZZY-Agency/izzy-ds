@@ -8,6 +8,8 @@ import type { Adapter } from '../../src/core/adapter.js';
 import type { RenderedException, Spec } from '../../src/core/seams.js';
 import type { CheckUnitResult, Finding, RenderConfig, Tier } from '../../src/core/types.js';
 import { iosAdapter } from '../../src/adapters/ios/index.js';
+import { acceptFinding } from '../../src/check/baseline-ops.js';
+import { saveBaseline, withAccepted } from '../../src/check/baseline.js';
 import { CACHE_DIR } from '../../src/check/cache.js';
 import { formatHuman } from '../../src/check/format.js';
 import { covers } from '../../src/check/rendered-exceptions.js';
@@ -120,6 +122,22 @@ describe('in the check', () => {
     for (const f of [finding('row (2)', NONE), numbered(finding('arrow (2)', NONE), 'arrow'), numbered(finding('row (2)', { name: 'row (2)' })), finding('row (2)')]) {
       expect((await check("['row']", [f])).text).not.toContain("it can't name");
     }
+  });
+
+  // review 1 of #219, finding 3: test input: the entry was accepted on the first `button:`, then a finding comes whose
+  // element the kit could not place; it prints the same and has the same id
+  it('a baseline entry does not hold a finding whose element could not be placed, and --accept refuses it', async () => {
+    const WHY = 'test input: the kit could not tell which one it is on';
+    const lost: Finding = { ...finding('button:', NONE), render: { ...finding('button:', NONE).render!, unplaced: WHY } };
+    const { report: first, root } = await check("['nothing']", [finding('button:', NONE)]);
+    await saveBaseline(root, withAccepted({ version: 1, entries: [] }, first.findings, 'IZZY: test input', '2026-12-25'));
+    expect((await check("['nothing']", [finding('button:', NONE)], 'pr', { root })).report.findings.map((f) => f.baselined)).toEqual([true]);
+    const { report, text } = await check("['nothing']", [lost], 'pr', { root, readOnly: false });
+    expect(report.findings.map((f) => [f.id, f.baselined])).toEqual([[first.findings[0]!.id, false]]);
+    expect(report.evaluation.exitCode).toBe(1);
+    expect(text).toMatch(new RegExp(`^FAIL .*\\(no baseline entry can hold this finding: ${WHY}\\)`, 'm'));
+    // the entry with its id does not make it "already in the baseline"
+    await expect(acceptFinding(root, report.findings[0]!.id, 'IZZY: test input', '2026-12-25', async () => 'izzy-ds')).rejects.toThrow(WHY);
   });
 
   it('a nightly run says the same in the unmatched finding, instead of asking to remove the exception', async () => {

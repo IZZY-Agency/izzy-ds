@@ -104,6 +104,7 @@ const finding = z
         check: z.string().optional(),
         exceptable: z.union([z.strictObject({ name: z.string() }), z.strictObject({ refused: z.string() })]).optional(),
         numbered: z.string().optional(),
+        unplaced: z.string().optional(),
       })
       .strict()
       .optional(),

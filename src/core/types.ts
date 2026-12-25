@@ -37,6 +37,9 @@ export interface Finding {
     // The name `element` had before its adapter put the number of a like-named element behind it: `row` where `element` is
     // `row (2)`. Absent: `element` is as the element is called, whatever it ends in.
     numbered?: string;
+    // Why nobody knows which element of that name it is, when the adapter could not tell: `element` is then only what to
+    // print, and no baseline entry holds or accepts the finding, as its id is another element's too.
+    unplaced?: string;
   };
   // an inline suppression was observed here, or (rendered findings) a spec's reasoned exception covers it (issue #160)
   suppression?: { marker: string; reason?: string; exception?: { file: string; index: number; evidence: string[] } };

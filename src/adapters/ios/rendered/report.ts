@@ -69,13 +69,26 @@ function componentFindings(u: PlannedUnit, issues: Issue[], cli: string): { find
     if (all.some((i) => !i.elementNumber)) problems.push(sameName(all, cli));
     // of findings that may be on several elements, none has a name for an exception unless each has
     const speaker = all.find((i) => 'refused' in exceptable(i, cli)) ?? first;
-    return finding(u, { ...speaker, element: first.element, elementNumber: first.elementNumber, message: [...new Set(all.map((x) => x.message))].sort().join('; ') }, cli);
+    // nor is any placed unless each is: then its number is that one's, which is not known
+    const { elementNumber } = all.find((i) => !i.elementNumber) ?? first;
+    return finding(u, { ...speaker, element: first.element, elementNumber, message: [...new Set(all.map((x) => x.message))].sort().join('; ') }, cli);
   });
   return problems.length === 0 ? { findings } : { findings, problem: problems.join('; ') };
 }
 
 /** An issue's element as its finding prints it: from the second one of a name on, with its number. */
 const printed = (i: Issue): string => (i.element !== '' && i.elementNumber !== undefined && i.elementNumber > 1 ? `${i.element} (${i.elementNumber})` : i.element);
+
+/**
+ * Why nobody knows which element of its name an issue is on (review 1 of #219): it is printed as the first one, whose
+ * baseline entry must not hold it. Undefined when the kit gave its number; one without a name is refused for that already.
+ */
+function unplaced(i: Issue, cli: string): string | undefined {
+  if (i.element === '' || i.elementNumber) return undefined;
+  return i.elementNumber === undefined
+    ? `this project's copy of the test kit is older than this izzy-ds and does not say which of the elements printed as ${i.element} it is on; run ${cli} update`
+    : `the test kit could not tell which of the elements printed as ${i.element} it is on; give the element an accessibilityIdentifier that no other element of the screen has`;
+}
 
 function sameName(all: Issue[], cli: string): string {
   const why = all.some((i) => i.elementNumber === undefined)
@@ -120,7 +133,9 @@ function finding(u: PlannedUnit, i: Issue, cli: string): Finding {
   const names = iosExceptionRules(i.rule).allowed ? { exceptable: exceptable(i, cli) } : {}; // no other rule has an exception to name it
   const element = printed(i);
   const numbered = element === i.element ? {} : { numbered: i.element };
-  return { rule: i.rule, scope: 'ios', stage: 'rendered', message: i.message, render: { component: u.component, state: u.state, config: u.config, element, ...names, ...numbered } };
+  const why = unplaced(i, cli);
+  const placed = why === undefined ? {} : { unplaced: why };
+  return { rule: i.rule, scope: 'ios', stage: 'rendered', message: i.message, render: { component: u.component, state: u.state, config: u.config, element, ...names, ...numbered, ...placed } };
 }
 
 const snapshotFinding = (u: PlannedUnit, i: Issue): Finding => ({

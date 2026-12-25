@@ -32,11 +32,11 @@ describe('reportToResults', () => {
   });
 
   it('an audit issue fails the component unit with the full RenderConfig; the snapshot unit passes', () => {
-    const r = byId(reportToResults([u], report(ran(u, { issues: [{ rule: 'ios/a11y-contrast', message: 'Contrast failed', element: 'staticText:low', identifier: 'x', identifierCount: 1, lookalikeCount: 0 }] })), null, CTX));
+    const r = byId(reportToResults([u], report(ran(u, { issues: [{ rule: 'ios/a11y-contrast', message: 'Contrast failed', element: 'low', identifier: 'low', identifierCount: 1, lookalikeCount: 0, elementNumber: 1 }] })), null, CTX));
     expect(r.get(u.id)!.outcome).toBe('fail');
     expect(r.get(u.id)!.findings).toEqual([{
       rule: 'ios/a11y-contrast', scope: 'ios', stage: 'rendered', message: 'Contrast failed',
-      render: { component: 'Button', state: 'default', config: DEFAULT, element: 'staticText:low', exceptable: { name: 'x' } },
+      render: { component: 'Button', state: 'default', config: DEFAULT, element: 'low', exceptable: { name: 'low' } },
     }]);
     expect(r.get(snap)!.outcome).toBe('pass');
   });
@@ -123,7 +123,7 @@ describe('reportToResults', () => {
   // which two have one id, and a baseline refuses a finding without an element
   describe('findings on elements that could not be named', () => {
     const unnamed = (message: string, rule = 'ios/a11y-contrast') => ({ rule, message, element: '' });
-    const named = { rule: 'ios/a11y-contrast', message: 'Contrast failed', element: 'button:Send' };
+    const named = { rule: 'ios/a11y-contrast', message: 'Contrast failed', element: 'button:Send', elementNumber: 1 };
     const failed: Partial<UnitReport> = { status: 'error', detail: 'accessibility audit of contrast failed after 3 issues: test input', audits: [], snapshot: 'skipped' };
     const component = (issues: UnitReport['issues'], over: Partial<UnitReport> = {}) => byId(reportToResults([u], report(ran(u, { issues, ...over })), null, CTX)).get(u.id)!;
     const said = (r: ReturnType<typeof component>) => r.findings.map((f) => [f.rule, f.render?.element, f.message]);
@@ -315,6 +315,24 @@ describe('reportToResults', () => {
       expect(r.findings.map((f) => [f.render?.element, f.message])).toEqual([['button:', 'a; b'], ['link:Open', '20×20 pt is under 44×44 pt']]);
       // one of a name is a finding as before, and so is one of each of two rules
       expect(read([small('button:'), { ...small('button:'), rule: 'ios/a11y-raw-4' }])).toMatchObject({ outcome: 'fail', findings: [{ render: { element: 'button:' } }, { render: { element: 'button:' } }] });
+    });
+
+    // review 1 of #219, finding 3: such a finding is printed as the first element of its name, and a baseline would take it for that
+    it('one alone whose place is not known keeps its name, and no baseline can hold it; the reason says what to do', () => {
+      const accept = (r: CheckUnitResult) => () => withAccepted({ version: 1, entries: [] }, [...fingerprintAll(r.findings)].map(([f, p]) => ({ ...f, ...p, baselined: false })), 'IZZY: test input', '2026-12-25');
+      const could = 'the test kit could not tell which of the elements printed as button: it is on; give the element an accessibilityIdentifier that no other element of the screen has';
+      const older = 'this project\'s copy of the test kit is older than this izzy-ds and does not say which of the elements printed as button: it is on; run npx izzy-ds@0.0.0 update';
+      for (const [issues, why] of [
+        [[small('button:', 0)], could], [[small('button:')], older],
+        [[small('button:', 1), small('button:', 0)], could], [[small('button:', 0), small('button:', 1)], could], // told as one finding, which is on either
+      ] as const) {
+        const r = read([...issues]);
+        expect([elements(r), r.findings.map((f) => f.render?.unplaced)]).toEqual([['button:'], [why]]);
+        expect(accept(r)).toThrow(why);
+      }
+      const known = read([small('button:', 1), small('button:', 2)]);
+      expect(known.findings.map((f) => f.render?.unplaced)).toEqual([undefined, undefined]);
+      expect(accept(known)).not.toThrow();
     });
 
     it('a unit that is an error already says both reasons', () => {

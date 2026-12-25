@@ -137,7 +137,8 @@ export async function acceptFinding(root: string, idPrefix: string, reason: stri
   }
   const baseline = await loadBaseline(root);
   // The last report may predate an earlier --accept, so the baseline file has the last word.
-  if (finding.baselined || baseline.entries.some((e) => e.id === finding.id)) {
+  // An entry with the id of a finding whose element is not known is another element's: withAccepted says so.
+  if (finding.render?.unplaced === undefined && (finding.baselined || baseline.entries.some((e) => e.id === finding.id))) {
     throw new CheckUsageError(`finding ${shortId(finding.id)} (${finding.rule}) is already in the baseline`);
   }
   const next = withAccepted(baseline, [finding], reason, date);
