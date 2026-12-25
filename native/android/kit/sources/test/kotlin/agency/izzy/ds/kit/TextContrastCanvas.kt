@@ -1,6 +1,7 @@
 package agency.izzy.ds.kit
 
 import android.graphics.Bitmap
+import android.graphics.BlendMode
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Matrix
@@ -29,10 +30,16 @@ internal enum class TextAs { ITSELF, NOTHING, LETTERS, BLACK, WHITE }
 /**
  * One call that painted text. [box], from its ascent to its descent, and [start], where the letter at [first] stands on the
  * baseline, are in the pixels of the canvas, uncut by any clip. [scale]: what the layers around it do to [textSize].
- * [cells]: the left and the right edge of the place of each letter, one after the other, of a run that is measured.
+ * [cells]: the left and the right edge of the place of each letter, one after the other, of a run that is measured. [letters]:
+ * the box of its ink, uncut too. [layer]: the innermost layer it is drawn in, 0 for none. [sheer]: its own paint, or a mask,
+ * can let through what lies under its letters.
  */
-internal class Run(val text: String, val box: RectF, val start: PointF, val first: Int, val textSize: Float, val scale: Float, val xHeight: Float, val problem: NotMeasured?, val cells: FloatArray = FloatArray(0)) {
+internal class Run(val text: String, val box: RectF, val start: PointF, val first: Int, val textSize: Float, val scale: Float, val xHeight: Float, val problem: NotMeasured?, val cells: FloatArray = FloatArray(0), val letters: RectF = RectF(), val layer: Int = 0, val sheer: Boolean = false) {
     val em get() = textSize * scale
+
+    /** Whether it can't be told from the order they are drawn in which of the two people see where their letters meet. */
+    fun mixesWith(other: Run) = (sheer || other.sheer || layer != other.layer) && !letters.isEmpty && !other.letters.isEmpty && RectF.intersects(within(letters), within(other.letters))
+    private fun within(box: RectF) = RectF(box).apply { inset(min(1f, width() / 4), min(1f, height() / 4)) } // letters side by side touch
 }
 
 /** A character a layout draws in the place of the ones it cut: the ellipsis, and what fills the rest of its place. */
@@ -46,14 +53,29 @@ internal fun mayHoldEmoji(text: String) = text.any { it.code >= 0x2030 || it.cod
 
 /**
  * A canvas that sees each piece of text. The letters of the run with the index i are drawn a second time on [ids], in the
- * colour i + 1 and within the same clip, so that each pixel of them is known to be that run's.
+ * colour i + 1 and within the same clip, so that each pixel of them is known to be that run's. [only]: the one run that is
+ * drawn as [drawAs] says, and all others are drawn themselves.
  */
-internal class TextCanvas(bitmap: Bitmap, private val drawAs: TextAs, private val ids: Canvas? = null) : Canvas(bitmap) {
+internal class TextCanvas(bitmap: Bitmap, private val drawAs: TextAs, private val ids: Canvas? = null, private val only: Int? = null) : Canvas(bitmap) {
     val runs = mutableListOf<Run>()
     private val filtered = ArrayDeque<Int>() // the save counts of the open layers that have a colour filter
+    private val layers = ArrayDeque<Pair<Int, Int>>() // those of all open layers, each with its number
+    private var layersMade = 0
+    private val masks = ArrayDeque<Int>() // those a shader clips in
     private var within = false // a call of the platform's own text drawing, which can call this canvas again
 
-    private fun layer(count: Int, paint: Paint?): Int = count.also { if (paint?.colorFilter != null) filtered.addLast(it) }
+    private fun layer(count: Int, paint: Paint?): Int = count.also {
+        if (paint?.colorFilter != null) filtered.addLast(it)
+        layers.addLast(it to ++layersMade)
+    }
+    override fun saveLayerAlpha(bounds: RectF?, alpha: Int): Int = layer(super.saveLayerAlpha(bounds, alpha), null)
+    override fun saveLayerAlpha(left: Float, top: Float, right: Float, bottom: Float, alpha: Int): Int = layer(super.saveLayerAlpha(left, top, right, bottom, alpha), null)
+    @Deprecated("Deprecated in Java")
+    @Suppress("DEPRECATION")
+    override fun saveLayerAlpha(bounds: RectF?, alpha: Int, saveFlags: Int): Int = layer(super.saveLayerAlpha(bounds, alpha, saveFlags), null)
+    @Deprecated("Deprecated in Java")
+    @Suppress("DEPRECATION")
+    override fun saveLayerAlpha(left: Float, top: Float, right: Float, bottom: Float, alpha: Int, saveFlags: Int): Int = layer(super.saveLayerAlpha(left, top, right, bottom, alpha, saveFlags), null)
     override fun saveLayer(bounds: RectF?, paint: Paint?): Int = layer(super.saveLayer(bounds, paint), paint)
     override fun saveLayer(left: Float, top: Float, right: Float, bottom: Float, paint: Paint?): Int = layer(super.saveLayer(left, top, right, bottom, paint), paint)
     @Deprecated("Deprecated in Java")
@@ -72,6 +94,8 @@ internal class TextCanvas(bitmap: Bitmap, private val drawAs: TextAs, private va
     }
     private fun closed() {
         while (filtered.isNotEmpty() && filtered.last() >= saveCount) filtered.removeLast()
+        while (layers.isNotEmpty() && layers.last().first >= saveCount) layers.removeLast()
+        while (masks.isNotEmpty() && masks.last() > saveCount) masks.removeLast()
         if (ids != null && ids.saveCount > saveCount) ids.restoreToCount(saveCount)
     }
 
@@ -97,13 +121,15 @@ internal class TextCanvas(bitmap: Bitmap, private val drawAs: TextAs, private va
     override fun clipOutRect(left: Int, top: Int, right: Int, bottom: Int): Boolean = clipped(super.clipOutRect(left, top, right, bottom)) { it.clipOutRect(left, top, right, bottom) }
     override fun clipPath(path: Path): Boolean = clipped(super.clipPath(path)) { it.clipPath(path) }
     override fun clipOutPath(path: Path): Boolean = clipped(super.clipOutPath(path)) { it.clipOutPath(path) }
+
+    // A shader can clip to a part of each pixel, which the ids can't say: what is drawn within is not measured.
     override fun clipShader(shader: Shader) {
         super.clipShader(shader)
-        clipped(true) { it.clipShader(shader) }
+        masks.addLast(saveCount)
     }
     override fun clipOutShader(shader: Shader) {
         super.clipOutShader(shader)
-        clipped(true) { it.clipOutShader(shader) }
+        masks.addLast(saveCount)
     }
 
     // what Compose clips with
@@ -136,6 +162,7 @@ internal class TextCanvas(bitmap: Bitmap, private val drawAs: TextAs, private va
         val problem = when {
             filtered.isNotEmpty() || paint.colorFilter != null -> NotMeasured.COLOUR_FILTER
             !upright -> NotMeasured.ROTATED
+            masks.isNotEmpty() -> NotMeasured.MASKED
             paint.shadowLayerRadius > 0f && Color.alpha(paint.shadowLayerColor) > 0 -> NotMeasured.SHADOW
             else -> null
         }
@@ -143,7 +170,16 @@ internal class TextCanvas(bitmap: Bitmap, private val drawAs: TextAs, private va
             text, RectF(x, y + paint.fontMetrics.ascent, x + advance, y + paint.fontMetrics.descent).also { m.mapRect(it) }, PointF(start[0], start[1]), first,
             paint.textSize, scale, (if (letter.isEmpty) paint.textSize / 2 else -letter.top.toFloat()) * scale,
             problem, if (problem == null && drawAs == TextAs.ITSELF) cellsOf(text, x, rtl, paint, advance, m) else FloatArray(0),
+            lettersOf(text, x, y, paint).also { m.mapRect(it) }, layers.lastOrNull()?.second ?: 0,
+            masks.isNotEmpty() || paint.alpha < 255 || paint.shader != null || paint.blendMode.let { it != null && it != BlendMode.SRC_OVER },
         )
+    }
+
+    /** The box of the ink of a run whose left edge is [x], before anything clips it. */
+    private fun lettersOf(text: String, x: Float, y: Float, paint: Paint): RectF {
+        val box = Rect().also { paint.getTextBounds(text, 0, text.length, it) }
+        val more = if (paint.style == Paint.Style.FILL) 0f else paint.strokeWidth / 2
+        return RectF(box).apply { offset(x, y); inset(-more, -more) }
     }
 
     /** Where each letter of a run stands. What is drawn as one, such as a letter with its accent or a ligature, is one: only its first character takes room. */
@@ -190,7 +226,7 @@ internal class TextCanvas(bitmap: Bitmap, private val drawAs: TextAs, private va
         runs += run
         within = true
         try {
-            when (drawAs) {
+            when (if (only == null || only == runs.size - 1) drawAs else TextAs.ITSELF) {
                 TextAs.ITSELF -> draw(paint)
                 TextAs.NOTHING -> Unit
                 TextAs.LETTERS -> {

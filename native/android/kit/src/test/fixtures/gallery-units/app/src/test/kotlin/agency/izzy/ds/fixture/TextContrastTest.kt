@@ -42,6 +42,9 @@ import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.CompositionLocalProvider
@@ -632,6 +635,46 @@ class TextContrastTest {
         // #777777 under a quarter of white is #999999, and black at a quarter over white #bfbfbf
         assertEquals(2.85, c.texts[0].ratio, 0.05)
         assertEquals(1.84, c.texts[1].ratio, 0.05)
+    }
+
+    /** What draws over a text through a layer or a mask covers of it only what it shows. */
+    @Test
+    fun aCopyInALayerOwnsOnlyWhatItShows() {
+        fun copy(layer: Modifier, colour: Color = ink) = measure {
+            Box {
+                Words("Same letters", weak = true)
+                Box(Modifier.offset { IntOffset(1, 0) }.then(layer).semantics { disabled() }) { BasicText("Same letters", style = TextStyle(color = colour, fontSize = 16.sp, drawStyle = Stroke(4f))) }
+            }
+        }.let { c -> c.texts.map { Triple(it.text, it.inactive, it.foreground) } to c.notVerified.map { it.text to it.reason } }
+        fun layer(paint: android.graphics.Paint) = Modifier.drawWithContent { drawContext.canvas.nativeCanvas.let { it.saveLayer(null, paint); drawContent(); it.restore() } }
+        val label = listOf(Triple("Same letters", false, "#bbbbbb")) to emptyList<Pair<String, String>>()
+        fun seen(c: Pair<List<Triple<String, Boolean, String>>, List<Pair<String, String>>>) = c.first to c.second.filter { it.second != "unseen" } // the copy, which draws nothing then
+        assertEquals("a layer nobody sees", label, seen(copy(layer(android.graphics.Paint().apply { alpha = 0 }))))
+        assertEquals("a layer that is wiped", label, seen(copy(Modifier.graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithContent { drawContent(); drawRect(Color.Black, blendMode = BlendMode.Clear) })))
+        assertEquals("letters nobody sees", label, seen(copy(Modifier, Color(0x00222222))))
+        val both = emptyList<Triple<String, Boolean, String>>() to listOf("Same letters" to "layered", "Same letters" to "layered")
+        assertEquals("a layer that lets the label through", both, copy(Modifier.alpha(0.3f)))
+        assertEquals("letters that let it through", both, copy(Modifier, ink.copy(alpha = 0.3f)))
+        val thin = measure { Box { BasicText("l", style = TextStyle(color = pale, fontSize = 8.sp)); Box(Modifier.offset { IntOffset(1, 0) }.alpha(0.3f).semantics { disabled() }) { BasicText("l", style = TextStyle(color = ink, fontSize = 8.sp)) } } }
+        assertEquals("a letter two pixels wide", listOf("layered", "layered"), thin.notVerified.map { it.reason })
+        assertEquals("a faded text of two lines has its own pixels", 2 to 0, measure { Words("one two three four", Modifier.width(80.dp).alpha(0.6f)) }.let { it.texts.size to it.notVerified.size })
+    }
+
+    /** A shader can clip to a part of each pixel, which no map of whole pixels holds. */
+    @Test
+    fun aTextUnderAShadersClipIsNotVerified() {
+        fun masked(under: Boolean) = measure {
+            DrawnView { c ->
+                if (under) c.drawText("Label", 5f, 50f, paint())
+                c.save()
+                c.clipShader(android.graphics.LinearGradient(0f, 0f, 400f, 0f, 0x40000000, 0xBF000000.toInt(), android.graphics.Shader.TileMode.CLAMP))
+                c.drawText("Label", 5f, 50f, paint())
+                c.restore()
+                c.drawText("After", 5f, 100f, paint())
+            }
+        }.let { c -> c.texts.map { it.text } to c.notVerified.map { it.text to it.reason } }
+        assertEquals(listOf("After") to listOf("Label" to "masked"), masked(false))
+        assertEquals("nor is the one it lies over", listOf("After") to listOf("Label" to "layered", "Label" to "masked"), masked(true))
     }
 
     // -- which element a text belongs to

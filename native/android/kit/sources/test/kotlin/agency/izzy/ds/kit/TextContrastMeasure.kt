@@ -384,6 +384,8 @@ private val WORDS = mapOf(
     NotMeasured.UNSEEN to "the element says this text, and no drawing of it was seen",
     NotMeasured.OWNER to "it can't be told which element the text belongs to, and so whether it is inactive: more than one could be its own, or a disabled one lies there that does not say it",
     NotMeasured.NO_INK to "its letters are too thin for their colour to be read",
+    NotMeasured.MASKED to "a shader clips the text, which can leave a part of each pixel of it",
+    NotMeasured.LAYERED to "another text shares pixels with it through a layer, a mask or a colour that lets one of them through, so it can't be told what people see of each",
     NotMeasured.NO_BACKGROUND to "nothing opaque is drawn behind the text",
     NotMeasured.DRAWN_DIFFERENTLY to "the capture shows this text otherwise than the measurement drew it (a blur or another effect of its layer)",
 )
@@ -459,6 +461,9 @@ internal class DrawnText private constructor(
          * each range of a gap once ([Gaps]). That is 8 to 16 bytes each, and a test's heap may have 256 MB.
          */
         const val MAX_KEPT = 6_000_000L
+
+        /** The most runs of a window that are drawn alone to see what each shows; of more, that meet others through a layer, none is measured. */
+        const val MAX_MIXED = 24
 
         /** The longest account of a failure that is written, as the adapter's schema has it. */
         const val MAX_PROBLEM = 2_000
@@ -541,10 +546,10 @@ internal class DrawnText private constructor(
         private fun Found.named(name: TextName) = Found(run, window, owner, name, inactive, size, weight, thin).also { it.ink = ink; it.changed = changed; it.problem = problem; it.emoji = emoji; it.dimmed = dimmed; it.gone = gone }
 
         /** Draws a window at its [place] over what is under it, on a [bitmap] that shows the screen from [left], [top] on. */
-        private fun draw(root: View, place: Rect, bitmap: Bitmap, left: Int, top: Int, textAs: TextAs, over: Bitmap?, ids: Canvas? = null): TextCanvas {
+        private fun draw(root: View, place: Rect, bitmap: Bitmap, left: Int, top: Int, textAs: TextAs, over: Bitmap?, ids: Canvas? = null, only: Int? = null): TextCanvas {
             bitmap.eraseColor(Color.TRANSPARENT)
             if (over != null) Canvas(bitmap).drawBitmap(over, -left.toFloat(), -top.toFloat(), null)
-            val canvas = TextCanvas(bitmap, textAs, ids)
+            val canvas = TextCanvas(bitmap, textAs, ids, only)
             canvas.drawWindow(root, place.left - left, place.top - top)
             return canvas
         }
@@ -647,16 +652,21 @@ internal class DrawnText private constructor(
             for (y in 0 until h) for (x in 0 until w) {
                 if (black[x, y] != white[x, y]) visible.set(y * w + x) else if (black[x, y] != behind[x + region.left, y + region.top]) ownColours.set(y * w + x)
             }
+            val shown = shownOfThoseThatMix(root, place, here, region, one, two)
             two.eraseColor(Color.TRANSPARENT)
             draw(root, place, one, region.left, region.top, TextAs.LETTERS, under, Canvas(two)).check(here)
             val letters = Rows(one)
-            val ids = Rows(two)
+            val marks = Rows(two)
+            /** The number of the run, its index + 1, whose letter has this pixel, though something may lie over it; 0 for none. */
+            fun owner(x: Int, y: Int): Int {
+                for ((i, pixels) in shown) if (pixels[y * w + x]) return i + 1
+                return (marks[x, y] and 0xFFFFFF).let { if (it - 1 in shown) 0 else it }
+            }
             here.forEachIndexed { i, f ->
                 if (f.problem != null && f.problem in WHERE_UNKNOWN) return@forEachIndexed
                 val r = margins[i]
-                val own = (0xFF shl 24) or (i + 1)
-                fun isInk(x: Int, y: Int) = ids[x - region.left, y - region.top] == own && visible[(y - region.top) * w + x - region.left]
-                fun isChanged(x: Int, y: Int) = ids[x - region.left, y - region.top].let { it == 0 || it == own } && drawn[x, y] != behind[x, y]
+                fun isInk(x: Int, y: Int) = owner(x - region.left, y - region.top) == i + 1 && visible[(y - region.top) * w + x - region.left]
+                fun isChanged(x: Int, y: Int) = drawn[x, y] != behind[x, y] && (owner(x - region.left, y - region.top).let { it == 0 || it == i + 1 } || shown[i]?.get((y - region.top) * w + x - region.left) == true)
                 var inked = 0
                 var changes = 0
                 for (y in r.top until r.bottom) for (x in r.left until r.right) {
@@ -684,24 +694,51 @@ internal class DrawnText private constructor(
                     (max(r.top, b.top.toInt()) until min(r.bottom, b.bottom.toInt() + 1)).any { y -> (max(r.left, b.left.toInt()) until min(r.right, b.right.toInt() + 1)).any { x -> ownColours[(y - region.top) * w + x - region.left] } }
                 }
                 when {
-                    // a shadowed or turned text that changes no pixel is not visible; the others may be there unseen by this comparison
-                    f.problem == NotMeasured.SHADOW || f.problem == NotMeasured.ROTATED -> f.gone = changed.size == 0
-                    f.problem == NotMeasured.COLOUR_FILTER -> Unit
-                    at.size == 0 -> if (f.emoji) Unit else if (isOwnChange(f, ids, region)) f.problem = NotMeasured.NO_INK else f.gone = true
+                    // a shadowed, turned or masked text that changes no pixel is not visible; the others may be there unseen by this comparison
+                    f.problem == NotMeasured.SHADOW || f.problem == NotMeasured.ROTATED || f.problem == NotMeasured.MASKED -> f.gone = changed.size == 0
+                    f.problem == NotMeasured.COLOUR_FILTER || f.problem == NotMeasured.LAYERED -> Unit
+                    at.size == 0 -> if (f.emoji) Unit else if (isOwnChange(f, region, ::owner)) f.problem = NotMeasured.NO_INK else f.gone = true
                     bare && f.problem == null -> f.problem = NotMeasured.NO_BACKGROUND
-                    else -> f.ink = withGaps(at, inks, backs, behind, copiesAround(i, here, r, region, ids, letters))
+                    else -> f.ink = withGaps(at, inks, backs, behind, copiesAround(i, here, r, region, letters, ::owner))
                 }
             }
         }
 
+        /**
+         * Of each run whose letters meet another's through a layer, a mask or a translucent colour ([Run.mixesWith]), the pixels of
+         * the region that it alone changes: drawn once in black and once in white among the others as they are. The order they are
+         * drawn in says nothing there: a copy in a layer nobody sees has none. Where two of them show in one pixel, it can't be told whose colours
+         * people see, and neither is measured.
+         */
+        private fun shownOfThoseThatMix(root: View, place: Rect, here: List<Found>, region: Rect, one: Bitmap, two: Bitmap): Map<Int, BitSet> {
+            val pairs = here.indices.flatMap { i -> (0 until i).filter { here[i].run.mixesWith(here[it].run) }.map { it to i } }
+            val mixed = pairs.flatMap { it.toList() }.distinct().sorted()
+            fun notMeasured(i: Int) {
+                if (here[i].problem == null) here[i].problem = NotMeasured.LAYERED
+            }
+            if (mixed.size > MAX_MIXED) return emptyMap<Int, BitSet>().also { mixed.forEach(::notMeasured) }
+            val shown = mixed.associateWith { i ->
+                draw(root, place, one, region.left, region.top, TextAs.BLACK, under, only = i).check(here)
+                draw(root, place, two, region.left, region.top, TextAs.WHITE, under, only = i).check(here)
+                val black = Rows(one)
+                val white = Rows(two)
+                BitSet().also { for (y in 0 until region.height()) for (x in 0 until region.width()) if (black[x, y] != white[x, y]) it.set(y * region.width() + x) }
+            }
+            for ((a, b) in pairs) if (shown.getValue(a).intersects(shown.getValue(b))) {
+                notMeasured(a)
+                notMeasured(b)
+            }
+            return shown
+        }
+
         /** The letters of the copies of run [i]'s words that are drawn around it, or `null` when there is none. */
-        private fun copiesAround(i: Int, here: List<Found>, r: Rect, region: Rect, ids: Rows, letters: Rows): Around? {
+        private fun copiesAround(i: Int, here: List<Found>, r: Rect, region: Rect, letters: Rows, owner: (Int, Int) -> Int): Around? {
             val copies = BitSet().also { all -> here.forEachIndexed { j, other -> if (j != i && here[i].run.isDrawnAround(other.run)) all.set(j + 1) } }
             if (copies.isEmpty) return null
             val around = Around(r, max(1, ceil(here[i].run.em / 8).toInt()))
             for (y in r.top until r.bottom) for (x in r.left until r.right) {
-                val id = ids[x - region.left, y - region.top]
-                if (id != 0 && copies[id and 0xFFFFFF]) around.add(x, y, letters[x - region.left, y - region.top])
+                val id = owner(x - region.left, y - region.top)
+                if (id != 0 && copies[id]) around.add(x, y, letters[x - region.left, y - region.top])
             }
             return around
         }
@@ -722,13 +759,13 @@ internal class DrawnText private constructor(
         }
 
         /** Whether [f], of which no letter was found, still changes a pixel in its box that is not at another run's edge. */
-        private fun isOwnChange(f: Found, ids: Rows, region: Rect): Boolean = f.changed.any { at ->
+        private fun isOwnChange(f: Found, region: Rect, owner: (Int, Int) -> Int): Boolean = f.changed.any { at ->
             val x = at % width
             val y = at / width
             f.run.box.contains(x + 0.5f, y + 0.5f) && (-1..1).all { dy -> (-1..1).all { dx ->
                 val rx = x + dx - region.left
                 val ry = y + dy - region.top
-                rx !in 0 until region.width() || ry !in 0 until region.height() || ids[rx, ry] == 0
+                rx !in 0 until region.width() || ry !in 0 until region.height() || owner(rx, ry) == 0
             } }
         }
 
