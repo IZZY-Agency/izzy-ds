@@ -286,20 +286,25 @@ class PixelAmountTest {
             fun DrawScope.b() = drawLine(DsColor.line, from, to, strokeWidth = brandLine())
             fun c() = WindowInsets(top = 24)
             fun d() = WindowInsets(top = brandGap())
+            fun e(imePx: Int) = WindowInsets(left = 25, top = imePx)
+            fun f() = WindowInsets(0, 0, 26, brandGap())
             """.trimIndent(),
         )
 
         assertEquals(
             listOf(
                 "Use a registry token through toPx(), or Stroke.HairlineWidth, instead of the raw stroke width '3f'",
-                "Use a registry token instead of the raw inset '24', as in WindowInsets(top = <token>)",
+                "Use a registry token instead of the raw inset '24' for 'top': <token>.roundToPx() where the other sides are pixels, or <token> where every side is a Dp",
+                "Use a registry token instead of the raw inset '25' for 'left': <token>.roundToPx() where the other sides are pixels, or <token> where every side is a Dp",
+                "Use a registry token instead of the raw inset '26' for 'right': <token>.roundToPx() where the other sides are pixels, or <token> where every side is a Dp",
             ),
             RawValueAnalyzer.analyze(file).map { it.message },
         )
         assertEquals(
             listOf(
                 "Use a registry token through toPx(), or Stroke.HairlineWidth, for 'strokeWidth' (found 'brandLine()')",
-                "Use a registry token for 'top' (found 'brandGap()')",
+                "Use a registry token for 'top' (found 'brandGap()'): <token>.roundToPx() where the other sides are pixels, or <token> where every side is a Dp",
+                "Use a registry token for 'bottom' (found 'brandGap()'): <token>.roundToPx() where the other sides are pixels, or <token> where every side is a Dp",
             ),
             TokenUseAnalyzer.analyze(file, settings).map { it.message },
         )

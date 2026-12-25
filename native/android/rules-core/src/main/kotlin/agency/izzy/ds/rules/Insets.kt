@@ -89,6 +89,26 @@ internal class Insets(private val names: Names, private val declarations: () -> 
     }
 
     /**
+     * True when [value] is a side of a system inset read through AndroidX, which is pixels:
+     * `insets.getInsets(WindowInsetsCompat.Type.ime()).top`, also through a `val`. The type of `insets` must be written
+     * in the file and be AndroidX's.
+     */
+    fun isCompatRead(value: KtExpression): Boolean {
+        val side = ((value as? KtQualifiedExpression)?.selectorExpression as? KtNameReferenceExpression)?.getReferencedName()
+        if (side !in INSET_SIDES) return false
+        var read = unwrap((value as KtQualifiedExpression).receiverExpression)
+        val seen = HashSet<KtNamedDeclaration>()
+        while (read is KtNameReferenceExpression) {
+            val held = names.binding(read.getReferencedName(), read) as? KtProperty ?: return false
+            if (held.isVar || !seen.add(held)) return false
+            read = unwrap(held.initializer)
+        }
+        val call = selectedCall(read)?.takeIf { it.valueArguments.size == 1 && calleeName(it) in COMPAT_READS } ?: return false
+        val type = resolvedType(declaredType((read as? KtQualifiedExpression)?.receiverExpression)) ?: return false
+        return isMemberCall(call) && names.isImported(type, type.contains('.'), COMPAT_INSETS.first, COMPAT_INSETS.second)
+    }
+
+    /**
      * The [scopeResult] of [call] when it is an inset read or a sum that holds one: pixels become a `Dp` only inside a
      * `Density`.
      */

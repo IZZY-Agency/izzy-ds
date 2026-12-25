@@ -33,12 +33,18 @@ fun rawValueMessage(text: String): String =
 fun tokenUseMessage(parameter: String, text: String): String =
     "Use a registry token for '$parameter' (found '${text.trim().replace(WHITESPACE, " ")}')"
 
-/** `DsRawValue` on a number of pixels at [position]: a token is a `Dp`, so the message says how it gets there. */
-internal fun rawPixelMessage(position: Position, text: String): String {
+/** `DsRawValue` on a number of pixels that [parameter] is set to at [position]: a token is a `Dp`, so the message says how it gets there. */
+internal fun rawPixelMessage(position: Position, parameter: String, text: String): String {
     val shown = text.trim().replace(WHITESPACE, " ")
     return if (position == Position.STROKE) "Use a registry token through toPx(), or Stroke.HairlineWidth, instead of the raw stroke width '$shown'"
-    else "Use a registry token instead of the raw inset '$shown', as in WindowInsets(top = <token>)"
+    else "Use a registry token instead of the raw inset '$shown' for '$parameter'$INSET_FORMS"
 }
+
+/** The sides of one `WindowInsets(…)` are all pixels or all `Dp`, so a token beside a side in pixels is converted. */
+private const val INSET_FORMS = ": <token>.roundToPx() where the other sides are pixels, or <token> where every side is a Dp"
+
+/** `DsTokenUse` on a side of a `WindowInsets(…)`, as [tokenUseMessage]. */
+fun insetUseMessage(parameter: String, text: String): String = tokenUseMessage(parameter, text) + INSET_FORMS
 
 /** `DsTokenUse` on a stroke's width, as [tokenUseMessage]. */
 fun strokeUseMessage(parameter: String, text: String): String =

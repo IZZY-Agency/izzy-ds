@@ -293,6 +293,13 @@ const val COMPOSITION_LOCAL_VALUE = "current"
 const val WINDOW_INSETS = "WindowInsets"
 const val WINDOW_INSETS_PACKAGE = "androidx.compose.foundation.layout"
 
+/** The sides of `WindowInsets(…)`, in the order of its parameters. */
+val INSET_SIDES = listOf("left", "top", "right", "bottom")
+
+/** AndroidX's own insets, whose sides are pixels, and the members that read them. */
+val COMPAT_INSETS = "androidx.core.view" to "WindowInsetsCompat"
+val COMPAT_READS = setOf("getInsets", "getInsetsIgnoringVisibility")
+
 /** The types an inset is read from, by their names in [WINDOW_INSETS_PACKAGE]. */
 val WINDOW_INSETS_TYPES = setOf(WINDOW_INSETS, "MutableWindowInsets")
 val PADDING_VALUES_TYPES = setOf(PADDING_VALUES, "$PADDING_VALUES.Absolute")

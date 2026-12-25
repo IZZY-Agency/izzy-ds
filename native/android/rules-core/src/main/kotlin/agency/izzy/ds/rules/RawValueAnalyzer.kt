@@ -70,7 +70,7 @@ object RawValueAnalyzer {
                 is KtCallExpression -> {
                     for (site in pixels.sites(element)) {
                         aliases.unreadNumbersIn(site.value, site.position).filter(reported::add).forEach {
-                            found += Violation.at(RuleIds.RAW_VALUE, it, rawPixelMessage(site.position, it.text), objects)
+                            found += Violation.at(RuleIds.RAW_VALUE, it, rawPixelMessage(site.position, site.label, it.text), objects)
                         }
                     }
                     if (names.isShapeConstructor(element)) {

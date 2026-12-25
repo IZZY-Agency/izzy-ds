@@ -70,7 +70,11 @@ object TokenUseAnalyzer {
     }
 
     private fun message(site: Site, label: String, text: String): String =
-        if (site.position == Position.STROKE) strokeUseMessage(label, text) else tokenUseMessage(label, text)
+        when (site.position) {
+            Position.STROKE -> strokeUseMessage(label, text)
+            Position.INSET -> insetUseMessage(label, text)
+            else -> tokenUseMessage(label, text)
+        }
 }
 
 /** A constrained value, with the parameter name its message uses and what may stand there besides a token. */
@@ -141,19 +145,19 @@ private class TokenJudge(private val file: KtFile, settings: TokenSettings) {
         call == PADDING_VALUES || call == SPACED_BY || (call in MODIFIER_CALLS && call !in DECORATION_CALLS)
 
     /**
-     * True when [value] is a Compose `DrawStyle`: `Stroke(…)` or `Fill` of [DRAW_STYLE_PACKAGE], or a same-file name
-     * whose every declaration is a `val` initialised with one (one step, as a `val` is followed to its token).
+     * True when [value] is a Compose `DrawStyle` wherever it can come from: `Stroke(…)` or `Fill` of
+     * [DRAW_STYLE_PACKAGE], through branches, remembering calls, `with(density) { … }` and the `val`s of the file. It is
+     * judged where it is built.
      */
-    private fun isDrawStyle(value: KtExpression?): Boolean {
-        val expression = unwrap(value)
-        if (expression is KtNameReferenceExpression) {
-            val found = declarations[expression.getReferencedName()]
-            if (found != null) {
-                return found.all { it is KtProperty && !it.isVar && !it.hasDelegate() && isDrawStyleValue(it.initializer) }
-            }
-        }
-        return isDrawStyleValue(expression)
+    private fun isDrawStyle(value: KtExpression?): Boolean = value != null && !otherStyles.from(value)
+
+    private val otherStyles = Reach({ styleChoices(it).orEmpty() }) { value ->
+        val choices = styleChoices(value)
+        if (choices == null) !isDrawStyleValue(value) else choices.isEmpty() || null in choices
     }
+
+    private fun styleChoices(value: KtExpression): List<KtExpression?>? =
+        names.choices(value) ?: callOf(value)?.let(insets::scopeResult)?.let(::listOf)
 
     /**
      * True when [value] itself is drawscope's `Stroke(…)` or `Fill`, proven by the file's imports
@@ -210,6 +214,7 @@ private class TokenJudge(private val file: KtFile, settings: TokenSettings) {
                 value is KtThrowExpression || value is KtReturnExpression -> emptyList()
             RawValueAnalyzer.judgesValue(value, foreignColorImported) -> emptyList()
             position.insets && insets.isRead(value, position.pixels) -> emptyList()
+            position == Position.INSET && insets.isCompatRead(value) -> emptyList()
             value is KtIfExpression -> listOf(value.then to null, value.`else` to null)
             value is KtWhenExpression -> value.entries.map { it.expression to null }
             value is KtBlockExpression -> listOf(value.statements.lastOrNull() to null)
@@ -623,7 +628,8 @@ private class TokenJudge(private val file: KtFile, settings: TokenSettings) {
             if (reads.isEmpty()) ready.addLast(shapeKey(name))
         }
         for (owner in if (position == Position.PLAIN) declarations.values.flatten() else emptyList()) {
-            val delegates = (owner as? KtClassOrObject)?.let(::shapeDelegates).orEmpty().ifEmpty { continue }
+            val delegates = if (owner is KtClassOrObject) shapeDelegates(owner) else emptyList()
+            if (delegates.isEmpty()) continue
             val reads = HashSet<String>()
             val lookup = { read: String -> reads.add(read); true }
             if (!delegates.all { it != null && badValues(it, "", position, lookup).isEmpty() }) continue

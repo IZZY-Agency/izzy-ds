@@ -98,17 +98,40 @@ class IzzyDsRulesV2Test {
         assertEquals(
             listOf(
                 "Use a registry token through toPx(), or Stroke.HairlineWidth, for 'strokeWidth' (found 'brandLine()')",
-                "Use a registry token for 'top' (found 'brandGap()')",
+                "Use a registry token for 'top' (found 'brandGap()'): <token>.roundToPx() where the other sides are pixels, or <token> where every side is a Dp",
             ),
             tokens.lint(reported).map { it.message.substringBefore(" [izzy-ds:") },
         )
         assertEquals(
             listOf(
                 "Use a registry token through toPx(), or Stroke.HairlineWidth, instead of the raw stroke width '2f'",
-                "Use a registry token instead of the raw inset '24', as in WindowInsets(top = <token>)",
+                "Use a registry token instead of the raw inset '24' for 'top': <token>.roundToPx() where the other sides are pixels, or <token> where every side is a Dp",
             ),
             DsRawValue(Config.empty).lint(reported).map { it.message.substringBefore(" [izzy-ds:") },
         )
+    }
+
+    @Test
+    fun `DsRawValue reports unnamed points and a padded inset at the number, and suppressing it leaves no other finding (issue 165)`() {
+        val tokens = DsTokenUse(TestConfig("registrySymbols" to listOf("DsColor.line")))
+        // test input: a literal width of drawPoints, and the padding that was DsTokenUse's finding before
+        val imports = """
+            import androidx.compose.foundation.layout.WindowInsets
+            import androidx.compose.foundation.layout.asPaddingValues
+            import androidx.compose.ui.graphics.PointMode
+        """.trimIndent()
+        val dots = "fun DrawScope.dots(points: List<Offset>, mode: PointMode) = drawPoints(points, mode, DsColor.line, 3f)"
+        val padded = "fun padded() = Modifier.padding(WindowInsets(top = 24).asPaddingValues())"
+        val code = "$imports\n$dots\n$padded"
+        val suppressed = "$imports\n@Suppress(\"DsRawValue\")\n$dots\n@Suppress(\"DsRawValue\")\n$padded"
+
+        assertEquals(
+            listOf("DsRawValue 4:${dots.indexOf("3f") + 1}", "DsRawValue 5:${padded.indexOf("24") + 1}"),
+            DsRawValue(Config.empty).lint(code).map { "${DsRawValue(Config.empty).ruleName} ${it.entity.location.source.line}:${it.entity.location.source.column}" },
+        )
+        assertEquals(emptyList(), tokens.lint(code).map { it.message })
+        assertEquals(emptyList(), DsRawValue(Config.empty).lint(suppressed).map { it.message })
+        assertEquals(emptyList(), tokens.lint(suppressed).map { it.message })
     }
 
     @Test

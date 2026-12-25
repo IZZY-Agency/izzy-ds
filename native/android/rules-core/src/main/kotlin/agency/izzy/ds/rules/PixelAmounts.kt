@@ -44,7 +44,7 @@ internal enum class Position(val insets: Boolean, val pixels: Boolean) {
     INSET(insets = true, pixels = true),
 }
 
-/** A value in pixels that both rules judge, with the name its message uses (positional: the call's name as written). */
+/** A value in pixels that both rules judge, with the name its message uses (positional: the inset's side, else the call's name as written). */
 internal class PixelSite(val value: KtExpression, val label: String, val position: Position)
 
 /**
@@ -68,8 +68,8 @@ internal class PixelAmounts(
             callee.simpleName == DRAW_STROKE && names.isImported(callee, DRAW_STYLE_PACKAGE, DRAW_STROKE) ->
                 listOfNotNull(argument(call, 0, STROKE_WIDTH_PROPERTY)).map { PixelSite(it.first, it.second ?: written, Position.STROKE) }
             callee.simpleName == WINDOW_INSETS && names.isImported(callee, WINDOW_INSETS_PACKAGE, WINDOW_INSETS) ->
-                call.valueArguments.mapNotNull { argument ->
-                    val label = argument.getArgumentName()?.asName?.asString() ?: written
+                call.valueArguments.mapIndexedNotNull { index, argument ->
+                    val label = argument.getArgumentName()?.asName?.asString() ?: INSET_SIDES.getOrNull(index) ?: written
                     argument.getArgumentExpression()?.let { PixelSite(it, label, Position.INSET) }
                 }
             callee.simpleName in STROKE_DRAW_CALLS && isDrawCall(call, callee) ->

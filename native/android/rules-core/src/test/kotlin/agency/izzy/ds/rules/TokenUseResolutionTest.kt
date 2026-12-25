@@ -469,7 +469,7 @@ class TokenUseResolutionTest {
     }
 
     @Test
-    fun `D05 follows a same-file val to its draw style one step, as it follows a val to its token`() {
+    fun `D05 follows the val in scope to its draw style`() {
         // test input: a stroke named once and drawn twice; then names it cannot prove
         val found = flagged(
             """
@@ -508,7 +508,7 @@ class TokenUseResolutionTest {
             """,
         )
 
-        assertEquals(listOf("moving", "made", "again", "twice", "twice"), found)
+        assertEquals(listOf("moving", "made", "again", "twice"), found)
     }
 
     @Test
