@@ -18,8 +18,11 @@ export type ApplyStep =
   // confirmation (applyConfirmation)
   // expect: on a managed block replacing an existing regenerated kit block, the kit text the planner compared it with
   // (draft.kitBlocks): apply re-derives the mark from the disk with it (applyConfirmation, round 8)
-  | (PlanStep & { reverse?: Reversal; confirm?: 'needs-confirmation'; expect?: string })
-  | { kind: 'delete'; path: string; digest: string; description: string }
+  // real (issue #224): set by finalizePlan alone, on a file step whose path runs through a linked folder: the repo-relative
+  // place the path led to when it was planned. Absent when no folder on the path is a link. The plan is stale once the path
+  // leads elsewhere (recorded.ts). `set-platform-config` has none: izzy-ds refuses a linked `.izzy-ds`
+  | (PlanStep & { reverse?: Reversal; confirm?: 'needs-confirmation'; expect?: string; real?: string })
+  | { kind: 'delete'; path: string; digest: string; description: string; real?: string }
   // Issue #207: a kit file that already holds what izzy-ds would write, recorded at another digest. Made by finalizePlan
   // alone, from a `create`: apply records `digest` (what the file holds) and `source` in the manifest, and writes no byte of
   // the file. `was`: the manifest's entry the plan was made against; `real`: the repo-relative place the path led to then

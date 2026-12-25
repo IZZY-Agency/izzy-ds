@@ -2,11 +2,14 @@
 // digest for it, so apply records the file's digest and writes no byte of it. Nothing written means no write guard runs, so
 // what a write would have checked, and the entry the plan was made against, are checked here: by finalizePlan and writePlan,
 // and by applyPlan under its lock, before its transaction starts and right before it saves the manifest.
+//
+// Every file step's place (issue #224) is held and compared here too: a path through a linked folder leads elsewhere once the
+// link is moved, and a copy with the same bytes there passes every other check.
 import { UnsafePathError, readBytesSafe, sha256 } from '../../core/safe-fs.js';
 import { walkRealPath, type RealPath } from '../../check/real-path.js';
 import type { KitManifest } from './manifest.js';
 import { MANIFEST_PATH } from './manifest.js';
-import { KIT_THROUGH_LINK_WHY, kitPathTrusted, realRepoPath } from './ownership.js';
+import { KIT_THROUGH_LINK_WHY, kitPathTrusted, realRepoPath, symlinkOnPath } from './ownership.js';
 import type { ApplyStep, Plan } from './types.js';
 
 export type RecordStep = Extract<ApplyStep, { kind: 'record' }>;
@@ -38,12 +41,55 @@ export async function spelledOnDisk(root: string, p: string): Promise<string | n
   return w !== null && w.kind === 'refused' && w.problem === 'spelling' ? w.at : null;
 }
 
+/** A step that writes or deletes the file at its `path`. A `record` holds its place too, always; a config step never does. */
+export type PlacedStep = Extract<ApplyStep, { path: string }>;
+export const isPlaced = (s: ApplyStep): s is PlacedStep => s.kind !== 'run' && s.kind !== 'set-platform-config';
+
+/** `step` as the plan holds it: with the place its path leads to now when a folder on it is a link, else with none. */
+export async function withPlace(root: string, step: ApplyStep): Promise<ApplyStep> {
+  if (!isPlaced(step) || step.kind === 'record') return step;
+  if (await symlinkOnPath(root, step.path)) return { ...step, real: await realRepoPath(root, step.path) };
+  if (step.real === undefined) return step;
+  const { real: _, ...plain } = step;
+  return plain;
+}
+
+/** Where a step's file is read, written and deleted: its place, so a link moved after the check redirects nothing. */
+export const placeIn = (step: ApplyStep, p: string): string => (isPlaced(step) ? (step.real ?? p) : p);
+
+type Folder = { real: string; linked: boolean } | null; // null: it leads out of the repository
+async function folderNow(root: string, p: string): Promise<Folder> {
+  try {
+    return { real: await realRepoPath(root, p), linked: await symlinkOnPath(root, p) };
+  } catch (e) {
+    if (e instanceof UnsafePathError) return null;
+    throw e;
+  }
+}
+/**
+ * Why `step`'s path no longer leads to the place the plan was made for, or null. A step with no place was planned with no
+ * linked folder on its path (or by a build from before the field), so a link there now is another place. `seen` holds each
+ * folder's answer for one pass over a plan's steps.
+ */
+export async function moved(root: string, step: ApplyStep, seen: Map<string, Folder> = new Map()): Promise<string | null> {
+  if (!isPlaced(step)) return null;
+  const slash = step.path.lastIndexOf('/');
+  const dir = step.path.slice(0, slash + 1);
+  const leaf = step.path.slice(slash + 1);
+  let folder = seen.get(dir);
+  if (folder === undefined) seen.set(dir, (folder = await folderNow(root, `${dir}x`))); // any name: only the folder is resolved
+  if (folder === null) return 'leads out of the repository now';
+  const real = `${folder.real.slice(0, -1)}${leaf}`;
+  if (step.real !== undefined) return real === step.real ? null : `leads to ${real} now, and the plan was made for ${step.real}`;
+  return folder.linked ? `leads to ${real} now, through a linked folder the plan doesn't name` : null;
+}
+
 /**
  * Why `step`'s file can't be recorded as the kit's now, or null: a regular file at its exact name, through no link but an
  * agent folder's, in the very place the plan found it. A link that leads to another copy of the same bytes passes every
  * other check, and equal bytes are all that says the file is the kit's, so the place is part of the plan.
  */
-export async function unrecordable(root: string, step: Pick<RecordStep, 'path' | 'real'>): Promise<string | null> {
+export async function unrecordable(root: string, step: RecordStep): Promise<string | null> {
   const p = step.path;
   const w = await walk(root, p);
   if (w === null) return 'leads out of the repository now';
@@ -53,8 +99,7 @@ export async function unrecordable(root: string, step: Pick<RecordStep, 'path' |
     return w.problem === 'symlink' ? 'is a link now, not the file izzy-ds wrote' : 'is not a regular file now';
   }
   if (!(await kitPathTrusted(root, p))) return `is not the kit's file now: ${KIT_THROUGH_LINK_WHY}`;
-  const real = await realRepoPath(root, p);
-  return real === step.real ? null : `leads to ${real} now, and the plan was made for ${step.real}`;
+  return moved(root, step);
 }
 
 /**

@@ -41,7 +41,7 @@ import { z } from 'zod';
 import { adapters } from '../../adapters/index.js';
 import { loadCompat, type Compat } from '../../core/compat.js';
 import { CONFIG_PATH, ConfigError, parseConfig } from '../../core/config.js';
-import { isRepoPath, mkdirSafe, type FolderIdentity, readBytesSafe, readTextSafe, removeFileSafe, resolveInside, sha256, toRepoPath, writeFileSafe } from '../../core/safe-fs.js';
+import { UnsafePathError, isRepoPath, mkdirSafe, type FolderIdentity, readBytesSafe, readTextSafe, removeFileSafe, resolveInside, sha256, toRepoPath, writeFileSafe } from '../../core/safe-fs.js';
 import { canonicalJson } from '../../check/digest.js';
 import { withHint } from '../../check/hints.js';
 import { jsonValueProblem, prettyJson } from '../json.js';
@@ -78,7 +78,7 @@ import { impeccableRecordAfter } from '../impeccable.js';
 import { assertPlanAllowed, kitPathTrusted, readAgentLinks, type AgentLinks } from './ownership.js';
 import { APPLY_CLAIM_PATH, DIGEST_PATTERN, JOURNAL_PATH, STAGING_ROOT, backupPath, fold, isProjectEditPath, isStatePath, stagingDir, stepPath, tempNameFor } from './paths.js';
 import { walkRealPath } from '../../check/real-path.js';
-import { digestInPlace, expectsEntry, holdsEntry, recordSteps, unrecordable } from './recorded.js';
+import { digestInPlace, expectsEntry, holdsEntry, moved, placeIn, recordSteps, unrecordable } from './recorded.js';
 import { draftedMoved, readPlan } from './plan-file.js';
 import { PlatformPatchError, mergePlatformPatch } from './platform-patch.js';
 import { assertInstallTarget, type ApprovedLockfile } from '../detect.js';
@@ -2066,6 +2066,37 @@ async function evidenceOf(root: string, record: PendingRecord, journal: Journal 
   return cp === null ? untrusted : counted(cp);
 }
 
+// Issue #224: `p` ran through a linked folder when the apply began and leads elsewhere now, and the file in the first place
+// doesn't hold `want`, what it held then: that place, where the path leads now and the digest found. Null when there is
+// nothing to say: the path leads where it led, had no link, the first folder is gone or another one, or its file is as it was.
+async function leftBehind(root: string, record: PendingRecord, p: string, want: string | null | undefined): Promise<{ was: string; now: string; digest: string | null } | null> {
+  const began = record.real !== undefined && Object.hasOwn(record.real, p) ? record.real[p]! : undefined;
+  if (began === undefined || want === undefined) return null;
+  const slash = p.lastIndexOf('/');
+  const leaf = p.slice(slash + 1);
+  if (fold(began.dir) === fold(slash === -1 ? '.' : p.slice(0, slash))) return null;
+  const inDir = (dir: string) => (dir === '.' ? leaf : `${dir}/${leaf}`);
+  try {
+    const now = await placeOf(root, p).catch((e: unknown) => {
+      if (e instanceof UnsafePathError) return null; // out of the repository
+      throw e;
+    });
+    if (now?.dir === began.dir) return null;
+    const was = inDir(began.dir);
+    const first = await placeOf(root, was);
+    if (first.dir !== began.dir || first.dev === null || (began.dev !== null && (first.dev !== began.dev || first.ino !== began.ino))) return null;
+    const digest = digestOf(await readOrNull(root, was));
+    return digest === want ? null : { was, now: now === null ? 'a place outside the repository' : inDir(now.dir), digest };
+  } catch {
+    return null; // it can't be read: decided from the path, as before
+  }
+}
+// The two ways out, each finished by the next --rollback.
+const waysBack = (p: string, was: string, absent: boolean, copy: string | null): string => {
+  const byHand = absent ? `delete ${was} by hand` : copy === null ? `put the text ${was} had before the apply back by hand` : `copy ${copy} over ${was} by hand`;
+  return `point the link back, so that ${p} leads to ${was} again, or ${byHand}`;
+};
+
 // Puts every touched path back as its copy holds it (a null copy: the path didn't exist, so it is removed), then the
 // manifest. Every copy is checked before anything is written. Only paths that differ are written, each on its own, and
 // every path the record has is accounted for (review I-3; round 3, row 6). Each path's outcome is decided first, from its
@@ -2134,6 +2165,19 @@ async function restore(root: string, record: PendingRecord, copies: ReadonlyMap<
     else left.push(`${p}: ${missing}`);
   };
   const put = async (p: string, c: Copy, before: string | null | undefined) => {
+    // issue #224: before the path is read, which would tell of another copy
+    const want = 'missing' in c ? before : digestOf(c.bytes);
+    const behind = await leftBehind(root, record, p, want);
+    if (behind !== null) {
+      const states = ownStates(record, p, ev);
+      const team = states !== undefined && ![...states, ...unverifiedStates(record, p, ev)].includes(behind.digest);
+      const copy = 'missing' in c ? null : copyOf(p, c.bytes);
+      const where = `it now resolves to ${behind.now}, not to ${behind.was}, where it was when the apply began`;
+      // the team's own change in the first place is left as any other is
+      if (team && afterStop) kept.push({ path: p, why: `${where}, and ${behind.was} was changed since`, copy });
+      else left.push(`${p}: ${where}, and izzy-ds changes neither. Either ${waysBack(p, behind.was, want === null, copy)}`);
+      return;
+    }
     if ('missing' in c) return unputtable(p, c.missing, before);
     const data = c.bytes;
     try {
@@ -2168,6 +2212,8 @@ async function restore(root: string, record: PendingRecord, copies: ReadonlyMap<
         for (const [rel, now] of await segmentIds(root, p)) {
           const match = recordedMatch(record, rel, now);
           if (match === 'same' || match === 'proven') continue;
+          // issue #224: a link pointed back at the first place is a new link, and leads where the recorded one led
+          if (match === 'other' && now.link && record.segments?.[rel]?.link === true && place.dir === recorded.dir) continue;
           if (match === 'other') throw new Error(notTheOne(record, rel));
           if (match === 'unplaced') throw new Error(notPlaced(rel));
           // 'unproven' (no birth time, round 8, row 3): the apply writes nothing into a folder before it marks it placed,
@@ -2241,7 +2287,12 @@ async function rollBack(root: string, record: PendingRecord, journal: Journal, e
     else outcome.left.push(`${rel}: ${why}; izzy-ds left it as it is`);
   }
   if (afterStop) outcome.kept.push(...(record.displaced ?? [])); // round 17, row 2: kept and reported, never swept
-  if (outcome.left.length > 0) return outcome;
+  if (outcome.left.length > 0) {
+    if (!afterStop) return outcome;
+    // issue #224: a file the apply changed in a place its path no longer leads to. The one thing a rollback after a stop waits
+    // for, since both ways out are the team's to take, and the next --rollback finishes after either
+    throw new ApplyError(`the rollback is not finished: ${leftMessage(outcome)}`, { stepIndex: null, restored: outcome.restored, ran: [] });
+  }
   return finishCleanUp(root, await markRolledBack(root, record, env, outcome.kept), journal, env, outcome);
 }
 
@@ -2603,6 +2654,7 @@ function expectations(plan: Plan, initial: ReadonlyMap<string, Bytes | null>): (
   });
 }
 
+const PLAN_AGAIN = 'plan the command again';
 const stale = (p: string, why: string) => new PlanError('stale', `the plan is stale: ${p} ${why}; re-run the command that made it`);
 
 // The files the plan touches, as they are now, each still what the plan saw (`base`): otherwise PlanError('stale').
@@ -2887,19 +2939,28 @@ async function writeStep(ctx: Context, step: FileStep, after: Bytes | null, reco
   await assertPlanAllowed(ctx.root, ctx.plan.command, [step], ctx.journal, ctx.links);
   const p = stepPath(step)!;
   if (step.kind === 'record') return record; // nothing to write; the manifest is the commit's
+  // issue #224: right before the write or the delete, the path still leads to the place the plan was made for; and the change
+  // is made in that place, so a link moved after this check redirects nothing
+  await assertInPlace(ctx.root, step, p);
+  const at = placeIn(step, p);
   if (after === null) {
     record = await checkFolders(ctx.root, record, env, p, false);
     // review 1, R08: a file is deleted only by its exact spelling on disk, every existing segment and the leaf (a folding
     // file system would otherwise unlink `skill.md` for `SKILL.md`); links are followed for the spelling only
     const walk = await walkRealPath(ctx.root, p, 'file', { throughLinks: true });
     if (walk.kind === 'refused' && walk.problem === 'spelling') throw new Error(`${p} is spelled ${walk.at} on disk; izzy-ds deletes a file only by its exact name`);
-    await removeFileSafe(ctx.root, p);
+    await removeFileSafe(ctx.root, at);
     return record;
   }
   record = await checkFolders(ctx.root, record, env, p, true);
-  await writeFileSafe(ctx.root, p, after, { temp: tempNameFor(record.id, 'file', p) });
-  await ownLikeFolder(ctx.root, p);
+  await writeFileSafe(ctx.root, at, after, { temp: tempNameFor(record.id, 'file', p) });
+  await ownLikeFolder(ctx.root, at);
   return record;
+}
+
+async function assertInPlace(root: string, step: ApplyStep, p: string): Promise<void> {
+  const why = await moved(root, step);
+  if (why !== null) throw new Error(`${p} ${why}; ${PLAN_AGAIN}`);
 }
 
 async function context(root: string, plan: Plan, journal: Journal, opts?: Partial<ApplyOptions>): Promise<Context> {
@@ -3672,24 +3733,26 @@ function entryRefusal(plan: Plan, manifest: KitManifest, saved: boolean): Refusa
   const step = recordSteps(plan).find((s) => !expectsEntry(manifest, s) && !(saved && holdsEntry(manifest, s)));
   return step === undefined ? null : { path: MANIFEST_PATH, why: `no longer holds the entry of ${step.path} that the plan was made against` };
 }
-// The path is still the kit's own regular file, at its exact name and in the place the plan found it (unrecordable).
+// Every file step's path still leads to the place the plan was made for (issue #224: `moved`); a `record` step's is besides
+// still the kit's own regular file, at its exact name (unrecordable).
 async function targetRefusal(root: string, plan: Plan): Promise<Refusal | null> {
-  for (const step of recordSteps(plan)) {
-    const why = await unrecordable(root, step);
-    if (why !== null) return { path: step.path, why };
+  const seen = new Map();
+  for (const step of plan.steps) {
+    const why = step.kind === 'record' ? await unrecordable(root, step) : await moved(root, step, seen);
+    if (why !== null) return { path: stepPath(step)!, why };
   }
   return null;
 }
 // Both before the manifest is saved and before the journal names the plan applied: the place, and the very bytes whose digest
 // the manifest gets, whatever a run step was allowed to change. The bytes are read in that place, and the path is asked again
 // after it: a link moved during the read leads elsewhere then.
-async function assertRecordsHold(root: string, plan: Plan): Promise<void> {
+async function assertTargetsHold(root: string, plan: Plan): Promise<void> {
   const inPlace = async () => {
     const refusal = await targetRefusal(root, plan);
-    if (refusal !== null) throw new Error(`${refusal.path} ${refusal.why}`);
+    if (refusal !== null) throw new Error(`${refusal.path} ${refusal.why}; ${PLAN_AGAIN}`);
   };
   await inPlace();
-  for (const p of await changedRecords(root, plan)) throw new Error(`${p} changed while izzy-ds was applying the plan; plan the command again`);
+  for (const p of await changedRecords(root, plan)) throw new Error(`${p} changed while izzy-ds was applying the plan; ${PLAN_AGAIN}`);
   await inPlace();
 }
 // The `record` steps' files that no longer hold the bytes to record, each in its place (one that can't be read doesn't).
@@ -3885,8 +3948,8 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
     checkpoint = await doneSteps(root, plan, journal.pending!, env);
     await assertResumable(root, plan, expected, checkpoint, record);
     // issue #207: before a pending step runs, since its command could write through a link that leads elsewhere now
-    const moved = await targetRefusal(root, plan);
-    if (moved !== null) throw new PlanError('stale', `${moved.path} ${moved.why}; run ${cli()} apply --rollback, then plan again`);
+    const refusal = await targetRefusal(root, plan);
+    if (refusal !== null) throw new PlanError('stale', `${refusal.path} ${refusal.why}; run ${cli()} apply --rollback, then plan again`);
   }
 
   // 4. the transaction
@@ -3957,7 +4020,8 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
         ctx.links = await readAgentLinks(root, { packageDir: plan.packageDir }); // a command may have made a link
       } else {
         const e = expected[i]!;
-        const now = digestOf(await readOrNull(root, e.path));
+        await assertInPlace(root, step, e.path); // before the read: another copy may hold the step's result already
+        const now = digestOf(await readOrNull(root, placeIn(step, e.path)));
         if (now !== digestOf(e.after)) {
           // a file step whose target already holds its result is done (a run killed before its journal save)
           if (now !== digestOf(e.before)) throw new Error(`${e.path} changed while izzy-ds was applying the plan`);
@@ -3987,7 +4051,7 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
     // issue #207: again right before the manifest is saved, on a resumed apply too, whose record step is done already
     const refusal = entryRefusal(plan, before, true);
     if (refusal !== null) throw new Error(`${refusal.path} ${refusal.why}`);
-    await assertRecordsHold(root, plan);
+    await assertTargetsHold(root, plan);
     // Codex IMP-1: what each install step left, as recorded when it succeeded; a record begun by a build before that
     // (no observation, an install step in the plan) reads the disk now, as it did
     const installs = plan.steps.some((st) => st.kind === 'run' && impeccableInstall(st.command));
@@ -4013,7 +4077,7 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
     const removing = plan.command === 'remove' ? { manifest: await stateDigest(root, MANIFEST_PATH), journal: sha256(journalText(next)) } : undefined;
     record = await markCompleted(root, record, env, entry, removing); // Codex A2-5: the per-user evidence first, then the journal
     await assertReadsHold(root, plan); // S4-5: and again at the commit boundary, right before the journal names it applied
-    await assertRecordsHold(root, plan); // issue #207: a refusal here takes the saved manifest back
+    await assertTargetsHold(root, plan); // issue #207: a refusal here takes the saved manifest back
     await writeJournal(root, next, record.id);
     journal = next;
   } catch (err) {

@@ -414,7 +414,7 @@ export async function realRepoPath(root: string, p: string): Promise<string> {
 }
 
 // True when a directory on `p`'s path (not its leaf) is a symlink.
-async function symlinkOnPath(root: string, p: string): Promise<boolean> {
+export async function symlinkOnPath(root: string, p: string): Promise<boolean> {
   let dir = await resolveInside(root, '.');
   for (const segment of p.split('/').slice(0, -1)) {
     dir = path.join(dir, segment);

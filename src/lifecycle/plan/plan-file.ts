@@ -11,7 +11,7 @@ import { DIGEST_PATTERN, JOURNAL_PATH, isDirectoryRead, isKitAuthoredPath, isPro
 import { PLAN_DIFF_PATH, PLAN_PATH, PlanError, type Plan } from './types.js';
 import { codeOf, isMissing } from '../errno.js';
 import { MANIFEST_PATH, loadManifest } from './manifest.js';
-import { expectsEntry, recordSteps } from './recorded.js';
+import { expectsEntry, isPlaced, moved, recordSteps } from './recorded.js';
 
 export function planDigest(plan: Omit<Plan, 'digest'>): string {
   const { digest: _ignored, ...rest } = plan as Plan; // a stale digest field never feeds the digest
@@ -22,6 +22,8 @@ const repoPath = z.string().refine(isRepoPath, { message: 'must be a repo-relati
 // every path a step names is a project-edit path; a kit create's is also kit-authored (Task 2's paths.ts)
 const stepPath = z.string().refine(isProjectEditPath, { message: 'must be a repo-relative path izzy-ds may edit (no aliasing name)' });
 const sha256Digest = z.string().regex(DIGEST_PATTERN, { message: 'must be sha256:<64 lowercase hex characters>' });
+// issue #224: where a path through a linked folder led when it was planned (recorded.ts compares it with where it leads now)
+const place = z.string().refine(isRepoPath, { message: 'must be a repo-relative POSIX path' });
 const platform = z.enum(['web', 'ios', 'android']);
 const globList = z.array(z.string());
 
@@ -40,6 +42,7 @@ const step = z.discriminatedUnion('kind', [
     owner: z.enum(['project', 'generated', 'kit']),
     source: z.string().optional(),
     reverse: reversal.optional(),
+    real: place.optional(),
   }).superRefine((st, ctx) => {
     if (st.owner === 'kit' && !isKitAuthoredPath(st.path)) ctx.addIssue({ code: 'custom', path: ['path'], message: 'a kit file needs a kit-authored path' });
   }),
@@ -50,6 +53,7 @@ const step = z.discriminatedUnion('kind', [
     after: z.string(),
     description: z.string(),
     reverse: reversal.optional(),
+    real: place.optional(),
   }),
   z
     .strictObject({
@@ -60,6 +64,7 @@ const step = z.discriminatedUnion('kind', [
       reverse: reversal.optional(),
       confirm: z.literal('needs-confirmation').optional(),
       expect: z.string().optional(),
+      real: place.optional(),
     })
     .superRefine((st, ctx) => {
       const problem = blockTextProblem(st.block, st.path);
@@ -79,7 +84,7 @@ const step = z.discriminatedUnion('kind', [
     }),
     reverse: reversal.optional(),
   }),
-  z.strictObject({ kind: z.literal('delete'), path: stepPath, digest: z.string(), description: z.string() }),
+  z.strictObject({ kind: z.literal('delete'), path: stepPath, digest: z.string(), description: z.string(), real: place.optional() }),
   // issue #207: the digest a kit file holds, to be recorded, and the manifest's entry the plan was made against
   z.strictObject({
     kind: z.literal('record'),
@@ -242,6 +247,12 @@ async function assertStillPlannable(root: string, plan: Plan, from: PrintedFrom)
       if (isDirectoryRead(e)) now = 'a folder';
     }
     if (now !== digest) throw new PlanError('stale', `${escapeControls(p)} changed while it was planned; ${await planAgain(root, plan, from)}`);
+  }
+  // issue #224: the place of each path that runs through a linked folder
+  const seen = new Map();
+  for (const step of plan.steps.filter(isPlaced)) {
+    const why = await moved(root, step, seen);
+    if (why !== null) throw new PlanError('stale', `${escapeControls(step.path)} ${escapeControls(why)}; ${await planAgain(root, plan, from)}`);
   }
   // review 1, R02: the journal and the manifest a remove was drafted from
   for (const p of await draftedMoved(root, plan)) {
