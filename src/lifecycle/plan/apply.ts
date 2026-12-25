@@ -7,9 +7,9 @@
 //
 // After a stop, `izzy-ds apply --rollback` finishes in one run (round 10, row 1): what it can't safely undo is kept,
 // listed with its reason and its copy from before the apply, and never touched. The one exception (issue #224): a file the
-// apply changed through a linked folder that leads elsewhere now, which waits for the team (leftBehind, waysBack). Round 11: a resume needs every staged
-// copy (resumeCopies); a rollback records its kept list per user before it clears the journal, and a stop anywhere in its
-// clean-up is finished by the next --rollback (finishCleanUp); and before any write, everything a run will write to or
+// apply changed through a linked folder that leads elsewhere now, which waits for the team (leftBehind, waysBack).
+// Round 11: a resume needs every staged copy (resumeCopies); a rollback records its kept list per user before it clears the
+// journal, and a stop anywhere in its clean-up is finished by the next --rollback (finishCleanUp); and before any write, everything a run will write to or
 // remove must be the user's own (assertOwnState). Round 12: a rollback never refuses over a copy (rollbackCopies); a
 // transaction belongs to the uid that began it, root never starts work in a repo another uid owns, and what root writes
 // for its own transaction gets the owner of the folder that holds it (assertMayRun, ownLikeFolder). Round 15: one decision
@@ -2099,8 +2099,8 @@ async function leftBehind(root: string, record: PendingRecord, p: string, want: 
 }
 // The two ways out, each finished by the next --rollback.
 const waysBack = (p: string, was: string, absent: boolean, copy: string | null): string => {
-  const byHand = absent ? `delete ${was} by hand` : copy === null ? `put the text ${was} had before the apply back by hand` : `copy ${copy} over ${was} by hand`;
-  return `point the link back, so that ${p} leads to ${was} again, or ${byHand}`;
+  const inPlace = absent ? `delete ${was}` : copy === null ? `give ${was} the text it had before the apply` : `copy ${copy} over ${was}`;
+  return `point the link back, so that ${p} leads to ${was} again, or ${inPlace}`;
 };
 
 // Puts every touched path back as its copy holds it (a null copy: the path didn't exist, so it is removed), then the
@@ -3746,7 +3746,7 @@ function entryRefusal(plan: Plan, manifest: KitManifest, saved: boolean): Refusa
 }
 // Every file step's path still leads to the place the plan was made for (issue #224: `moved`); a `record` step's is besides
 // still the kit's own regular file, at its exact name (unrecordable).
-async function targetRefusal(root: string, plan: Plan): Promise<Refusal | null> {
+async function targetRefusal(root: string, plan: Pick<Plan, 'steps'>): Promise<Refusal | null> {
   const seen = new Map();
   for (const step of plan.steps) {
     const why = step.kind === 'record' ? await unrecordable(root, step) : await moved(root, step, seen);
@@ -3937,9 +3937,12 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
   const firstRun = plan.steps.find((st) => st.kind === 'run');
   if (firstRun?.kind === 'run') ctx.top = await assertNoCommittedNodeModules(root, firstRun.command);
   if (record === null) {
-    const refusal = entryRefusal(plan, await loadManifest(root), false) ?? (await targetRefusal(root, plan));
+    const refusal = entryRefusal(plan, await loadManifest(root), false) ?? (await targetRefusal(root, { steps: recordSteps(plan) }));
     if (refusal !== null) throw stale(refusal.path, refusal.why);
+    // a link that leads where izzy-ds may write nothing is refused as that, before it is called another place
     await assertPlanAllowed(root, plan.command, plan.steps, journal, ctx.links);
+    const elsewhere = await targetRefusal(root, plan);
+    if (elsewhere !== null) throw stale(elsewhere.path, elsewhere.why);
   }
   await assertStagingReal(root, plan.digest);
 

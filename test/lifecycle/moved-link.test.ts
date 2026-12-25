@@ -158,7 +158,7 @@ describe.each(CASES)('$name through a link that is moved', ({ link, file, before
     const refused = await caught(rollbackPending(f.root, f.env));
     namesBoth(refused);
     expect((refused as Error).message).toContain(`point the link back, so that ${target} leads to ${a} again`);
-    expect((refused as Error).message).toContain(before === null ? `delete ${a} by hand` : `copy ${backupPath(p.digest, target)} over ${a} by hand`);
+    expect((refused as Error).message).toContain(before === null ? `or delete ${a}` : `or copy ${backupPath(p.digest, target)} over ${a}`);
     expect([read(a), read(b)]).toEqual([after, before]);
   });
 
