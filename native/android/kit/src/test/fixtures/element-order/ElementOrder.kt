@@ -37,7 +37,8 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.zIndex
 
 // every target is too small, and stays so ([TooSmall]), as the framework gives no result for one that is large enough
-// and each has a [width] of its own, which the framework's message says: what shows which one it is, whatever it is called
+// and each has a [width] of its own, which the framework's message says: what shows which one it is, whatever it is called.
+// Below 32: at the edge of the screen that is wide enough, and the message is then of the height alone
 private fun Modifier.target(tag: String, width: Int) = testTag(tag).unnamed(width)
 
 private fun Modifier.unnamed(width: Int) = size(width.dp, 30.dp).clickable(role = Role.Button) {}
@@ -79,10 +80,10 @@ private fun Screen() = Column {
         LazyColumn(Modifier.testTag("list").height(100.dp)) { items(List(20) { it }) { Box(Modifier.target("item", 20 + it)) } }
         Untagged("text")
     }
-    Box(Modifier.unnamed(40))
-    Box(Modifier.target("no resource", 41))
-    Box(Modifier.target("no resource", 42))
-    Box(Modifier.unnamed(43))
+    Box(Modifier.unnamed(6))
+    Box(Modifier.target("no resource", 7))
+    Box(Modifier.target("no resource", 8))
+    Box(Modifier.unnamed(9))
 }
 
 /** Without the 48 dp Compose gives a smaller target where there is room. */
@@ -129,10 +130,10 @@ val ELEMENT_ORDER = listOf(
     "1 item at 2, item of 4, 21 wide",
     "1 item at 3, item of 4, 22 wide",
     "1 item at 4, item of 4, 23 wide",
-    "1 class:android.widget.Button at null, no name, 40 wide",
-    "1 class:android.widget.Button at null, no resource of 2, 41 wide",
-    "1 class:android.widget.Button at null, no resource of 2, 42 wide",
-    "1 class:android.widget.Button at null, no name, 43 wide",
+    "1 class:android.widget.Button at null, no name, 6 wide",
+    "1 class:android.widget.Button at null, no resource of 2, 7 wide",
+    "1 class:android.widget.Button at null, no resource of 2, 8 wide",
+    "1 class:android.widget.Button at null, no name, 9 wide",
     "2 row at 1, row of 4, 14 wide",
     "2 in the dialog at 1, in the dialog of 1, 15 wide",
 )
