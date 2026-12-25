@@ -18,6 +18,7 @@ import java.util.Locale
  * the element's text on a result of the text contrast check alone, `null` when it has none: izzy-ds looks for it among the
  * texts the kit measured ([TextContrast.elements]). [elementTextCount] is how many elements of the windows ATF judged say
  * that text, counted when it has judged them all ([ElementNames.settled]); `null` when it could not read every window.
+ * [elementTextDigest] tells the texts apart that are written cut ([digestOfCut]).
  * The id is what tells a `NOT_RUN` that only says "does not apply to this element" from one that says "could not be
  * done"; izzy-ds's judge reads it (`src/adapters/android/atf-not-run.ts`), and reads [elementOrAncestorNotEnabled] to
  * leave text contrast unjudged on an inactive control, and [elementAgainstScrollableEdge] with [elementFullSize] to judge a
