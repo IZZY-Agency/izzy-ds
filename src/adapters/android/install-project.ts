@@ -424,6 +424,8 @@ function atLeast(a: readonly [number, number, number, boolean] | readonly [numbe
 }
 
 export const AGP_MIN = '9.2.0';
+/** The oldest Compose the kit's test sources compile against, and the first Compose BOM that has it (compose-min.ts). */
+export const COMPOSE_MIN = { uiTest: '1.11.0', bom: '2026.04.01' } as const;
 
 /** What can reach the module's plugin classpath, for the version checks (M07): nothing else in the build is checked. */
 export interface Reach {

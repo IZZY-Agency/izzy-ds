@@ -439,3 +439,42 @@ export function statementsOf(tokens: readonly Token[], block: Pick<Block, 'open'
   if (first >= 0) out.push([first, last]);
   return out;
 }
+
+// The arguments of a call, split at its own commas.
+function argumentsOf(tokens: Token[]): Token[][] {
+  const out: Token[][] = [];
+  let at: Token[] = [];
+  for (const t of tokens) {
+    if (t.text === ',' && t.kind === 'punct' && t.depth === tokens[0]!.depth) {
+      out.push(at);
+      at = [];
+    } else at.push(t);
+  }
+  return [...out, at].filter((x) => x.length > 0);
+}
+
+/** One statement of a build file's top-level dependencies block: the configuration and its arguments, `add("x", …)` as `x(…)`. */
+export interface Declaration {
+  on: string;
+  args: Token[][];
+  line: number;
+  tokens: Token[]; // the whole statement
+}
+export function declarationsIn(tokens: Token[]): Declaration[] {
+  const out: Declaration[] = [];
+  for (const block of blocksNamed(tokens, 'dependencies').filter((b) => b.topLevel)) {
+    for (const [a, b] of statementsOf(tokens, block)) {
+      const head = tokens[a]!;
+      const inParens = tokens[a + 1]?.text === '(';
+      const end = inParens ? closeOf(tokens, a + 1) : b + 1;
+      let args = argumentsOf(tokens.slice(inParens ? a + 2 : a + 1, end));
+      let on = head.kind === 'string' ? head.value : head.text;
+      if (on === 'add' && args[0]?.length === 1 && args[0][0]!.kind === 'string') {
+        on = args[0][0]!.value;
+        args = args.slice(1);
+      }
+      if (typeof on === 'string') out.push({ on, args, line: head.line, tokens: tokens.slice(a, b + 1) });
+    }
+  }
+  return out;
+}

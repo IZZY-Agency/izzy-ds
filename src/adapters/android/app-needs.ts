@@ -4,17 +4,19 @@
 //     matrix has right-to-left configurations (buildRenderMatrix's own pseudo-locale rows, whatever the locales are).
 //   - Material 3 (issue #161). Every build writes DsMaterialTheme.kt, which imports it, and the kit's plugin compiles that
 //     file into every variant.
+//   - A Compose the kit's test sources compile against (issue #211): compose-min.ts.
 // These files can't show what a Gradle build resolves. So a `problem` is only what they decide by themselves: a manifest
 // that says "false" and nothing read that says otherwise. All else is an `info` that names what was read and what it says.
 import { XMLValidator } from 'fast-xml-parser';
 import type { SetupNote } from '../../core/adapter.js';
 import { ConfigError, type Config } from '../../core/config.js';
 import { androidOptionsFrom } from './options.js';
+import { COMPOSE_NEED, composeNote } from './compose-min.js';
 import { accessorOf, moduleOf, parseCatalog, versionOf, type Catalog, type CatalogEntry } from './install-catalog.js';
 import { composeBoms, coordsOf } from './install-gradle.js';
 import { AndroidInstallError, ProjectFiles, refuseLinks } from './install-io.js';
 import { KIT_ID, KNOWN_PLUGIN, libsUnreadable, scanTokens, SETTINGS_NAMES, settingsMembership, type CatalogRef } from './install-project.js';
-import { blocksNamed, closeOf, dialectOf, GradleScriptError, lexGradle, mentions, statementsOf, type Token } from './gradle-script.js';
+import { declarationsIn, dialectOf, GradleScriptError, lexGradle, mentions, type Token } from './gradle-script.js';
 import { isRepoPath } from '../../core/safe-fs.js';
 import { ANDROID_NS, lineOf, nsAttr, scopeOf, TOOLS_NS } from './manifest-xml.js';
 import { childrenOf, RES_PARSER, startOf, tagOf, type XmlNode } from './res-xml.js';
@@ -253,19 +255,6 @@ function hasM3(x: Token[], libs: Catalog | null): Has {
   return coordsOf(x, libs)?.module === M3 ? 'library' : null;
 }
 
-// The arguments of a call, split at its own commas.
-function argumentsOf(tokens: Token[]): Token[][] {
-  const out: Token[][] = [];
-  let at: Token[] = [];
-  for (const t of tokens) {
-    if (t.text === ',' && t.kind === 'punct' && t.depth === tokens[0]!.depth) {
-      out.push(at);
-      at = [];
-    } else at.push(t);
-  }
-  return [...out, at].filter((x) => x.length > 0);
-}
-
 // `group = "g", name = "n"` (Kotlin) or `group: 'g', name: 'n'` (Groovy), with nothing but a version beside them.
 function hasM3ByName(args: Token[][]): Has {
   const key = (x: Token[]) => (x[0]?.kind === 'ident' && (x[1]?.text === '=' || x[1]?.text === ':') ? x[0].text : null);
@@ -275,27 +264,16 @@ function hasM3ByName(args: Token[][]): Has {
 }
 
 /** Where the module's own dependencies block names Material 3: on implementation or api, or elsewhere, in words. */
-function m3In({ moduleTokens: tokens, libs }: AppModule): { direct: boolean; elsewhere: string[] } {
+function m3In({ moduleTokens, libs }: AppModule): { direct: boolean; elsewhere: string[] } {
   let direct = false;
   const elsewhere: string[] = [];
-  for (const block of blocksNamed(tokens, 'dependencies').filter((b) => b.topLevel)) {
-    for (const [a, b] of statementsOf(tokens, block)) {
-      const head = tokens[a]!;
-      const inParens = tokens[a + 1]?.text === '(';
-      const end = inParens ? closeOf(tokens, a + 1) : b + 1;
-      let args = argumentsOf(tokens.slice(inParens ? a + 2 : a + 1, end));
-      let on = head.kind === 'string' ? head.value : head.text;
-      if (on === 'add' && args[0]?.length === 1 && args[0][0]!.kind === 'string') {
-        on = args[0][0]!.value;
-        args = args.slice(1);
-      }
-      if (typeof on !== 'string' || TESTS.test(on)) continue;
-      const found = [hasM3ByName(args), ...args.map((x) => hasM3(x, libs?.catalog ?? null))].filter((h) => h !== null);
-      if (found.length === 0) continue;
-      if (!found.includes('library') || tokens.slice(a, b + 1).some((t, i) => isIdent(t, 'artifact') && tokens[a + i + 1]?.text === '{')) elsewhere.push(`line ${head.line} asks for one artifact of it, which may not be the library`);
-      else if (on === 'implementation' || on === 'api') direct = true;
-      else elsewhere.push(`it is on ${on} (line ${head.line})`);
-    }
+  for (const { on, args, line, tokens } of declarationsIn(moduleTokens)) {
+    if (TESTS.test(on)) continue;
+    const found = [hasM3ByName(args), ...args.map((x) => hasM3(x, libs?.catalog ?? null))].filter((h) => h !== null);
+    if (found.length === 0) continue;
+    if (!found.includes('library') || tokens.some((t, i) => isIdent(t, 'artifact') && tokens[i + 1]?.text === '{')) elsewhere.push(`line ${line} asks for one artifact of it, which may not be the library`);
+    else if (on === 'implementation' || on === 'api') direct = true;
+    else elsewhere.push(`it is on ${on} (line ${line})`);
   }
   return { direct, elsewhere };
 }
@@ -331,12 +309,13 @@ export function material3Note(app: AppModule): SetupNote | null {
 
 // ---------------------------------------------------------------------------------------------------------------------
 
-/** Both notes, in the order they are printed. One that can't be made says so: it costs neither the other nor an install. */
+/** The notes, in the order they are printed. One that can't be made says so: it costs neither another nor an install. */
 export async function appNeeds(files: ProjectFiles, app: AppModule): Promise<SetupNote[]> {
   const out: SetupNote[] = [];
   for (const [what, make] of [
     [`mirrors its layout right to left (android:${ATTR})`, () => rtlNote(files, app)],
     [`has Material 3 (${M3})`, () => material3Note(app)],
+    [`has the Compose the kit needs (${COMPOSE_NEED})`, () => composeNote(app)],
   ] as const) {
     try {
       const note = await make();
@@ -406,7 +385,7 @@ async function moduleOfConfig(files: ProjectFiles, options: { gradleRoot: string
   return { module, gradleRoot, moduleDir, moduleFile: build.file, moduleText: build.text, moduleTokens, variant, libs, libsUnread, wired };
 }
 
-/** The adapter's setupNotes: both notes on the module the config names. Reads files only. */
+/** The adapter's setupNotes: the notes on the module the config names. Reads files only. */
 export async function androidSetupNotes(root: string, config: Config): Promise<SetupNote[]> {
   let options;
   try {
@@ -418,5 +397,5 @@ export async function androidSetupNotes(root: string, config: Config): Promise<S
   const files = new ProjectFiles(root, new Map());
   const app = await moduleOfConfig(files, options);
   if (typeof app !== 'string') return appNeeds(files, app);
-  return [info(`could not tell whether ${options.module} mirrors its layout right to left (android:${ATTR}) or has Material 3 (${M3}): ${app}.`)];
+  return [info(`could not tell whether ${options.module} mirrors its layout right to left (android:${ATTR}), has Material 3 (${M3}) or has the Compose the kit needs (${COMPOSE_NEED}): ${app}.`)];
 }

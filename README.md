@@ -31,6 +31,8 @@ claude plugin install izzy-ds@izzy-ds
 
 Node ≥ 22.20 on macOS, Linux or Windows. npm, pnpm or Yarn, with Yarn Berry on `nodeLinker: node-modules` or `pnpm`. pnpm and Yarn need an exact `packageManager` field. Bun isn't supported in 0.1.
 
+An Android app needs the Android Gradle plugin 9.2.0 or a later 9.x, and Compose UI 1.11.0 or later, which is Compose BOM 2026.04.01 or later.
+
 ## Licensing
 
 izzy-ds's code is MIT. The IZZY example's brand assets and copy are © IZZY Agency and outside MIT: see [examples/izzy/BRAND-LICENSE.md](examples/izzy/BRAND-LICENSE.md).
