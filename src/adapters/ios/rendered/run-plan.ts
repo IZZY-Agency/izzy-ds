@@ -53,6 +53,29 @@ export const runPlanSchema: ZodType<RunPlan> = z.strictObject({
   })),
 });
 
+/**
+ * Why the fields that prove which element an issue is on can't all be true, or undefined. They are read as a set (review 1
+ * of #219): each can be of its type in a report where together they would let an exception cover another element. What a
+ * kit copy writes: all four for an audit's issue (AuditRecorder.swift), of which one older than #208 has the first two and
+ * one older than #206 none; a number alone for any other issue, none in an older copy; nothing for a snapshot's.
+ */
+function proofProblem({ rule, element, identifier, identifierCount: count, lookalikeCount: lookalikes, elementNumber: number }: Issue): string | undefined {
+  const given = [identifier, count, lookalikes, number].filter((v) => v !== undefined).length;
+  if (given === 0) return undefined;
+  if (rule.startsWith('ios/snapshot-')) return 'a snapshot has none';
+  if (!rule.startsWith('ios/a11y-')) return given === 1 && number !== undefined && number > 0 ? undefined : 'only an audit\'s issue has more than an elementNumber, from 1 on';
+  if (identifier === undefined || count === undefined || given === 3) return 'an audit\'s issue has identifier, identifierCount, lookalikeCount and elementNumber';
+  if (identifier === '') {
+    if (count !== 0 || (lookalikes ?? 0) !== 0) return 'nothing is counted for an element without an identifier';
+    if (element === '') return (number ?? 0) === 0 ? undefined : 'an element that could not be read has no number';
+    return /^[A-Za-z0-9-]+:/.test(element) ? undefined : 'an element without an identifier is named by its type and label';
+  }
+  if (element !== identifier) return 'an element with an identifier is named by it';
+  if (count !== 1 || lookalikes === undefined) return undefined;
+  // both trees show it, so it has a number; and nothing else prints as it unless a look-alike does
+  return lookalikes === 0 ? (number === 1 ? undefined : 'the only element of its name is number 1') : number! > 0 ? undefined : 'an element that both trees show has a number';
+}
+
 export const runReportSchema: ZodType<RunReport> = z.strictObject({
   version: z.literal(1),
   units: z.array(z.strictObject({
@@ -63,6 +86,9 @@ export const runReportSchema: ZodType<RunReport> = z.strictObject({
     issues: z.array(z.strictObject({
       rule: z.string(), message: z.string(), element: z.string(), identifier: z.string().optional(), identifierCount: z.number().int().min(0).optional(),
       lookalikeCount: z.number().int().min(0).optional(), elementNumber: z.number().int().min(0).optional(),
+    }).superRefine((i, ctx) => {
+      const problem = proofProblem(i);
+      if (problem !== undefined) ctx.addIssue({ code: 'custom', message: `what it says of its element is contradictory: ${problem}` });
     })),
     snapshot: z.enum(['compared', 'recorded', 'skipped']),
     // Absent from a kit copy installed before the two were added, which nothing stops from running: it launched a unit once.

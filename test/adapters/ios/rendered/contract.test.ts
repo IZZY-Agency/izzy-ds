@@ -63,6 +63,58 @@ describe('the run plan and report contract', () => {
     }
   });
 
+  // review 1 of #219, finding 7: the four fields that prove which element an issue is on are read as a set. Every line is a
+  // test input; the allowed ones are what a kit copy can write (auditIssue, targetSizeIssues, fontIssues, the snapshot step)
+  it('an issue whose proof fields contradict each other is no report of this version', () => {
+    const AUDIT = 'ios/a11y-contrast', SIZE = 'ios/target-size', SNAP = 'ios/snapshot-mismatch';
+    const proof = (identifier?: string, identifierCount?: number, lookalikeCount?: number, elementNumber?: number) => ({ identifier, identifierCount, lookalikeCount, elementNumber });
+    const parses = (rule: string, element: string, fields: ReturnType<typeof proof>) => runReportSchema.safeParse({
+      version: 1, units: [{ id: 'x', status: 'ran', audits: [], issues: [{ rule, message: 'm', element, ...Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== undefined)) }], snapshot: 'skipped' }],
+    });
+    const allowed: [string, string, string, ReturnType<typeof proof>][] = [
+      ['an identifier proven its own', AUDIT, 'checkout', proof('checkout', 1, 0, 1)],
+      ['one that an element without one is printed as, after it', AUDIT, 'button:Open', proof('button:Open', 1, 1, 1)],
+      ['the same, before it', AUDIT, 'button:Open', proof('button:Open', 1, 1, 2)],
+      ['a shared one', AUDIT, 'row', proof('row', 3, 0, 2)],
+      ['a shared one, its element not told from another', AUDIT, 'row', proof('row', 2, 0, 0)],
+      ['an element that a tree does not show', AUDIT, 'gone', proof('gone', 0, 0, 0)],
+      ['an element that only the later tree shows', AUDIT, 'new', proof('new', 0, 0, 1)],
+      ['an element without an identifier', AUDIT, 'button:Open', proof('', 0, 0, 2)],
+      ['one without a label either, not placed', AUDIT, 'type-99:', proof('', 0, 0, 0)],
+      ['an element that could not be read', AUDIT, '', proof('', 0, 0, 0)],
+      ['a target size', SIZE, 'button:', proof(undefined, undefined, undefined, 2)],
+      ['a snapshot', SNAP, 'snapshot', proof()],
+      ['a copy before #208: an audit', AUDIT, 'checkout', proof('checkout', 1)],
+      ['a copy before #208: an audit of an element without an identifier', AUDIT, 'button:Open', proof('', 0)],
+      ['a copy before #206, or a target size before #208', AUDIT, 'button:Open', proof()],
+      ['a target size of a copy before #208', SIZE, 'button:', proof()],
+    ];
+    for (const [why, rule, element, fields] of allowed) expect(parses(rule, element, fields).success, why).toBe(true);
+    const refused: [string, string, string, ReturnType<typeof proof>][] = [
+      ['the review\'s input: a proven identifier that is not the element\'s name', AUDIT, 'button:Open', proof('checkout', 1, 0)],
+      ['the same with a number', AUDIT, 'button:Open', proof('checkout', 1, 0, 1)],
+      ['the same from a copy before #208', AUDIT, 'button:Open', proof('checkout', 1)],
+      ['a proven identifier with no number', AUDIT, 'checkout', proof('checkout', 1, 0)],
+      ['a proven identifier whose element is not placed', AUDIT, 'checkout', proof('checkout', 1, 0, 0)],
+      ['a proven identifier on a second element of its name', AUDIT, 'checkout', proof('checkout', 1, 0, 2)],
+      ['a count without an identifier', AUDIT, 'button:Open', proof('', 1, 0, 1)],
+      ['a look-alike without an identifier', AUDIT, 'button:Open', proof('', 0, 1, 1)],
+      ['a name that is an identifier, reported as none', AUDIT, 'checkout', proof('', 0, 0, 1)],
+      ['an identifier on an element without a name', AUDIT, '', proof('checkout', 1, 0, 1)],
+      ['a number on an element without a name', AUDIT, '', proof('', 0, 0, 1)],
+      ['an identifier and no count', AUDIT, 'checkout', proof('checkout', undefined, 0, 1)],
+      ['a number alone on an audit', AUDIT, 'checkout', proof(undefined, undefined, undefined, 1)],
+      ['an identifier on a target size', SIZE, 'checkout', proof('checkout', 1, 0, 1)],
+      ['a target size that is not placed', SIZE, 'button:', proof(undefined, undefined, undefined, 0)],
+      ['a number on a snapshot', SNAP, 'snapshot', proof(undefined, undefined, undefined, 1)],
+    ];
+    for (const [why, rule, element, fields] of refused) {
+      const r = parses(rule, element, fields);
+      expect(r.success, why).toBe(false);
+      expect(r.error!.issues[0]!.path, why).toEqual(['units', 0, 'issues', 0]);
+    }
+  });
+
   it('runReportSchema is strict: an unknown key, a wrong status, a missing audits list, a launch count or notes of a wrong type does not parse', () => {
     const good = { version: 1, units: [{ id: 'x', status: 'ran', audits: [], issues: [], snapshot: 'skipped', launches: 1, notes: ['test input'] }] };
     expect(runReportSchema.safeParse(good).success).toBe(true);
