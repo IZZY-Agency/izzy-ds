@@ -138,7 +138,8 @@ export async function planWire(root: string, command: 'init' | 'adopt', opts: Wi
     [blockKey('.gitignore', STATE_IGNORE_MARKER)]: gitignoreBlock(),
   };
   // A re-run on a wired repository: the impeccable install is left out once every chosen agent has its skill, and the
-  // package manager's install once every file step dropped and izzy-ds is installed at this version. finalizePlan asks
+  // package manager's install once every step that writes a file dropped (a `record` writes none: issue #207) and izzy-ds
+  // is installed at this version. finalizePlan asks
   // this skip before it checks, bases and digests the steps, so plan.json holds the steps its digest covers.
   // The impeccable install is done when every chosen agent's skill on disk is the bundle the manifest recorded for it
   // (owner ruling 2026-11-27): a skill nobody recorded, or one that changed since, is installed again, which records it.
@@ -152,7 +153,7 @@ export async function planWire(root: string, command: 'init' | 'adopt', opts: Wi
   // cliCommand names the local CLI only when its launcher runs (launcherRuns): a partial install isn't installed
   const installed = cliPrefix === localCli(packageDir);
   const skip = (s: ApplyStep, decided: { steps: readonly ApplyStep[]; conflicts: readonly Conflict[] }) =>
-    (s === impeccable.step && impeccableDone) || (s === install && installed && !decided.steps.some((k) => k.kind !== 'run') && decided.conflicts.length === 0);
+    (s === impeccable.step && impeccableDone) || (s === install && installed && !decided.steps.some((k) => k.kind !== 'run' && k.kind !== 'record') && decided.conflicts.length === 0);
   return finalizePlan(
     root,
     // the lockfile the install rewrites, with its digest at plan time in `base` (round 2 ruling): an apply refuses the plan

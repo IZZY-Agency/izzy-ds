@@ -32,6 +32,7 @@ const JOBS: Record<string, string[]> = {
     'test/lifecycle/codex3-c-artifact.test.ts',
     'test/lifecycle/finalize.test.ts',
     'test/lifecycle/ownership.test.ts',
+    'test/lifecycle/record-digest.test.ts',
     'test/lifecycle/update.test.ts',
   ],
   // needs the built checker in native-dist/, and boots no simulator

@@ -285,6 +285,7 @@ jobs:
           test/lifecycle/codex3-c-artifact.test.ts
           test/lifecycle/finalize.test.ts
           test/lifecycle/ownership.test.ts
+          test/lifecycle/record-digest.test.ts
           test/lifecycle/update.test.ts
 
   # Claude Code's own validator over the plugin marketplace and the plugin folder (Plan 3 Task 19). Two runs: from the

@@ -405,7 +405,7 @@ function configAfter(step: ApplyStep, config: string | null): string | null {
 
 // `p` with its directory resolved through symlinks (inside the repo; one pointing outside throws UnsafePathError).
 // The leaf is left as spelled: a symlinked target is finalizePlan's conflict, and writeFileSafe refuses it.
-async function realRepoPath(root: string, p: string): Promise<string> {
+export async function realRepoPath(root: string, p: string): Promise<string> {
   const slash = p.lastIndexOf('/');
   if (slash === -1) return p;
   const realRoot = await resolveInside(root, '.');
@@ -523,6 +523,7 @@ function textAfter(step: ApplyStep, before: string | null | undefined): string |
   if (step.kind === 'create') return step.contents;
   if (step.kind === 'integrate') return step.after === '' ? null : step.after;
   if (step.kind === 'delete') return null;
+  if (step.kind === 'record') return before; // no byte changes
   if (step.kind !== 'managed-block' || before === undefined) return undefined;
   try {
     return upsertBlock(before ?? '', step.path, step.marker, step.block);
@@ -566,8 +567,9 @@ export async function assertPlanAllowed(root: string, command: LifecycleCommand,
     // A kit file is written or deleted only where no symlinked folder leads it elsewhere (round 9, M-3; Task 3 review
     // I-1). Checked here, so finalizePlan and every write applyPlan makes share the rule, and a link made after planning
     // (`.izzy-ds/android -> ../.github/workflows`) is refused at write time.
-    if (step.kind === 'create' || step.kind === 'delete') {
-      const kit = step.kind === 'create' ? step.owner === 'kit' : own.classify(step.path) === 'kit';
+    // A `record` step takes the file for the kit's, so it asks the same (issue #207)
+    if (step.kind === 'create' || step.kind === 'delete' || step.kind === 'record') {
+      const kit = step.kind === 'create' ? step.owner === 'kit' : step.kind === 'record' || own.classify(step.path) === 'kit';
       if (kit && !(await kitPathTrusted(root, step.path))) refuse(command, step, 'kit-through-link', KIT_THROUGH_LINK_WHY);
     }
     config = configAfter(step, config);
@@ -1318,6 +1320,11 @@ function checkStep(
         refuse(command, step, 'generated-create', "only init and adopt create generated files; sync only its mirror under .izzy-ds/home/ and a consumer's root copies");
       }
       if (step.owner === 'kit' && !setup && command !== 'update') refuse(command, step, 'kit-create', 'only init, adopt and update create kit files');
+      return;
+    }
+    case 'record': {
+      if (cls !== 'kit') refuse(command, step, 'record-class', `only a kit file's digest is recorded, and this path is ${cls}`);
+      if (!setup && command !== 'update') refuse(command, step, 'kit-create', 'only init, adopt and update record kit files');
       return;
     }
     case 'integrate': {

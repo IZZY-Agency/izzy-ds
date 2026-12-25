@@ -22,7 +22,8 @@ import { CONFIG_PATH, ConfigError, loadConfig, type Config } from '../core/confi
 import { homeLayout } from '../core/layout.js';
 import { REGISTRY_PATH } from '../core/registry.js';
 import { readTextSafe, sha256, UnsafePathError } from '../core/safe-fs.js';
-import { walkRealPath, type RealPath } from '../check/real-path.js';
+import { walkRealPath } from '../check/real-path.js';
+import { spelledOnDisk } from './plan/recorded.js';
 import { loadSpecs } from '../spec/load.js';
 import { CODEOWNERS_MARKER, codeownersPath, codeownersSteps, isKitCodeownersBlock, readOwners } from './codeowners.js';
 import { isMissing } from './errno.js';
@@ -101,20 +102,6 @@ function journaledPackageDir(edits: readonly JournalEdit[]): string {
     throw new PlanError('invalid', `the journal pins izzy-ds in more than one package folder (${[...dirs].sort().join(', ')}), so remove can't tell which folder's install to run, and plans nothing`);
   }
   return [...dirs][0] ?? '.';
-}
-
-// R08: the spelling on disk of `p` when an existing segment of it, the leaf included, is spelled otherwise (a folded
-// match, on every file system: walkRealPath), else null. Links are followed for the spelling only: what a link may lead
-// to is the ownership walk's (finalizePlan), which also refuses a link outside the repository.
-async function spelledOnDisk(root: string, p: string): Promise<string | null> {
-  let walk: RealPath;
-  try {
-    walk = await walkRealPath(root, p, 'file', { throughLinks: true });
-  } catch (e) {
-    if (e instanceof UnsafePathError) return null;
-    throw e;
-  }
-  return walk.kind === 'refused' && walk.problem === 'spelling' ? walk.at : null;
 }
 
 // Spec files as codeownersSteps takes them: the home's own (homeLayout(config).specs; a consumer's mounted copy).

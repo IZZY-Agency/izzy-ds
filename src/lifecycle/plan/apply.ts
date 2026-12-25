@@ -78,6 +78,7 @@ import { impeccableRecordAfter } from '../impeccable.js';
 import { assertPlanAllowed, kitPathTrusted, readAgentLinks, type AgentLinks } from './ownership.js';
 import { APPLY_CLAIM_PATH, DIGEST_PATTERN, JOURNAL_PATH, STAGING_ROOT, backupPath, fold, isProjectEditPath, isStatePath, stagingDir, stepPath, tempNameFor } from './paths.js';
 import { walkRealPath } from '../../check/real-path.js';
+import { digestInPlace, expectsEntry, holdsEntry, recordSteps, unrecordable } from './recorded.js';
 import { draftedMoved, readPlan } from './plan-file.js';
 import { PlatformPatchError, mergePlatformPatch } from './platform-patch.js';
 import { assertInstallTarget, type ApprovedLockfile } from '../detect.js';
@@ -263,10 +264,20 @@ type PendingRecord = z.infer<typeof transactionSchema>;
 // Codex re-check round 2 ruling (workspaces): the lockfile a plan's package-manager step rewrites is in `base`, checked
 // before the apply begins (baseOnDisk), and is the install's to change, so it is no read-only input
 const LOCKFILE_NAMES = new Set(['package-lock.json', 'pnpm-lock.yaml', 'yarn.lock']);
+// a `record` step writes nothing at its path (issue #207), so that is an input too: its bytes are checked again before the
+// manifest records them, and a rollback never writes there (resultStates: it counts for no run step's change either)
 const readsOf = (plan: Plan): string[] => {
-  const touched = new Set(plan.steps.flatMap((st) => (stepPath(st) === null ? [] : [stepPath(st)!])));
+  const touched = new Set(plan.steps.flatMap((st) => (st.kind === 'record' || stepPath(st) === null ? [] : [stepPath(st)!])));
   const installs = plan.packageManager !== null && plan.steps.some((st) => st.kind === 'run' && st.command[0] === PM_COMMANDS[plan.packageManager!].install[0]);
-  return Object.keys(plan.base).filter((p) => !touched.has(p) && !(installs && LOCKFILE_NAMES.has(path.posix.basename(p))));
+  const lockfile = installs ? lockfileOf(plan) : undefined;
+  return Object.keys(plan.base).filter((p) => !touched.has(p) && p !== lockfile);
+};
+// The one lockfile `plan`'s install may rewrite, by its exact path: the `base` path no step names whose name is a lockfile's.
+// Undefined when there is none or more than one, and then no install runs (approvedLockfile).
+const lockfileOf = (plan: Plan): string | undefined => {
+  const named = new Set(plan.steps.flatMap((st) => (stepPath(st) === null ? [] : [stepPath(st)!])));
+  const found = Object.keys(plan.base).filter((p) => LOCKFILE_NAMES.has(path.posix.basename(p)) && !named.has(p));
+  return found.length === 1 ? found[0] : undefined;
 };
 const entryDigest = (e: JournalEntry): string => sha256(canonicalJson(e));
 const completedIn = (record: PendingRecord, journal: Journal): boolean => {
@@ -1998,6 +2009,7 @@ interface Kept {
 const NOT_LISTED = "staging's copy of the steps lists no state the apply left it in";
 // Codex A2-4: why a path the apply never wrote, changed while it ran, is left as it is.
 const NEVER_WROTE = 'it changed while izzy-ds was applying the plan, and izzy-ds never wrote it, so the change is not the apply\'s: izzy-ds left it as it is';
+const MANIFEST_REPLACED = "it was replaced while izzy-ds was applying the plan, and holds nothing the apply wrote, so izzy-ds left it as it is";
 // Every state the apply itself left `p` in (`results`), or undefined for a record from before round 8.
 const resultsOf = (record: PendingRecord, p: string): (string | null)[] | undefined =>
   record.results !== undefined && Object.hasOwn(record.results, p) ? record.results[p] : undefined;
@@ -2089,6 +2101,9 @@ async function restore(root: string, record: PendingRecord, copies: ReadonlyMap<
     if (results === undefined || results.includes(digestOf(current))) return 'act';
     // T1-2: in the process that applied, its own write is evidence even where the checkpoint can't be trusted
     if (!afterStop && wrote?.has(p) === true && unverifiedStates(record, p, ev).includes(digestOf(current))) return 'act';
+    // issue #207: the apply saves the manifest and then still checks: one that holds no state the apply left was replaced
+    // since (a checkout, a merge), though this process wrote it once, so it is never restored over
+    if (!afterStop && p === MANIFEST_PATH) throw new Error(MANIFEST_REPLACED);
     if (afterStop) {
       kept.push({ path: p, why: unverifiedStates(record, p, ev).includes(digestOf(current)) ? UNVERIFIED : null, copy: copyOf(p, data) });
       return 'done';
@@ -2561,6 +2576,8 @@ function stepResult(step: FileStep, before: Bytes | null, index: number): Bytes 
       return step.after === '' ? null : bytes(step.after); // an empty after removes the file
     case 'delete':
       return null;
+    case 'record':
+      return before; // no byte changes
     case 'managed-block':
       return bytes(upsertBlock(before === null ? '' : text(before), step.path, step.marker, step.block));
     case 'set-platform-config':
@@ -2579,7 +2596,7 @@ function expectations(plan: Plan, initial: ReadonlyMap<string, Bytes | null>): (
     const before = state.get(p)!;
     const inconsistent = () => new PlanError('invalid', `${PLAN_PATH}: step ${i + 1} expects ${p} to hold something else than the steps before it leave; plan again`);
     if (step.kind === 'integrate' && (before === null ? step.before !== '' : sha256(before) !== sha256(step.before))) throw inconsistent();
-    if (step.kind === 'delete' && digestOf(before) !== step.digest) throw inconsistent();
+    if ((step.kind === 'delete' || step.kind === 'record') && digestOf(before) !== step.digest) throw inconsistent();
     const after = stepResult(step, before, i);
     state.set(p, after);
     return { path: p, before, after };
@@ -2745,10 +2762,12 @@ async function markCompleted(root: string, record: PendingRecord, env: NodeJS.Pr
 }
 
 // What each journaled path (and the manifest) holds right before a run step's command starts: its digest, or undefined
-// when its folder leads where izzy-ds reads nothing. recordRunResults compares against it.
-async function resultStates(root: string, record: PendingRecord): Promise<Map<string, string | null | undefined>> {
+// when its folder leads where izzy-ds reads nothing. recordRunResults compares against it. A `record` step's path is left
+// out (issue #207): the plan writes nothing there, so a change of it is never taken for the command's and rolled back.
+async function resultStates(root: string, record: PendingRecord, plan: Plan): Promise<Map<string, string | null | undefined>> {
   const out = new Map<string, string | null | undefined>();
-  for (const p of Object.keys(record.results ?? {})) out.set(p, await readOrNull(root, p).then(digestOf, () => undefined));
+  const recorded = new Set(recordSteps(plan).map((s) => s.path));
+  for (const p of Object.keys(record.results ?? {})) if (!recorded.has(p)) out.set(p, await readOrNull(root, p).then(digestOf, () => undefined));
   return out;
 }
 
@@ -2803,9 +2822,7 @@ async function runChanges(root: string, before: ReadonlyMap<string, string | nul
 // `byStep` under a run step's index: what recordRunResults recorded once that command exited). A file step's planned
 // result never counts. A plan naming none, or naming it absent, gets no install.
 function approvedLockfile(plan: Plan, record: PendingRecord): ApprovedLockfile {
-  const touched = new Set(plan.steps.flatMap((st) => (stepPath(st) === null ? [] : [stepPath(st)!])));
-  const named = Object.keys(plan.base).filter((p) => LOCKFILE_NAMES.has(path.posix.basename(p)) && !touched.has(p));
-  const lockfile = named.length === 1 ? named[0]! : undefined;
+  const lockfile = lockfileOf(plan);
   const base = lockfile === undefined ? null : plan.base[lockfile];
   if (lockfile === undefined || base === null || base === undefined) throw new PlanError('stale', 'the plan names no lockfile for its install; plan the command again');
   const runs = new Set(plan.steps.flatMap((st, i) => (st.kind === 'run' ? [i] : [])));
@@ -2869,6 +2886,7 @@ async function prepareRun(ctx: Context, step: RunStep, record: PendingRecord): P
 async function writeStep(ctx: Context, step: FileStep, after: Bytes | null, record: PendingRecord, env: NodeJS.ProcessEnv): Promise<PendingRecord> {
   await assertPlanAllowed(ctx.root, ctx.plan.command, [step], ctx.journal, ctx.links);
   const p = stepPath(step)!;
+  if (step.kind === 'record') return record; // nothing to write; the manifest is the commit's
   if (after === null) {
     record = await checkFolders(ctx.root, record, env, p, false);
     // review 1, R08: a file is deleted only by its exact spelling on disk, every existing segment and the leaf (a folding
@@ -3585,13 +3603,14 @@ async function finishedAfterStop(root: string, record: PendingRecord, outcome: R
   return outcome.restored;
 }
 
-// The manifest once the plan is applied: every kit create's digest and source, kit deletes dropped, and every managed
+// The manifest once the plan is applied: every kit create's digest and source, every recorded file's, kit deletes dropped, and every managed
 // block the plan wrote at the digest of what it holds now (an emptied block is dropped).
 function manifestAfter(manifest: KitManifest, plan: Plan, final: ReadonlyMap<string, Bytes | null>, version: string, impeccable?: ImpeccableRecord): KitManifest {
   const files = new Map(Object.entries(manifest.files));
   const blocks = new Map(Object.entries(manifest.blocks));
   for (const step of plan.steps) {
     if (step.kind === 'create' && step.owner === 'kit') files.set(step.path, { digest: sha256(step.contents), source: step.source ?? null });
+    if (step.kind === 'record') files.set(step.path, { digest: step.digest, source: step.source });
     if (step.kind === 'delete' && final.get(step.path) === null) files.delete(step.path);
     if (step.kind === 'managed-block') {
       const now = final.get(step.path) ?? null;
@@ -3640,6 +3659,56 @@ async function journalEntry(root: string, plan: Plan, expected: readonly (Expect
   const runs = plan.steps.flatMap((s) => (s.kind === 'run' ? [s.command] : []));
   // fromEntries defines each key, so a path named __proto__ can't become a prototype
   return { id: plan.digest, command: plan.command, phase: plan.phase, appliedAt, kitVersion: plan.kitVersion, edits, runs, created, deleted, left: Object.fromEntries(left) };
+}
+
+// Issue #207: a `record` step writes nothing, so what a write checks is asked here, under the lock.
+// The manifest still holds the entry the plan was made against (`saved`: or the one it records, of an apply stopped after it
+// saved the manifest). The reason the step can't be recorded, or null.
+interface Refusal {
+  path: string;
+  why: string;
+}
+function entryRefusal(plan: Plan, manifest: KitManifest, saved: boolean): Refusal | null {
+  const step = recordSteps(plan).find((s) => !expectsEntry(manifest, s) && !(saved && holdsEntry(manifest, s)));
+  return step === undefined ? null : { path: MANIFEST_PATH, why: `no longer holds the entry of ${step.path} that the plan was made against` };
+}
+// The path is still the kit's own regular file, at its exact name and in the place the plan found it (unrecordable).
+async function targetRefusal(root: string, plan: Plan): Promise<Refusal | null> {
+  for (const step of recordSteps(plan)) {
+    const why = await unrecordable(root, step);
+    if (why !== null) return { path: step.path, why };
+  }
+  return null;
+}
+// Both before the manifest is saved and before the journal names the plan applied: the place, and the very bytes whose digest
+// the manifest gets, whatever a run step was allowed to change. The bytes are read in that place, and the path is asked again
+// after it: a link moved during the read leads elsewhere then.
+async function assertRecordsHold(root: string, plan: Plan): Promise<void> {
+  const inPlace = async () => {
+    const refusal = await targetRefusal(root, plan);
+    if (refusal !== null) throw new Error(`${refusal.path} ${refusal.why}`);
+  };
+  await inPlace();
+  for (const p of await changedRecords(root, plan)) throw new Error(`${p} changed while izzy-ds was applying the plan; plan the command again`);
+  await inPlace();
+}
+// The `record` steps' files that no longer hold the bytes to record, each in its place (one that can't be read doesn't).
+async function changedRecords(root: string, plan: Plan): Promise<string[]> {
+  const out: string[] = [];
+  for (const s of recordSteps(plan)) if ((await digestInPlace(root, s)) !== s.digest) out.push(s.path);
+  return out;
+}
+// What a failed apply says of them: the rollback leaves each as it is, so the one who changed it is told, and that one of the
+// commands that ran (`ran`) may have: planning again helps only once it leaves the file alone.
+async function recordsLeft(root: string, plan: Plan, failure: string, ran: readonly (readonly string[])[]): Promise<string> {
+  const changed = await changedRecords(root, plan);
+  if (changed.length === 0) return failure;
+  const unnamed = changed.filter((p) => !failure.includes(`${p} changed while`));
+  const named = unnamed.length === 0 ? '' : `${unnamed.join(', ')} changed while izzy-ds was applying the plan`;
+  const [it, files] = changed.length === 1 ? ['it', 'the file as it is'] : ['them', 'the files as they are'];
+  const commands = ran.map((c) => `\`${c.join(' ')}\``).join(' or ');
+  const again = ran.length === 0 ? '' : `if ${commands} changed ${it}, that command must leave ${files} before the plan can be made again`;
+  return withHint(withHint(withHint(failure, named), 'izzy-ds kept the changed bytes'), again);
 }
 
 // Whether every path `entry`'s plan based still holds what that apply left (PR #21 review): a plan whose files were
@@ -3744,7 +3813,10 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
     }
     // applied only while its paths hold what that apply left (PR #21 review); a reverted one is never applied again under
     // the same id either, since the journal names each apply once: planning again gives it its own digest
-    if (!(await holdsWhatItLeft(root, entry))) {
+    // issue #207: a recorded digest is what a `record` step left, so the manifest must still hold it
+    const records = recordSteps(plan);
+    const recorded = records.length === 0 || (await loadManifest(root).then((m) => records.every((s) => holdsEntry(m, s))));
+    if (!recorded || !(await holdsWhatItLeft(root, entry))) {
       throw new PlanError('stale', `this plan was applied before (${plan.digest}), and its files no longer hold what that apply left; plan again`);
     }
     return { status: 'already-applied', applied: 0, ran: [], next: [] };
@@ -3790,7 +3862,11 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
   // repository is committed
   const firstRun = plan.steps.find((st) => st.kind === 'run');
   if (firstRun?.kind === 'run') ctx.top = await assertNoCommittedNodeModules(root, firstRun.command);
-  if (record === null) await assertPlanAllowed(root, plan.command, plan.steps, journal, ctx.links);
+  if (record === null) {
+    const refusal = entryRefusal(plan, await loadManifest(root), false) ?? (await targetRefusal(root, plan));
+    if (refusal !== null) throw stale(refusal.path, refusal.why);
+    await assertPlanAllowed(root, plan.command, plan.steps, journal, ctx.links);
+  }
   await assertStagingReal(root, plan.digest);
 
   // 3. base: what the plan was made against, and what each step finds and leaves. A resume needs every staged copy, the
@@ -3808,6 +3884,9 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
     await resumeManifest(root, record);
     checkpoint = await doneSteps(root, plan, journal.pending!, env);
     await assertResumable(root, plan, expected, checkpoint, record);
+    // issue #207: before a pending step runs, since its command could write through a link that leads elsewhere now
+    const moved = await targetRefusal(root, plan);
+    if (moved !== null) throw new PlanError('stale', `${moved.path} ${moved.why}; run ${cli()} apply --rollback, then plan again`);
   }
 
   // 4. the transaction
@@ -3843,7 +3922,7 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
         // what the command changed in the journaled files is recorded once it exits, whatever its exit code (round 9, row
         // 3): the apply's own, so a rollback after a later stop reverts it (recordRunResults: against the states right
         // before it started)
-        const before = await resultStates(root, record);
+        const before = await resultStates(root, record, plan);
         await launch.recheck(); // S3-3: nothing awaited between it and the start
         ran.push(step.command);
         launched.add(i);
@@ -3905,6 +3984,10 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
     await assertReadsHold(root, plan);
     // what an impeccable install step left on disk is read now, after every step ran, so the record exists only when the run succeeded
     const before = await loadManifest(root);
+    // issue #207: again right before the manifest is saved, on a resumed apply too, whose record step is done already
+    const refusal = entryRefusal(plan, before, true);
+    if (refusal !== null) throw new Error(`${refusal.path} ${refusal.why}`);
+    await assertRecordsHold(root, plan);
     // Codex IMP-1: what each install step left, as recorded when it succeeded; a record begun by a build before that
     // (no observation, an install step in the plan) reads the disk now, as it did
     const installs = plan.steps.some((st) => st.kind === 'run' && impeccableInstall(st.command));
@@ -3930,10 +4013,12 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
     const removing = plan.command === 'remove' ? { manifest: await stateDigest(root, MANIFEST_PATH), journal: sha256(journalText(next)) } : undefined;
     record = await markCompleted(root, record, env, entry, removing); // Codex A2-5: the per-user evidence first, then the journal
     await assertReadsHold(root, plan); // S4-5: and again at the commit boundary, right before the journal names it applied
+    await assertRecordsHold(root, plan); // issue #207: a refusal here takes the saved manifest back
     await writeJournal(root, next, record.id);
     journal = next;
   } catch (err) {
     const failed = index === null ? 'recording the applied plan' : `step ${index + 1}`;
+    const why = await recordsLeft(root, plan, messageOf(err), ran);
     // the record as it is on disk (round 7, row 5): a step that failed part way may have saved folders it made
     // issue #23 (U3-2): reconciled with staging's trusted copy of the steps, as every other recovery reads it (recordOf,
     // the rollback after a stop): a stop between an earlier run's two result writes left its state in that copy alone
@@ -3944,13 +4029,13 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
       outcome = await rollBack(root, record, journal, env, false, unrecordedRun ? undefined : wrote); // in-process: it saw every write; the staged manifest too (review M-1)
     } catch (again) {
       if (again instanceof ApplyError && again.message.startsWith('rolling back finished')) {
-        throw new ApplyError(`${failed} failed: ${messageOf(err)}; ${again.message}`, { stepIndex: index, restored: again.restored, ran });
+        throw new ApplyError(`${failed} failed: ${why}; ${again.message}`, { stepIndex: index, restored: again.restored, ran });
       }
       // round 12, row 2: no refusal inside a rollback names `izzy-ds apply --rollback` any more (round 11, row 6's guard
       // against naming it twice went with the copy refusals), so it is named once, here
-      throw new ApplyError(`${failed} failed: ${messageOf(err)}; rolling back failed too: ${messageOf(again)}; run ${cli()} apply --rollback`, { stepIndex: index, restored: [], ran });
+      throw new ApplyError(`${failed} failed: ${why}; rolling back failed too: ${messageOf(again)}; run ${cli()} apply --rollback`, { stepIndex: index, restored: [], ran });
     }
-    if (outcome.left.length > 0) throw new ApplyError(`${failed} failed: ${messageOf(err)}; the rollback is not finished: ${leftMessage(outcome)}`, { stepIndex: index, restored: outcome.restored, ran });
+    if (outcome.left.length > 0) throw new ApplyError(`${failed} failed: ${why}; the rollback is not finished: ${leftMessage(outcome)}`, { stepIndex: index, restored: outcome.restored, ran });
     const what = outcome.restored.length === 0 ? 'nothing needed restoring' : `restored ${outcome.restored.join(', ')}`;
     // review 1, R03: a remove whose install had started leaves node_modules (and maybe the lockfile) as the install left
     // them; the outcome names the package manager's install, which brings them back in line with the restored files
@@ -3959,7 +4044,7 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
     const at = plan.command === 'remove' ? plan.steps.findIndex((st) => st.kind === 'run') : -1;
     const reached = at !== -1 && (index === null || at < index || launched.has(at));
     const reinstall = reached ? `the install had started, so run ${await installIn(root, plan, plan.steps[at] as Extract<ApplyStep, { kind: 'run' }>)} to bring node_modules and the lockfile back in line` : '';
-    throw new ApplyError(withHint(`${failed} failed: ${messageOf(err)}; the plan was rolled back (${what})`, reinstall), { stepIndex: index, restored: outcome.restored, ran });
+    throw new ApplyError(withHint(`${failed} failed: ${why}; the plan was rolled back (${what})`, reinstall), { stepIndex: index, restored: outcome.restored, ran });
   }
 
   if (plan.command === 'remove') await finishRemove(root, journal.entries.at(-1)!, env, record, false); // Task 16: the manifest and the journal last

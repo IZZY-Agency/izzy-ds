@@ -25,6 +25,10 @@ import { hookConfigStep, updateHookStep } from '../../src/lifecycle/wire/hooks.j
 import { impeccableInstall } from '../../src/lifecycle/impeccable.js';
 import { neutralNpx } from '../../src/lifecycle/package.js';
 import { applyPlan } from '../../src/lifecycle/plan/apply.js';
+import { diagnose } from '../../src/lifecycle/doctor.js';
+import { planRemove } from '../../src/lifecycle/remove.js';
+import { removeCommand } from '../../src/cli/commands/remove.js';
+import { sha256 } from '../../src/core/safe-fs.js';
 import { recordPlan } from '../../src/lifecycle/plan/consent.js';
 import { blockKey, loadManifest, saveManifest } from '../../src/lifecycle/plan/manifest.js';
 import { readPlan, writePlan } from '../../src/lifecycle/plan/plan-file.js';
@@ -132,6 +136,59 @@ const update = (r: Repo, pkgRoot: string, stub: StubOpts = {}) => planUpdate(r.r
 const fileStep = (plan: Plan, p: string) => plan.steps.find((s) => s.kind !== 'run' && s.kind !== 'set-platform-config' && s.path === p);
 const runs = (plan: Plan) => plan.steps.flatMap((s) => (s.kind === 'run' ? [s.command] : []));
 const treeDigest = async (root: string) => createHash('sha256').update(JSON.stringify(await readTreeAndFolders(root))).digest('hex');
+
+// Issue #207: what a team reads and does when a kit file holds what izzy-ds writes, and the manifest another digest for it.
+describe('a kit file that holds the new text, recorded at another digest: the whole road', { timeout: SLOW }, () => {
+  const skill = '.claude/skills/izzy-ds/SKILL.md';
+  // no install steps: the other stub's file is at a path of no kit file, so remove would keep it whatever its digest
+  const web = () => lifecycleStub('web', { detect: true });
+  const kitProblems = async (r: Repo) => {
+    const { items } = await diagnose(r.root, { rendered: false, offline: true }, { adapters: [web()], pkgRoot: r.pkg, env: r.env });
+    return items.filter((i) => i.area === 'kit' && i.status === 'problem').map((i) => i.message);
+  };
+  const inTheState = async () => {
+    const r = await setUp({ adapters: [web()] });
+    const m = await loadManifest(r.root);
+    expect(m.files[skill]?.digest).toBe(sha256(read(r.root, skill)));
+    await saveManifest(r.root, { ...m, files: { ...m.files, [skill]: { ...m.files[skill]!, digest: sha256('an earlier text (test input)') } } });
+    return r;
+  };
+  const removed = async (r: Repo) => {
+    const io = fakeIO(r.root, r.env);
+    return { code: await removeCommand({}, io, { pkgRoot: r.pkg }), out: io.stdout.join('') };
+  };
+
+  it('doctor and remove name update; update says there is something to apply and that no byte of the file changes; then doctor is clean and remove goes through', async () => {
+    const r = await inTheState();
+    // before: both say how it goes on
+    expect(await kitProblems(r)).toEqual([expect.stringMatching(/^\.claude\/skills\/izzy-ds\/SKILL\.md modified locally; run .* update: it shows whether izzy-ds can take the file as its own again; one that update leaves as it is needs a look by hand$/)]);
+    const stopped = await removed(r);
+    expect(stopped.code).toBe(1);
+    expect(stopped.out).toMatch(/SKILL\.md: modified since izzy-ds wrote it; if the installed izzy-ds still writes this file, run .* update, apply its plan, then run .* remove again; otherwise look at the file/);
+    // update: a plan with one step, no command to run, and the words
+    const io = fakeIO(r.root, r.env);
+    expect(await updateCommand({}, io, { adapters: [web()], pkgRoot: r.pkg })).toBe(0);
+    const out = io.stdout.join('');
+    expect(out).toContain('izzy-ds update: planned 1 step ');
+    expect(out).toContain(`  record ${skill}\n`);
+    expect(out).toContain(`  note: no byte of ${skill} changes: it already holds what izzy-ds would write. For it, apply changes .izzy-ds/manifest.json alone, a file of this repository, which then records the file's digest; commit that change\n`);
+    expect(out).toMatch(/^next: .* apply --plan /m);
+    expect(out).not.toContain('nothing to apply');
+    expect(out).not.toContain('up to date');
+    // its apply changes the manifest and the journal, and no other file of the repository
+    const tree = await readTreeAndFolders(r.root);
+    await applied(r, await readPlan(r.root));
+    const after = await readTreeAndFolders(r.root);
+    const changed = [...new Set([...Object.keys(tree), ...Object.keys(after)])].filter((p) => tree[p] !== after[p]);
+    expect(changed.sort()).toEqual(['.izzy-ds/journal.json', '.izzy-ds/manifest.json', '.izzy-ds/plan.diff', '.izzy-ds/plan.json']);
+    // after: nothing left to say
+    expect((await planUpdate(r.root, { createdAt: LATER }, { adapters: [web()], pkgRoot: r.pkg, env: r.env })).notes).toEqual(['up to date']);
+    expect(await kitProblems(r)).toEqual([]);
+    const plan = await planRemove(r.root, { createdAt: LATER }, { env: r.env, pkgRoot: r.pkg });
+    await applied(r, plan);
+    expect(fs.existsSync(path.join(r.root, skill))).toBe(false);
+  });
+});
 
 describe('planUpdate', { timeout: SLOW }, () => {
   it('replaces an unmodified kit file with the installed template, and keeps a locally edited one as a conflict', async () => {

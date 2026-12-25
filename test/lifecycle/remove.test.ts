@@ -237,10 +237,25 @@ describe('what remove never touches', { timeout: SLOW }, () => {
     fs.appendFileSync(path.join(r.root, KIT_FILE), 'team line (test input)\n');
     const plan = await writtenRemoval(r);
     // finalizePlan's reason for a delete whose file no longer holds the digest izzy-ds recorded
-    expect(plan.conflicts).toContainEqual({ path: KIT_FILE, reason: 'modified since izzy-ds wrote it' });
+    expect(plan.conflicts).toContainEqual({ path: KIT_FILE, reason: expect.stringMatching(/^modified since izzy-ds wrote it; if the installed izzy-ds still writes this file, run .* update, apply its plan, then run .* remove again; otherwise look at the file, keep what you need of it and delete it by hand$/) });
     const before = await treeDigest(r.root);
     await expect(applyPlan(r.root, { confirmedDigest: plan.digest, consented: true, env: r.env, today: () => DATE, runner: fakeRunner().runner })).rejects.toThrow(PlanError);
     expect(await treeDigest(r.root)).toBe(before);
+  });
+
+  // review 1 of #222, finding 6: update refuses without the config, or when a newer izzy-ds set the repo up
+  it.each([
+    ['the config is gone', /^modified since izzy-ds wrote it, and update can't run here \(there is no \.izzy-ds\/config\.json\): .*by hand.*, then run .* remove again$/, (r: Repo) => fs.rmSync(path.join(r.root, '.izzy-ds/config.json'))],
+    ['a newer izzy-ds set the repo up', /^modified since izzy-ds wrote it, and update can't run here \(installed izzy-ds \S+ is older than .*\): .*by hand.*, then run .* remove again$/, (r: Repo) => {
+      const at = path.join(r.root, '.izzy-ds/manifest.json');
+      fs.writeFileSync(at, JSON.stringify({ ...(JSON.parse(fs.readFileSync(at, 'utf8')) as object), kit: '999.0.0' }));
+    }],
+  ])('a changed kit file where %s: the conflict gives the way by hand', async (_name, reason, change) => {
+    const r = await fixtureRepo();
+    await initialised(r);
+    fs.appendFileSync(path.join(r.root, KIT_FILE), 'team line (test input)\n');
+    change(r);
+    expect((await removal(r)).conflicts).toContainEqual({ path: KIT_FILE, reason: expect.stringMatching(reason) });
   });
 
   // Planning refuses (nothing written), or plans the path as a conflict, which apply refuses: either way the tree, and

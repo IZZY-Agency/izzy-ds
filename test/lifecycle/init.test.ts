@@ -37,6 +37,7 @@ import { recordPlan } from '../../src/lifecycle/plan/consent.js';
 import { renderPlanDiff } from '../../src/lifecycle/plan/diff.js';
 import { loadJournal } from '../../src/lifecycle/plan/journal.js';
 import { blockKey, loadManifest, saveManifest } from '../../src/lifecycle/plan/manifest.js';
+import { adoptCommand } from '../../src/cli/commands/adopt.js';
 import { readPlan, writePlan } from '../../src/lifecycle/plan/plan-file.js';
 import { PlanError, type ApplyStep, type Plan } from '../../src/lifecycle/plan/types.js';
 import { plannedContents, planSetup, productMissing, type SetupOptions } from '../../src/lifecycle/setup.js';
@@ -1228,6 +1229,22 @@ describe('a wire re-run on a wired repository', { timeout: SLOW }, () => {
     expect(await initCommand({ agents: 'claude-code' }, out, { adapters: [] })).toBe(0);
     expect(out.stdout.join('')).toContain('izzy-ds init: this repository is already wired; nothing to apply');
     expect(out.stdout.join('')).not.toContain('Plan written');
+
+    // issue #207: a kit file recorded at another digest is something to apply, though no byte of it changes, and it brings
+    // no install along (finding 4): init and adopt say both, and never "already wired"
+    const skill = '.claude/skills/izzy-ds/SKILL.md';
+    const manifest = await loadManifest(r.root);
+    await saveManifest(r.root, { ...manifest, files: { ...manifest.files, [skill]: { ...manifest.files[skill]!, digest: sha256('an earlier text (test input)') } } });
+    for (const who of ['init', 'adopt'] as const) {
+      const told = io(r.root, r.env);
+      expect(who === 'init' ? await initCommand({ agents: 'claude-code' }, told, { adapters: [] }) : await adoptCommand({ wire: true, agents: 'claude-code' }, told, { adapters: [] }), who).toBe(0);
+      const text = told.stdout.join('');
+      expect(text).toContain(`no byte of ${skill} changes`);
+      expect(text).toContain('.izzy-ds/manifest.json alone, a file of this repository');
+      expect(text).toContain('(1 steps, 0 conflicts)');
+      expect(text).not.toContain('nothing to apply');
+    }
+    expect((await wire(r, { agents: ['claude-code'] })).steps).toEqual([expect.objectContaining({ kind: 'record', path: skill })]);
 
     fs.rmSync(path.join(r.root, '.claude/skills/impeccable'), { recursive: true });
     expect(runs(await wire(r, { agents: ['claude-code'] }))).toEqual([expect.stringMatching(/^run:npx impeccable@/)]);

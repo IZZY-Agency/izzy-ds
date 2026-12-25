@@ -167,7 +167,7 @@ describe('update: the Android workflow follows the kit the package ships', { tim
     write(root, ANDROID_WORKFLOW_PATH, enhanced);
     const edited = await updateNow();
     expect(edited.conflicts).toEqual([expect.objectContaining({ path: ANDROID_WORKFLOW_PATH, reason: expect.stringContaining('modified locally') })]);
-    // 7. the way back that the skill gives such a team: the line as izzy-ds wrote it, then the option, then update
+    // 7. the line put back as izzy-ds wrote it, then the option, then update: this goes on too
     write(root, ANDROID_WORKFLOW_PATH, second!);
     chooseCache('enhanced');
     const moved = await updateNow();
@@ -177,6 +177,26 @@ describe('update: the Android workflow follows the kit the package ships', { tim
     expect(read(root, ANDROID_WORKFLOW_PATH)).toBe(enhanced);
     // and the choice can be taken back
     chooseCache('basic');
-    expect((await updateNow()).conflicts).toEqual([]);
+    const back = await updateNow();
+    expect(back.conflicts).toEqual([]);
+    await apply(back);
+    expect(read(root, ANDROID_WORKFLOW_PATH)).toBe(second);
+    // 8. issue #207, the issue's four steps: 'basic' is installed and recorded; the team changes the line by hand and then
+    // sets the option to the same value, with the edit left in place. The file is what izzy-ds writes now, so update records
+    // it, with no byte of it changed and no fetch of the tools
+    write(root, ANDROID_WORKFLOW_PATH, enhanced);
+    chooseCache('enhanced');
+    const same2 = await updateNow();
+    expect(same2.conflicts).toEqual([]);
+    expect(same2.steps).toEqual([expect.objectContaining({ kind: 'record', path: ANDROID_WORKFLOW_PATH })]);
+    await apply(same2);
+    expect(read(root, ANDROID_WORKFLOW_PATH)).toBe(enhanced);
+    expect((await updateNow()).steps).toEqual([]);
+    // and the option is taken back with no "modified locally"
+    chooseCache('basic');
+    const undone = await updateNow();
+    expect(undone.conflicts).toEqual([]);
+    await apply(undone);
+    expect(read(root, ANDROID_WORKFLOW_PATH)).toBe(second);
   });
 });
