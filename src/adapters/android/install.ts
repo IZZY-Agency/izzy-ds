@@ -268,7 +268,11 @@ export async function androidInstallSteps(ctx: InstallContext, kitDir = path.joi
   const libsWhy = libsUnreadable(settingsFile, settingsTokens);
   const scan = await scanProject(files, gradleRoot, libsWhy === null);
   const scanned = scan.files;
-  const libsNote = libsWhy === null ? '' : ` (${libsWhy}, so izzy-ds does not read gradle/libs.versions.toml)`;
+  // a renamed accessor leaves the default catalog the one Gradle builds: what izzy-ds lacks is the other name
+  const libsNote =
+    libsWhy === null ? ''
+    : mentions(settingsTokens, 'defaultLibrariesExtensionName').length > 0 ? ` (${libsWhy}: izzy-ds reads gradle/libs.versions.toml, but does not resolve aliases written with another accessor than libs)`
+    : ` (${libsWhy}, so izzy-ds does not read gradle/libs.versions.toml)`;
   // review codex-1 #2: the module a retry names is an app module izzy-ds identified (the first, where it found several),
   // else the developer's to choose, never ":app" or the first include whatever it is
   const includes = membership.modules === null ? [] : [...membership.modules.keys()];

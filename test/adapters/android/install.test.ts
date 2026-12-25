@@ -649,6 +649,9 @@ describe('a version catalog or Gradle file the install cannot read (issue #209)'
     edit(root, APP, (t) => t.replaceAll('libs.', 'deps.'));
     const next = (await steps(root)).flatMap((s) => (s.kind === 'set-platform-config' ? (s.next ?? []) : []));
     expect(next.join('\n')).toContain('could not resolve the plugin alias deps.plugins.android.application');
+    // review 2: the refusal to choose a module names that limit, not a catalog left unread
+    const chosen = await refusal(root, {}, androidProjectConfig({ gradleRoot: 'android', variant: 'debug' }));
+    expect(chosen).toContain('(defaultLibrariesExtensionName): izzy-ds reads gradle/libs.versions.toml, but does not resolve aliases written with another accessor than libs)');
     renameSync(path.join(root, CATALOG), path.join(root, 'shared.toml'));
     symlinkSync('../../shared.toml', path.join(root, CATALOG));
     expect(await refusal(root)).toContain(`${CATALOG} is a link`);
