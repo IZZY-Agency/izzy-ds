@@ -207,8 +207,19 @@ val STROKE_DRAW_CALLS = setOf("drawLine", DRAW_POINTS)
 const val STROKE_WIDTH = "strokeWidth"
 const val STROKE_WIDTH_INDEX = 3
 
+/**
+ * The calls whose lambda draws, so its receiver has the drawing's size; the lambda of any other function may draw too.
+ */
+val DRAWING_CALLS = setOf("Canvas", "drawBehind", "drawWithContent", "drawWithCache", "onDrawBehind", "onDrawWithContent")
+
+/** Receivers with a `size` of their own, by the simple name of their type. */
+val SIZED_TYPES = setOf(
+    "LayoutCoordinates", "Collection", "List", "Set", "Map", "MutableCollection", "MutableList", "MutableSet", "MutableMap",
+    "SnapshotStateList", "SnapshotStateMap", "ArrayList", "FloatArray", "IntArray", "Array",
+)
+
 /** The types that tell `DrawScope`'s unnamed arguments from another `drawLine`'s, as (package, name). */
-val OFFSET = "androidx.compose.ui.geometry" to "Offset"
+val OFFSET = GEOMETRY_PACKAGE to "Offset"
 val POINT_MODE = "androidx.compose.ui.graphics" to "PointMode"
 
 /** What a `DrawScope` tells of its own size, and the types that are one. */
@@ -217,6 +228,16 @@ const val DRAW_CENTER = "center"
 val DRAW_GEOMETRY = setOf(DRAW_SIZE, DRAW_CENTER)
 const val DRAW_CONTEXT = "drawContext"
 val DRAW_SCOPE_TYPES = setOf("DrawScope", "ContentDrawScope", "CacheDrawScope")
+
+/** The components of the sizes and points a file builds, in the order of their constructors and destructuring. */
+val COMPONENTS = mapOf("Size" to listOf("width", "height"), "Offset" to listOf("x", "y"))
+const val GEOMETRY_PACKAGE = "androidx.compose.ui.geometry"
+
+/** What is read bare from a size or a point in `size.run { … }`. */
+val GEOMETRY_MEMBERS = COMPONENTS.values.flatten().toSet() + setOf("minDimension", "maxDimension", DRAW_CENTER)
+
+/** The owner of a generated token (`DsBorder`), for the rule that has no registry. */
+val TOKEN_OWNER = Regex("Ds[A-Z]\\w*")
 
 /** `Density`'s conversions of a `Dp` to pixels, by name: the project's own say the same. */
 val TO_PIXELS = setOf("toPx", "roundToPx")
@@ -229,11 +250,17 @@ val PIXEL_FUNCTIONS = listOf("max", "min", "ceil", "floor", "round", "abs", "hyp
     mapOf(
         "max" to listOf("kotlin.math", "androidx.compose.ui.unit"), "min" to listOf("kotlin.math", "androidx.compose.ui.unit"),
         "maxOf" to listOf("kotlin.comparisons"), "minOf" to listOf("kotlin.comparisons"),
-        "Size" to listOf("androidx.compose.ui.geometry"), "Offset" to listOf("androidx.compose.ui.geometry"),
+        "Size" to listOf(GEOMETRY_PACKAGE), "Offset" to listOf(GEOMETRY_PACKAGE),
     )
 
-/** `lerp(from, to, fraction)`, for a `Float`. */
+/** `lerp(start, stop, fraction)`, for a `Float`, and the parameter that is no amount, as (position, name). */
 val LERP = "androidx.compose.ui.util" to "lerp"
+val LERP_FRACTION = 2 to "fraction"
+
+/** The functions whose bounds hold a width up, each with the one argument that does; null where every one can. */
+val FLOORS: Map<String, Pair<Int, String>?> = mapOf(
+    "max" to null, "maxOf" to null, "coerceAtLeast" to (0 to "minimumValue"), "coerceIn" to (0 to "minimumValue"),
+)
 
 /** A Material component-defaults owner (`ButtonDefaults`, `CardDefaults`), matched on a name segment. */
 val DEFAULTS_OWNER = Regex("[A-Z]\\w*Defaults")
@@ -322,6 +349,7 @@ const val KOTLIN = "kotlin"
 const val WITH = "with"
 const val RUN = "run"
 const val APPLY = "apply"
+const val LET = "let"
 
 /** A same-file `val LocalGap = compositionLocalOf { … }` makes `LocalGap.current` a runtime value. */
 val COMPOSITION_LOCAL_FACTORIES = setOf("compositionLocalOf", "staticCompositionLocalOf")

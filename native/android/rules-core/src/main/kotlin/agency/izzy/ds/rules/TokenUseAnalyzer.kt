@@ -22,6 +22,7 @@ import org.jetbrains.kotlin.psi.KtDotQualifiedExpression
 import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtFile
 import org.jetbrains.kotlin.psi.KtIfExpression
+import org.jetbrains.kotlin.psi.KtLambdaArgument
 import org.jetbrains.kotlin.psi.KtLambdaExpression
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
 import org.jetbrains.kotlin.psi.KtNamedDeclaration
@@ -182,10 +183,11 @@ private class TokenJudge(private val file: KtFile, settings: TokenSettings) {
         List<Pair<KtExpression, String>> {
         val bad = mutableListOf<Pair<KtExpression, String>>()
         val pending = ArrayList<Pair<KtExpression?, String>>()
+        val seen = HashSet<KtExpression>() // a shape function's default can call the function again
         pending.add(start to parameter)
         while (pending.isNotEmpty()) {
             val (written, label) = pending.removeAt(pending.lastIndex)
-            if (written == null) continue
+            if (written == null || !seen.add(written)) continue
             val children = judge(unwrap(written), position, lookup)
             when {
                 children == null -> bad += written to label
@@ -216,10 +218,10 @@ private class TokenJudge(private val file: KtFile, settings: TokenSettings) {
                 ?.let { listOf(value.left to null, value.right to null) }
             value is KtNameReferenceExpression -> emptyList<Pair<KtExpression?, String?>>()
                 .takeIf {
-                    isRawAlias(value) || (position == Position.PLAIN && isShapeObject(value.getReferencedName())) ||
+                    isRawAlias(value) || (position == Position.PLAIN && isShapeObject(value.getReferencedName(), lookup)) ||
                         isAllowedName(value.getReferencedName(), lookup)
                 }
-            value is KtObjectLiteralExpression -> emptyList<Pair<KtExpression?, String?>>()
+            value is KtObjectLiteralExpression -> shapeDelegates(value.objectDeclaration).map { it to null }
                 .takeIf { position == Position.PLAIN && isShapeClass(value.objectDeclaration) }
             value is KtQualifiedExpression -> judgeQualified(value, position, lookup)
             value is KtCallExpression -> valueCallArguments(value, position, lookup)
@@ -297,7 +299,7 @@ private class TokenJudge(private val file: KtFile, settings: TokenSettings) {
     private fun isAllowedRead(root: KtExpression, segments: List<String>, lookup: (String) -> Boolean): Boolean {
         if (root is KtThisExpression) {
             if (root.getLabelName() != null) return false
-            return isInExtension(root) || isAllowedName(segments.first(), lookup)
+            return names.isInExtension(root) || isAllowedName(segments.first(), lookup)
         }
         val name = (root as KtNameReferenceExpression).getReferencedName()
         val found = declarations[name]
@@ -312,13 +314,6 @@ private class TokenJudge(private val file: KtFile, settings: TokenSettings) {
         if (name == IMPLICIT_LAMBDA_PARAMETER && imports[name] == null) return true
         if (segments.size + 1 > MAX_NAME_SEGMENTS) return false
         return isAllowedDotted((listOf(name) + segments).joinToString("."), lookup)
-    }
-
-    /** True when the nearest enclosing function or property of [element] is an extension: `this` is its receiver. */
-    private fun isInExtension(element: PsiElement): Boolean {
-        val owner = generateSequence(element.parent) { it.parent }
-            .firstOrNull { it is KtNamedFunction || (it is KtProperty && !it.isLocal) || it is KtClassOrObject }
-        return (owner as? KtCallableDeclaration)?.receiverTypeReference != null
     }
 
     /** A `val` initialised by Compose's `compositionLocalOf { }` or `staticCompositionLocalOf { }`. */
@@ -345,29 +340,58 @@ private class TokenJudge(private val file: KtFile, settings: TokenSettings) {
 
     /**
      * The arguments of a call to the file's own shape function ([isShapeFunction], when its body is allowed) or shape
-     * class ([isShapeClass]). Null for any other call, and when an argument or a default is a number: neither rule
-     * would see it inside, so the call stays an unknown value.
+     * class ([isShapeClass], when its delegate is allowed), and the defaults of the parameters it leaves out. Null for
+     * any other call, and when one of these is a number: neither rule would see it inside, so the call stays an unknown
+     * value.
      */
     private fun ownShapeArguments(call: KtCallExpression, callee: Callee, lookup: (String) -> Boolean):
         List<Pair<KtExpression?, String?>>? {
         if (callee.exact || callee.receiver != null) return null
         // A constructor is a declaration under its class's name.
         val found = declarations[callee.name].orEmpty().filter { it !is KtConstructor<*> }.ifEmpty { return null }
-        val parameters = when {
+        val overloads = when {
             found.all { it is KtNamedFunction && isShapeFunction(it) } -> {
                 if (!lookup(shapeKey(callee.name))) return null
-                found.flatMap { (it as KtNamedFunction).valueParameters }
+                found.map { (it as KtNamedFunction).valueParameters }
             }
-            found.all { it is KtClass && isShapeClass(it) } -> found.flatMap { owner ->
-                (owner as KtClass).primaryConstructorParameters + owner.secondaryConstructors.flatMap { it.valueParameters }
+            found.all { it is KtClass && isShapeClass(it) } -> {
+                if (!found.all { hasAllowedDelegates(it as KtClass, lookup) }) return null
+                found.flatMap { owner ->
+                    listOf((owner as KtClass).primaryConstructorParameters) + owner.secondaryConstructors.map { it.valueParameters }
+                }
             }
             else -> return null
         }
-        val amounts = parameters.mapNotNull { it.defaultValue } + call.valueArguments.mapNotNull { it.getArgumentExpression() }
-        // A new reading: the shared one follows each `val` once, for the reports.
-        val numbers = NumericAliases(names, pixels)
-        if (amounts.any { numbers.unreadNumbersIn(it).isNotEmpty() }) return null
+        val amounts = defaultsUsed(call, overloads) + call.valueArguments.mapNotNull { it.getArgumentExpression() }
+        if (amounts.any(numericAliases::holdsRawNumber)) return null
         return amounts.map { it to null }
+    }
+
+    /**
+     * The defaults [call] uses: those of the parameters it leaves out. Of several [overloads], those that can take its
+     * arguments count, and one that needs no default comes first, as it does for Kotlin.
+     */
+    private fun defaultsUsed(call: KtCallExpression, overloads: List<List<KtParameter>>): List<KtExpression> {
+        val omitted = overloads.map { it to omittedParameters(call, it) }
+        val callable = omitted.filter { (_, left) -> left != null && left.all { it.hasDefaultValue() || it.isVarArg } }
+        if (callable.any { (_, left) -> left!!.isEmpty() }) return emptyList()
+        return callable.ifEmpty { omitted }.flatMap { (all, left) -> left ?: all }.mapNotNull { it.defaultValue }
+    }
+
+    /** The [parameters] that no argument of [call] sets; null when an argument has no place among them. */
+    private fun omittedParameters(call: KtCallExpression, parameters: List<KtParameter>): List<KtParameter>? {
+        val set = HashSet<KtParameter>()
+        val vararg = parameters.indexOfFirst { it.isVarArg }
+        call.valueArguments.forEachIndexed { index, argument ->
+            val name = argument.getArgumentName()?.asName?.asString()
+            set += when {
+                name != null -> parameters.firstOrNull { it.name == name }
+                argument is KtLambdaArgument -> parameters.lastOrNull()
+                vararg in 0..index -> parameters[vararg]
+                else -> parameters.getOrNull(index)
+            } ?: return null
+        }
+        return parameters.filter { it !in set }
     }
 
     /** `fun ticket(…) = <a shape>`: no receiver, an expression body, and a shape by its declared type or by that body. */
@@ -378,13 +402,21 @@ private class TokenJudge(private val file: KtFile, settings: TokenSettings) {
         return names.isShapeConstructor(call) || names.callee(call)?.let { isShapeBuilder(call, it) } == true
     }
 
-    /** A class or object of the file that is a `Shape`: it draws by code, as a [GENERIC_SHAPE] does. */
-    private fun isShapeClass(owner: KtClassOrObject): Boolean = owner.superTypeListEntries.any {
-        it !is KtDelegatedSuperTypeEntry && isShapeType(it.typeReference)
-    }
+    /**
+     * A class or object of the file that is a `Shape`: it draws by code, as a [GENERIC_SHAPE] does, or hands over to its
+     * [shapeDelegates].
+     */
+    private fun isShapeClass(owner: KtClassOrObject): Boolean = owner.superTypeListEntries.any { isShapeType(it.typeReference) }
 
-    private fun isShapeObject(name: String): Boolean =
-        declarations[name]?.all { it is KtObjectDeclaration && isShapeClass(it) } == true
+    /** `RoundedCornerShape(…)` in `Shape by RoundedCornerShape(…)`: the shape [owner] is. */
+    private fun shapeDelegates(owner: KtClassOrObject): List<KtExpression?> = owner.superTypeListEntries
+        .filterIsInstance<KtDelegatedSuperTypeEntry>().filter { isShapeType(it.typeReference) }.map { it.delegateExpression }
+
+    private fun hasAllowedDelegates(owner: KtClassOrObject, lookup: (String) -> Boolean): Boolean =
+        shapeDelegates(owner).isEmpty() || lookup(delegateKey(owner))
+
+    private fun isShapeObject(name: String, lookup: (String) -> Boolean): Boolean = declarations[name]
+        ?.all { it is KtObjectDeclaration && isShapeClass(it) && hasAllowedDelegates(it, lookup) } == true
 
     /** One of [SHAPE_TYPES], as the imports resolve it, unless the file declares a type of that name. */
     private fun isShapeType(reference: KtTypeReference?): Boolean {
@@ -396,6 +428,9 @@ private class TokenJudge(private val file: KtFile, settings: TokenSettings) {
 
     /** The proof key of the file's shape function [name], apart from every value of its name. */
     private fun shapeKey(name: String): String = "\u0001$name"
+
+    /** The proof key of what a shape class or object of the file delegates to. */
+    private fun delegateKey(owner: KtClassOrObject): String = "\u0002${owner.textRange.startOffset}"
 
     /**
      * `GenericShape { … }`, Compose's builder form: its one argument is the trailing lambda, and no declaration of the
@@ -586,6 +621,16 @@ private class TokenJudge(private val file: KtFile, settings: TokenSettings) {
             unresolved[shapeKey(name)] = reads.size
             reads.forEach { dependents.getOrPut(it) { mutableListOf() } += shapeKey(name) }
             if (reads.isEmpty()) ready.addLast(shapeKey(name))
+        }
+        for (owner in if (position == Position.PLAIN) declarations.values.flatten() else emptyList()) {
+            val delegates = (owner as? KtClassOrObject)?.let(::shapeDelegates).orEmpty().ifEmpty { continue }
+            val reads = HashSet<String>()
+            val lookup = { read: String -> reads.add(read); true }
+            if (!delegates.all { it != null && badValues(it, "", position, lookup).isEmpty() }) continue
+            val key = delegateKey(owner as KtClassOrObject)
+            unresolved[key] = reads.size
+            reads.forEach { dependents.getOrPut(it) { mutableListOf() } += key }
+            if (reads.isEmpty()) ready.addLast(key)
         }
         val proven = HashSet<String>()
         while (ready.isNotEmpty()) {

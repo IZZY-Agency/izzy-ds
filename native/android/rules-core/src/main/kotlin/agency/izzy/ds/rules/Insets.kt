@@ -242,11 +242,12 @@ internal class Insets(private val names: Names, private val declarations: () -> 
     }
 
     /** `it`: the parameter of the nearest lambda that can have one; what a call that is not known hands it is unknown. */
-    private fun implicitParameterParts(value: KtNameReferenceExpression, kind: Kind): List<Part> {
-        val lambda = names.enclosingLambdas(value).map { (lambda) -> lambda }
-            .firstOrNull { it.valueParameters.isEmpty() && !hasNoParameter(names.ownerOf(it)) }
-        return lambdaParameterParts(lambda?.let(names::ownerOf), kind)
-    }
+    private fun implicitParameterParts(value: KtNameReferenceExpression, kind: Kind): List<Part> =
+        lambdaParameterParts(implicitParameterCall(value), kind)
+
+    /** The call whose lambda gives `it` at [value]. */
+    fun implicitParameterCall(value: KtExpression): KtCallExpression? = names.enclosingLambdas(value).map { (lambda) -> lambda }
+        .firstOrNull { it.valueParameters.isEmpty() && !hasNoParameter(names.ownerOf(it)) }?.let(names::ownerOf)
 
     /** True for the calls whose lambda is known to take no parameter: a remembering one, `with`, `run` and `apply`. */
     private fun hasNoParameter(call: KtCallExpression?): Boolean = names.isRemembering(call) || scopeSubject(call) != null ||
@@ -426,7 +427,7 @@ internal class Insets(private val names: Names, private val declarations: () -> 
     }
 
     /** What Kotlin's `with(x) { … }`, `x.run { … }` or `x.apply { … }` makes the receiver; null for another [call]. */
-    private fun scopeSubject(call: KtCallExpression?): KtExpression? {
+    fun scopeSubject(call: KtCallExpression?): KtExpression? {
         val callee = call?.let(names::callee) ?: return null
         if (declarations()[calleeName(call)] != null) return null
         if (!isMemberCall(call)) return call.valueArguments.first().getArgumentExpression().takeIf { callee.names(KOTLIN, WITH) }

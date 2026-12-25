@@ -315,31 +315,37 @@ internal class NumericAliases(private val names: Names, private val pixels: Pixe
         while (pending.isNotEmpty()) {
             val written = pending.removeAt(pending.lastIndex)
             val value = unwrap(written)
-            if (position == Position.STROKE && pixels.isGeometry(value)) continue
             val parts = pixels.parts(value, position)
             if (parts != null) {
                 pending.addAll(parts)
                 continue
             }
-            when (value) {
-                is KtIfExpression -> { pending.add(value.then); pending.add(value.`else`) }
-                is KtWhenExpression -> value.entries.forEach { pending.add(it.expression) }
-                is KtBlockExpression -> pending.add(value.statements.lastOrNull())
-                is KtBinaryExpression -> if (value.operationToken in READ_THROUGH) {
-                    pending.add(value.left)
-                    pending.add(value.right)
-                }
-                is KtNameReferenceExpression -> follow(value, pending, position)
-                is KtCallExpression -> pending.add(names.rememberedResult(value))
-                is KtQualifiedExpression -> {
-                    pending.add(stateRead(value) ?: names.rememberedResult(callOf(value)))
-                    follow(value, pending, position)
-                }
-                else -> if (isRawNumber(value)) found.add(written!!)
-            }
+            if (position == Position.STROKE && pixels.isGeometry(value)) continue
+            if (isRawNumber(value)) found.add(written!!)
+            pending.addAll(operands(value))
+            if (value is KtNameReferenceExpression || value is KtQualifiedExpression) follow(value, pending, position)
         }
         return found
     }
+
+    /** What [value] can be or adds up from, as written in its place. */
+    private fun operands(value: KtExpression?): List<KtExpression?> = when (value) {
+        is KtIfExpression -> listOf(value.then, value.`else`)
+        is KtWhenExpression -> value.entries.map { it.expression }
+        is KtBlockExpression -> listOf(value.statements.lastOrNull())
+        is KtBinaryExpression -> if (value.operationToken in READ_THROUGH) listOf(value.left, value.right) else emptyList()
+        is KtCallExpression -> listOf(names.rememberedResult(value))
+        is KtQualifiedExpression -> listOf(stateRead(value) ?: names.rememberedResult(callOf(value)))
+        else -> emptyList()
+    }
+
+    private val rawNumbers = Reach(
+        { value -> operands(value) + names.propertiesOf(value).filter { !it.isVar }.map(names::contentOf) },
+        ::isRawNumber,
+    )
+
+    /** True when [unreadNumbersIn] a plain position has a number for [argument], whichever were reported before. */
+    fun holdsRawNumber(argument: KtExpression): Boolean = rawNumbers.from(argument)
 
     private fun follow(read: KtExpression, pending: MutableList<KtExpression?>, position: Position) {
         if (position.pixels) pixels.held(read).filterNotNullTo(ArrayList()).filterTo(pending, followedPixels::add)
