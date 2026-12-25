@@ -21,6 +21,7 @@ import { KIT_THROUGH_LINK_WHY, assertAllowed, assertPlanAllowed, isIzzyOnlyHookH
 import { directoryInTheWay, isDirectoryRead, isProjectEditPath, stepPath } from './paths.js';
 import { planBodySchema, planDigest, planShapeProblem, storedPlan } from './plan-file.js';
 import { PlatformPatchError, mergePlatformPatch } from './platform-patch.js';
+import { recordNote, spelledOnDisk } from './recorded.js';
 import { assertRunAllowed } from './run.js';
 import { PlanError, type ApplyStep, type Conflict, type Plan, type PlanDraft } from './types.js';
 import { consumerCopies } from '../consumer-copies.js';
@@ -44,6 +45,11 @@ export const CONFIRMING: ReadonlySet<string> = new Set(['init', 'adopt', 'sync',
 // through `cli` (cliCommand's pinned izzy-ds, fix 2b)
 const staleBlock = (version: string, cli: string) =>
   `this block isn't the text izzy-ds ${version} writes; run ${cli} update (or ${cli} build / ${cli} sync) first, then ${cli} remove — or remove the block by hand`;
+
+// remove's conflict for a kit file that isn't at its recorded digest (issue #207), in staleBlock's form: update records one
+// that holds what the kit writes now, and remove can then delete it
+const modifiedKitFile = (cli: string) =>
+  `modified since izzy-ds wrote it; run ${cli} update first (it records a file that holds what izzy-ds writes now), then ${cli} remove — or delete the file by hand`;
 
 function sameJson(a: string, b: string): boolean {
   try {
@@ -238,6 +244,7 @@ async function buildPlan(
   const kept: ApplyStep[] = [];
   const keptDraft = new Set<ApplyStep>(); // the draft steps kept (a managed block is kept as a copy)
   const conflicts: Conflict[] = [];
+  const recordNotes: string[] = []; // what the reader is told of each `record` step
   const blocksWritten = new Set<string>(); // block keys an earlier kept step of this plan wrote
   const knownFile = (p: string) => (Object.hasOwn(manifest.files, p) ? manifest.files[p] : undefined);
   const knownBlock = (k: string) => (Object.hasOwn(manifest.blocks, k) ? manifest.blocks[k] : undefined);
@@ -262,6 +269,8 @@ async function buildPlan(
       keptDraft.add(step);
     };
     const conflict = (p: string, reason: string) => conflicts.push({ path: p, reason });
+    // a planner drafts the `create`; whether its file is only to be recorded is decided here, from the disk and the manifest
+    if (step.kind === 'record') throw new PlanError('invalid', `a draft brings a record step for ${JSON.stringify(step.path)}; only finalizePlan makes one, from a create of a kit file`);
     if (step.kind !== 'run' && step.kind !== 'set-platform-config' && !isProjectEditPath(step.path)) {
       assertAllowed(command, step, own, journal); // refuses with rule 'repo-path' before anything is read
     }
@@ -303,9 +312,26 @@ async function buildPlan(
           virtual.set(step.path, step.contents);
           break;
         }
-        if (digest === sha256(step.contents)) break; // identical: nothing to do
         // kit only by a spelled name no link redirects (round 8, R7-1)
         const recorded = own.classify(step.path) === 'kit' && (await kitPathTrusted(root, step.path)) ? knownFile(step.path) : undefined;
+        if (digest === sha256(step.contents)) {
+          // identical: nothing to write. But a kit file recorded at another digest (a team changed it by hand into what the
+          // kit writes now) would read as modified locally at its next change, so its digest is recorded (issue #207). A path
+          // an earlier step of this plan writes is recorded by that step
+          if (step.owner !== 'kit' || recorded === undefined || recorded.digest === digest || virtual.has(step.path)) break;
+          // finding 3: the entry is for this exact name; on a disk that folds letter case another one reaches the same file
+          const spelled = await spelledOnDisk(root, step.path);
+          if (spelled !== null) {
+            conflict(step.path, `spelled ${spelled} on disk, and izzy-ds records its file only by its exact name: rename it to ${step.path}, then run the command again`);
+            break;
+          }
+          if (skipped(step)) break;
+          // not in keptDraft: it installs nothing, so no hook is listed for it
+          kept.push({ kind: 'record', path: step.path, digest, source: step.source ?? null, was: { ...recorded } });
+          virtual.set(step.path, step.contents);
+          recordNotes.push(recordNote(step.path));
+          break;
+        }
         // a consumer's copy of a home file, at the root or beside packageDir (consumerCopies: Codex review A1-4, A3-10,
         // A4-3), compared with the mirror of the file it copies
         const copyOf = own.role === 'consumer' ? consumerCopies({ packageDir: own.packageDir }).find((c) => c.at === step.path)?.from : undefined;
@@ -434,7 +460,7 @@ async function buildPlan(
           break;
         }
         if ((await currentDigest(step.path)) !== step.digest) {
-          conflict(step.path, 'modified since izzy-ds wrote it');
+          conflict(step.path, command === 'remove' && cls === 'kit' ? modifiedKitFile(cli) : 'modified since izzy-ds wrote it');
           break;
         }
         // a project file izzy-ds created and nobody has written to since: only whitespace, or for a hook host only
@@ -464,12 +490,12 @@ async function buildPlan(
     }
   }
 
-  // no file step left and no conflict: the run steps draft.runsNeedFileSteps names go too (fix 2b), before the
+  // no step that writes a file left and no conflict: the run steps draft.runsNeedFileSteps names go too (fix 2b), before the
   // checks, `base` and the digest, so plan.json's digest covers exactly the steps it holds
   const allConflicts = [...(draft.conflicts ?? []), ...conflicts];
   const needFiles = draft.runsNeedFileSteps;
-  if (needFiles !== undefined && needFiles !== false && allConflicts.length === 0 && kept.every((s) => s.kind === 'run')) {
-    const drops = (s: ApplyStep) => needFiles === true || needFiles(s);
+  if (needFiles !== undefined && needFiles !== false && allConflicts.length === 0 && kept.every((s) => s.kind === 'run' || s.kind === 'record')) {
+    const drops = (s: ApplyStep) => s.kind === 'run' && (needFiles === true || needFiles(s)); // a `record` stays: apply has it to do
     for (let i = kept.length - 1; i >= 0; i--) {
       if (drops(kept[i]!)) {
         keptDraft.delete(kept[i]!); // a run step is kept as its draft object
@@ -478,7 +504,7 @@ async function buildPlan(
     }
   }
   // a hook is listed only while the plan keeps the step that installs it (fix 2b)
-  const keptPaths = new Set(kept.flatMap((s) => (s.kind === 'run' ? [] : [stepPath(s)!])));
+  const keptPaths = new Set(kept.flatMap((s) => (s.kind === 'run' || s.kind === 'record' ? [] : [stepPath(s)!])));
   const hooks = (draft.hooks ?? [])
     .filter(({ installedBy }) => installedBy === undefined || (typeof installedBy === 'string' ? keptPaths.has(installedBy) : keptDraft.has(installedBy)))
     .map(({ installedBy: _, ...listing }) => listing);
@@ -510,7 +536,7 @@ async function buildPlan(
     steps: kept,
     conflicts: allConflicts,
     hooks,
-    notes: draft.notes ?? [],
+    notes: [...(draft.notes ?? []), ...recordNotes],
     next: draft.next ?? [],
     base: Object.fromEntries(base), // defines each key, so a path named __proto__ can't become a prototype
     ...(draft.drafted === undefined ? {} : { drafted: draft.drafted }), // review 1, R02

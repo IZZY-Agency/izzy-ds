@@ -19,7 +19,11 @@ export type ApplyStep =
   // expect: on a managed block replacing an existing regenerated kit block, the kit text the planner compared it with
   // (draft.kitBlocks): apply re-derives the mark from the disk with it (applyConfirmation, round 8)
   | (PlanStep & { reverse?: Reversal; confirm?: 'needs-confirmation'; expect?: string })
-  | { kind: 'delete'; path: string; digest: string; description: string };
+  | { kind: 'delete'; path: string; digest: string; description: string }
+  // Issue #207: a kit file that already holds what izzy-ds would write, recorded at another digest. Made by finalizePlan
+  // alone, from a `create`: apply records `digest` (what the file holds) and `source` in the manifest, and writes no byte of
+  // the file. `was`: the manifest's entry the plan was made against; the plan is stale once it is another (recorded.ts)
+  | { kind: 'record'; path: string; digest: string; source: string | null; was: { digest: string; source: string | null } };
 export interface Conflict {
   path: string;
   reason: string;
@@ -77,7 +81,8 @@ export type PlanDraft = Pick<Plan, 'command' | 'phase' | 'createdAt'> &
     skip?: (step: ApplyStep, decided: { steps: readonly ApplyStep[]; conflicts: readonly Conflict[] }) => boolean;
     // Run steps that only make sense next to a file change (a re-run where every file step dropped has nothing to
     // build or install): once every step is decided, when the plan keeps no file step and has no conflict, finalizePlan
-    // leaves out every run step (true) or those the predicate picks. Not part of the plan.
+    // leaves out every run step (true) or those the predicate picks. A `record` step writes no file, so it isn't counted
+    // (issue #207, finding 4: a repair that needs no download is never undone by a failed fetch). Not part of the plan.
     runsNeedFileSteps?: boolean | ((step: ApplyStep) => boolean);
     // Files the plan was computed from but doesn't change (project-edit paths; Codex review A4-8): each goes into
     // `base` with its digest at plan time, so applyPlan refuses the plan as stale once one changed, as it does for a file

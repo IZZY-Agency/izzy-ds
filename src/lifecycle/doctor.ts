@@ -554,7 +554,7 @@ function readinessArea(config: Config, report: CheckReport, setupProblems: Reado
   });
 }
 
-async function kitArea(root: string, manifest: KitManifest | null, manifestProblem: string | null, cli: string, env: NodeJS.ProcessEnv, pkgRoot: string | undefined): Promise<DoctorItem[]> {
+async function kitArea(root: string, manifest: KitManifest | null, manifestProblem: string | null, cli: string, update: UpdateAdvice, env: NodeJS.ProcessEnv, pkgRoot: string | undefined): Promise<DoctorItem[]> {
   const out: DoctorItem[] = [];
   if (manifestProblem !== null) out.push(item('kit', 'problem', manifestProblem));
   else if (manifest === null) out.push(item('kit', 'problem', `no izzy-ds manifest (${MANIFEST_PATH}): izzy-ds hasn't set up this repo; run ${cli} init`));
@@ -572,7 +572,11 @@ async function kitArea(root: string, manifest: KitManifest | null, manifestProbl
           continue;
         }
         const { bytes, tooLarge } = await readBytesStable(root, p, KIT_FILE_MAX);
-        if (tooLarge || sha256(bytes) !== entry.digest) out.push(item('kit', 'problem', `${p} modified locally`));
+        // issue #207: a file that holds what izzy-ds writes now reads the same as an edited one here, since doctor renders no
+        // kit file; update tells them apart, so it is named wherever it can run
+        if (tooLarge || sha256(bytes) !== entry.digest) {
+          out.push(item('kit', 'problem', `${p} modified locally${update.runs ? `; ${update.text}: it records a file that holds what izzy-ds writes now, and names any other as a conflict` : ''}`));
+        }
       } catch (e) {
         out.push(item('kit', 'problem', isMissing(e) ? `${p} is missing (izzy-ds set it up)` : `${p} can't be read: ${messageOf(e)}`));
       }
@@ -714,7 +718,7 @@ export async function diagnose(root: string, opts: DoctorOptions, deps: DoctorDe
       await guard('readiness', async () => readinessArea(c, r, setupProblems, await baselineLoaded(root), opts.rendered, env, cli));
     }
   }
-  await guard('kit', () => kitArea(root, manifest, manifestProblem, cli, env, deps.pkgRoot));
+  await guard('kit', () => kitArea(root, manifest, manifestProblem, cli, update, env, deps.pkgRoot));
   if (config !== null) {
     const c = config;
     await guard('product', () => productArea(root, c, update));

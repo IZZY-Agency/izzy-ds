@@ -708,7 +708,7 @@ describe('kit', () => {
     await writeRepoFile(r.root, 'specs/_templates/component.md', `${contents}edited (test input)\n`);
     await writeRepoFile(r.root, '.izzy-ds/journal.json', JSON.stringify({ version: 1, entries: [], pending: { id: `sha256:${'c'.repeat(64)}`, startedAt: '2026-12-05T10:00:00.000Z', done: [], backups: {} } }));
     expect(problems(await doctor(r, clean(r.config)), 'kit').map((i) => i.message)).toEqual([
-      'specs/_templates/component.md modified locally',
+      `specs/_templates/component.md modified locally; run ${STORED_CLI} update: it records a file that holds what izzy-ds writes now, and names any other as a conflict`,
       `an interrupted apply (sha256:${'c'.repeat(64)}) is pending; run ${STORED_CLI} apply --rollback`,
     ]);
   });

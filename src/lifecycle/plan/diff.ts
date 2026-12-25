@@ -2,6 +2,7 @@ import { FILE_HEADERS_ONLY, formatPatch, structuredPatch, type StructuredPatch, 
 import { CONFIG_PATH } from '../../core/config.js';
 import { readBytesSafe, readTextSafe, sha256 } from '../../core/safe-fs.js';
 import { UNSAFE_BLOCK_CHAR, upsertBlock } from './blocks.js';
+import { MANIFEST_PATH } from './paths.js';
 import { mergePlatformPatch } from './platform-patch.js';
 import type { ApplyStep, Plan } from './types.js';
 import { isMissing } from '../errno.js';
@@ -128,6 +129,10 @@ export async function renderPlanDiff(root: string, plan: Plan): Promise<string> 
         virtual.set(s.path, s.contents);
         break;
       }
+      case 'record':
+        // issue #207: no patch, since there is none; the note (recordNote) says why
+        out.push(`# record ${s.path}: no byte of it changes; its digest in ${MANIFEST_PATH} goes from ${s.was.digest} to ${s.digest}`, '');
+        break;
       case 'integrate': {
         const before = s.before === '' ? null : s.before;
         const after = s.after === '' ? null : s.after; // an empty after removes the file, as finalizePlan and apply read it

@@ -7,10 +7,11 @@ import { MARKER_PATTERN, blockTextProblem } from './blocks.js';
 import { printedCli } from '../package.js';
 import { withApplyLock } from '../user-dir.js';
 import { escapeControls, planDiffHeader, renderPlanDiff } from './diff.js';
-import { JOURNAL_PATH, isDirectoryRead, isKitAuthoredPath, isProjectEditPath, tempNameFor } from './paths.js';
+import { DIGEST_PATTERN, JOURNAL_PATH, isDirectoryRead, isKitAuthoredPath, isProjectEditPath, tempNameFor } from './paths.js';
 import { PLAN_DIFF_PATH, PLAN_PATH, PlanError, type Plan } from './types.js';
 import { codeOf, isMissing } from '../errno.js';
-import { MANIFEST_PATH } from './manifest.js';
+import { MANIFEST_PATH, loadManifest } from './manifest.js';
+import { expectsEntry, recordSteps } from './recorded.js';
 
 export function planDigest(plan: Omit<Plan, 'digest'>): string {
   const { digest: _ignored, ...rest } = plan as Plan; // a stale digest field never feeds the digest
@@ -20,6 +21,7 @@ export function planDigest(plan: Omit<Plan, 'digest'>): string {
 const repoPath = z.string().refine(isRepoPath, { message: 'must be a repo-relative POSIX path' });
 // every path a step names is a project-edit path; a kit create's is also kit-authored (Task 2's paths.ts)
 const stepPath = z.string().refine(isProjectEditPath, { message: 'must be a repo-relative path izzy-ds may edit (no aliasing name)' });
+const sha256Digest = z.string().regex(DIGEST_PATTERN, { message: 'must be sha256:<64 lowercase hex characters>' });
 const platform = z.enum(['web', 'ios', 'android']);
 const globList = z.array(z.string());
 
@@ -78,6 +80,14 @@ const step = z.discriminatedUnion('kind', [
     reverse: reversal.optional(),
   }),
   z.strictObject({ kind: z.literal('delete'), path: stepPath, digest: z.string(), description: z.string() }),
+  // issue #207: the digest a kit file holds, to be recorded, and the manifest's entry the plan was made against
+  z.strictObject({
+    kind: z.literal('record'),
+    path: stepPath.refine(isKitAuthoredPath, { message: 'a kit file needs a kit-authored path' }),
+    digest: sha256Digest,
+    source: repoPath.nullable(),
+    was: z.strictObject({ digest: sha256Digest, source: repoPath.nullable() }),
+  }),
 ]);
 
 const planFields = {
@@ -235,6 +245,12 @@ async function assertStillPlannable(root: string, plan: Plan, from: PrintedFrom)
   // review 1, R02: the journal and the manifest a remove was drafted from
   for (const p of await draftedMoved(root, plan)) {
     throw new PlanError('stale', `${p} changed while it was planned; ${await planAgain(root, plan, from)}`);
+  }
+  // issue #207: the manifest's entry of each file whose digest is to be recorded
+  const records = recordSteps(plan);
+  if (records.length > 0) {
+    const manifest = await loadManifest(root);
+    if (!records.every((s) => expectsEntry(manifest, s))) throw new PlanError('stale', `${MANIFEST_PATH} changed while it was planned; ${await planAgain(root, plan, from)}`);
   }
 }
 

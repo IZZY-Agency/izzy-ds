@@ -237,7 +237,7 @@ describe('what remove never touches', { timeout: SLOW }, () => {
     fs.appendFileSync(path.join(r.root, KIT_FILE), 'team line (test input)\n');
     const plan = await writtenRemoval(r);
     // finalizePlan's reason for a delete whose file no longer holds the digest izzy-ds recorded
-    expect(plan.conflicts).toContainEqual({ path: KIT_FILE, reason: 'modified since izzy-ds wrote it' });
+    expect(plan.conflicts).toContainEqual({ path: KIT_FILE, reason: expect.stringMatching(/^modified since izzy-ds wrote it; run .* update first \(.*\), then .* remove — or delete the file by hand$/) });
     const before = await treeDigest(r.root);
     await expect(applyPlan(r.root, { confirmedDigest: plan.digest, consented: true, env: r.env, today: () => DATE, runner: fakeRunner().runner })).rejects.toThrow(PlanError);
     expect(await treeDigest(r.root)).toBe(before);

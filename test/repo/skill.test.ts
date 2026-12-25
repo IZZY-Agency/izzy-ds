@@ -429,8 +429,9 @@ describe('the skill folder', () => {
     const named = [...text.matchAll(/`(?:"gradleCache": )?"(basic|enhanced)"`/g)].map((m) => m[1]!);
     expect([...new Set(named)].sort()).toEqual([...GRADLE_CACHES]);
     expect(text).toMatch(/an edit makes it the team's\. `npx izzy-ds update` then reports it as modified locally/);
-    // the order matters (update-android.test.ts holds it): with the option set and the edit left, update has nothing to apply
-    expect(text).toMatch(/already changed the line by hand first puts it back to `cache-provider: basic`, as izzy-ds wrote it, [^.]*and only then sets the option/);
+    // the way back (update-android.test.ts holds it): with the option set to the edit's value, update records the file (issue #207)
+    expect(text).toMatch(/already changed the line by hand sets the option to the value it wrote, undoes every other edit of that file, and runs `npx izzy-ds update`\. [^.]*`record` step for it and changes no byte of it/);
+    expect(text).not.toMatch(/first puts it back|then says there is nothing to apply/);
     expect(text).toMatch(/A second step, `actions\/cache`, keeps [^.]*Robolectric[^.]*`tools fetch android`; it saves them only when the job passed/);
     expect(step.filter((s) => s.uses?.startsWith('actions/cache@'))).toHaveLength(1);
   });
