@@ -817,6 +817,7 @@ internal class DrawnText private constructor(
             }
             if (mixed.size > MAX_MIXED) return emptyMap<Int, BitSet>().also { mixed.forEach(::notMeasured) }
             val shown = mixed.associateWith { i ->
+                room.steps.take(2L * region.width() * region.height())
                 draw(root, place, one, region.left, region.top, TextAs.BLACK, under, only = i).check(here)
                 draw(root, place, two, region.left, region.top, TextAs.WHITE, under, only = i).check(here)
                 val black = Rows(one)
