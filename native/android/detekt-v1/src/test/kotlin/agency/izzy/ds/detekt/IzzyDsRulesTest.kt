@@ -85,8 +85,8 @@ class IzzyDsRulesTest {
         assertEquals(emptyList(), rule.lint(draw))
         val found = rule.lint(other).map { it.message }
         assertEquals(2, found.size, found.toString())
-        assertTrue(found[0].contains("found 'Stroke(stroke)'"), found[0])
-        assertTrue(found[1].contains("found 'loadStyle()'"), found[1])
+        assertTrue(found[0].contains("Cannot tell that 'Stroke(stroke)'"), found[0])
+        assertTrue(found[1].contains("Cannot tell that 'loadStyle()'"), found[1])
     }
 
     @Test
@@ -116,8 +116,8 @@ class IzzyDsRulesTest {
         assertEquals(emptyList(), DsRawValue(Config.empty).lint(accepted).map { it.message })
         assertEquals(
             listOf(
-                "Use a registry token through toPx(), or Stroke.HairlineWidth, for 'strokeWidth' (found 'brandLine()')",
-                "Use a registry token for 'top' (found 'brandGap()'): <token>.roundToPx() in a Density scope for a side in pixels, or a Dp <token> for the Dp overload",
+                "Cannot tell that 'brandLine()' is a registry token for 'strokeWidth': the rule reads this file alone and does not see what it is. Write a token through toPx(), or Stroke.HairlineWidth; if the value is right, say why: // izzy-ds: <reason> on the line above @Suppress(\"DsTokenUse\")",
+                "Cannot tell that 'brandGap()' is a registry token for 'top': the rule reads this file alone and does not see what it is. Write <token>.roundToPx() in a Density scope for a side in pixels, or a Dp <token> for the Dp overload; if the value is right, say why: // izzy-ds: <reason> on the line above @Suppress(\"DsTokenUse\")",
             ),
             tokens.lint(reported).map { it.message.substringBefore(" [izzy-ds:") },
         )
@@ -175,8 +175,8 @@ class IzzyDsRulesTest {
         assertEquals(emptyList(), rule.lint(accepted))
         val found = rule.lint(reported).map { it.message }
         assertEquals(2, found.size, found.toString())
-        assertTrue(found[0].contains("Use a registry token for 'top' (found 'brandGap()')"), found[0])
-        assertTrue(found[1].contains("Use a registry token for 'shape' (found 'brandRadius()')"), found[1])
+        assertTrue(found[0].contains("Cannot tell that 'brandGap()' is a registry token for 'top'"), found[0])
+        assertTrue(found[1].contains("Cannot tell that 'brandRadius()' is a registry token for 'shape'"), found[1])
     }
 
     @Test
