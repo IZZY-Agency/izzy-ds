@@ -103,6 +103,7 @@ const finding = z
         element: z.string().optional(),
         check: z.string().optional(),
         exceptable: z.union([z.strictObject({ name: z.string() }), z.strictObject({ refused: z.string() })]).optional(),
+        numbered: z.string().optional(),
       })
       .strict()
       .optional(),

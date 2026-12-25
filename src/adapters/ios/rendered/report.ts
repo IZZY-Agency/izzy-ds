@@ -118,7 +118,9 @@ function lookalikeText(identifier: string, n: number): string {
 
 function finding(u: PlannedUnit, i: Issue, cli: string): Finding {
   const names = iosExceptionRules(i.rule).allowed ? { exceptable: exceptable(i, cli) } : {}; // no other rule has an exception to name it
-  return { rule: i.rule, scope: 'ios', stage: 'rendered', message: i.message, render: { component: u.component, state: u.state, config: u.config, element: printed(i), ...names } };
+  const element = printed(i);
+  const numbered = element === i.element ? {} : { numbered: i.element };
+  return { rule: i.rule, scope: 'ios', stage: 'rendered', message: i.message, render: { component: u.component, state: u.state, config: u.config, element, ...names, ...numbered } };
 }
 
 const snapshotFinding = (u: PlannedUnit, i: Issue): Finding => ({

@@ -117,11 +117,13 @@ export function misnamed(x: InForce, results: readonly CheckUnitResult[]): strin
   for (const r of results) {
     for (const f of r.findings) {
       if (!placed(spec, e, f) || covers(spec, e, f) || f.render.element === undefined) continue;
-      const { element, exceptable } = f.render;
-      // `row (2)` is the second element named row, for someone who lists row; one with a name of its own is another element
-      const numbered = exceptable !== undefined && 'refused' in exceptable && e.elements.includes(element.replace(/ \([1-9]\d*\)$/, ''));
-      if (!numbered && !e.elements.includes(element)) continue;
-      if (exceptable !== undefined) said.add(`${element}: ${'refused' in exceptable ? exceptable.refused : `an exception names this element ${exceptable.name}`}`);
+      const { element, exceptable, numbered } = f.render;
+      if (exceptable === undefined) continue;
+      const refused = 'refused' in exceptable;
+      // `row (2)` is the second element named row, for someone who lists row; one with a name of its own is another element.
+      // Only its adapter knows that: `row (2)` can be an element's own name too
+      const listed = e.elements.includes(element) ? element : refused && numbered !== undefined && e.elements.includes(numbered) ? numbered : undefined;
+      if (listed !== undefined) said.add(`${listed}: ${refused ? exceptable.refused : `an exception names this element ${exceptable.name}`}`);
     }
   }
   return said.size === 0 ? undefined : `it can't name ${[...said].sort().join('; ')}`;

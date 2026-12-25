@@ -109,12 +109,15 @@ describe('in the check', () => {
     expect(other.text).toMatch(/^EXCEPT .*; it can't name open-link \(2\): an exception names this element open-link/m);
   });
 
-  // #208: elements of one name are printed with a number, and a team lists the name without it
-  it('it says so too of an element printed with a number, when no exception can name it', async () => {
-    const { text } = await check("['row']", [finding('row (2)', NONE)]);
-    expect(text).toMatch(/^EXCEPT .*; it can't name row \(2\): test input: it has no name of its own/m);
-    // one that has a name of its own is another element than the listed one: nothing to say of it
-    for (const f of [finding('row (2)', { name: 'row (2)' }), finding('row (2)'), finding('row (0)', NONE), finding('row (2) b', NONE), finding('arrow (2)', NONE)]) {
+  // #208: elements of one name are printed with a number, and a team lists the name without it. The adapter says that it
+  // put the number there (review 1 of #219, finding 8): `row (2)` is also a name that an element can have of its own
+  it('it says so too of an element its adapter printed with a number, under the name the exception lists', async () => {
+    const numbered = (f: Finding, name = 'row'): Finding => ({ ...f, render: { ...f.render!, numbered: name } });
+    const { text } = await check("['row']", [finding('row', NONE), numbered(finding('row (2)', NONE))]);
+    expect(text).toMatch(/^EXCEPT .*; it can't name row: test input: it has no name of its own  \[/m);
+    expect((await check("['row (2)']", [numbered(finding('row (2)', NONE))])).text).toMatch(/^EXCEPT .*; it can't name row \(2\): test input: it has no name of its own/m);
+    // no number of an adapter's, another name's, or an element that has a name of its own: nothing to say of it
+    for (const f of [finding('row (2)', NONE), numbered(finding('arrow (2)', NONE), 'arrow'), numbered(finding('row (2)', { name: 'row (2)' })), finding('row (2)')]) {
       expect((await check("['row']", [f])).text).not.toContain("it can't name");
     }
   });

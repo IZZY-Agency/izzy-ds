@@ -2049,6 +2049,15 @@ describe('a rendered finding a spec excepts (#173)', () => {
     expect(text).toMatch(/^EXCEPT .*it can't name row: 2 elements of the screen have the name row/m);
   });
 
+  // review 1 of #219, finding 8. test input: two elements whose test tag is literally `row (2)`; the exception lists `row`
+  it('an exception that lists row is told nothing of elements whose own tag is row (2)', async () => {
+    const literal: AtfResult = { ...SMALL, element: 'row (2)', elementName: { name: 'row (2)', count: 2 }, elementPlace: 1 };
+    const { unit, text } = await check(scene({ a11y: [literal] }), entry(RULE, '[row]'));
+    expect(unit(UNIT).findings.map((f) => f.render?.element)).toEqual(['row (2)']);
+    expect(text).toMatch(/^EXCEPT /m);
+    expect(text).not.toContain("it can't name");
+  });
+
   // review 1 of #212, finding 3: the number was the turn among the failing results, so a baseline moved to another element
   it("the number of a shared name is the element's place on the screen, whichever of them fail", async () => {
     expect(await printed([ROW(2)])).toEqual(['row (2)']); // the first one stopped failing

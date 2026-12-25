@@ -34,6 +34,9 @@ export interface Finding {
     // What a spec's exception calls this element, where `element` could be another one's on the next run: the one name
     // that is its alone in what was judged, or why it has none (then only `elements: all` covers it). Absent: `element`.
     exceptable?: { name: string } | { refused: string };
+    // The name `element` had before its adapter put the number of a like-named element behind it: `row` where `element` is
+    // `row (2)`. Absent: `element` is as the element is called, whatever it ends in.
+    numbered?: string;
   };
   // an inline suppression was observed here, or (rendered findings) a spec's reasoned exception covers it (issue #160)
   suppression?: { marker: string; reason?: string; exception?: { file: string; index: number; evidence: string[] } };
