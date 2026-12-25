@@ -38,7 +38,9 @@ data class ScreenshotRecord(val path: String, val roborazzi: RoborazziVerdict?)
  * and on in the order they are drawn, as in [AtfResult.element]. [inactive]: the text belongs to a disabled element.
  * [sizeSp] is the declared size, not rounded, without the user's font scale, and never larger than the truth. [bold] is false when
  * the weight is unknown ([weightKnown] false: no layout in the semantics says which place in it the piece has). [elementName] is what a
- * spec's exception may call it by ([ElementNames.ofText]), `null` when nothing names it.
+ * spec's exception may call it by ([ElementNames.ofText]), `null` when nothing names it. [outlinedRatio]: where the same words are
+ * drawn a second time around these letters, as an outline is, the ratio they have when that copy counts as what lies beside them;
+ * `null` without one, and where it adds nothing. [ratio] is then not all people see of the letters.
  */
 data class MeasuredText(
     val text: String,
@@ -52,6 +54,7 @@ data class MeasuredText(
     val background: String,
     val ratio: Double,
     val elementName: TextName? = null,
+    val outlinedRatio: Double? = null,
 )
 
 /** Text whose contrast could not be measured: [reason] is one of [NotMeasured]'s ids, [detail] says it in words. [text] is empty where its words are not known. */

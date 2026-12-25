@@ -46,7 +46,7 @@ fun resultJson(result: RenderUnitResult): String = jsonValue(
         "a11yChecksRun" to result.a11yChecksRun,
         "textContrast" to result.textContrast?.let { c ->
             linkedMapOf(
-                "texts" to c.texts.map { t -> linkedMapOf("text" to t.text, "element" to t.element, "window" to t.window, "inactive" to t.inactive, "sizeSp" to t.sizeSp, "bold" to t.bold, "weightKnown" to t.weightKnown, "foreground" to t.foreground, "background" to t.background, "ratio" to t.ratio, "elementName" to t.elementName?.let { linkedMapOf("name" to it.name, "count" to it.count, "texts" to it.texts) }) },
+                "texts" to c.texts.map { t -> linkedMapOf("text" to t.text, "element" to t.element, "window" to t.window, "inactive" to t.inactive, "sizeSp" to t.sizeSp, "bold" to t.bold, "weightKnown" to t.weightKnown, "foreground" to t.foreground, "background" to t.background, "ratio" to t.ratio, "elementName" to t.elementName?.let { linkedMapOf("name" to it.name, "count" to it.count, "texts" to it.texts) }, "outlinedRatio" to t.outlinedRatio) },
                 "notVerified" to c.notVerified.map { t -> linkedMapOf("text" to t.text, "element" to t.element, "window" to t.window, "reason" to t.reason, "detail" to t.detail) },
                 "strayPixels" to c.strayPixels,
                 "elements" to c.elements.map { e -> linkedMapOf("text" to e.text, "count" to e.count, "measured" to e.measured) },
@@ -85,7 +85,7 @@ fun resultFrom(json: Map<*, *>): RenderUnitResult {
             TextContrast(
                 texts = (c["texts"] as List<*>).map { e ->
                     val t = e as Map<*, *>
-                    MeasuredText(str(t, "text"), str(t, "element"), (t["window"] as Long).toInt(), t["inactive"] as Boolean, (t["sizeSp"] as Number).toDouble(), t["bold"] as Boolean, t["weightKnown"] as Boolean, str(t, "foreground"), str(t, "background"), (t["ratio"] as Number).toDouble(), (t["elementName"] as Map<*, *>?)?.let { TextName(str(it, "name"), (it["count"] as Long).toInt(), (it["texts"] as Long).toInt()) })
+                    MeasuredText(str(t, "text"), str(t, "element"), (t["window"] as Long).toInt(), t["inactive"] as Boolean, (t["sizeSp"] as Number).toDouble(), t["bold"] as Boolean, t["weightKnown"] as Boolean, str(t, "foreground"), str(t, "background"), (t["ratio"] as Number).toDouble(), (t["elementName"] as Map<*, *>?)?.let { TextName(str(it, "name"), (it["count"] as Long).toInt(), (it["texts"] as Long).toInt()) }, (t["outlinedRatio"] as Number?)?.toDouble())
                 },
                 notVerified = (c["notVerified"] as List<*>).map { e ->
                     val t = e as Map<*, *>

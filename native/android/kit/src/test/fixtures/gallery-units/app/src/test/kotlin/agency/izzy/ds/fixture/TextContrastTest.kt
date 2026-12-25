@@ -636,6 +636,36 @@ class TextContrastTest {
         assertEquals("a copy that is not clipped is what people see", emptyList<Pair<String, String>>(), active(Modifier.drawWithContent { clipRect(right = 8.dp.toPx()) { drawRect(Color.Transparent) }; drawContent() }))
     }
 
+    /**
+     * Letters and their outline, drawn as two texts: neither says alone whether people can read them. What the letters have
+     * with the copy around them is told beside their own ratio, and only where it is more.
+     */
+    @Test
+    fun aTextSaysWhatACopyOfItsWordsAroundItAdds() {
+        fun drawn(vararg layers: Pair<Color, Float?>, size: Int = 16, weight: FontWeight = FontWeight.Normal, off: Int = 0, cut: Modifier = Modifier) = measure {
+            Box {
+                layers.forEachIndexed { i, (colour, wide) ->
+                    BasicText("Lock up", (if (i == 0) Modifier else Modifier.offset { IntOffset(off, off) }.then(cut)), TextStyle(color = colour, fontSize = size.sp, fontWeight = weight, drawStyle = wide?.let { Stroke(with(LocalDensity.current) { it.dp.toPx() }) }))
+                }
+            }
+        }.texts.associate { it.foreground to it }
+        val white = "#ffffff"
+        val grey = Color(0xFF999999)
+        for ((size, weight) in listOf(12 to FontWeight.Normal, 16 to FontWeight.Normal, 16 to FontWeight.Black, 40 to FontWeight.Black)) {
+            val fillLast = drawn(Color.Black to 2f, Color.White to null, size = size, weight = weight).getValue(white)
+            assertEquals("white on white alone, $size $weight", 1.0, fillLast.ratio, 0.0)
+            assertTrue("black around it, $size $weight: ${fillLast.outlinedRatio}", fillLast.outlinedRatio!! > 7)
+        }
+        assertTrue("the outline over the letters", drawn(Color.White to null, Color.Black to 1f, size = 28, weight = FontWeight.Black).getValue(white).outlinedRatio!! > 7)
+        assertTrue("a copy beside them, as a hard shadow", drawn(Color.Black to null, Color.White to null, off = -3).getValue(white).outlinedRatio!! > 7)
+        assertEquals("the outline itself", null, drawn(Color.Black to 2f, Color.White to null).getValue("#000000").outlinedRatio)
+        assertEquals("a bolder drawing in the same colour", listOf(null), drawn(grey to 1f, grey to null).values.map { it.outlinedRatio })
+        assertTrue("an outline as weak as the letters", drawn(Color(0xFFDDDDDD) to 2f, Color.White to null).getValue(white).outlinedRatio!! < 1.5)
+        val sliver = Modifier.drawWithContent { clipRect(right = 6.dp.toPx()) { this@drawWithContent.drawContent() } }
+        assertTrue("a sliver of a copy leaves the other letters weak", drawn(grey to null, Color.Black to 2f, cut = sliver).getValue("#999999").let { (it.outlinedRatio ?: it.ratio) < 4.5 })
+        assertEquals("other words beside it", listOf(null, null), measure { BasicText(buildAnnotatedString { withStyle(SpanStyle(color = grey)) { append("weak") }; append("strong") }) }.texts.map { it.outlinedRatio })
+    }
+
     @Test
     fun theWeightIsThatOfTheRunsOwnRange() {
         val c = measure {

@@ -104,15 +104,17 @@ private inline fun IntArray.isEven(of: (Int) -> Int): Boolean = isNotEmpty() && 
 /**
  * Pixels of a text: [at], as y * [width] + x of the screen, with the letters' colour and the background there. Those in
  * [gaps] are no ink: they lie between two letters, where no letter has ink in the whole column, with the colour of the
- * nearest one.
+ * nearest one. [beside]: where a copy of the same words is drawn around the letters, the colour of it near each pixel that
+ * differs most from the letters', and the background where there is none near.
  */
-private class Ink(val width: Int, var at: IntArray, var letters: IntArray, var behind: IntArray, var gaps: BitSet) {
+private class Ink(val width: Int, var at: IntArray, var letters: IntArray, var behind: IntArray, var gaps: BitSet, var beside: IntArray?) {
     fun keep(which: (Int) -> Boolean) {
         val kept = IntArray(at.size) { it }.only(which)
         if (kept.size == at.size) return
         at = IntArray(kept.size) { at[kept[it]] }
         letters = IntArray(kept.size) { letters[kept[it]] }
         behind = IntArray(kept.size) { behind[kept[it]] }
+        beside = beside?.let { all -> IntArray(kept.size) { all[kept[it]] } }
         gaps = BitSet().also { new -> kept.forEachIndexed { i, old -> if (gaps[old]) new.set(i) } }
     }
     val isEmpty get() = gaps.cardinality() == at.size
@@ -124,6 +126,7 @@ private class Ink(val width: Int, var at: IntArray, var letters: IntArray, var b
             if (Color.alpha(c) == 0) continue
             letters[i] = blend(c, letters[i])
             behind[i] = blend(c, behind[i])
+            beside?.let { it[i] = blend(c, it[i]) }
         }
     }
 }
@@ -145,10 +148,12 @@ private class Colours(val ratio: Double, val foreground: Int, val background: In
  *
  * All the ink of its columns makes a patch however low it is (a dash), and of a text narrower than a quarter of an em the
  * half counts. The result is the ratio that holds over the weakest patch, with the pair of colours that has it. [thin]: the
- * rows that a rule of 1 dp can touch. [cells]: where its letters stand ([Run.cells]).
+ * rows that a rule of 1 dp can touch. [cells]: where its letters stand ([Run.cells]). [outlined]: a copy of the text around it
+ * ([Ink.beside]) counts as what lies beside its letters.
  */
-private fun weakestPatch(ink: Ink, em: Float, xHeight: Float, thin: Int, cells: FloatArray): Colours {
-    val ratios = DoubleArray(ink.at.size) { contrast(ink.letters[it], ink.behind[it]) }
+private fun weakestPatch(ink: Ink, em: Float, xHeight: Float, thin: Int, cells: FloatArray, outlined: Boolean = false): Colours {
+    val beside = if (outlined) ink.beside else null
+    val ratios = DoubleArray(ink.at.size) { i -> contrast(ink.letters[i], ink.behind[i]).let { if (beside == null) it else max(it, contrast(ink.letters[i], beside[i])) } }
     fun pair(i: Int) = Colours(ratios[i], ink.letters[i], ink.behind[i])
     val levels = ratios.distinct().sorted()
     if (levels.size == 1) return pair(0)
@@ -231,6 +236,38 @@ private inline fun down(ink: Ink, wide: Int, high: Int, left: Int, top: Int, cou
     return out
 }
 
+/** Whether [other] draws the same words as this run, or a part of them, at the same place: an outline, a shadow made by hand. */
+private fun Run.isDrawnAround(other: Run): Boolean {
+    if (other.problem in WHERE_UNKNOWN || abs(other.start.y - start.y) > em / 4) return false
+    if (min(box.right, other.box.right) - max(box.left, other.box.left) < min(box.width(), other.box.width()) / 2) return false
+    return bare(text).let { mine -> bare(other.text).let { it in mine || mine in it } }
+}
+
+/** The lightest and the darkest colour of what was added in each square of [cell] pixels of [area]. */
+private class Around(private val area: Rect, private val cell: Int) {
+    private val wide = area.width() / cell + 1
+    private val lightest = arrayOfNulls<Int>(wide * (area.height() / cell + 1))
+    private val darkest = lightest.copyOf()
+
+    fun add(x: Int, y: Int, colour: Int) {
+        val c = (y - area.top) / cell * wide + (x - area.left) / cell
+        if (lightest[c].let { it == null || luminance(colour) > luminance(it) }) lightest[c] = colour
+        if (darkest[c].let { it == null || luminance(colour) < luminance(it) }) darkest[c] = colour
+    }
+
+    /** The colour that has the most contrast with [letter] in the square of this pixel and those that touch it: up to a quarter of an em away. */
+    fun near(x: Int, y: Int, letter: Int): Int? {
+        val cx = (x - area.left) / cell
+        val cy = (y - area.top) / cell
+        var best: Int? = null
+        for (r in max(0, cy - 1)..min(lightest.size / wide - 1, cy + 1)) for (c in max(0, cx - 1)..min(wide - 1, cx + 1)) for (all in arrayOf(lightest, darkest)) {
+            val colour = all[r * wide + c] ?: continue
+            if (best == null || contrast(colour, letter) > contrast(best, letter)) best = colour
+        }
+        return best
+    }
+}
+
 /** What one run of text gave: a measured text, or why there is none ([problem]). [changed]: the pixels it changes. */
 private class Found(val run: Run, val window: Int, val owner: Owner, val elementName: TextName?, val inactive: Boolean, val size: Double, val weight: Int?, val thin: Int) {
     var ink: Ink? = null
@@ -247,6 +284,7 @@ private class Found(val run: Run, val window: Int, val owner: Owner, val element
         return MeasuredText(
             cutText(run.text), place, window, inactive, size, bold = weight != null && weight >= 700, weightKnown = weight != null,
             foreground = hex(patch.foreground), background = hex(patch.background), ratio = patch.ratio, elementName = elementName,
+            outlinedRatio = if (checkNotNull(ink).beside == null) null else weakestPatch(checkNotNull(ink), run.em, run.xHeight, thin, run.cells, outlined = true).ratio.takeIf { it > patch.ratio },
         )
     }
 }
@@ -540,13 +578,25 @@ internal class DrawnText private constructor(
                     f.problem == NotMeasured.COLOUR_FILTER -> Unit
                     at.size == 0 -> if (f.emoji) Unit else if (isOwnChange(f, ids, region)) f.problem = NotMeasured.NO_INK else f.gone = true
                     bare && f.problem == null -> f.problem = NotMeasured.NO_BACKGROUND
-                    else -> f.ink = withGaps(at, inks, backs, behind)
+                    else -> f.ink = withGaps(at, inks, backs, behind, copiesAround(i, here, r, region, ids, letters))
                 }
             }
         }
 
+        /** The letters of the copies of run [i]'s words that are drawn around it, or `null` when there is none. */
+        private fun copiesAround(i: Int, here: List<Found>, r: Rect, region: Rect, ids: Rows, letters: Rows): Around? {
+            val copies = BitSet().also { all -> here.forEachIndexed { j, other -> if (j != i && here[i].run.isDrawnAround(other.run)) all.set(j + 1) } }
+            if (copies.isEmpty) return null
+            val around = Around(r, max(1, ceil(here[i].run.em / 8).toInt()))
+            for (y in r.top until r.bottom) for (x in r.left until r.right) {
+                val id = ids[x - region.left, y - region.top]
+                if (id != 0 && copies[id and 0xFFFFFF]) around.add(x, y, letters[x - region.left, y - region.top])
+            }
+            return around
+        }
+
         /** The ink, and the pixels of the columns between its letters that hold none. */
-        private fun withGaps(at: Ints, letters: Ints, backs: Ints, behind: Rows): Ink {
+        private fun withGaps(at: Ints, letters: Ints, backs: Ints, behind: Rows, copies: Around?): Ink {
             val colourAt = HashMap<Int, Int>() // of each column with ink, one of its letters' colours
             for (i in 0 until at.size) colourAt.putIfAbsent(at[i] % width, letters[i])
             val columns = colourAt.keys.sorted()
@@ -556,7 +606,8 @@ internal class DrawnText private constructor(
                 letters += colourAt.getValue(if (x - a < b - x) a else b)
                 backs += behind[x, y]
             }
-            return Ink(width, at.toIntArray(), letters.toIntArray(), backs.toIntArray(), BitSet().also { it.set(inked, at.size) })
+            val beside = copies?.let { c -> IntArray(at.size) { i -> if (i < inked) c.near(at[i] % width, at[i] / width, letters[i]) ?: backs[i] else backs[i] } }
+            return Ink(width, at.toIntArray(), letters.toIntArray(), backs.toIntArray(), BitSet().also { it.set(inked, at.size) }, beside)
         }
 
         /** Whether [f], of which no letter was found, still changes a pixel in its box that is not at another run's edge. */

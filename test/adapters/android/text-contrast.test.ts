@@ -64,6 +64,23 @@ describe('judgeTextContrast', () => {
     expect(judge(texts({}, { elementName: null })).findings[0]!.render!.exceptable).toHaveProperty('refused');
   });
 
+  // white letters in a black outline on white, drawn as two texts: 1:1 on their page, 21:1 on their outline
+  it('letters that are weak alone but not with the copy of them drawn around them are not verified, and no finding', () => {
+    const fill = { foreground: '#ffffff', ratio: 1, outlinedRatio: 21 };
+    const u = judge(texts(fill, { foreground: '#000000', ratio: 21 }));
+    expect(u).toMatchObject({ outcome: 'pass', findings: [], detail: '1 text measured, the lowest contrast is 21.00:1' });
+    expect(u.advice).toBe('the contrast of 1 text is not verified: the same words are drawn around it, as an outline is, and it is weak without that: "Save" in Button at 10,20 (80x40 px) (check it by eye)');
+    expect(judge(texts(fill)).detail).toBe('no text measured');
+    expect(judge(texts({ ...fill, inactive: true })).advice).toBeUndefined();
+  });
+
+  it('letters that are weak with the copy around them too are a finding, and letters that need no copy are measured', () => {
+    expect(judge(texts({ ratio: 1, outlinedRatio: 4.4 })).outcome).toBe('fail');
+    expect(judge(texts({ ratio: 3.5, outlinedRatio: 5 }), 'AA').advice).toContain('not verified');
+    expect(judge(texts({ ratio: 5, outlinedRatio: 6 }), 'AAA').outcome).toBe('fail');
+    expect(judge(texts({ ratio: 5, outlinedRatio: 6 }), 'AA')).toEqual(judge(texts({ ratio: 5 }), 'AA'));
+  });
+
   it('a text of another window says so, as the framework\'s elements do', () => {
     expect(judge(texts({}, { window: 2 })).findings.map((f) => f.render!.element)).toEqual(['Button at 10,20 (80x40 px)', 'window 2: Button at 10,20 (80x40 px)']);
   });
@@ -238,6 +255,13 @@ describe("measuredEstimates: the estimates of ATF whose own text the kit measure
   it('nothing where the measurement is missing, was not completed, or may have missed text', () => {
     for (const c of [undefined, null, { ...FILTERS, strayPixels: 1 }, { ...FILTERS, problem: 'test input' }, { ...FILTERS, notVerified: [not('recording', 'test input', '')] }]) expect(among(c, low('Filters'))).toEqual([]);
     expect(among({ ...FILTERS, notVerified: [not('shadow', 'test input')] }, low('Filters'))).toEqual([0]); // another text of known words
+  });
+
+  it('the estimate stays for a text that is weak without the copy around it: that one is not verified', () => {
+    const one = (o: Partial<MeasuredText>): TextContrast => ({ ...texts({ text: 'Lock', ...o }), elements: [{ text: 'Lock up', count: 1, measured: 1 }, { text: 'Filters', count: 1, measured: 1 }] });
+    expect(among(one({ ratio: 1, outlinedRatio: 21 }), low('Lock up'), low('Filters'))).toEqual([1]);
+    expect(among(one({ ratio: 15, outlinedRatio: 21 }), low('Lock up'), low('Filters'))).toEqual([0, 1]);
+    expect(among(one({ ratio: 1, outlinedRatio: null }), low('Lock up'), low('Filters'))).toEqual([0, 1]);
   });
 
   it("only ATF's estimate: no error, other check, or inactive control", () => {

@@ -121,6 +121,9 @@ export interface MeasuredText {
   // the name the text goes by (its test tag, or that of the nearest element that merges its descendants), how many elements
   // have it and how many texts go by it; null when it has none, absent from a kit older than this (exception-rules.ts)
   elementName?: { name: string; count: number; texts: number } | null | undefined;
+  // the ratio with a copy of the same words around the letters, such as their outline, counted as what lies beside them; null
+  // without a copy or where it adds nothing, absent from a kit older than this. `ratio` alone is then no verdict of failure
+  outlinedRatio?: number | null | undefined;
 }
 
 /** What the kit measured, and what it could not (`reason`: an id of the kit's NotMeasured; `text` is '' where its words are not known). */
@@ -248,6 +251,7 @@ const textContrastSchema = z.strictObject({
     text: pieceOfText.min(1), element: place, window: windowSchema, inactive: z.boolean(), sizeSp: z.number().min(0), bold: z.boolean(), weightKnown: z.boolean(),
     foreground: colourSchema, background: colourSchema, ratio: z.number().min(1).max(21),
     elementName: z.strictObject({ name: z.string(), count: kotlinCount, texts: kotlinCount }).nullable().optional(),
+    outlinedRatio: z.number().min(1).max(21).nullable().optional(),
   })).max(MAX_TEXTS),
   notVerified: z.array(z.strictObject({ text: pieceOfText, element: place, window: windowSchema, reason: text.max(100), detail: reasonInWords })).max(MAX_TEXTS),
   strayPixels: z.number().int().min(0),

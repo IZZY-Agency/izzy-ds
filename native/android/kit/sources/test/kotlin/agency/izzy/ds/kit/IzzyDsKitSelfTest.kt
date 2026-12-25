@@ -34,7 +34,7 @@ class IzzyDsKitSelfTest {
         ),
         a11yCompleted = true, a11yChecksRun = 13,
         textContrast = TextContrast(
-            texts = listOf(MeasuredText("Pay \"now\"", "Button at 44,120 (264x132 px)", 1, false, 14.0, true, true, "#777777", "#ffffff", 4.478089453577214, TextName("pay \"now\"", 1, 2))),
+            texts = listOf(MeasuredText("Pay \"now\"", "Button at 44,120 (264x132 px)", 1, false, 14.0, true, true, "#777777", "#ffffff", 4.478089453577214, TextName("pay \"now\"", 1, 2), 7.25)),
             notVerified = listOf(UnmeasuredText("\uD83C\uDF89", "none", 2, NotMeasured.EMOJI.id, "test input")),
             strayPixels = 3, elements = listOf(ElementText("Pay \"now\"", 2, 1)), behindDim = 4, problem = "test input",
         ),

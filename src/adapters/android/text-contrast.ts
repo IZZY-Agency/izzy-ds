@@ -43,6 +43,13 @@ export const outsideCi = (judged: CheckUnitResult): CheckUnitResult => judged;
  */
 const isWeak = (t: MeasuredText, level: ContrastLevel): boolean => Number(t.ratio.toFixed(9)) < neededRatio(t, level);
 
+/**
+ * Whether [t] can't be judged for a copy of its words that is drawn around it, as an outline is: it is weak alone, and with
+ * the copy counted as what lies beside its letters it is not. What people read is then the two together.
+ */
+const hangsOnItsCopy = (t: MeasuredText, level: ContrastLevel): boolean => t.outlinedRatio != null && isWeak(t, level) && !isWeak({ ...t, ratio: t.outlinedRatio }, level);
+const OUTLINED = { reason: 'outlined', detail: 'the same words are drawn around it, as an outline is, and it is weak without that' };
+
 const MAX_QUOTE = 60;
 const MAX_LISTED = 5;
 const quoted = (s: string): string => {
@@ -168,14 +175,16 @@ export function judgeTextContrast(r: RenderUnitResult, u: ContrastUnit, level: C
       detail: `${at}: ${count(c.strayPixels, 'pixel')} of text lie where the kit measured no text, so no text of this unit is verified; this is a fault of the kit's measurement: report it to izzy-ds with this preview`,
     };
   }
-  const active = c.texts.filter((t) => !t.inactive);
-  const advice = [notVerifiedAdvice(c.notVerified), behindDimAdvice(c.behindDim)].filter((a) => a !== null).join('; ');
+  const judged = c.texts.filter((t) => t.inactive || !hangsOnItsCopy(t, level));
+  const active = judged.filter((t) => !t.inactive);
+  const notVerified = [...c.notVerified, ...c.texts.filter((t) => !judged.includes(t)).map(({ text, element, window }) => ({ text, element, window, ...OUTLINED }))];
+  const advice = [notVerifiedAdvice(notVerified), behindDimAdvice(c.behindDim)].filter((a) => a !== null).join('; ');
   const findings = findingsOf(active.filter((t) => isWeak(t, level)), u, level, cli);
   return {
     ...base,
     outcome: findings.length > 0 ? 'fail' : 'pass',
     findings,
-    detail: summary(active, c.texts.length - active.length, c, level),
+    detail: summary(active, judged.length - active.length, { ...c, notVerified }, level),
     ...(advice === '' ? {} : { advice }),
   };
 }
@@ -189,7 +198,8 @@ const asCompared = (s: string): string => s.replace(/\s+/gu, ' ').trim();
  * screen that says it must have been measured whole, and the screen ATF read must hold no more of them than that
  * (`elementTextCount`, which counts those it finds nothing on too): the emulator's may show another one. A text the
  * preview never drew, one without words, and one cut at its length limit match nothing, and nothing matches where the kit
- * may have missed text: the estimate then keeps the force a11yFailOn gives it.
+ * may have missed text: the estimate then keeps the force a11yFailOn gives it. So it does for an element with a text that is
+ * weak, at the strictest level, without the copy drawn around it ([hangsOnItsCopy]).
  */
 export function measuredEstimates(c: TextContrast | null | undefined, results: readonly AtfResult[]): ReadonlySet<AtfResult> {
   const out = new Set<AtfResult>();
@@ -200,10 +210,12 @@ export function measuredEstimates(c: TextContrast | null | undefined, results: r
     const seen = said.get(asCompared(e.text));
     said.set(asCompared(e.text), { count: e.count + (seen?.count ?? 0), measured: e.measured + (seen?.measured ?? 0) });
   }
+  const undecided = c.texts.filter((t) => t.outlinedRatio != null && t.ratio < THRESHOLDS.AAA.body).map((t) => t.text);
+  const holds = (whole: string, part: string): boolean => Math.max(whole.length, part.length) > MAX_TEXT || asCompared(whole).toLowerCase().includes(asCompared(part).toLowerCase());
   for (const a of results) {
     if (!estimatedLow(a) || a.elementText == null || a.elementText.length > MAX_TEXT) continue;
     const there = said.get(asCompared(a.elementText));
-    if (there !== undefined && there.measured === there.count && a.elementTextCount != null && a.elementTextCount <= there.count) out.add(a);
+    if (there !== undefined && there.measured === there.count && a.elementTextCount != null && a.elementTextCount <= there.count && !undecided.some((t) => holds(a.elementText!, t))) out.add(a);
   }
   return out;
 }
