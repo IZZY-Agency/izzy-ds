@@ -133,7 +133,8 @@ export interface TextContrast {
   strayPixels: number; // above 0 a text was measured at a wrong place, so no entry of `texts` can be relied on
   // the texts the unit's elements say, which is what ATF knows a text by (`elementText`): how many elements say each, and of
   // how many of them every piece was measured and belongs to no inactive control
-  elements: { text: string; count: number; measured: number }[];
+  // `digest`: of the whole text (textDigest), where it is written cut; null where it is not, absent from a kit older than this
+  elements: { text: string; count: number; measured: number; digest?: string | null | undefined }[];
   behindDim: number; // pieces of text left out because a window above dims them
   problem: string | null; // why the measurement was not completed, and then nothing else is there; null: it was
 }
@@ -166,6 +167,8 @@ export interface AtfResult {
   elementText?: string | null | undefined;
   /** How many elements of the unit's windows say `elementText`, white space aside; `null` where not every window was read. */
   elementTextCount?: number | null | undefined;
+  /** The digest of the whole `elementText` (textDigest) where it is written cut, as in `TextContrast.elements`. */
+  elementTextDigest?: string | null | undefined;
 }
 /** Roborazzi's verdict for the capture, copied by the kit from its CaptureResult (Roborazzi 1.77.0). */
 export interface RoborazziVerdict {
@@ -210,7 +213,9 @@ export interface GalleryList {
 
 const KOTLIN_INT = 2 ** 31 - 1; // the kit's numbers
 
-export const atfResultSchema = z.strictObject({
+export /** A digest as izzy-ds writes them (`sha256`). */
+const digestSchema = z.string().regex(/^sha256:[0-9a-f]{64}$/);
+const atfResultSchema = z.strictObject({
   check: z.string().regex(ATF_CHECK),
   type: z.enum(['ERROR', 'WARNING', 'INFO', 'NOT_RUN', 'RESOLVED', 'SUPPRESSED']),
   id: z.number().int().min(0),
@@ -223,6 +228,7 @@ export const atfResultSchema = z.strictObject({
   elementPlace: z.number().int().min(1).max(KOTLIN_INT).nullable().optional(),
   elementText: z.string().max(MAX_TEXT + 1).nullable().optional(),
   elementTextCount: z.number().int().min(1).max(KOTLIN_INT).nullable().optional(),
+  elementTextDigest: digestSchema.nullable().optional(),
 }).refine((a) => {
   // the count of a name covers every element the place is counted among, where the name is the printed one
   const named = a.elementName;
@@ -255,7 +261,7 @@ const textContrastSchema = z.strictObject({
   })).max(MAX_TEXTS),
   notVerified: z.array(z.strictObject({ text: pieceOfText, element: place, window: windowSchema, reason: text.max(100), detail: reasonInWords })).max(MAX_TEXTS),
   strayPixels: z.number().int().min(0),
-  elements: z.array(z.strictObject({ text: pieceOfText.min(1), count: kotlinCount, measured: kotlinCount })).max(MAX_TEXTS),
+  elements: z.array(z.strictObject({ text: pieceOfText.min(1), count: kotlinCount, measured: kotlinCount, digest: digestSchema.nullable().optional() })).max(MAX_TEXTS),
   behindDim: kotlinCount,
   problem: reasonInWords.nullable(),
 });

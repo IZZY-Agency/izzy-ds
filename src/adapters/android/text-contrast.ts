@@ -2,6 +2,7 @@
 // TextContrastMeasure.kt) and writes the numbers into the JVM run's results (render-results.ts, TextContrast); the
 // thresholds and the words are here.
 import { withHint } from '../../check/hints.js';
+import { sha256 } from '../../core/safe-fs.js';
 import type { CheckUnitResult, Finding, RenderConfig } from '../../core/types.js';
 import { THRESHOLDS, floor2 } from '../../tokens/contrast.js';
 import { exceptableText, TEXT_CONTRAST_RULE, type Exceptable } from './exception-rules.js';
@@ -192,12 +193,18 @@ export function judgeTextContrast(r: RenderUnitResult, u: ContrastUnit, level: C
 /** A text as the two sides compare it: a line break or a run of spaces is one space, and there is none around it. */
 const asCompared = (s: string): string => s.replace(/\s+/gu, ' ').trim();
 
+/** What a text is matched by, however long it is; the kit writes it for one it cuts (`digestOf` in its RenderModel.kt). */
+export const textDigest = (s: string): string => sha256(asCompared(s));
+
+/** The digest of the whole of a text the kit wrote with the [digest] of what it cut; null where it is cut and has none. */
+const wholeDigest = (text: string, digest: string | null | undefined): string | null => digest ?? (text.length > MAX_TEXT ? null : textDigest(text));
+
 /**
  * Those of ATF's [results] that estimate too low a contrast for a text the kit measured, so that the estimate adds nothing to
- * it. An estimate is about one element, which both sides know by the text it says ([asCompared]): every element of the JVM's
+ * it. An estimate is about one element, which both sides know by the text it says ([textDigest]): every element of the JVM's
  * screen that says it must have been measured whole, and the screen ATF read must hold no more of them than that
  * (`elementTextCount`, which counts those it finds nothing on too): the emulator's may show another one. A text the
- * preview never drew, one without words, and one cut at its length limit match nothing, and nothing matches where the kit
+ * preview never drew, one without words, and one an older kit cut at its length limit match nothing, and nothing matches where the kit
  * may have missed text: the estimate then keeps the force a11yFailOn gives it. So it does for an element with a text that is
  * weak, at the strictest level, without the copy drawn around it ([hangsOnItsCopy]).
  */
@@ -206,15 +213,17 @@ export function measuredEstimates(c: TextContrast | null | undefined, results: r
   if (c === undefined || c === null || c.problem !== null || c.strayPixels > 0 || c.notVerified.some(isUnseen)) return out;
   const said = new Map<string, { count: number; measured: number }>();
   for (const e of c.elements) {
-    if (e.text.length > MAX_TEXT) continue;
-    const seen = said.get(asCompared(e.text));
-    said.set(asCompared(e.text), { count: e.count + (seen?.count ?? 0), measured: e.measured + (seen?.measured ?? 0) });
+    const digest = wholeDigest(e.text, e.digest);
+    if (digest === null) continue;
+    const seen = said.get(digest);
+    said.set(digest, { count: e.count + (seen?.count ?? 0), measured: e.measured + (seen?.measured ?? 0) });
   }
   const undecided = c.texts.filter((t) => t.outlinedRatio != null && t.ratio < THRESHOLDS.AAA.body).map((t) => t.text);
   const holds = (whole: string, part: string): boolean => Math.max(whole.length, part.length) > MAX_TEXT || asCompared(whole).toLowerCase().includes(asCompared(part).toLowerCase());
   for (const a of results) {
-    if (!estimatedLow(a) || a.elementText == null || a.elementText.length > MAX_TEXT) continue;
-    const there = said.get(asCompared(a.elementText));
+    if (!estimatedLow(a) || a.elementText == null) continue;
+    const digest = wholeDigest(a.elementText, a.elementTextDigest);
+    const there = digest === null ? undefined : said.get(digest);
     if (there !== undefined && there.measured === there.count && a.elementTextCount != null && a.elementTextCount <= there.count && !undecided.some((t) => holds(a.elementText!, t))) out.add(a);
   }
   return out;

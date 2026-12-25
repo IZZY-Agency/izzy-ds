@@ -37,6 +37,7 @@ data class AtfResult(
     val elementPlace: Int? = null,
     val elementText: String? = null,
     val elementTextCount: Int? = null,
+    val elementTextDigest: String? = null,
 )
 
 /**
@@ -97,5 +98,6 @@ fun AccessibilityViewCheckResult.toAtfResult(nodes: ComposeNodes?, names: Elemen
         elementName = if (e == null) null else names?.of(e),
         elementPlace = if (e == null) null else elementPlace(e),
         elementText = text?.toString()?.takeIf { it.isNotBlank() }?.let(::cutText),
+        elementTextDigest = text?.toString()?.let(::digestOfCut),
     )
 }

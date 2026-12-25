@@ -1,5 +1,7 @@
 package agency.izzy.ds.kit
 
+import java.security.MessageDigest
+
 /**
  * The Kotlin side of izzy-ds's render matrix (`izzy-ds-render-matrix.json`, `src/adapters/android/tokens/matrix.ts`) and
  * of one rendered unit's result (`src/adapters/android/render-results.ts`), with the same field names. The JSON format is
@@ -60,13 +62,22 @@ data class MeasuredText(
 /** Text whose contrast could not be measured: [reason] is one of [NotMeasured]'s ids, [detail] says it in words. [text] is empty where its words are not known. */
 data class UnmeasuredText(val text: String, val element: String, val window: Int, val reason: String, val detail: String)
 
-/** The [text] that [count] elements of the unit lay out, and how many of them were [measured] whole, each piece of their text, and are not inactive. */
-data class ElementText(val text: String, val count: Int, val measured: Int)
+/** The [text] that [count] elements of the unit lay out, and how many of them were [measured] whole, each piece of their text, and are not inactive. [digest]: [digestOfCut] the text. */
+data class ElementText(val text: String, val count: Int, val measured: Int, val digest: String? = null)
 
 /** The longest text that is written; a longer one is cut to one more, so that izzy-ds can tell (`MAX_TEXT` in `render-results.ts`). */
 const val MAX_TEXT = 200
 
 internal fun cutText(text: String) = text.take(MAX_TEXT + 1)
+
+/** A text as izzy-ds compares two (`asCompared` in `text-contrast.ts`): a line break or a run of spaces is one space, and there is none around it. */
+private fun sameWords(text: String) = text.map { if (it.isWhitespace() || it == '\uFEFF') ' ' else it }.joinToString("").split(' ').filter(String::isNotEmpty).joinToString(" ")
+
+/** What tells two texts apart, however long they are: the digest of [sameWords] (`textDigest` in `text-contrast.ts`). */
+internal fun digestOf(text: String): String = "sha256:" + MessageDigest.getInstance("SHA-256").digest(sameWords(text).toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(java.util.Locale.ROOT, it) }
+
+/** [digestOf] a text that is written cut, `null` for one that is written whole. */
+internal fun digestOfCut(text: String): String? = if (text.length > MAX_TEXT) digestOf(text) else null
 
 /**
  * The contrast of a unit's text as drawn. [strayPixels] counts pixels that belong to text but lie where no measured text

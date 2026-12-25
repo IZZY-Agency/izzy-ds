@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { AtfResult, MeasuredText, RenderUnitResult, TextContrast } from '../../../src/adapters/android/render-results.js';
-import { LARGE_BOLD_SP, LARGE_SP, judgeTextContrast, measuredEstimates, neededRatio } from '../../../src/adapters/android/text-contrast.js';
+import { LARGE_BOLD_SP, LARGE_SP, judgeTextContrast, measuredEstimates, neededRatio, textDigest } from '../../../src/adapters/android/text-contrast.js';
 import { THRESHOLDS } from '../../../src/tokens/contrast.js';
 
 // test inputs: made-up measurements of a made-up unit
@@ -245,7 +245,29 @@ describe("measuredEstimates: the estimates of ATF whose own text the kit measure
     expect(among(FILTERS, low('Filters\u2026'))).toEqual([]);
   });
 
-  it('no text, an older kit, and a text that was cut match nothing', () => {
+  // of the kit's own test (TextContrastTest.kt): the two sides must make the same digest of the same words
+  const PARAGRAPH = 'One senior team brings the thinking, the plan and the execution. '.repeat(4).trim();
+  const DIGEST = 'sha256:5f8da9ccdbb7959d459e3c3ed3fb5b2fb42d1a3fa7f5579def61f6960fe58ca3';
+
+  it('a text over the length limit is matched by the digest of all of it, whatever its first 200 characters are', () => {
+    const cut = PARAGRAPH.slice(0, 201);
+    const long = said({ text: cut, count: 1, measured: 1, digest: DIGEST });
+    expect(among(long, low(cut, { elementTextDigest: DIGEST }))).toEqual([0]);
+    expect(among(long, low(cut, { elementTextDigest: DIGEST, elementTextCount: 2 }))).toEqual([]);
+    expect(among(long, low(cut, { elementTextDigest: 'sha256:' + '0'.repeat(64) }), low(cut, { elementTextDigest: null }), low(cut))).toEqual([]);
+    expect(among(said({ text: cut, count: 1, measured: 1, digest: DIGEST }, { text: cut, count: 1, measured: 0, digest: 'sha256:' + '0'.repeat(64) }), low(cut, { elementTextDigest: DIGEST }))).toEqual([0]);
+    expect(among(said({ text: cut, count: 1, measured: 0, digest: DIGEST }), low(cut, { elementTextDigest: DIGEST }))).toEqual([]);
+  });
+
+  it('a text that is over the limit only by its white space on one side is the same text', () => {
+    const spaced = 'Pay' + ' '.repeat(300) + 'now';
+    const digest = textDigest('Pay now');
+    expect(among(said({ text: spaced.slice(0, 201), count: 1, measured: 1, digest }), low('Pay now'))).toEqual([0]);
+    expect(among(said({ text: 'Pay now', count: 1, measured: 1 }), low(spaced.slice(0, 201), { elementTextDigest: digest }))).toEqual([0]);
+    expect(textDigest(PARAGRAPH.replaceAll('. ', '.\n\u00a0 '))).toBe(DIGEST);
+  });
+
+  it('no text, an older kit, and a text that was cut without a digest match nothing', () => {
     const long = 'x'.repeat(201);
     expect(among(said({ text: long, count: 1, measured: 1 }), low(long))).toEqual([]);
     expect(among(said({ text: 'x'.repeat(200), count: 1, measured: 1 }), low('x'.repeat(200)))).toEqual([0]);

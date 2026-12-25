@@ -198,7 +198,7 @@ class IzzyDsGalleryTest : KitFixtureTest() {
         assertEquals("$scrim", listOf(2, "#000000", "#666666"), listOf("window", "foreground", "background").map(scrim::get))
         assertEquals("$scrim", 3.66, (scrim["ratio"] as Number).toDouble(), 0.005)
         val planted = File(app, "build/test-results/testDebugUnitTest/TEST-agency.izzy.ds.fixture.TextContrastTest.xml").readText()
-        assertTrue(planted.take(400), "tests=\"43\"" in planted && "failures=\"0\"" in planted && "skipped=\"0\"" in planted)
+        assertTrue(planted.take(400), "tests=\"44\"" in planted && "failures=\"0\"" in planted && "skipped=\"0\"" in planted)
     }
 
     /**

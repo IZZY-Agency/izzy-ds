@@ -414,7 +414,7 @@ internal class DrawnText private constructor(
         val shown = found.filter { !it.gone && !it.dimmed }
         val measured = shown.filter { it.problem == null && it.ink != null }
         val whole = said.groupBy { it.text }.map { (text, all) ->
-            ElementText(cutText(text), all.size, all.count { s -> s.runs.isNotEmpty() && s.whole && s.runs.all { it in measured && !it.inactive && !it.emoji } })
+            ElementText(cutText(text), all.size, all.count { s -> s.runs.isNotEmpty() && s.whole && s.runs.all { it in measured && !it.inactive && !it.emoji } }, digestOfCut(text))
         }
         val not = shown.mapNotNull { f -> f.problem?.let(f::unmeasured) } + shown.filter { it.emoji }.map { it.unmeasured(NotMeasured.EMOJI) } + others
         if (max(whole.size, not.size) > MAX_RUNS) return tooLarge("more than $MAX_RUNS texts, or gaps in their measurement, are in the unit")

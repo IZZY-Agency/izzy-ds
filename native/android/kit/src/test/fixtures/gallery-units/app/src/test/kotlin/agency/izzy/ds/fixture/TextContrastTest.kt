@@ -777,6 +777,20 @@ class TextContrastTest {
         assertEquals(setOf("Alone" to 1, "View details" to 3, "Pay now" to 1), counts(WindowInspector.getGlobalWindowViews()))
     }
 
+    /** A text over 200 characters is written cut, so both sides give the digest of all of it, with white space as one space. */
+    @Test
+    fun aLongTextIsKnownByTheDigestOfAllOfIt() {
+        val long = "One senior team brings the thinking, the plan and the execution. ".repeat(4)
+        val c = measure { Column { Words(long.trim()); Words(long.replace(". ", ".\n")); Words(long + "Then more."); Words("Short") } }
+        val results = compose.runOnUiThread<List<AtfResult>> { runJvmAtfInWindows(compose.activity.window.decorView, WindowInspector.getGlobalWindowViews()).results }
+        val digest = "sha256:5f8da9ccdbb7959d459e3c3ed3fb5b2fb42d1a3fa7f5579def61f6960fe58ca3"
+        assertEquals(listOf(digest, digest), c.elements.filter { it.text.startsWith("One") }.map { it.digest }.take(2))
+        assertEquals(3, c.elements.filter { it.text.startsWith("One") }.count { it.digest != null && it.count == 1 && it.measured == 1 })
+        assertEquals(listOf<String?>(null), c.elements.filter { it.text == "Short" }.map { it.digest })
+        val said = results.filter { it.elementText != null }.map { Triple(it.elementText!!.take(5), it.elementTextDigest, it.elementTextCount) }.toSet()
+        assertEquals(setOf(Triple("One s", digest, 2), Triple("One s", c.elements.first { it.digest != null && it.digest != digest }.digest, 1), Triple("Short", null, 1)), said)
+    }
+
     // -- the budget
 
     @Test
