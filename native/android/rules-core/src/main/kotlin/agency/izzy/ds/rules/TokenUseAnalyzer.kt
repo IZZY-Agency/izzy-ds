@@ -623,7 +623,7 @@ private class TokenJudge(private val file: KtFile, settings: TokenSettings) {
             if (delegates.isEmpty()) continue
             assume(delegateKey(declaration as KtClassOrObject)) { lookup -> delegates.all { it != null && isAllowed(it, lookup) } }
         }
-        for (name in names.scopes.names) {
+        for (name in names.scopes.members.keys) {
             val every = names.memberValues(name)
             if (every.size > 1) assume(everyKey(name)) { lookup -> every.all { lookup(declarationKey(it)) } }
         }

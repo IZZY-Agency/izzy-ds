@@ -77,7 +77,6 @@ internal class Scopes(private val file: KtFile) {
 
     private val scopes = HashMap<String, List<Scope>>()
     private val topLevels = HashMap<String, List<KtNamedDeclaration>>()
-    private val members = HashMap<String, List<KtNamedDeclaration>>()
     private val barriers = HashMap<KtClassOrObject, List<IntRange>>()
     private val bodies = HashMap<KtClassOrObject, List<IntRange>>()
 
@@ -90,7 +89,10 @@ internal class Scopes(private val file: KtFile) {
     fun topLevel(name: String): List<KtNamedDeclaration> = topLevels.getOrPut(name) { named(name).filter { it.parent is KtFile } }
 
     /** The members of any class or object of the file named [name], for a name that no scope explains. */
-    fun members(name: String): List<KtNamedDeclaration> = members.getOrPut(name) { named(name).filter { isMember(it) } }
+    fun members(name: String): List<KtNamedDeclaration> = members[name].orEmpty()
+
+    /** The members of the file's classes and objects, by name. */
+    val members: Map<String, List<KtNamedDeclaration>> by lazy { all.filter { isMember(it) }.groupBy { it.name!! } }
 
     /**
      * The local declarations and members named [name] that [at] sees first and that [accepts] takes: the innermost one, with
@@ -111,9 +113,11 @@ internal class Scopes(private val file: KtFile) {
 
     /** The plain constructor parameters [name] that a class around [at] can have handed over to its supertype. */
     fun handedOver(name: String, at: PsiElement): List<KtNamedDeclaration> =
-        holding(handed.getOrPut(name) { linked(named(name).mapNotNull(::handedScope)) }, at).map { it.declaration }.toList()
+        handed[name]?.let { known -> holding(known, at).map { it.declaration }.toList() }.orEmpty()
 
-    private val handed = HashMap<String, List<Scope>>()
+    private val handed: Map<String, List<Scope>> by lazy {
+        all.mapNotNull(::handedScope).groupBy { it.declaration.name!! }.mapValues { (_, found) -> linked(found) }
+    }
 
     private fun handedScope(declaration: KtNamedDeclaration): Scope? {
         val owner = (declaration as? KtParameter)?.takeIf { !it.hasValOrVar() }?.let(::constructedBy) ?: return null
@@ -151,9 +155,6 @@ internal class Scopes(private val file: KtFile) {
     private fun memberOwner(declaration: KtNamedDeclaration): KtClassOrObject? =
         if (declaration is KtParameter) constructedBy(declaration) else (declaration.parent as? KtClassBody)?.parent as? KtClassOrObject
 
-    /** The names of the file's declarations. */
-    val names: Set<String> get() = byName.keys
-
     /** Every declaration of [name] that [at] sees and [accepts] takes, the innermost first and the top level last. */
     fun around(name: String, at: PsiElement, accepts: (KtNamedDeclaration) -> Boolean): List<KtNamedDeclaration> =
         holding(scopesNamed(name), at).map { it.declaration }.filter(accepts).toList() + topLevel(name).filter(accepts)
@@ -189,8 +190,9 @@ internal class Scopes(private val file: KtFile) {
 
     /** A `val` of a constructor is two names: the parameter in the header and the initializers, and the member after them. */
     private fun scopesOf(declaration: KtNamedDeclaration): List<Scope> {
-        val owner = (declaration as? KtParameter)?.takeIf { it.hasValOrVar() }?.let(::constructedBy)
-        return listOfNotNull(scopeOf(declaration), owner?.let { memberScope(declaration, it) })
+        val scope = scopeOf(declaration) ?: return emptyList()
+        val owner = (declaration as? KtParameter)?.takeIf { it.hasValOrVar() }?.let(::constructedBy) ?: return listOf(scope)
+        return listOf(scope, memberScope(declaration, owner))
     }
 
     private fun scopeOf(declaration: KtNamedDeclaration): Scope? {

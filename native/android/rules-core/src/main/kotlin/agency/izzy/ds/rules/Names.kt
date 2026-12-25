@@ -146,30 +146,36 @@ internal class Names(private val file: KtFile) {
      * nothing visible explains and no import has, or a member where another receiver can have the name,
      * [Scopes.Inner.isCertain]), every property of the name in the file counts, and all must hold what is asked of it.
      */
-    fun declared(name: String, at: PsiElement): List<KtNamedDeclaration> = once(reads, at) {
-        val inner = scopes.inner(name, at, Scopes::isRead)
-        val isCertain =
-            if (inner == null) scopes.handedOver(name, at).isEmpty()
-            else inner.isCertain || inner.declarations.none(Scopes::isVariable)
-        if (isCertain) nearest(name, at) else memberValues(name).ifEmpty { nearest(name, at) }
+    fun declared(name: String, at: PsiElement): List<KtNamedDeclaration> {
+        val read = readOf(name, at)
+        return if (read.isCertain) read.nearest else memberValues(name).ifEmpty { read.nearest }
     }
 
     /** [declared], but a member that is visible is taken for the one read, whatever receiver is nearer. */
-    private fun nearest(name: String, at: PsiElement): List<KtNamedDeclaration> =
-        visible(name, at, Scopes::isRead).ifEmpty { if (name in imports) emptyList() else memberValues(name) }
+    private fun nearest(name: String, at: PsiElement): List<KtNamedDeclaration> = readOf(name, at).nearest
+
+    /** What is visible under a name; not [isCertain] where a receiver or a supertype can have it before that. */
+    private class Read(val nearest: List<KtNamedDeclaration>, val isCertain: Boolean)
+
+    private val reads = HashMap<PsiElement, Read>()
+
+    /** Looked up once however many rules' questions come to it: [at] itself is the name. */
+    private fun readOf(name: String, at: PsiElement): Read =
+        if (at is KtNameReferenceExpression) reads.getOrPut(at) { read(name, at) } else read(name, at)
+
+    private fun read(name: String, at: PsiElement): Read {
+        val inner = scopes.inner(name, at, Scopes::isRead)
+        if (inner != null) return Read(inner.declarations, inner.isCertain || inner.declarations.none(Scopes::isVariable))
+        val found = visible(name, at, Scopes::isRead).ifEmpty { if (name in imports) emptyList() else memberValues(name) }
+        return Read(found, scopes.handedOver(name, at).isEmpty())
+    }
 
     /** Every property of a class or object of the file named [name]. */
     fun memberValues(name: String): List<KtNamedDeclaration> =
-        memberValues.getOrPut(name) { scopes.members(name).filter(Scopes::isVariable) }
+        if (name !in scopes.members) emptyList() else memberValues.getOrPut(name) { scopes.members(name).filter(Scopes::isVariable) }
 
     private val memberValues = HashMap<String, List<KtNamedDeclaration>>()
-    private val reads = HashMap<PsiElement, List<KtNamedDeclaration>>()
     private val variables = HashMap<PsiElement, List<KtNamedDeclaration>>()
-
-    /** [find]'s answer for the name that [at] itself is, looked up once however many rules' questions come to it. */
-    private inline fun once(
-        known: HashMap<PsiElement, List<KtNamedDeclaration>>, at: PsiElement, find: () -> List<KtNamedDeclaration>,
-    ): List<KtNamedDeclaration> = if (at is KtNameReferenceExpression) known.getOrPut(at, find) else find()
 
     /** True when the first name of the path [value] is a declaration of the file. */
     fun isOwn(value: KtExpression?): Boolean {
@@ -183,6 +189,8 @@ internal class Names(private val file: KtFile) {
 
     /** A name as a `typealias` leads to it, [exact] when that is fully qualified. */
     private class Aliased(val name: String, val exact: Boolean)
+
+    private val hasAliases: Boolean by lazy { scopes.all.any { it is KtTypeAlias } }
 
     /** What [found], one `typealias` of the file, names in the end, through other ones; null for a type of the file and a cycle. */
     private fun aliased(found: List<KtNamedDeclaration>): Aliased? {
@@ -205,6 +213,7 @@ internal class Names(private val file: KtFile) {
 
     /** [value]'s dotted name with an alias of the file at its start replaced by what it names; null when it starts with none. */
     fun unaliased(value: KtExpression?): String? {
+        if (!hasAliases) return null
         val written = qualifiedName(value) ?: return null
         var root = value
         while (root is KtQualifiedExpression) root = root.receiverExpression
@@ -267,7 +276,8 @@ internal class Names(private val file: KtFile) {
 
     /** The parameter, property or destructured value that [name] is at [at], or null. */
     fun binding(name: String, at: PsiElement): KtNamedDeclaration? =
-        once(variables, at) { visible(name, at, Scopes::isVariable) }.firstOrNull()
+        (if (at is KtNameReferenceExpression) variables.getOrPut(at) { visible(name, at, Scopes::isVariable) }
+        else visible(name, at, Scopes::isVariable)).firstOrNull()
 
     /**
      * The property a qualified read names, walked from the same-file classes or objects [owners] through nested
@@ -376,9 +386,10 @@ internal class Names(private val file: KtFile) {
     }
 
     /** The member functions named [name] that are no extensions. */
-    private fun memberFunctions(name: String): List<KtNamedFunction> = memberFunctions.getOrPut(name) {
-        scopes.members(name).filterIsInstance<KtNamedFunction>().filter { it.receiverTypeReference == null }
-    }
+    private fun memberFunctions(name: String): List<KtNamedFunction> =
+        if (name !in scopes.members) emptyList() else memberFunctions.getOrPut(name) {
+            scopes.members(name).filterIsInstance<KtNamedFunction>().filter { it.receiverTypeReference == null }
+        }
 
     private val memberFunctions = HashMap<String, List<KtNamedFunction>>()
     private val callees = HashMap<KtCallExpression, Callee?>()
@@ -391,8 +402,9 @@ internal class Names(private val file: KtFile) {
             val own = inner?.declarations ?: visible(name, call) { scopes.canBe(it, call) }
             if (own.any(Scopes::isVariable)) return null
             // In a lambda the receiver's member of the name comes first, and any class of the file can be the receiver.
-            val isSettled = if (inner != null) inner.isCertain else !scopes.hasUnknownReceiver(call)
-            val found = if (isSettled) own else (own + memberFunctions(name).filter { takes(it.valueParameters, call) }).distinct()
+            val members = memberFunctions(name)
+            val isSettled = members.isEmpty() || (if (inner != null) inner.isCertain else !scopes.hasUnknownReceiver(call))
+            val found = if (isSettled) own else (own + members.filter { takes(it.valueParameters, call) }).distinct()
             if (found.isEmpty()) return library
             aliased(found)?.takeIf { !it.exact || LIBRARIES.any(it.name::startsWith) }?.let { return Callee(it.name, it.exact, null) }
             return Callee(name, false, null, found, library.takeIf { own.none { scopes.isCertainFor(it, call) } })
