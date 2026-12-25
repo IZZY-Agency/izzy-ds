@@ -364,3 +364,25 @@ describe('a verdict needs a whole version (finding 8)', () => {
     expect(await saidFor(both(lines(`implementation("androidx.compose.ui:ui:${version}")`)))).toEqual([]);
   });
 });
+
+describe('where izzy-ds found nothing to read (finding 10)', () => {
+  const nothing = () => {
+    const root = wired();
+    dependency(root, '');
+    return root;
+  };
+  it('doctor says one short sentence, the command first', async () => {
+    expect((await compose(nothing())).map((n) => n.message)).toEqual([
+      `run ${UNIT} and ${INSTRUMENTED} in android, and check that each shows ${UI_TEST} 1.11.0 or later (Compose BOM 2026.04.01 or later): izzy-ds found no Compose version in ${BUILD}.`,
+    ]);
+  });
+  it('the install says what it read', async () => {
+    const [said] = await next(nothing());
+    expect(said).toMatch(/^could not tell .*found no Compose BOM .*libs\.versions\.toml, line \d+ has the Compose BOM 2026\.09\.00/);
+  });
+  it('without a wrapper the command is gradle', async () => {
+    const root = nothing();
+    rmSync(path.join(root, 'android/gradlew'));
+    expect((await compose(root))[0]!.message).toMatch(/^run `gradle :app:dependencyInsight /);
+  });
+});

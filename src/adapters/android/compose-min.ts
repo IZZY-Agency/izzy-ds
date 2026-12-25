@@ -217,8 +217,11 @@ function judge(kind: Kind, all: Given[]): { verdict: Verdict; of: Given[] } {
   return { verdict: of.length > 0 && of.every((g) => g.enough === false) ? 'old' : 'unknown', of };
 }
 
+/** Who prints the note: the install says all it read, doctor, which is run again and again, one line where it read nothing. */
+export type SaidBy = 'install' | 'doctor';
+
 /** The notes on the Compose version: none when what was read is enough, or the module does not compile the kit's sources. */
-export async function composeNotes(files: ProjectFiles, app: AppModule): Promise<SetupNote[]> {
+export async function composeNotes(files: ProjectFiles, app: AppModule, by: SaidBy): Promise<SetupNote[]> {
   const { module, gradleRoot, moduleFile, moduleTokens, libs, libsUnread, variant } = app;
   if (!app.wired) return [];
   // the options take any text here, and a configuration's name is made of it
@@ -258,6 +261,9 @@ export async function composeNotes(files: ProjectFiles, app: AppModule): Promise
     }
     if (verdict === 'disagree') {
       return `${distinct(of.map(set)).join('; ')}: they disagree, and only a build tells which one ${tests} get. The kit needs ${COMPOSE_NEED}: ${below}. To see it, ${run}; then make them agree on a version that is new enough.`;
+    }
+    if (of.length === 0 && libsUnread === null && by === 'doctor') {
+      return `${run}, and check that each shows ${UI_TEST} ${COMPOSE_MIN.uiTest} or later (Compose BOM ${COMPOSE_MIN.bom} or later): izzy-ds found no Compose version in ${moduleFile}.`;
     }
     const why =
       of.length > 0

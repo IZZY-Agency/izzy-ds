@@ -11,7 +11,7 @@ import { XMLValidator } from 'fast-xml-parser';
 import type { SetupNote } from '../../core/adapter.js';
 import { ConfigError, type Config } from '../../core/config.js';
 import { androidOptionsFrom } from './options.js';
-import { COMPOSE_NEED, composeNotes } from './compose-min.js';
+import { COMPOSE_NEED, composeNotes, type SaidBy } from './compose-min.js';
 import { accessorOf, moduleOf, parseCatalog, versionOf, type Catalog, type CatalogEntry } from './install-catalog.js';
 import { composeBoms, coordsOf } from './install-gradle.js';
 import { AndroidInstallError, ProjectFiles, refuseLinks } from './install-io.js';
@@ -310,12 +310,12 @@ export function material3Note(app: AppModule): SetupNote | null {
 // ---------------------------------------------------------------------------------------------------------------------
 
 /** The notes, in the order they are printed. One that can't be made says so: it costs neither another nor an install. */
-export async function appNeeds(files: ProjectFiles, app: AppModule): Promise<SetupNote[]> {
+export async function appNeeds(files: ProjectFiles, app: AppModule, by: SaidBy): Promise<SetupNote[]> {
   const out: SetupNote[] = [];
   for (const [what, make] of [
     [`mirrors its layout right to left (android:${ATTR})`, () => rtlNote(files, app)],
     [`has Material 3 (${M3})`, () => material3Note(app)],
-    [`has the Compose the kit needs (${COMPOSE_NEED})`, () => composeNotes(files, app)],
+    [`has the Compose the kit needs (${COMPOSE_NEED})`, () => composeNotes(files, app, by)],
   ] as const) {
     try {
       const said = await make();
@@ -396,6 +396,6 @@ export async function androidSetupNotes(root: string, config: Config): Promise<S
   }
   const files = new ProjectFiles(root, new Map());
   const app = await moduleOfConfig(files, options);
-  if (typeof app !== 'string') return appNeeds(files, app);
+  if (typeof app !== 'string') return appNeeds(files, app, 'doctor');
   return [info(`could not tell whether ${options.module} mirrors its layout right to left (android:${ATTR}), has Material 3 (${M3}) or has the Compose the kit needs (${COMPOSE_NEED}): ${app}.`)];
 }

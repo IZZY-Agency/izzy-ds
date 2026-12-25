@@ -499,7 +499,7 @@ export async function androidInstallSteps(ctx: InstallContext, kitDir = path.joi
   // what the app itself must have, never a refusal: right-to-left support, Material 3 and the kit's Compose (issues #170, #161, #211)
   // read as the build file is once this plan is applied, which is when a next line is read: with the BOM the plan gives the instrumented tests
   const after = plan.planned === null ? { moduleText, moduleTokens } : { moduleText: plan.planned.after, moduleTokens: lexGradle(plan.planned.after, dialect) };
-  const needsNext = (await appNeeds(files, { module, gradleRoot, moduleDir, moduleFile, ...after, variant, libs: scan.libs, libsUnread: libsUnreadable(settingsFile, settingsTokens), wired: true })).map((n) => n.message);
+  const needsNext = (await appNeeds(files, { module, gradleRoot, moduleDir, moduleFile, ...after, variant, libs: scan.libs, libsUnread: libsUnreadable(settingsFile, settingsTokens), wired: true }, 'install')).map((n) => n.message);
   const next = [...needsNext, ...versions.next, ...movedNext, ...variantNext, ...plan.next, ...galleryNext, ...javaNext];
   steps.push({
     kind: 'set-platform-config',
