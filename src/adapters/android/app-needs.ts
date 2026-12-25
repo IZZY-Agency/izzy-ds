@@ -229,6 +229,37 @@ export async function rtlNote(files: ProjectFiles, app: AppModule): Promise<Setu
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
+// the kit's plugin
+
+// Whether the module applies the kit: a plugin request by its id or by an alias the catalog resolves, or the same call on
+// the project's own plugin manager with the id written out.
+function appliesKit(file: string, tokens: Token[], libs: CatalogRef | null): boolean {
+  if (scanTokens(file, tokens, libs).pluginIds.some((p) => p.id === KIT_ID && !p.applyFalse)) return true;
+  return mentions(tokens, 'apply').some((k) => {
+    const id = tokens[tokens[k + 1]?.text === '(' ? k + 2 : k + 1];
+    if (id?.kind !== 'string' || id.value !== KIT_ID || tokens[k - 1]?.text !== '.' || !isIdent(tokens[k - 2], 'pluginManager', 'plugins')) return false;
+    const own = tokens[k - 3]?.text !== '.' ? k - 2 : isIdent(tokens[k - 4], 'project') ? k - 4 : null; // project(":other").pluginManager is another's
+    return own !== null && tokens[own - 1]?.text !== '.';
+  });
+}
+
+/**
+ * The note on the kit's plugin: the module is not seen to apply it, but applies aliases of a catalog that could not be
+ * read, and one may be it. The two notes below are then not made, and this one says so.
+ */
+function kitNote({ module, moduleFile, moduleTokens, libs, libsUnread, wired }: AppModule): SetupNote | null {
+  if (wired || libsUnread === null) return null;
+  const open = scanTokens(moduleFile, moduleTokens, libs).unresolved.filter((u) => !u.applyFalse);
+  if (open.length === 0) return null;
+  const line = dialectOf(moduleFile) === 'groovy' ? `id '${KIT_ID}'` : `id("${KIT_ID}")`;
+  return info(
+    `could not tell whether ${module} applies the kit's plugin (${KIT_ID}), so izzy-ds did not check it for Material 3 (${M3}) or for the Compose the kit needs (${COMPOSE_NEED}): ` +
+      `${moduleFile} applies ${open.map((u) => `${u.expr} (line ${u.line})`).join(', ')}, and ${libsUnread}. ` +
+      `If one of them is the kit's plugin, write it as \`${line}\`, as the install does, and run doctor again.`,
+  );
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
 // Material 3
 
 const M3 = 'androidx.compose.material3:material3';
@@ -312,6 +343,7 @@ export async function appNeeds(files: ProjectFiles, app: AppModule, by: SaidBy):
   const out: SetupNote[] = [];
   for (const [what, make] of [
     [`mirrors its layout right to left (android:${ATTR})`, () => rtlNote(files, app)],
+    [`applies the kit's plugin (${KIT_ID})`, () => kitNote(app)],
     [`has Material 3 (${M3})`, () => material3Note(app)],
     [`has the Compose the kit needs (${COMPOSE_NEED})`, () => composeNotes(files, app, by)],
   ] as const) {
@@ -379,7 +411,7 @@ async function moduleOfConfig(files: ProjectFiles, options: { gradleRoot: string
       libsUnread = `${libsFile} could not be read (${whyUnread(files, err)})`;
     }
   }
-  const wired = scanTokens(build.file, moduleTokens, libs).pluginIds.some((p) => p.id === KIT_ID && !p.applyFalse);
+  const wired = appliesKit(build.file, moduleTokens, libs);
   return { module, gradleRoot, moduleDir, moduleFile: build.file, moduleText: build.text, moduleTokens, variant, libs, libsUnread, wired };
 }
 

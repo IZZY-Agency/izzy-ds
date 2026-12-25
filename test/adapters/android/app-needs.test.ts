@@ -266,6 +266,61 @@ describe('Material 3 (issue #161)', () => {
     expect(await m3(root)).toEqual([]);
   });
 
+  // issue #209 case 3: the kit's plugin applied by a team's own rewrite of the line the install adds
+  const APPLIED = 'plugins {\n    id("agency.izzy.ds.android")\n';
+  it.each(['pluginManager.apply("agency.izzy.ds.android")', 'project.pluginManager.apply("agency.izzy.ds.android")', 'plugins.apply("agency.izzy.ds.android")'])('%s applies the kit too: the info is made (issue #209)', async (line) => {
+    const root = without();
+    edit(root, BUILD, (t) => `${t.replace(APPLIED, 'plugins {\n')}\n${line}\n`);
+    expect((await m3(root)).map((n) => n.message)).toEqual([expect.stringMatching(/^could not tell whether :app has Material 3 /)]);
+  });
+
+  it("so does Groovy's pluginManager.apply with no parentheses", async () => {
+    const root = without(GROOVY_FIXTURE);
+    edit(root, 'android/app/build.gradle', (t) => `${t.replace("    id 'agency.izzy.ds.android'\n", '')}\npluginManager.apply 'agency.izzy.ds.android'\n`);
+    expect((await m3(root)).map((n) => n.status)).toEqual(['info']);
+  });
+
+  it.each(['pluginManager.apply(kitId)', '// pluginManager.apply("agency.izzy.ds.android")', 'project(":other").pluginManager.apply("agency.izzy.ds.android")', 'pluginManager.withPlugin("agency.izzy.ds.android") { }'])('%s does not say that this module applies it', async (line) => {
+    const root = without();
+    edit(root, BUILD, (t) => `${t.replace(APPLIED, 'plugins {\n')}\n${line}\n`);
+    expect(await m3(root)).toEqual([]);
+  });
+
+  const KIT_ALIAS = 'izzy-ds = { id = "agency.izzy.ds.android" }\n';
+  const byAlias = (): string => {
+    const root = without();
+    edit(root, BUILD, (t) => t.replace(APPLIED, 'plugins {\n    alias(libs.plugins.izzy.ds)\n'));
+    edit(root, CATALOG, (t) => t.replace('[plugins]\n', `[plugins]\n${KIT_ALIAS}`));
+    return root;
+  };
+  const SETTINGS_LIBS = '\ndependencyResolutionManagement {\n    versionCatalogs {\n        create("libs") {\n            from(files("other.toml"))\n        }\n    }\n}\n';
+  it.skipIf(process.getuid?.() === 0).each([
+    ['a folder in its place', (r: string) => { rmSync(path.join(r, CATALOG)); mkdirSync(path.join(r, CATALOG)); }, /libs\.versions\.toml could not be read \(.*is a directory/],
+    ['no permission to read it', (r: string) => chmodSync(path.join(r, CATALOG), 0o000), /libs\.versions\.toml could not be read \(EACCES\)/],
+    ['one the settings replace', (r: string) => edit(r, 'android/settings.gradle.kts', (t) => t + SETTINGS_LIBS), /creates or imports a version catalog named libs/],
+  ])('the kit applied by an alias of a catalog izzy-ds cannot read, %s: one info says what was not checked, and why (issue #209)', async (_n, change, why) => {
+    const root = byAlias();
+    expect((await m3(root)).map((n) => n.message)).toEqual([expect.stringMatching(/^could not tell whether :app has Material 3 /)]); // the alias read
+    change(root);
+    const said = await m3(root);
+    expect(said.map((n) => n.status)).toEqual(['info']);
+    expect(said[0]!.message).toMatch(/^could not tell whether :app applies the kit's plugin \(agency\.izzy\.ds\.android\)/);
+    expect(said[0]!.message).toMatch(/libs\.plugins\.izzy\.ds \(line \d+\)/);
+    expect(said[0]!.message).toMatch(why);
+    expect(said[0]!.message).toContain('androidx.compose.ui:ui-test');
+    expect(said[0]!.message).toContain('`id("agency.izzy.ds.android")`');
+    expect(said[0]!.message).not.toContain(root);
+  });
+
+  it('no such line where no alias is left open: the kit by its id, or every alias with apply false', async () => {
+    for (const plugins of ['id("agency.izzy.ds.android")\n    alias(libs.plugins.android.application)', 'alias(libs.plugins.android.application) apply false', 'id("com.android.application")']) {
+      const root = copyFixture();
+      edit(root, 'android/settings.gradle.kts', (t) => t + SETTINGS_LIBS);
+      edit(root, BUILD, (t) => t.replace(/plugins \{[^}]*\}/, `plugins {\n    ${plugins}\n}`));
+      expect(await about(root, /applies the kit's plugin/)).toEqual([]);
+    }
+  });
+
   it('the line to add is in the dialect of the file, with a place for the version where nothing read gives one', async () => {
     expect((await m3(without(GROOVY_FIXTURE)))[0]!.message).toContain("add `implementation 'androidx.compose.material3:material3'` to");
     const root = without();
