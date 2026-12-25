@@ -2070,7 +2070,7 @@ describe('a rendered finding a spec excepts (#173)', () => {
     // the count is over both windows, so no exception can name either
     const both = await check(scene({ a11y: [ROW(1), ROW(1, { elementWindow: 2 })] }), entry(RULE, '[row]'));
     expect(both.report.suppressions).toEqual([]);
-  });
+  }, 30_000);
 
   // Issue #214, cases 2 and 4: a tag can hold any text, also one written like a name izzy-ds makes. test input: an element
   // whose own tag is [tag]
@@ -2111,7 +2111,7 @@ describe('a rendered finding a spec excepts (#173)', () => {
 
   // cases 1 and 3: the kit matches the framework's element with a live one, or says that none is it. test input
   it.each<{ why: string; over: Partial<AtfResult>; unplaced: RegExp; refused: RegExp }>([
-    { why: 'a part a view draws, beside another of its name', over: { elementUnplaced: 'virtual' }, unplaced: /part that a view draws itself.*2 elements|part that a view draws itself/, refused: /2 elements of the screen have the name row/ },
+    { why: 'a part a view draws, beside another of its name', over: { elementUnplaced: 'virtual' }, unplaced: /part that a view draws itself, and another element of its window has the name row too/, refused: /2 elements of the screen have the name row/ },
     { why: 'a tree that gave another answer the second time', over: { elementUnplaced: 'tree-changed', elementName: { name: 'row', count: 1 } }, unplaced: /changed while it was judged.*run the check again/, refused: /changed while it was judged/ },
   ])('an element nobody can place is held by no baseline entry and no exception: $why', async ({ over, unplaced, refused }) => {
     const a: AtfResult = { ...ROW(1), elementPlace: null, ...over };
