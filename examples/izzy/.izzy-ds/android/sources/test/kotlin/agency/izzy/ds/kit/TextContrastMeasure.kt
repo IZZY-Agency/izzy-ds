@@ -780,6 +780,9 @@ internal class DrawnText private constructor(
                 room.steps.take(2L * r.width() * r.height() * (1 + shown.size))
                 var inked = 0
                 var changes = 0
+
+                /** Whether letters of some colour would be seen there: black ones differ from white ones. Where others mix with them and none was drawn alone, that is not known. */
+                fun couldBeSeen() = shown[i]?.isEmpty?.not() ?: (inked > 0 || here.any { it !== f && it.run.mixesWith(f.run) })
                 for (y in r.top until r.bottom) for (x in r.left until r.right) {
                     if (isInk(x, y)) inked++
                     if (isChanged(x, y)) changes++
@@ -805,9 +808,8 @@ internal class DrawnText private constructor(
                     (max(r.top, b.top.toInt()) until min(r.bottom, b.bottom.toInt() + 1)).any { y -> (max(r.left, b.left.toInt()) until min(r.right, b.right.toInt() + 1)).any { x -> ownColours[(y - region.top) * w + x - region.left] } }
                 }
                 when {
-                    // a shadowed or turned text that changes no pixel is not visible; the others may be there unseen by this comparison
-                    f.problem == NotMeasured.SHADOW || f.problem == NotMeasured.ROTATED -> f.gone = changed.size == 0
-                    f.problem == NotMeasured.MASKED -> f.gone = r.isEmpty || f.run.clear // off the screen, or in a layer nobody sees
+                    // one that changes no pixel may have the colour of what is behind it, which nobody can read
+                    f.problem == NotMeasured.SHADOW || f.problem == NotMeasured.ROTATED || f.problem == NotMeasured.MASKED -> f.gone = r.isEmpty || f.run.clear || changes == 0 && !couldBeSeen()
                     f.problem == NotMeasured.COLOUR_FILTER || f.problem == NotMeasured.LAYERED -> Unit
                     at.size == 0 -> if (f.emoji) Unit else if (isOwnChange(f, region, ::owner)) f.problem = NotMeasured.NO_INK else f.gone = true
                     bare && f.problem == null -> f.problem = NotMeasured.NO_BACKGROUND

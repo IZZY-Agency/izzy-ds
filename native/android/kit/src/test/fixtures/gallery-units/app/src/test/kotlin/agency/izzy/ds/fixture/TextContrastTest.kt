@@ -296,6 +296,49 @@ class TextContrastTest {
         assertEquals(emptyList<String>() to listOf("Turned" to "rotated"), reasons { BasicText("Turned", Modifier.padding(40.dp).graphicsLayer { rotationZ = 30f }) })
     }
 
+    /** A turned, shadowed or masked text in the colour of the page changes no pixel, and nobody can read it: it is told, unless letters of any colour would not be seen there. */
+    @Test
+    fun aTextNobodyCanReadIsToldAndOneNobodyCanSeeIsNot() {
+        val none = emptyList<String>()
+        val turned = Modifier.padding(40.dp).graphicsLayer { rotationZ = 30f }
+        fun shadowed(colour: Color, shade: Color) = TextStyle(color = colour, shadow = Shadow(shade, Offset(1f, 1f), 2f))
+        fun masked(over: Int): @Composable () -> Unit = {
+            DrawnView { c ->
+                c.save()
+                c.clipShader(android.graphics.LinearGradient(0f, 0f, 400f, 0f, 0x40000000, 0xBF000000.toInt(), android.graphics.Shader.TileMode.CLAMP))
+                c.drawText("Label", 5f, 50f, paint())
+                c.restore()
+                c.drawColor(over)
+            }
+        }
+        fun under(cover: Color, text: @Composable () -> Unit): @Composable () -> Unit = { Box { text(); Box(Modifier.matchParentSize().background(cover)) } }
+        val white = Color.White
+        val half = white.copy(alpha = 0.5f)
+        val told = linkedMapOf<String, Pair<Pair<String, String>, @Composable () -> Unit>>(
+            "turned" to (("Turned" to "rotated") to { BasicText("Turned", turned, TextStyle(color = white)) }),
+            "shadowed" to (("Shadow" to "shadow") to { BasicText("Shadow", style = shadowed(white, white)) }),
+            "turned, under a veil" to (("Turned" to "rotated") to under(half) { BasicText("Turned", turned, TextStyle(color = white)) }),
+            "shadowed, under a veil" to (("Shadow" to "shadow") to under(half) { BasicText("Shadow", Modifier.padding(20.dp), shadowed(white, white)) }),
+            "masked, under a veil" to (("Label" to "masked") to masked(0x80FFFFFF.toInt())),
+        )
+        for ((name, case) in told) assertEquals(name, none to listOf(case.first), reasons(case.second))
+        val silent = linkedMapOf<String, @Composable () -> Unit>(
+            "turned, under a box" to under(white) { BasicText("Turned", turned, TextStyle(color = ink)) },
+            "shadowed, under a box" to under(white) { BasicText("Shadow", Modifier.padding(20.dp), shadowed(ink, Color.Black)) },
+            "masked, under a box" to masked(android.graphics.Color.WHITE),
+            "turned, in a colour of alpha 0" to { BasicText("Turned", turned, TextStyle(color = Color.Transparent)) },
+        )
+        for ((name, content) in silent) assertEquals(name, none to emptyList<Pair<String, String>>(), reasons(content))
+        val crowd = measure {
+            DrawnView { c ->
+                val page = paint().apply { color = android.graphics.Color.WHITE }
+                c.drawText("Label", 5f, 50f, android.graphics.Paint(page).apply { setShadowLayer(2f, 1f, 1f, android.graphics.Color.WHITE) })
+                repeat(25) { c.drawText("Label", 5f, 50f, android.graphics.Paint(page).apply { alpha = 128 }) }
+            }
+        }
+        assertEquals("under more texts than are drawn alone, nobody can say", 1, crowd.notVerified.count { it.reason == "shadow" })
+    }
+
     /** What the software drawing leaves out (a blur) shows only in the capture, so each piece is compared with it. */
     @Test
     fun aTextTheCaptureShowsOtherwiseIsNotVerified() {
