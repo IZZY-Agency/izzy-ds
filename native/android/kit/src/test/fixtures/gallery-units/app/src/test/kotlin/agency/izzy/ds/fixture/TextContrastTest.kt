@@ -684,6 +684,19 @@ class TextContrastTest {
         assertEquals("a faded text of two lines has its own pixels", 2 to 0, measure { Words("one two three four", Modifier.width(80.dp).alpha(0.6f)) }.let { it.texts.size to it.notVerified.size })
     }
 
+    /** A list whose rows give way to others: the rows that go are drawn in layers nobody sees, more of them than are drawn alone. */
+    @Test
+    fun rowsInLayersNobodySeesLeaveTheOthersMeasured() {
+        fun rows(goes: View.(Canvas, String) -> Unit) = measure {
+            Column(Modifier.background(Color.White)) {
+                repeat(26) { i -> DrawnView(Modifier.size(150.dp, 30.dp)) { c -> c.drawText("Row $i comes", 5f, 50f, paint()); goes(c, "Row $i goes") } }
+            }
+        }.let { c -> c.texts.size to c.notVerified.count { it.reason == "layered" } }
+        assertEquals("in a layer of alpha 0", 26 to 0, rows { c, words -> c.saveLayerAlpha(null, 0); c.drawText(words, 5f, 50f, paint()); c.restore() })
+        assertEquals("in a colour of alpha 0", 26 to 0, rows { c, words -> c.drawText(words, 5f, 50f, paint().apply { alpha = 0 }) })
+        assertEquals("rows that show are too many to look at one by one", 0 to 52, rows { c, words -> c.saveLayerAlpha(null, 128); c.drawText(words, 5f, 50f, paint()); c.restore() })
+    }
+
     /** A shader can clip to a part of each pixel, which no map of whole pixels holds. */
     @Test
     fun aTextUnderAShadersClipIsNotVerified() {
@@ -903,7 +916,7 @@ class TextContrastTest {
     }
 
     @Composable
-    private fun DrawnView(how: View.(Canvas) -> Unit) = AndroidView({ Drawn(it, how) }, Modifier.size(150.dp, 40.dp))
+    private fun DrawnView(modifier: Modifier = Modifier.size(150.dp, 40.dp), how: View.(Canvas) -> Unit) = AndroidView({ Drawn(it, how) }, modifier)
 
     /** test input: the text is weak, so a result without a gap would be a wrong pass. */
     @Test

@@ -573,7 +573,7 @@ internal class DrawnText private constructor(
         /** The most pixels that are looked at, in all the texts: about ten seconds. A text is searched a few times over its area, and texts can lie over each other. */
         const val MAX_STEPS = 1_000_000_000L
 
-        /** The most runs of a window that are drawn alone to see what each shows; of more, that meet others through a layer, none is measured. */
+        /** The most runs of a window that are drawn alone to see what each shows; of more, that meet others through a layer, none is measured. Those that can't show ([Run.clear]) are none of them. */
         const val MAX_MIXED = 24
 
         /** The longest account of a failure that is written, as the adapter's schema has it. */
@@ -813,7 +813,7 @@ internal class DrawnText private constructor(
                 when {
                     // a shadowed or turned text that changes no pixel is not visible; the others may be there unseen by this comparison
                     f.problem == NotMeasured.SHADOW || f.problem == NotMeasured.ROTATED -> f.gone = changed.size == 0
-                    f.problem == NotMeasured.MASKED -> f.gone = r.isEmpty // off the screen
+                    f.problem == NotMeasured.MASKED -> f.gone = r.isEmpty || f.run.clear // off the screen, or in a layer nobody sees
                     f.problem == NotMeasured.COLOUR_FILTER || f.problem == NotMeasured.LAYERED -> Unit
                     at.size == 0 -> if (f.emoji) Unit else if (isOwnChange(f, region, ::owner)) f.problem = NotMeasured.NO_INK else f.gone = true
                     bare && f.problem == null -> f.problem = NotMeasured.NO_BACKGROUND
@@ -827,7 +827,7 @@ internal class DrawnText private constructor(
         /**
          * Of each run whose letters meet another's through a layer, a mask or a translucent colour ([Run.mixesWith]), the pixels of
          * the region that it alone changes: drawn once in black and once in white among the others as they are. The order they are
-         * drawn in says nothing there: a copy in a layer nobody sees has none. Where two of them show in one pixel, it can't be told whose colours
+         * drawn in says nothing there: a copy in a layer that is wiped has none. Where two of them show in one pixel, it can't be told whose colours
          * people see, and neither is measured.
          */
         private fun shownOfThoseThatMix(root: View, place: Rect, here: List<Found>, region: Rect, one: Bitmap, two: Bitmap): Map<Int, BitSet> {
