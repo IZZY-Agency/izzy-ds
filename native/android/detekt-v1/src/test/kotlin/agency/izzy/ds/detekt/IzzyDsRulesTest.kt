@@ -90,6 +90,70 @@ class IzzyDsRulesTest {
     }
 
     @Test
+    fun `the two rules share the bare pixel amounts of a stroke and of a WindowInsets (issue 165)`() {
+        val tokens = DsTokenUse(TestConfig("registrySymbols" to listOf("DsBorder.width", "DsSpace.top", "DsColor.line")))
+        // test input: the positions of issue 165, from tokens, the system and the drawing's size, then from raw amounts
+        val imports = """
+            import androidx.compose.foundation.layout.WindowInsets
+            import androidx.compose.ui.graphics.drawscope.Stroke
+        """.trimIndent()
+        val accepted = imports + "\n" + """
+            fun DrawScope.ring() = drawRect(DsColor.line, style = Stroke(width = DsBorder.width.toPx()))
+            fun DrawScope.dial() = drawLine(DsColor.line, from, to, strokeWidth = size.minDimension / 12)
+            fun DrawScope.hairline() = drawPoints(points, mode, DsColor.line, strokeWidth = Stroke.HairlineWidth)
+            fun system() = Modifier.windowInsetsPadding(WindowInsets.systemBars)
+            fun none() = Scaffold(contentWindowInsets = WindowInsets(0, 0, 0, 0)) {}
+            fun top() = Modifier.windowInsetsPadding(WindowInsets(top = DsSpace.top))
+        """.trimIndent()
+        val reported = imports + "\n" + """
+            fun DrawScope.ring() = drawRect(DsColor.line, style = Stroke(width = 2f))
+            fun DrawScope.line() = drawLine(DsColor.line, from, to, strokeWidth = brandLine())
+            fun top() = Modifier.windowInsetsPadding(WindowInsets(top = 24))
+            fun brand() = Modifier.windowInsetsPadding(WindowInsets(top = brandGap()))
+        """.trimIndent()
+
+        assertEquals(emptyList(), tokens.lint(accepted).map { it.message })
+        assertEquals(emptyList(), DsRawValue(Config.empty).lint(accepted).map { it.message })
+        assertEquals(
+            listOf(
+                "Use a registry token through toPx(), or Stroke.HairlineWidth, for 'strokeWidth' (found 'brandLine()')",
+                "Use a registry token for 'top' (found 'brandGap()'): <token>.roundToPx() in a Density scope for a side in pixels, or a Dp <token> for the Dp overload",
+            ),
+            tokens.lint(reported).map { it.message.substringBefore(" [izzy-ds:") },
+        )
+        assertEquals(
+            listOf(
+                "Use a registry token through toPx(), or Stroke.HairlineWidth, instead of the raw stroke width '2f'",
+                "Use a registry token instead of the raw inset '24' for 'top': <token>.roundToPx() in a Density scope for a side in pixels, or a Dp <token> for the Dp overload",
+            ),
+            DsRawValue(Config.empty).lint(reported).map { it.message.substringBefore(" [izzy-ds:") },
+        )
+    }
+
+    @Test
+    fun `DsRawValue reports unnamed points and a padded inset at the number, and suppressing it leaves no other finding (issue 165)`() {
+        val tokens = DsTokenUse(TestConfig("registrySymbols" to listOf("DsColor.line")))
+        // test input: a literal width of drawPoints, and the padding that was DsTokenUse's finding before
+        val imports = """
+            import androidx.compose.foundation.layout.WindowInsets
+            import androidx.compose.foundation.layout.asPaddingValues
+            import androidx.compose.ui.graphics.PointMode
+        """.trimIndent()
+        val dots = "fun DrawScope.dots(points: List<Offset>, mode: PointMode) = drawPoints(points, mode, DsColor.line, 3f)"
+        val padded = "fun padded() = Modifier.padding(WindowInsets(top = 24).asPaddingValues())"
+        val code = "$imports\n$dots\n$padded"
+        val suppressed = "$imports\n@Suppress(\"DsRawValue\")\n$dots\n@Suppress(\"DsRawValue\")\n$padded"
+
+        assertEquals(
+            listOf("DsRawValue 4:${dots.indexOf("3f") + 1}", "DsRawValue 5:${padded.indexOf("24") + 1}"),
+            DsRawValue(Config.empty).lint(code).map { "${it.id} ${it.location.source.line}:${it.location.source.column}" },
+        )
+        assertEquals(emptyList(), tokens.lint(code).map { it.message })
+        assertEquals(emptyList(), DsRawValue(Config.empty).lint(suppressed).map { it.message })
+        assertEquals(emptyList(), tokens.lint(suppressed).map { it.message })
+    }
+
+    @Test
     fun `DsTokenUse accepts a system inset beside a token and a shape built from tokens (issues 176 and 165)`() {
         val rule = DsTokenUse(TestConfig("registrySymbols" to listOf("DsSpace.stackXl", "DsRadius.control")))
         // test input: the padding of issue 176 and the shapes of issue 165, then an unknown value in each

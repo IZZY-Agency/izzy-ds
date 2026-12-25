@@ -168,6 +168,10 @@ val VALUE_CALLS = mapOf(
  */
 val GENERIC_SHAPE = SHAPE_PACKAGE to "GenericShape"
 
+/** The interface a project's own shape implements, and the types a shape function may declare. */
+val SHAPE_TYPES = SHAPE_CONSTRUCTORS.minus("CornerSize").plus(setOf("CornerBasedShape", "GenericShape")).associateWith { SHAPE_PACKAGE } +
+    ("Shape" to "androidx.compose.ui.graphics")
+
 /** The one value call that takes spacing, and the one named argument. */
 const val PADDING_VALUES = "PaddingValues"
 const val CONTENT_PADDING = "contentPadding"
@@ -193,6 +197,82 @@ const val DRAW_STYLE_PACKAGE = "androidx.compose.ui.graphics.drawscope"
 const val DRAW_STROKE = "Stroke"
 const val DRAW_FILL = "Fill"
 
+/**
+ * The widths of a drawn line, which are pixels: `Stroke(width = …)`, and the `strokeWidth` of the two calls of
+ * `DrawScope` that take one, their fourth parameter.
+ */
+const val STROKE_WIDTH_PROPERTY = "width"
+const val DRAW_POINTS = "drawPoints"
+val STROKE_DRAW_CALLS = setOf("drawLine", DRAW_POINTS)
+const val STROKE_WIDTH = "strokeWidth"
+const val STROKE_WIDTH_INDEX = 3
+
+/**
+ * The calls whose lambda draws, so its receiver has the drawing's size; the lambda of any other function may draw too.
+ */
+val DRAWING_CALLS = setOf("Canvas", "drawBehind", "drawWithContent", "drawWithCache", "onDrawBehind", "onDrawWithContent")
+
+/** Receivers with a `size` of their own, by the simple name of their type. */
+val SIZED_TYPES = setOf(
+    "LayoutCoordinates", "Collection", "List", "Set", "Map", "MutableCollection", "MutableList", "MutableSet", "MutableMap",
+    "SnapshotStateList", "SnapshotStateMap", "ArrayList", "FloatArray", "IntArray", "Array",
+)
+
+/** The types that tell `DrawScope`'s unnamed arguments from another `drawLine`'s, as (package, name). */
+val OFFSET = GEOMETRY_PACKAGE to "Offset"
+val POINT_MODE = "androidx.compose.ui.graphics" to "PointMode"
+
+/** What a `DrawScope` tells of its own size, and the types that are one. */
+const val DRAW_SIZE = "size"
+const val DRAW_CENTER = "center"
+val DRAW_GEOMETRY = setOf(DRAW_SIZE, DRAW_CENTER)
+const val DRAW_CONTEXT = "drawContext"
+val DRAW_SCOPE_TYPES = setOf("DrawScope", "ContentDrawScope", "CacheDrawScope")
+
+/** The components of the sizes and points a file builds, in the order of their constructors and destructuring. */
+val COMPONENTS = mapOf("Size" to listOf("width", "height"), "Offset" to listOf("x", "y"))
+const val GEOMETRY_PACKAGE = "androidx.compose.ui.geometry"
+
+/** What is read bare from a size or a point in `size.run { … }`. */
+val GEOMETRY_MEMBERS = COMPONENTS.values.flatten().toSet() + setOf("minDimension", "maxDimension", DRAW_CENTER)
+
+/** The owner of a generated token (`DsBorder`), for the rule that has no registry. */
+val TOKEN_OWNER = Regex("Ds[A-Z]\\w*")
+
+/**
+ * The most expressions a rule visits for one judged value. Each is visited once, so only a value of a length nobody
+ * writes comes near; one that is longer is an unknown value.
+ */
+const val MAX_SITE_EXPRESSIONS = 50_000
+
+/** What a `Density` multiplies an amount by, and the types that are one or hold one. */
+val DENSITY_MEMBERS = setOf("density", "fontScale")
+val LOCAL_DENSITY = "androidx.compose.ui.platform" to "LocalDensity"
+val DENSITY_TYPES = DRAW_SCOPE_TYPES + setOf("Density", "DisplayMetrics", "Configuration")
+
+/** `Density`'s conversions of a `Dp` to pixels, by name: the project's own say the same. */
+val TO_PIXELS = setOf("toPx", "roundToPx")
+
+/** Calls without arguments that keep an amount of pixels what it is. */
+val PIXEL_CONVERSIONS = TO_PIXELS + setOf("toInt", "toFloat", "roundToInt")
+
+/** Top-level functions that give pixels from the pixels they take, each with the packages it is in. */
+val PIXEL_FUNCTIONS = listOf("max", "min", "ceil", "floor", "round", "abs", "hypot", "sqrt").associateWith { listOf("kotlin.math") } +
+    mapOf(
+        "max" to listOf("kotlin.math", "androidx.compose.ui.unit"), "min" to listOf("kotlin.math", "androidx.compose.ui.unit"),
+        "maxOf" to listOf("kotlin.comparisons"), "minOf" to listOf("kotlin.comparisons"),
+        "Size" to listOf(GEOMETRY_PACKAGE), "Offset" to listOf(GEOMETRY_PACKAGE),
+    )
+
+/** `lerp(start, stop, fraction)`, for a `Float`, and the parameter that is no amount, as (position, name). */
+val LERP = "androidx.compose.ui.util" to "lerp"
+val LERP_FRACTION = 2 to "fraction"
+
+/** The functions whose bounds hold a width up, each with the one argument that does; null where every one can. */
+val FLOORS: Map<String, Pair<Int, String>?> = mapOf(
+    "max" to null, "maxOf" to null, "coerceAtLeast" to (0 to "minimumValue"), "coerceIn" to (0 to "minimumValue"),
+)
+
 /** A Material component-defaults owner (`ButtonDefaults`, `CardDefaults`), matched on a name segment. */
 val DEFAULTS_OWNER = Regex("[A-Z]\\w*Defaults")
 
@@ -204,6 +284,7 @@ const val COLOR_SUFFIX = "Color"
 val NEUTRAL_VALUES = mapOf(
     "Dp.Unspecified" to "androidx.compose.ui.unit",
     "Dp.Hairline" to "androidx.compose.ui.unit",
+    "Stroke.HairlineWidth" to DRAW_STYLE_PACKAGE,
     "Color.Transparent" to "androidx.compose.ui.graphics",
     "Color.Unspecified" to "androidx.compose.ui.graphics",
     "TextUnit.Unspecified" to "androidx.compose.ui.unit",
@@ -222,6 +303,13 @@ const val COMPOSITION_LOCAL_VALUE = "current"
 /** System window insets, `WindowInsets.systemBars.asPaddingValues()`: runtime values, like a parameter. */
 const val WINDOW_INSETS = "WindowInsets"
 const val WINDOW_INSETS_PACKAGE = "androidx.compose.foundation.layout"
+
+/** The sides of `WindowInsets(…)`, in the order of its parameters. */
+val INSET_SIDES = listOf("left", "top", "right", "bottom")
+
+/** AndroidX's own insets, whose sides are pixels, and the members that read them. */
+val COMPAT_INSETS = "androidx.core.view" to "WindowInsetsCompat"
+val COMPAT_READS = setOf("getInsets", "getInsetsIgnoringVisibility")
 
 /** The types an inset is read from, by their names in [WINDOW_INSETS_PACKAGE]. */
 val WINDOW_INSETS_TYPES = setOf(WINDOW_INSETS, "MutableWindowInsets")
@@ -279,6 +367,7 @@ const val KOTLIN = "kotlin"
 const val WITH = "with"
 const val RUN = "run"
 const val APPLY = "apply"
+const val LET = "let"
 
 /** A same-file `val LocalGap = compositionLocalOf { … }` makes `LocalGap.current` a runtime value. */
 val COMPOSITION_LOCAL_FACTORIES = setOf("compositionLocalOf", "staticCompositionLocalOf")

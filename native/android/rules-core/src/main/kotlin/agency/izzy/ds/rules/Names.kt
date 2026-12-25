@@ -1,7 +1,11 @@
 package agency.izzy.ds.rules
 
 import agency.izzy.ds.rules.psi.PsiElement
+import org.jetbrains.kotlin.lexer.KtTokens
+import org.jetbrains.kotlin.psi.KtBinaryExpression
+import org.jetbrains.kotlin.psi.KtBlockExpression
 import org.jetbrains.kotlin.psi.KtCallExpression
+import org.jetbrains.kotlin.psi.KtCallableDeclaration
 import org.jetbrains.kotlin.psi.KtClassBody
 import org.jetbrains.kotlin.psi.KtClassOrObject
 import org.jetbrains.kotlin.psi.KtDestructuringDeclaration
@@ -11,10 +15,12 @@ import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtFile
 import org.jetbrains.kotlin.psi.KtForExpression
 import org.jetbrains.kotlin.psi.KtFunctionLiteral
+import org.jetbrains.kotlin.psi.KtIfExpression
 import org.jetbrains.kotlin.psi.KtLabeledExpression
 import org.jetbrains.kotlin.psi.KtLambdaExpression
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
 import org.jetbrains.kotlin.psi.KtNamedDeclaration
+import org.jetbrains.kotlin.psi.KtNamedFunction
 import org.jetbrains.kotlin.psi.KtObjectDeclaration
 import org.jetbrains.kotlin.psi.KtParameter
 import org.jetbrains.kotlin.psi.KtParenthesizedExpression
@@ -26,6 +32,7 @@ import org.jetbrains.kotlin.psi.KtSafeQualifiedExpression
 import org.jetbrains.kotlin.psi.KtThisExpression
 import org.jetbrains.kotlin.psi.KtValueArgument
 import org.jetbrains.kotlin.psi.KtValueArgumentList
+import org.jetbrains.kotlin.psi.KtWhenExpression
 
 /**
  * What a receiver or qualifier path is, as Kotlin reads it without types:
@@ -96,6 +103,28 @@ internal class Names(private val file: KtFile) {
     val imports: Map<String, String> = file.importDirectives
         .filter { !it.isAllUnder && it.importedFqName != null }
         .associate { (it.aliasName ?: it.importedFqName!!.shortName().asString()) to it.importedFqName!!.asString() }
+
+    private val starImports: Set<String> =
+        file.importDirectives.filter { it.isAllUnder }.mapNotNullTo(HashSet()) { it.importedFqName?.asString() }
+
+    private val declaredNames: Set<String> by lazy {
+        HashSet<String>().also { found -> forEachCodeElement(file) { (it as? KtNamedDeclaration)?.name?.let(found::add) } }
+    }
+
+    /** True when the file declares something named [name], in any scope. */
+    fun isDeclared(name: String?): Boolean = name in declaredNames
+
+    /**
+     * True when a name, as the imports resolve it, is proven to be `<pkg>.<simple>`: imported (an alias too) or written
+     * with its package; bare only under a star import of the package and with no declaration of the name in the file,
+     * which Kotlin would read first. A bare name without either is the project's own.
+     */
+    fun isImported(name: String, exact: Boolean, pkg: String, simple: String): Boolean =
+        if (exact) name == "$pkg.$simple" else name == simple && pkg in starImports && !isDeclared(simple)
+
+    /** [isImported] for a top-level function or a constructor. */
+    fun isImported(callee: Callee, pkg: String, simple: String): Boolean =
+        callee.isTopLevel(pkg to simple) && isImported(callee.name, callee.exact, pkg, simple)
 
     /**
      * The packages the file gives evidence of: its own, each explicit import's, and each star import's. A lower-case
@@ -300,6 +329,27 @@ internal class Names(private val file: KtFile) {
         return argument?.getArgumentExpression()
     }
 
+    /** What a `val` holds: its delegate's state, its expression-bodied getter or its initializer. */
+    fun contentOf(property: KtProperty): KtExpression? =
+        if (property.hasDelegate()) stateContent(callOf(unwrap(property.delegateExpression)))
+        else property.getter?.bodyExpression ?: property.initializer
+
+    /**
+     * What [value] is one of, when it only picks or names a value: a branch, `?:`, a block, a remembering call, or the
+     * same-file `val`s it reads. Null when it is none of these; a null in the list is a part the file does not show.
+     */
+    fun choices(value: KtExpression?): List<KtExpression?>? = when (value) {
+        is KtIfExpression -> listOf(value.then, value.`else`)
+        is KtWhenExpression -> value.entries.map { it.expression }
+        is KtBlockExpression -> listOf(value.statements.lastOrNull())
+        is KtBinaryExpression -> listOf(value.left, value.right).takeIf { value.operationToken == KtTokens.ELVIS }
+        is KtNameReferenceExpression, is KtQualifiedExpression ->
+            if (callOf(value) != null) rememberedResult(callOf(value))?.let(::listOf)
+            else propertiesOf(value).ifEmpty { null }?.map { property -> contentOf(property).takeIf { !property.isVar } }
+        is KtCallExpression -> rememberedResult(value)?.let(::listOf)
+        else -> null
+    }
+
     /** What the state [call] makes holds, when the call shows it: an animation's target or a remembered result. */
     fun stateContent(call: KtCallExpression?): KtExpression? = animationTarget(call) ?: rememberedResult(call)
 
@@ -371,6 +421,20 @@ internal class Names(private val file: KtFile) {
         var current = expression
         while (current is KtParenthesizedExpression) current = current.expression
         return current as? KtLambdaExpression
+    }
+
+    /** True when the nearest enclosing function or property of [element] is an extension: `this` is its receiver. */
+    fun isInExtension(element: PsiElement): Boolean {
+        val owner = generateSequence(element.parent) { it.parent }
+            .firstOrNull { it is KtNamedFunction || (it is KtProperty && !it.isLocal) || it is KtClassOrObject }
+        return (owner as? KtCallableDeclaration)?.receiverTypeReference != null
+    }
+
+    /** True for a read on a generated token's owner (`DsBorder.width.value`), as the imports resolve it. */
+    fun looksLikeToken(value: KtExpression): Boolean {
+        val segments = qualifiedName(value)?.split('.') ?: return false
+        if (isDeclared(segments.first())) return false
+        return (imports[segments.first()]?.split('.').orEmpty() + segments).any { TOKEN_OWNER.matches(it) }
     }
 
     /** The callee of the call [expression] is, bare or qualified (`a.b.f(…)`); null for anything else. */

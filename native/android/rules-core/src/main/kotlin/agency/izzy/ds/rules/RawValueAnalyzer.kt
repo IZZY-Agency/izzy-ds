@@ -40,7 +40,8 @@ object RawValueAnalyzer {
         fun flag(element: PsiElement) {
             found += Violation.at(RuleIds.RAW_VALUE, element, rawValueMessage(element.text), objects)
         }
-        val colorSources = lazy { ColorSources(namedDeclarations(file)) }
+        val declarations = lazy { namedDeclarations(file) }
+        val colorSources = lazy { ColorSources(declarations.value) }
         val colors = { colorSources.value }
         val androidColorImported = file.importDirectives.any {
             it.importedFqName?.asString() == ANDROID_COLOR && it.aliasName == null
@@ -48,7 +49,8 @@ object RawValueAnalyzer {
 
         val foreignColorImported = foreignColorImported(file)
         val names = Names(file)
-        val aliases = NumericAliases(names)
+        val pixels = PixelAmounts(names, Insets(names) { declarations.value })
+        val aliases = NumericAliases(names, pixels)
         val reported = HashSet<PsiElement>()
         // A number reached through an alias is reported at its literal, once however many sites name it.
         val flagNumber = { site: KtExpression ->
@@ -65,12 +67,18 @@ object RawValueAnalyzer {
                     if (isRawUnit(element) || isNamedValue(element, androidColorImported) || isRawFactoryCall(element)) {
                         flag(element)
                     }
-                is KtCallExpression ->
+                is KtCallExpression -> {
+                    for (site in pixels.sites(element)) {
+                        aliases.unreadNumbersIn(site.value, site.position).filter(reported::add).forEach {
+                            found += Violation.at(RuleIds.RAW_VALUE, it, rawPixelMessage(site.position, site.label, it.text), objects)
+                        }
+                    }
                     if (names.isShapeConstructor(element)) {
                         element.valueArguments.mapNotNull { it.getArgumentExpression() }.forEach(flagNumbers)
                     } else {
                         rawArguments(element, colors, foreignColorImported, aliases, ::flag, flagNumber)
                     }
+                }
                 is KtBinaryExpression -> element.right?.takeIf { isKeyframesTiming(element, aliases) }?.let(flagNumber)
             }
         }
@@ -259,7 +267,7 @@ object RawValueAnalyzer {
 }
 
 /** The binary operators whose operands `DsTokenUse` judges one by one. */
-private val READ_THROUGH = setOf(KtTokens.ELVIS, KtTokens.PLUS, KtTokens.MINUS)
+internal val READ_THROUGH = setOf(KtTokens.ELVIS, KtTokens.PLUS, KtTokens.MINUS)
 
 /**
  * Numbers at a numeric site (a literal argument, a `keyframes` timing, a `copy` channel), read through immutable
@@ -267,7 +275,7 @@ private val READ_THROUGH = setOf(KtTokens.ELVIS, KtTokens.PLUS, KtTokens.MINUS)
  * without a delegate or getter whose initializer is a literal or another alias; zero stays neutral and a `var` or a
  * cycle is no number. Each declaration is followed once per file.
  */
-internal class NumericAliases(private val names: Names) {
+internal class NumericAliases(private val names: Names, private val pixels: PixelAmounts) {
     private val literals = HashMap<KtProperty, KtExpression?>()
 
     /** The raw (non-zero) number [site] is, as written: [site] itself, or the literal its alias chain ends at. */
@@ -291,47 +299,71 @@ internal class NumericAliases(private val names: Names) {
         return current
     }
 
-    private val followed = HashSet<KtProperty>()
+    /** The expressions walked in each position: a later site that comes to one gives nothing new. */
+    private val visited = HashMap<Position, HashSet<KtExpression>>()
+    private val spent = HashSet<KtExpression>()
 
     /**
-     * Every raw number the shape [argument] can be or adds up from, as written: through the branches, sums, remembered
+     * Every raw number the shape or pixel [argument] can be or adds up from, as written: through the branches, sums, remembered
      * values and same-file `val`s that `DsTokenUse` reads for a token, so a number it leaves here is never lost. Each
-     * `val` is followed once per file: a later argument that names it gives nothing new.
+     * expression is walked once per file and position. In a pixel [position] the parts [PixelAmounts.parts] names are
+     * read too, a factor is no amount, and what [PixelAmounts.isOpaque] is not followed. An argument of more than
+     * [MAX_SITE_EXPRESSIONS] is an unknown value ([isSpent]) and gives nothing.
      */
-    fun unreadNumbersIn(argument: KtExpression): List<KtExpression> {
+    fun unreadNumbersIn(argument: KtExpression, position: Position = Position.PLAIN): List<KtExpression> {
         val found = ArrayList<KtExpression>()
         val pending = ArrayList<KtExpression?>()
+        val walked = visited.getOrPut(position) { HashSet() }
+        var left = MAX_SITE_EXPRESSIONS
         pending.add(argument)
         while (pending.isNotEmpty()) {
-            val written = pending.removeAt(pending.lastIndex)
-            when (val value = unwrap(written)) {
-                is KtIfExpression -> { pending.add(value.then); pending.add(value.`else`) }
-                is KtWhenExpression -> value.entries.forEach { pending.add(it.expression) }
-                is KtBlockExpression -> pending.add(value.statements.lastOrNull())
-                is KtBinaryExpression -> if (value.operationToken in READ_THROUGH) {
-                    pending.add(value.left)
-                    pending.add(value.right)
-                }
-                is KtNameReferenceExpression -> follow(value, pending)
-                is KtCallExpression -> pending.add(names.rememberedResult(value))
-                is KtQualifiedExpression -> {
-                    pending.add(stateRead(value) ?: names.rememberedResult(callOf(value)))
-                    follow(value, pending)
-                }
-                else -> if (isRawNumber(value)) found.add(written!!)
+            val written = pending.removeAt(pending.lastIndex) ?: continue
+            if (!walked.add(written)) continue
+            if (left-- == 0) {
+                spent.add(argument)
+                return emptyList()
             }
+            val value = unwrap(written)
+            if (pixels.isOpaque(value, position)) continue
+            val parts = pixels.parts(value, position)
+            if (parts != null) {
+                pending.addAll(parts)
+                continue
+            }
+            if (position == Position.STROKE && pixels.isGeometry(value)) continue
+            if (isRawNumber(value)) found.add(written)
+            pending.addAll(operands(value))
+            if (value is KtNameReferenceExpression || value is KtQualifiedExpression) follow(value, pending, position)
         }
         return found
     }
 
-    private fun follow(read: KtExpression, pending: MutableList<KtExpression?>) {
-        names.propertiesOf(read).filter { !it.isVar && followed.add(it) }.mapTo(pending, ::contentOf)
+    /** True when [argument], once walked, was longer than the budget. */
+    fun isSpent(argument: KtExpression): Boolean = argument in spent
+
+    /** What [value] can be or adds up from, as written in its place. */
+    private fun operands(value: KtExpression?): List<KtExpression?> = when (value) {
+        is KtIfExpression -> listOf(value.then, value.`else`)
+        is KtWhenExpression -> value.entries.map { it.expression }
+        is KtBlockExpression -> listOf(value.statements.lastOrNull())
+        is KtBinaryExpression -> if (value.operationToken in READ_THROUGH) listOf(value.left, value.right) else emptyList()
+        is KtCallExpression -> listOf(names.rememberedResult(value))
+        is KtQualifiedExpression -> listOf(stateRead(value) ?: names.rememberedResult(callOf(value)))
+        else -> emptyList()
     }
 
-    /** What a `val` holds: its delegate's state, its expression-bodied getter or its initializer. */
-    private fun contentOf(property: KtProperty): KtExpression? =
-        if (property.hasDelegate()) names.stateContent(callOf(unwrap(property.delegateExpression)))
-        else property.getter?.bodyExpression ?: property.initializer
+    private val rawNumbers = Reach(
+        { value -> operands(value) + names.propertiesOf(value).filter { !it.isVar }.map(names::contentOf) },
+        ::isRawNumber,
+    )
+
+    /** True when [unreadNumbersIn] a plain position has a number for [argument], whichever were reported before. */
+    fun holdsRawNumber(argument: KtExpression): Boolean = rawNumbers.from(argument)
+
+    private fun follow(read: KtExpression, pending: MutableList<KtExpression?>, position: Position) {
+        if (position.pixels) pending.addAll(pixels.held(read))
+        else names.propertiesOf(read).filter { !it.isVar }.mapTo(pending, names::contentOf)
+    }
 
     /** `animateIntAsState(50).value`, `remember { derivedStateOf { 50 } }.value`: the state's content. */
     private fun stateRead(value: KtQualifiedExpression): KtExpression? {
