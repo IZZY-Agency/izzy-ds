@@ -13,6 +13,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.RectF
 import android.view.View
+import android.view.WindowManager.LayoutParams
 import android.view.inspector.WindowInspector
 import android.widget.TextView
 import androidx.activity.ComponentActivity
@@ -83,6 +84,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupProperties
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -533,6 +535,37 @@ class TextContrastTest {
         val band = measure { BasicText("Beneath", style = TextStyle(color = Color.Black)); WholeScreen { Box(Modifier.fillMaxSize().drawBehind { drawRect(Color.White.copy(alpha = 0.5f), size = Size(size.width, 60.dp.toPx())) }) } }
         assertEquals("a band over the text alone is no scrim", listOf("Beneath") to 0, band.texts.map { it.text } to band.behindDim)
         assertEquals(3.95, band.texts.single().ratio, 0.1)
+    }
+
+    /** The window of the Dialog this is in, with [on] set and [off] cleared of its flags. */
+    @Composable
+    private fun Flags(on: Int = 0, off: Int = 0) {
+        val window = (LocalView.current.parent as DialogWindowProvider).window
+        SideEffect { window.setFlags(on, on or off) }
+    }
+
+    /**
+     * Only a window that takes the touches meant for the screen leaves nothing to use under it, and only then its paint, or the
+     * dim behind it, is a scrim. A tint that lets them through is a colour over text people still use.
+     */
+    @Test
+    fun aWindowThatLetsTheScreenBeUsedDimsNothing() {
+        val whole = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
+        fun under(above: @Composable () -> Unit) = measure { Box(Modifier.fillMaxSize().background(Color.White)) { BasicText("Beneath", style = TextStyle(color = Color(0xFF777777), fontSize = 16.sp)) }; above() }.let { c -> c.texts.map { it.text } to c.behindDim }
+        val judged = listOf("Beneath") to 0
+        val inert = emptyList<String>() to 1
+        val tint = Color(0xFF3355FF).copy(alpha = 0.1f)
+        val untouchable = LayoutParams.FLAG_NOT_TOUCHABLE or LayoutParams.FLAG_NOT_FOCUSABLE
+        assertEquals("a tint nobody can touch", judged, under { Dialog({}, whole) { Flags(untouchable, LayoutParams.FLAG_DIM_BEHIND); Box(Modifier.fillMaxSize().background(tint)) } })
+        assertEquals("the same as a popup", judged, under { Popup(properties = PopupProperties(flags = untouchable)) { Box(Modifier.fillMaxSize().background(tint)) } })
+        assertEquals("a dim behind a window nobody can touch", judged, under { Dialog({}) { Flags(untouchable); Box(Modifier.size(80.dp).background(Color.White)) } })
+        assertEquals("a dim beside a small window that lets the touches around it through", judged, under { Dialog({}) { Flags(LayoutParams.FLAG_NOT_TOUCH_MODAL); Box(Modifier.size(80.dp).background(Color.White)) } })
+        assertEquals("a dialog", inert, under { Dialog({}) { Box(Modifier.size(80.dp).background(Color.White)) } })
+        assertEquals("a window over the whole screen that takes the touches", inert, under { Dialog({}, whole) { Flags(LayoutParams.FLAG_NOT_TOUCH_MODAL, LayoutParams.FLAG_DIM_BEHIND); Box(Modifier.fillMaxSize().background(tint)) } })
+        assertEquals("a popup over the whole screen", inert, under { Popup(offset = with(LocalDensity.current) { IntOffset(-8.dp.roundToPx(), -8.dp.roundToPx()) }) { Box(Modifier.fillMaxSize().background(tint)) } })
+        // the text is judged in the colours the dim leaves: black of 0.6 over #777777 on white
+        val dimmed = measure { Box(Modifier.fillMaxSize().background(Color.White)) { BasicText("Beneath", style = TextStyle(color = Color(0xFF777777))) }; Dialog({}) { Flags(untouchable); Box(Modifier.size(80.dp).background(Color.White)) } }.texts.single()
+        assertEquals("#303030" to "#666666", dimmed.foreground to dimmed.background)
     }
 
     // -- which element a text belongs to

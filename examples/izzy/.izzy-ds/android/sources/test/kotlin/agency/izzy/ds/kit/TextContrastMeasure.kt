@@ -75,6 +75,16 @@ private fun placesOf(windows: List<View>): List<Rect> {
     return windows.indices.map { place(it, emptySet()) }
 }
 
+/**
+ * Whether a window at [place] leaves nothing to use on a [screen] under it: it takes the touches there. That is what makes a
+ * Dialog, Material's bottom sheet and a menu modal, and a full-screen Popup too; accessibility leaves out a window whose
+ * whole area others take the touches of (AccessibilityController, Android 15). A window that is not touchable lets them all
+ * through, and one that is not touch modal (FLAG_NOT_FOCUSABLE implies it) those beside it.
+ */
+private fun WindowManager.LayoutParams.takesTheTouchesOf(screen: Rect, place: Rect): Boolean =
+    (flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) == 0 &&
+        ((flags and (WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)) == 0 || place.contains(screen))
+
 /** Numbers one after the other, without an object for each: a text has tens of thousands of pixels. */
 private class Ints {
     private var all = IntArray(1024)
@@ -106,6 +116,22 @@ private class Ink(val width: Int, var at: IntArray, var letters: IntArray, var b
         gaps = BitSet().also { new -> kept.forEachIndexed { i, old -> if (gaps[old]) new.set(i) } }
     }
     val isEmpty get() = gaps.cardinality() == at.size
+
+    /** Puts a colour, that may let some of them through, over each pixel. */
+    inline fun veil(of: (Int) -> Int) {
+        for (i in at.indices) {
+            val c = of(at[i])
+            if (Color.alpha(c) == 0) continue
+            letters[i] = blend(c, letters[i])
+            behind[i] = blend(c, behind[i])
+        }
+    }
+}
+
+private fun blend(over: Int, under: Int): Int {
+    val a = Color.alpha(over)
+    fun mix(o: Int, u: Int) = (o * a + u * (255 - a) + 127) / 255
+    return Color.rgb(mix(Color.red(over), Color.red(under)), mix(Color.green(over), Color.green(under)), mix(Color.blue(over), Color.blue(under)))
 }
 
 /** A pair of colours and its ratio. */
@@ -360,11 +386,13 @@ internal class DrawnText private constructor(
             placesOf(windows).forEachIndexed { index, place ->
                 val params = windows[index].layoutParams as? WindowManager.LayoutParams
                 val dims = index > 0 && params != null && (params.flags and WindowManager.LayoutParams.FLAG_DIM_BEHIND) != 0 && params.dimAmount > 0f
+                val inert = params != null && params.takesTheTouchesOf(Rect(0, 0, width, height), place)
                 if (dims) {
-                    Canvas(picture).drawColor(Color.argb((params!!.dimAmount * 255).toInt(), 0, 0, 0))
-                    found.forEach { it.dimmed = true }
+                    val dim = Color.argb((params!!.dimAmount * 255).toInt(), 0, 0, 0)
+                    Canvas(picture).drawColor(dim)
+                    if (inert) found.forEach { it.dimmed = true } else found.forEach { f -> f.ink?.veil { dim } }
                 }
-                if (found.any { !it.gone }) putOver(windows[index], place)
+                if (found.any { !it.gone }) putOver(windows[index], place, inert)
                 window(index, place)
             }
             under.recycle()
@@ -556,12 +584,15 @@ internal class DrawnText private constructor(
             }
         }
 
-        /** Puts a window over the texts found below it: what it covers of them is gone, and what shows through it has the colours it leaves. */
-        private fun putOver(root: View, place: Rect) {
+        /**
+         * Puts a window over the texts found below it: what it covers of them is gone, and what shows through it has the colours
+         * it leaves. [inert]: it takes the touches of the screen, so that an even veil of it is a scrim.
+         */
+        private fun putOver(root: View, place: Rect, inert: Boolean) {
             without.eraseColor(Color.TRANSPARENT)
             Canvas(without).let { it.translate(place.left.toFloat(), place.top.toFloat()); root.draw(it) }
             val layer = Rows(without)
-            val everywhere = (0 until height).all { y -> (0 until width).all { x -> Color.alpha(layer[x, y]) != 0 } }
+            val everywhere = inert && (0 until height).all { y -> (0 until width).all { x -> Color.alpha(layer[x, y]) != 0 } }
             fun cover(at: Int) = layer[at % width, at / width]
             for (f in found) {
                 if (f.gone) continue
@@ -581,19 +612,8 @@ internal class DrawnText private constructor(
                 if (f.dimmed) continue
                 // a window that veils the whole screen, and this text evenly, dims it as the window manager would (a bottom sheet's scrim)
                 if (everywhere && ink.at.isEven(::cover)) f.dimmed = true
-                for (i in ink.at.indices) {
-                    val c = cover(ink.at[i])
-                    if (Color.alpha(c) == 0) continue
-                    ink.letters[i] = blend(c, ink.letters[i])
-                    ink.behind[i] = blend(c, ink.behind[i])
-                }
+                ink.veil(::cover)
             }
-        }
-
-        private fun blend(over: Int, under: Int): Int {
-            val a = Color.alpha(over)
-            fun mix(o: Int, u: Int) = (o * a + u * (255 - a) + 127) / 255
-            return Color.rgb(mix(Color.red(over), Color.red(under)), mix(Color.green(over), Color.green(under)), mix(Color.blue(over), Color.blue(under)))
         }
     }
 }
