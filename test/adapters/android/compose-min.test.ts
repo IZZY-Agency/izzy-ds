@@ -9,7 +9,7 @@ import { androidInstallSteps } from '../../../src/adapters/android/install.js';
 import { AGP_MIN, COMPOSE_MIN } from '../../../src/adapters/android/install-project.js';
 import { loadConfig } from '../../../src/core/config.js';
 import { packageRoot } from '../../../src/core/package-root.js';
-import { androidProjectConfig, applyFileSteps, context, copyFixture, edit, GROOVY_FIXTURE, KIT_DIR, tempDir, write } from './install-helpers.js';
+import { androidProjectConfig, applyFileSteps, context, copyFixture, edit, GROOVY_FIXTURE, KIT_DIR, read, tempDir, write } from './install-helpers.js';
 
 const BUILD = 'android/app/build.gradle.kts';
 const GROOVY_BUILD = 'android/app/build.gradle';
@@ -68,7 +68,6 @@ describe("the example's own files, with another Compose BOM", () => {
 describe('versions izzy-ds can read', () => {
   it.each([
     ['a BOM written in the build file', '    implementation(platform("androidx.compose:compose-bom:2026.03.01"))\n', '2026.03.01 to 2026.04.01'],
-    ['an enforced BOM', '    implementation(enforcedPlatform("androidx.compose:compose-bom:2026.03.01"))\n', '2026.03.01 to 2026.04.01'],
     ["the documentation's form, a BOM in a value", '    val composeBom = platform("androidx.compose:compose-bom:2026.03.01")\n    implementation(composeBom)\n', '2026.03.01 to 2026.04.01'],
     ['a BOM on debugImplementation', '    debugImplementation(platform("androidx.compose:compose-bom:2026.03.01"))\n', '2026.03.01 to 2026.04.01'],
     ['a BOM through add', '    add("implementation", platform("androidx.compose:compose-bom:2026.03.01"))\n', '2026.03.01 to 2026.04.01'],
@@ -88,7 +87,6 @@ describe('versions izzy-ds can read', () => {
     ['a BOM on api', '    api(platform(libs.androidx.compose.bom))\n'],
     ['dependencies.platform', '    implementation(dependencies.platform(libs.androidx.compose.bom))\n'],
     ['an old BOM under a newer Compose UI, which decides ui-test', '    implementation(platform("androidx.compose:compose-bom:2026.03.01"))\n    implementation("androidx.compose.ui:ui:1.11.0")\n'],
-    ['an old BOM under a newer ui-test on both kinds of test', '    implementation(platform("androidx.compose:compose-bom:2026.03.01"))\n    testImplementation("androidx.compose.ui:ui-test-junit4:1.12.1")\n    androidTestImplementation("androidx.compose.ui:ui-test-junit4:1.12.1")\n'],
     ['the alpha BOM of a later date', '    implementation(platform("androidx.compose:compose-bom-alpha:2026.05.00"))\n'],
   ])('%s, enough: nothing to say', async (_n, line) => {
     const root = wired();
@@ -129,11 +127,11 @@ describe('versions izzy-ds can read', () => {
 
 describe('what only a build tells: could not tell, as information', () => {
   it.each([
-    ['a version in a property', '    implementation(platform("androidx.compose:compose-bom:$composeVersion"))\n', /androidx\.compose:compose-bom, whose version izzy-ds cannot read/],
+    ['a version in a property', '    implementation(platform("androidx.compose:compose-bom:$composeVersion"))\n', /androidx\.compose:compose-bom, whose version izzy-ds cannot read as one plain version/],
     ['a dynamic version', '    implementation(platform("androidx.compose:compose-bom:2026.+"))\n', /androidx\.compose:compose-bom 2026\.\+/],
     ['a pre-release of the minimum', '    implementation("androidx.compose.ui:ui:1.11.0-beta01")\n', /androidx\.compose\.ui:ui 1\.11\.0-beta01/],
     ['the alpha BOM of an earlier date, which had ui-test 1.11.0-beta02', '    implementation(platform("androidx.compose:compose-bom-alpha:2026.03.01"))\n', /compose-bom-alpha 2026\.03\.01/],
-    ['a platform of another catalog', '    implementation(platform(androidx.compose.bom))\n', /platform\(androidx\.compose\.bom\), which izzy-ds cannot resolve and may be a Compose BOM/],
+    ['a platform of another catalog', '    implementation(platform(androidx.compose.bom))\n', /platform\(androidx\.compose\.bom\), which izzy-ds cannot read/],
     ['no BOM in the module, one in the catalog', '', /found no Compose BOM .*libs\.versions\.toml, line \d+ has the Compose BOM 2026\.09\.00, and nothing izzy-ds read gives it to :app/],
   ])('%s', async (_n, line, says) => {
     const root = wired();
@@ -149,9 +147,7 @@ describe('what only a build tells: could not tell, as information', () => {
   it('a rich version in the catalog', async () => {
     const root = wired();
     edit(root, TOML, (t) => t.replace(/composeBom = ".*"/, 'composeBom = { strictly = "2026.03.01" }'));
-    expect((await compose(root))[0]!.message).toMatch(/sets androidx\.compose:compose-bom to 2026\.03\.01 strictly .*Change 2026\.03\.01 to 2026\.04\.01 or later/);
-    edit(root, TOML, (t) => t.replace('strictly', 'prefer'));
-    expect((await compose(root))[0]!.message).toMatch(/^could not tell .*androidx\.compose:compose-bom, whose version izzy-ds cannot read/);
+    expect((await compose(root))[0]!.message).toMatch(/^could not tell .*androidx\.compose:compose-bom, whose version izzy-ds cannot read as one plain version/);
   });
 
   it('a catalog the settings replace: it says why the catalog was not read', async () => {
@@ -230,55 +226,105 @@ describe('the unit tests and the instrumented tests are judged apart (finding 1)
     expect(await next(root)).toEqual([]);
   });
 
-  it('a newer BOM on testImplementation helps the unit tests alone', async () => {
-    const said = await saidFor(lines(`implementation(platform(${O}))`, `testImplementation(platform(${N}))`, `androidTestImplementation(platform(${O}))`));
+  it('with no app BOM to copy it names the minimum and the whole line (review 2, finding 7)', async () => {
+    const said = await saidFor(lines('debugImplementation("androidx.compose.ui:ui:1.11.0")'));
     expect(said).toHaveLength(1);
-    expect(said[0]).toContain("for :app's instrumented tests");
-    expect(said[0]).not.toContain(UNIT);
-  });
-
-  it.each([
-    ['an older BOM on the instrumented tests, under the newer one of the app (ui-test 1.11.0)', lines(`implementation(platform(${N}))`, `androidTestImplementation(platform(${O}))`)],
-    ['an older constraint there', lines(`implementation(platform(${N}))`, `constraints { androidTestImplementation("${UI_TEST}:1.10.6") }`)],
-  ])('%s: nothing to say', async (_n, declared) => {
-    expect(await saidFor(declared)).toEqual([]);
-  });
-
-  it("a newer BOM on the instrumented tests against the app's older one, which the plugin pins there: Gradle resolves neither", async () => {
-    const said = await saidFor(lines(`implementation(platform(${O}))`, `testImplementation(platform(${N}))`, `androidTestImplementation(platform(${N}))`));
-    expect(said).toHaveLength(1);
-    expect(said[0]).toContain('to 2026.03.01');
-    expect(said[0]).toContain('to 2026.04.01');
-    expect(said[0]).toContain('disagree');
-    expect(said[0]).toContain(INSTRUMENTED);
+    expect(said[0]).toContain('`androidTestImplementation(platform("androidx.compose:compose-bom:2026.04.01"))` or a later BOM');
+    expect(said[0]).not.toContain("<the app's Compose BOM>");
   });
 });
 
-describe('an enforced platform or a strict pin is never silenced by a newer request (finding 2)', () => {
-  const OLD_AND_NEW = lines(`implementation(platform(${N}))`, `androidTestImplementation(platform(${N}))`);
+// The rule (review 2): silence only for a plain request that is new enough and nothing special beside it, a line to change
+// only when every plain request is too old and nothing special is there, and "could not tell" for all else. Special is a
+// constraint, a strict or rich version, an enforced platform, or what izzy-ds can't read. Beside each input is what Gradle
+// 9.7.1 with the Android Gradle plugin 9.4.1 gave ui-test-junit4 on the unit and on the instrumented classpath: `new` 1.11.0,
+// `old` 1.10.6, `fails` when it did not resolve there.
+describe('what Gradle resolved, and what is said', () => {
+  type Said = 'silence' | 'change' | 'add' | 'could not tell';
+  const [app, unit, inst] = ['implementation', 'testImplementation', 'androidTestImplementation'];
+  const bomOf = (on: string, v: string) => `${on}(platform(${v}))`;
+  const enforced = (on: string, v: string) => `${on}(enforcedPlatform(${v}))`;
+  const ui = (on: string, v: string) => `${on}("androidx.compose.ui:ui:${v}")`;
+  const uiTest = (on: string, v: string) => `${on}("${UI_TEST}:${v}")`;
+  const pin = (on: string, what: string) => `${on}("${what}") {\n        version {\n            strictly("1.10.6")\n        }\n    }`;
+  const saidOf = (all: string[], kind: 'unit' | 'instrumented'): Said => {
+    const mine = all.filter((m) => m.includes(kind === 'unit' ? UNIT : INSTRUMENTED));
+    expect(mine.length).toBeLessThan(2);
+    const [m] = mine;
+    if (m === undefined) return 'silence';
+    return m.startsWith('could not tell') ? 'could not tell' : m.includes('Change ') ? 'change' : 'add';
+  };
+
   it.each([
-    ['an enforced old BOM and a newer ui (ui-test 1.10.6)', lines(`implementation(enforcedPlatform(${O}))`, 'implementation("androidx.compose.ui:ui:1.11.0")', `androidTestImplementation(enforcedPlatform(${O}))`)],
-    ['a new BOM and a strict pin in a version block (ui-test 1.10.6)', `${OLD_AND_NEW}${lines(`testImplementation("${UI_TEST}") { version { strictly("1.10.6") } }`)}`],
-    ['a new BOM and a strict pin written !!', `${OLD_AND_NEW}${lines(`testImplementation("${UI_TEST}:1.10.6!!")`)}`],
-    ['a new BOM and a strict pin in a constraint', `${OLD_AND_NEW}${lines(`constraints { testImplementation("${UI_TEST}") { version { strictly("1.10.6") } } }`)}`],
-    ['a new BOM and a strict pin izzy-ds cannot read', `${OLD_AND_NEW}${lines(`testImplementation("${UI_TEST}") { version { strictly(pinned) } }`)}`],
-  ])('%s: both declarations, and the classpath to look at', async (_n, declared) => {
-    const said = await saidFor(declared);
-    expect(said.length).toBeGreaterThan(0);
-    expect(said[0]).toMatch(/strict/);
-    expect(said[0]).toContain('disagree');
-    expect(said[0]).toContain(UNIT);
+    [[bomOf(app, N)], 'new silence', 'fails add'],
+    [[bomOf(app, N), bomOf(inst, O)], 'new silence', 'new silence'],
+    [[enforced(app, O), ui(app, '1.11.0'), enforced(inst, O), uiTest(inst, '1.11.0')], 'old could not tell', 'old could not tell'],
+    [[bomOf(app, N), pin(unit, UI_TEST), bomOf(inst, N), uiTest(inst, '1.10.6!!')], 'old could not tell', 'old could not tell'],
+    [[bomOf(app, O), bomOf(inst, O), `constraints { ${uiTest(app, '1.11.0')}; ${uiTest(inst, '1.11.0')} }`], 'new could not tell', 'new could not tell'],
+    [[bomOf(app, O), `${app}("androidx.compose.ui:ui-android:1.11.0:sources@jar")`, bomOf(inst, O)], 'new could not tell', 'new could not tell'],
+    [[bomOf(app, O), bomOf(inst, O), uiTest(inst, '1.11.0')], 'old change', 'new could not tell'],
+    [[bomOf(app, O), ui(app, '1.11.0'), bomOf(inst, O)], 'new silence', 'new silence'],
+    [[bomOf(app, N), enforced(inst, O)], 'new silence', 'fails could not tell'],
+    [[enforced(app, N), bomOf(unit, O), bomOf(inst, N)], 'new could not tell', 'new could not tell'],
+    [[bomOf(app, N), enforced(unit, O), bomOf(inst, N)], 'fails could not tell', 'new silence'],
+    [[bomOf(app, O), bomOf(app, N), bomOf(inst, O), ui(inst, '1.11.0')], 'new silence', 'new silence'],
+    [[bomOf(app, O), bomOf(inst, N)], 'old change', 'fails could not tell'],
+    [[bomOf(app, O), bomOf(inst, O), ui(inst, '1.11.0')], 'old change', 'fails could not tell'],
+    [[ui(app, '1.10.6'), uiTest(inst, '1.11.0'), uiTest(unit, '1.11.0')], 'new silence', 'new could not tell'],
+    [[bomOf(app, O), bomOf(unit, N)], 'new silence', 'fails change'],
+    [[bomOf(app, O), ui(unit, '1.11.0')], 'new silence', 'fails change'],
+    [[bomOf(app, O), `constraints { ${ui(app, '1.11.0')} }`, bomOf(inst, O)], 'new could not tell', 'new could not tell'],
+    [[bomOf(app, N), ui(inst, '1.10.6')], 'new silence', 'new silence'],
+    [[bomOf(app, N), `constraints { ${uiTest(inst, '1.10.6')} }`], 'new silence', 'new could not tell'],
+    [[bomOf(app, O), uiTest(unit, '1.11')], 'fails could not tell', 'fails change'],
+    [[bomOf(app, N), pin(app, 'androidx.compose.ui:ui'), bomOf(inst, N)], 'new could not tell', 'new could not tell'],
+    [[bomOf(app, O), 'runtimeOnly("androidx.compose.ui:ui:1.11.0")', bomOf(inst, O)], 'old could not tell', 'new could not tell'],
+    [[bomOf(app, O), `${app}("androidx.compose.ui:ui:1.11.0") { isTransitive = false }`, bomOf(inst, O)], 'new could not tell', 'new could not tell'],
+  ])('%j: %s; %s', async (declared, onUnit, onInstrumented) => {
+    const all = await saidFor(lines(...declared));
+    for (const [kind, both] of [['unit', onUnit], ['instrumented', onInstrumented]] as const) {
+      const [gradle, ...said] = both.split(' ');
+      expect(saidOf(all, kind), kind).toBe(said.join(' '));
+      // never a wrong silence, never a wrong edit
+      if (gradle !== 'new') expect(said.join(' ')).not.toBe('silence');
+      else expect(['change', 'add']).not.toContain(said.join(' '));
+    }
   });
 
-  it('a strict version of the catalog, under a newer request', async () => {
+  it.each([
+    ["1: an app's constraint on ui-test says nothing of the instrumented tests", [bomOf(app, O), bomOf(inst, O), `constraints { ${uiTest(app, '1.11.0')} }`], 'could not tell', 'could not tell'],
+    ['2: an enforced platform behind a property', [bomOf(app, N), `${unit}(enforcedPlatform(composeBomCoordinates))`, bomOf(inst, N)], 'could not tell', 'silence'],
+    ['3: a strict pin beside an old BOM, which a change of the BOM alone would leave', [bomOf(app, O), uiTest(unit, '1.10.6!!'), bomOf(inst, O)], 'could not tell', 'change'],
+    ['6: a strict version on a line of its own', [pin(unit, UI_TEST)], 'could not tell', 'could not tell'],
+    ['4: test fixtures do not reach the tests of the kit', [bomOf(app, N), enforced('testFixturesImplementation', O), bomOf(inst, N)], 'silence', 'silence'],
+  ] as [string, string[], Said, Said][])('review 2, finding %s', async (_n, declared, onUnit, onInstrumented) => {
+    const all = await saidFor(lines(...declared));
+    expect([saidOf(all, 'unit'), saidOf(all, 'instrumented')]).toEqual([onUnit, onInstrumented]);
+  });
+
+  it('it names each special declaration, by its own line, and prescribes no edit', async () => {
     const root = wired();
-    edit(root, TOML, (t) => t.replace(/composeBom = ".*"/, 'composeBom = { strictly = "2026.03.01" }'));
-    dependency(root, `${BOM_LINE}    implementation("androidx.compose.ui:ui:1.11.0")\n`);
-    expect((await compose(root))[0]!.message).toMatch(/to 2026\.03\.01 strictly.*disagree/);
+    dependency(root, lines(bomOf(app, N), enforced(unit, O), pin(unit, UI_TEST), `constraints { ${uiTest(unit, '1.12.1')} }`, bomOf(inst, N)));
+    const at = (text: string) => read(root, BUILD).split('\n').findIndex((l) => l.includes(text)) + 1;
+    const [said, ...rest] = (await compose(root)).map((n) => n.message);
+    expect(rest).toEqual([]);
+    expect(said).toContain(`${BUILD}, line ${at('enforcedPlatform')} has androidx.compose:compose-bom 2026.03.01, enforced`);
+    expect(said).toContain(`${BUILD}, line ${at(`testImplementation("${UI_TEST}") {`)} has ${UI_TEST}, with a version block`);
+    expect(said).toContain(`${BUILD}, line ${at('constraints')} has ${UI_TEST} 1.12.1, in a constraint`);
+    expect(said).not.toContain('Change ');
+    expect(said).toContain(UNIT);
   });
+});
 
-  it('an enforced BOM that is new enough is enough', async () => {
-    expect(await saidFor(lines(`implementation(enforcedPlatform(${N}))`, `testImplementation(platform(${O}))`, `androidTestImplementation(platform(${N}))`))).toEqual([]);
+describe('a build file that shapes its variants (review 2, finding 5)', () => {
+  it.each(['testBuildType = "staging"', 'variantFilter { }'])('%s: the instrumented note names no configuration that may not exist', async (shaper) => {
+    const root = wired();
+    edit(root, BUILD, (t) => t.replace('    buildFeatures {', `    ${shaper}\n    buildFeatures {`));
+    dependency(root, lines(`implementation(platform(${O}))`, `androidTestImplementation(platform(${O}))`));
+    const said = (await compose(root)).map((n) => n.message).join('\n');
+    expect(said).toContain(UNIT);
+    expect(said).not.toContain('debugAndroidTestRuntimeClasspath');
+    expect(said).toMatch(new RegExp(`uses ${shaper.split(' ')[0]}, which may change the instrumented tests' variant: .*\\./gradlew :app:tasks --all.*connected<Variant>AndroidTest.*--configuration <variant>AndroidTestRuntimeClasspath`));
   });
 });
 
@@ -320,13 +366,9 @@ describe('only what reaches the selected variant counts (finding 3)', () => {
 });
 
 describe('constraints (finding 4)', () => {
-  it('a newer constraint is a request like another (ui-test 1.11.0)', async () => {
-    expect(await saidFor(lines(`implementation(platform(${O}))`, `androidTestImplementation(platform(${O}))`, `constraints {\n        implementation("${UI_TEST}:1.11.0")\n    }`))).toEqual([]);
-  });
-
   it.each(['implementation(other.compose.ui)', 'implementation("$composeUi:1.11.0")', 'implementation(composeUi)'])('%s, which izzy-ds cannot read, leaves no line to change', async (constraint) => {
     const said = await saidFor(lines(`implementation(platform(${O}))`, `androidTestImplementation(platform(${O}))`, `constraints { ${constraint} }`));
-    expect(said[0]).toMatch(/^could not tell .*a constraint izzy-ds cannot read/);
+    expect(said[0]).toMatch(/^could not tell .*a constraint, which izzy-ds cannot read/);
     expect(said[0]).not.toContain('Change ');
   });
 
