@@ -136,7 +136,11 @@ internal class Names(private val file: KtFile) {
      * Empty for what a supertype, a lambda's receiver or another file gives.
      */
     private fun visible(name: String, at: PsiElement, accepts: (KtNamedDeclaration) -> Boolean): List<KtNamedDeclaration> =
-        scopes.inner(name, at, accepts)?.declarations ?: scopes.handedOver(name, at).filter(accepts).ifEmpty {
+        scopes.inner(name, at, accepts)?.declarations ?: visibleOutside(name, at, accepts)
+
+    /** [visible], for a name that no local and no member has at [at]. */
+    private fun visibleOutside(name: String, at: PsiElement, accepts: (KtNamedDeclaration) -> Boolean): List<KtNamedDeclaration> =
+        scopes.handedOver(name, at).filter(accepts).ifEmpty {
             val imported = imports[name]
             (if (imported != null) ownByFullName[imported].orEmpty() else scopes.topLevel(name)).filter(accepts)
         }
@@ -166,7 +170,7 @@ internal class Names(private val file: KtFile) {
     private fun read(name: String, at: PsiElement): Read {
         val inner = scopes.inner(name, at, Scopes::isRead)
         if (inner != null) return Read(inner.declarations, inner.isCertain || inner.declarations.none(Scopes::isVariable))
-        val found = visible(name, at, Scopes::isRead).ifEmpty { if (name in imports) emptyList() else memberValues(name) }
+        val found = visibleOutside(name, at, Scopes::isRead).ifEmpty { if (name in imports) emptyList() else memberValues(name) }
         return Read(found, scopes.handedOver(name, at).isEmpty())
     }
 
@@ -399,7 +403,7 @@ internal class Names(private val file: KtFile) {
         if (!isMemberCall(call)) {
             val library = imports[name]?.let { Callee(it, true, null) } ?: Callee(name, false, null)
             val inner = scopes.inner(name, call) { scopes.canBe(it, call) }
-            val own = inner?.declarations ?: visible(name, call) { scopes.canBe(it, call) }
+            val own = inner?.declarations ?: visibleOutside(name, call) { scopes.canBe(it, call) }
             if (own.any(Scopes::isVariable)) return null
             // In a lambda the receiver's member of the name comes first, and any class of the file can be the receiver.
             val members = memberFunctions(name)

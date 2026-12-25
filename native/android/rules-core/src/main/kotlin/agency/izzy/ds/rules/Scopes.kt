@@ -99,9 +99,15 @@ internal class Scopes(private val file: KtFile) {
      * the others of its own scope (overloads). Null when only the top level, an import or another file can have it.
      */
     fun inner(name: String, at: PsiElement, accepts: (KtNamedDeclaration) -> Boolean): Inner? {
-        val first = holding(scopesNamed(name), at).firstOrNull { accepts(it.declaration) } ?: return null
-        val found = generateSequence(first) { it.outer }.takeWhile { it.range == first.range && it.rank == first.rank }
-            .map { it.declaration }.filter(accepts).toList()
+        val offset = at.textRange.startOffset
+        var scope = lastBefore(scopesNamed(name), offset)
+        while (scope != null && !(scope.holds(offset) && accepts(scope.declaration))) scope = scope.outer
+        val first = scope ?: return null
+        val found = ArrayList<KtNamedDeclaration>(1)
+        while (scope != null && scope.range == first.range && scope.rank == first.rank) {
+            if (accepts(scope.declaration)) found += scope.declaration
+            scope = scope.outer
+        }
         return Inner(found, first.owner != null, first.owner == null || !isReceiverBetween(at, first))
     }
 
@@ -164,9 +170,13 @@ internal class Scopes(private val file: KtFile) {
     /** Those of [known] that hold [at], the innermost first. */
     private fun holding(known: List<Scope>, at: PsiElement): Sequence<Scope> {
         val offset = at.textRange.startOffset
+        return generateSequence(lastBefore(known, offset)) { it.outer }.filter { it.holds(offset) }
+    }
+
+    /** The last of [known] that begins at [offset] or before it. */
+    private fun lastBefore(known: List<Scope>, offset: Int): Scope? {
         val next = known.binarySearchBy(offset + 1) { it.range.first }
-        return generateSequence(known.getOrNull(if (next < 0) -next - 2 else firstOf(known, next) - 1)) { it.outer }
-            .filter { it.holds(offset) }
+        return known.getOrNull(if (next < 0) -next - 2 else firstOf(known, next) - 1)
     }
 
     /** The first of the scopes that begin where [index]'s does. */
@@ -178,6 +188,7 @@ internal class Scopes(private val file: KtFile) {
 
     /** Scopes are nested or apart, so the ones around an offset are the last one that begins before it and those around that. */
     private fun linked(scopes: List<Scope>): List<Scope> {
+        if (scopes.size < 2) return scopes
         val sorted = scopes.sortedWith(compareBy({ it.range.first }, { -it.range.last }, { it.rank }))
         val open = ArrayList<Scope>()
         for (scope in sorted) {
