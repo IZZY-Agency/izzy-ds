@@ -581,6 +581,9 @@ class TextContrastTest {
         assertEquals("a dialog", inert, under { Dialog({}) { Box(Modifier.size(80.dp).background(Color.White)) } })
         assertEquals("a window over the whole screen that takes the touches", inert, under { Dialog({}, whole) { Flags(LayoutParams.FLAG_NOT_TOUCH_MODAL, LayoutParams.FLAG_DIM_BEHIND); Box(Modifier.fillMaxSize().background(tint)) } })
         assertEquals("a popup over the whole screen, which leaves it the keys", judged, under { Popup(offset = with(LocalDensity.current) { IntOffset(-8.dp.roundToPx(), -8.dp.roundToPx()) }) { Box(Modifier.fillMaxSize().background(tint)) } })
+        fun dimmedBy(amount: Float) = under { Dialog({}) { val window = (LocalView.current.parent as DialogWindowProvider).window; SideEffect { window.setDimAmount(amount) }; Box(Modifier.size(80.dp).background(Color.White)) } }
+        assertEquals("a dim at the start of its animation, too faint to paint", judged, dimmedBy(0.003f))
+        assertEquals("the faintest that paints", inert, dimmedBy(0.004f))
         // the text is judged in the colours the dim leaves: black of 0.6 over #777777 on white
         val dimmed = measure { Box(Modifier.fillMaxSize().background(Color.White)) { BasicText("Beneath", style = TextStyle(color = Color(0xFF777777))) }; Dialog({}) { Flags(untouchable); Box(Modifier.size(80.dp).background(Color.White)) } }.texts.single()
         assertEquals("#303030" to "#666666", dimmed.foreground to dimmed.background)

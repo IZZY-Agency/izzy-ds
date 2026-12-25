@@ -622,8 +622,10 @@ internal class DrawnText private constructor(
                 val params = windows[index].layoutParams as? WindowManager.LayoutParams
                 val region = touchableRegionOf(windows[index])
                 val inert = found.map { f -> index > 0 && params != null && f.changed.isNotEmpty() && f.changed.all { params.takesInputAt(it % width, it / width, place, region) } }
-                if (index > 0 && params != null && (params.flags and WindowManager.LayoutParams.FLAG_DIM_BEHIND) != 0 && params.dimAmount > 0f) {
-                    val dim = Color.argb((params.dimAmount * 255).toInt(), 0, 0, 0)
+                // as the picture has it: a dim that rounds to nothing paints nothing, and leaves nothing out
+                val shade = if (index == 0 || params == null || (params.flags and WindowManager.LayoutParams.FLAG_DIM_BEHIND) == 0) 0 else (params.dimAmount * 255).toInt().coerceIn(0, 255)
+                if (shade > 0) {
+                    val dim = Color.argb(shade, 0, 0, 0)
                     Canvas(picture).drawColor(dim)
                     found.forEachIndexed { i, f -> if (inert[i]) f.dimmed = true else f.ink?.veil { dim } }
                 }
