@@ -86,9 +86,9 @@ export function summaryProblem(s: Summary, udid: string, own: Own): string | nul
 }
 
 // `xcresulttool get test-results tests`, the same schema: the test plan's tree, of which only the test cases matter here.
-interface TestNode { nodeType: string; nodeIdentifier?: string | undefined; nodeIdentifierURL?: string | undefined; result?: string | undefined; children?: TestNode[] | undefined }
+interface TestNode { nodeType: string; name?: string | undefined; nodeIdentifier?: string | undefined; nodeIdentifierURL?: string | undefined; result?: string | undefined; children?: TestNode[] | undefined }
 const testNode: z.ZodType<TestNode> = z.lazy(() => z.object({
-  nodeType: z.string(), nodeIdentifier: z.string().optional(), nodeIdentifierURL: z.string().optional(), result: z.string().optional(), children: z.array(testNode).optional(),
+  nodeType: z.string(), name: z.string().optional(), nodeIdentifier: z.string().optional(), nodeIdentifierURL: z.string().optional(), result: z.string().optional(), children: z.array(testNode).optional(),
 }));
 const testsSchema = z.object({ testNodes: z.array(testNode) });
 // The one test of the runner's project that runs the plan and writes the report (Runner/UITests/RunPlanUITests.swift). Its
@@ -98,7 +98,14 @@ const RUN_PLAN_TEST = 'RunPlanUITests/testRunPlan()';
 const RUN_PLAN_TARGET = 'IzzyDSRunnerUITests';
 export const RUN_PLAN_TEST_URL = `test://com.apple.xcode/IzzyDSRunner/${RUN_PLAN_TARGET}/RunPlanUITests/testRunPlan`;
 
-/** Why the runner's bundle does not show that the test which runs the plan passed; null when it does. */
+// What xcresulttool lists below a test that ran several times: a repetition or retry (recorded), and by its schema a run, a
+// configuration of a test plan or a device. The check asks xcodebuild for none of them.
+const RUN_NODES = ['Repetition', 'Test Case Run', 'Test Plan Configuration', 'Device'];
+
+/**
+ * Why the runner's bundle does not show that the test which runs the plan passed; null when it does. The proof is one result
+ * of one run (review 1 of #219): of two, nothing tells which wrote the report.
+ */
 export async function runPlanTestProblem(bundlePath: string, env: Record<string, string>, exec: Exec): Promise<string | null> {
   const r = await testResults('tests', bundlePath, env, exec);
   if ('problem' in r) return r.problem;
@@ -109,13 +116,17 @@ export async function runPlanTestProblem(bundlePath: string, env: Record<string,
     return 'xcrun xcresulttool printed a test list izzy-ds can\'t read (not the schema 0.4.0 shape)';
   }
   const all = (of: TestNode[]): TestNode[] => of.flatMap((n) => [n, ...all(n.children ?? [])]);
-  const named = all(nodes).filter((n) => n.nodeType === 'Test Case' && n.nodeIdentifier === RUN_PLAN_TEST);
-  const runs = named.filter((n) => n.nodeIdentifierURL === RUN_PLAN_TEST_URL);
-  if (runs.length === 0) {
-    const url = named[0]?.nodeIdentifierURL;
-    const elsewhere = named.length === 0 ? '' : url === undefined ? ', but one that names no target' : `, but one of another target (${url})`;
+  const found = all(nodes).filter((n) => n.nodeType === 'Test Case' && (n.nodeIdentifier === RUN_PLAN_TEST || n.nodeIdentifierURL === RUN_PLAN_TEST_URL));
+  const said = (of: TestNode[], name: (n: TestNode) => string | undefined) => of.map((n) => `${name(n) ?? 'no target named'}: ${n.result ?? 'no result'}`).join('; ');
+  const [test, ...others] = found;
+  if (others.length > 0) return `it holds ${found.length} results of ${RUN_PLAN_TEST}, and one run of the kit's runner gives one, so nothing shows which wrote the report: ${said(found, (n) => n.nodeIdentifierURL)}`;
+  if (test?.nodeIdentifierURL !== RUN_PLAN_TEST_URL) {
+    const url = test?.nodeIdentifierURL;
+    const elsewhere = test === undefined ? '' : url === undefined ? ', but one that names no target' : `, but one of another target (${url})`;
     return `it holds no ${RUN_PLAN_TEST} of the target ${RUN_PLAN_TARGET}, the test that runs the plan${elsewhere}`;
   }
-  const other = runs.find((n) => n.result !== 'Passed'); // one per configuration of a test plan
-  return other === undefined ? null : `the runner's own test ${RUN_PLAN_TEST} was not passed: ${other.result ?? 'no result'}`;
+  const below = all(test.children ?? []);
+  const runs = RUN_NODES.map((type) => below.filter((n) => n.nodeType === type)).find((of) => of.length > 1 || of[0]?.nodeType === 'Repetition');
+  if (runs !== undefined) return `it shows repeated runs of ${RUN_PLAN_TEST}, so nothing shows which one wrote the report: ${said(runs, (n) => n.name ?? n.nodeType)}`;
+  return test.result === 'Passed' ? null : `the runner's own test ${RUN_PLAN_TEST} was not passed: ${test.result ?? 'no result'}`;
 }

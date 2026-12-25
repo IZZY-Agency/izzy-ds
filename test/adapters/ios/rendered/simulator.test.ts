@@ -218,12 +218,38 @@ describe('runPlanTestProblem', () => {
     expect(calls.map((c) => c.args)).toEqual([['xcresulttool', 'get', 'test-results', 'tests', '--path', '/test-input/result.xcresult', '--compact']]);
   });
 
-  it('says how it ended when it did not pass, also when it passed only in another configuration', async () => {
+  it('says how it ended when it did not pass', async () => {
     expect(await problem(SKIPPED)).toBe('the runner\'s own test RunPlanUITests/testRunPlan() was not passed: Skipped');
-    // test input: the two lists as one, as a test plan with two configurations nests them
-    const both = { ...JSON.parse(PASSED), testNodes: [...(JSON.parse(PASSED) as { testNodes: unknown[] }).testNodes, ...(JSON.parse(SKIPPED) as { testNodes: unknown[] }).testNodes] } as unknown;
-    expect(await problem(JSON.stringify(both))).toMatch(/was not passed: Skipped/);
     expect(await problem(PASSED.replace('"nodeType":"Test Case","result":"Passed"', '"nodeType":"Test Case"'))).toMatch(/was not passed: no result/);
+  });
+
+  // review 1 of #219, finding 6: nothing tells which of two runs wrote the report, so proof is the one result of one run
+  it('a second result of that test is no proof, whatever each of them says', async () => {
+    type Node = { nodeType: string; nodeIdentifier?: string; nodeIdentifierURL?: string; children?: Node[] };
+    const lists = (...of: string[]) => JSON.stringify({ testNodes: of.flatMap((l) => (JSON.parse(l) as { testNodes: Node[] }).testNodes) }); // test input: recorded lists as one
+    const noUrl = PASSED.replace(/"nodeIdentifierURL":"[^"]*testRunPlan",/, '');
+    const URL = 'test://com.apple.xcode/IzzyDSRunner/IzzyDSRunnerUITests/RunPlanUITests/testRunPlan';
+    for (const [both, found] of [
+      [lists(PASSED, PASSED), `${URL}: Passed; ${URL}: Passed`],
+      [lists(PASSED, SKIPPED), `${URL}: Passed; ${URL}: Skipped`],
+      [lists(PASSED, ELSEWHERE), `${URL}: Passed; test://com.apple.xcode/IzzyDSRunner/TeamUITests/RunPlanUITests/testRunPlan: Passed`],
+      [lists(noUrl, PASSED), `no target named: Passed; ${URL}: Passed`], // the review's input
+    ] as const) {
+      expect(await problem(both)).toBe(`it holds 2 results of RunPlanUITests/testRunPlan(), and one run of the kit's runner gives one, so nothing shows which wrote the report: ${found}`);
+    }
+  });
+
+  it('a repeated or retried run is no proof, though xcodebuild and the summary call it passed', async () => {
+    expect(await problem(readFileSync('test/adapters/ios/rendered/fixtures/xcresult-tests-repeated.json', 'utf8')))
+      .toBe('it shows repeated runs of RunPlanUITests/testRunPlan(), so nothing shows which one wrote the report: Repetition 1: Passed; Repetition 2: Passed');
+    // test input: the recorded result with the nodes xcresulttool's schema has for other kinds of runs. Not recorded.
+    const under = (...nodes: { nodeType: string; name: string; result: string }[]) => PASSED.replace('"nodeType":"Test Case"', `"nodeType":"Test Case","children":${JSON.stringify(nodes)}`);
+    const node = (nodeType: string, name: string, result = 'Passed') => ({ nodeType, name, result });
+    expect(await problem(under(node('Repetition', 'First Run', 'Failed'), node('Repetition', 'Retry 1')))).toMatch(/First Run: Failed; Retry 1: Passed$/);
+    expect(await problem(under(node('Test Case Run', 'a'), node('Test Case Run', 'b')))).toMatch(/repeated runs.*a: Passed; b: Passed$/);
+    expect(await problem(under(node('Test Plan Configuration', 'light'), node('Test Plan Configuration', 'dark')))).toMatch(/repeated runs.*light: Passed; dark: Passed$/);
+    // what a single run can hold beside its result is no second run
+    expect(await problem(under(node('Attachment', 'a'), node('Runtime Warning', 'b'), node('Device', 'iPhone 17')))).toBeNull();
   });
 
   // issue #208, case 3: the scheme leaves the kit's target out, and another target's test has the same class and method
