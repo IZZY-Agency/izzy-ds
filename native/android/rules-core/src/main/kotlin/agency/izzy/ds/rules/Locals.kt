@@ -12,7 +12,6 @@ import org.jetbrains.kotlin.psi.KtFunctionType
 import org.jetbrains.kotlin.psi.KtNamedDeclaration
 import org.jetbrains.kotlin.psi.KtNamedFunction
 import org.jetbrains.kotlin.psi.KtParameter
-import org.jetbrains.kotlin.psi.KtParameterList
 import org.jetbrains.kotlin.psi.KtPrimaryConstructor
 import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.KtPropertyAccessor
@@ -32,18 +31,22 @@ internal class Locals(private val declarations: (String) -> List<KtNamedDeclarat
         var outer: Scope? = null
 
         fun holds(offset: Int): Boolean {
+            if (offset !in range || holes.isEmpty()) return offset in range
             val index = holes.binarySearchBy(offset) { it.first }
-            return offset in range && index < 0 && holes.getOrNull(-index - 2)?.contains(offset) != true
+            return index < 0 && holes.getOrNull(-index - 2)?.contains(offset) != true
         }
     }
 
     private val scopes = HashMap<String, List<Scope>>()
+    private val ends = HashMap<PsiElement, Int>()
     private val bodies = HashMap<KtClassOrObject, List<IntRange>>()
 
     /** The parameter or local that the bare [name] reads at [at]; null when it is none, and for `it`, which any lambda can bind unwritten. */
     fun at(name: String, at: PsiElement): KtNamedDeclaration? {
         val known = scopes.getOrPut(name) {
-            if (name == IMPLICIT_LAMBDA_PARAMETER) emptyList() else linked(declarations(name).mapNotNull(::scopeOf))
+            val found = if (name == IMPLICIT_LAMBDA_PARAMETER) emptyList() else declarations(name)
+            // Most names have one declaration, or none here.
+            if (found.size > 1) linked(found.mapNotNull(::scopeOf)) else found.firstOrNull()?.let(::scopeOf)?.let(::listOf).orEmpty()
         }
         if (known.isEmpty()) return null
         val offset = at.textRange.startOffset
@@ -53,7 +56,9 @@ internal class Locals(private val declarations: (String) -> List<KtNamedDeclarat
             val middle = (low + high) / 2
             if (known[middle].range.first <= offset) low = middle + 1 else high = middle
         }
-        return generateSequence(known.getOrNull(low - 1)) { it.outer }.firstOrNull { it.holds(offset) }?.declaration
+        var scope = known.getOrNull(low - 1)
+        while (scope != null && !scope.holds(offset)) scope = scope.outer
+        return scope?.declaration
     }
 
     private fun linked(scopes: List<Scope>): List<Scope> {
@@ -73,7 +78,7 @@ internal class Locals(private val declarations: (String) -> List<KtNamedDeclarat
             // `{ (a, b) -> … }` and `for ((a, b) in …)` are parameters; `val (a, b) = …` is a local.
             val whole = declaration.parent as? KtDestructuringDeclaration
             val parameter = whole?.parent as? KtParameter
-            if (parameter != null) ownerOf(parameter)?.let { Scope(declaration, rangeOf(it)) } else whole?.let { Scope(declaration, after(it)) }
+            if (parameter != null) parameterScope(parameter)?.let { Scope(declaration, it.range) } else whole?.let { Scope(declaration, after(it)) }
         }
         declaration is KtProperty && declaration.isLocal -> Scope(declaration, after(declaration))
         else -> null
@@ -81,35 +86,32 @@ internal class Locals(private val declarations: (String) -> List<KtNamedDeclarat
 
     /** From the end of [local] to the end of its block; the condition of `do { … } while (…)` sees the block's locals too. */
     private fun after(local: PsiElement): IntRange {
-        val block = local.parent
-        val loop = (block.parent?.parent as? KtDoWhileExpression)?.takeIf { it.body === block }
-        return local.textRange.endOffset until (loop ?: block).textRange.endOffset
+        val end = ends.getOrPut(local.parent) {
+            val block = local.parent
+            ((block.parent?.parent as? KtDoWhileExpression)?.takeIf { it.body === block } ?: block).textRange.endOffset
+        }
+        return local.textRange.endOffset until end
     }
 
+    /** From the end of [parameter], since its own default and those before it do not see it, to the end of what it belongs to. */
     private fun parameterScope(parameter: KtParameter): Scope? {
-        // The defaults up to its own do not see a parameter.
-        val before = (parameter.parent as? KtParameterList)?.let { it.textRange.startOffset until parameter.textRange.endOffset }
-        val constructed = constructedBy(parameter) ?: return ownerOf(parameter)?.let { Scope(parameter, rangeOf(it), listOfNotNull(before)) }
+        val constructed = constructedBy(parameter) ?: return ownerOf(parameter)?.let { owner ->
+            Scope(parameter, if (owner is KtForExpression) bodyOf(owner) else parameter.textRange.endOffset until owner.textRange.endOffset)
+        }
         // A `val` one is a member in the class's body, where a lambda's receiver comes before it.
         val body = constructed.body
-        if (parameter.hasValOrVar() && body != null) {
-            return Scope(parameter, constructed.textRange.startOffset until body.textRange.startOffset, listOfNotNull(before))
-        }
-        return Scope(parameter, rangeOf(constructed), listOfNotNull(before) + bodiesOf(constructed))
+        val end = if (parameter.hasValOrVar() && body != null) body.textRange.startOffset else constructed.textRange.endOffset
+        return Scope(parameter, parameter.textRange.endOffset until end, bodiesOf(constructed))
     }
 
-    /** What the parameter of a function, a lambda, a setter, a loop or a `catch` is visible in; null for a name in a function type. */
-    private fun ownerOf(parameter: KtParameter): PsiElement? {
-        val owner = generateSequence(parameter.parent) { it.parent }.firstOrNull {
-            it is KtNamedFunction || it is KtFunctionLiteral || it is KtPropertyAccessor || it is KtSecondaryConstructor ||
-                it is KtForExpression || it is KtCatchClause || it is KtFunctionType || it is KtClassOrObject || it is KtProperty
-        }
-        return when (owner) {
-            is KtForExpression -> owner.body
-            is KtFunctionType, is KtClassOrObject, is KtProperty -> null
-            else -> owner
-        }
-    }
+    /** A loop's variable is not visible in what it runs over. */
+    private fun bodyOf(loop: KtForExpression): IntRange = loop.body?.let(::rangeOf) ?: IntRange.EMPTY
+
+    /** The function, lambda, setter, loop or `catch` that [parameter] is of; null for a name in a function type. */
+    private fun ownerOf(parameter: KtParameter): PsiElement? = generateSequence(parameter.parent) { it.parent }.firstOrNull {
+        it is KtNamedFunction || it is KtFunctionLiteral || it is KtPropertyAccessor || it is KtSecondaryConstructor ||
+            it is KtForExpression || it is KtCatchClause || it is KtFunctionType || it is KtClassOrObject || it is KtProperty
+    }?.takeUnless { it is KtFunctionType || it is KtClassOrObject || it is KtProperty }
 
     /** What of [owner] runs later than its construction, where a constructor's parameter is gone. */
     private fun bodiesOf(owner: KtClassOrObject): List<IntRange> = bodies.getOrPut(owner) {
@@ -126,7 +128,7 @@ internal class Locals(private val declarations: (String) -> List<KtNamedDeclarat
          * True for what only [at] can find: a local, or a parameter that is not a primary constructor's. That one can be a
          * property, or be handed to a supertype that has a property of its name.
          */
-        fun isLocal(declaration: KtNamedDeclaration): Boolean = declaration.name != IMPLICIT_LAMBDA_PARAMETER && when (declaration) {
+        fun isLocal(declaration: KtNamedDeclaration): Boolean = when (declaration) {
             is KtParameter -> constructedBy(declaration) == null
             is KtProperty -> declaration.isLocal
             else -> declaration is KtDestructuringDeclarationEntry

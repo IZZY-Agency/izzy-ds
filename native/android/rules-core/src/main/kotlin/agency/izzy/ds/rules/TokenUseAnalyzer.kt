@@ -2,6 +2,7 @@ package agency.izzy.ds.rules
 
 import agency.izzy.ds.rules.psi.PsiElement
 import agency.izzy.ds.rules.psi.firstErrorElement
+import java.util.IdentityHashMap
 import org.jetbrains.kotlin.lexer.KtTokens
 import org.jetbrains.kotlin.psi.KtBinaryExpression
 import org.jetbrains.kotlin.psi.KtBlockExpression
@@ -99,8 +100,17 @@ private class TokenJudge(private val file: KtFile, settings: TokenSettings) {
 
     /** [declarations] without what only [locals] can find: what a name can be where no parameter or local has it. */
     private val fileWide: Map<String, List<KtNamedDeclaration>> by lazy {
-        declarations.mapValues { (_, found) -> found.filterNot(Locals::isLocal) }.filterValues { it.isNotEmpty() }
+        val wide = HashMap<String, MutableList<KtNamedDeclaration>>()
+        for ((name, found) in declarations) for (declaration in found) {
+            val isLocal = Locals.isLocal(declaration)
+            if (!isLocal || name == IMPLICIT_LAMBDA_PARAMETER) wide.getOrPut(name) { ArrayList(1) } += declaration
+            if (if (isLocal) declaration !is KtParameter else declaration is KtProperty && declaration.parent is KtClassBody) single += declaration
+        }
+        wide
     }
+
+    /** Filled with [fileWide]. What is proven by itself: a local, and a class member, for a read through its owner (`Card.gap`). */
+    private val single = ArrayList<KtNamedDeclaration>()
 
     /**
      * The names proven to hold values allowed in a position: parameters, and `val`s whose value is allowed there (a
@@ -218,7 +228,7 @@ private class TokenJudge(private val file: KtFile, settings: TokenSettings) {
             val outside = elsewhere?.takeIf { !start!!.textRange.contains(written.textRange) }
             if (outside != null) {
                 outside.add(written)
-                lookup(valueKey(written))
+                lookup(ownKey(written))
                 continue
             }
             val children = judge(unwrap(written), position, lookup)
@@ -345,7 +355,7 @@ private class TokenJudge(private val file: KtFile, settings: TokenSettings) {
             if (segments == listOf(COMPOSITION_LOCAL_VALUE) && found.all(::isCompositionLocal)) return true
             if (found.all { it is KtClassOrObject }) {
                 val members = names.memberRead(found, segments)
-                if (members != null) return members.all { lookup(declarationKey(it)) }
+                if (members != null) return members.all { lookup(ownKey(it)) }
             }
             return lookup(name)
         }
@@ -465,9 +475,6 @@ private class TokenJudge(private val file: KtFile, settings: TokenSettings) {
     /** The proof key of the file's shape function [name], apart from every value of its name. */
     private fun shapeKey(name: String): String = "\u0001$name"
 
-    /** The proof key of one value, for the proofs that come to it from elsewhere in the file. */
-    private fun valueKey(value: KtExpression): String = "\u0003${value.textRange}"
-
     /** The proof key of what a shape class or object of the file delegates to. */
     private fun delegateKey(owner: KtClassOrObject): String = "\u0002${owner.textRange.startOffset}"
 
@@ -518,7 +525,7 @@ private class TokenJudge(private val file: KtFile, settings: TokenSettings) {
 
     /** Whether the parameter or local that [read] names is allowed; null when it names neither. */
     private fun allowedLocal(read: KtNameReferenceExpression, lookup: (String) -> Boolean): Boolean? =
-        locals.at(read.getReferencedName(), read)?.let { it is KtParameter || lookup(declarationKey(it)) }
+        locals.at(read.getReferencedName(), read)?.let { it is KtParameter || lookup(ownKey(it)) }
 
     /**
      * A bare name that no parameter or local has: a same-file name proven allowed, an imported token, a neutral value, or
@@ -647,52 +654,49 @@ private class TokenJudge(private val file: KtFile, settings: TokenSettings) {
         val asked = HashSet<String>()
         elsewhere = values
         for ((name, found) in fileWide) {
-            val reads = HashSet<String>()
+            val reads = HashSet<String>(4)
             val lookup = { read: String -> reads.add(read); true }
             if (!found.all { isAllowedDeclaration(it, position, lookup) }) continue
             unresolved[name] = reads.size
-            reads.forEach { dependents.getOrPut(it) { mutableListOf() } += name }
+            reads.forEach { dependents.getOrPut(it) { ArrayList(1) } += name }
             if (reads.isEmpty()) ready.addLast(name)
         }
-        // A local is proven on its own, and a class member too, for a read through its owner (`Card.gap`).
-        for (single in declarations.values.flatten()) {
-            val isMember = single is KtProperty && single.parent is KtClassBody
-            if (!isMember && (single is KtParameter || !Locals.isLocal(single))) continue
-            val reads = HashSet<String>()
-            if (!isAllowedDeclaration(single, position) { read -> reads.add(read); true }) continue
-            val key = declarationKey(single)
+        for (declaration in single) {
+            val reads = HashSet<String>(4)
+            if (!isAllowedDeclaration(declaration, position) { read -> reads.add(read); true }) continue
+            val key = ownKey(declaration)
             unresolved[key] = reads.size
-            reads.forEach { dependents.getOrPut(it) { mutableListOf() } += key }
+            reads.forEach { dependents.getOrPut(it) { ArrayList(1) } += key }
             if (reads.isEmpty()) ready.addLast(key)
         }
         for ((name, found) in declarations) {
             if (position != Position.PLAIN || !found.all { it is KtNamedFunction && isShapeFunction(it) }) continue
-            val reads = HashSet<String>()
+            val reads = HashSet<String>(4)
             val lookup = { read: String -> reads.add(read); true }
             if (!found.all { badValues((it as KtNamedFunction).bodyExpression, "", position, lookup = lookup).isEmpty() }) continue
             unresolved[shapeKey(name)] = reads.size
-            reads.forEach { dependents.getOrPut(it) { mutableListOf() } += shapeKey(name) }
+            reads.forEach { dependents.getOrPut(it) { ArrayList(1) } += shapeKey(name) }
             if (reads.isEmpty()) ready.addLast(shapeKey(name))
         }
         for (owner in if (position == Position.PLAIN) declarations.values.flatten() else emptyList()) {
             val delegates = if (owner is KtClassOrObject) shapeDelegates(owner) else emptyList()
             if (delegates.isEmpty()) continue
-            val reads = HashSet<String>()
+            val reads = HashSet<String>(4)
             val lookup = { read: String -> reads.add(read); true }
             if (!delegates.all { it != null && badValues(it, "", position, lookup = lookup).isEmpty() }) continue
             val key = delegateKey(owner as KtClassOrObject)
             unresolved[key] = reads.size
-            reads.forEach { dependents.getOrPut(it) { mutableListOf() } += key }
+            reads.forEach { dependents.getOrPut(it) { ArrayList(1) } += key }
             if (reads.isEmpty()) ready.addLast(key)
         }
         while (values.isNotEmpty()) {
             val value = values.removeFirst()
-            val key = valueKey(value)
+            val key = ownKey(value)
             if (!asked.add(key)) continue
-            val reads = HashSet<String>()
+            val reads = HashSet<String>(4)
             if (badValues(value, "", position) { read -> reads.add(read); true }.isNotEmpty()) continue
             unresolved[key] = reads.size
-            reads.forEach { dependents.getOrPut(it) { mutableListOf() } += key }
+            reads.forEach { dependents.getOrPut(it) { ArrayList(1) } += key }
             if (reads.isEmpty()) ready.addLast(key)
         }
         elsewhere = null
@@ -709,8 +713,13 @@ private class TokenJudge(private val file: KtFile, settings: TokenSettings) {
         return proven
     }
 
-    /** The proof key of one local or class member, apart from every other declaration of its name. */
-    private fun declarationKey(declaration: KtNamedDeclaration): String = "\u0000${declaration.textRange.startOffset}"
+    /**
+     * The proof key of one local or class member, apart from every other declaration of its name, or of one value, for the
+     * proofs that come to it from elsewhere in the file.
+     */
+    private fun ownKey(element: PsiElement): String = ownKeys.getOrPut(element) { "\u0000${ownKeys.size}" }
+
+    private val ownKeys = IdentityHashMap<PsiElement, String>()
 
     private fun isAllowedDeclaration(
         declaration: KtNamedDeclaration,
