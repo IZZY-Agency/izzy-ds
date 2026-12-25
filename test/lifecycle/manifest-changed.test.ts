@@ -3,11 +3,12 @@
 // copy from before the apply. What the transaction counts as its own is the manifest it began with, the one it saved, and
 // what a run step left. Repos, kit texts and manifest entries are test inputs.
 import { execFileSync } from 'node:child_process';
-import { existsSync, lstatSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, promises, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { sha256 } from '../../src/core/safe-fs.js';
-import { ApplyError, applyPlan, rollbackPending, tempNameFor } from '../../src/lifecycle/plan/apply.js';
+import { ApplyError, adoptPending, applyPlan, rollbackPending, tempNameFor } from '../../src/lifecycle/plan/apply.js';
 import { JOURNAL_PATH, loadJournal } from '../../src/lifecycle/plan/journal.js';
 import { MANIFEST_PATH, loadManifest, saveManifest } from '../../src/lifecycle/plan/manifest.js';
 import { backupPath } from '../../src/lifecycle/plan/paths.js';
@@ -105,18 +106,30 @@ function asOlderRecord(): void {
   }
   writeFileSync(file, JSON.stringify(records));
 }
+/** Nothing of a transaction is left: no pending, no record of this repo's, no lock, no staging folder not marked kept. */
+async function nothingLeft(point = ''): Promise<void> {
+  expect((await loadJournal(f.root)).pending, point).toBeNull();
+  const file = pendingRecordPath(f.env);
+  const records = existsSync(file) ? (JSON.parse(readFileSync(file, 'utf8')) as { transactions: object }).transactions : {};
+  expect(records, point).toEqual({});
+  const names = [f.home, at('.izzy-ds')].flatMap((d) => (existsSync(d) ? readdirSync(d, { recursive: true, encoding: 'utf8' }) : []));
+  expect(names.filter((n) => n.includes('.lock') || path.basename(n).startsWith('.izzy-tmp-')), point).toEqual([]);
+  const staging = at('.izzy-ds/staging');
+  const unmarked = existsSync(staging) ? readdirSync(staging).filter((id) => !existsSync(at(backupPath(`sha256:${id}`, '.izzy-ds/kept.txt')))) : [];
+  expect(unmarked, point).toEqual([]);
+}
 /** The rollback finished: the manifest is `kept`, named with the copy from before the apply, and the kit file is as before. */
-async function keepsAndNames(plan: Plan, kind: Kind, kept: string | null, before: string): Promise<void> {
-  const said = message(await caught(rollbackPending(f.root, f.env)));
+async function keepsAndNames(plan: Plan, kind: Kind, kept: string | null, before: string, run: () => Promise<unknown> = () => rollbackPending(f.root, f.env)): Promise<void> {
+  const said = message(await caught(run()));
   expect(text(MANIFEST_PATH)).toBe(kept);
   const copy = backupPath(plan.digest, MANIFEST_PATH);
-  expect(said).toContain('the rollback finished, but izzy-ds kept');
+  expect(said).toContain('izzy-ds kept');
   expect(said).toContain(`${MANIFEST_PATH}: `);
   expect(said).toContain(`The version from before the apply is ${copy}`);
   expect(text(copy)).toBe(before);
   expect(text(KIT)).toBe(KINDS[kind].before);
-  const journal = await loadJournal(f.root);
-  expect({ pending: journal.pending, entries: journal.entries }).toEqual({ pending: null, entries: [] });
+  expect((await loadJournal(f.root)).entries).toEqual([]);
+  await nothingLeft();
 }
 
 describe.each(['create', 'delete', 'record'] as const)('a manifest merged while an apply is stopped: %s', { timeout: SLOW }, (kind) => {
@@ -197,8 +210,11 @@ describe('what a resume takes for the manifest', { timeout: SLOW }, () => {
     await killedBefore(plan, MANIFEST_PATH);
     const merged = merge();
     expect(await caught(applyPlan(f.root, applyOpts(f, plan)))).toMatchObject({ name: 'PlanError', code: 'stale' });
-    expect(message(await caught(rollbackPending(f.root, f.env)))).toContain(`${MANIFEST_PATH}: changed since the apply stopped; izzy-ds kept your version`);
+    expect(message(await caught(rollbackPending(f.root, f.env)))).toContain(
+      `${MANIFEST_PATH}: changed since the apply stopped; izzy-ds kept your version (there was no manifest when the apply began, so there is no copy from before it)`,
+    );
     expect(text(MANIFEST_PATH)).toBe(merged);
+    await nothingLeft();
     expect(text(KIT)).toBeNull();
   });
 
@@ -227,6 +243,7 @@ describe('what a resume takes for the manifest', { timeout: SLOW }, () => {
     expect((await loadManifest(f.root)).files[KIT]?.digest).toBe(sha256('newer\n'));
   });
 
+  // An install runs the team's own scripts, which may write it (known limit 4: a merge meanwhile counts as the command's)
   it("a run step's own change of it, recorded when the command ended, is the transaction's: the resume finishes", async () => {
     const plan = await make('create', install);
     const { runner } = fakeRunner(() => (merge(), 0));
@@ -318,6 +335,135 @@ describe.skipIf(process.platform === 'win32')("a FIFO in the manifest's place wh
   });
 });
 
+describe.skipIf(process.platform === 'win32')("a FIFO in the manifest's place while an apply is stopped", { timeout: SLOW }, () => {
+  it('both commands refuse and say how to go on; the FIFO only removed, one --rollback finishes and names the copy', async () => {
+    const plan = await make('create');
+    const before = text(MANIFEST_PATH)!;
+    await killedBefore(plan, JOURNAL_PATH);
+    rmSync(at(MANIFEST_PATH));
+    execFileSync('mkfifo', [at(MANIFEST_PATH)]);
+    for (const attempt of [() => applyPlan(f.root, applyOpts(f, plan)), () => rollbackPending(f.root, f.env)]) {
+      const err = await caught(attempt());
+      expect(err).toMatchObject({ name: 'PlanError', code: 'ownership' });
+      expect(message(err)).toContain(`${MANIFEST_PATH} is not a regular file; restore it, then run `);
+      expect(message(err)).toMatch(/apply --rollback; if you can't restore it, remove it and run the same command, which names the copy from before a stopped apply$/);
+    }
+    rmSync(at(MANIFEST_PATH));
+    await keepsAndNames(plan, 'create', null, before);
+  });
+});
+
+describe('a remove stopped after its journal was saved, then a changed manifest', { timeout: SLOW }, () => {
+  it('nothing is swept, both commands say how to go on, and the way out finishes the remove', async () => {
+    await writeRepoFile(f.root, KIT, 'old\n');
+    await saveManifest(f.root, { version: 1, kit: '0.0.0', files: { [KIT]: OLD_ENTRY }, blocks: {} });
+    const before = text(MANIFEST_PATH)!;
+    const plan = await planned(f, draft('remove', [remove]));
+    const opts = () => applyOpts(f, plan, { consented: true });
+    const journaled: Op = (op, a) => op === 'rename' && a.at(-1)!.endsWith(path.join('.izzy-ds', 'journal.json')) && text(MANIFEST_PATH) !== before;
+    expect((await stopAt(scope(), { n: 1, after: true }, () => applyPlan(f.root, opts()), journaled)).stopped).toBe(true);
+    const merged = merge();
+    const copy = backupPath(plan.digest, MANIFEST_PATH);
+    for (const attempt of [() => applyPlan(f.root, opts()), () => rollbackPending(f.root, f.env), () => applyPlan(f.root, opts())]) {
+      const err = await caught(attempt());
+      expect(err).toMatchObject({ name: 'PlanError', code: 'pending' });
+      expect(text(copy)).toBe(before);
+      expect(text(backupPath(plan.digest, KIT))).toBe('old\n');
+      expect(text(MANIFEST_PATH)).toBe(merged);
+      expect(message(err)).toContain(`the remove ${plan.digest} was applied, but ${MANIFEST_PATH} changed since`);
+      expect(message(err)).toContain('A remove deletes this file');
+      expect(message(err)).toContain(copy);
+      expect(message(err)).not.toContain('no record');
+    }
+    rmSync(at(MANIFEST_PATH));
+    await rollbackPending(f.root, f.env);
+    expect([text(KIT), text(MANIFEST_PATH), text(JOURNAL_PATH)]).toEqual([null, null, null]);
+    await nothingLeft();
+    expect(existsSync(at('.izzy-ds/staging'))).toBe(false);
+  });
+});
+
+// The bytes behind the link are the expected ones, so only a look at the path itself, not through it, tells
+describe.skipIf(process.platform === 'win32')("a link put in the manifest's place, to a file with the same bytes", { timeout: SLOW }, () => {
+  const link = () => {
+    writeFileSync(at('elsewhere.json'), text(MANIFEST_PATH)!);
+    rmSync(at(MANIFEST_PATH));
+    symlinkSync('../elsewhere.json', at(MANIFEST_PATH));
+  };
+  const isLink = () => lstatSync(at(MANIFEST_PATH)).isSymbolicLink();
+  it.each([
+    ['before the commit reads it', (plan: Plan): Op => opens(plan, KIT)],
+    ['before its save', (plan: Plan): Op => opens(plan, MANIFEST_PATH)],
+    ['before the journal', (plan: Plan): Op => (op, a) => opens(plan, JOURNAL_PATH)(op, a) && text(MANIFEST_PATH)!.includes(sha256('new\n'))],
+  ])('%s: the apply ends and the link stays', async (_name, when) => {
+    const plan = await make('create');
+    const err = await acting(() => applyPlan(f.root, applyOpts(f, plan)), when(plan), link);
+    expect(err).toBeInstanceOf(ApplyError);
+    expect(message(err)).toContain(`${MANIFEST_PATH} is now a link`);
+    expect(isLink()).toBe(true);
+    expect((await loadJournal(f.root)).entries).toEqual([]);
+  });
+
+  it.each([true, false])('while a rollback puts it back or deletes it (there was one: %s): the link stays', async (was) => {
+    const plan = was ? await make('create') : await planned(f, draft('update', [create]));
+    await killedBefore(plan, JOURNAL_PATH);
+    let reads = 0;
+    const when: Op = was ? opens(plan, MANIFEST_PATH) : (op, a) => readsManifest(op, a) && ++reads === 2;
+    const said = message(await acting(() => rollbackPending(f.root, f.env), when, link));
+    expect(isLink()).toBe(true);
+    expect(said).toContain(`${MANIFEST_PATH}: `);
+  });
+});
+
+describe("a manifest replaced while a rollback deletes the apply's own", { timeout: SLOW }, () => {
+  // `beforeLast`: the replacement right before the n-th look (lstat) at the manifest's path; none given only counts them
+  const looks = async (n: number | null, act: () => void): Promise<{ count: number; said: string }> => {
+    const real = promises.lstat;
+    let count = 0;
+    let beforeUnlink = 0;
+    const unlink = promises.unlink;
+    const isIt = (p: unknown) => typeof p === 'string' && p.endsWith(path.join('.izzy-ds', 'manifest.json')) && !p.includes('staging');
+    Object.assign(promises, {
+      lstat: async (...a: Parameters<typeof real>) => {
+        if (isIt(a[0]) && ++count === n) act();
+        return real(...a);
+      },
+      unlink: async (p: string) => {
+        if (isIt(p)) beforeUnlink = count;
+        return unlink(p);
+      },
+    });
+    syncBuiltinESMExports();
+    try {
+      const said = message(await caught(rollbackPending(f.root, f.env)));
+      return { count: beforeUnlink, said };
+    } finally {
+      Object.assign(promises, { lstat: real, unlink });
+      syncBuiltinESMExports();
+    }
+  };
+  const stoppedAfterItsFirst = async () => {
+    const plan = await planned(f, draft('update', [create]));
+    await killedBefore(plan, JOURNAL_PATH);
+  };
+
+  it('at the last look at the path before the delete: it is kept and named', async () => {
+    await stoppedAfterItsFirst();
+    const { count } = await looks(null, () => undefined);
+    expect(count).toBeGreaterThan(0);
+    expect(text(MANIFEST_PATH)).toBeNull();
+    await dropFixture(f);
+    f = await makeFixture();
+    await stoppedAfterItsFirst();
+    let merged = '';
+    const { said } = await looks(count, () => void (merged = merge()));
+    expect(merged).not.toBe('');
+    expect(text(MANIFEST_PATH)).toBe(merged);
+    expect(said).toContain(`${MANIFEST_PATH}: `);
+    await nothingLeft();
+  });
+});
+
 describe("a remove's record of the manifest it leaves", { timeout: SLOW }, () => {
   it('is the one it saved, not one read again: changed and put back before the journal, the remove finishes', async () => {
     await writeRepoFile(f.root, KIT, 'old\n');
@@ -329,6 +475,36 @@ describe("a remove's record of the manifest it leaves", { timeout: SLOW }, () =>
     const result = await acting(() => applyPlan(f.root, applyOpts(f, plan, { consented: true, today })), back, () => writeFileSync(at(MANIFEST_PATH), saved!));
     expect(result).toMatchObject({ status: 'applied' });
     expect([text(KIT), text(MANIFEST_PATH), text(JOURNAL_PATH)]).toEqual([null, null, null]);
+  });
+});
+
+describe('every other way to a rollback of a merged manifest', { timeout: SLOW }, () => {
+  it("the journal's pending lost, so only this user's record names the apply: kept and named", async () => {
+    const plan = await make('create');
+    const before = text(MANIFEST_PATH)!;
+    await killedBefore(plan, JOURNAL_PATH);
+    const merged = merge();
+    writeFileSync(at(JOURNAL_PATH), JSON.stringify({ ...JSON.parse(text(JOURNAL_PATH)!), pending: null }));
+    await keepsAndNames(plan, 'create', merged, before);
+  });
+
+  it('an apply that finishes a stopped rollback: the same', async () => {
+    const plan = await make('create');
+    const before = text(MANIFEST_PATH)!;
+    await killedBefore(plan, JOURNAL_PATH);
+    const { stopped } = await stopAt(scope(), { n: 1, after: false }, () => rollbackPending(f.root, f.env), opens(plan, KIT));
+    expect(stopped).toBe(true);
+    expect((await loadJournal(f.root)).pending).toMatchObject({ rollingBack: true });
+    await keepsAndNames(plan, 'create', merge(), before, () => applyPlan(f.root, applyOpts(f, plan)));
+  });
+
+  it("no record of this user's, taken over with --adopt: the same", async () => {
+    const plan = await make('create');
+    const before = text(MANIFEST_PATH)!;
+    await killedBefore(plan, JOURNAL_PATH);
+    const merged = merge();
+    rmSync(pendingRecordPath(f.env));
+    await keepsAndNames(plan, 'create', merged, before, () => adoptPending(f.root, f.env));
   });
 });
 
@@ -381,58 +557,83 @@ describe.skipIf(process.platform === 'win32')('at every disk call of an apply', 
     f = await makeFixture();
     return make('create', install);
   };
-  /** A counting run: how many calls the apply makes, and which of them are the commit's on the manifest and the journal. */
-  const counted = async () => {
+  interface Counted {
+    ops: number;
+    commits: Set<number>; // the commit's own calls on the manifest and the journal
+    begun: number; // the rename that makes the transaction pending
+    save: number; // the rename of the manifest's save
+    journaled: number; // the rename that ends the transaction
+    command: [number, number]; // the last read of the manifest before the command, and the first after it
+  }
+  /** A counting run, with nothing merged: how many calls the apply makes, and which are which. */
+  const counted = async (): Promise<Counted> => {
     const plan = await make('create', install);
     const names = [MANIFEST_PATH, JOURNAL_PATH].flatMap((p) => [path.basename(p), tempNameFor(plan.digest, 'file', p)]);
-    const calls: { op: string; name: string }[] = [];
-    let read = 0; // the last read of the manifest before its save
-    let from = 0;
-    await stopAt(scope(), null, () => applyPlan(f.root, applyOpts(f, plan)), (op, a) => {
-      calls.push({ op, name: path.basename((op === 'open' ? a[0] : a.at(-1))!) });
-      if (from === 0 && readsManifest(op, a)) read = calls.length;
-      if (from === 0 && opens(plan, MANIFEST_PATH)(op, a)) from = read;
+    const calls: { op: string; name: string; reads: boolean }[] = [];
+    let ranAt = 0;
+    const { runner } = fakeRunner(() => ((ranAt = calls.length), 0));
+    await stopAt(scope(), null, () => applyPlan(f.root, applyOpts(f, plan, { runner })), (op, a) => {
+      const to = (op === 'open' ? a[0] : a.at(-1))!;
+      calls.push({ op, name: to.includes('staging') ? '(a staged copy)' : path.basename(to), reads: readsManifest(op, a) });
       return false;
     });
-    const to = calls.findLastIndex((c) => c.op === 'rename' && c.name === path.basename(JOURNAL_PATH)) + 1;
-    expect(from).toBeGreaterThan(20);
-    expect(to).toBeGreaterThan(from);
-    return { ops: calls.length, commits: new Set(calls.flatMap((c, i) => (i + 1 >= from && i + 1 <= to && names.includes(c.name) ? [i + 1] : []))) };
+    const nth = (of: (c: (typeof calls)[number], n: number) => boolean) => calls.flatMap((c, i) => (of(c, i + 1) ? [i + 1] : []));
+    const journals = nth((c) => c.op === 'rename' && c.name === path.basename(JOURNAL_PATH));
+    const [save] = nth((c) => c.op === 'rename' && c.name === path.basename(MANIFEST_PATH));
+    const temp = nth((c) => c.op === 'open' && c.name === tempNameFor(plan.digest, 'file', MANIFEST_PATH))[0]!;
+    const reads = nth((c) => c.reads);
+    const from = reads.findLast((n) => n < temp)!;
+    const journaled = journals.at(-1)!;
+    const found = {
+      ops: calls.length,
+      commits: new Set(nth((c, n) => n >= from && n <= journaled && names.includes(c.name))),
+      begun: journals[0]!,
+      save: save!,
+      journaled,
+      command: [reads.findLast((n) => n <= ranAt)!, reads.find((n) => n > ranAt)!] as [number, number],
+    };
+    expect(found.begun).toBeLessThan(found.command[0]);
+    expect(found.command[1]).toBeLessThan(found.save);
+    expect(found.save).toBeLessThan(found.journaled);
+    return found;
   };
 
-  it('a manifest merged right before the call, the apply going on: the merged entry is lost at no call but the renames that replace the manifest', { timeout: LIMIT }, async () => {
-    const { ops, commits } = await counted();
-    const lost: string[] = [];
+  it('a manifest merged right before the call, the apply going on: refused wherever the transaction is pending, but for the open windows', { timeout: LIMIT }, async () => {
+    const c = await counted();
     let ended = 0;
     let points = 0;
-    for (let n = 1; n <= ops; n++) {
-      if (n % STRIDE !== 0 && !commits.has(n)) continue;
+    for (let n = 1; n <= c.ops; n++) {
+      if (n % STRIDE !== 0 && !c.commits.has(n)) continue;
       points += 1;
       const p = await fresh();
+      const before = text(MANIFEST_PATH)!;
+      const point = `merged before call ${n}`;
       let calls = 0;
-      let call = '';
-      const err = await acting(() => applyPlan(f.root, applyOpts(f, p)), (op, a) => ((call = `${op} ${path.basename(a.at(-1) ?? '')}`), ++calls === n), merge);
-      if (err instanceof Error) {
+      let merged = '';
+      const err = await acting(() => applyPlan(f.root, applyOpts(f, p)), () => ++calls === n, () => void (merged = merge()));
+      // what stays open: the save's own rename; the command's window (known limit 4); the journal's own rename
+      const command = n > c.command[0] && n <= c.command[1];
+      if (n > c.begun && n < c.journaled && n !== c.save && !command) {
         ended += 1;
-        expect(await hasMerged(), `ended by call ${n}, ${call}`).toBe(true);
-        await caught(rollbackPending(f.root, f.env));
-        expect(text(KIT), `rolled back after call ${n}`).toBe('old\n');
-      } else expect(text(KIT), `applied over call ${n}`).toBe('new\n');
-      expect((await loadJournal(f.root)).pending, `call ${n}`).toBeNull();
-      if (!(await hasMerged())) lost.push(String(n));
+        expect(err, point).toBeInstanceOf(ApplyError);
+        expect(message(err), point).toContain(MANIFEST_PATH);
+        expect(text(MANIFEST_PATH), point).toBe(merged);
+        await keepsAndNames(p, 'create', merged, before);
+        continue;
+      }
+      if (n === c.save || n === c.journaled || command) expect(err, point).toMatchObject({ status: 'applied' });
+      if (n === c.save) expect(await hasMerged(), point).toBe(false);
+      else expect(await hasMerged(), point).toBe(true);
+      if (err instanceof Error) await caught(rollbackPending(f.root, f.env));
+      expect(text(KIT), point).toBe(err instanceof Error ? 'old\n' : 'new\n');
+      expect(await hasMerged(), point).toBe(n !== c.save);
+      await nothingLeft(point);
     }
-    console.info(`merged at a call: ${ops} calls (${[...commits].join(' ')} the commit's), ${points} taken, ${ended} ended the apply`);
+    console.info(`merged at a call: ${c.ops} calls (${[...c.commits].join(' ')} the commit's), ${points} taken, ${ended} refused`);
     expect(ended).toBeGreaterThan(5);
-    // the open window: the one rename of the save, after its check
-    expect(lost).toHaveLength(1);
-    const p = await fresh();
-    let calls = 0;
-    let at = '';
-    await stopAt(scope(), null, () => applyPlan(f.root, applyOpts(f, p)), (op, a) => (++calls === Number(lost[0]) && (at = `${op} ${a.at(-1)!}`), false));
-    expect(at).toBe(`rename ${path.join(realpathSync.native(f.root), '.izzy-ds', 'manifest.json')}`);
   });
 
-  it('killed before or after the call, merged, applied again, rolled back: the merged entry is there, whatever was applied', { timeout: LIMIT }, async () => {
+  it('killed before or after the call, merged, applied again, rolled back: refused while the transaction is pending, the merged entry there whatever was applied', { timeout: LIMIT }, async () => {
     const { ops, commits } = await counted();
     let refused = 0;
     let points = 0;
@@ -440,22 +641,75 @@ describe.skipIf(process.platform === 'win32')('at every disk call of an apply', 
       for (const after of [false, true]) {
         if ((2 * n + (after ? 1 : 0)) % STRIDE !== 0 && !commits.has(n)) continue;
         const p = await fresh();
+        const before = text(MANIFEST_PATH)!;
         const point = `${after ? 'after' : 'before'} call ${n}`;
         if (!(await stopAt(scope(), { n, after }, () => applyPlan(f.root, applyOpts(f, p)))).stopped) continue;
         points += 1;
-        merge();
+        const pending = (await loadJournal(f.root)).pending !== null;
+        const merged = merge();
         const again = await caught(applyPlan(f.root, applyOpts(f, p)));
         expect(await hasMerged(), `${point}, applied again`).toBe(true);
-        const said = message(await caught(rollbackPending(f.root, f.env)));
-        expect(await hasMerged(), `${point}, rolled back`).toBe(true);
-        if (message(again).includes(`${MANIFEST_PATH} changed while the apply was interrupted`)) {
+        if (pending) {
           refused += 1;
-          expect(said, point).toContain(`${MANIFEST_PATH}: changed since the apply stopped; izzy-ds kept your version`);
+          expect(again, point).toMatchObject({ name: 'PlanError', code: 'stale', message: expect.stringContaining(`${MANIFEST_PATH} changed while the apply was interrupted`) });
+          await keepsAndNames(p, 'create', merged, before);
+          continue;
         }
-        expect((await loadJournal(f.root)).pending, point).toBeNull();
+        await caught(rollbackPending(f.root, f.env));
+        expect(await hasMerged(), `${point}, rolled back`).toBe(true);
+        await nothingLeft(point);
       }
     }
     console.info(`killed at a call, merged: ${ops} calls, ${points} kill points, ${refused} refused`);
     expect(refused).toBeGreaterThan(10);
+  });
+
+  // From its first write under the lock on: a run killed while it takes over a dead run's lock leaves that for the team to
+  // delete, as its message says, whatever it was doing (kill-sweep.test.ts has the locks).
+  it.each(['before the rollback', 'after its stop'])('a rollback killed before or after the call, the manifest merged %s: a second --rollback finishes and keeps it', { timeout: LIMIT }, async (when) => {
+    const early = when === 'before the rollback';
+    const start = async () => {
+      const p = await fresh();
+      const before = text(MANIFEST_PATH)!;
+      await killedBefore(p, JOURNAL_PATH);
+      return { p, before, merged: early ? merge() : null };
+    };
+    const { p: first } = await start();
+    const temp = tempNameFor(first.digest, 'file', MANIFEST_PATH);
+    const own = new Set<number>(); // the calls on the manifest itself, taken at any stride
+    let ops = 0;
+    let from = 0; // it marks the journal as rolling back
+    await stopAt(scope(), null, () => caught(rollbackPending(f.root, f.env)), (op, a) => {
+      ops += 1;
+      if (from === 0 && opens(first, JOURNAL_PATH)(op, a)) from = ops;
+      if (readsManifest(op, a) || (a[0] ?? '').endsWith(temp)) own.add(ops);
+      return false;
+    });
+    expect(from).toBeGreaterThan(0);
+    let points = 0;
+    let named = 0;
+    for (let n = from; n <= ops; n++) {
+      for (const after of [false, true]) {
+        if ((2 * n + (after ? 1 : 0)) % STRIDE !== 0 && !own.has(n)) continue;
+        const { p, before, merged: earlier } = await start();
+        const point = `${after ? 'after' : 'before'} call ${n} of the rollback`;
+        if (!(await stopAt(scope(), { n, after }, () => caught(rollbackPending(f.root, f.env)))).stopped) continue;
+        points += 1;
+        const merged = earlier ?? merge();
+        const said = message(await caught(rollbackPending(f.root, f.env)));
+        expect(text(MANIFEST_PATH), point).toBe(merged);
+        expect(text(KIT), point).toBe('old\n');
+        await nothingLeft(point);
+        const copy = backupPath(p.digest, MANIFEST_PATH);
+        if (said.includes(copy)) {
+          named += 1;
+          expect(text(copy), point).toBe(before);
+        }
+        // merged before: named by the second one, unless the first had dropped its record, its last step, and so was over
+        if (early && !said.includes(copy)) expect(text(copy), point).toBe(before);
+      }
+    }
+    console.info(`rollback killed, merged ${when}: ${ops - from + 1} calls, ${points} kill points, ${named} named the copy`);
+    expect(named).toBeGreaterThan(3);
   });
 });

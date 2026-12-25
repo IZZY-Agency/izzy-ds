@@ -486,12 +486,18 @@ async function identityOf(abs: string, rel: string): Promise<FolderIdentity> {
   return { dev: st.dev, ino: st.ino, birth: st.birthtimeNs };
 }
 
-export async function removeFileSafe(root: string, rel: string): Promise<void> {
+/**
+ * Removes the file `rel`; a missing one is no error, a symlink is refused. `opts.beforeUnlink` is writeFileSafe's
+ * `beforeRename` for a delete: the caller's last word, after every check of the path and right before the unlink; when it
+ * throws, nothing is removed and the error is the caller's. It isn't called when there is nothing to remove.
+ */
+export async function removeFileSafe(root: string, rel: string, opts: { beforeUnlink?: () => Promise<void> } = {}): Promise<void> {
   const { dir, dest } = await locate(root, rel);
   const existing = await lstatOrNull(dest);
   if (!existing) return;
   if (existing.isSymbolicLink()) throw new UnsafePathError(rel, `${q(rel)} is a symlink; refusing to remove it`);
   await assertDirUnchanged(dir, rel);
+  await opts.beforeUnlink?.();
   try {
     await fsp.unlink(dest);
   } catch (err) {

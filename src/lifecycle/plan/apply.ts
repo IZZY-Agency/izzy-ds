@@ -1449,7 +1449,9 @@ async function assertRegularStateFile(root: string, rel: string): Promise<void> 
   const st = await lstat(abs).catch(() => null);
   if (st === null || st.isFile()) return;
   const what = st.isSymbolicLink() ? `a link to ${await realpath(abs).catch(() => 'nowhere (it dangles)')}` : 'not a regular file';
-  throw new PlanError('ownership', `${rel} is ${what}; restore it, then run ${cli()} apply --rollback`);
+  // the manifest's own bytes may be nowhere the team can find them: without the file, --rollback finishes and names the copy
+  const without = rel === MANIFEST_PATH ? "; if you can't restore it, remove it and run the same command, which names the copy from before a stopped apply" : '';
+  throw new PlanError('ownership', `${rel} is ${what}; restore it, then run ${cli()} apply --rollback${without}`);
 }
 async function assertStateFilesReal(root: string): Promise<void> {
   await assertStateFolderReal(root);
@@ -2080,9 +2082,17 @@ async function manifestIsOwn(root: string, record: PendingRecord, journal: Journ
   return (ownStates(record, MANIFEST_PATH, await evidenceOf(root, record, journal, env)) ?? [record.manifest]).includes(now);
 }
 const MANIFEST_CHANGED = `${MANIFEST_PATH} changed while izzy-ds was applying the plan, ${SOMETHING_ELSE}; izzy-ds overwrote nothing in it; once the apply is rolled back, plan again`;
-// The check right before a rename (writeFileSafe's beforeRename): the manifest still holds `digest` (null: absent).
+// The manifest as the transaction compares it: the path itself, never through a link put in its place meanwhile. A link's
+// target can hold the very bytes that are expected, and the rename would then replace the link.
+async function manifestBytes(root: string): Promise<Bytes | null> {
+  const leaf = await lstat(path.join(await resolveInside(root, '.'), ...MANIFEST_PATH.split('/'))).catch(() => null);
+  if (leaf?.isSymbolicLink()) throw new Error(`${MANIFEST_PATH} is now a link, put there by something else; izzy-ds left it as it is`);
+  return readOrNull(root, MANIFEST_PATH);
+}
+// The check right before a rename or an unlink (writeFileSafe's beforeRename, removeFileSafe's beforeUnlink): the manifest
+// still holds `digest` (null: absent).
 const manifestStill = (root: string, digest: string | null, why: string) => async (): Promise<void> => {
-  if ((await stateDigest(root, MANIFEST_PATH)) !== digest) throw new Error(why);
+  if (digestOf(await manifestBytes(root)) !== digest) throw new Error(why);
 };
 
 // Puts every touched path back as its copy holds it (a null copy: the path didn't exist, so it is removed), then the
@@ -2207,12 +2217,10 @@ async function restore(root: string, record: PendingRecord, copies: ReadonlyMap<
       if (leaf?.isDirectory()) throw new Error('it is now a folder');
       const current = early !== null ? early.bytes : await readOrNull(root, p);
       if (early === null && decide(p, data, current) === 'done') return;
-      // issue #223: the manifest is asked once more right before it is replaced or removed
+      // issue #223: the manifest is asked once more, inside the write or the delete, right before it is replaced or removed
       const still = p === MANIFEST_PATH ? manifestStill(root, digestOf(current), MANIFEST_MOVED) : undefined;
-      if (data === null) {
-        await still?.();
-        await removeFileSafe(root, p);
-      } else {
+      if (data === null) await removeFileSafe(root, p, still === undefined ? {} : { beforeUnlink: still });
+      else {
         // round 15, row 5: with its mode when the apply began, whatever the umask (a file the apply deleted is made again)
         const bits = process.platform === 'win32' || record.modes === undefined || !Object.hasOwn(record.modes, p) ? undefined : record.modes[p];
         await writeFileSafe(root, p, data, { temp: tempNameFor(record.id, 'file', p), ...(bits === undefined ? {} : { mode: bits }), ...(still === undefined ? {} : { beforeRename: still }) });
@@ -2335,6 +2343,10 @@ const sentence = (s: string) => `${s[0]!.toUpperCase()}${s.slice(1)}`;
 const keptLine = (k: Kept): string => {
   const copy = k.copy !== null ? `. The version from before the apply is ${k.copy}` : k.note !== undefined ? `. ${sentence(k.note)}` : '';
   if (k.why === null) {
+    // the apply may have stopped before it saved a manifest of its own, so the one there is never called its creation
+    if (k.path === MANIFEST_PATH && k.copy === null && k.note === undefined) {
+      return `${k.path}: changed since the apply stopped; izzy-ds kept your version (there was no manifest when the apply began, so there is no copy from before it)`;
+    }
     return k.copy === null && k.note === undefined
       ? `${k.path}: changed since the apply stopped; izzy-ds kept your version (the apply had created it)`
       : `${k.path}: changed since the apply stopped; izzy-ds kept your version${copy}`;
@@ -2535,9 +2547,26 @@ async function provesRemoval(
   const expected = rel === MANIFEST_PATH ? record.removing.manifest : record.removing.journal;
   return now === null || now === expected ? record : null;
 }
+// The journal proves the remove, and the manifest changed since its commit (a merge, a checkout): the one way out, which
+// loses nothing but what the remove takes anyway, and names the copy from before it while there is one.
+async function removeManifestChanged(root: string, id: string): Promise<PlanError> {
+  const realRoot = await realpath(root).catch(() => path.resolve(root));
+  const copy = manifestCopy(id);
+  const there = (await lstat(path.join(realRoot, ...copy.split('/'))).catch(() => null))?.isFile() === true;
+  return new PlanError(
+    'pending',
+    `the remove ${id} was applied, but ${MANIFEST_PATH} changed since, ${SOMETHING_ELSE}, so izzy-ds deleted neither it nor ${JOURNAL_PATH}. ` +
+      `A remove deletes this file as its last step, so to finish, save what you need from it, delete ${shellWord(path.join(realRoot, ...MANIFEST_PATH.split('/')))} and run ${cli()} apply --rollback` +
+      (there ? `; the version from before the remove is ${copy} until then` : ''),
+  );
+}
 async function finishRemove(root: string, entry: JournalEntry, env: NodeJS.ProcessEnv, claimed: PendingRecord | null, stopped = true): Promise<void> {
+  // both state files before anything is swept (issue #223): a refusal leaves the staged copies
+  const manifestChanged = async () => (await provesRemoval(root, entry, env, MANIFEST_PATH)) === null && (await provesRemoval(root, entry, env, JOURNAL_PATH)) !== null;
   if ((await provesRemoval(root, entry, env, JOURNAL_PATH)) === null) throw await removeUnproven(root, entry.id);
+  if (await manifestChanged()) throw await removeManifestChanged(root, entry.id);
   await cleanUpApplied(root, entry.id, env, claimed?.id === entry.id ? claimed : null, true);
+  if (await manifestChanged()) throw await removeManifestChanged(root, entry.id);
   if ((await provesRemoval(root, entry, env, MANIFEST_PATH)) === null) throw await removeUnproven(root, entry.id);
   await removeFileSafe(root, MANIFEST_PATH);
   if ((await provesRemoval(root, entry, env, JOURNAL_PATH)) === null) throw await removeUnproven(root, entry.id);
@@ -3908,7 +3937,7 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
   if (record !== null) {
     await resumeManifest(root, record);
     // issue #223: a manifest something else changed since is refused before any step or save, never taken in
-    if (!(await manifestIsOwn(root, record, journal, env, await stateDigest(root, MANIFEST_PATH)))) {
+    if (!(await manifestIsOwn(root, record, journal, env, digestOf(await manifestBytes(root))))) {
       throw new PlanError(
         'stale',
         `${MANIFEST_PATH} changed while the apply was interrupted, ${SOMETHING_ELSE}; izzy-ds overwrote nothing in it; run ${cli()} apply --rollback, which keeps it as it is, then plan again`,
@@ -4016,7 +4045,7 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
     await assertReadsHold(root, plan);
     // what an impeccable install step left on disk is read now, after every step ran, so the record exists only when the run succeeded
     // issue #223: read once, and only a manifest this transaction left is built on
-    const held = await readOrNull(root, MANIFEST_PATH);
+    const held = await manifestBytes(root);
     if (!(await manifestIsOwn(root, record, journal, env, digestOf(held)))) throw new Error(MANIFEST_CHANGED);
     const before = parseManifest(held === null ? null : text(held));
     // issue #207: again right before the manifest is saved, on a resumed apply too, whose record step is done already

@@ -300,6 +300,19 @@ describe('writeFileSafe', () => {
     expect(tmpFiles(root)).toEqual([]);
   });
 
+  it('removeFileSafe: beforeUnlink runs while the file is there; when it throws, the file stays; with no file it is not asked', async () => {
+    fs.writeFileSync(path.join(root, 'f.txt'), 'old');
+    const refusal = new Error('changed since it was read (test input)');
+    await expect(removeFileSafe(root, 'f.txt', { beforeUnlink: () => Promise.reject(refusal) })).rejects.toBe(refusal);
+    expect(read(root, 'f.txt')).toBe('old');
+    const seen: string[] = [];
+    const beforeUnlink = async () => void seen.push(read(root, 'f.txt'));
+    await removeFileSafe(root, 'f.txt', { beforeUnlink });
+    await removeFileSafe(root, 'f.txt', { beforeUnlink });
+    expect(seen).toEqual(['old']);
+    expect(fs.existsSync(path.join(root, 'f.txt'))).toBe(false);
+  });
+
   it('write cleans up its temp file when the rename fails', async () => {
     fs.mkdirSync(path.join(root, 't'));
     await expect(writeFileSafe(root, 't', 'x')).rejects.toThrow();
