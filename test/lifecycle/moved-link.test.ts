@@ -10,7 +10,7 @@ import { ApplyError, applyPlan, rollbackPending, tempNameFor } from '../../src/l
 import { CODEOWNERS_MARKER } from '../../src/lifecycle/codeowners.js';
 import { upsertBlock } from '../../src/lifecycle/plan/blocks.js';
 import { recordPlan } from '../../src/lifecycle/plan/consent.js';
-import { loadJournal } from '../../src/lifecycle/plan/journal.js';
+import { JOURNAL_PATH, loadJournal } from '../../src/lifecycle/plan/journal.js';
 import { loadManifest, saveManifest } from '../../src/lifecycle/plan/manifest.js';
 import { backupPath } from '../../src/lifecycle/plan/paths.js';
 import { planDigest, planShapeProblem, writePlan } from '../../src/lifecycle/plan/plan-file.js';
@@ -254,6 +254,38 @@ describe.each(CASES)('$name through a link that is moved', ({ link, file, before
     expect(before2).toMatchObject({ name: 'PlanError', code: 'stale' });
     namesBoth(before2);
     expect([read(c), read(b)]).toEqual([before, before]);
+  });
+
+  it('while a command of the apply runs, after the write: refused before the manifest is saved', async () => {
+    const install: ApplyStep = { kind: 'run', command: ['npm', 'install'], description: 'install' };
+    const q = await planned(f, draft('update', [step, install], { packageManager: 'npm' }));
+    let saved = false; // `today` is asked for the journal entry, after the manifest is saved
+    const today = () => ((saved = true), TODAY);
+    const e = await caught(applyPlan(f.root, applyOpts(f, q, { today, runner: fakeRunner(() => (move(), 0)).runner })));
+    expect(e).toBeInstanceOf(ApplyError);
+    namesBoth(e);
+    expect(saved).toBe(false);
+    expect(read(b)).toBe(before);
+  });
+
+  it('after the write of a stopped apply, with the first folder renamed: the rollback says its file was left, and finishes', async () => {
+    await stopped({ after: true });
+    renameSync(at('tools/copy-a'), at('tools/copy-c'));
+    move();
+    namesBoth(await caught(rollbackPending(f.root, f.env)));
+    expect([read(`tools/copy-c/${file}`), read(b)]).toEqual([after, before]);
+    expect((await loadJournal(f.root)).pending).toBeNull();
+  });
+
+  it('before the step of a stopped apply began, with the first folder renamed: the rollback has nothing to say', async () => {
+    // right after the transaction began: the checkpoint names a step before its write, so a later stop can't show it never wrote
+    const r = await stopAt(scope(), { n: 1, after: true }, () => applyPlan(f.root, applyOpts(f, p)), (op, args) => op === 'rename' && args.at(-1)!.endsWith(path.basename(JOURNAL_PATH)));
+    expect(r.stopped).toBe(true);
+    renameSync(at('tools/copy-a'), at('tools/copy-c'));
+    move();
+    await rollbackPending(f.root, f.env);
+    expect([read(`tools/copy-c/${file}`), read(b)]).toEqual([before, before]);
+    expect((await loadJournal(f.root)).pending).toBeNull();
   });
 
   // the hook of stopAt sees every disk call: here it only moves the link at one of them, and stops nothing

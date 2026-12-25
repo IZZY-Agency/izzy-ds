@@ -5,8 +5,9 @@
 // recorded done in the journal's `pending`, a failure restores the copies, and a run killed half-way is resumed (or
 // rolled back) by the next `izzy-ds apply` (or `--rollback`).
 //
-// After a stop, `izzy-ds apply --rollback` always finishes in one run (round 10, row 1): what it can't safely undo is kept,
-// listed with its reason and its copy from before the apply, and never touched. Round 11: a resume needs every staged
+// After a stop, `izzy-ds apply --rollback` finishes in one run (round 10, row 1): what it can't safely undo is kept,
+// listed with its reason and its copy from before the apply, and never touched. The one exception (issue #224): a file the
+// apply changed through a linked folder that leads elsewhere now, which waits for the team (leftBehind, waysBack). Round 11: a resume needs every staged
 // copy (resumeCopies); a rollback records its kept list per user before it clears the journal, and a stop anywhere in its
 // clean-up is finished by the next --rollback (finishCleanUp); and before any write, everything a run will write to or
 // remove must be the user's own (assertOwnState). Round 12: a rollback never refuses over a copy (rollbackCopies); a
@@ -2068,13 +2069,18 @@ async function evidenceOf(root: string, record: PendingRecord, journal: Journal 
 
 // Issue #224: `p` ran through a linked folder when the apply began and leads elsewhere now, and the file in the first place
 // doesn't hold `want`, what it held then: that place, where the path leads now and the digest found. Null when there is
-// nothing to say: the path leads where it led, had no link, the first folder is gone or another one, or its file is as it was.
-async function leftBehind(root: string, record: PendingRecord, p: string, want: string | null | undefined): Promise<{ was: string; now: string; digest: string | null } | null> {
+// nothing to say: the path leads where it led, had no link, or its file is as it was. `gone`: the first folder is no longer
+// there, or is another one, so what the apply left in it can't be found.
+async function leftBehind(root: string, record: PendingRecord, p: string, want: string | null | undefined): Promise<{ was: string; now: string; digest: string | null; gone: boolean } | null> {
   const began = record.real !== undefined && Object.hasOwn(record.real, p) ? record.real[p]! : undefined;
   if (began === undefined || want === undefined) return null;
   const slash = p.lastIndexOf('/');
   const leaf = p.slice(slash + 1);
-  if (fold(began.dir) === fold(slash === -1 ? '.' : p.slice(0, slash))) return null;
+  const folder = slash === -1 ? '.' : p.slice(0, slash);
+  if (fold(began.dir) === fold(folder)) return null;
+  // the folder that stood there when the apply began: the ones the plan makes are below it, and may not be made yet
+  const made = folder.split('/').filter((_, i, all) => madeByPlan(record, all.slice(0, i + 1).join('/'))).length;
+  const stood = began.dir.split('/').slice(0, made === 0 ? undefined : -made).join('/') || '.';
   const inDir = (dir: string) => (dir === '.' ? leaf : `${dir}/${leaf}`);
   try {
     const now = await placeOf(root, p).catch((e: unknown) => {
@@ -2083,10 +2089,10 @@ async function leftBehind(root: string, record: PendingRecord, p: string, want: 
     });
     if (now?.dir === began.dir) return null;
     const was = inDir(began.dir);
-    const first = await placeOf(root, was);
-    if (first.dir !== began.dir || first.dev === null || (began.dev !== null && (first.dev !== began.dev || first.ino !== began.ino))) return null;
-    const digest = digestOf(await readOrNull(root, was));
-    return digest === want ? null : { was, now: now === null ? 'a place outside the repository' : inDir(now.dir), digest };
+    const first = await placeOf(root, stood === '.' ? leaf : `${stood}/${leaf}`);
+    const gone = first.dir !== stood || first.dev === null || (began.dev !== null && (first.dev !== began.dev || first.ino !== began.ino));
+    const digest = gone ? null : digestOf(await readOrNull(root, was));
+    return !gone && digest === want ? null : { was, now: now === null ? 'a place outside the repository' : inDir(now.dir), digest, gone };
   } catch {
     return null; // it can't be read: decided from the path, as before
   }
@@ -2168,13 +2174,18 @@ async function restore(root: string, record: PendingRecord, copies: ReadonlyMap<
     // issue #224: before the path is read, which would tell of another copy
     const want = 'missing' in c ? before : digestOf(c.bytes);
     const behind = await leftBehind(root, record, p, want);
-    if (behind !== null) {
-      const states = ownStates(record, p, ev);
+    const states = ownStates(record, p, ev);
+    // a first folder that is gone matters only when the apply changed the file in it
+    if (behind !== null && !(behind.gone && states?.every((d) => d === want))) {
       const team = states !== undefined && ![...states, ...unverifiedStates(record, p, ev)].includes(behind.digest);
       const copy = 'missing' in c ? null : copyOf(p, c.bytes);
       const where = `it now resolves to ${behind.now}, not to ${behind.was}, where it was when the apply began`;
       // the team's own change in the first place is left as any other is
-      if (team && afterStop) kept.push({ path: p, why: `${where}, and ${behind.was} was changed since`, copy });
+      if (behind.gone) {
+        const why = `${where}, and that folder is gone or is another one now, so izzy-ds can't undo what it may have changed there`;
+        if (afterStop) kept.push({ path: p, why, copy });
+        else left.push(`${p}: ${why}`);
+      } else if (team && afterStop) kept.push({ path: p, why: `${where}, and ${behind.was} was changed since`, copy });
       else left.push(`${p}: ${where}, and izzy-ds changes neither. Either ${waysBack(p, behind.was, want === null, copy)}`);
       return;
     }
@@ -2582,7 +2593,7 @@ async function removalLeft(root: string, record: PendingRecord | null): Promise<
 }
 
 // The in-process rollback's report of what it couldn't put back. Its way out is `izzy-ds apply --rollback`, which after a
-// stop always finishes, keeping and listing what it can't safely undo (round 10, row 1).
+// stop finishes, keeping and listing what it can't safely undo (round 10, row 1), or names what it waits for (issue #224).
 const leftMessage = (outcome: Restored): string =>
   `${outcome.restored.length === 0 ? 'it restored nothing' : `it restored ${outcome.restored.join(', ')}`} but couldn't restore ${outcome.left.join('; ')}; run ${cli()} apply --rollback`;
 
@@ -4020,7 +4031,6 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
         ctx.links = await readAgentLinks(root, { packageDir: plan.packageDir }); // a command may have made a link
       } else {
         const e = expected[i]!;
-        await assertInPlace(root, step, e.path); // before the read: another copy may hold the step's result already
         const now = digestOf(await readOrNull(root, placeIn(step, e.path)));
         if (now !== digestOf(e.after)) {
           // a file step whose target already holds its result is done (a run killed before its journal save)

@@ -168,6 +168,16 @@ describe.skipIf(process.platform === 'win32')('row 1: after a stop, --rollback f
         const r = await outcome(applyPlan(f.root, applyOpts(f, plan, { consented: true })));
         const gone = action === 'renamed' || action === 'removed' || (action === 'case-renamed' && !fx.folds);
         // with n = 2, new.md is already where its path leads (through the case fold, the link or the copy): nothing to write
+        // issue #224: a link where the plan saw a plain folder leads to another place than the plan was made for, whatever is
+        // there: the resume is stale before any step, and --rollback finishes
+        if (action === 'linked') {
+          expect(r).toMatchObject({ name: 'PlanError', code: 'stale' });
+          expect(message(r)).toBe(`${D}/old.md leads to .claude/skills/real/old.md now, through a linked folder the plan doesn't name; run ${cliAt(f.root)} apply --rollback, then plan again`);
+          expect(message(await outcome(rollbackPending(f.root, f.env)))).toBe(p2Rollback(plan, action, n, fx));
+          expect(await pending()).toBeNull();
+          checkTeam(action, n, fx);
+          return;
+        }
         const refuses = gone || (n === 1 && !(action === 'remade' && fx.reused));
         if (!refuses) {
           expect(r).toMatchObject({ status: 'applied' });
@@ -176,17 +186,12 @@ describe.skipIf(process.platform === 'win32')('row 1: after a stop, --rollback f
           return;
         }
         const rest = 'the rollback is not finished: it restored nothing but couldn\'t restore';
-        const target = action === 'linked' ? realpathSync.native(at('.claude/skills/real')) : '';
         const expected = gone
           ? `step 2 failed: its folder ${D} is gone; izzy-ds writes nothing into it; ${rest} ${D}/old.md: its folder ${D} is gone; run ${cliAt(f.root)} apply --rollback`
           : action === 'case-renamed'
             ? `step 2 failed: its folder ${D} isn't the one that was there when the apply began; izzy-ds writes nothing into it; ${rest} ${D}/old.md: ` +
               `it now resolves to .claude/skills/IZZY-DS/old.md, not to the folder it was in when the apply began; run ${cliAt(f.root)} apply --rollback`
-            : action === 'linked'
-              ? `step 2 failed: update may not create ${D}/new.md: a symlinked folder leads this kit file elsewhere; izzy-ds writes kit files only where no link ` +
-                `redirects them (rule kit-through-link); ${rest} ${D}/old.md: it now resolves to .claude/skills/real/old.md, not to the folder it was in when the ` +
-                `apply began (through the symlink ${D}, which leads to ${target}); run ${cliAt(f.root)} apply --rollback`
-              : `step 2 failed: its folder ${D} isn't the one that was there when the apply began; izzy-ds writes nothing into it; ${rest} ${D}/old.md: its folder ${D} ` +
+            : `step 2 failed: its folder ${D} isn't the one that was there when the apply began; izzy-ds writes nothing into it; ${rest} ${D}/old.md: its folder ${D} ` +
                 `isn't the one that was there when the apply began; run ${cliAt(f.root)} apply --rollback`;
         expect(message(r)).toBe(expected);
         // the way out it names
