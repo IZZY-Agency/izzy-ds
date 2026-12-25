@@ -151,6 +151,9 @@ internal class Scopes(private val file: KtFile) {
     private fun memberOwner(declaration: KtNamedDeclaration): KtClassOrObject? =
         if (declaration is KtParameter) constructedBy(declaration) else (declaration.parent as? KtClassBody)?.parent as? KtClassOrObject
 
+    /** The names of the file's declarations. */
+    val names: Set<String> get() = byName.keys
+
     /** Every declaration of [name] that [at] sees and [accepts] takes, the innermost first and the top level last. */
     fun around(name: String, at: PsiElement, accepts: (KtNamedDeclaration) -> Boolean): List<KtNamedDeclaration> =
         holding(scopesNamed(name), at).map { it.declaration }.filter(accepts).toList() + topLevel(name).filter(accepts)
@@ -412,6 +415,20 @@ internal fun simpleTypeName(reference: KtTypeReference?): String? {
     var element = reference?.typeElement
     while (element is KtNullableType) element = element.innerType
     return (element as? KtUserType)?.referencedName
+}
+
+/** The dotted name of a type as written, without `?` and type arguments; null for a function type. */
+internal fun dottedTypeName(reference: KtTypeReference?): String? {
+    var element = reference?.typeElement
+    while (element is KtNullableType) element = element.innerType
+    val segments = ArrayList<String>()
+    var type = element as? KtUserType ?: return null
+    while (true) {
+        segments.add(type.referencedName ?: return null)
+        type = type.qualifier ?: break
+    }
+    segments.reverse()
+    return segments.joinToString(".")
 }
 
 /** The function type [reference] writes, without `?`; null for any other type. */

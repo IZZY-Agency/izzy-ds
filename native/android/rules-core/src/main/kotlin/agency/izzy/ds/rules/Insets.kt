@@ -107,7 +107,7 @@ internal class Insets(private val names: Names) {
         val written = declaredType((read as? KtQualifiedExpression)?.receiverExpression)
         val type = resolvedType(written) ?: return false
         // A class of the file, nested ones too, can be what the name means.
-        val rivals = names.types(typeName(written)!!.substringBefore('.'), written!!) + names.types(COMPAT_INSETS.second, written)
+        val rivals = names.types(dottedTypeName(written)!!.substringBefore('.'), written!!) + names.types(COMPAT_INSETS.second, written)
         if (rivals.any { it is KtClassOrObject }) return false
         return isMemberCall(call) && names.isImported(type, type.contains('.'), COMPAT_INSETS.first, COMPAT_INSETS.second)
     }
@@ -369,13 +369,13 @@ internal class Insets(private val names: Names) {
     /** The type [reference] names, as the imports resolve it, through same-file aliases and type parameters' bounds. */
     private fun resolvedType(reference: KtTypeReference?): String? {
         var at = reference ?: return null
-        var written = typeName(reference) ?: return null
+        var written = dottedTypeName(reference) ?: return null
         val seen = HashSet<KtNamedDeclaration>()
         while (true) {
             val declared = names.types(written, at).firstOrNull { it !is KtClassOrObject }?.takeIf(seen::add) ?: break
             val next = if (declared is KtTypeParameter) declared.extendsBound ?: return ANY_TYPES.first()
             else (declared as KtTypeAlias).getTypeReference()
-            written = typeName(next) ?: return null
+            written = dottedTypeName(next) ?: return null
             at = next!!
         }
         val root = written.substringBefore('.')
@@ -501,7 +501,7 @@ internal class Insets(private val names: Names) {
         val seen = HashSet<KtNamedDeclaration>()
         while (pending.isNotEmpty()) {
             val reference = pending.removeAt(pending.lastIndex)
-            val written = typeName(reference) ?: continue
+            val written = dottedTypeName(reference) ?: continue
             val root = names.types(written.substringBefore('.'), reference!!)
             val declared = if ('.' !in written || root.isEmpty()) root
             else names.scopes.members(written.substringAfterLast('.')).filter(Scopes::isType)
@@ -534,20 +534,6 @@ internal class Insets(private val names: Names) {
         val reads = if (kind == Kind.PADDING) PADDING_READS.keys else PIXEL_READS.keys
         return owner.superTypeListEntries.any { it is KtDelegatedSuperTypeEntry } ||
             owner.declarations.any { it is KtNamedFunction && it.name in reads }
-    }
-
-    /** The dotted name of a type as written, without `?` and type arguments; null for a function type. */
-    private fun typeName(reference: KtTypeReference?): String? {
-        var element = reference?.typeElement
-        while (element is KtNullableType) element = element.innerType
-        val segments = ArrayList<String>()
-        var type = element as? KtUserType ?: return null
-        while (true) {
-            segments.add(type.referencedName ?: return null)
-            type = type.qualifier ?: break
-        }
-        segments.reverse()
-        return segments.joinToString(".")
     }
 
     /** The call [value] is or ends in, through `.` and `?.`. */

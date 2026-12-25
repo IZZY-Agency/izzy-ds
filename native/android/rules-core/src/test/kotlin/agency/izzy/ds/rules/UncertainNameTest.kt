@@ -116,7 +116,32 @@ class UncertainNameTest {
         "$SEMANTICS\nclass Panel { fun draw(n: Item?) = Modifier.semantics { n?.also { paneTitle = \"Hello\" } } }" to listOf("text \"Hello\""),
     )
 
+    @Test
+    fun `an alias of the file is the class it names`() = assertEach(
+        "typealias Stroke = androidx.compose.ui.graphics.drawscope.Stroke\nfun demo() = Stroke(width = 2f)" to listOf("raw 2f"),
+        "import androidx.compose.ui.graphics.drawscope.Stroke as DrawStroke\ntypealias Line = DrawStroke\ntypealias Stroke = Line\nfun demo() = Stroke(width = 2f)" to
+            listOf("raw 2f"),
+        "typealias Color = androidx.compose.ui.graphics.Color\nfun demo() = Color.Red" to listOf("raw Color.Red"),
+        "typealias Color = androidx.compose.ui.graphics.Color\nfun demo() = Color(0xFF112233)" to listOf("raw Color(0xFF112233)"),
+        "typealias Modifier = androidx.compose.ui.Modifier\nfun demo() = Modifier.padding(brandGap())" to listOf("token brandGap()"),
+        // An alias of another class, of the file or not, and one that names itself.
+        "typealias Stroke = com.example.pdf.Stroke\nfun demo() = Stroke(width = 2f)" to emptyList(),
+        "typealias Color = com.example.pdf.Color\nfun demo() { Color.Red\nColor(0xFF112233) }" to emptyList(),
+        "typealias Modifier = com.example.pdf.Modifier\nfun demo() = Modifier.padding(brandGap())" to emptyList(),
+        "class Line(val width: Float)\ntypealias Stroke = Line\nfun demo() = Stroke(width = 2f)" to emptyList(),
+        "typealias Stroke = Line\ntypealias Line = Stroke\nfun demo() = Stroke(width = 2f)" to emptyList(),
+    )
+
+    @Test
+    fun `a call on this is the class's own member, outside every lambda`() = assertEach(
+        "$TWEEN\nclass Motion { fun tween(durationMillis: Int) = durationMillis\nfun demo() = this.tween(120) }" to emptyList(),
+        "$TWEEN\nclass Motion { fun tween(durationMillis: Int) = durationMillis\nfun demo() = tween(120) }" to emptyList(),
+        "$TWEEN\nclass Motion { fun tween(name: String) = name\nfun demo() = this.tween(120) }" to listOf("raw 120"),
+        "$TWEEN\nclass Motion { fun tween(durationMillis: Int) = durationMillis }\nclass Other { fun demo() = this.tween(120) }" to listOf("raw 120"),
+    )
+
     private companion object {
+        const val TWEEN = "import androidx.compose.animation.core.tween"
         const val SEMANTICS = "import androidx.compose.ui.semantics.paneTitle\nimport androidx.compose.ui.semantics.semantics"
         const val REMEMBER = "import androidx.compose.runtime.remember"
         const val WRITER = "$TEXT\nopen class Writer { fun Text(text: String) = Unit }"

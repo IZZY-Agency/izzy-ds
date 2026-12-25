@@ -435,10 +435,11 @@ internal fun qualifiedName(expression: KtExpression?): String? {
  * null for anything else, such as `other.Color`, or a `Color` that the file declares.
  */
 internal fun valueOwner(receiver: KtExpression?, names: Names): String? {
-    val name = qualifiedName(receiver)?.removeSuffix(".$COMPANION") ?: return null
+    val aliased = names.unaliased(receiver)
+    val name = (aliased ?: qualifiedName(receiver))?.removeSuffix(".$COMPANION") ?: return null
     val owner = name.substringAfterLast('.')
     if (owner !in NAMED_VALUE_OWNERS) return null
-    if (name == owner && names.isOwn(receiver)) return null
+    if (aliased == null && name == owner && names.isOwn(receiver)) return null
     return owner.takeIf { name == owner || VALUE_OWNER_PACKAGES[owner].orEmpty().any { name == "$it.$owner" } }
 }
 

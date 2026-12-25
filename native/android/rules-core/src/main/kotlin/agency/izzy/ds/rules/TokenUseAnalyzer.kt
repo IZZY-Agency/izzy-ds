@@ -316,7 +316,7 @@ private class TokenJudge(private val file: KtFile, settings: TokenSettings) {
             if (root.getLabelName() != null) return false
             if (names.isInExtension(root)) return true
             val found = names.declaredMember(segments.first(), root)
-            return if (found.isEmpty()) isAllowedDotted(segments.first()) else found.all { lookup(declarationKey(it)) }
+            return if (found.isEmpty()) isAllowedDotted(segments.first()) else areAllowed(found, segments.first(), lookup)
         }
         val name = (root as KtNameReferenceExpression).getReferencedName()
         val found = names.declared(name, root)
@@ -326,7 +326,7 @@ private class TokenJudge(private val file: KtFile, settings: TokenSettings) {
                 val members = names.memberRead(found, segments)
                 if (members != null) return members.all { lookup(declarationKey(it)) }
             }
-            return found.all { lookup(declarationKey(it)) }
+            return areAllowed(found, name, lookup)
         }
         if (name == IMPLICIT_LAMBDA_PARAMETER && imports[name] == null) return true
         if (segments.size + 1 > MAX_NAME_SEGMENTS) return false
@@ -487,7 +487,7 @@ private class TokenJudge(private val file: KtFile, settings: TokenSettings) {
     private fun isAllowedName(read: KtNameReferenceExpression, lookup: (String) -> Boolean): Boolean {
         val name = read.getReferencedName()
         val found = names.declared(name, read)
-        if (found.isNotEmpty()) return found.all { lookup(declarationKey(it)) }
+        if (found.isNotEmpty()) return areAllowed(found, name, lookup)
         return name == IMPLICIT_LAMBDA_PARAMETER || isAllowedDotted(name)
     }
 
@@ -573,9 +573,9 @@ private class TokenJudge(private val file: KtFile, settings: TokenSettings) {
             result = when {
                 known != null -> known
                 current == null -> false
-                current is KtNameReferenceExpression -> current.getReferencedName().let {
-                    it == MODIFIER_PARAMETER || (!names.isOwn(current) &&
-                        namesPath(it, COMPOSE_MODIFIER.first, COMPOSE_MODIFIER.second))
+                current is KtNameReferenceExpression -> names.unaliased(current).let { aliased ->
+                    current.getReferencedName() == MODIFIER_PARAMETER || ((aliased != null || !names.isOwn(current)) &&
+                        namesPath(aliased ?: current.getReferencedName(), COMPOSE_MODIFIER.first, COMPOSE_MODIFIER.second))
                 }
                 qualifiedName(current)?.let { namesPath(it, COMPOSE_MODIFIER.first, COMPOSE_MODIFIER.second) } == true -> true
                 current is KtQualifiedExpression -> {
@@ -623,6 +623,10 @@ private class TokenJudge(private val file: KtFile, settings: TokenSettings) {
             if (delegates.isEmpty()) continue
             assume(delegateKey(declaration as KtClassOrObject)) { lookup -> delegates.all { it != null && isAllowed(it, lookup) } }
         }
+        for (name in names.scopes.names) {
+            val every = names.memberValues(name)
+            if (every.size > 1) assume(everyKey(name)) { lookup -> every.all { lookup(declarationKey(it)) } }
+        }
         while (values.isNotEmpty()) {
             val value = values.removeFirst()
             val key = valueKey(value)
@@ -641,6 +645,13 @@ private class TokenJudge(private val file: KtFile, settings: TokenSettings) {
         }
         return proven
     }
+
+    /** True when each of [found], what [name] can read, is allowed; every property of the name in the file is one proof. */
+    private fun areAllowed(found: List<KtNamedDeclaration>, name: String, lookup: (String) -> Boolean): Boolean =
+        if (found.size > 1 && found === names.memberValues(name)) lookup(everyKey(name)) else found.all { lookup(declarationKey(it)) }
+
+    /** The proof key of every property named [name] together. */
+    private fun everyKey(name: String): String = "\u0004$name"
 
     /** The proof key of one declaration of the file. */
     private fun declarationKey(declaration: KtNamedDeclaration): String =
