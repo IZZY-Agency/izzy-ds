@@ -1,7 +1,7 @@
 // The Android install steps (Plan 6 Task 11): what is refused first, then the plan on the fixture app, its edits of the
 // project's Gradle files, and that a second run changes nothing. Every project is the fixture app edited to the shape a
 // test needs (test input); the kit is the real native/android/kit.
-import { readFileSync, renameSync, symlinkSync } from 'node:fs';
+import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { loadCompat } from '../../../src/core/compat.js';
@@ -587,5 +587,39 @@ describe('androidInstallSteps: running the steps twice changes nothing', () => {
     applyFileSteps(root, await steps(root));
     expect(read(root, APP)).toContain('id("agency.izzy.ds.android")');
     expect(read(root, SETTINGS)).toContain('includeBuild("../.izzy-ds/android")');
+  });
+});
+
+describe('a version catalog or Gradle file the install cannot read (issue #209)', () => {
+  const folder = (r: string, file: string) => { rmSync(path.join(r, file)); mkdirSync(path.join(r, file)); };
+  const locked = (r: string, file: string) => chmodSync(path.join(r, file), 0o000);
+  // the settings build `libs` from another file, so the default one is no catalog of this build
+  const replaced = (r: string) => {
+    renameSync(path.join(r, CATALOG), path.join(r, 'android/gradle/other.versions.toml'));
+    write(r, CATALOG, '');
+    edit(r, SETTINGS, (t) => `${t}\ndependencyResolutionManagement {\n    versionCatalogs {\n        create("libs") {\n            from(files("gradle/other.versions.toml"))\n        }\n    }\n}\n`);
+  };
+
+  it.skipIf(process.getuid?.() === 0).each([
+    ['the default catalog, a folder in its place', CATALOG, folder, 'is a directory'],
+    ['the default catalog, no permission to read it', CATALOG, locked, 'EACCES'],
+    ['the root build file, no permission to read it', ROOT_BUILD, locked, 'EACCES'],
+  ])('%s: a refusal that names the file, why, and what to do', async (_n, file, change, why) => {
+    const root = copyFixture();
+    if (file === ROOT_BUILD) write(root, ROOT_BUILD, '');
+    change(root, file);
+    const said = await refusal(root);
+    expect(said.startsWith(`${file} could not be read (`)).toBe(true);
+    expect(said).toContain(why);
+    expect(said).toContain(`Make ${file} a regular file you can read, and run the install again.`);
+    expect(said).not.toContain(root);
+  });
+
+  it('a folder where the default catalog would be, with a catalog of another file: nothing depends on it, and the install goes on', async () => {
+    const root = copyFixture();
+    replaced(root);
+    const before = await steps(root);
+    folder(root, CATALOG);
+    expect(await steps(root)).toEqual(before);
   });
 });

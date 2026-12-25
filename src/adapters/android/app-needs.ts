@@ -14,7 +14,7 @@ import { androidOptionsFrom } from './options.js';
 import { COMPOSE_NEED, composeNotes, type SaidBy } from './compose-min.js';
 import { accessorOf, moduleOf, parseCatalog, versionOf, type Catalog, type CatalogEntry } from './install-catalog.js';
 import { composeBoms, coordsOf } from './install-gradle.js';
-import { AndroidInstallError, ProjectFiles, refuseLinks } from './install-io.js';
+import { AndroidInstallError, ProjectFiles, refuseLinks, whyUnread } from './install-io.js';
 import { KIT_ID, KNOWN_PLUGIN, libsUnreadable, scanTokens, SETTINGS_NAMES, settingsMembership, type CatalogRef } from './install-project.js';
 import { declarationsIn, dialectOf, GradleScriptError, lexGradle, mentions, type Token } from './gradle-script.js';
 import { isRepoPath } from '../../core/safe-fs.js';
@@ -39,13 +39,6 @@ const join = (a: string, b: string) => (a === '.' || a === '' ? b : `${a}/${b}`)
 const problem = (message: string): SetupNote => ({ status: 'problem', message });
 const info = (message: string): SetupNote => ({ status: 'info', message });
 const isIdent = (t: Token | undefined, ...names: string[]): boolean => t?.kind === 'ident' && names.includes(t.text);
-
-// Why a file could not be read, with no path of this machine in it.
-function whyUnread(files: ProjectFiles, err: unknown): string {
-  if (err instanceof AndroidInstallError) return err.message.split(': ')[0]!;
-  const { code } = err as NodeJS.ErrnoException;
-  return typeof code === 'string' ? code : (err instanceof Error ? err.message : String(err)).replaceAll(`${files.root}/`, '');
-}
 
 // ---------------------------------------------------------------------------------------------------------------------
 // right-to-left

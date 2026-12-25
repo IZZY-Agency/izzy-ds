@@ -110,3 +110,10 @@ export class ProjectFiles {
     return [...this.planned.keys()].filter((p) => p.startsWith(prefix));
   }
 }
+
+/** Why a file could not be read, with no path of this machine in it. */
+export function whyUnread(files: ProjectFiles, err: unknown): string {
+  if (err instanceof AndroidInstallError) return err.message.split(': ')[0]!;
+  const { code } = err as NodeJS.ErrnoException;
+  return typeof code === 'string' ? code : (err instanceof Error ? err.message : String(err)).replaceAll(`${files.root}/`, '');
+}
