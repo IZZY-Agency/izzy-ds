@@ -426,6 +426,11 @@ describe('Material 3 (issue #161)', () => {
     ['configurations.create("ui")\nconfigurations.named("implementation") { extendsFrom(configurations.getByName("ui")) }', '"ui"(libs.androidx.compose.material3)'],
     ['configurations.create("ui")\nconfigurations["implementation"].extendsFrom(configurations["ui"])', 'add("ui", libs.androidx.compose.material3)'],
     [`${UI}val implementation by configurations.getting { extendsFrom(ui) }`],
+    ['val ui by configurations.registering\nconfigurations.implementation { extendsFrom(ui) }'],
+    ['val ui by configurations.creating { isCanBeResolved = false }\nconfigurations.implementation { extendsFrom(ui) }'],
+    ['val ui: Configuration by configurations.creating\nconfigurations.implementation { extendsFrom(ui) }'],
+    ['val ui = configurations.register("ui")\nconfigurations.implementation { extendsFrom(ui) }'],
+    ['configurations {\n    val ui = create("ui")\n    implementation { extendsFrom(ui) }\n}', '"ui"(libs.androidx.compose.material3)'],
     [`${UI}val implementation by configurations.getting\nimplementation.extendsFrom(ui)`],
     [`${UI}project.configurations.implementation { extendsFrom(configurations.named("ui").get()) }`],
   ])('%s: what is on ui is on implementation too, and there is nothing to say (issue #209)', async (extending, declaring?: string) => {
@@ -438,6 +443,8 @@ describe('Material 3 (issue #161)', () => {
     ['configurations {\n    ui\n    implementation { extendsFrom ui }\n}'],
     ['configurations { ui }\nconfigurations.implementation.extendsFrom(configurations.ui)'],
     ['configurations { ui }\nconfigurations.implementation.extendsFrom configurations.ui'],
+    ['configurations {\n    ui { canBeResolved = false }\n    implementation.extendsFrom(ui)\n}'],
+    ["def ui = configurations.create('ui')\nconfigurations.implementation.extendsFrom(ui)"],
     ["configurations { ui }\nconfigurations.named('implementation') { extendsFrom(configurations.ui) }"],
   ])('Groovy, %s: nothing to say either', async (extending) => {
     expect(await m3(onUi(extending, "ui 'androidx.compose.material3:material3:1.4.0'", GROOVY_FIXTURE))).toEqual([]);
@@ -455,15 +462,24 @@ describe('Material 3 (issue #161)', () => {
     ['a condition inside it', `${UI}configurations.implementation { if (wide) extendsFrom(ui) }`],
     ['another project', `${UI}subprojects {\n    configurations.implementation { extendsFrom(ui) }\n}`],
     ['another project by its name', `${UI}project(":other").configurations.implementation { extendsFrom(ui) }`],
+    // review 1: a variable is followed only where the file binds it to the configuration of the same name
+    ['a variable of another configuration', 'val ui = configurations.create("previewUi")\nconfigurations.create("ui")\nconfigurations.implementation { extendsFrom(ui) }', '"ui"(libs.androidx.compose.material3)'],
+    ['a dependency on such a variable', 'val ui = configurations.create("previewUi")\nconfigurations.create("ui")\nconfigurations["implementation"].extendsFrom(configurations["ui"])'],
+    ['a variable bound by something else', 'val ui = pick()\nconfigurations.implementation { extendsFrom(ui) }'],
+    ['a variable bound twice', 'var ui = configurations.create("ui")\nui = configurations.create("previewUi")\nconfigurations.implementation { extendsFrom(ui) }'],
+    ['a variable of a chained call', 'val ui = configurations.create("ui").copy()\nconfigurations.implementation { extendsFrom(ui) }'],
+    ['a variable of a function', 'fun f() {\n    val ui = configurations.create("ui")\n}\nconfigurations.implementation { extendsFrom(ui) }'],
+    ['a variable nothing binds', 'configurations.implementation { extendsFrom(ui) }'],
+    ['a receiver that is another configuration', `${UI}val implementation = configurations.create("other")\nimplementation.extendsFrom(ui)`],
     ['a list that replaces it', `${UI}configurations.implementation { extendsFrom(ui) }\nconfigurations.implementation.get().setExtendsFrom(emptySet())`],
     ['an assignment that replaces it', `${UI}configurations.implementation { extendsFrom(ui) }\nconfigurations.implementation.get().extendsFrom = emptySet()`],
-  ])('%s: still an info that says where it is', async (_n, extending) => {
-    const said = await m3(onUi(extending));
+  ] as [string, string, string?][])('%s: still an info that says where it is', async (_n, extending, declaring) => {
+    const said = await m3(onUi(extending, declaring));
     expect(said.map((n) => n.status)).toEqual(['info']);
     expect(said[0]!.message).toMatch(/it is on ui \(line \d+\)/);
   });
 
-  // `a b c` is `a(b).c` in Groovy, and Gradle's own upgrade guide (6.0) warns that this form does not do what it says
+  // `a b c` is `a(b).c` in Groovy: Gradle 9.7.1 fails the build ("Could not find method implementation()")
   it("Groovy's `implementation extendsFrom ui`, with no dot, is not followed", async () => {
     const said = await m3(onUi('configurations {\n    ui\n    implementation extendsFrom ui\n}', "ui 'androidx.compose.material3:material3:1.4.0'", GROOVY_FIXTURE));
     expect(said[0]?.message).toMatch(/it is on ui \(line \d+\)/);
