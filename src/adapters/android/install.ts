@@ -27,7 +27,7 @@ import { androidDistDir, androidOptionsFrom } from './options.js';
 import { kitFiles, renderKitCatalog } from './kit-catalog.js';
 import { AndroidInstallError, ProjectFiles, refuseLinks } from './install-io.js';
 import { lexOrRefuse, namespaceOf, planModule, planSettings, type Planned } from './install-gradle.js';
-import { buildFileIn, findRoot, kitMentionProblem, KIT_DIR_REL, KNOWN_PLUGIN, libsUnreadable, moduleCandidates, ROBORAZZI_ID, ROOT_MEANS, roborazziUnderModule, scanProject, scanTokens, SETTINGS_NAMES, settingsIn, settingsMembership, versionProblems, type Request } from './install-project.js';
+import { buildFileIn, findRoot, kitMentionProblem, KIT_DIR_REL, KNOWN_PLUGIN, libsUnreadable, moduleCandidates, ROBORAZZI_ID, ROOT_MEANS, roborazziUnderModule, scanProject, scanTokens, SETTINGS_NAMES, settingsIn, settingsMembership, VARIANT_SHAPERS, versionProblems, type Request } from './install-project.js';
 import { blocksNamed, dialectOf, lexGradle, mentions } from './gradle-script.js';
 import { XMLValidator } from 'fast-xml-parser';
 import { ANDROID_NS, lineOf, nsAttr, scopeOf, TOOLS_NS, type Scope } from './manifest-xml.js';
@@ -39,8 +39,6 @@ export { AndroidInstallError } from './install-io.js';
 
 const join = (a: string, b: string) => (a === '.' || a === '' ? b : `${a}/${b}`);
 const MODULE_PATH = /^:[A-Za-z0-9_.-]+(?::[A-Za-z0-9_.-]+)*$/;
-// what in a module's build file may change its variants: without the variant option, a refusal naming it
-const VARIANT_SHAPERS = ['productFlavors', 'flavorDimensions', 'testBuildType', 'androidComponents', 'beforeVariants', 'variantFilter'];
 const GALLERY_ACTIVITY = 'agency.izzy.ds.kit.IzzyDsGalleryActivity';
 
 // A comment or CDATA of a manifest blanked, the length kept
@@ -496,8 +494,10 @@ export async function androidInstallSteps(ctx: InstallContext, kitDir = path.joi
     typeof raw.javaHome === 'string'
       ? [`platforms.android.options.javaHome is ${JSON.stringify(raw.javaHome)} in .izzy-ds/config.json, which every machine shares: the CI runner has no JDK at that path (the workflow sets up Temurin 21), so the checks fail there. Remove javaHome from the config and set IZZY_DS_JAVA_HOME (or JAVA_HOME) to that JDK on your own machine instead.`]
       : [];
-  // what the app itself must have, never a refusal: right-to-left support and Material 3 (issues #170, #161)
-  const needsNext = (await appNeeds(files, { module, gradleRoot, moduleDir, moduleFile, moduleText, moduleTokens, variant, libs: scan.libs, libsUnread: libsUnreadable(settingsFile, settingsTokens), wired: true })).map((n) => n.message);
+  // what the app itself must have, never a refusal: right-to-left support, Material 3 and the kit's Compose (issues #170, #161, #211)
+  // read as the build file is once this plan is applied, which is when a next line is read: with the BOM the plan gives the instrumented tests
+  const after = plan.planned === null ? { moduleText, moduleTokens } : { moduleText: plan.planned.after, moduleTokens: lexGradle(plan.planned.after, dialect) };
+  const needsNext = (await appNeeds(files, { module, gradleRoot, moduleDir, moduleFile, ...after, variant, libs: scan.libs, libsUnread: libsUnreadable(settingsFile, settingsTokens), wired: true }, 'install')).map((n) => n.message);
   const next = [...needsNext, ...versions.next, ...movedNext, ...variantNext, ...plan.next, ...galleryNext, ...javaNext];
   steps.push({
     kind: 'set-platform-config',

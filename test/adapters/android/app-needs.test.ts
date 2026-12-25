@@ -16,8 +16,9 @@ const MANIFEST = 'android/app/src/main/AndroidManifest.xml';
 const DEBUG_MANIFEST = 'android/app/src/debug/AndroidManifest.xml';
 const BUILD = 'android/app/build.gradle.kts';
 const M3 = '    implementation(libs.androidx.compose.material3)\n';
-// the kit's plugin, as the install applies it: the module then compiles the generated Kotlin
-const wired = (text: string) => text.replace('plugins {\n', 'plugins {\n    id("agency.izzy.ds.android")\n');
+// the kit's plugin and the instrumented tests' BOM, as the install adds them: the module then compiles the generated Kotlin
+const wired = (text: string) =>
+  text.replace('plugins {\n', 'plugins {\n    id("agency.izzy.ds.android")\n').replace(/( +)implementation(\(platform\(.*\n)/, '$&$1androidTestImplementation$2');
 const OPTIONS = { gradleRoot: 'android', module: ':app', variant: 'debug' };
 
 const notes = (root: string, options: Record<string, unknown> = OPTIONS) => androidSetupNotes(root, androidProjectConfig(options));
@@ -379,12 +380,12 @@ describe('where the module itself cannot be read', () => {
     ['settings that move the module', (r: string) => edit(r, 'android/settings.gradle.kts', (t) => `${t}\nproject(":app").projectDir = file("elsewhere")\n`), /projectDir/],
     ['a build file izzy-ds cannot read', (r: string) => edit(r, BUILD, (t) => `${t}\n"""`), /build\.gradle\.kts/],
     ['no build file', (r: string) => rmSync(path.join(r, BUILD)), /build\.gradle/],
-  ])('%s: one info line for both, and no throw', async (_n, change, why) => {
+  ])('%s: one info line for all of them, and no throw', async (_n, change, why) => {
     const root = copyFixture();
     change(root);
     const said = await notes(root);
     expect(said.map((n) => n.status)).toEqual(['info']);
-    expect(said[0]!.message).toMatch(/^could not tell whether :app mirrors its layout right to left \(android:supportsRtl\) or has Material 3/);
+    expect(said[0]!.message).toMatch(/^could not tell whether :app mirrors its layout right to left \(android:supportsRtl\), has Material 3 .* or has the Compose the kit needs/);
     expect(said[0]!.message).toMatch(why);
   });
 
@@ -415,16 +416,19 @@ describe('a file that cannot be read costs its own note only (review)', () => {
     expect(next).toEqual(expect.arrayContaining(said.map((n) => n.message)));
   });
 
-  it.skipIf(process.getuid?.() === 0).each(unreadable)('the catalog, %s: the Material 3 note says so, and the right-to-left note is not touched', async (_n, change, why) => {
+  it.skipIf(process.getuid?.() === 0).each(unreadable)('the catalog, %s: the Material 3 and Compose notes say so, and the right-to-left note is not touched', async (_n, change, why) => {
     const root = copyFixture();
     withRtl(root);
     edit(root, BUILD, wired);
     change(root, 'android/gradle/libs.versions.toml');
     const said = await notes(root);
-    expect(said.map((n) => n.status)).toEqual(['info']);
+    expect(said.map((n) => n.status)).toEqual(['info', 'info']);
     expect(said[0]!.message).toMatch(/^could not tell whether :app has Material 3 .*android\/gradle\/libs\.versions\.toml could not be read \(/);
-    expect(said[0]!.message).toMatch(why);
-    expect(said[0]!.message).not.toContain(root);
+    expect(said[1]!.message).toMatch(/^could not tell whether :app's unit and instrumented tests have the Compose the kit needs .*android\/gradle\/libs\.versions\.toml could not be read \(/);
+    for (const { message } of said) {
+      expect(message).toMatch(why);
+      expect(message).not.toContain(root);
+    }
   });
 
   it('a hint that fails in a way nobody foresaw never costs the install its plan', async () => {

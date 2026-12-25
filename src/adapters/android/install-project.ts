@@ -21,6 +21,8 @@ const ROBORAZZI_PLUGIN_MODULE = 'io.github.takahirom.roborazzi:roborazzi-gradle-
 const AGP_MODULE = 'com.android.tools.build:gradle';
 // plugins izzy-ds knows add no flavor and keep the tests on debug; any other may (a convention plugin), and may name another manifest
 export const KNOWN_PLUGIN = /^(com\.android\.|org\.jetbrains\.kotlin\.|agency\.izzy\.ds\.android$|io\.github\.takahirom\.roborazzi$)/;
+// what in a module's build file may change its variants: without the variant option, the install refuses and names it
+export const VARIANT_SHAPERS = ['productFlavors', 'flavorDimensions', 'testBuildType', 'androidComponents', 'beforeVariants', 'variantFilter'];
 const SKIP_DIRS = new Set(['build', '.gradle', 'node_modules', '.git', '.izzy-ds', '.idea', '.kotlin', '.github']);
 const MAX_FILES = 3000;
 const SETTINGS_NAMES = ['settings.gradle.kts', 'settings.gradle'];
@@ -424,6 +426,8 @@ function atLeast(a: readonly [number, number, number, boolean] | readonly [numbe
 }
 
 export const AGP_MIN = '9.2.0';
+/** The oldest Compose the kit's test sources compile against, and the first Compose BOM that has it (compose-min.ts). */
+export const COMPOSE_MIN = { uiTest: '1.11.0', bom: '2026.04.01' } as const;
 
 /** What can reach the module's plugin classpath, for the version checks (M07): nothing else in the build is checked. */
 export interface Reach {

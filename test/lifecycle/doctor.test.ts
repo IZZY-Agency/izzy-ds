@@ -957,10 +957,11 @@ describe("an adapter's setup notes", () => {
 
   it('android: an app without supportsRtl or Material 3 gets an info for each, in the platforms area', async () => {
     const r = await setUp(android);
-    // test input: the install tests' fixture app with the kit's plugin applied, its Material 3 line removed
+    // test input: the install tests' fixture app with what the install adds (the kit's plugin, the instrumented tests' BOM), its
+    // Material 3 line removed
     fs.cpSync(path.join(import.meta.dirname, '../fixtures/android/install-app/android'), path.join(r.root, 'android'), { recursive: true });
     const build = path.join(r.root, 'android/app/build.gradle.kts');
-    fs.writeFileSync(build, fs.readFileSync(build, 'utf8').replace('plugins {\n', 'plugins {\n    id("agency.izzy.ds.android")\n').replace('    implementation(libs.androidx.compose.material3)\n', ''));
+    fs.writeFileSync(build, fs.readFileSync(build, 'utf8').replace('plugins {\n', 'plugins {\n    id("agency.izzy.ds.android")\n').replace('    implementation(libs.androidx.compose.material3)\n', '    androidTestImplementation(platform(libs.androidx.compose.bom))\n'));
     const before = digestTree(r.root);
     const items = await doctor(r, clean(r.config), {}, { adapters: [androidAdapter] });
     expect(area(items, 'platforms')).toEqual([
