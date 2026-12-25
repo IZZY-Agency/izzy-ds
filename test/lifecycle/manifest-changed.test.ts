@@ -108,6 +108,11 @@ function asOlderRecord(): void {
   }
   writeFileSync(file, JSON.stringify(records));
 }
+/** This repo's per-user record, if one is left. */
+function recordLeft(): { kept?: unknown } | undefined {
+  const file = pendingRecordPath(f.env);
+  return existsSync(file) ? Object.values((JSON.parse(readFileSync(file, 'utf8')) as { transactions: Record<string, { kept?: unknown }> }).transactions)[0] : undefined;
+}
 /** Nothing of a transaction is left: no pending, no record of this repo's, no lock, no staging folder not marked kept. */
 async function nothingLeft(point = ''): Promise<void> {
   expect((await loadJournal(f.root)).pending, point).toBeNull();
@@ -466,6 +471,28 @@ describe("a committed remove's clean-up", { timeout: SLOW }, () => {
     await gone();
   });
 
+  it.skipIf(process.platform === 'win32')('a link put there at the last look before its delete: the link stays, the copies too', async () => {
+    const committed = async () => {
+      const r = await makeRemove();
+      const journaled: Op = (op, a) => op === 'rename' && isFile(JOURNAL_PATH, a.at(-1)) && text(MANIFEST_PATH) !== r.before;
+      expect((await stopAt(scope(), { n: 1, after: true }, r.run, journaled)).stopped).toBe(true);
+      return r;
+    };
+    await committed();
+    const { count } = await looks(null, () => undefined);
+    await dropFixture(f);
+    f = await makeFixture();
+    const { before, copies } = await committed();
+    const { said } = await looks(count, () => {
+      writeFileSync(at('elsewhere.json'), text(MANIFEST_PATH)!);
+      rmSync(at(MANIFEST_PATH));
+      symlinkSync('../elsewhere.json', at(MANIFEST_PATH));
+    });
+    expect(said).toContain(`${MANIFEST_PATH} is now a link`);
+    expect(lstatSync(at(MANIFEST_PATH)).isSymbolicLink()).toBe(true);
+    expect(copies()).toEqual([before, 'old\n']);
+  });
+
   const POINTS: Record<string, Op> = {
     "the manifest's delete": (op, a) => op === 'unlink' && isFile(MANIFEST_PATH, a[0]),
     'the sweep of the copies': (op, a) => op === 'rm' && (a[0] ?? '').includes(`${path.sep}staging${path.sep}`),
@@ -810,30 +837,41 @@ describe.skipIf(process.platform === 'win32')('at every disk call of an apply', 
       return false;
     });
     expect(from).toBeGreaterThan(0);
-    let points = 0;
-    let named = 0;
+    // What a stop leaves, by this user's record: still to restore (the next --rollback decides the manifest), the restores
+    // done and their kept list recorded (it only cleans up and reports that list), or gone (the rollback was over)
+    const taken = { open: 0, marked: 0, over: 0 };
     for (let n = from; n <= ops; n++) {
       for (const after of [false, true]) {
         if ((2 * n + (after ? 1 : 0)) % STRIDE !== 0 && !own.has(n)) continue;
         const { p, before, merged: earlier } = await start();
         const point = `${after ? 'after' : 'before'} call ${n} of the rollback`;
         if (!(await stopAt(scope(), { n, after }, () => caught(rollbackPending(f.root, f.env)))).stopped) continue;
-        points += 1;
+        const record = recordLeft();
+        const state = record === undefined ? 'over' : record.kept === undefined ? 'open' : 'marked';
+        taken[state] += 1;
         const merged = earlier ?? merge();
-        const said = message(await caught(rollbackPending(f.root, f.env)));
-        expect(text(MANIFEST_PATH), point).toBe(merged);
-        expect(text(KIT), point).toBe('old\n');
-        await nothingLeft(point);
+        const result = await caught(rollbackPending(f.root, f.env));
+        const said = message(result);
+        const at = `${point} (${state})`;
+        expect(text(MANIFEST_PATH), at).toBe(merged);
+        expect(text(KIT), at).toBe('old\n');
+        await nothingLeft(at);
         const copy = backupPath(p.digest, MANIFEST_PATH);
-        if (said.includes(copy)) {
-          named += 1;
-          expect(text(copy), point).toBe(before);
+        // a merge there before the rollback was kept by it, so its list has it; one made after its stop is seen only while
+        // the restores are still to come
+        const names = state === 'open' || (state === 'marked' && early);
+        if (names) {
+          expect(said, at).toContain(`${MANIFEST_PATH}: `);
+          expect(said, at).toContain(`The version from before the apply is ${copy}`);
+        } else {
+          expect(said, at).not.toContain(copy);
         }
-        // merged before: named by the second one, unless the first had dropped its record, its last step, and so was over
-        if (early && !said.includes(copy)) expect(text(copy), point).toBe(before);
+        // merged before: the copy stays for the team, whether or not anything was left to say
+        if (names || early) expect(text(copy), at).toBe(before);
+        if (state === 'over') expect(result, at).not.toBeInstanceOf(Error);
       }
     }
-    console.info(`rollback killed, merged ${when}: ${ops - from + 1} calls, ${points} kill points, ${named} named the copy`);
-    expect(named).toBeGreaterThan(3);
+    console.info(`rollback killed, merged ${when}: ${ops - from + 1} calls, stops by state ${JSON.stringify(taken)}`);
+    expect(Math.min(taken.open, taken.marked, taken.over)).toBeGreaterThan(0);
   });
 });
