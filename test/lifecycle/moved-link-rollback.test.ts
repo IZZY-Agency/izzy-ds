@@ -1,0 +1,442 @@
+// Issue #224, review 1: what a rollback, `--rollback --adopt` and the folders of a create do once a linked folder leads
+// elsewhere. In every sequence the folder the link leads to now (`tools/copy-b`) is somebody else's: it is byte for byte what
+// it was. Repos, files and dates are test inputs.
+import { copyFileSync, existsSync, lstatSync, mkdirSync, promises, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { sha256 } from '../../src/core/safe-fs.js';
+import { ApplyError, adoptPending, applyPlan, rollbackPending, tempNameFor } from '../../src/lifecycle/plan/apply.js';
+import { loadJournal } from '../../src/lifecycle/plan/journal.js';
+import { loadManifest, saveManifest } from '../../src/lifecycle/plan/manifest.js';
+import { backupPath } from '../../src/lifecycle/plan/paths.js';
+import type { ApplyStep, Plan } from '../../src/lifecycle/plan/types.js';
+import { pendingRecordPath } from '../../src/lifecycle/user-dir.js';
+import { writeRepoFile } from '../support/repo.js';
+import { applyOpts, draft, dropFixture, fakeRunner, makeFixture, planned, releaseStops, selfReadsAsDead, stopAt, type Fixture } from './helpers/apply-fixture.js';
+
+const SKILL = '.claude/skills/izzy-ds/SKILL.md';
+const FILE = 'skills/izzy-ds/SKILL.md';
+const A = `tools/copy-a/${FILE}`;
+const B = `tools/copy-b/${FILE}`;
+const OLD = 'skill 1\n';
+const NEW = 'skill 2\n';
+const TEAM = "the team's own skill\n";
+const CREATE: ApplyStep = { kind: 'create', path: SKILL, contents: NEW, owner: 'kit' };
+const DELETE: ApplyStep = { kind: 'delete', path: SKILL, digest: sha256(OLD), description: 'delete' };
+const INSTALL: ApplyStep = { kind: 'run', command: ['npm', 'install'], description: 'install' };
+
+let f: Fixture;
+let undo = () => {};
+beforeEach(async () => {
+  f = await makeFixture();
+  undo = selfReadsAsDead();
+  for (const x of ['a', 'b']) mkdirSync(at(`tools/copy-${x}`), { recursive: true });
+});
+afterEach(async () => {
+  undo();
+  await releaseStops();
+  await dropFixture(f);
+});
+
+const at = (rel: string) => path.join(f.root, ...rel.split('/'));
+const read = (rel: string) => (existsSync(at(rel)) ? readFileSync(at(rel), 'utf8') : null);
+/** `link` leads to `target` (repo-relative). A junction on Windows: it needs no privilege, and its target is absolute. */
+const linkTo = (target: string, link = '.claude') => {
+  if (lstatSync(at(link), { throwIfNoEntry: false }) !== undefined) unlinkSync(at(link));
+  if (process.platform === 'win32') symlinkSync(at(target), at(link), 'junction');
+  else symlinkSync(path.relative(path.dirname(at(link)), at(target)), at(link));
+};
+const caught = (p: Promise<unknown>): Promise<unknown> => p.then((r) => r, (e: unknown) => e);
+/** Every entry below `rel`, with each file's text. */
+const tree = (rel: string): Record<string, string | null> =>
+  Object.fromEntries(
+    readdirSync(at(rel), { withFileTypes: true }).flatMap((e): [string, string | null][] =>
+      e.isDirectory() ? [[`${rel}/${e.name}`, null], ...Object.entries(tree(`${rel}/${e.name}`))] : [[`${rel}/${e.name}`, readFileSync(at(`${rel}/${e.name}`), 'utf8')]],
+    ),
+  );
+const scope = () => [f.root, realpathSync.native(f.root)];
+const everywhere = () => [...scope(), f.home, realpathSync.native(f.home)];
+const pending = async () => (await loadJournal(f.root)).pending;
+const messageOf = (e: unknown) => (e as Error).message;
+const namesBoth = (e: unknown) => {
+  expect(messageOf(e)).toContain(A);
+  expect(messageOf(e)).toContain(B);
+};
+const recorded = async () => {
+  const m = await loadManifest(f.root);
+  await saveManifest(f.root, { ...m, files: { ...m.files, [SKILL]: { digest: sha256(OLD), source: null } } });
+};
+const inFolder = (p: string, rel: string) => p.replaceAll('\\', '/').endsWith(`/${rel}`);
+/** The write's rename into place, or the delete's unlink of the file itself. */
+const changes = (p: Plan) => (op: string, args: readonly string[]) =>
+  op === 'rename' ? path.basename(args[0]!) === tempNameFor(p.digest, 'file', SKILL) : op === 'unlink' && inFolder(args[0]!, FILE) && !args[0]!.includes('staging');
+const stopped = async (p: Plan, after = true) => {
+  expect((await stopAt(scope(), { n: 1, after }, () => applyPlan(f.root, applyOpts(f, p)), changes(p))).stopped).toBe(true);
+};
+/** `run`, with the link moved once, right before the first disk-changing call `when` picks. */
+const movingAt = async (when: (op: string, args: readonly string[]) => boolean, move: () => void, run: () => Promise<unknown>) => {
+  let result: unknown;
+  let moves = 0;
+  await stopAt(everywhere(), null, async () => (result = await caught(run())), (op, args) => {
+    if (moves === 0 && when(op, args)) {
+      moves++;
+      move();
+    }
+    return false;
+  });
+  expect(moves).toBe(1);
+  return result;
+};
+/** `run`, with `seen` told of every call of node:fs/promises' `op`, before it is made. */
+const watching = async (op: 'lstat' | 'realpath', seen: (p: string) => void, run: () => Promise<unknown>) => {
+  const real = promises[op] as (...args: unknown[]) => Promise<unknown>;
+  (promises as unknown as Record<string, unknown>)[op] = (...args: unknown[]) => {
+    seen(String(args[0]));
+    return real(...args);
+  };
+  syncBuiltinESMExports();
+  try {
+    return await caught(run());
+  } finally {
+    (promises as unknown as Record<string, unknown>)[op] = real;
+    syncBuiltinESMExports();
+  }
+};
+
+describe.each([
+  ['the new text', NEW],
+  ["a team's text", TEAM],
+])('a chain of links moved in the middle, to a folder that holds %s', (_, text) => {
+  let before: Record<string, string | null>;
+  const move = () => linkTo('tools/copy-b', 'tools/current');
+  beforeEach(async () => {
+    linkTo('tools/copy-a', 'tools/current');
+    linkTo('tools/current');
+    await writeRepoFile(f.root, B, text);
+    before = tree('tools/copy-b');
+  });
+
+  it('after the write of a stopped apply, the first place put right as the rollback says: it finishes, with nothing to say', async () => {
+    const p = await planned(f, draft('update', [CREATE]));
+    await stopped(p);
+    move();
+    namesBoth(await caught(rollbackPending(f.root, f.env)));
+    expect(tree('tools/copy-b')).toEqual(before);
+    unlinkSync(at(A));
+    const said = await caught(rollbackPending(f.root, f.env));
+    expect(tree('tools/copy-b')).toEqual(before);
+    expect(said).toEqual([]);
+    expect(await pending()).toBeNull();
+  });
+
+  it('between the checkpoint and the write of a stopped apply: the rollback finishes, with nothing to say', async () => {
+    const p = await planned(f, draft('update', [CREATE]));
+    await stopped(p, false);
+    move();
+    const said = await caught(rollbackPending(f.root, f.env));
+    expect(tree('tools/copy-b')).toEqual(before);
+    expect(said).toEqual([]);
+    expect(await pending()).toBeNull();
+  });
+
+  it('while a command runs, before the write: the apply fails, and its rollback finishes', async () => {
+    const p = await planned(f, draft('update', [INSTALL, CREATE], { packageManager: 'npm' }));
+    const e = await caught(applyPlan(f.root, applyOpts(f, p, { runner: fakeRunner(() => (move(), 0)).runner })));
+    expect(e).toBeInstanceOf(ApplyError);
+    expect(tree('tools/copy-b')).toEqual(before);
+    namesBoth(e);
+    expect(messageOf(e)).not.toContain('not finished');
+    expect(read(A)).toBeNull();
+    expect(await pending()).toBeNull();
+  });
+
+  it("while the rollback reads the first place's file: nothing is deleted through the chain", async () => {
+    const p = await planned(f, draft('update', [CREATE]));
+    await stopped(p);
+    const e = await movingAt((op, args) => op === 'open' && inFolder(args[0]!, A), move, () => rollbackPending(f.root, f.env));
+    expect(tree('tools/copy-b')).toEqual(before);
+    expect(read(A)).toBe(NEW);
+    namesBoth(e);
+  });
+});
+
+it("the first place's file made a folder, and the chain moved to a folder that holds the new text: listed, and nothing deleted", async () => {
+  linkTo('tools/copy-a', 'tools/current');
+  linkTo('tools/current');
+  await writeRepoFile(f.root, B, NEW);
+  const before = tree('tools/copy-b');
+  const p = await planned(f, draft('update', [CREATE]));
+  await stopped(p);
+  unlinkSync(at(A));
+  mkdirSync(at(A));
+  linkTo('tools/copy-b', 'tools/current');
+  const e = await caught(rollbackPending(f.root, f.env));
+  expect(tree('tools/copy-b')).toEqual(before);
+  namesBoth(e);
+  expect(messageOf(e)).toContain("can't be read");
+  expect(await pending()).toBeNull();
+});
+
+describe('the link moved while a rollback puts a file back', () => {
+  // the rollback's last look at the file itself, or its own change of it
+  const POINTS = ['after its last check', 'at the change itself'] as const;
+  const CASES = [
+    { name: 'the file the apply created is deleted', before: null, step: CREATE },
+    { name: 'the old text is written back', before: OLD, step: CREATE },
+    { name: 'the deleted file is made again', before: OLD, step: DELETE },
+  ];
+  it.each(CASES.flatMap((c) => POINTS.map((point) => ({ ...c, point }))))('$point, $name: in the first folder', async ({ before, step, point }) => {
+    for (const x of [A, B]) if (before !== null) await writeRepoFile(f.root, x, before);
+    linkTo('tools/copy-a');
+    if (before !== null) await recorded();
+    const p = await planned(f, draft('update', [step]));
+    await stopped(p);
+    await writeRepoFile(f.root, B, TEAM);
+    const there = tree('tools/copy-b');
+    const move = () => linkTo('tools/copy-b');
+    if (point === 'at the change itself') await movingAt(changes(p), move, () => rollbackPending(f.root, f.env));
+    else {
+      // a missing file is looked for once more before that, by the read of it
+      const last = step === DELETE ? 2 : 1;
+      let looks = 0;
+      await watching('lstat', (x) => {
+        if (x.includes('staging') || !(inFolder(x, SKILL) || inFolder(x, A))) return;
+        if (++looks === last) move();
+      }, () => rollbackPending(f.root, f.env));
+      expect(looks).toBeGreaterThanOrEqual(last);
+    }
+    expect(tree('tools/copy-b')).toEqual(there);
+    expect(read(A)).toBe(before);
+  });
+});
+
+describe('the link moved right before the rollback reads the file', () => {
+  const start = async () => {
+    for (const x of [A, B]) await writeRepoFile(f.root, x, OLD);
+    linkTo('tools/copy-a');
+    await recorded();
+    const p = await planned(f, draft('update', [CREATE]));
+    await stopped(p);
+    return p;
+  };
+  const rollBackMoving = async () => {
+    let moved = false;
+    const e = await watching('realpath', (x) => {
+      if (moved || x.includes('staging') || !(inFolder(x, SKILL) || inFolder(x, A))) return;
+      moved = true;
+      linkTo('tools/copy-b');
+    }, () => rollbackPending(f.root, f.env));
+    expect(moved).toBe(true);
+    return e;
+  };
+
+  it('to a folder that holds the old text: the first folder is not taken for restored', async () => {
+    const p = await start();
+    const e = await rollBackMoving();
+    expect(e).toBeInstanceOf(ApplyError);
+    expect(messageOf(e)).toContain(SKILL);
+    expect(messageOf(e)).toContain(backupPath(p.digest, SKILL));
+    expect([read(A), read(B), read(backupPath(p.digest, SKILL))]).toEqual([NEW, OLD, OLD]);
+  });
+
+  it('the same, with the staged copy gone: listed', async () => {
+    const p = await start();
+    unlinkSync(at(backupPath(p.digest, SKILL)));
+    const e = await rollBackMoving();
+    expect(e).toBeInstanceOf(ApplyError);
+    expect(messageOf(e)).toContain(SKILL);
+    expect([read(A), read(B)]).toEqual([NEW, OLD]);
+  });
+});
+
+it("the link moved at the rollback's last look at the file, to a folder where a folder has its name: restored in the first folder", async () => {
+  await writeRepoFile(f.root, A, OLD);
+  linkTo('tools/copy-a');
+  await recorded();
+  const p = await planned(f, draft('update', [CREATE]));
+  await stopped(p);
+  mkdirSync(at(B), { recursive: true });
+  let moved = false;
+  const done = await watching('lstat', (x) => {
+    if (moved || x.includes('staging') || !(inFolder(x, SKILL) || inFolder(x, A))) return;
+    moved = true;
+    linkTo('tools/copy-b');
+  }, () => rollbackPending(f.root, f.env));
+  expect(moved).toBe(true);
+  expect(done).toEqual([SKILL]);
+  expect(read(A)).toBe(OLD);
+});
+
+describe('--rollback --adopt after the link was moved to a folder that holds the old text', () => {
+  const steps = () => at(backupPath(plan.digest, '.izzy-ds/transaction.json'));
+  const staged = () => backupPath(plan.digest, SKILL);
+  let plan: Plan;
+  const lost = async (step: ApplyStep) => {
+    for (const x of [A, B]) await writeRepoFile(f.root, x, OLD);
+    linkTo('tools/copy-a');
+    await recorded();
+    plan = await planned(f, draft('update', [step]));
+    await stopped(plan);
+    rmSync(pendingRecordPath(f.env)); // the per-user record is lost
+  };
+  const KINDS = [
+    { name: 'an overwrite', step: CREATE, after: NEW },
+    { name: 'a delete', step: DELETE, after: null },
+  ];
+
+  it.each(KINDS)('$name: it waits, names both places and the staged copy, and finishes once the first place is put right', async ({ step, after }) => {
+    await lost(step);
+    linkTo('tools/copy-b');
+    const e = await caught(adoptPending(f.root, f.env));
+    namesBoth(e);
+    expect(messageOf(e)).toContain(staged());
+    expect([read(A), read(B), read(staged())]).toEqual([after, OLD, OLD]);
+    expect(await pending()).not.toBeNull();
+    copyFileSync(at(staged()), at(A));
+    expect(await caught(rollbackPending(f.root, f.env))).toEqual([]);
+    expect([read(A), read(B)]).toEqual([OLD, OLD]);
+    expect(await pending()).toBeNull();
+  });
+
+  it.each(KINDS)("$name, with a copy of the steps from before it held the places: the path is listed and its staged copy kept", async ({ step, after }) => {
+    await lost(step);
+    const { places: _, ...old } = JSON.parse(readFileSync(steps(), 'utf8')) as Record<string, unknown>;
+    writeFileSync(steps(), JSON.stringify(old));
+    linkTo('tools/copy-b');
+    const e = await caught(adoptPending(f.root, f.env));
+    expect(messageOf(e)).toContain(`${SKILL}: a folder on its path is a link`);
+    expect(messageOf(e)).toContain(staged());
+    expect([read(A), read(B), read(staged())]).toEqual([after, OLD, OLD]);
+    expect(await pending()).toBeNull();
+  });
+
+  it.each(['../outside', '/etc', '.git/hooks', 'tools/../..'])('a place that is no folder of the repository (%s): the copy of the steps is not taken over', async (dir) => {
+    await lost(CREATE);
+    const json = JSON.parse(readFileSync(steps(), 'utf8')) as Record<string, unknown>;
+    writeFileSync(steps(), JSON.stringify({ ...json, places: { [SKILL]: dir } }));
+    const e = await caught(adoptPending(f.root, f.env));
+    expect(messageOf(e)).toContain('no record of its steps');
+    expect([read(A), read(B), read(staged())]).toEqual([NEW, OLD, OLD]);
+  });
+
+  it('a path with no link: the copy of the steps holds no place, as before', async () => {
+    const p = await planned(f, draft('update', [CREATE]));
+    await stopped(p);
+    expect(readFileSync(at(backupPath(p.digest, '.izzy-ds/transaction.json')), 'utf8')).not.toContain('"places"');
+  });
+});
+
+it('the link moved while a create makes its folders: none is made in the other folder', async () => {
+  linkTo('tools/copy-a');
+  mkdirSync(at('tools/copy-b/skills'));
+  const p = await planned(f, draft('update', [CREATE]));
+  const before = tree('tools/copy-b');
+  // the record of the first folder made
+  const first = (op: string, args: readonly string[]) => op === 'rename' && existsSync(at('tools/copy-a/skills')) && args.at(-1)!.includes('pending');
+  const e = await movingAt(first, () => linkTo('tools/copy-b'), () => applyPlan(f.root, applyOpts(f, p)));
+  expect(e).toBeInstanceOf(ApplyError);
+  namesBoth(e);
+  expect(tree('tools/copy-b')).toEqual(before);
+});
+
+describe('the first folder renamed and made again, after a stopped create whose folders the apply made', () => {
+  it.each([
+    ['empty', 'tools/copy-a'],
+    ['with the same folders', `tools/copy-a/skills/izzy-ds`],
+  ])('%s: the rollback lists the file and finishes', async (_, made) => {
+    linkTo('tools/copy-a');
+    const p = await planned(f, draft('update', [CREATE]));
+    await stopped(p);
+    renameSync(at('tools/copy-a'), at('tools/copy-c'));
+    mkdirSync(at(made), { recursive: true });
+    linkTo('tools/copy-b');
+    const e = await caught(rollbackPending(f.root, f.env));
+    expect(e).toBeInstanceOf(ApplyError);
+    namesBoth(e);
+    expect([read(`tools/copy-c/${FILE}`), read(A), read(B)]).toEqual([NEW, null, null]);
+    expect(await pending()).toBeNull();
+  });
+});
+
+it('a plan with no link: the place check resolves no path for each step', async () => {
+  const limit = Error.stackTraceLimit;
+  Error.stackTraceLimit = 100;
+  try {
+    const calls = async (n: number) => {
+      let count = 0;
+      const steps = Array.from({ length: n }, (_, i): ApplyStep => ({ kind: 'create', path: `.claude/skills/izzy-ds/n${n}/f${i}.md`, contents: NEW, owner: 'kit' }));
+      const seen = () => {
+        if (/plan[\\/]recorded\.ts/.test(new Error().stack ?? '')) count++; // asked for by the place check
+      };
+      await watching('realpath', seen, async () => applyPlan(f.root, applyOpts(f, await planned(f, draft('update', steps)))));
+      for (let i = 0; i < n; i++) expect(read(`.claude/skills/izzy-ds/n${n}/f${i}.md`)).toBe(NEW);
+      return count;
+    };
+    expect(await calls(6)).toBe(await calls(2));
+  } finally {
+    Error.stackTraceLimit = limit;
+  }
+});
+
+describe('a link that leads nowhere', () => {
+  const LINKS = [
+    { name: 'its folder is missing', break: () => linkTo('tools/copy-x') },
+    // junctions that lead to each other are left to POSIX: Windows reports them in its own ways
+    ...(process.platform === 'win32' ? [] : [{ name: 'a loop', break: () => (linkTo('.claude', 'tools/loop'), linkTo('tools/loop')) }]),
+  ];
+  const SAID = "runs through the link .claude, which can't be resolved";
+  it.each(LINKS)('$name: apply says so', async ({ break: cut }) => {
+    linkTo('tools/copy-a');
+    const p = await planned(f, draft('update', [CREATE]));
+    cut();
+    const e = await caught(applyPlan(f.root, applyOpts(f, p)));
+    expect(e).toMatchObject({ name: 'PlanError', code: 'stale' });
+    expect(messageOf(e)).toContain(SAID);
+    expect(messageOf(e)).not.toContain('out of the repository');
+  });
+  it.each(LINKS)('$name, while a command of the apply runs, and on a resume: apply says so', async ({ break: cut }) => {
+    linkTo('tools/copy-a');
+    const q = await planned(f, draft('update', [INSTALL, CREATE], { packageManager: 'npm' }));
+    const failed = await caught(applyPlan(f.root, applyOpts(f, q, { runner: fakeRunner(() => (cut(), 0)).runner })));
+    expect(failed).toBeInstanceOf(ApplyError);
+    expect(messageOf(failed)).toContain(SAID);
+    expect(await pending()).toBeNull();
+    linkTo('tools/copy-a');
+    const p = await planned(f, draft('update', [CREATE]));
+    await stopped(p);
+    cut();
+    const e = await caught(applyPlan(f.root, applyOpts(f, p)));
+    expect(e).toMatchObject({ name: 'PlanError', code: 'stale' });
+    expect(messageOf(e)).toContain(SAID);
+  });
+  it.each(LINKS)('$name, while a command runs after the write: apply says so', async ({ break: cut }) => {
+    linkTo('tools/copy-a');
+    const p = await planned(f, draft('update', [CREATE, INSTALL], { packageManager: 'npm' }));
+    const e = await caught(applyPlan(f.root, applyOpts(f, p, { runner: fakeRunner(() => (cut(), 0)).runner })));
+    expect(e).toBeInstanceOf(ApplyError);
+    expect(messageOf(e)).toContain(`failed: ${SKILL} ${SAID}`);
+  });
+  it.each(LINKS)('$name, on the path of a file whose digest is to be recorded: apply says so', async ({ break: cut }) => {
+    await writeRepoFile(f.root, A, NEW);
+    linkTo('tools/copy-a');
+    await recorded();
+    const p = await planned(f, draft('update', [CREATE]));
+    expect(p.steps.map((x) => x.kind)).toEqual(['record']);
+    cut();
+    const e = await caught(applyPlan(f.root, applyOpts(f, p)));
+    expect(e).toMatchObject({ name: 'PlanError', code: 'stale' });
+    expect(messageOf(e)).toContain(SAID);
+  });
+  it.each(LINKS)('$name: the rollback says so', async ({ break: cut }) => {
+    linkTo('tools/copy-a');
+    const p = await planned(f, draft('update', [CREATE]));
+    await stopped(p);
+    cut();
+    const e = await caught(rollbackPending(f.root, f.env));
+    expect(messageOf(e)).toContain(SAID);
+    expect(messageOf(e)).toContain(A);
+    expect(messageOf(e)).not.toContain('outside the repository');
+    expect(read(A)).toBe(NEW);
+  });
+});

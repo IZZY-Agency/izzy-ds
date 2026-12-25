@@ -2,7 +2,7 @@
 // link is moved to another folder whose copy holds the same bytes, every other check passes, so each file step carries the
 // place its path led to (`real`), and apply refuses once the path leads elsewhere. Every sequence here runs for each kind of
 // file step and at each point the link can be moved. Repos, files and dates are test inputs.
-import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync } from 'node:fs';
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { sha256 } from '../../src/core/safe-fs.js';
@@ -25,6 +25,7 @@ const NEW = 'skill 2\n';
 const TEAM_SETTINGS = '{\n  "model": "opus"\n}\n';
 const HOOK = hookConfigStep('claude-code', TEAM_SETTINGS) as Extract<ApplyStep, { kind: 'integrate' }>; // what the kit plans over it
 const TEAM_OWNERS = '* @octo-org/web\n';
+const OTHER = "the team's own text\n"; // what the other copy holds when it holds neither text of the plan
 const BLOCK = '/tokens/ @octo-org/design-system';
 
 let f: Fixture;
@@ -162,16 +163,20 @@ describe.each(CASES)('$name through a link that is moved', ({ link, file, before
     expect([read(a), read(b)]).toEqual([after, before]);
   });
 
-  describe('after a rollback that waits for the team', () => {
+  describe.each([
+    ['as planned', before],
+    ['other bytes', OTHER],
+  ])('after a rollback that waits for the team, the other copy holding %s', (_, there) => {
     beforeEach(async () => {
       await stopped({ after: true });
+      if (there !== before) await writeRepoFile(f.root, b, there!);
       move();
       await caught(rollbackPending(f.root, f.env));
-      expect([read(a), read(b)]).toEqual([after, before]);
+      expect([read(a), read(b)]).toEqual([after, there]);
       expect((await loadJournal(f.root)).pending).not.toBeNull();
     });
     const finished = async () => {
-      expect([read(a), read(b)]).toEqual([before, before]);
+      expect([read(a), read(b)]).toEqual([before, there]);
       expect((await loadJournal(f.root)).pending).toBeNull();
       expect(existsSync(at(`.izzy-ds/staging`))).toBe(false);
     };
@@ -196,7 +201,7 @@ describe.each(CASES)('$name through a link that is moved', ({ link, file, before
       const e = await caught(applyPlan(f.root, applyOpts(f, p)));
       namesBoth(e);
       expect((e as Error).message).toContain('point the link back');
-      expect([read(a), read(b)]).toEqual([after, before]);
+      expect([read(a), read(b)]).toEqual([after, there]);
     });
   });
 
@@ -223,13 +228,19 @@ describe.each(CASES)('$name through a link that is moved', ({ link, file, before
     expect((await loadJournal(f.root)).pending).toBeNull();
   });
 
-  it('while a command of the apply runs, before the write: neither copy changes', async () => {
+  it.each([
+    ['as planned', before],
+    ['other bytes', OTHER],
+  ])('while a command of the apply runs, before the write, the other copy holding %s: neither copy changes, and nothing is left to do', async (_, there) => {
+    if (there !== before) await writeRepoFile(f.root, b, there!);
     const install: ApplyStep = { kind: 'run', command: ['npm', 'install'], description: 'install' };
     const q = await planned(f, draft('update', [install, step], { packageManager: 'npm' }));
     const e = await caught(applyPlan(f.root, applyOpts(f, q, { runner: fakeRunner(() => (move(), 0)).runner })));
     expect(e).toBeInstanceOf(ApplyError);
     namesBoth(e);
-    expect([read(a), read(b)]).toEqual([before, before]);
+    expect((e as Error).message).not.toContain('not finished');
+    expect([read(a), read(b)]).toEqual([before, there]);
+    expect((await loadJournal(f.root)).pending).toBeNull();
   });
 
   it('the first folder itself made a link to the other: stale, before the apply and while it runs', async () => {
@@ -312,11 +323,14 @@ describe.each(CASES)('$name through a link that is moved', ({ link, file, before
 
   it('after the last check, while the write runs: the other copy is never the one changed', async () => {
     mkdirSync(path.dirname(at(b)), { recursive: true });
+    const entries = () => readdirSync(at('tools/copy-b'), { recursive: true }).sort();
+    const there = entries();
     const made = path.dirname(at(a));
     // a create makes its folders first and records each; every other step is caught at its own disk call
     if (before === null) await applyMoving((op, args) => op === 'rename' && existsSync(made) && args.at(-1)!.includes('pending'));
     else await applyMoving(change);
     expect(read(b)).toBe(before);
+    expect(entries()).toEqual(there);
   });
 
   it('the link replaced by a folder with the same bytes: stale', async () => {

@@ -535,7 +535,8 @@ async function buildPlan(
   await assertPlanAllowed(root, command, kept, journal, agentLinks);
   // issue #224: the place of each path that runs through a linked folder is part of the plan
   const steps: ApplyStep[] = [];
-  for (const step of kept) steps.push(await withPlace(root, step));
+  const realRoot = await resolveInside(root, '.');
+  for (const step of kept) steps.push(await withPlace(root, step, realRoot));
 
   const base = new Map<string, string | null>();
   for (const step of kept) {

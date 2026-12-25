@@ -9,7 +9,7 @@ import { UnsafePathError, readBytesSafe, sha256 } from '../../core/safe-fs.js';
 import { walkRealPath, type RealPath } from '../../check/real-path.js';
 import type { KitManifest } from './manifest.js';
 import { MANIFEST_PATH } from './manifest.js';
-import { KIT_THROUGH_LINK_WHY, kitPathTrusted, realRepoPath, symlinkOnPath } from './ownership.js';
+import { KIT_THROUGH_LINK_WHY, kitPathTrusted, realRepoPath, symlinkOnPath, unresolvedLink } from './ownership.js';
 import type { ApplyStep, Plan } from './types.js';
 
 export type RecordStep = Extract<ApplyStep, { kind: 'record' }>;
@@ -45,10 +45,13 @@ export async function spelledOnDisk(root: string, p: string): Promise<string | n
 export type PlacedStep = Extract<ApplyStep, { path: string }>;
 export const isPlaced = (s: ApplyStep): s is PlacedStep => s.kind !== 'run' && s.kind !== 'set-platform-config';
 
-/** `step` as the plan holds it: with the place its path leads to now when a folder on it is a link, else with none. */
-export async function withPlace(root: string, step: ApplyStep): Promise<ApplyStep> {
+/**
+ * `step` as the plan holds it: with the place its path leads to now when a folder on it is a link, else with none.
+ * `realRoot`, here and in `moved`: the root's real path, resolved once by a caller that asks for every step.
+ */
+export async function withPlace(root: string, step: ApplyStep, realRoot?: string): Promise<ApplyStep> {
   if (!isPlaced(step) || step.kind === 'record') return step;
-  if (await symlinkOnPath(root, step.path)) return { ...step, real: await realRepoPath(root, step.path) };
+  if (await symlinkOnPath(root, step.path, realRoot)) return { ...step, real: await realRepoPath(root, step.path) };
   if (step.real === undefined) return step;
   const { real: _, ...plain } = step;
   return plain;
@@ -57,12 +60,24 @@ export async function withPlace(root: string, step: ApplyStep): Promise<ApplySte
 /** Where a step's file is read, written and deleted: its place, so a link moved after the check redirects nothing. */
 export const placeIn = (step: ApplyStep, p: string): string => (isPlaced(step) ? (step.real ?? p) : p);
 
-type Folder = { real: string; linked: boolean } | null; // null: it leads out of the repository
-async function folderNow(root: string, p: string): Promise<Folder> {
+/** What is said of a path that runs through a link nothing can follow. */
+export const throughUnresolved = (link: string): string => `runs through the link ${link}, which can't be resolved`;
+// Why `p` can't be resolved inside the repository now.
+async function unsafeWhy(root: string, p: string): Promise<string> {
+  const link = await unresolvedLink(root, p);
+  return link === null ? 'leads out of the repository now' : `${throughUnresolved(link)} now`;
+}
+
+// A folder on a step's path: whether a link is on it, and, once asked for, the place it leads to or why it leads to none.
+interface Folder {
+  linked: boolean;
+  place?: { real: string } | { why: string };
+}
+async function placeNow(root: string, p: string): Promise<{ real: string } | { why: string }> {
   try {
-    return { real: await realRepoPath(root, p), linked: await symlinkOnPath(root, p) };
+    return { real: await realRepoPath(root, p) };
   } catch (e) {
-    if (e instanceof UnsafePathError) return null;
+    if (e instanceof UnsafePathError) return { why: await unsafeWhy(root, p) };
     throw e;
   }
 }
@@ -71,17 +86,21 @@ async function folderNow(root: string, p: string): Promise<Folder> {
  * linked folder on its path (or by a build from before the field), so a link there now is another place. `seen` holds each
  * folder's answer for one pass over a plan's steps.
  */
-export async function moved(root: string, step: ApplyStep, seen: Map<string, Folder> = new Map()): Promise<string | null> {
+export async function moved(root: string, step: ApplyStep, realRoot?: string, seen: Map<string, Folder> = new Map()): Promise<string | null> {
   if (!isPlaced(step)) return null;
   const slash = step.path.lastIndexOf('/');
   const dir = step.path.slice(0, slash + 1);
   const leaf = step.path.slice(slash + 1);
   let folder = seen.get(dir);
-  if (folder === undefined) seen.set(dir, (folder = await folderNow(root, `${dir}x`))); // any name: only the folder is resolved
-  if (folder === null) return 'leads out of the repository now';
-  const real = `${folder.real.slice(0, -1)}${leaf}`;
+  const probe = `${dir}x`; // any name: only the folder is resolved
+  if (folder === undefined) seen.set(dir, (folder = { linked: await symlinkOnPath(root, probe, realRoot) }));
+  // the usual step: planned with no link, and none is there, so its path is its place and nothing is resolved
+  if (step.real === undefined && !folder.linked) return null;
+  folder.place ??= await placeNow(root, probe);
+  if ('why' in folder.place) return folder.place.why;
+  const real = `${folder.place.real.slice(0, -1)}${leaf}`;
   if (step.real !== undefined) return real === step.real ? null : `leads to ${real} now, and the plan was made for ${step.real}`;
-  return folder.linked ? `leads to ${real} now, through a linked folder the plan doesn't name` : null;
+  return `leads to ${real} now, through a linked folder the plan doesn't name`;
 }
 
 /**
@@ -92,7 +111,7 @@ export async function moved(root: string, step: ApplyStep, seen: Map<string, Fol
 export async function unrecordable(root: string, step: RecordStep): Promise<string | null> {
   const p = step.path;
   const w = await walk(root, p);
-  if (w === null) return 'leads out of the repository now';
+  if (w === null) return unsafeWhy(root, p);
   if (w.kind === 'missing') return 'is missing now';
   if (w.kind === 'refused') {
     if (w.problem === 'spelling') return `is spelled ${w.at} on disk now`;

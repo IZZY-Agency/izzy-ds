@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { lstat, realpath } from 'node:fs/promises';
 import path from 'node:path';
-import { isRepoPath, readBytesSafe, readTextSafe, sha256, writeFileSafe } from '../../core/safe-fs.js';
+import { isRepoPath, readBytesSafe, readTextSafe, resolveInside, sha256, writeFileSafe } from '../../core/safe-fs.js';
 import { jsonValueProblem, prettyJson } from '../json.js';
 import { MARKER_PATTERN, blockTextProblem } from './blocks.js';
 import { printedCli } from '../package.js';
@@ -250,8 +250,9 @@ async function assertStillPlannable(root: string, plan: Plan, from: PrintedFrom)
   }
   // issue #224: the place of each path that runs through a linked folder
   const seen = new Map();
+  const realRoot = await resolveInside(root, '.');
   for (const step of plan.steps.filter(isPlaced)) {
-    const why = await moved(root, step, seen);
+    const why = await moved(root, step, realRoot, seen);
     if (why !== null) throw new PlanError('stale', `${escapeControls(step.path)} ${escapeControls(why)}; ${await planAgain(root, plan, from)}`);
   }
   // review 1, R02: the journal and the manifest a remove was drafted from
