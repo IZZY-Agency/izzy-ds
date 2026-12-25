@@ -127,10 +127,23 @@ class StrokeWidthTest {
     )
 
     @Test
+    fun `reads let on a runtime value, whose it is one too`() = assertEach(
+        "@Composable fun Ring(line: Dp?) = Canvas(Modifier) { Stroke(line?.let { it.toPx() } ?: DsBorder.width.toPx()) }" to emptyList(),
+        "@Composable fun Ring(line: Dp?) = Canvas(Modifier) { Stroke(line?.let { it.toPx() * 2 } ?: DsBorder.width.toPx()) }" to emptyList(),
+        "fun DrawScope.a(style: LineStyle) = Stroke(style.line.let { width -> width.toPx() })" to emptyList(),
+        "fun DrawScope.a(line: Dp) = Stroke(line.let { it.toPx() + 2f })" to listOf("raw 2f"),
+        "fun DrawScope.a(line: Dp) = Stroke(line.let { brandLine() })" to listOf("token brandLine()"),
+        // a literal, a call's result and run stay unknown values
+        "fun DrawScope.a() = Stroke(0.5f.let { it * 2 })" to listOf("token 0.5f.let { it * 2 }"),
+        "fun DrawScope.a() = Stroke(brandLine().let { it.toPx() })" to listOf("token brandLine().let { it.toPx() }"),
+        "fun DrawScope.a(line: Dp) = Stroke(line.run { toPx() })" to listOf("token line.run { toPx() }"),
+    )
+
+    @Test
     fun `reports the amounts let and run are built from`() = assertEach(
         "fun DrawScope.a() = Stroke(size.let { it.minDimension / 12f + 2f })" to listOf("raw 2f"),
         "fun DrawScope.a() = Stroke(size.run { minDimension / 12f + 2f })" to listOf("raw 2f"),
-        // on anything but the drawing's size they are not followed
+        // on anything else they are not followed
         "fun DrawScope.a() = Stroke(3f.let { it * 2 })" to listOf("token 3f.let { it * 2 }"),
         "fun DrawScope.a() { val line = 3f; Stroke(line.let { it * 2 }) }" to listOf("token line.let { it * 2 }"),
         "fun DrawScope.a() = Stroke(brandLine().let { it * 2 })" to listOf("token brandLine().let { it * 2 }"),

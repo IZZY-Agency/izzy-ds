@@ -135,7 +135,7 @@ internal class PixelAmounts(
      * The amounts a pixel [value] is made of, each to be judged in its place; null when [value] is no such expression:
      * - `x.toPx()`, `x.toPx().roundToInt()`: `x`;
      * - `box.width`, for a `val box = Size(a, b)` of the file: `a`;
-     * - `with(density) { … }`, `density.run { … }`, and `let` and `run` on the drawing's size: the result;
+     * - `with(density) { … }`, `density.run { … }`, `let` and `run` on the drawing's size, `let` on a runtime value: the result;
      * - `maxOf(a, b)`, `a.coerceAtLeast(b)`, `ceil(a)`, `Size(a, b)`: every operand;
      * - a product or a quotient, for a stroke alone: its [amounts]. The others are factors, which are no amounts. A
      *   calculation without an amount is an unknown value.
@@ -152,7 +152,7 @@ internal class PixelAmounts(
 
     /**
      * True for a [value] that is not followed although the file shows some of what it is made of, so an amount in there
-     * is no amount of [value]'s: `let` and `run` on anything but the drawing's size or a density, what they read of that
+     * is no amount of [value]'s: `let` and `run` on anything [scopeResult] does not read, what they read of that
      * size besides its known members, and a component of a `Size(…)` or an `Offset(…)` under an operation.
      */
     fun isOpaque(value: KtExpression?, position: Position): Boolean {
@@ -195,14 +195,15 @@ internal class PixelAmounts(
         ((value as? KtQualifiedExpression)?.selectorExpression as? KtCallExpression)?.takeIf { letSubject(it) != null || runSubject(it) != null }
 
     /**
-     * The result of `with(density) { … }`, of `run` on a density, and of `let` and `run` on the drawing's size; null for
-     * any other call.
+     * The result of `with(density) { … }`, of `run` on a density, of `let` and `run` on the drawing's size, and of `let` on
+     * a runtime value, whose `it` is one too; null for any other call.
      */
     private fun scopeResult(value: KtExpression): KtExpression? {
         val call = scopeCall(value) ?: return callOf(value)?.let(insets::scopeResult)
         val run = runSubject(call)
         val subject = run ?: letSubject(call)
-        if (!isDrawingSize(subject) && !(run != null && isDensityScope(run))) return null
+        val followed = isDrawingSize(subject) || (if (run != null) isDensityScope(run) else isRuntime(unwrap(subject)))
+        if (!followed) return null
         return (call.valueArguments.single().getArgumentExpression() as? KtLambdaExpression)?.let(names::onlyResult)
     }
 
