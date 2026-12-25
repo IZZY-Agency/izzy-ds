@@ -8,6 +8,7 @@ import type { Adapter } from '../../src/core/adapter.js';
 import type { RenderedException, Spec } from '../../src/core/seams.js';
 import type { CheckUnitResult, Finding, RenderConfig, Tier } from '../../src/core/types.js';
 import { iosAdapter } from '../../src/adapters/ios/index.js';
+import { reportToResults } from '../../src/adapters/ios/rendered/report.js';
 import { acceptFinding } from '../../src/check/baseline-ops.js';
 import { saveBaseline, withAccepted } from '../../src/check/baseline.js';
 import { CACHE_DIR } from '../../src/check/cache.js';
@@ -122,6 +123,20 @@ describe('in the check', () => {
     for (const f of [finding('row (2)', NONE), numbered(finding('arrow (2)', NONE), 'arrow'), numbered(finding('row (2)', { name: 'row (2)' })), finding('row (2)')]) {
       expect((await check("['row']", [f])).text).not.toContain("it can't name");
     }
+  });
+
+  // review 1 of #219, finding 2: a team copies the printed name of a button without an identifier. Test input: the audit's
+  // issue as the iOS kit reports it, read by the real adapter
+  it('iOS: an exception that lists the printed name of an element without an identifier is told that it needs one, on its first run', async () => {
+    const unit = { id: 'ios:rendered:Button/default@izzy,light,ltr,default,en', component: 'Button', state: 'default', config: LIGHT };
+    const audits = ['contrast', 'element-detection', 'hit-region', 'sufficient-element-description', 'dynamic-type', 'text-clipped', 'trait'];
+    const issue = { rule: RULE, message: 'Contrast failed', element: 'button:Open', identifier: '', identifierCount: 0, lookalikeCount: 0, elementNumber: 1 };
+    const results = reportToResults([unit], { version: 1, units: [{ id: unit.id, status: 'ran', audits, issues: [issue], snapshot: 'compared', launches: 1, notes: [] }] }, null,
+      { compare: true, record: 'never', xcode: '27.0', simulator: { device: 'iPhone 17', runtime: 'iOS 27.0' }, cli: 'npx izzy-ds@0.0.0' });
+    const { report, text } = await check("['button:Open']", results.flatMap((r) => r.findings));
+    expect(report.exceptions.map((x) => x.status)).toEqual(['not-judged']);
+    expect(report.evaluation.exitCode).toBe(1);
+    expect(text).toMatch(/^EXCEPT .*; it can't name button:Open: an exception names an element by its accessibilityIdentifier, and this one has none; give it one that no other element of the screen has/m);
   });
 
   // review 1 of #219, finding 3: test input: the entry was accepted on the first `button:`, then a finding comes whose

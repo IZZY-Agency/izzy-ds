@@ -157,7 +157,7 @@ describe('reportToResults', () => {
 
   // review 1 of #206, finding 1: an exception names an element, and a label can be another control's on the next run
   describe('what a spec\'s exception may call an element', () => {
-    const NO_ID = { refused: 'it has no accessibilityIdentifier; give it one that no other element of the screen has' };
+    const NO_ID = { refused: 'an exception names an element by its accessibilityIdentifier, and this one has none; give it one that no other element of the screen has' };
     const audit = (element: string, over: Partial<UnitReport['issues'][number]> = {}) => ({ rule: 'ios/a11y-contrast', message: 'Contrast failed', element, ...over });
     const own = (id: string, n = 1, lookalikes = 0) => audit(id, { identifier: id, identifierCount: n, lookalikeCount: lookalikes, elementNumber: 1 });
     const labelled = (label: string) => audit(`button:${label}`, { identifier: '', identifierCount: 0, lookalikeCount: 0, elementNumber: 1 });

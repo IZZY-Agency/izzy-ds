@@ -113,7 +113,7 @@ function exceptable(i: Issue, cli: string): NonNullable<NonNullable<Finding['ren
   if (i.element === '') return { refused: 'the runner could not read which element it is' };
   // a copy without lookalikeCount counted in one tree only, after the audit
   if (identifier === undefined || n === undefined || lookalikes === undefined) return { refused: `this project's copy of the test kit is older than this izzy-ds and doesn't show that an accessibilityIdentifier is this element's alone; run ${cli} update` };
-  if (identifier === '') return { refused: 'it has no accessibilityIdentifier; give it one that no other element of the screen has' };
+  if (identifier === '') return { refused: 'an exception names an element by its accessibilityIdentifier, and this one has none; give it one that no other element of the screen has' };
   if (identifier.trim() === '') return { refused: 'its accessibilityIdentifier is only white space; give it one that no other element of the screen has' };
   if (identifier.startsWith(CANVAS)) return { refused: "it is the gallery's canvas, the whole screen" };
   if (n === 0 && i.treeUnread === true) return { refused: `${UNREAD} it was judged, so nothing shows that its accessibilityIdentifier is its alone; run the check again` };
