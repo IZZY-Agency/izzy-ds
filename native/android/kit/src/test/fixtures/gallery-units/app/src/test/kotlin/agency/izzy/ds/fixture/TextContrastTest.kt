@@ -628,6 +628,21 @@ class TextContrastTest {
         })
     }
 
+    /** Letters in the colour of the page change no pixel, and a window lies over them, or leaves them bare, like any others. */
+    @Test
+    fun lettersThatChangeNoPixelAreAskedForTheirPlaceToo() {
+        fun under(scrim: Modifier) = measure {
+            Box(Modifier.drawBehind { drawRect(Color.Black, size = Size(60.dp.toPx(), size.height)) }) { BasicText("White on black, then on white", style = TextStyle(color = Color.White, fontSize = 16.sp)) }
+            WholeScreen { Box(Modifier.fillMaxSize().then(scrim)) }
+        }
+        val shade = Color.Black.copy(alpha = 0.3f)
+        val hole = under(Modifier.drawBehind { drawRect(shade, size = Size(68.dp.toPx(), size.height)) })
+        assertTrue("the weak end is in the scrim's hole: $hole", hole.behindDim == 0 && hole.texts.single().ratio < 1.5)
+        assertEquals("under the whole scrim", 0 to 1, under(Modifier.background(shade)).let { it.texts.size to it.behindDim })
+        val white = measure { BasicText("White on white", style = TextStyle(color = Color.White, fontSize = 16.sp)); Dialog({}) { Box(Modifier.size(80.dp).background(Color.White)) } }
+        assertEquals("a text that changes nothing at all, behind a dialog", 0 to 1, white.texts.size to white.behindDim)
+    }
+
     /** The alpha of a window's own layout params: an opaque panel in it is a veil. */
     @Test
     fun aWindowsOwnAlphaLetsTheTextUnderItThrough() {

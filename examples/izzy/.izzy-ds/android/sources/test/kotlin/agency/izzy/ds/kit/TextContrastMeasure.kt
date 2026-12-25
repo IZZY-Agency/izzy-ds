@@ -446,6 +446,9 @@ private class Found(val run: Run, val window: Int, val owner: Owner, val element
     var gone = false // nothing of it can be seen
     var part = run.cut // some of its letters are clipped off or hidden
 
+    /** Whether all its places are such: those of its letters, which may have the colour of what is behind them, and what else it changes. */
+    inline fun isAll(which: (Int) -> Boolean) = (ink != null || changed.isNotEmpty()) && ink.let { it == null || it.at.all(which) } && changed.all(which)
+
     val place = "${cutText(owner.element?.name ?: "text")} at ${run.box.left.roundToInt()},${run.box.top.roundToInt()} (${run.box.width().roundToInt()}x${run.box.height().roundToInt()} px)"
     fun unmeasured(why: NotMeasured) = UnmeasuredText(cutText(run.text), place, window, why.id, WORDS.getValue(why))
     fun measured(room: Room): MeasuredText {
@@ -621,7 +624,7 @@ internal class DrawnText private constructor(
             placesOf(windows).forEachIndexed { index, place ->
                 val params = windows[index].layoutParams as? WindowManager.LayoutParams
                 val region = touchableRegionOf(windows[index])
-                val inert = found.map { f -> index > 0 && params != null && f.changed.isNotEmpty() && f.changed.all { params.takesInputAt(it % width, it / width, place, region) } }
+                val inert = found.map { f -> index > 0 && params != null && f.isAll { params.takesInputAt(it % width, it / width, place, region) } }
                 // as the picture has it: a dim that rounds to nothing paints nothing, and leaves nothing out
                 val shade = if (index == 0 || params == null || (params.flags and WindowManager.LayoutParams.FLAG_DIM_BEHIND) == 0) 0 else (params.dimAmount * 255).toInt().coerceIn(0, 255)
                 if (shade > 0) {
@@ -963,7 +966,7 @@ internal class DrawnText private constructor(
                 val before = f.changed.size
                 f.leave { Color.alpha(cover(it)) != 255 }
                 if (f.changed.size < before) f.part = true
-                val scrim = inert[i] && f.changed.isNotEmpty() && f.changed.all { Color.alpha(cover(it)) != 0 }
+                val scrim = inert[i] && f.isAll { Color.alpha(cover(it)) != 0 }
                 val ink = f.ink
                 if (ink == null) {
                     if (before > 0 && f.changed.isEmpty()) f.gone = true
