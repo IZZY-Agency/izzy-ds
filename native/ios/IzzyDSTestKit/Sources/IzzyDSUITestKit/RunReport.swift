@@ -63,8 +63,9 @@ public struct Issue: Codable, Sendable, Equatable {
     public let message: String
     public let element: String
     /// Of an audit's issue: the element's own accessibility identifier, empty when it has none, and how many elements of
-    /// the app's tree, read when that audit call had returned, have it. An exception in a spec can name the element only
-    /// by an identifier that is its alone, so 1 is the one count that lets it. `nil` on every other issue.
+    /// the app's tree have it, read right before that audit call and when it had returned (`auditIssue`). An exception in a
+    /// spec can name the element only by an identifier that is its alone, so 1 is the one count that lets it. `nil` on every
+    /// other issue.
     public let identifier: String?
     public let identifierCount: Int?
 

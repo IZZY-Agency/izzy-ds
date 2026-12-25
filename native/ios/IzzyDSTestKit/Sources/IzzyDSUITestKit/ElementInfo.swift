@@ -100,19 +100,32 @@ private func textEntries(below node: any XCUIElementSnapshot) -> Int {
     node.children.reduce(0) { $0 + (textEntryTypes.contains($1.elementType) ? 1 : 0) + textEntries(below: $1) }
 }
 
+/// Which node of the tree `infos` is the element `element` is a snapshot of. XCUITest gives an element no key that a tree's
+/// node has too, so it is found by its type, identifier, label and frame, which an element that stands still keeps through
+/// an audit (measured on iOS 27.0, also after the Dynamic Type audit); `nil` when no node has them all, or several.
+@MainActor
+func nodeIndex(of element: any XCUIElementSnapshot, in infos: [ElementInfo]) -> Int? {
+    nodeIndex(element.elementType, identifier: element.identifier, label: element.label, frame: element.frame, in: infos)
+}
+
+private func nodeIndex(
+    _ type: XCUIElement.ElementType, identifier: String, label: String, frame: CGRect, in infos: [ElementInfo]
+) -> Int? {
+    let matches = infos.indices.filter {
+        infos[$0].elementType == type && infos[$0].identifier == identifier && infos[$0].label == label && infos[$0].frame == frame
+    }
+    return matches.count == 1 ? matches[0] : nil
+}
+
 /// Whether the element an audit issue names lies inside a system bar. XCUITest gives an element no parent
-/// (`XCUIElement.h`, Xcode 27.0), so the element is matched to the app's snapshot tree by its type, identifier, label
-/// and frame. It fails closed: only when exactly one node matches, and that node is inside a bar, is the answer yes; no
+/// (`XCUIElement.h`, Xcode 27.0), so the element is matched to the app's snapshot tree (`nodeIndex`). It fails closed: only when exactly one node matches, and that node is inside a bar, is the answer yes; no
 /// match, or several (one may be outside a bar), counts as outside, so the issue is reported. `infos` must be the
 /// application's own tree, root first; any other answers no.
 public func isInSystemBar(
     _ type: XCUIElement.ElementType, identifier: String, label: String, frame: CGRect, in infos: [ElementInfo]
 ) -> Bool {
     guard infos.first?.elementType == .application else { return false }
-    let matches = infos.filter {
-        $0.elementType == type && $0.identifier == identifier && $0.label == label && $0.frame == frame
-    }
-    return matches.count == 1 && matches[0].inSystemBar
+    return nodeIndex(type, identifier: identifier, label: label, frame: frame, in: infos).map { infos[$0].inSystemBar } ?? false
 }
 
 /// How an element is named in an issue: its identifier, else `<type>:<label>`.

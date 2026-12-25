@@ -411,13 +411,31 @@ private final class FakeSnapshot: NSObject, XCUIElementSnapshot {
     private let contentFrame = CGRect(x: 16, y: 200, width: 20, height: 20)
 }
 
-/// An audit issue says which identifier its element has and how many elements of the tree read after that audit call
-/// have it: a spec's exception can name an element only by one that is its own (review 1 of #206). The trees are shaped
+/// An audit issue says which identifier its element has and how many elements have it in the trees read before and after
+/// that audit call: a spec's exception can name an element only by one that is its own (review 1 of #206, #208). The trees are shaped
 /// as SwiftUI gave them on iOS 27.0: an identifier on a plain stack lands on each child, and a contrast issue is raised
 /// on the text inside a combined element, which has none.
 @Suite struct AuditIssueIdentifiers {
-    @MainActor private func issue(_ element: FakeSnapshot?, in children: [FakeSnapshot]) -> IzzyDSUITestKit.Issue {
-        auditIssue(.contrast, message: "test input", element: element, in: elementInfos(FakeSnapshot(.application, size: 400, children)))
+    @MainActor private func issue(_ element: FakeSnapshot?, before: [FakeSnapshot]? = nil, in after: [FakeSnapshot]) -> IzzyDSUITestKit.Issue {
+        let tree = { elementInfos(FakeSnapshot(.application, size: 400, $0)) }
+        return auditIssue(.contrast, message: "test input", element: element, before: tree(before ?? after), after: tree(after))
+    }
+
+    // #208, case 1: two controls share the identifier while the audit runs, and one is gone before the tree is read again
+    @Test @MainActor func oneSharedWhileTheAuditRanIsNoNameWhicheverIsLeft() {
+        let one = FakeSnapshot(.link, id: "open-link", label: "Open"), two = FakeSnapshot(.link, id: "open-link", label: "Open", at: CGPoint(x: 0, y: 50))
+        #expect(issue(one, before: [one, two], in: [one]).identifierCount == 2)
+        #expect(issue(two, before: [one, two], in: [one]).identifierCount == 2)
+        #expect(issue(one, before: [one], in: [one, two]).identifierCount == 2)
+    }
+
+    // The element the audit judged has to be the one that was counted: one that replaced another, or moved, is not proven
+    @Test @MainActor func aCountOfAnotherElementProvesNothing() {
+        let one = FakeSnapshot(.link, id: "open-link", label: "Open"), two = FakeSnapshot(.link, id: "open-link", label: "Open", at: CGPoint(x: 0, y: 50))
+        #expect(issue(one, before: [two], in: [one]).identifierCount == 0)
+        #expect(issue(one, before: [one], in: [two]).identifierCount == 0)
+        #expect(issue(one, before: [], in: [one]).identifierCount == 0)
+        #expect(issue(one, before: [one], in: [one]).identifierCount == 1)
     }
 
     @Test @MainActor func anIdentifierOfItsOwnIsCountedOnce() {
@@ -443,7 +461,7 @@ private final class FakeSnapshot: NSObject, XCUIElementSnapshot {
     @Test @MainActor func anElementOrATreeThatCouldNotBeReadProvesNothing() {
         #expect(issue(nil, in: []) == IzzyDSUITestKit.Issue(rule: "ios/a11y-contrast", message: "test input", element: "", identifier: "", identifierCount: 0))
         let link = FakeSnapshot(.link, id: "test-input.link")
-        #expect(auditIssue(.contrast, message: "test input", element: link, in: []).identifierCount == 0)
+        #expect(auditIssue(.contrast, message: "test input", element: link, before: [], after: []).identifierCount == 0)
     }
 }
 

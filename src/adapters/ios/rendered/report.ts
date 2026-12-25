@@ -85,8 +85,9 @@ function distinctNames(issues: Issue[]): Issue[] {
 /**
  * What a spec's exception may call the element of an audit's finding (review 1 of #206). A label, or a number among equal
  * names, can be another control's on the next run, and the exception would then cover what nobody looked at. So only the
- * element's own accessibility identifier will do, when it was the only one with it in the tree of that audit call: each
- * unit is judged by its own tree, and what a tree did not show is refused.
+ * element's own accessibility identifier will do, when the trees read before and after that audit call both show this very
+ * element and no other one with it (AuditRecorder.swift): each unit is judged by its own trees, and what they did not show
+ * is refused.
  */
 function exceptable(i: Issue, cli: string): NonNullable<NonNullable<Finding['render']>['exceptable']> {
   const { identifier, identifierCount: n } = i;
@@ -95,7 +96,7 @@ function exceptable(i: Issue, cli: string): NonNullable<NonNullable<Finding['ren
   if (identifier === '') return { refused: 'it has no accessibilityIdentifier; give it one that no other element of the screen has' };
   if (identifier.trim() === '') return { refused: 'its accessibilityIdentifier is only white space; give it one that no other element of the screen has' };
   if (identifier.startsWith(CANVAS)) return { refused: "it is the gallery's canvas, the whole screen" };
-  if (n === 0) return { refused: "its accessibilityIdentifier was not in the screen's tree when it was judged" };
+  if (n === 0) return { refused: "the screen's tree did not show this very element both before and after it was judged: it came, went or moved meanwhile" };
   if (n > 1) return { refused: `${n} elements of the screen have its accessibilityIdentifier; give each one of its own` };
   return { name: identifier };
 }

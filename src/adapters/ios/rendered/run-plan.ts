@@ -9,8 +9,8 @@ export interface RunPlan { version: 1; bundleId: string; reportPath: string; sna
 
 export interface Issue {
   rule: string; message: string; element: string;
-  // Of an audit's issue: the element's own accessibility identifier ('' when it has none) and how many elements of that
-  // audit call's tree have it. Absent on every other issue, and from a kit copy installed before the two were added.
+  // Of an audit's issue: the element's own accessibility identifier ('' when it has none) and how many elements of the
+  // trees read before and after that audit call have it, 0 when they do not show the element itself. Absent on every other issue, and from a kit copy installed before the two were added.
   identifier?: string | undefined;
   identifierCount?: number | undefined;
 }

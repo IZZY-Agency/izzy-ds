@@ -180,7 +180,7 @@ describe('reportToResults', () => {
     it('nothing, with the reason, in every other case', () => {
       expect(called(labelled('Open'))).toEqual([NO_ID]);
       expect(called(own('card-link', 3))).toEqual([{ refused: '3 elements of the screen have its accessibilityIdentifier; give each one of its own' }]);
-      expect(called(own('gone', 0))).toEqual([{ refused: 'its accessibilityIdentifier was not in the screen\'s tree when it was judged' }]);
+      expect(called(own('gone', 0))).toEqual([{ refused: 'the screen\'s tree did not show this very element both before and after it was judged: it came, went or moved meanwhile' }]);
       expect(called(own('izzy-ds.canvas|state=Button/default|scheme=light'))).toEqual([{ refused: 'it is the gallery\'s canvas, the whole screen' }]);
       expect(called(audit('', { identifier: '', identifierCount: 0 }))).toEqual([{ refused: 'the runner could not read which element it is' }]);
       expect(called(audit('', { identifier: '', identifierCount: 0 }), audit('', { identifier: '', identifierCount: 0 }))).toEqual([{ refused: 'the runner could not read which element it is' }]);
