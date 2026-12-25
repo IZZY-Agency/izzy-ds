@@ -2,7 +2,8 @@
 // never taken into the transaction: the apply ends before it saves anything over it, and a rollback keeps it and names the
 // copy from before the apply. What the transaction counts as its own is the manifest it began with, the one it saved, and
 // what a run step left. Repos, kit texts and manifest entries are test inputs.
-import { existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, lstatSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { sha256 } from '../../src/core/safe-fs.js';
@@ -286,6 +287,34 @@ describe('a manifest merged while the apply runs', { timeout: SLOW }, () => {
     expect(text(MANIFEST_PATH)).toBe(merged);
     expect(err).toBeInstanceOf(ApplyError);
     await keepsAndNames(plan, 'delete', merged, before);
+  });
+});
+
+// Every comparison goes through the contained read, which refuses anything but a regular file before it opens it: a FIFO
+// put in the manifest's place (nobody writes to it) must end the apply, never hang it.
+describe.skipIf(process.platform === 'win32')("a FIFO in the manifest's place while the apply runs", { timeout: SLOW }, () => {
+  const fifo = () => {
+    rmSync(at(MANIFEST_PATH));
+    execFileSync('mkfifo', [at(MANIFEST_PATH)]);
+  };
+  const saved = () => lstatSync(at(MANIFEST_PATH)).isFile() && text(MANIFEST_PATH)!.includes(sha256('new\n'));
+  it.each([
+    ['before the commit reads it', (plan: Plan): Op => opens(plan, KIT)],
+    ['before its save', (plan: Plan): Op => opens(plan, MANIFEST_PATH)],
+    ['before the journal', (plan: Plan): Op => (op, a) => opens(plan, JOURNAL_PATH)(op, a) && saved()],
+  ])('%s: the apply ends, the FIFO stays, and with the manifest back --rollback finishes', async (_name, when) => {
+    const plan = await make('create');
+    const before = text(MANIFEST_PATH)!;
+    const err = await acting(() => applyPlan(f.root, applyOpts(f, plan)), when(plan), fifo);
+    expect(err).toBeInstanceOf(ApplyError);
+    expect(message(err)).toContain(MANIFEST_PATH);
+    expect(lstatSync(at(MANIFEST_PATH)).isFIFO()).toBe(true);
+    expect((await loadJournal(f.root)).pending).not.toBeNull();
+    rmSync(at(MANIFEST_PATH));
+    writeFileSync(at(MANIFEST_PATH), before);
+    await rollbackPending(f.root, f.env);
+    expect([text(KIT), text(MANIFEST_PATH)]).toEqual(['old\n', before]);
+    expect((await loadJournal(f.root)).pending).toBeNull();
   });
 });
 
