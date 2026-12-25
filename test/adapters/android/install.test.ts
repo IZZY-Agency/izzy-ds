@@ -6,6 +6,8 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { loadCompat } from '../../../src/core/compat.js';
 import { kitFiles, renderKitCatalog } from '../../../src/adapters/android/kit-catalog.js';
+import { lexGradle } from '../../../src/adapters/android/gradle-script.js';
+import { scanTokens } from '../../../src/adapters/android/install-project.js';
 import { AndroidInstallError, androidInstallSteps } from '../../../src/adapters/android/install.js';
 import type { PlanStep } from '../../../src/core/seams.js';
 import { expandRepoGlobs } from '../../../src/core/glob.js';
@@ -274,6 +276,18 @@ describe('androidInstallSteps: a project it must not touch is refused, naming th
       edit(root, SETTINGS, (t) => t.replace('include(":app")', 'include(":app", ":other")'));
       write(root, 'android/other/build.gradle.kts', 'plugins {\n    alias(tools.plugins.android)\n}\n');
       expect(await refusal(root, {}, androidProjectConfig({ gradleRoot: 'android' }))).toMatch(/android\/other\/build\.gradle\.kts, line 2[^]*tools\.plugins\.android[^]*platforms\.android\.options\.module/);
+    });
+
+    // review 2: a helper of the module's own that only has the name `alias`
+    it('an alias(…) outside a plugins block asks for no plugin: the app is found, and nothing is left unresolved', async () => {
+      const root = copyFixture();
+      edit(root, APP, (s) => `${s.replace('alias(libs.plugins.android.application)', 'id("com.android.application")')}\nfun alias(name: String) = name\nval label = alias("release")\n`);
+      expect((await steps(root, androidProjectConfig({ gradleRoot: 'android', variant: 'debug' }))).length).toBeGreaterThan(0);
+    });
+
+    it("the scanner takes an alias(…) for a plugin request in a module's plugins block and in pluginManagement's, and nowhere else", () => {
+      const script = 'pluginManagement {\n    plugins {\n        alias(a.plugins.one)\n    }\n}\nplugins {\n    alias(a.plugins.two)\n}\nfun alias(name: String) = name\nval label = alias("release")\ndependencies {\n    alias(a.plugins.three)\n}\n';
+      expect(scanTokens('settings.gradle.kts', lexGradle(script, 'kotlin'), null).unresolved.map((u) => u.expr)).toEqual(['a.plugins.one', 'a.plugins.two']);
     });
 
     it('a file that is too large for izzy-ds to read is refused whole', async () => {

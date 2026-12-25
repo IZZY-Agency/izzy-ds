@@ -153,6 +153,14 @@ describe('android:supportsRtl (issue #170)', () => {
     expect(said[0]!.message).toContain('may name another manifest');
   });
 
+  // review 2: a helper of the module's own that only has the name `alias` applies nothing
+  it('an alias(…) outside a plugins block is no plugin, so an explicit "false" stays a problem', async () => {
+    const root = copyFixture();
+    withRtl(root, 'false');
+    edit(root, BUILD, (t) => `${t}\nfun alias(name: String) = name\nval label = alias("release")\n`);
+    expect((await rtl(root)).map((n) => n.status)).toEqual(['problem']);
+  });
+
   it('plugins izzy-ds knows, and ones declared with apply false, leave an explicit "false" a problem', async () => {
     const root = copyFixture();
     withRtl(root, 'false');

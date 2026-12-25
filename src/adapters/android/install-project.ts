@@ -207,6 +207,7 @@ export function scanTokens(rel: string, tokens: Token[], libs: CatalogRef | null
     const v = versionOf(libs!.catalog, entry);
     return v.text !== null || v.unreadable ? { ...v, file: libs!.file } : null;
   };
+  const plugins = blocksNamed(tokens, 'plugins'); // a module's, or the settings' `pluginManagement { plugins { } }`
   tokens.forEach((t, k) => {
     if (t.kind === 'string') {
       const v = t.value;
@@ -235,12 +236,15 @@ export function scanTokens(rel: string, tokens: Token[], libs: CatalogRef | null
         libs !== null && close > 0 && parts[0] === 'libs' && parts[1] === 'plugins'
           ? [...(libs.catalog.tables.plugins?.entries() ?? [])].find(([key]) => accessorOf(key) === parts.slice(2).join('.'))
           : undefined;
+      // a plugin request inside a plugins block only: anywhere else it is a helper of the file's own that has the name
+      const asks = plugins.some((b) => k > b.open && k < b.close);
       if (entry === undefined) {
-        unresolved.push({ file: rel, line: t.line, k, expr: expr === '' ? 'alias(…)' : expr, applyFalse: applyFalseAfter(tokens, k) });
+        if (asks) unresolved.push({ file: rel, line: t.line, k, expr: expr === '' ? 'alias(…)' : expr, applyFalse: applyFalseAfter(tokens, k) });
         return;
       }
       const id = pluginIdOf(entry[1]);
-      if (id === KIT_ID) kit.push({ file: rel, line: t.line, k });
+      if (id === KIT_ID) kit.push({ file: rel, line: t.line, k }); // a mention of the kit wherever it stands
+      if (!asks) return;
       if (id !== null) pluginIds.push({ id, line: t.line, applyFalse: applyFalseAfter(tokens, k) });
       const kind = id === null ? null : kindOf(id);
       // the version on the request goes before the catalog's
