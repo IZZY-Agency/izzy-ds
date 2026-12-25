@@ -113,13 +113,14 @@ async function nothingLeft(point = ''): Promise<void> {
   const records = existsSync(file) ? (JSON.parse(readFileSync(file, 'utf8')) as { transactions: object }).transactions : {};
   expect(records, point).toEqual({});
   const names = [f.home, at('.izzy-ds')].flatMap((d) => (existsSync(d) ? readdirSync(d, { recursive: true, encoding: 'utf8' }) : []));
-  expect(names.filter((n) => n.includes('.lock') || path.basename(n).startsWith('.izzy-tmp-')), point).toEqual([]);
+  // a staging folder marked kept is the team's to delete whole, a stopped write's temp file in it included
+  expect(names.filter((n) => !n.startsWith('staging')).filter((n) => n.includes('.lock') || path.basename(n).startsWith('.izzy-tmp-')), point).toEqual([]);
   const staging = at('.izzy-ds/staging');
   const unmarked = existsSync(staging) ? readdirSync(staging).filter((id) => !existsSync(at(backupPath(`sha256:${id}`, '.izzy-ds/kept.txt')))) : [];
   expect(unmarked, point).toEqual([]);
 }
 /** The rollback finished: the manifest is `kept`, named with the copy from before the apply, and the kit file is as before. */
-async function keepsAndNames(plan: Plan, kind: Kind, kept: string | null, before: string, run: () => Promise<unknown> = () => rollbackPending(f.root, f.env)): Promise<void> {
+async function keepsAndNames(plan: Plan, kind: Kind, kept: string | null, before: string, run: () => Promise<unknown> = () => rollbackPending(f.root, f.env), point = ''): Promise<void> {
   const said = message(await caught(run()));
   expect(text(MANIFEST_PATH)).toBe(kept);
   const copy = backupPath(plan.digest, MANIFEST_PATH);
@@ -128,8 +129,8 @@ async function keepsAndNames(plan: Plan, kind: Kind, kept: string | null, before
   expect(said).toContain(`The version from before the apply is ${copy}`);
   expect(text(copy)).toBe(before);
   expect(text(KIT)).toBe(KINDS[kind].before);
-  expect((await loadJournal(f.root)).entries).toEqual([]);
-  await nothingLeft();
+  expect((await loadJournal(f.root)).entries, point).toEqual([]);
+  await nothingLeft(point);
 }
 
 describe.each(['create', 'delete', 'record'] as const)('a manifest merged while an apply is stopped: %s', { timeout: SLOW }, (kind) => {
@@ -621,7 +622,7 @@ describe.skipIf(process.platform === 'win32')('at every disk call of an apply', 
         expect(err, point).toBeInstanceOf(ApplyError);
         expect(message(err), point).toContain(MANIFEST_PATH);
         expect(text(MANIFEST_PATH), point).toBe(merged);
-        await keepsAndNames(p, 'create', merged, before);
+        await keepsAndNames(p, 'create', merged, before, undefined, point);
         continue;
       }
       if (n === c.save || n === c.journaled || command) expect(err, point).toMatchObject({ status: 'applied' });
@@ -657,7 +658,7 @@ describe.skipIf(process.platform === 'win32')('at every disk call of an apply', 
           const [code, says] = n < claimed || (n === claimed && !after) ? ['pending', `the apply ${p.digest} stopped before it finished`] : ['stale', `${MANIFEST_PATH} changed while the apply was interrupted`];
           expect(again, point).toMatchObject({ name: 'PlanError', code, message: expect.stringContaining(says) });
           expect(text(MANIFEST_PATH), point).toBe(merged);
-          await keepsAndNames(p, 'create', merged, before);
+          await keepsAndNames(p, 'create', merged, before, undefined, point);
           continue;
         }
         await caught(rollbackPending(f.root, f.env));
