@@ -615,7 +615,7 @@ class RawValueAnalyzerTest {
 
     @Test
     fun `judges the amounts inside a draw style as anywhere else (issue 163)`() {
-        // test input: a pixel width is no design unit, so it is not judged; a dp width is
+        // test input: a width in pixels (issue 165) and one in dp, each at its literal
         val code = """
             import androidx.compose.ui.graphics.drawscope.Stroke
 
@@ -625,6 +625,6 @@ class RawValueAnalyzerTest {
             }
         """.trimIndent()
 
-        assertEquals(listOf("2.dp"), flagged(code))
+        assertEquals(listOf("2f", "2.dp"), flagged(code))
     }
 }

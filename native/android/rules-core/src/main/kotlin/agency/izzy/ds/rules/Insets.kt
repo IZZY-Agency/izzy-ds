@@ -78,19 +78,27 @@ private typealias Part = Pair<KtExpression?, Kind>
  */
 internal class Insets(private val names: Names, private val declarations: () -> Map<String, List<KtNamedDeclaration>>) {
 
-    /** True when [value], without parentheses and signs, is one inset read as a `Dp` or as `PaddingValues`. */
-    fun isRead(value: KtExpression?): Boolean {
+    /**
+     * True when [value], without parentheses and signs, is one inset read as a `Dp` or as `PaddingValues`; where
+     * [pixels] go, `insets.getTop(density)` is one too.
+     */
+    fun isRead(value: KtExpression?, pixels: Boolean = false): Boolean {
         val call = selectedCall(value) ?: return false
         val gives = INSET_CALLS[names.callee(call)?.simpleName]?.gives
-        return (gives == Kind.DP || gives == Kind.PADDING) && holds(value, gives)
+        return (gives == Kind.DP || gives == Kind.PADDING || (pixels && gives == Kind.PIXELS)) && holds(value, gives)
     }
 
     /**
-     * The result of `with(density) { … }` or `density.run { … }` when it is an inset read or a sum that holds one:
-     * pixels become a `Dp` only inside a `Density`. Null for any other call, which stays opaque: a function of the
-     * project under one of these names, other arguments, or a lambda that can return another value early.
+     * The [scopeResult] of [call] when it is an inset read or a sum that holds one: pixels become a `Dp` only inside a
+     * `Density`.
      */
-    fun densityResult(call: KtCallExpression): KtExpression? {
+    fun densityResult(call: KtCallExpression): KtExpression? = scopeResult(call)?.takeIf(::sumHoldsRead)
+
+    /**
+     * The result of `with(density) { … }` or `density.run { … }`. Null for any other call, which stays opaque: a
+     * function of the project under one of these names, other arguments, or a lambda that can return another value early.
+     */
+    fun scopeResult(call: KtCallExpression): KtExpression? {
         val callee = names.callee(call) ?: return null
         val member = isMemberCall(call)
         if (!callee.names(KOTLIN, if (member) RUN else WITH) || declarations()[calleeName(call)] != null) return null
@@ -99,7 +107,7 @@ internal class Insets(private val names: Names, private val declarations: () -> 
         else call.valueArguments.first().getArgumentExpression()
         if (!holds(density, Kind.ANY)) return null
         val lambda = call.valueArguments.last().getArgumentExpression() as? KtLambdaExpression ?: return null
-        return names.onlyResult(lambda)?.takeIf(::sumHoldsRead)
+        return names.onlyResult(lambda)
     }
 
     /**
@@ -353,11 +361,12 @@ internal class Insets(private val names: Names, private val declarations: () -> 
         return callee.simpleName in AMOUNT_BUILDERS || owner == PADDING_VALUES || callee.name.contains("$PADDING_VALUES.")
     }
 
-    /** `PaddingValues(…)` is judged where it is built, and `WindowInsets(0)` holds no amount; no other builder is read. */
+    /** `PaddingValues(…)` and Compose's `WindowInsets(…)` are judged where they are built; no other builder is read. */
     private fun isJudgedOrEmpty(callee: Callee, arguments: List<KtExpression?>, receiver: KtExpression?, kind: Kind): Boolean =
         receiver == null && when {
             callee.names(WINDOW_INSETS_PACKAGE, PADDING_VALUES) -> kind != Kind.INSETS
-            callee.names(WINDOW_INSETS_PACKAGE, WINDOW_INSETS) -> kind != Kind.PADDING && arguments.all(::isZero)
+            callee.names(WINDOW_INSETS_PACKAGE, WINDOW_INSETS) -> kind != Kind.PADDING &&
+                (arguments.all(::isZero) || names.isImported(callee, WINDOW_INSETS_PACKAGE, WINDOW_INSETS))
             else -> false
         }
 

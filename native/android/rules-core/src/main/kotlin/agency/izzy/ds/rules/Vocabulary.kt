@@ -168,6 +168,10 @@ val VALUE_CALLS = mapOf(
  */
 val GENERIC_SHAPE = SHAPE_PACKAGE to "GenericShape"
 
+/** The interface a project's own shape implements, and the types a shape function may declare. */
+val SHAPE_TYPES = SHAPE_CONSTRUCTORS.minus("CornerSize").plus(setOf("CornerBasedShape", "GenericShape")).associateWith { SHAPE_PACKAGE } +
+    ("Shape" to "androidx.compose.ui.graphics")
+
 /** The one value call that takes spacing, and the one named argument. */
 const val PADDING_VALUES = "PaddingValues"
 const val CONTENT_PADDING = "contentPadding"
@@ -193,6 +197,44 @@ const val DRAW_STYLE_PACKAGE = "androidx.compose.ui.graphics.drawscope"
 const val DRAW_STROKE = "Stroke"
 const val DRAW_FILL = "Fill"
 
+/**
+ * The widths of a drawn line, which are pixels: `Stroke(width = …)`, and the `strokeWidth` of the two calls of
+ * `DrawScope` that take one, their fourth parameter.
+ */
+const val STROKE_WIDTH_PROPERTY = "width"
+const val DRAW_POINTS = "drawPoints"
+val STROKE_DRAW_CALLS = setOf("drawLine", DRAW_POINTS)
+const val STROKE_WIDTH = "strokeWidth"
+const val STROKE_WIDTH_INDEX = 3
+
+/** The types that tell `DrawScope`'s unnamed arguments from another `drawLine`'s, as (package, name). */
+val OFFSET = "androidx.compose.ui.geometry" to "Offset"
+val POINT_MODE = "androidx.compose.ui.graphics" to "PointMode"
+
+/** What a `DrawScope` tells of its own size, and the types that are one. */
+const val DRAW_SIZE = "size"
+const val DRAW_CENTER = "center"
+val DRAW_GEOMETRY = setOf(DRAW_SIZE, DRAW_CENTER)
+const val DRAW_CONTEXT = "drawContext"
+val DRAW_SCOPE_TYPES = setOf("DrawScope", "ContentDrawScope", "CacheDrawScope")
+
+/** `Density`'s conversions of a `Dp` to pixels, by name: the project's own say the same. */
+val TO_PIXELS = setOf("toPx", "roundToPx")
+
+/** Calls without arguments that keep an amount of pixels what it is. */
+val PIXEL_CONVERSIONS = TO_PIXELS + setOf("toInt", "toFloat", "roundToInt")
+
+/** Top-level functions that give pixels from the pixels they take, each with the packages it is in. */
+val PIXEL_FUNCTIONS = listOf("max", "min", "ceil", "floor", "round", "abs", "hypot", "sqrt").associateWith { listOf("kotlin.math") } +
+    mapOf(
+        "max" to listOf("kotlin.math", "androidx.compose.ui.unit"), "min" to listOf("kotlin.math", "androidx.compose.ui.unit"),
+        "maxOf" to listOf("kotlin.comparisons"), "minOf" to listOf("kotlin.comparisons"),
+        "Size" to listOf("androidx.compose.ui.geometry"), "Offset" to listOf("androidx.compose.ui.geometry"),
+    )
+
+/** `lerp(from, to, fraction)`, for a `Float`. */
+val LERP = "androidx.compose.ui.util" to "lerp"
+
 /** A Material component-defaults owner (`ButtonDefaults`, `CardDefaults`), matched on a name segment. */
 val DEFAULTS_OWNER = Regex("[A-Z]\\w*Defaults")
 
@@ -204,6 +246,7 @@ const val COLOR_SUFFIX = "Color"
 val NEUTRAL_VALUES = mapOf(
     "Dp.Unspecified" to "androidx.compose.ui.unit",
     "Dp.Hairline" to "androidx.compose.ui.unit",
+    "Stroke.HairlineWidth" to DRAW_STYLE_PACKAGE,
     "Color.Transparent" to "androidx.compose.ui.graphics",
     "Color.Unspecified" to "androidx.compose.ui.graphics",
     "TextUnit.Unspecified" to "androidx.compose.ui.unit",

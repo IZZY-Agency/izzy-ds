@@ -97,6 +97,28 @@ internal class Names(private val file: KtFile) {
         .filter { !it.isAllUnder && it.importedFqName != null }
         .associate { (it.aliasName ?: it.importedFqName!!.shortName().asString()) to it.importedFqName!!.asString() }
 
+    private val starImports: Set<String> =
+        file.importDirectives.filter { it.isAllUnder }.mapNotNullTo(HashSet()) { it.importedFqName?.asString() }
+
+    private val declaredNames: Set<String> by lazy {
+        HashSet<String>().also { found -> forEachCodeElement(file) { (it as? KtNamedDeclaration)?.name?.let(found::add) } }
+    }
+
+    /** True when the file declares something named [name], in any scope. */
+    fun isDeclared(name: String?): Boolean = name in declaredNames
+
+    /**
+     * True when a name, as the imports resolve it, is proven to be `<pkg>.<simple>`: imported (an alias too) or written
+     * with its package; bare only under a star import of the package and with no declaration of the name in the file,
+     * which Kotlin would read first. A bare name without either is the project's own.
+     */
+    fun isImported(name: String, exact: Boolean, pkg: String, simple: String): Boolean =
+        if (exact) name == "$pkg.$simple" else name == simple && pkg in starImports && !isDeclared(simple)
+
+    /** [isImported] for a top-level function or a constructor. */
+    fun isImported(callee: Callee, pkg: String, simple: String): Boolean =
+        callee.isTopLevel(pkg to simple) && isImported(callee.name, callee.exact, pkg, simple)
+
     /**
      * The packages the file gives evidence of: its own, each explicit import's, and each star import's. A lower-case
      * path that starts with one of them is a package path.
@@ -299,6 +321,11 @@ internal class Names(private val file: KtFile) {
             ?: arguments.firstOrNull()?.takeIf { it.getArgumentName() == null }
         return argument?.getArgumentExpression()
     }
+
+    /** What a `val` holds: its delegate's state, its expression-bodied getter or its initializer. */
+    fun contentOf(property: KtProperty): KtExpression? =
+        if (property.hasDelegate()) stateContent(callOf(unwrap(property.delegateExpression)))
+        else property.getter?.bodyExpression ?: property.initializer
 
     /** What the state [call] makes holds, when the call shows it: an animation's target or a remembered result. */
     fun stateContent(call: KtCallExpression?): KtExpression? = animationTarget(call) ?: rememberedResult(call)

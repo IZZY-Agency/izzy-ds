@@ -216,4 +216,49 @@ class TokenUseShapesTest {
         assertEquals(listOf("51", "52", "53", "55"), raw(code))
         assertEquals(emptyList(), flagged(code))
     }
+
+    @Test
+    fun `accepts the file's own shape functions and classes when they are built only from tokens or drawn by code`() {
+        // test input: what Card(shape = …) takes, with the declaration it names
+        val rows = listOf(
+            "fun ticket() = RoundedCornerShape(DsRadius.control)\nfun a() = Card(shape = ticket())",
+            "fun ticket(r: Dp): Shape = CutCornerShape(r)\nfun a() = Card(shape = ticket(DsRadius.control))",
+            "fun ticket(up: Boolean): Shape = if (up) CircleShape else RoundedCornerShape(DsRadius.control)\nfun a() = Card(shape = ticket(true))",
+            "fun ticket() = GenericShape { size, _ -> addOval(size.toRect()) }\nfun a() = Modifier.clip(ticket())",
+            "class Ticket(val notch: Dp) : Shape { }\nfun a() = Card(shape = Ticket(DsRadius.control))",
+            "class Ticket : Shape { constructor(notch: Dp) }\nfun a() = Card(shape = Ticket(DsRadius.control))",
+            "class Ticket : Shape { }\nfun a() { val shape = remember { Ticket() }; Card(shape = shape) }",
+            "object Ticket : Shape { }\nfun a() = Card(shape = Ticket)",
+            "val Ticket = object : Shape { }\nfun a() = Card(shape = Ticket)",
+        )
+
+        assertEquals(rows.map { it to emptyList<String>() }, rows.map { it to flagged(it) + raw(it) })
+    }
+
+    @Test
+    fun `reports the file's own shape function where it hides an amount or gives no shape the file shows`() {
+        // test input
+        val rows = listOf(
+            // its body: reported at the literal alone, or as an unknown value
+            "fun ticket() = RoundedCornerShape(12.dp)\nfun a() = Card(shape = ticket())" to listOf("12.dp"),
+            "fun ticket() = RoundedCornerShape(50)\nfun a() = Card(shape = ticket())" to listOf("50"),
+            "fun ticket(): Shape = brandShape()\nfun a() = Card(shape = ticket())" to listOf("ticket()"),
+            "fun ticket(): Shape { return RoundedCornerShape(DsRadius.control) }\nfun a() = Card(shape = ticket())" to listOf("ticket()"),
+            "fun ticket(): Shape = ticket()\nfun a() = Card(shape = ticket())" to listOf("ticket()"),
+            // its arguments: a number no other rule reads keeps the whole call a finding
+            "fun ticket(p: Int): Shape = RoundedCornerShape(p)\nfun a() = Card(shape = ticket(50))" to listOf("ticket(50)"),
+            "fun ticket(p: Int): Shape = RoundedCornerShape(p)\nfun a() { val p = 50; Card(shape = ticket(p)) }" to listOf("ticket(p)"),
+            "fun ticket(p: Int = 50): Shape = RoundedCornerShape(p)\nfun a() = Card(shape = ticket())" to listOf("ticket()"),
+            "fun ticket(r: Dp): Shape = RoundedCornerShape(r)\nfun a() = Card(shape = ticket(brandRadius()))" to listOf("brandRadius()"),
+            "class Ticket(val p: Int) : Shape { }\nfun a() = Card(shape = Ticket(50))" to listOf("Ticket(50)"),
+            "class Ticket(val p: Int = 50) : Shape { }\nfun a() = Card(shape = Ticket())" to listOf("Ticket()"),
+            // no shape: another type, and a function of another kind of value or of another file
+            "class Ticket : Style { }\nfun a() = Card(shape = Ticket())" to listOf("Ticket()"),
+            "fun gap() = DsRadius.control\nfun a() = Modifier.padding(gap())" to listOf("gap()"),
+            "fun a() = Card(shape = ticket(DsRadius.control))" to listOf("ticket(DsRadius.control)"),
+            "fun Theme.ticket(): Shape = RoundedCornerShape(DsRadius.control)\nfun a() = Card(shape = theme.ticket())" to listOf("theme.ticket()"),
+        )
+
+        assertEquals(rows, rows.map { (code, _) -> code to raw(code) + flagged(code) })
+    }
 }
