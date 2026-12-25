@@ -10,6 +10,8 @@ import android.graphics.Picture
 import android.graphics.PointF
 import android.graphics.Rect
 import android.graphics.RectF
+import android.graphics.Region
+import android.graphics.Shader
 import android.graphics.fonts.Font
 import java.lang.invoke.MethodHandles
 import java.lang.invoke.MethodType
@@ -44,7 +46,7 @@ internal fun mayHoldEmoji(text: String) = text.any { it.code >= 0x2030 || it.cod
 
 /**
  * A canvas that sees each piece of text. The letters of the run with the index i are drawn a second time on [ids], in the
- * colour i + 1, so that each pixel of them is known to be that run's.
+ * colour i + 1 and within the same clip, so that each pixel of them is known to be that run's.
  */
 internal class TextCanvas(bitmap: Bitmap, private val drawAs: TextAs, private val ids: Canvas? = null) : Canvas(bitmap) {
     val runs = mutableListOf<Run>()
@@ -70,7 +72,53 @@ internal class TextCanvas(bitmap: Bitmap, private val drawAs: TextAs, private va
     }
     private fun closed() {
         while (filtered.isNotEmpty() && filtered.last() >= saveCount) filtered.removeLast()
+        if (ids != null && ids.saveCount > saveCount) ids.restoreToCount(saveCount)
     }
+
+    /**
+     * Clips the canvas of the ids as this one was: a run has only the pixels its clip leaves it. The layers opened since the
+     * last clip are opened there first, so that the clip ends with its own.
+     */
+    private inline fun clipped(result: Boolean, clip: (Canvas) -> Unit): Boolean {
+        if (ids != null) {
+            while (ids.saveCount < saveCount) ids.save()
+            ids.setMatrix(here())
+            clip(ids)
+        }
+        return result
+    }
+    override fun clipRect(rect: RectF): Boolean = clipped(super.clipRect(rect)) { it.clipRect(rect) }
+    override fun clipRect(rect: Rect): Boolean = clipped(super.clipRect(rect)) { it.clipRect(rect) }
+    override fun clipRect(left: Float, top: Float, right: Float, bottom: Float): Boolean = clipped(super.clipRect(left, top, right, bottom)) { it.clipRect(left, top, right, bottom) }
+    override fun clipRect(left: Int, top: Int, right: Int, bottom: Int): Boolean = clipped(super.clipRect(left, top, right, bottom)) { it.clipRect(left, top, right, bottom) }
+    override fun clipOutRect(rect: RectF): Boolean = clipped(super.clipOutRect(rect)) { it.clipOutRect(rect) }
+    override fun clipOutRect(rect: Rect): Boolean = clipped(super.clipOutRect(rect)) { it.clipOutRect(rect) }
+    override fun clipOutRect(left: Float, top: Float, right: Float, bottom: Float): Boolean = clipped(super.clipOutRect(left, top, right, bottom)) { it.clipOutRect(left, top, right, bottom) }
+    override fun clipOutRect(left: Int, top: Int, right: Int, bottom: Int): Boolean = clipped(super.clipOutRect(left, top, right, bottom)) { it.clipOutRect(left, top, right, bottom) }
+    override fun clipPath(path: Path): Boolean = clipped(super.clipPath(path)) { it.clipPath(path) }
+    override fun clipOutPath(path: Path): Boolean = clipped(super.clipOutPath(path)) { it.clipOutPath(path) }
+    override fun clipShader(shader: Shader) {
+        super.clipShader(shader)
+        clipped(true) { it.clipShader(shader) }
+    }
+    override fun clipOutShader(shader: Shader) {
+        super.clipOutShader(shader)
+        clipped(true) { it.clipOutShader(shader) }
+    }
+
+    // what Compose clips with
+    @Deprecated("Deprecated in Java")
+    @Suppress("DEPRECATION")
+    override fun clipRect(rect: RectF, op: Region.Op): Boolean = clipped(super.clipRect(rect, op)) { it.clipRect(rect, op) }
+    @Deprecated("Deprecated in Java")
+    @Suppress("DEPRECATION")
+    override fun clipRect(rect: Rect, op: Region.Op): Boolean = clipped(super.clipRect(rect, op)) { it.clipRect(rect, op) }
+    @Deprecated("Deprecated in Java")
+    @Suppress("DEPRECATION")
+    override fun clipRect(left: Float, top: Float, right: Float, bottom: Float, op: Region.Op): Boolean = clipped(super.clipRect(left, top, right, bottom, op)) { it.clipRect(left, top, right, bottom, op) }
+    @Deprecated("Deprecated in Java")
+    @Suppress("DEPRECATION")
+    override fun clipPath(path: Path, op: Region.Op): Boolean = clipped(super.clipPath(path, op)) { it.clipPath(path, op) }
 
     @Suppress("DEPRECATION")
     private fun here(): Matrix = matrix

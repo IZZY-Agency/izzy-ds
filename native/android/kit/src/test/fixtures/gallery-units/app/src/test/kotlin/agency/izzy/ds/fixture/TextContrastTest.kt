@@ -25,6 +25,15 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.ClipOp
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.foundation.layout.wrapContentWidth
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.TextAutoSize
@@ -401,7 +410,7 @@ class TextContrastTest {
     private fun names(content: @Composable () -> Unit): Map<String, TextName?> = measure(content).texts.associate { it.text.trim() to it.elementName }
 
     @Composable
-    private fun Words(text: String, modifier: Modifier = Modifier) = BasicText(text, modifier, TextStyle(color = ink, fontSize = 16.sp))
+    private fun Words(text: String, modifier: Modifier = Modifier, weak: Boolean = false) = BasicText(text, modifier, TextStyle(color = if (weak) pale else ink, fontSize = 16.sp))
 
     private fun merging(tag: String?) = (if (tag == null) Modifier else Modifier.testTag(tag)).semantics(mergeDescendants = true) {}
 
@@ -607,6 +616,24 @@ class TextContrastTest {
             }
         }
         assertEquals(setOf(true to "#bbbbbb", false to "#222222"), c.texts.map { it.inactive to it.foreground }.toSet())
+    }
+
+    /** A label that draws a disabled copy over itself, a little bolder and cut to a sliver: the copy has only the letters its clip leaves it. */
+    @Test
+    fun aClippedCopyTakesNoLettersOfTheTextUnderIt() {
+        fun active(cut: Modifier) = measure {
+            Box {
+                Words("Same letters", weak = true)
+                Box(Modifier.offset { IntOffset(1, 0) }.then(cut).semantics { disabled() }) { BasicText("Same letters", style = TextStyle(color = ink, fontSize = 16.sp, drawStyle = Stroke(4f))) }
+            }
+        }.texts.filter { !it.inactive }.map { it.text to it.foreground }
+        val weak = listOf("Same letters" to "#bbbbbb")
+        assertEquals("by a rectangle", weak, active(Modifier.drawWithContent { clipRect(right = 8.dp.toPx()) { this@drawWithContent.drawContent() } }))
+        assertEquals("by what lies outside of one", weak, active(Modifier.drawWithContent { clipRect(left = 8.dp.toPx(), clipOp = ClipOp.Difference) { this@drawWithContent.drawContent() } }))
+        assertEquals("by a shape", weak, active(Modifier.drawWithContent { clipPath(Path().apply { addOval(Rect(0f, 0f, 8.dp.toPx(), size.height)) }) { this@drawWithContent.drawContent() } }))
+        assertEquals("by its box", weak, active(Modifier.width(8.dp).clipToBounds().wrapContentWidth(Alignment.Start, unbounded = true)))
+        // a clip is over where it was closed: the next text is whole
+        assertEquals("a copy that is not clipped is what people see", emptyList<Pair<String, String>>(), active(Modifier.drawWithContent { clipRect(right = 8.dp.toPx()) { drawRect(Color.Transparent) }; drawContent() }))
     }
 
     @Test
