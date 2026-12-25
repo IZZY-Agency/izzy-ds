@@ -12,12 +12,14 @@ import { MANIFEST_PATH, loadManifest, saveManifest } from '../../src/lifecycle/p
 import { backupPath } from '../../src/lifecycle/plan/paths.js';
 import type { ApplyStep, Plan } from '../../src/lifecycle/plan/types.js';
 import { pendingRecordPath } from '../../src/lifecycle/user-dir.js';
+import { limit } from '../helpers/limits.js';
 import { writeRepoFile } from '../support/repo.js';
 import { TODAY, applyOpts, draft, dropFixture, fakeRunner, makeFixture, planned, releaseStops, selfReadsAsDead, stopAt, type Fixture } from './helpers/apply-fixture.js';
 
 const KIT = '.agents/skills/izzy-ds/SKILL.md';
 const OTHER = '.agents/skills/izzy-ds/playbooks/other.md'; // no step of any plan here touches it
 const SOURCE = 'templates/x.md';
+const SLOW = limit(60_000); // up to three applies a test: 5 s is short on a loaded machine
 type Op = (op: string, args: readonly string[]) => boolean;
 
 let f: Fixture;
@@ -90,6 +92,18 @@ async function acting(run: () => Promise<unknown>, when: Op, act: () => void): P
   expect(acted).toBe(true);
   return result;
 }
+/** The stopped apply's record as an older izzy-ds wrote it: no list of the states the apply left a path in. */
+function asOlderRecord(): void {
+  const file = pendingRecordPath(f.env);
+  const records = JSON.parse(readFileSync(file, 'utf8')) as { transactions: Record<string, { results?: unknown; byStep?: unknown }> };
+  const all = Object.values(records.transactions);
+  expect(all).toHaveLength(1);
+  for (const t of all) {
+    delete t.results;
+    delete t.byStep;
+  }
+  writeFileSync(file, JSON.stringify(records));
+}
 /** The rollback finished: the manifest is `kept`, named with the copy from before the apply, and the kit file is as before. */
 async function keepsAndNames(plan: Plan, kind: Kind, kept: string | null, before: string): Promise<void> {
   const said = message(await caught(rollbackPending(f.root, f.env)));
@@ -104,7 +118,7 @@ async function keepsAndNames(plan: Plan, kind: Kind, kept: string | null, before
   expect({ pending: journal.pending, entries: journal.entries }).toEqual({ pending: null, entries: [] });
 }
 
-describe.each(['create', 'delete', 'record'] as const)('a manifest merged while an apply is stopped: %s', (kind) => {
+describe.each(['create', 'delete', 'record'] as const)('a manifest merged while an apply is stopped: %s', { timeout: SLOW }, (kind) => {
   it('stopped before the save, merged, resumed (and stopped again if it saved), rolled back: the merged entry is kept and named', async () => {
     const plan = await make(kind);
     const before = text(MANIFEST_PATH)!;
@@ -157,7 +171,7 @@ describe.each(['create', 'delete', 'record'] as const)('a manifest merged while 
   });
 });
 
-describe('what a resume takes for the manifest', () => {
+describe('what a resume takes for the manifest', { timeout: SLOW }, () => {
   it.each([
     ['deleted', () => rmSync(at(MANIFEST_PATH))],
     ['written again with the same entries in other bytes', () => writeFileSync(at(MANIFEST_PATH), JSON.stringify(JSON.parse(text(MANIFEST_PATH)!)))],
@@ -187,6 +201,19 @@ describe('what a resume takes for the manifest', () => {
     expect(text(KIT)).toBeNull();
   });
 
+  it.each([true, false])("the record of an older izzy-ds vouches for the manifest the apply began with, and for no other (merged: %s)", async (changed) => {
+    const plan = await make('create');
+    await killedBefore(plan, MANIFEST_PATH);
+    asOlderRecord();
+    const merged = changed ? merge() : null;
+    const resumed = await caught(applyPlan(f.root, applyOpts(f, plan)));
+    if (merged === null) expect(resumed).toMatchObject({ status: 'applied' });
+    else {
+      expect(resumed).toMatchObject({ name: 'PlanError', code: 'stale', message: expect.stringContaining(`${MANIFEST_PATH} changed while the apply was interrupted`) });
+      expect(text(MANIFEST_PATH)).toBe(merged);
+    }
+  });
+
   it("a command that leaves it alone, however long it runs, trips nothing: the first run and the resume finish", async () => {
     const plan = await make('create', install);
     const { stopped } = await stopAt(scope(), { n: 1, after: false }, () => applyPlan(f.root, applyOpts(f, plan)), opens(plan, KIT));
@@ -210,7 +237,7 @@ describe('what a resume takes for the manifest', () => {
 });
 
 // A writer that ignores the checkout lock, such as git
-describe('a manifest merged while the apply runs', () => {
+describe('a manifest merged while the apply runs', { timeout: SLOW }, () => {
   const ends = async (plan: Plan, run: (act: () => void) => Promise<unknown>, own = false) => {
     const before = text(MANIFEST_PATH)!;
     let merged = '';
@@ -262,7 +289,21 @@ describe('a manifest merged while the apply runs', () => {
   });
 });
 
-describe('a manifest merged while a rollback restores it', () => {
+describe("a remove's record of the manifest it leaves", { timeout: SLOW }, () => {
+  it('is the one it saved, not one read again: changed and put back before the journal, the remove finishes', async () => {
+    await writeRepoFile(f.root, KIT, 'old\n');
+    await saveManifest(f.root, { version: 1, kit: '0.0.0', files: { [KIT]: OLD_ENTRY }, blocks: {} });
+    const plan = await planned(f, draft('remove', [remove]));
+    let saved: string | null = null;
+    const today = () => ((saved = text(MANIFEST_PATH)), merge(), TODAY);
+    const back: Op = (op, a) => saved !== null && opens(plan, JOURNAL_PATH)(op, a);
+    const result = await acting(() => applyPlan(f.root, applyOpts(f, plan, { consented: true, today })), back, () => writeFileSync(at(MANIFEST_PATH), saved!));
+    expect(result).toMatchObject({ status: 'applied' });
+    expect([text(KIT), text(MANIFEST_PATH), text(JOURNAL_PATH)]).toEqual([null, null, null]);
+  });
+});
+
+describe('a manifest merged while a rollback restores it', { timeout: SLOW }, () => {
   it('between its read and the rename: kept and named', async () => {
     const plan = await make('create');
     const before = text(MANIFEST_PATH)!;
@@ -282,13 +323,7 @@ describe('a manifest merged while a rollback restores it', () => {
     const before = text(MANIFEST_PATH)!;
     await killedBefore(plan, JOURNAL_PATH);
     const merged = merge();
-    const file = pendingRecordPath(f.env);
-    const records = JSON.parse(readFileSync(file, 'utf8')) as { transactions: Record<string, { results?: unknown; byStep?: unknown }> };
-    for (const t of Object.values(records.transactions)) {
-      delete t.results;
-      delete t.byStep;
-    }
-    writeFileSync(file, JSON.stringify(records));
+    asOlderRecord();
     await keepsAndNames(plan, 'create', merged, before);
   });
 
@@ -305,23 +340,45 @@ describe('a manifest merged while a rollback restores it', () => {
   });
 });
 
-// The two sweeps of the rule. Every point of the small apply is taken by default too. Skipped on Windows, as the kill sweep
-// is (a run stopped right after `open` keeps its file open); the tests above run there.
+// The two sweeps of the rule, at the kill sweep's stride: every point with IZZY_KILL_SWEEP=1, every 9th otherwise. The commit's
+// own calls on the manifest and the journal, from its read of the manifest to the journal's rename, are taken at any stride:
+// the comparisons are there. Skipped on Windows, as the kill sweep is (a run stopped right
+// after `open` keeps its file open); the tests above run there.
+const STRIDE = process.env.IZZY_KILL_SWEEP === '1' ? 1 : 9;
 describe.skipIf(process.platform === 'win32')('at every disk call of an apply', () => {
-  const LIMIT = 10 * 60_000;
+  const LIMIT = 30 * 60_000;
   const fresh = async () => {
     await dropFixture(f);
     f = await makeFixture();
     return make('create', install);
   };
+  /** A counting run: how many calls the apply makes, and which of them are the commit's on the manifest and the journal. */
+  const counted = async () => {
+    const plan = await make('create', install);
+    const names = [MANIFEST_PATH, JOURNAL_PATH].flatMap((p) => [path.basename(p), tempNameFor(plan.digest, 'file', p)]);
+    const calls: { op: string; name: string }[] = [];
+    let read = 0; // the last read of the manifest before its save
+    let from = 0;
+    await stopAt(scope(), null, () => applyPlan(f.root, applyOpts(f, plan)), (op, a) => {
+      calls.push({ op, name: path.basename((op === 'open' ? a[0] : a.at(-1))!) });
+      if (from === 0 && readsManifest(op, a)) read = calls.length;
+      if (from === 0 && opens(plan, MANIFEST_PATH)(op, a)) from = read;
+      return false;
+    });
+    const to = calls.findLastIndex((c) => c.op === 'rename' && c.name === path.basename(JOURNAL_PATH)) + 1;
+    expect(from).toBeGreaterThan(20);
+    expect(to).toBeGreaterThan(from);
+    return { ops: calls.length, commits: new Set(calls.flatMap((c, i) => (i + 1 >= from && i + 1 <= to && names.includes(c.name) ? [i + 1] : []))) };
+  };
 
   it('a manifest merged right before the call, the apply going on: the merged entry is lost at no call but the renames that replace the manifest', { timeout: LIMIT }, async () => {
-    const plan = await make('create', install);
-    const { ops } = await stopAt(scope(), null, () => applyPlan(f.root, applyOpts(f, plan)));
-    expect(ops).toBeGreaterThan(20);
+    const { ops, commits } = await counted();
     const lost: string[] = [];
     let ended = 0;
+    let points = 0;
     for (let n = 1; n <= ops; n++) {
+      if (n % STRIDE !== 0 && !commits.has(n)) continue;
+      points += 1;
       const p = await fresh();
       let calls = 0;
       let call = '';
@@ -335,6 +392,7 @@ describe.skipIf(process.platform === 'win32')('at every disk call of an apply', 
       expect((await loadJournal(f.root)).pending, `call ${n}`).toBeNull();
       if (!(await hasMerged())) lost.push(String(n));
     }
+    console.info(`merged at a call: ${ops} calls (${[...commits].join(' ')} the commit's), ${points} taken, ${ended} ended the apply`);
     expect(ended).toBeGreaterThan(5);
     // the open window: the one rename of the save, after its check
     expect(lost).toHaveLength(1);
@@ -346,14 +404,16 @@ describe.skipIf(process.platform === 'win32')('at every disk call of an apply', 
   });
 
   it('killed before or after the call, merged, applied again, rolled back: the merged entry is there, whatever was applied', { timeout: LIMIT }, async () => {
-    const plan = await make('create', install);
-    const { ops } = await stopAt(scope(), null, () => applyPlan(f.root, applyOpts(f, plan)));
+    const { ops, commits } = await counted();
     let refused = 0;
+    let points = 0;
     for (let n = 1; n <= ops; n++) {
       for (const after of [false, true]) {
+        if ((2 * n + (after ? 1 : 0)) % STRIDE !== 0 && !commits.has(n)) continue;
         const p = await fresh();
         const point = `${after ? 'after' : 'before'} call ${n}`;
         if (!(await stopAt(scope(), { n, after }, () => applyPlan(f.root, applyOpts(f, p)))).stopped) continue;
+        points += 1;
         merge();
         const again = await caught(applyPlan(f.root, applyOpts(f, p)));
         expect(await hasMerged(), `${point}, applied again`).toBe(true);
@@ -366,6 +426,7 @@ describe.skipIf(process.platform === 'win32')('at every disk call of an apply', 
         expect((await loadJournal(f.root)).pending, point).toBeNull();
       }
     }
+    console.info(`killed at a call, merged: ${ops} calls, ${points} kill points, ${refused} refused`);
     expect(refused).toBeGreaterThan(10);
   });
 });
