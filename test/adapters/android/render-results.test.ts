@@ -133,6 +133,8 @@ describe('the result file format (the fixture Tasks 22 and 24 test their Kotlin 
       expect(of({ [key]: Array.from({ length: MAX_TEXTS }, () => one) }), key).toBe(true);
       expect(of({ [key]: Array.from({ length: MAX_TEXTS + 1 }, () => one) }), key).toBe(false);
       expect(of({ [key]: [{ ...one, text: 'x'.repeat(MAX_TEXT + 2) }] }), key).toBe(false);
+      expect(of({ [key]: [{ ...one, text: `${'x'.repeat(MAX_TEXT)}\u{1F389}` }] }), key).toBe(true); // the cut splits no character
+      expect(of({ [key]: [{ ...one, text: `${'x'.repeat(MAX_TEXT + 1)}\u{1F389}` }] }), key).toBe(false);
     }
     expect(of({ notVerified: [{ ...gap, detail: 'x'.repeat(2001) }] })).toBe(false);
     expect(of({ problem: 'x'.repeat(2001) })).toBe(false);

@@ -7,6 +7,8 @@ import agency.izzy.ds.kit.DrawnText
 import agency.izzy.ds.kit.MeasuredText
 import agency.izzy.ds.kit.TextContrast
 import agency.izzy.ds.kit.TextName
+import agency.izzy.ds.kit.cutText
+import agency.izzy.ds.kit.digestOf
 import agency.izzy.ds.kit.drawnText
 import agency.izzy.ds.kit.runJvmAtfInWindows
 import android.graphics.Bitmap
@@ -948,6 +950,19 @@ class TextContrastTest {
         fun counts(windows: List<View>) = compose.runOnUiThread<List<AtfResult>> { runJvmAtfInWindows(compose.activity.window.decorView, windows).results }
             .filter { it.elementText != null }.map { it.elementText!!.split(' ', '\u00a0').filter(String::isNotEmpty).joinToString(" ") to it.elementTextCount }.toSet()
         assertEquals(setOf("Alone" to 1, "View details" to 3, "Pay now" to 1), counts(WindowInspector.getGlobalWindowViews()))
+    }
+
+    /** The characters izzy-ds takes for white space too (text-contrast.test.ts compares the two lists), and a cut that splits no character. */
+    @Test
+    fun bothSidesKnowTheSameWhiteSpace() {
+        val odd = "\u001c\u0085\u00a0\u1680\u2003\u2028\u202f\u205f\u3000\ufeff\n\t"
+        val long = "One" + odd.repeat(20) + "two"
+        assertEquals(digestOf("One two"), digestOf(long))
+        assertEquals("no letter of a script is one", false, digestOf("One\u200btwo") == digestOf("One two"))
+        val party = "\uD83C\uDF89"
+        assertEquals("x".repeat(200) + party, cutText("x".repeat(200) + party + "more"))
+        assertEquals("x".repeat(199) + party, cutText("x".repeat(199) + party + "more"))
+        assertEquals("x".repeat(201), cutText("x".repeat(300)))
     }
 
     /** A text over 200 characters is written cut, so both sides give the digest of all of it, with white space as one space. */

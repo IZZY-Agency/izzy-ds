@@ -1,6 +1,8 @@
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { AtfResult, MeasuredText, RenderUnitResult, TextContrast } from '../../../src/adapters/android/render-results.js';
-import { LARGE_BOLD_SP, LARGE_SP, judgeTextContrast, measuredEstimates, neededRatio, otherTextEstimates, textDigest } from '../../../src/adapters/android/text-contrast.js';
+import { LARGE_BOLD_SP, LARGE_SP, judgeTextContrast, measuredEstimates, neededRatio, otherTextEstimates, textDigest, WHITE_SPACE } from '../../../src/adapters/android/text-contrast.js';
 import { THRESHOLDS } from '../../../src/tokens/contrast.js';
 
 // test inputs: made-up measurements of a made-up unit
@@ -272,6 +274,18 @@ describe("measuredEstimates: the estimates of ATF whose own text the kit measure
     expect(among(said({ text: spaced.slice(0, 201), count: 1, measured: 1, digest }), low('Pay now'))).toEqual([0]);
     expect(among(said({ text: 'Pay now', count: 1, measured: 1 }), low(spaced.slice(0, 201), { elementTextDigest: digest }))).toEqual([0]);
     expect(textDigest(PARAGRAPH.replaceAll('. ', '.\n\u00a0 '))).toBe(DIGEST);
+  });
+
+  it('both sides take the same characters for white space, whichever side is over the limit', () => {
+    const kotlin = readFileSync(path.join(import.meta.dirname, '../../../native/android/kit/sources/shared/kotlin/agency/izzy/ds/kit/RenderModel.kt'), 'utf8');
+    const list = JSON.parse(/const val WHITE_SPACE = ("[^"]+")/.exec(kotlin)![1]!) as string;
+    expect(WHITE_SPACE).toBe(list);
+    expect([...WHITE_SPACE].filter((c) => !/\s/u.test(c))).toEqual(['\u001c', '\u001d', '\u001e', '\u001f', '\u0085']);
+    expect(Array.from({ length: 0x10000 }, (_, i) => String.fromCharCode(i)).filter((c) => /\s/u.test(c) && !WHITE_SPACE.includes(c))).toEqual([]);
+    for (const c of WHITE_SPACE) expect(textDigest(`${c}One${c.repeat(3)}two${c}`)).toBe(textDigest('One two'));
+    const over = `One${'\u001c'.repeat(250)}two`;
+    expect(among(said({ text: over.slice(0, 201), count: 1, measured: 1, digest: textDigest('One two') }), low('One two'))).toEqual([0]);
+    expect(among(said({ text: 'One\u001ctwo', count: 1, measured: 1 }), low(over.slice(0, 201), { elementTextDigest: textDigest('One two') }))).toEqual([0]);
   });
 
   it('no text, an older kit, and a text that was cut without a digest match nothing', () => {

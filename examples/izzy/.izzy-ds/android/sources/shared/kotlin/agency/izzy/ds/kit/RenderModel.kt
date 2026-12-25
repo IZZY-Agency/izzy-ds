@@ -72,10 +72,14 @@ data class ElementText(val text: String, val count: Int, val measured: Int, val 
 /** The longest text that is written; a longer one is cut to one more, so that izzy-ds can tell (`MAX_TEXT` in `render-results.ts`). */
 const val MAX_TEXT = 200
 
-internal fun cutText(text: String) = text.take(MAX_TEXT + 1)
+/** Cut to one more than [MAX_TEXT], or to two more where one would leave half a character: an emoji takes two. */
+internal fun cutText(text: String) = text.take(if (text.length > MAX_TEXT + 1 && text[MAX_TEXT].isHighSurrogate() && text[MAX_TEXT + 1].isLowSurrogate()) MAX_TEXT + 2 else MAX_TEXT + 1)
+
+/** What counts as white space between words, as izzy-ds has it too: the languages' own lists differ (`WHITE_SPACE` in `text-contrast.ts`, compared by its test). */
+internal const val WHITE_SPACE = "\u0009\u000a\u000b\u000c\u000d\u001c\u001d\u001e\u001f\u0020\u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
 
 /** A text as izzy-ds compares two (`asCompared` in `text-contrast.ts`): a line break or a run of spaces is one space, and there is none around it. */
-private fun sameWords(text: String) = text.map { if (it.isWhitespace() || it == '\uFEFF') ' ' else it }.joinToString("").split(' ').filter(String::isNotEmpty).joinToString(" ")
+private fun sameWords(text: String) = text.split(*WHITE_SPACE.toCharArray()).filter(String::isNotEmpty).joinToString(" ")
 
 /** What tells two texts apart, however long they are: the digest of [sameWords] (`textDigest` in `text-contrast.ts`). */
 internal fun digestOf(text: String): String = "sha256:" + MessageDigest.getInstance("SHA-256").digest(sameWords(text).toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(java.util.Locale.ROOT, it) }
