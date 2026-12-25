@@ -16,7 +16,7 @@ import { accessorOf, moduleOf, parseCatalog, versionOf, type Catalog, type Catal
 import { composeBoms, coordsOf } from './install-gradle.js';
 import { AndroidInstallError, ProjectFiles, refuseLinks, whyUnread } from './install-io.js';
 import { applyFalseAfter, KIT_ID, KNOWN_PLUGIN, libsUnreadable, scanTokens, SETTINGS_NAMES, settingsMembership, type CatalogRef } from './install-project.js';
-import { bindingOf, blocksNamed, closeOf, closureCalls, declarationsIn, dialectOf, extensionsIn, GradleScriptError, lexGradle, mentions, startsStatement, statementsOf, topStatements, type Token } from './gradle-script.js';
+import { bindingOf, blocksNamed, closeOf, closureCalls, declarationsIn, dialectOf, endsStatement, extensionsIn, GradleScriptError, lexGradle, mentions, startsStatement, statementsOf, topStatements, type Token } from './gradle-script.js';
 import { isRepoPath } from '../../core/safe-fs.js';
 import { ANDROID_NS, lineOf, nsAttr, scopeOf, TOOLS_NS } from './manifest-xml.js';
 import { childrenOf, RES_PARSER, startOf, tagOf, type XmlNode } from './res-xml.js';
@@ -260,7 +260,8 @@ export async function rtlNote(files: ProjectFiles, app: AppModule): Promise<Setu
 
 // Where the module applies the kit: `sure` for a request in its plugins block, by the id or by an alias the catalog
 // resolves, or a top-level statement that applies the id written out (`pluginManager.apply("…")`, `plugins.apply("…")`,
-// `apply(plugin = "…")`, `apply { plugin("…") }`); else the line of such a call anywhere else, which may never run.
+// `apply(plugin = "…")`, `apply { plugin("…") }`); else the line of such a call anywhere else, which may never run, or
+// whose argument only begins with the id.
 function kitApplied(file: string, tokens: Token[], libs: CatalogRef | null): { sure: boolean; elsewhere: number | null } {
   if (scanTokens(file, tokens, libs).kit.some(({ k }) => inPlugins(tokens, k) && !applyFalseAfter(tokens, k))) return { sure: true, elsewhere: null };
   const own = (k: number) => (tokens[k - 1]?.text !== '.' ? k : isIdent(tokens[k - 2], 'project') && tokens[k - 3]?.text !== '.' ? k - 2 : null); // `x` or `project.x`: another project's is not ours
@@ -286,7 +287,8 @@ function kitApplied(file: string, tokens: Token[], libs: CatalogRef | null): { s
       direct = block && statementsOf(tokens, { open: apply + 1, close: closeOf(tokens, apply + 1) }).some(([a]) => a === callee);
     }
     if (start === null) continue;
-    if (direct && tops.some(([a]) => a === start)) return { sure: true, elsewhere: null };
+    const whole = [')', ','].includes(tokens[id + 1]?.text ?? '') || endsStatement(tokens, id); // nothing is made of the id
+    if (whole && direct && tops.some(([a]) => a === start)) return { sure: true, elsewhere: null };
     elsewhere ??= t.line;
   }
   return { sure: false, elsewhere };
@@ -295,18 +297,21 @@ const inPlugins = (tokens: Token[], k: number): boolean => blocksNamed(tokens, '
 
 /**
  * The note on the kit's plugin, where the module is not sure to apply it and may: it does so where izzy-ds does not
- * follow it, or its plugins block has aliases that could not be resolved because the default catalog could not be read.
+ * follow it, or its plugins block has aliases that could not be resolved.
  * The two notes below are then not made, and this one says so.
  */
 function kitNote({ module, moduleFile, moduleTokens, libs, libsUnread, wired }: AppModule): SetupNote | null {
   if (wired) return null;
   const why: string[] = [];
   const { elsewhere } = kitApplied(moduleFile, moduleTokens, libs);
-  if (elsewhere !== null) why.push(`${moduleFile}, line ${elsewhere} applies it in a way izzy-ds does not follow (outside the plugins block, only a top-level statement is sure to run)`);
-  const open = libsUnread === null ? [] : scanTokens(moduleFile, moduleTokens, libs).unresolved.filter((u) => !u.applyFalse && inPlugins(moduleTokens, u.k));
+  if (elsewhere !== null) why.push(`${moduleFile}, line ${elsewhere} applies it in a way izzy-ds does not follow (outside the plugins block, only a top-level statement with the id written out is sure to apply it)`);
+  const open = scanTokens(moduleFile, moduleTokens, libs).unresolved.filter((u) => !u.applyFalse && inPlugins(moduleTokens, u.k));
   for (const catalog of new Set(open.map((u) => u.expr.split('.')[0]!))) {
     const of = open.filter((u) => u.expr.split('.')[0] === catalog);
-    const reason = catalog === 'libs' ? `and ${libsUnread}` : /^\w+$/.test(catalog) ? `of the version catalog ${catalog}, and izzy-ds reads only the default one, by the name libs` : 'which izzy-ds cannot resolve';
+    const reason =
+      catalog !== 'libs' && /^\w+$/.test(catalog) ? `of the version catalog ${catalog}, and izzy-ds reads only the default one, by the name libs`
+      : catalog === 'libs' && libsUnread !== null ? `and ${libsUnread}`
+      : 'which izzy-ds cannot resolve';
     why.push(`${moduleFile} applies ${of.map((u) => `${u.expr} (line ${u.line})`).join(', ')}, ${reason}`);
   }
   if (why.length === 0) return null;

@@ -288,6 +288,15 @@ describe('Material 3 (issue #161)', () => {
     expect((await m3(root)).map((n) => n.message)).toEqual([expect.stringMatching(/^could not tell whether :app has Material 3 /)]);
   });
 
+  // review 2: the string only begins the argument, so what is applied is not known
+  it.each(['pluginManager.apply("agency.izzy.ds.android".takeIf { wide } ?: "base")', 'apply(plugin = "agency.izzy.ds.android" + suffix)'])('a computed argument, %s: one info that izzy-ds does not follow it, and neither kit note', async (line) => {
+    const root = without();
+    edit(root, BUILD, (t) => `${t.replace(APPLIED, 'plugins {\n')}\n${line}\n`);
+    const said = (await notes(root)).filter((n) => !/supportsRtl/.test(n.message));
+    expect(said.map((n) => n.status)).toEqual(['info']);
+    expect(said[0]!.message).toMatch(/applies it in a way izzy-ds does not follow/);
+  });
+
   // review 1: only a top-level statement is sure to run
   it.each([
     'if (wide) {\n    pluginManager.apply("agency.izzy.ds.android")\n}',
@@ -348,6 +357,20 @@ describe('Material 3 (issue #161)', () => {
     expect(more).toEqual([]);
     expect(said!.message).toMatch(/applies deps\.plugins\.izzy\.ds \(line \d+\), of the version catalog deps, and izzy-ds reads only the default one, by the name libs/);
     expect(said!.message).not.toContain('alias(…)');
+  });
+
+  // review 2: a request left open says so whatever the default catalog is
+  it.each([
+    ['tools.plugins.izzy.ds', /of the version catalog tools, and izzy-ds reads only the default one, by the name libs/],
+    ['libs.plugins.izzy.ds', /, which izzy-ds cannot resolve/],
+  ])('alias(%s) left open beside a default catalog izzy-ds reads: one info says why', async (alias, why) => {
+    const root = without();
+    edit(root, 'android/settings.gradle.kts', (t) => `${t}\ndependencyResolutionManagement {\n    versionCatalogs {\n        create("tools") {\n            from(files("tools.toml"))\n        }\n    }\n}\n`);
+    edit(root, BUILD, (t) => t.replace(APPLIED, `plugins {\n    alias(${alias})\n`));
+    const said = (await notes(root)).filter((n) => !/supportsRtl/.test(n.message));
+    expect(said.map((n) => n.status)).toEqual(['info']);
+    expect(said[0]!.message).toContain(`applies ${alias} (line `);
+    expect(said[0]!.message).toMatch(why);
   });
 
   it('no such line where no alias is left open: the kit by its id, or every alias with apply false', async () => {
