@@ -161,8 +161,15 @@ export interface AtfResult {
   // null when it has none, absent from a kit older than this (exception-rules.ts, exceptable)
   elementName?: { name: string; count: number } | null | undefined;
   // for an element printed by its resource name: which of the elements of its window with that name it is, from 1, in the
-  // tree's own order, failing or not; null for one printed by its class and place; absent from a kit older than this
+  // order of the live tree, failing or not, on the screen or not; null for one printed by its class and place, and for one
+  // the kit could not place; absent from a kit older than this
   elementPlace?: number | null | undefined;
+  // the unit's window the element is in, from 1, the preview's own; absent from a kit of before #214, which wrote it into
+  // `element` (`window 2: row`) and counted the place among the elements the framework had
+  elementWindow?: number | undefined;
+  // why the kit could not tell which element of its name this is: a part a view draws itself, beside another element of that
+  // name, or a tree that gave another answer when it was read again; null otherwise (element-names.ts, unplacedWhy)
+  elementUnplaced?: 'virtual' | 'tree-changed' | null | undefined;
   // on a TextContrastCheck result, the text of its element (cut as MAX_TEXT says); null on any other, and for an element
   // without text; absent from a kit older than this
   elementText?: string | null | undefined;
@@ -230,10 +237,18 @@ const atfResultSchema = z.strictObject({
   elementText: z.string().max(MAX_TEXT + 1).nullable().optional(),
   elementTextCount: z.number().int().min(1).max(KOTLIN_INT).nullable().optional(),
   elementTextDigest: digestSchema.nullable().optional(),
+  elementWindow: z.number().int().min(1).max(KOTLIN_INT).optional(),
+  elementUnplaced: z.enum(['virtual', 'tree-changed']).nullable().optional(),
+}).refine((a) => {
+  // the kit writes the four together since #214; before it neither of the last two
+  const since = a.elementWindow !== undefined;
+  return since === (a.elementUnplaced !== undefined) && (!since || (a.elementName !== undefined && a.elementPlace !== undefined));
+}, { message: "an element's window, name and place, and why it has none, not all given", path: ['elementWindow'] }).refine((a) => a.elementUnplaced == null || a.elementPlace === null, {
+  message: 'a place of an element that has none', path: ['elementUnplaced'],
 }).refine((a) => {
   // the count of a name covers every element the place is counted among, where the name is the printed one
   const named = a.elementName;
-  return named == null || a.elementPlace == null || named.name !== a.element.replace(/^window \d+: /, '') || a.elementPlace <= named.count;
+  return named == null || a.elementPlace == null || named.name !== (a.elementWindow === undefined ? a.element.replace(/^window \d+: /, '') : a.element) || a.elementPlace <= named.count;
 }, { message: 'a place larger than the count of elements with that name', path: ['elementPlace'] }) satisfies z.ZodType<AtfResult>;
 
 const verdictSchema = z.strictObject({

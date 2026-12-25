@@ -5,6 +5,7 @@
 import type { RuleVerdict } from '../../core/adapter.js';
 import type { Finding } from '../../core/types.js';
 import { ATF_NOT_RUN_TABLE_VERSION } from './atf-not-run.js';
+import { TREE_CHANGED } from './element-names.js';
 import type { AtfResult, MeasuredText } from './render-results.js';
 
 // Every check of the pinned ATF (AccessibilityCheckPreset.LATEST), by the name its rule has after `android/a11y.`. Where an
@@ -57,10 +58,11 @@ export const MAX_ELEMENT_NAME = 200;
  * What a spec's exception may call the element of ATF's result [a]. The printed element is often its class and place, which
  * is another element's once the layout changes, and the exception would then cover what nobody looked at. So only a name of
  * its own will do (a test tag, or the resource name of a View's id), when it was the only one with it in all the windows of
- * the unit; the kit counted them in the call that judged the screen (ElementNames.kt). [cli] is how this project runs izzy-ds.
+ * the unit; the kit counted them in the call that judged the screen (ElementNames.kt), and only when its trees agreed. [cli] is how this project runs izzy-ds.
  */
 export function exceptable(a: AtfResult, cli: string): Exceptable {
   if (a.elementName === undefined) return { refused: olderKit(cli) };
+  if (a.elementUnplaced === 'tree-changed') return { refused: TREE_CHANGED };
   if (a.elementName === null) {
     return { refused: NO_ELEMENT.test(a.element) ? 'the check speaks of no one element' : 'it has no test tag; give it a Modifier.testTag that no other element of the screen has' };
   }

@@ -156,6 +156,7 @@ class IzzyDsGalleryTest : KitFixtureTest() {
         File(fixtures, "gallery/app").copyRecursively(app, overwrite = true)
         File(fixtures, "gallery/tokens").copyRecursively(File(app, "../tokens"), overwrite = true)
         File(fixtures, "gallery-units/app").copyRecursively(app, overwrite = true)
+        File(fixtures, "element-order").copyRecursively(File(app, "src/test/kotlin"))
         return app
     }
 
@@ -352,7 +353,8 @@ class IzzyDsGalleryTest : KitFixtureTest() {
      */
     @Test
     fun aFindingSaysItsElementsOwnNameAndHowManyElementsHaveIt() {
-        val text = compare(unitsApp("gallery-names"), "n1", "-Pizzyds.components=fixture-names").getValue("fixture-names/default/izzy.light.ltr.default.en")
+        val app = unitsApp("gallery-names")
+        val text = compare(app, "n1", "-Pizzyds.components=fixture-names").getValue("fixture-names/default/izzy.light.ltr.default.en")
         assertTrue(text, "\"a11yCompleted\":true" in text && "\"error\":null" in text)
         val small = objects(parsed(text)["a11y"]).filter { it["check"] == "TouchTargetSizeCheck" && it["type"] == "ERROR" }
         val names = small.map { a ->
@@ -360,14 +362,43 @@ class IzzyDsGalleryTest : KitFixtureTest() {
             a.getValue("elementPlace")?.let { "$name at $it" } ?: name
         }
         println("izzy-ds names: $names")
+        val order = File(app, "build/test-results/testDebugUnitTest/TEST-agency.izzy.ds.fixture.ElementOrderTest.xml").readText()
+        assertTrue(order.take(400), "tests=\"1\"" in order && "failures=\"0\"" in order && "errors=\"0\"" in order && "skipped=\"0\"" in order)
         val expected = listOf(
             "alone 1", "in-both-windows 2", "in-both-windows 2", "in-the-dialog 1", "none", "one-off-the-screen 2",
             "android:id/button1 1 at 1",
-            "android:id/button2 2 at 1", "android:id/button2 2 at 2", // the drawn button is counted too
+            "android:id/button2 2", "android:id/button2 2 at 1", // the drawn button is counted too, and no tree of views places it
             "twice 3 at 2", "twice 3 at 3", // the large one fails nothing and keeps its place
             "${"n".repeat(201)} 1 at 1", // a name over the limit is cut to one character more
         )
         assertEquals(text, expected.sorted(), names.sorted())
+    }
+
+    /**
+     * Which element a finding is on, where several have its name or one is named like a name izzy-ds makes (issue #214): the
+     * window, the place among the elements of the window with that name that are there, judged or not, and their number.
+     */
+    @Test
+    fun aFindingSaysWhichOfTheElementsOfItsNameItIsOn() {
+        val results = compare(unitsApp("gallery-shared-names"), "s1", "-Pizzyds.components=fixture-shared-names")
+        fun small(state: String): List<String> {
+            val text = results.getValue("fixture-shared-names/$state/izzy.light.ltr.default.en")
+            assertTrue(text, "\"a11yCompleted\":true" in text && "\"error\":null" in text)
+            return objects(parsed(text)["a11y"]).filter { it["check"] == "TouchTargetSizeCheck" && it["type"] == "ERROR" }.map { a ->
+                val count = (a["elementName"] as Map<*, *>?)?.get("count")
+                "${a["element"]} in ${a["elementWindow"]} at ${a["elementPlace"]} of $count ${a["elementUnplaced"] ?: "placed"}"
+            }.sorted()
+        }
+        val states = listOf("scrolled-out", "hidden-view", "drawn-twice", "window-prefix", "numbering", "restless")
+        val expected = mapOf(
+            "scrolled-out" to listOf("row in 1 at 2 of 2 placed"),
+            "hidden-view" to listOf("android:id/button3 in 1 at null of 2 virtual"),
+            "drawn-twice" to List(2) { "android:id/button3 in 1 at null of 2 virtual" },
+            "window-prefix" to listOf("row in 2 at 1 of 1 placed", "window 2: row in 1 at 1 of 1 placed"),
+            "numbering" to listOf("row in 1 at 1 of 2 placed", "row in 1 at 2 of 2 placed"),
+            "restless" to listOf("row in 1 at null of 1 tree-changed"),
+        )
+        assertEquals(expected.toString(), states.associateWith(::small).toString())
     }
 
     /**

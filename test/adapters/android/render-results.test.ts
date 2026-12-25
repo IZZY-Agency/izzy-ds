@@ -224,6 +224,16 @@ describe('readRunFolder', () => {
     const row = (elementPlace: number, over: object = {}) => ({ element: 'row', elementName: { name: 'row', count: 2 }, elementPlace, ...over });
     expect(await read(row(2))).toEqual(expect.objectContaining(row(2)));
     for (const bad of [row(3), row(2147483647), row(3, { element: 'window 2: row' })]) expect(await read(bad)).toBeUndefined();
+    // issue #214: the window and why an element has no place are fields, and the printed name is the element's own
+    const whole = { elementName: { name: 'row', count: 2 }, elementPlace: 2, elementWindow: 2, elementUnplaced: null, element: 'row' };
+    for (const good of [whole, { ...whole, element: 'window 2: row', elementPlace: 9 }, { ...whole, elementPlace: null, elementUnplaced: 'virtual' }, { ...whole, elementPlace: null, elementUnplaced: 'tree-changed' }, { ...whole, elementName: null, elementPlace: null }]) {
+      expect(await read(good)).toEqual(expect.objectContaining(good));
+    }
+    const { elementWindow: _w, ...noWindow } = whole;
+    const { elementUnplaced: _u, ...noReason } = whole;
+    const { elementPlace: _p, ...noPlace } = whole;
+    const { elementName: _n, ...noName } = whole;
+    for (const bad of [noWindow, noReason, noPlace, noName, { ...whole, elementPlace: 3 }, { ...whole, elementUnplaced: 'virtual' }, { ...whole, elementPlace: null, elementUnplaced: 'other' }, { ...whole, elementWindow: 0 }, { ...whole, elementWindow: 1.5 }, { ...whole, elementWindow: null }, { ...whole, elementWindow: 4294967297 }]) expect(await read(bad), JSON.stringify(bad)).toBeUndefined();
     // what the unit then says, as its error
     const root = tempDir('izzy-rr-');
     put(root, at(), JSON.stringify(result({ a11y: [{ check: 'TouchTargetSizeCheck', type: 'ERROR', id: 3, elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: false, elementFullSize: null, message: 'test input', ...row(3) }], a11yCompleted: true, a11yChecksRun: 13 })));
