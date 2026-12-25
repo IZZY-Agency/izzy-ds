@@ -16,7 +16,7 @@
 // gives the kit's library no version there, and a version there that is newer than the app's is not one to count on.
 import type { SetupNote } from '../../core/adapter.js';
 import type { AppModule } from './app-needs.js';
-import { blocksNamed, constraintsIn, declarationsIn, closeOf, mentions, type Declaration, type Token } from './gradle-script.js';
+import { blocksNamed, closureCalls, constraintsIn, declarationsIn, closeOf, mentions, type Declaration, type Token } from './gradle-script.js';
 import { accessorOf, moduleOf, versionOf, type CatalogEntry } from './install-catalog.js';
 import type { ProjectFiles } from './install-io.js';
 import { COMPOSE_MIN, VARIANT_SHAPERS, type CatalogRef } from './install-project.js';
@@ -111,7 +111,7 @@ function specialBlock(tokens: Token[], constraint: boolean): string | null {
   const has = (name: string, ...then: string[]) => tokens.some((t, k) => t.kind === 'ident' && t.text === name && then.includes(tokens[k + 1]?.text ?? ''));
   if (constraint) return 'in a constraint';
   if (has('version', '{')) return 'with a version block';
-  return has('artifact', '{', '(') || has('isTransitive', '=') || has('transitive', '=') ? 'only an artifact or without its dependencies' : null;
+  return closureCalls({ tokens }, 'artifact') || has('isTransitive', '=') || has('transitive', '=') ? 'only an artifact or without its dependencies' : null;
 }
 
 const MENTIONS = /^["']*androidx\.compose(:compose-bom|\.ui\b)|^["']+androidx\.compose["']+$/;
