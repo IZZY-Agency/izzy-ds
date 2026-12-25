@@ -142,7 +142,7 @@ private class TextSinks(file: KtFile) {
                     (lambda.textRange.contains(local.textRange) || (local is KtProperty && local.isLocal && local.isVar))
                 return assignment.right.takeIf { !shadowed }
             }
-            if (!isReceiverless(callee)) return null
+            if (!names.keepsReceiver(owner, lambda)) return null
         }
         return null
     }
@@ -202,7 +202,7 @@ private class TextSinks(file: KtFile) {
     private fun isInAnnotatedStringBuilder(call: KtCallExpression): Boolean {
         val receiver = (call.parent as? KtQualifiedExpression)?.takeIf { it.selectorExpression == call }?.receiverExpression
         if (receiver != null && !isOwnThis(receiver, setOf(ANNOTATED_STRING_BUILDER))) return false
-        for ((_, owner) in names.enclosingLambdas(call)) {
+        for ((lambda, owner) in names.enclosingLambdas(call)) {
             val callee = owner?.let(names::callee)
             if (callee != null && callee.simpleName == ANNOTATED_STRING_BUILDER &&
                 callee.names(ANNOTATED_STRING_PACKAGE, ANNOTATED_STRING_BUILDER)
@@ -211,7 +211,7 @@ private class TextSinks(file: KtFile) {
             }
             val builderScope = callee != null && callee.simpleName in ANNOTATED_STRING_SCOPES &&
                 callee.isUnder(ANNOTATED_STRING_PACKAGE)
-            if (!builderScope && !isReceiverless(callee)) return false
+            if (!builderScope && !names.keepsReceiver(owner, lambda)) return false
         }
         return false
     }

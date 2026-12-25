@@ -57,13 +57,15 @@ internal sealed interface Path {
 /**
  * A call's callee as Kotlin resolves it: [name] is fully qualified when [exact] (an import, a package qualifier),
  * else the simple name as written. [receiver] is the call's receiver path, null for a bare call. [own] holds the file's
- * functions, classes or aliases a bare call names (overloads): with one, it is no library's call.
+ * functions, classes or aliases a bare call names (overloads): with one, it is not judged as a library's call. [library]
+ * is what the call is when none of them takes it, where a type the file does not state decides that.
  */
 internal data class Callee(
     val name: String,
     val exact: Boolean,
     val receiver: Path?,
     val own: List<KtNamedDeclaration> = emptyList(),
+    val library: Callee? = null,
 ) {
     val simpleName: String get() = name.substringAfterLast('.')
 
@@ -328,7 +330,8 @@ internal class Names(private val file: KtFile) {
 
     /**
      * [call]'s callee, or null when it is not a name or it invokes a same-file binding (`Text: (String) -> Unit`). A local or
-     * a member that cannot take the call ([Scopes.canBe]) is passed over, as Kotlin does.
+     * a member that cannot take the call ([Scopes.canBe]) is passed over, as Kotlin does. A value that is one of the file's
+     * functions or a library's, as a type decides, is read as the library's ([Callee.library]).
      */
     fun callee(call: KtCallExpression): Callee? {
         // A null is an answer too, which `getOrPut` would look up again.
@@ -336,15 +339,26 @@ internal class Names(private val file: KtFile) {
         return callees[call]
     }
 
+    /** The member functions named [name] that are no extensions. */
+    private fun memberFunctions(name: String): List<KtNamedFunction> = memberFunctions.getOrPut(name) {
+        scopes.members(name).filterIsInstance<KtNamedFunction>().filter { it.receiverTypeReference == null }
+    }
+
+    private val memberFunctions = HashMap<String, List<KtNamedFunction>>()
     private val callees = HashMap<KtCallExpression, Callee?>()
 
     private fun resolve(call: KtCallExpression): Callee? {
         val name = calleeName(call) ?: return null
         if (!isMemberCall(call)) {
-            val own = visible(name, call) { scopes.canBe(it, call) }
+            val library = imports[name]?.let { Callee(it, true, null) } ?: Callee(name, false, null)
+            val inner = scopes.inner(name, call) { scopes.canBe(it, call) }
+            val own = inner?.declarations ?: visible(name, call) { scopes.canBe(it, call) }
             if (own.any(Scopes::isVariable)) return null
-            if (own.isNotEmpty()) return Callee(name, false, null, own)
-            return imports[name]?.let { Callee(it, true, null) } ?: Callee(name, false, null)
+            // In a lambda the receiver's member of the name comes first, and any class of the file can be the receiver.
+            val isSettled = if (inner != null) inner.isCertain else !scopes.hasUnknownReceiver(call)
+            val found = if (isSettled) own else (own + memberFunctions(name).filter { takes(it.valueParameters, call) }).distinct()
+            if (found.isEmpty()) return library
+            return Callee(name, false, null, found, library.takeIf { own.none { scopes.isCertainFor(it, call) } })
         }
         val receiver = path((call.parent as KtQualifiedExpression).receiverExpression, name.first().isUpperCase())
         if (receiver is Path.Static && receiver.isPackage) return Callee("${receiver.name}.$name", true, receiver)
@@ -362,7 +376,7 @@ internal class Names(private val file: KtFile) {
      * bare, under an import alias or fully qualified.
      */
     fun animationTarget(call: KtCallExpression?): KtExpression? {
-        val callee = call?.let(::callee) ?: return null
+        val callee = call?.let(::callee)?.let { it.library ?: it } ?: return null
         if (!ANIMATE_AS_STATE.matches(callee.simpleName) || !callee.isUnder("$ANIMATION_PACKAGE.")) return null
         val arguments = call.valueArguments
         val argument = arguments.firstOrNull { it.getArgumentName()?.asName?.asString() == TARGET_VALUE }
@@ -399,7 +413,7 @@ internal class Names(private val file: KtFile) {
      * its value is its calculation's result ([rememberedResult]).
      */
     fun isRemembering(call: KtCallExpression?): Boolean {
-        val callee = call?.let(::callee) ?: return false
+        val callee = call?.let(::callee)?.let { it.library ?: it } ?: return false
         val receiver = callee.receiver
         if (receiver != null && !(receiver is Path.Static && receiver.isPackage)) return false
         return REMEMBERING_CALLS.any { callee.names(COMPOSE_RUNTIME, it) }
@@ -480,6 +494,23 @@ internal class Names(private val file: KtFile) {
 
     /** The callee of the call [expression] is, bare or qualified (`a.b.f(…)`); null for anything else. */
     fun calleeOf(expression: KtExpression?): Callee? = callOf(expression)?.let(::callee)
+
+    /**
+     * True when [lambda] has no receiver of its own in [call]: it is one of [RECEIVERLESS_SCOPES]', Kotlin's, or the file's
+     * own function of that name, whose parameter for it is written without a receiver (`() -> Unit`).
+     */
+    fun keepsReceiver(call: KtCallExpression?, lambda: KtLambdaExpression): Boolean {
+        val callee = call?.let(::callee) ?: return false
+        if (callee.own.isEmpty()) return isReceiverless(callee)
+        if (callee.simpleName !in RECEIVERLESS_SCOPES || callee.library?.let(::isReceiverless) == false) return false
+        return callee.own.all { it is KtNamedFunction && takesPlainly(it, call, lambda) }
+    }
+
+    private fun takesPlainly(function: KtNamedFunction, call: KtCallExpression, lambda: KtLambdaExpression): Boolean {
+        val parameter = settings(call, function.valueParameters)?.entries
+            ?.firstOrNull { (_, arguments) -> arguments.any { it?.textRange?.contains(lambda.textRange) == true } }?.key
+        return functionType(parameter?.typeReference)?.let { it.receiverTypeReference == null } == true
+    }
 
     /** The innermost lambda around [element] inside its declaration, with the call it is passed to. */
     fun enclosingLambdas(element: PsiElement): Sequence<Pair<KtLambdaExpression, KtCallExpression?>> =

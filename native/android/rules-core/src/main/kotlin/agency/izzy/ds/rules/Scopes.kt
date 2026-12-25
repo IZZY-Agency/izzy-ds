@@ -1,6 +1,7 @@
 package agency.izzy.ds.rules
 
 import agency.izzy.ds.rules.psi.PsiElement
+import org.jetbrains.kotlin.KtNodeTypes
 import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtCatchClause
 import org.jetbrains.kotlin.psi.KtClass
@@ -17,6 +18,7 @@ import org.jetbrains.kotlin.psi.KtForExpression
 import org.jetbrains.kotlin.psi.KtFunctionLiteral
 import org.jetbrains.kotlin.psi.KtFunctionType
 import org.jetbrains.kotlin.psi.KtLambdaArgument
+import org.jetbrains.kotlin.psi.KtLambdaExpression
 import org.jetbrains.kotlin.psi.KtNamedDeclaration
 import org.jetbrains.kotlin.psi.KtNamedFunction
 import org.jetbrains.kotlin.psi.KtNullableType
@@ -117,6 +119,9 @@ internal class Scopes(private val file: KtFile) {
         val owner = (declaration as? KtParameter)?.takeIf { !it.hasValOrVar() }?.let(::constructedBy) ?: return null
         return if (owner.superTypeListEntries.isEmpty()) null else Scope(declaration, rangeOf(owner), INSIDE, emptyList())
     }
+
+    /** True when [at] stands where a receiver that the file does not describe can have a member of any name. */
+    fun hasUnknownReceiver(at: PsiElement): Boolean = holding(receivers, at).any { bringsNames(it.declaration) }
 
     /** True when [at] has a receiver nearer than the class of [scope], which can have a member of any name. */
     private fun isReceiverBetween(at: PsiElement, scope: Scope): Boolean = holding(receivers, at)
@@ -270,7 +275,10 @@ internal class Scopes(private val file: KtFile) {
 
     /** True when [declaration] can be what the bare [call] of its name calls, as far as the file writes it. */
     fun canBe(declaration: KtNamedDeclaration, call: KtCallExpression): Boolean =
-        isCallableBy(declaration, call) || (isVariable(declaration) && givesInvoke)
+        fitOf(declaration, call) != Fit.NO || (isVariable(declaration) && givesInvoke)
+
+    /** True when [declaration] takes the bare [call] of its name whatever the types are that the file does not state. */
+    fun isCertainFor(declaration: KtNamedDeclaration, call: KtCallExpression): Boolean = fitOf(declaration, call) == Fit.YES
 
     private fun extends(owner: KtClassOrObject, base: KtClassOrObject): Boolean =
         owner.superTypeListEntries.any { simpleTypeName(it.typeReference) == base.name }
@@ -303,21 +311,27 @@ internal class Scopes(private val file: KtFile) {
     }
 }
 
-private fun isCallableBy(declaration: KtNamedDeclaration, call: KtCallExpression): Boolean = when (declaration) {
-    is KtNamedFunction -> declaration.receiverTypeReference == null && takes(declaration.valueParameters, call)
-    is KtEnumEntry -> false
+/** Whether a declaration takes a call: [MAY] where that is in a type the file does not state. */
+internal enum class Fit { NO, MAY, YES }
+
+/** How [declaration] fits [call], a bare one of its name. A variable that may have an `invoke` fits. */
+private fun fitOf(declaration: KtNamedDeclaration, call: KtCallExpression): Fit = when (declaration) {
+    is KtNamedFunction -> if (declaration.receiverTypeReference == null) fit(declaration.valueParameters, call) else Fit.NO
+    is KtEnumEntry -> Fit.NO
     is KtClass -> {
         val constructors = listOfNotNull(declaration.primaryConstructor?.valueParameters) +
             declaration.secondaryConstructors.map { it.valueParameters }
-        declaration.isInterface() || constructors.ifEmpty { listOf(emptyList()) }.any { takes(it, call) }
+        if (declaration.isInterface()) Fit.YES else constructors.ifEmpty { listOf(emptyList()) }.maxOf { fit(it, call) }
     }
-    is KtObjectDeclaration -> declaration.declarations.any { it is KtNamedFunction && it.name == INVOKE }
-    is KtTypeAlias -> true
-    is KtParameter -> canBeCalled(declaration.typeReference, declaration.defaultValue)
-    is KtProperty -> canBeCalled(declaration.typeReference, declaration.initializer)
-    is KtDestructuringDeclarationEntry -> canBeCalled(declaration.typeReference, null)
-    else -> false
+    is KtObjectDeclaration -> fits(declaration.declarations.any { it is KtNamedFunction && it.name == INVOKE })
+    is KtTypeAlias -> Fit.YES
+    is KtParameter -> fits(canBeCalled(declaration.typeReference, declaration.defaultValue))
+    is KtProperty -> fits(canBeCalled(declaration.typeReference, declaration.initializer))
+    is KtDestructuringDeclarationEntry -> fits(canBeCalled(declaration.typeReference, null))
+    else -> Fit.NO
 }
+
+private fun fits(holds: Boolean): Fit = if (holds) Fit.YES else Fit.NO
 
 /** False for a value the file writes as one of Kotlin's [BASIC_TYPES] or as a literal: it has no `invoke`. */
 private fun canBeCalled(type: KtTypeReference?, value: KtExpression?): Boolean =
@@ -325,35 +339,69 @@ private fun canBeCalled(type: KtTypeReference?, value: KtExpression?): Boolean =
     else unwrap(value).let { it !is KtStringTemplateExpression && it !is KtConstantExpression }
 
 /** True when [parameters] can take the arguments of [call], as far as the file writes both. */
-internal fun takes(parameters: List<KtParameter>, call: KtCallExpression): Boolean {
-    val set = settings(call, parameters) ?: return false
-    if (parameters.any { it !in set && !it.hasDefaultValue() && !it.isVarArg }) return false
-    return set.all { (parameter, arguments) -> arguments.none { isOtherLiteral(it, parameter.typeReference) } }
+internal fun takes(parameters: List<KtParameter>, call: KtCallExpression): Boolean = fit(parameters, call) != Fit.NO
+
+private fun fit(parameters: List<KtParameter>, call: KtCallExpression): Fit {
+    val set = settings(call, parameters) ?: return Fit.NO
+    if (parameters.any { it !in set && !it.hasDefaultValue() && !it.isVarArg }) return Fit.NO
+    return set.minOfOrNull { (parameter, arguments) -> arguments.minOf { fit(it, parameter.typeReference) } } ?: Fit.YES
 }
 
-/** True for a string where [type] is one of Kotlin's own that holds none, and for a number where it is a string's. */
-private fun isOtherLiteral(value: KtExpression?, type: KtTypeReference?): Boolean {
-    val name = simpleTypeName(type) ?: return false
-    if (name !in BASIC_TYPES) return false
-    return when (val written = unwrap(value)) {
-        is KtStringTemplateExpression -> name !in TEXT_TYPES
-        is KtConstantExpression -> name in TEXT_TYPES && written.text != "null"
-        else -> false
+/** How [value] fits [type]: a literal is of a kind, a lambda is a function, and any other value has a type the file may not state. */
+private fun fit(value: KtExpression?, type: KtTypeReference?): Fit {
+    var written = type?.typeElement ?: return Fit.YES
+    val isNullable = written is KtNullableType
+    while (written is KtNullableType) written = written.innerType ?: return Fit.MAY
+    val name = (written as? KtUserType)?.referencedName
+    if (name == ANY_TYPE) return Fit.YES
+    val literal = unwrap(value)
+    val kinds = when {
+        literal is KtLambdaExpression -> emptySet()
+        literal is KtStringTemplateExpression -> TEXT_TYPES
+        literal !is KtConstantExpression -> return Fit.MAY
+        literal.node.elementType == KtNodeTypes.NULL -> return fits(isNullable)
+        else -> kindsOf(literal)
+    }
+    return when {
+        written is KtFunctionType -> fits(literal is KtLambdaExpression)
+        name in BASIC_TYPES -> fits(name in kinds)
+        else -> Fit.MAY // an alias, a type parameter or a class of another file
     }
 }
 
-/** The parameter each argument of [call] sets, of these [parameters]; null when an argument has no place among them. */
+/** The built-in types that the literal [value] can be: `2f` is no `Int`, and `2` no `Float`. */
+private fun kindsOf(value: KtConstantExpression): Set<String> = when (value.node.elementType) {
+    KtNodeTypes.INTEGER_CONSTANT -> {
+        val suffix = value.text.lowercase().takeLastWhile { it == 'u' || it == 'l' }
+        when {
+            'u' in suffix -> if ('l' in suffix) setOf("ULong") else setOf("UInt", "ULong", "UShort", "UByte")
+            suffix.isNotEmpty() -> setOf("Long")
+            else -> setOf("Int", "Long", "Short", "Byte")
+        }
+    }
+    KtNodeTypes.FLOAT_CONSTANT -> setOf(if (value.text.last().lowercaseChar() == 'f') "Float" else "Double")
+    KtNodeTypes.BOOLEAN_CONSTANT -> setOf("Boolean")
+    KtNodeTypes.CHARACTER_CONSTANT -> setOf("Char")
+    else -> emptySet()
+}
+
+/**
+ * The parameter each argument of [call] sets, of these [parameters]; null when an argument has no place among them, or two
+ * have one that is no `vararg`. A lambda after the parentheses is the last parameter's, which a `vararg` cannot take.
+ */
 internal fun settings(call: KtCallExpression, parameters: List<KtParameter>): Map<KtParameter, List<KtExpression?>>? {
     val set = HashMap<KtParameter, MutableList<KtExpression?>>()
     val vararg = parameters.indexOfFirst { it.isVarArg }
     call.valueArguments.forEachIndexed { index, argument ->
         val name = argument.getArgumentName()?.asName?.asString()
+        val isPositional = name == null && argument !is KtLambdaArgument
         val parameter = when {
             name != null -> parameters.firstOrNull { it.name == name }
-            argument is KtLambdaArgument -> parameters.lastOrNull()
+            argument is KtLambdaArgument -> parameters.lastOrNull()?.takeIf { !it.isVarArg }
             vararg in 0..index -> parameters[vararg]
             else -> parameters.getOrNull(index)
         } ?: return null
+        if (parameter in set && !(isPositional && parameter.isVarArg)) return null
         set.getOrPut(parameter) { ArrayList() } += argument.getArgumentExpression()
     }
     return set
@@ -366,6 +414,15 @@ internal fun simpleTypeName(reference: KtTypeReference?): String? {
     return (element as? KtUserType)?.referencedName
 }
 
+/** The function type [reference] writes, without `?`; null for any other type. */
+internal fun functionType(reference: KtTypeReference?): KtFunctionType? {
+    var element = reference?.typeElement
+    while (element is KtNullableType) element = element.innerType
+    return element as? KtFunctionType
+}
+
 private const val INVOKE = "invoke"
+private const val ANY_TYPE = "Any"
 private val TEXT_TYPES = setOf("String", "CharSequence")
-private val BASIC_TYPES = TEXT_TYPES + setOf("Char", "Boolean", "Byte", "Short", "Int", "Long", "Float", "Double", "UInt", "ULong", "Unit")
+private val BASIC_TYPES = TEXT_TYPES +
+    setOf("Char", "Boolean", "Byte", "Short", "Int", "Long", "Float", "Double", "UByte", "UShort", "UInt", "ULong", "Unit")

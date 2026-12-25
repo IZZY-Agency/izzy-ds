@@ -346,6 +346,8 @@ private class TokenJudge(private val file: KtFile, settings: TokenSettings) {
         val callee = names.callee(call) ?: return null
         // A calculation that cannot be read leaves the call opaque, so it is reported as an unknown value.
         if (names.isRemembering(call)) return names.rememberedResult(call)?.let { listOf(it to null) }
+        // Compose's or the file's, as a type decides: the first would be judged where it is built, so nothing is said.
+        if (callee.library?.let { isLibraryValue(call, it) } == true) return emptyList()
         if (isValueCall(callee) || isSolidColor(callee)) {
             return call.valueArguments.map { it.getArgumentExpression() to it.getArgumentName()?.asName?.asString() }
         }
@@ -354,6 +356,10 @@ private class TokenJudge(private val file: KtFile, settings: TokenSettings) {
         if (position == Position.PLAIN) return ownShapeArguments(call, callee, lookup)
         return if (position.insets) insets.densityResult(call)?.let { listOf(it to null) } else null
     }
+
+    /** True when [callee] is a call of Compose's that the rules read a value from. */
+    private fun isLibraryValue(call: KtCallExpression, callee: Callee): Boolean =
+        isValueCall(callee) || isSolidColor(callee) || isShapeBuilder(call, callee) || callee.simpleName in RAW_VALUE_CONSTRUCTORS
 
     /**
      * The arguments of a call to the file's own shape function ([isShapeFunction], when its body is allowed) or shape

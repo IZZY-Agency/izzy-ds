@@ -49,7 +49,77 @@ class UncertainNameTest {
         "class Style(val gap: Dp)\nclass Panel(val gap: Dp) { fun build(style: Style) = with(style) { Modifier.padding(gap).size(this.gap) } }" to emptyList(),
     )
 
+    @Test
+    fun `a trailing lambda is taken by a last parameter that can be a function`() = assertEach(
+        "$REMEMBER\nfun demo(gap: Dp): Modifier { fun remember(vararg keys: Int) = keys.size\nreturn Modifier.padding(remember(1) { gap }) }" to
+            emptyList(),
+        "$REMEMBER\nfun demo(gap: Dp): Modifier { fun remember(key: Int) = key\nreturn Modifier.padding(remember { gap }) }" to emptyList(),
+        "$REMEMBER\nfun demo(gap: Dp): Modifier { fun remember(block: () -> Dp) = block()\nreturn Modifier.padding(remember({ gap }) { gap }) }" to
+            emptyList(),
+        "$REMEMBER\nfun demo(gap: Dp): Modifier { fun remember(block: () -> Dp) = block()\nreturn Modifier.padding(remember { gap }) }" to
+            listOf("token remember { gap }"),
+        "$REMEMBER\nfun demo(gap: Dp): Modifier { fun remember(vararg keys: Int, block: (() -> Dp)?) = gap\nreturn Modifier.padding(remember(1, 2) { gap }) }" to
+            listOf("token remember(1, 2) { gap }"),
+        // Whether these can take the call is in a type: as before for a value, and no sink of Compose's.
+        "$REMEMBER\nfun demo(gap: Dp): Modifier { fun remember(block: Slot) = gap\nreturn Modifier.padding(remember { gap }) }" to emptyList(),
+        "$REMEMBER\nfun demo(gap: Dp, n: Key): Modifier { fun remember(key: Int, block: () -> Dp) = gap\nreturn Modifier.padding(remember(n) { gap }) }" to
+            emptyList(),
+        "$TEXT\nfun demo() { fun Text(tag: String, content: Slot) = tag\nText(\"debug\") { } }" to emptyList(),
+    )
+
+    @Test
+    fun `an argument is taken by one parameter only`() = assertEach(
+        "$TEXT\nfun demo() { fun Text(text: String, n: Int = 0) = text\nText(\"Hello\", text = \"Again\") }" to
+            listOf("text \"Hello\"", "text \"Again\""),
+        "$TEXT\nfun demo() { fun Text(vararg text: String) = text\nText(\"debug\", \"more\") }" to emptyList(),
+        "$TEXT\nfun demo() { fun Text(vararg text: String, n: Int) = text\nText(\"debug\", n = 2) }" to emptyList(),
+    )
+
+    @Test
+    fun `a number literal is of the kind its parameter names, or the call is another's`() = assertEach(
+        "$STROKE\nfun demo() { fun Stroke(width: Int) = width\nStroke(width = 2f) }" to listOf("raw 2f"),
+        "$STROKE\nfun demo() { fun Stroke(width: Float) = width\nStroke(width = -2f) }" to emptyList(),
+        "$STROKE\nfun demo() { fun Stroke(width: Float?) = width\nStroke(width = 2f) }" to emptyList(),
+        "$STROKE\nfun demo() { fun Stroke(width: Double) = width\nStroke(width = 2f) }" to listOf("raw 2f"),
+        "$STROKE\nfun demo() { fun Stroke(width: Float) = width\nStroke(width = 2) }" to listOf("raw 2"),
+        "import androidx.compose.animation.core.tween\nfun demo() { fun tween(n: Long) = n\ntween(120)\ntween(120L) }" to emptyList(),
+        "import androidx.compose.animation.core.tween\nfun demo() { fun tween(n: Double) = n\ntween(120) }" to listOf("raw 120"),
+        "import androidx.compose.animation.core.tween\nfun demo() { fun tween(n: Int) = n\ntween(0x1F)\ntween(1_000) }" to emptyList(),
+    )
+
+    @Test
+    fun `a call in a lambda can be a member of its receiver`() = assertEach(
+        "$WRITER\nclass Panel { val Text = \"tag\"\n@Composable fun draw(writer: Writer) = with(writer) { Text(\"debug\") } }" to emptyList(),
+        "$WRITER\nfun draw(writer: Writer) = with(writer) { Text(\"debug\") }" to emptyList(),
+        "$WRITER\nfun Writer.draw() = Text(\"debug\")" to emptyList(),
+        "$WRITER\nclass Loud : Writer() { fun draw() = Text(\"debug\") }" to emptyList(),
+        // No receiver, or a member that does not take the call.
+        "$WRITER\nfun draw() = Text(\"Hello\")" to listOf("text \"Hello\""),
+        "$TEXT\nclass Writer { fun Text(n: Int) = n }\nfun draw(writer: Writer) = with(writer) { Text(\"Hello\") }" to listOf("text \"Hello\""),
+        // A value stays what it was: a member of the name says nothing against it.
+        "$REMEMBER\nclass Store { fun remember(block: () -> Dp) = block() }\nfun a(gap: Dp) = Box { Modifier.padding(remember { gap }) }" to emptyList(),
+        "$REMEMBER\nclass Store { fun remember(block: () -> Dp) = block() }\nfun a() = Box { Modifier.padding(remember { brandGap() }) }" to
+            listOf("token brandGap()"),
+        "$CORNER\nclass Cut { fun RoundedCornerShape(n: Int) = n }\nval cut = 50\nfun a() = Box { Modifier.clip(RoundedCornerShape(cut)) }" to emptyList(),
+        "class Unit4 { fun Dp(v: Float) = v }\nfun a() = Box { Modifier.padding(Dp(4f)) }" to emptyList(),
+    )
+
+    @Test
+    fun `a scope function of the file's own keeps the receiver when its parameter has none`() = assertEach(
+        "$SEMANTICS\nclass Panel { fun also(block: () -> Unit) = block()\nfun draw() = Modifier.semantics { also { paneTitle = \"Hello\" } } }" to
+            listOf("text \"Hello\""),
+        "$SEMANTICS\nclass Panel { fun also(block: Settings.() -> Unit) {}\nfun draw() = Modifier.semantics { also { paneTitle = \"Mine\" } } }" to
+            emptyList(),
+        "$SEMANTICS\nfun draw() { fun also(block: (() -> Unit)?) {}\nModifier.semantics { also({ paneTitle = \"Hello\" }) } }" to
+            listOf("text \"Hello\""),
+        "$SEMANTICS\nfun draw() { fun also(block: Slot) {}\nModifier.semantics { also { paneTitle = \"Mine\" } } }" to emptyList(),
+        "$SEMANTICS\nclass Panel { fun draw(n: Item?) = Modifier.semantics { n?.also { paneTitle = \"Hello\" } } }" to listOf("text \"Hello\""),
+    )
+
     private companion object {
+        const val SEMANTICS = "import androidx.compose.ui.semantics.paneTitle\nimport androidx.compose.ui.semantics.semantics"
+        const val REMEMBER = "import androidx.compose.runtime.remember"
+        const val WRITER = "$TEXT\nopen class Writer { fun Text(text: String) = Unit }"
         const val CONFIGURED = "fun configuredGap(): Dp = Dp.Unspecified"
         const val GAP = "$CONFIGURED\nprivate val gap = configuredGap()"
         const val BASE = "$CONFIGURED\nopen class Base"
