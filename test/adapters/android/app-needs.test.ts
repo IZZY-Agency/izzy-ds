@@ -724,14 +724,28 @@ describe('a folder reached through a link is never looked into (review)', () => 
       expect(said[0]!.message).toContain('the folders of android/app/src could not be listed (EACCES), and one of them may be a source set of freeStagingDebug');
       expect(said[0]!.message).toContain("look for android:supportsRtl in the app's merged manifest");
       expect(said[0]!.message).not.toContain('write `');
-      // the build type's manifest is read by its name and ranks above the flavours' folders the listing may hide
+      // which folders there are is unknown, so which manifest decides is too: one read by its name settles nothing
       write(root, DEBUG_MANIFEST, REPLACED);
-      expect(await rtl(root, FLAVOURED)).toEqual([]);
+      expect((await rtl(root, FLAVOURED)).map((n) => n.status)).toEqual(['info']);
       rmSync(path.join(root, DEBUG_MANIFEST));
       // a variant of one flavour or none needs no listing: every folder it has is known by its name
       expect((await rtl(root)).map((n) => n.status)).toEqual(value === 'false' ? ['problem'] : []);
     } finally {
       chmodSync(src, 0o700); // so that the temp folder can be removed
+    }
+  });
+
+  // review 2: `debug` here may be a folder the variant does not use, and `stagingDebug` its build type's
+  it.skipIf(process.getuid?.() === 0)('a src that cannot be listed: a "false" in src/debug is no problem of freeStagingDebug', async () => {
+    const root = copyFixture();
+    write(root, 'android/app/src/stagingDebug/AndroidManifest.xml', debugManifest('android:supportsRtl="true"'));
+    write(root, DEBUG_MANIFEST, debugManifest('android:supportsRtl="false"'));
+    const src = path.join(root, 'android/app/src');
+    chmodSync(src, 0o300);
+    try {
+      expect((await rtl(root, FLAVOURED)).map((n) => n.status)).toEqual(['info']);
+    } finally {
+      chmodSync(src, 0o700);
     }
   });
 

@@ -197,7 +197,8 @@ export async function rtlNote(files: ProjectFiles, app: AppModule): Promise<Setu
   const literal = (d: Declared) => (/^(true|True|TRUE)$/.test(d.value) ? true : /^(false|False|FALSE)$/.test(d.value) ? false : null);
   const said: (Declared & { certain: boolean; rank: number })[] = []; // highest rank first
   const doubts: { rank: number; why: string; unread: boolean }[] = [];
-  if (unlisted !== null) doubts.push({ rank: ranked.length - 1.5, why: unlisted, unread: true }); // what it hides is a flavour: right above main
+  // which folders there are is unknown, so is which manifest decides: no rank of the ones read by name is above this
+  if (unlisted !== null) doubts.push({ rank: -1, why: unlisted, unread: true });
   for (const [rank, set] of ranked.entries()) {
     const file = manifestOf(set);
     let text: string | null;
