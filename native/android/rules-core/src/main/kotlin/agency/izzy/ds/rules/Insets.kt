@@ -76,7 +76,7 @@ private typealias Part = Pair<KtExpression?, Kind>
  * types here, so what comes from outside the file's sight (a lambda's parameter, a function of another file) is
  * accepted when the file does not tell that it is something else. Everything is walked in loops.
  */
-internal class Insets(private val names: Names, private val declarations: () -> Map<String, List<KtNamedDeclaration>>) {
+internal class Insets(private val names: Names) {
 
     /**
      * True when [value], without parentheses and signs, is one inset read as a `Dp` or as `PaddingValues`; where
@@ -107,7 +107,7 @@ internal class Insets(private val names: Names, private val declarations: () -> 
         val written = declaredType((read as? KtQualifiedExpression)?.receiverExpression)
         val type = resolvedType(written) ?: return false
         // A class of the file, nested ones too, can be what the name means.
-        val rivals = typesNamed(typeName(written)!!.substringBefore('.')) + typesNamed(COMPAT_INSETS.second)
+        val rivals = names.types(typeName(written)!!.substringBefore('.'), written!!) + names.types(COMPAT_INSETS.second, written)
         if (rivals.any { it is KtClassOrObject }) return false
         return isMemberCall(call) && names.isImported(type, type.contains('.'), COMPAT_INSETS.first, COMPAT_INSETS.second)
     }
@@ -125,7 +125,7 @@ internal class Insets(private val names: Names, private val declarations: () -> 
     fun scopeResult(call: KtCallExpression): KtExpression? {
         val callee = names.callee(call) ?: return null
         val member = isMemberCall(call)
-        if (!callee.names(KOTLIN, if (member) RUN else WITH) || declarations()[calleeName(call)] != null) return null
+        if (!callee.names(KOTLIN, if (member) RUN else WITH) || names.rivals(call).isNotEmpty()) return null
         if (call.valueArguments.size != (if (member) 1 else 2)) return null
         val density = if (member) (call.parent as KtQualifiedExpression).receiverExpression
         else call.valueArguments.first().getArgumentExpression()
@@ -147,7 +147,7 @@ internal class Insets(private val names: Names, private val declarations: () -> 
         val listed = when {
             clamped != null -> receiver != null && call.valueArguments.size == clamped && !isShadowed(call, receiver, DP_TYPES) &&
                 CLAMP_PACKAGES.any { callee.names(it, name) }
-            name in DP_PICKS -> declarations()[calleeName(call)] == null && callee.isTopLevel(DP_PICKS.getValue(name) to name) &&
+            name in DP_PICKS -> names.rivals(call).isEmpty() && callee.isTopLevel(DP_PICKS.getValue(name) to name) &&
                 (call.valueArguments.size == 2 || (call.valueArguments.size > 2 && DP_PICKS[name] == KOTLIN_COMPARISONS))
             else -> false
         }
@@ -223,7 +223,7 @@ internal class Insets(private val names: Names, private val declarations: () -> 
             binding is KtDestructuringDeclarationEntry -> entryParts(binding, kind)
             kind == Kind.PIXELS -> null
             name == IMPLICIT_LAMBDA_PARAMETER && names.imports[name] == null -> implicitParameterParts(value, kind)
-            else -> memberParts(name, kind)
+            else -> memberParts(names.declared(name, value), kind)
         }
     }
 
@@ -286,16 +286,16 @@ internal class Insets(private val names: Names, private val declarations: () -> 
     }
 
     /**
-     * A name no binding in scope explains: every property and constructor property of the file under it, and every class
-     * or object, must be a [kind]. A name the file does not declare is unknown.
+     * A name that is no visible variable: every property, constructor property, class and object [found] under it must be a
+     * [kind]. A name the file does not declare is unknown.
      */
-    private fun memberParts(name: String, kind: Kind): List<Part>? {
+    private fun memberParts(found: List<KtNamedDeclaration>, kind: Kind): List<Part>? {
         if (kind == Kind.ANY) return emptyList()
         val parts = ArrayList<Part>()
-        for (declaration in declarations()[name].orEmpty()) {
+        for (declaration in found) {
             parts += when {
-                declaration is KtProperty && !declaration.isLocal -> propertyParts(declaration, kind)
-                declaration is KtParameter && declaration.hasValOrVar() -> parameterParts(declaration, kind)
+                declaration is KtProperty -> propertyParts(declaration, kind)
+                declaration is KtParameter -> parameterParts(declaration, kind)
                 declaration is KtClassOrObject -> emptyList<Part>().takeIf { isSubtype(declaration, kind) }
                 else -> emptyList()
             } ?: return null
@@ -307,7 +307,7 @@ internal class Insets(private val names: Names, private val declarations: () -> 
     private fun propertyReadParts(value: KtQualifiedExpression, kind: Kind): List<Part>? {
         if (kind == Kind.PIXELS || (kind != Kind.ANY && isForeignOwner(value))) return null
         val name = (value.selectorExpression as? KtNameReferenceExpression)?.getReferencedName() ?: return null
-        return memberParts(name, kind)?.plus(value.receiverExpression to Kind.ANY)
+        return memberParts(names.scopes.members(name), kind)?.plus(value.receiverExpression to Kind.ANY)
     }
 
     private fun callParts(value: KtExpression, call: KtCallExpression, kind: Kind): List<Part>? {
@@ -353,7 +353,7 @@ internal class Insets(private val names: Names, private val declarations: () -> 
      */
     private fun isShadowed(call: KtCallExpression, receiver: KtExpression?, taken: Set<String>): Boolean {
         val count = call.valueArguments.size
-        return declarations()[calleeName(call)].orEmpty().any { own ->
+        return names.rivals(call).any { own ->
             if (own !is KtNamedFunction || own.receiverTypeReference == null) return@any false
             val parameters = own.valueParameters
             if (count < parameters.count { !it.hasDefaultValue() && !it.isVarArg }) return@any false
@@ -368,13 +368,15 @@ internal class Insets(private val names: Names, private val declarations: () -> 
 
     /** The type [reference] names, as the imports resolve it, through same-file aliases and type parameters' bounds. */
     private fun resolvedType(reference: KtTypeReference?): String? {
+        var at = reference ?: return null
         var written = typeName(reference) ?: return null
         val seen = HashSet<KtNamedDeclaration>()
         while (true) {
-            val declared = typesNamed(written).firstOrNull { it !is KtClassOrObject }?.takeIf(seen::add) ?: break
+            val declared = names.types(written, at).firstOrNull { it !is KtClassOrObject }?.takeIf(seen::add) ?: break
             val next = if (declared is KtTypeParameter) declared.extendsBound ?: return ANY_TYPES.first()
             else (declared as KtTypeAlias).getTypeReference()
             written = typeName(next) ?: return null
+            at = next!!
         }
         val root = written.substringBefore('.')
         return names.imports[root]?.plus(written.removePrefix(root)) ?: written
@@ -407,8 +409,7 @@ internal class Insets(private val names: Names, private val declarations: () -> 
      * One of another file is unknown; an extension or a member of this one is not read.
      */
     private fun isUnknownCall(call: KtCallExpression, receiver: KtExpression?, kind: Kind): Boolean {
-        val found = declarations()[calleeName(call)].orEmpty()
-            .filter { it is KtNamedFunction || it is KtClassOrObject || it is KtTypeAlias }
+        val found = names.rivals(call)
         if (found.isEmpty()) return true
         return receiver == null && found.any {
             when (it) {
@@ -453,7 +454,7 @@ internal class Insets(private val names: Names, private val declarations: () -> 
     /** What Kotlin's `with(x) { … }`, `x.run { … }` or `x.apply { … }` makes the receiver; null for another [call]. */
     fun scopeSubject(call: KtCallExpression?): KtExpression? {
         val callee = call?.let(names::callee) ?: return null
-        if (declarations()[calleeName(call)] != null) return null
+        if (names.rivals(call).isNotEmpty()) return null
         if (!isMemberCall(call)) return call.valueArguments.first().getArgumentExpression().takeIf { callee.names(KOTLIN, WITH) }
         val scoped = callee.names(KOTLIN, RUN) || callee.names(KOTLIN, APPLY)
         return (call.parent as KtQualifiedExpression).receiverExpression.takeIf { scoped }
@@ -466,7 +467,7 @@ internal class Insets(private val names: Names, private val declarations: () -> 
      */
     private fun implicitParts(call: KtCallExpression, kind: Kind): List<Part>? {
         // An extension of the file is weighed by [isComposes].
-        val own = declarations()[calleeName(call)].orEmpty()
+        val own = names.rivals(call)
         if (own.any { it !is KtNamedFunction || it.receiverTypeReference == null }) return null
         val subjects = names.enclosingLambdas(call).mapNotNull { (lambda) -> scopeSubject(names.ownerOf(lambda)) }.toList()
         if (subjects.isNotEmpty()) return subjects.map { it to Kind.ANY }
@@ -499,9 +500,11 @@ internal class Insets(private val names: Names, private val declarations: () -> 
         val pending = ArrayList(references)
         val seen = HashSet<KtNamedDeclaration>()
         while (pending.isNotEmpty()) {
-            val written = typeName(pending.removeAt(pending.lastIndex)) ?: continue
-            val declared = if (typesNamed(written.substringBefore('.')).isEmpty()) emptyList()
-            else typesNamed(written.substringAfterLast('.'))
+            val reference = pending.removeAt(pending.lastIndex)
+            val written = typeName(reference) ?: continue
+            val root = names.types(written.substringBefore('.'), reference!!)
+            val declared = if ('.' !in written || root.isEmpty()) root
+            else names.scopes.members(written.substringAfterLast('.')).filter(Scopes::isType)
             if (declared.isEmpty() && isOpen(written, kind)) return true
             for (declaration in declared) {
                 if (!seen.add(declaration)) continue
@@ -516,9 +519,6 @@ internal class Insets(private val names: Names, private val declarations: () -> 
         }
         return false
     }
-
-    private fun typesNamed(name: String): List<KtNamedDeclaration> = declarations()[name].orEmpty()
-        .filter { it is KtTypeAlias || it is KtClassOrObject || it is KtTypeParameter }
 
     /** The type [written], which the file does not declare, is a [kind], or its name is not another inset type's. */
     private fun isOpen(written: String, kind: Kind): Boolean {

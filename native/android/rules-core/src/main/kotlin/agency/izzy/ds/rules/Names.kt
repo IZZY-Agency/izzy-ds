@@ -6,14 +6,10 @@ import org.jetbrains.kotlin.psi.KtBinaryExpression
 import org.jetbrains.kotlin.psi.KtBlockExpression
 import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtCallableDeclaration
-import org.jetbrains.kotlin.psi.KtClassBody
 import org.jetbrains.kotlin.psi.KtClassOrObject
-import org.jetbrains.kotlin.psi.KtDestructuringDeclaration
-import org.jetbrains.kotlin.psi.KtDestructuringDeclarationEntry
 import org.jetbrains.kotlin.psi.KtDotQualifiedExpression
 import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtFile
-import org.jetbrains.kotlin.psi.KtForExpression
 import org.jetbrains.kotlin.psi.KtFunctionLiteral
 import org.jetbrains.kotlin.psi.KtIfExpression
 import org.jetbrains.kotlin.psi.KtLabeledExpression
@@ -21,10 +17,7 @@ import org.jetbrains.kotlin.psi.KtLambdaExpression
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
 import org.jetbrains.kotlin.psi.KtNamedDeclaration
 import org.jetbrains.kotlin.psi.KtNamedFunction
-import org.jetbrains.kotlin.psi.KtObjectDeclaration
-import org.jetbrains.kotlin.psi.KtParameter
 import org.jetbrains.kotlin.psi.KtParenthesizedExpression
-import org.jetbrains.kotlin.psi.KtPrimaryConstructor
 import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.KtQualifiedExpression
 import org.jetbrains.kotlin.psi.KtReturnExpression
@@ -41,18 +34,20 @@ import org.jetbrains.kotlin.psi.KtWhenExpression
  *   that name is fully qualified (through an import, or written with its package), so it is compared in full; a bare
  *   type such as `Arrangement` is compared as written. [isPackage] when every segment is lower-case and a package is
  *   in evidence: the path starts with the file's package or an import's, or an upper-case name follows it (`a.b.Text`).
- *   Capitalisation alone is no proof, and a `?.` chain is never a package;
+ *   Capitalisation alone is no proof, and a `?.` chain is never a package; [own] when its first name is a class or an
+ *   object of the file, which is no library's;
  * - [Unknown]: a static path longer than any name the rules match ([MAX_NAME_SEGMENTS]).
  */
 internal sealed interface Path {
     data object Value : Path
     data object Unknown : Path
-    data class Static(val name: String, val exact: Boolean, val isPackage: Boolean) : Path {
+    data class Static(val name: String, val exact: Boolean, val isPackage: Boolean, val own: Boolean = false) : Path {
         /** True when this path is `<pkg>.<path>`: in full when [exact], else as [path] is written. */
-        fun names(pkg: String, path: String): Boolean = if (exact) name == "$pkg.$path" else name == path
+        fun names(pkg: String, path: String): Boolean = !own && if (exact) name == "$pkg.$path" else name == path
 
         /** True when this path is `<pkg>.<path>` or a member path under it. */
         fun startsWith(pkg: String, path: String): Boolean {
+            if (own) return false
             val full = if (exact) "$pkg.$path" else path
             return name == full || name.startsWith("$full.")
         }
@@ -61,13 +56,20 @@ internal sealed interface Path {
 
 /**
  * A call's callee as Kotlin resolves it: [name] is fully qualified when [exact] (an import, a package qualifier),
- * else the simple name as written. [receiver] is the call's receiver path, null for a bare call.
+ * else the simple name as written. [receiver] is the call's receiver path, null for a bare call. [own] holds the file's
+ * functions, classes or aliases a bare call names (overloads): with one, it is no library's call.
  */
-internal data class Callee(val name: String, val exact: Boolean, val receiver: Path?) {
+internal data class Callee(
+    val name: String,
+    val exact: Boolean,
+    val receiver: Path?,
+    val own: List<KtNamedDeclaration> = emptyList(),
+) {
     val simpleName: String get() = name.substringAfterLast('.')
 
     /** True when this is `<pkg>.<function>`: in full when [exact], else by its simple name. */
-    fun names(pkg: String, function: String): Boolean = if (exact) name == "$pkg.$function" else name == function
+    fun names(pkg: String, function: String): Boolean =
+        own.isEmpty() && if (exact) name == "$pkg.$function" else name == function
 
     /** True when this is [member] of `<pkg>.<owner>`: imported directly, or called on that owner. */
     fun isMemberOf(pkg: String, owner: String, member: String): Boolean =
@@ -81,8 +83,8 @@ internal data class Callee(val name: String, val exact: Boolean, val receiver: P
     fun isTopLevel(declaration: Pair<String, String>): Boolean =
         (receiver == null || (receiver is Path.Static && receiver.isPackage)) && names(declaration.first, declaration.second)
 
-    /** True when this is not an import or qualifier from a package other than one under [prefix]. */
-    fun isUnder(prefix: String): Boolean = !exact || name.startsWith(prefix)
+    /** True when this is not the file's own, nor an import or qualifier from a package other than one under [prefix]. */
+    fun isUnder(prefix: String): Boolean = own.isEmpty() && (!exact || name.startsWith(prefix))
 }
 
 /**
@@ -92,8 +94,8 @@ internal data class Callee(val name: String, val exact: Boolean, val receiver: P
  *    first segment, and to the selector only when the qualifier is not a package (an extension on a value or object);
  * 2. a bare name is resolved through the explicit imports, aliases included; an import of a foreign declaration
  *    rules the Compose meaning out;
- * 3. a visible same-file binding (a parameter, a local declared earlier in an enclosing block, a property of an
- *    enclosing class, a top-level property) wins over both;
+ * 3. a local declaration or a member that is visible where the name stands ([Scopes]) wins over both, and a declaration of
+ *    the file's top level over what no explicit import names;
  * 4. a receiver path rooted in a binding, `it`, `this` or any non-name expression is a value, not a package; so is a
  *    lower-case path with no package in evidence (see [Path.Static]).
  * Bindings are indexed once per file; a lookup compares text ranges, so nothing walks the tree again.
@@ -107,24 +109,103 @@ internal class Names(private val file: KtFile) {
     private val starImports: Set<String> =
         file.importDirectives.filter { it.isAllUnder }.mapNotNullTo(HashSet()) { it.importedFqName?.asString() }
 
-    private val declaredNames: Set<String> by lazy {
-        HashSet<String>().also { found -> forEachCodeElement(file) { (it as? KtNamedDeclaration)?.name?.let(found::add) } }
+    /** Every declaration of the file, and where each can be named. */
+    val scopes = Scopes(file)
+
+    /** The file's own top-level declarations and their members by full name, for an import that names one. */
+    private val ownByFullName: Map<String, List<KtNamedDeclaration>> by lazy {
+        val pkg = file.packageFqName.asString()
+        val found = HashMap<String, MutableList<KtNamedDeclaration>>()
+        val pending = file.declarations.filterIsInstance<KtNamedDeclaration>().mapTo(ArrayList()) { it to pkg }
+        while (pending.isNotEmpty()) {
+            val (declaration, owner) = pending.removeAt(pending.lastIndex)
+            val name = (if (owner.isEmpty()) "" else "$owner.") + (declaration.name ?: continue)
+            found.getOrPut(name) { mutableListOf() } += declaration
+            (declaration as? KtClassOrObject)?.declarations?.filterIsInstance<KtNamedDeclaration>()?.mapTo(pending) { it to name }
+        }
+        found
     }
 
-    /** True when the file declares something named [name], in any scope. */
-    fun isDeclared(name: String?): Boolean = name in declaredNames
+    /**
+     * What the file declares that the bare [name] can be at [at], among what [accepts] takes: the innermost local or member
+     * that is visible there; else, when an explicit import has the name, the declaration of the file that it names, if it is
+     * one; else the top-level ones. Empty for what a supertype, a lambda's receiver or another file gives.
+     */
+    private fun visible(name: String, at: PsiElement, accepts: (KtNamedDeclaration) -> Boolean): List<KtNamedDeclaration> =
+        scopes.inner(name, at, accepts).ifEmpty {
+            val imported = imports[name]
+            (if (imported != null) ownByFullName[imported].orEmpty() else scopes.topLevel(name)).filter(accepts)
+        }
+
+    /**
+     * The declarations that a value or a qualifier named [name] can be at [at]. A name that nothing visible explains, and no
+     * import, can still be inherited or a lambda's receiver's: then every property of the name in the file counts, and all
+     * must hold what is asked of it.
+     */
+    fun declared(name: String, at: PsiElement): List<KtNamedDeclaration> = once(reads, at) {
+        visible(name, at, Scopes::isRead).ifEmpty {
+            if (name in imports) emptyList() else scopes.members(name).filter(Scopes::isVariable)
+        }
+    }
+
+    private val reads = HashMap<PsiElement, List<KtNamedDeclaration>>()
+    private val variables = HashMap<PsiElement, List<KtNamedDeclaration>>()
+
+    /** [find]'s answer for the name that [at] itself is, looked up once however many rules' questions come to it. */
+    private inline fun once(
+        known: HashMap<PsiElement, List<KtNamedDeclaration>>, at: PsiElement, find: () -> List<KtNamedDeclaration>,
+    ): List<KtNamedDeclaration> = if (at is KtNameReferenceExpression) known.getOrPut(at, find) else find()
+
+    /** True when the first name of the path [value] is a declaration of the file. */
+    fun isOwn(value: KtExpression?): Boolean {
+        var root = value
+        while (root is KtQualifiedExpression) root = root.receiverExpression
+        return root is KtNameReferenceExpression && visible(root.getReferencedName(), root, Scopes::isRead).isNotEmpty()
+    }
+
+    /** True when the bare [call] calls a declaration of the file. */
+    fun isOwnCall(call: KtCallExpression): Boolean = !isMemberCall(call) && callee(call).let { it == null || it.own.isNotEmpty() }
+
+    /** The members that `this.<name>` can read at [at]: the innermost one, else as [declared]. */
+    fun declaredMember(name: String, at: PsiElement): List<KtNamedDeclaration> =
+        scopes.inner(name, at) { Scopes.isMember(it) && Scopes.isRead(it) }.ifEmpty { scopes.members(name).filter(Scopes::isVariable) }
+
+    /** The classes, aliases and type parameters of the file that a type written [name] can be at [at]. */
+    fun types(name: String, at: PsiElement): List<KtNamedDeclaration> = visible(name, at, Scopes::isType)
+
+    /**
+     * The declarations of the file that [call] can call: what a bare call names ([Callee.own]), else every extension that is
+     * visible and every member that takes the call, since the file does not say what its receiver is. A bare call has one
+     * too, a supertype's or a lambda's, unless an import has the name.
+     */
+    fun rivals(call: KtCallExpression): List<KtNamedDeclaration> {
+        val name = calleeName(call) ?: return emptyList()
+        if (!isMemberCall(call)) {
+            val own = visible(name, call) { scopes.canBe(it, call) }
+            if (own.isNotEmpty()) return own
+        }
+        val extensions = scopes.around(name, call) { it is KtNamedFunction && it.receiverTypeReference != null && takes(it.valueParameters, call) }
+        if (!isMemberCall(call) && name in imports) return extensions
+        return extensions + scopes.members(name).filter {
+            it !in extensions && (it is KtClassOrObject || (it is KtNamedFunction && takes(it.valueParameters, call)))
+        }
+    }
 
     /**
      * True when a name, as the imports resolve it, is proven to be `<pkg>.<simple>`: imported (an alias too) or written
-     * with its package; bare only under a star import of the package and with no declaration of the name in the file,
-     * which Kotlin would read first. A bare name without either is the project's own.
+     * with its package; bare only under a star import of the package. A bare name without either is the project's own. The
+     * caller has asked whether the file declares it, which Kotlin would read before a star import.
      */
     fun isImported(name: String, exact: Boolean, pkg: String, simple: String): Boolean =
-        if (exact) name == "$pkg.$simple" else name == simple && pkg in starImports && !isDeclared(simple)
+        if (exact) name == "$pkg.$simple" else name == simple && pkg in starImports
 
     /** [isImported] for a top-level function or a constructor. */
     fun isImported(callee: Callee, pkg: String, simple: String): Boolean =
         callee.isTopLevel(pkg to simple) && isImported(callee.name, callee.exact, pkg, simple)
+
+    /** [isImported] for a value or a qualifier. */
+    fun isImported(path: Path.Static, pkg: String, simple: String): Boolean =
+        !path.own && isImported(path.name, path.exact, pkg, simple)
 
     /**
      * The packages the file gives evidence of: its own, each explicit import's, and each star import's. A lower-case
@@ -138,63 +219,9 @@ internal class Names(private val file: KtFile) {
         }
     }.filter { it.isNotEmpty() }.distinct()
 
-    private val bindings: Map<String, List<KtNamedDeclaration>> by lazy {
-        val byName = HashMap<String, MutableList<KtNamedDeclaration>>()
-        forEachCodeElement(file) { element ->
-            val binding = element is KtParameter || element is KtProperty || element is KtDestructuringDeclarationEntry
-            if (binding) (element as KtNamedDeclaration).name?.let { byName.getOrPut(it) { mutableListOf() } += element }
-        }
-        byName
-    }
-
-    private val scopes = HashMap<KtNamedDeclaration, IntRange?>()
-
-    /** The innermost same-file binding named [name] that is visible at [at], or null. */
-    fun binding(name: String, at: PsiElement): KtNamedDeclaration? {
-        val offset = at.textRange.startOffset
-        var best: KtNamedDeclaration? = null
-        var bestStart = -1
-        for (declaration in bindings[name].orEmpty()) {
-            // An absent scope is cached too: `getOrPut` would compute a stored null again on every lookup.
-            val scope = (if (declaration in scopes) scopes[declaration] else scopeOf(declaration).also { scopes[declaration] = it })
-                ?: continue
-            if (offset in scope && scope.first >= bestStart) {
-                best = declaration
-                bestStart = scope.first
-            }
-        }
-        return best
-    }
-
-    /** Where a binding can be named: its function, lambda or class, or the rest of its block after it. */
-    private fun scopeOf(declaration: KtNamedDeclaration): IntRange? {
-        val parent = declaration.parent ?: return null
-        val owner: PsiElement? = when {
-            declaration is KtParameter && parent is KtForExpression -> parent
-            declaration is KtParameter -> parent.parent.let { if (it is KtPrimaryConstructor) it.parent else it }
-            declaration is KtDestructuringDeclarationEntry -> return afterIn(parent as? KtDestructuringDeclaration)
-            declaration is KtProperty && declaration.isLocal -> return afterIn(declaration)
-            declaration is KtProperty && parent is KtClassBody -> classScope(parent.parent as? KtClassOrObject)
-            declaration is KtProperty -> declaration.containingFile
-            else -> null
-        }
-        return owner?.textRange?.let { it.startOffset until it.endOffset }
-    }
-
-    /** A local's scope: from its end to the end of the block that holds it (a lambda's destructured parameters: the lambda). */
-    private fun afterIn(declaration: PsiElement?): IntRange? {
-        val holder = declaration?.parent ?: return null
-        if (holder is KtParameter) return holder.parent?.parent?.textRange?.let { it.startOffset until it.endOffset }
-        return declaration.textRange.endOffset until holder.textRange.endOffset
-    }
-
-    /** A companion object's members are named throughout its class. */
-    private fun classScope(owner: KtClassOrObject?): PsiElement? {
-        if (owner is KtObjectDeclaration && owner.isCompanion()) {
-            return (owner.parent as? KtClassBody)?.parent ?: owner
-        }
-        return owner
-    }
+    /** The parameter, property or destructured value that [name] is at [at], or null. */
+    fun binding(name: String, at: PsiElement): KtNamedDeclaration? =
+        once(variables, at) { visible(name, at, Scopes::isVariable) }.firstOrNull()
 
     /**
      * The property a qualified read names, walked from the same-file classes or objects [owners] through nested
@@ -224,17 +251,6 @@ internal class Names(private val file: KtFile) {
                 .groupBy { it.name!! }
         }
 
-    /** Every property and class of the file that is no local, by name, for a name no [binding] in scope explains. */
-    private val members: Map<String, List<KtNamedDeclaration>> by lazy {
-        val byName = HashMap<String, MutableList<KtNamedDeclaration>>()
-        forEachCodeElement(file) { element ->
-            if ((element is KtProperty && !element.isLocal) || element is KtClassOrObject) {
-                (element as KtNamedDeclaration).name?.let { byName.getOrPut(it) { mutableListOf() } += element }
-            }
-        }
-        byName
-    }
-
     /**
      * The same-file properties [read] names: `percent` (the one in scope, else an inherited one), `this.percent`, or a
      * class's or object's (`Theme.percent`). Empty when the file does not declare what it reads.
@@ -250,12 +266,10 @@ internal class Names(private val file: KtFile) {
         else if (root !is KtThisExpression) return emptyList()
         segments.reverse()
         val name = segments.firstOrNull() ?: return emptyList()
-        val inScope = binding(name, read)
-        if (segments.size == 1) {
-            return if (inScope != null) listOfNotNull(inScope as? KtProperty) else members[name].orEmpty().filterIsInstance<KtProperty>()
-        }
-        if (inScope != null) return emptyList()
-        return memberRead(members[name].orEmpty().filterIsInstance<KtClassOrObject>(), segments.drop(1)).orEmpty()
+        val found = if (root is KtThisExpression) declaredMember(name, read) else declared(name, read)
+        if (segments.size == 1) return found.filterIsInstance<KtProperty>()
+        if (found.any { it !is KtClassOrObject }) return emptyList()
+        return memberRead(found, segments.drop(1)).orEmpty()
     }
 
     /**
@@ -274,12 +288,14 @@ internal class Names(private val file: KtFile) {
         }
         val root = current as? KtNameReferenceExpression ?: return Path.Value
         val rootName = root.getReferencedName()
-        if (binding(rootName, root) != null) return Path.Value
+        val own = visible(rootName, root, Scopes::isRead)
+        if (own.any(Scopes::isVariable)) return Path.Value
         val imported = imports[rootName]
         if (imported == null && rootName == IMPLICIT_LAMBDA_PARAMETER) return Path.Value
         if (segments.size >= MAX_NAME_SEGMENTS) return Path.Unknown
         segments.add(rootName)
         segments.reverse()
+        if (own.isNotEmpty()) return Path.Static(segments.joinToString("."), exact = false, isPackage = false, own = true)
         if (imported != null) {
             return Path.Static((listOf(imported) + segments.drop(1)).joinToString("."), exact = true, isPackage = false)
         }
@@ -298,11 +314,24 @@ internal class Names(private val file: KtFile) {
     private fun isKnownPackage(segments: List<String>): Boolean =
         knownPackages.any { it.size <= segments.size && segments.subList(0, it.size) == it }
 
-    /** [call]'s callee, or null when it is not a name or it invokes a same-file binding (`Text: (String) -> Unit`). */
+    /**
+     * [call]'s callee, or null when it is not a name or it invokes a same-file binding (`Text: (String) -> Unit`). A local or
+     * a member that cannot take the call ([Scopes.canBe]) is passed over, as Kotlin does.
+     */
     fun callee(call: KtCallExpression): Callee? {
+        // A null is an answer too, which `getOrPut` would look up again.
+        if (call !in callees) callees[call] = resolve(call)
+        return callees[call]
+    }
+
+    private val callees = HashMap<KtCallExpression, Callee?>()
+
+    private fun resolve(call: KtCallExpression): Callee? {
         val name = calleeName(call) ?: return null
         if (!isMemberCall(call)) {
-            if (binding(name, call) != null) return null
+            val own = visible(name, call) { scopes.canBe(it, call) }
+            if (own.any(Scopes::isVariable)) return null
+            if (own.isNotEmpty()) return Callee(name, false, null, own)
             return imports[name]?.let { Callee(it, true, null) } ?: Callee(name, false, null)
         }
         val receiver = path((call.parent as KtQualifiedExpression).receiverExpression, name.first().isUpperCase())
@@ -433,7 +462,7 @@ internal class Names(private val file: KtFile) {
     /** True for a read on a generated token's owner (`DsBorder.width.value`), as the imports resolve it. */
     fun looksLikeToken(value: KtExpression): Boolean {
         val segments = qualifiedName(value)?.split('.') ?: return false
-        if (isDeclared(segments.first())) return false
+        if (isOwn(value)) return false
         return (imports[segments.first()]?.split('.').orEmpty() + segments).any { TOKEN_OWNER.matches(it) }
     }
 

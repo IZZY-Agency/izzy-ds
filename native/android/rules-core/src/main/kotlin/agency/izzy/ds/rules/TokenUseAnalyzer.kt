@@ -11,18 +11,13 @@ import org.jetbrains.kotlin.psi.KtObjectLiteralExpression
 import org.jetbrains.kotlin.psi.KtNamedFunction
 import org.jetbrains.kotlin.psi.KtClass
 import org.jetbrains.kotlin.psi.KtClassOrObject
-import org.jetbrains.kotlin.psi.KtClassBody
-import org.jetbrains.kotlin.psi.KtCallableDeclaration
 import org.jetbrains.kotlin.psi.KtConstantExpression
-import org.jetbrains.kotlin.psi.KtConstructor
 import org.jetbrains.kotlin.psi.KtDelegatedSuperTypeEntry
 import org.jetbrains.kotlin.psi.KtDestructuringDeclaration
 import org.jetbrains.kotlin.psi.KtDestructuringDeclarationEntry
-import org.jetbrains.kotlin.psi.KtDotQualifiedExpression
 import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtFile
 import org.jetbrains.kotlin.psi.KtIfExpression
-import org.jetbrains.kotlin.psi.KtLambdaArgument
 import org.jetbrains.kotlin.psi.KtLambdaExpression
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
 import org.jetbrains.kotlin.psi.KtNamedDeclaration
@@ -61,20 +56,13 @@ object TokenUseAnalyzer {
             for (site in judge.sites(element)) {
                 for ((bad, label) in judge.badValues(site)) {
                     if (reported.add(bad)) {
-                        found += Violation.at(RuleIds.TOKEN_USE, bad, message(site, label, bad.text), objects)
+                        found += Violation.at(RuleIds.TOKEN_USE, bad, judge.message(site.position, label, bad), objects)
                     }
                 }
             }
         }
         return found.sortedBy { it.element.textRange.startOffset }
     }
-
-    private fun message(site: Site, label: String, text: String): String =
-        when (site.position) {
-            Position.STROKE -> strokeUseMessage(label, text)
-            Position.INSET -> insetUseMessage(label, text)
-            else -> tokenUseMessage(label, text)
-        }
 }
 
 /** A constrained value, with the parameter name its message uses and what may stand there besides a token. */
@@ -82,31 +70,23 @@ private data class Site(val value: KtExpression?, val parameter: String, val pos
 
 /**
  * Decides, from syntax alone, which values in [file] are allowed. Nothing here recurses with the input: values are
- * judged with an explicit stack, receiver chains are walked in loops, and same-file names are resolved together by a
- * worklist (each name is proven at most once; a cycle stays unproven, so it is not a token).
+ * judged with an explicit stack, receiver chains are walked in loops, and the declarations of the file are proven together
+ * by a worklist (each at most once; a cycle stays unproven, so it is not a token).
  */
 private class TokenJudge(private val file: KtFile, settings: TokenSettings) {
     private val symbols = settings.registrySymbols + settings.aliasSymbols
     private val foreignColorImported = RawValueAnalyzer.foreignColorImported(file)
     private val names = Names(file)
     private val imports: Map<String, String> = names.imports
-    private val insets = Insets(names) { declarations }
+    private val insets = Insets(names)
     private val pixels = PixelAmounts(names, insets, ::isToken)
     private val numericAliases = NumericAliases(names, pixels)
 
-    private val declarations: Map<String, List<KtNamedDeclaration>> by lazy {
-        val byName = HashMap<String, MutableList<KtNamedDeclaration>>()
-        forEachCodeElement(file) { element ->
-            if (element is KtNamedDeclaration) element.name?.let { byName.getOrPut(it) { mutableListOf() } += element }
-        }
-        byName
-    }
-
     /**
-     * The names proven to hold values allowed in a position: parameters, and `val`s whose value is allowed there (a
-     * system inset in a spacing one, `val top = bars.calculateTopPadding()`).
+     * The proof keys of the declarations that hold values allowed in a position: parameters, and `val`s whose value is
+     * allowed there (a system inset in a spacing one, `val top = bars.calculateTopPadding()`).
      */
-    private val allowedNames = HashMap<Position, Set<String>>()
+    private val allowed = HashMap<Position, Set<String>>()
 
     private val modifierRooted = HashMap<KtExpression, Boolean>()
 
@@ -170,18 +150,22 @@ private class TokenJudge(private val file: KtFile, settings: TokenSettings) {
             return names.callee(call)?.let { names.isImported(it, DRAW_STYLE_PACKAGE, DRAW_STROKE) } == true
         }
         val path = names.path(expression) as? Path.Static ?: return false
-        return names.isImported(path.name, path.exact, DRAW_STYLE_PACKAGE, DRAW_FILL)
+        return names.isImported(path, DRAW_STYLE_PACKAGE, DRAW_FILL)
     }
 
+    /** What to say of [bad]: a token's name that the registry does not have is wrong; any other value is one not followed. */
+    fun message(position: Position, label: String, bad: KtExpression): String =
+        if (names.looksLikeToken(bad)) tokenUseMessage(label, bad.text) else unknownValueMessage(position, label, bad.text)
+
     fun badValues(site: Site): List<Pair<KtExpression, String>> {
-        val names = allowedNames.getOrPut(site.position) { resolveNames(site.position) }
+        val proven = allowed.getOrPut(site.position) { prove(site.position) }
         val value = site.value ?: return emptyList()
         if (site.position.pixels) {
             numericAliases.unreadNumbersIn(value, site.position)
             if (numericAliases.isSpent(value)) return listOf(value to site.parameter)
         }
         // What an earlier site came to is reported already, or is allowed.
-        return badValues(value, site.parameter, site.position, judged.getOrPut(site.position) { HashSet() }) { it in names }
+        return badValues(value, site.parameter, site.position, judged.getOrPut(site.position) { HashSet() }) { it in proven }
     }
 
     private val judged = HashMap<Position, HashSet<KtExpression>>()
@@ -238,7 +222,7 @@ private class TokenJudge(private val file: KtFile, settings: TokenSettings) {
             value == null -> emptyList()
             value is KtConstantExpression || value is KtStringTemplateExpression || value is KtLambdaExpression ||
                 value is KtThrowExpression || value is KtReturnExpression -> emptyList()
-            RawValueAnalyzer.judgesValue(value, foreignColorImported) -> emptyList()
+            RawValueAnalyzer.judgesValue(value, foreignColorImported, names) -> emptyList()
             position.insets && insets.isRead(value, position.pixels) -> emptyList()
             position == Position.INSET && insets.isCompatRead(value) -> emptyList()
             value is KtIfExpression -> listOf(value.then to null, value.`else` to null)
@@ -249,8 +233,8 @@ private class TokenJudge(private val file: KtFile, settings: TokenSettings) {
                 ?.let { listOf(value.left to null, value.right to null) }
             value is KtNameReferenceExpression -> emptyList<Pair<KtExpression?, String?>>()
                 .takeIf {
-                    isRawAlias(value) || (position == Position.PLAIN && isShapeObject(value.getReferencedName(), lookup)) ||
-                        isAllowedName(value.getReferencedName(), lookup)
+                    isRawAlias(value) || (position == Position.PLAIN && isShapeObject(value, lookup)) ||
+                        isAllowedName(value, lookup)
                 }
             value is KtObjectLiteralExpression -> shapeDelegates(value.objectDeclaration).map { it to null }
                 .takeIf { position == Position.PLAIN && isShapeClass(value.objectDeclaration) }
@@ -277,7 +261,7 @@ private class TokenJudge(private val file: KtFile, settings: TokenSettings) {
         }
         val holder = argument.parent as? KtValueArgument ?: return false
         val call = (holder.parent as? KtValueArgumentList)?.parent as? KtCallExpression ?: return false
-        val numeric = calleeName(call) in LITERAL_ARGUMENT_CALLS || names.isShapeConstructor(call) ||
+        val numeric = RawValueAnalyzer.isLiteralArgumentCall(call, names) || names.isShapeConstructor(call) ||
             pixels.sites(call).any { it.value === holder.getArgumentExpression() }
         return numeric && numericAliases.rawNumberAt(holder.getArgumentExpression()) != null
     }
@@ -330,21 +314,23 @@ private class TokenJudge(private val file: KtFile, settings: TokenSettings) {
     private fun isAllowedRead(root: KtExpression, segments: List<String>, lookup: (String) -> Boolean): Boolean {
         if (root is KtThisExpression) {
             if (root.getLabelName() != null) return false
-            return names.isInExtension(root) || isAllowedName(segments.first(), lookup)
+            if (names.isInExtension(root)) return true
+            val found = names.declaredMember(segments.first(), root)
+            return if (found.isEmpty()) isAllowedDotted(segments.first()) else found.all { lookup(declarationKey(it)) }
         }
         val name = (root as KtNameReferenceExpression).getReferencedName()
-        val found = declarations[name]
-        if (found != null) {
+        val found = names.declared(name, root)
+        if (found.isNotEmpty()) {
             if (segments == listOf(COMPOSITION_LOCAL_VALUE) && found.all(::isCompositionLocal)) return true
             if (found.all { it is KtClassOrObject }) {
                 val members = names.memberRead(found, segments)
-                if (members != null) return members.all { lookup(memberKey(it)) }
+                if (members != null) return members.all { lookup(declarationKey(it)) }
             }
-            return lookup(name)
+            return found.all { lookup(declarationKey(it)) }
         }
         if (name == IMPLICIT_LAMBDA_PARAMETER && imports[name] == null) return true
         if (segments.size + 1 > MAX_NAME_SEGMENTS) return false
-        return isAllowedDotted((listOf(name) + segments).joinToString("."), lookup)
+        return isAllowedDotted((listOf(name) + segments).joinToString("."))
     }
 
     /** A `val` initialised by Compose's `compositionLocalOf { }` or `staticCompositionLocalOf { }`. */
@@ -377,12 +363,10 @@ private class TokenJudge(private val file: KtFile, settings: TokenSettings) {
      */
     private fun ownShapeArguments(call: KtCallExpression, callee: Callee, lookup: (String) -> Boolean):
         List<Pair<KtExpression?, String?>>? {
-        if (callee.exact || callee.receiver != null) return null
-        // A constructor is a declaration under its class's name.
-        val found = declarations[callee.name].orEmpty().filter { it !is KtConstructor<*> }.ifEmpty { return null }
+        val found = callee.own.ifEmpty { return null }
         val overloads = when {
             found.all { it is KtNamedFunction && isShapeFunction(it) } -> {
-                if (!lookup(shapeKey(callee.name))) return null
+                if (!found.all { lookup(shapeKey(it as KtNamedFunction)) }) return null
                 found.map { (it as KtNamedFunction).valueParameters }
             }
             found.all { it is KtClass && isShapeClass(it) } -> {
@@ -403,24 +387,8 @@ private class TokenJudge(private val file: KtFile, settings: TokenSettings) {
      * types, so all their defaults count.
      */
     private fun defaultsUsed(call: KtCallExpression, overloads: List<List<KtParameter>>): List<KtExpression> {
-        val used = overloads.singleOrNull()?.let { omittedParameters(call, it) } ?: overloads.flatten()
+        val used = overloads.singleOrNull()?.let { parameters -> settings(call, parameters)?.let { set -> parameters.filter { it !in set } } } ?: overloads.flatten()
         return used.mapNotNull { it.defaultValue }
-    }
-
-    /** The [parameters] that no argument of [call] sets; null when an argument has no place among them. */
-    private fun omittedParameters(call: KtCallExpression, parameters: List<KtParameter>): List<KtParameter>? {
-        val set = HashSet<KtParameter>()
-        val vararg = parameters.indexOfFirst { it.isVarArg }
-        call.valueArguments.forEachIndexed { index, argument ->
-            val name = argument.getArgumentName()?.asName?.asString()
-            set += when {
-                name != null -> parameters.firstOrNull { it.name == name }
-                argument is KtLambdaArgument -> parameters.lastOrNull()
-                vararg in 0..index -> parameters[vararg]
-                else -> parameters.getOrNull(index)
-            } ?: return null
-        }
-        return parameters.filter { it !in set }
     }
 
     /** `fun ticket(…) = <a shape>`: no receiver, an expression body, and a shape by its declared type or by that body. */
@@ -444,19 +412,21 @@ private class TokenJudge(private val file: KtFile, settings: TokenSettings) {
     private fun hasAllowedDelegates(owner: KtClassOrObject, lookup: (String) -> Boolean): Boolean =
         shapeDelegates(owner).isEmpty() || lookup(delegateKey(owner))
 
-    private fun isShapeObject(name: String, lookup: (String) -> Boolean): Boolean = declarations[name]
-        ?.all { it is KtObjectDeclaration && isShapeClass(it) && hasAllowedDelegates(it, lookup) } == true
+    private fun isShapeObject(read: KtNameReferenceExpression, lookup: (String) -> Boolean): Boolean =
+        names.declared(read.getReferencedName(), read).let { found ->
+            found.isNotEmpty() && found.all { it is KtObjectDeclaration && isShapeClass(it) && hasAllowedDelegates(it, lookup) }
+        }
 
     /** One of [SHAPE_TYPES], as the imports resolve it, unless the file declares a type of that name. */
     private fun isShapeType(reference: KtTypeReference?): Boolean {
         val written = reference?.text?.removeSuffix("?") ?: return false
         val name = imports[written] ?: written
         val pkg = SHAPE_TYPES[name.substringAfterLast('.')] ?: return false
-        return declarations[written] == null && (name == "$pkg.${name.substringAfterLast('.')}" || name in SHAPE_TYPES)
+        return names.types(written, reference).isEmpty() && (name == "$pkg.${name.substringAfterLast('.')}" || name in SHAPE_TYPES)
     }
 
-    /** The proof key of the file's shape function [name], apart from every value of its name. */
-    private fun shapeKey(name: String): String = "\u0001$name"
+    /** The proof key of a shape function of the file. */
+    private fun shapeKey(function: KtNamedFunction): String = "\u0001${function.textRange.startOffset}"
 
     /** The proof key of one value, for the proofs that come to it from elsewhere in the file. */
     private fun valueKey(value: KtExpression): String = "\u0003${value.textRange}"
@@ -465,12 +435,10 @@ private class TokenJudge(private val file: KtFile, settings: TokenSettings) {
     private fun delegateKey(owner: KtClassOrObject): String = "\u0002${owner.textRange.startOffset}"
 
     /**
-     * `GenericShape { … }`, Compose's builder form: its one argument is the trailing lambda, and no declaration of the
-     * file takes the name.
+     * `GenericShape { … }`, Compose's builder form: its one argument is the trailing lambda.
      */
     private fun isShapeBuilder(call: KtCallExpression, callee: Callee): Boolean =
-        callee.isTopLevel(GENERIC_SHAPE) && call.valueArguments.size == 1 && call.lambdaArguments.size == 1 &&
-            declarations[calleeName(call)] == null
+        callee.isTopLevel(GENERIC_SHAPE) && call.valueArguments.size == 1 && call.lambdaArguments.size == 1
 
     private fun isGradient(callee: Callee): Boolean =
         callee.simpleName in BRUSH_GRADIENTS && callee.isMemberOf(BRUSH_OWNER.first, BRUSH_OWNER.second, callee.simpleName)
@@ -509,10 +477,12 @@ private class TokenJudge(private val file: KtFile, settings: TokenSettings) {
     private fun isPair(expression: KtExpression?): Boolean =
         (unwrap(expression) as? KtBinaryExpression)?.operationReference?.getReferencedName() == PAIR_CALL
 
-    /** A bare name: a same-file name proven allowed, an imported token, a neutral value, or the implicit `it`. */
-    private fun isAllowedName(name: String, lookup: (String) -> Boolean): Boolean {
-        if (declarations[name] != null) return lookup(name)
-        return name == IMPLICIT_LAMBDA_PARAMETER || isAllowedDotted(name, lookup)
+    /** A bare name: a declaration of the file proven allowed, an imported token, a neutral value, or the implicit `it`. */
+    private fun isAllowedName(read: KtNameReferenceExpression, lookup: (String) -> Boolean): Boolean {
+        val name = read.getReferencedName()
+        val found = names.declared(name, read)
+        if (found.isNotEmpty()) return found.all { lookup(declarationKey(it)) }
+        return name == IMPLICIT_LAMBDA_PARAMETER || isAllowedDotted(name)
     }
 
     /**
@@ -521,10 +491,9 @@ private class TokenJudge(private val file: KtFile, settings: TokenSettings) {
      * same-file name (`state.title`, `it.gap`); a neutral value; a Material `*Defaults` member; or a CompositionLocal's
      * `current`.
      */
-    private fun isAllowedDotted(dotted: String, lookup: (String) -> Boolean): Boolean {
+    private fun isAllowedDotted(dotted: String): Boolean {
         val segments = dotted.split('.')
         val root = segments.first()
-        if (segments.size > 1 && declarations[root] != null) return lookup(root)
         if (segments.size > 1 && root == IMPLICIT_LAMBDA_PARAMETER) return true
         // The rest is read with the root as the imports resolve it: `BD.ContentPadding`.
         val imported = imports[root]
@@ -556,7 +525,7 @@ private class TokenJudge(private val file: KtFile, settings: TokenSettings) {
     private fun isToken(value: KtExpression): Boolean {
         if (value !is KtNameReferenceExpression && value !is KtQualifiedExpression) return false
         val segments = qualifiedName(value)?.split('.') ?: return false
-        return declarations[segments.first()] == null && (segments.size downTo 1).any { isSymbol(segments.subList(0, it)) }
+        return !names.isOwn(value) && (segments.size downTo 1).any { isSymbol(segments.subList(0, it)) }
     }
 
     /** True when [dotted] names `<pkg>.<path>`: in full, through an import of its first segment, or bare. */
@@ -599,7 +568,7 @@ private class TokenJudge(private val file: KtFile, settings: TokenSettings) {
                 known != null -> known
                 current == null -> false
                 current is KtNameReferenceExpression -> current.getReferencedName().let {
-                    it == MODIFIER_PARAMETER || (names.binding(it, current) == null &&
+                    it == MODIFIER_PARAMETER || (!names.isOwn(current) &&
                         namesPath(it, COMPOSE_MODIFIER.first, COMPOSE_MODIFIER.second))
                 }
                 qualifiedName(current)?.let { namesPath(it, COMPOSE_MODIFIER.first, COMPOSE_MODIFIER.second) } == true -> true
@@ -616,67 +585,42 @@ private class TokenJudge(private val file: KtFile, settings: TokenSettings) {
     }
 
     /**
-     * Proves names allowed together. A name is allowed when it has same-file declarations and every one is a
-     * parameter (of a function, constructor or lambda), a `val` whose initializer (or expression-bodied getter) is
-     * allowed, or a `val … by animate*AsState(<allowed>)`. Each declaration is judged once, with every same-file name
-     * it reads assumed allowed, which gives whether it can be allowed at all and the names it depends on. A name is
-     * then proven when its last unproven dependency is, so each dependency edge is followed once and a cycle is never
-     * proven.
+     * Proves the declarations of the file allowed together: a parameter (of a function, constructor or lambda), a `val` whose
+     * initializer (or expression-bodied getter) is allowed, or a `val … by animate*AsState(<allowed>)`; and the bodies of shape
+     * functions, what shape classes delegate to, and the values these come to elsewhere, each under its own key. Each is
+     * judged once, with every declaration it reads assumed allowed, which gives whether it can be allowed at all and the
+     * keys it depends on. A key is then proven when its last unproven dependency is, so each dependency edge is followed
+     * once and a cycle is never proven.
      */
-    private fun resolveNames(position: Position): Set<String> {
+    private fun prove(position: Position): Set<String> {
         val unresolved = HashMap<String, Int>()
         val dependents = HashMap<String, MutableList<String>>()
         val ready = ArrayDeque<String>()
         val values = ArrayDeque<KtExpression>()
         val asked = HashSet<String>()
+        fun assume(key: String, holds: ((String) -> Boolean) -> Boolean) {
+            val reads = HashSet<String>()
+            if (!holds { read -> reads.add(read); true }) return
+            unresolved[key] = reads.size
+            reads.forEach { dependents.getOrPut(it) { mutableListOf() } += key }
+            if (reads.isEmpty()) ready.addLast(key)
+        }
+        fun isAllowed(value: KtExpression?, lookup: (String) -> Boolean) = badValues(value, "", position, lookup = lookup).isEmpty()
         elsewhere = values
-        for ((name, found) in declarations) {
-            val reads = HashSet<String>()
-            val lookup = { read: String -> reads.add(read); true }
-            if (!found.all { isAllowedDeclaration(it, position, lookup) }) continue
-            unresolved[name] = reads.size
-            reads.forEach { dependents.getOrPut(it) { mutableListOf() } += name }
-            if (reads.isEmpty()) ready.addLast(name)
-        }
-        // A class member is also proven on its own, for a read through its owner (`Card.gap`).
-        for (member in declarations.values.flatten()) {
-            if (member !is KtProperty || member.parent !is KtClassBody) continue
-            val reads = HashSet<String>()
-            if (!isAllowedDeclaration(member, position) { read -> reads.add(read); true }) continue
-            val key = memberKey(member)
-            unresolved[key] = reads.size
-            reads.forEach { dependents.getOrPut(it) { mutableListOf() } += key }
-            if (reads.isEmpty()) ready.addLast(key)
-        }
-        for ((name, found) in declarations) {
-            if (position != Position.PLAIN || !found.all { it is KtNamedFunction && isShapeFunction(it) }) continue
-            val reads = HashSet<String>()
-            val lookup = { read: String -> reads.add(read); true }
-            if (!found.all { badValues((it as KtNamedFunction).bodyExpression, "", position, lookup = lookup).isEmpty() }) continue
-            unresolved[shapeKey(name)] = reads.size
-            reads.forEach { dependents.getOrPut(it) { mutableListOf() } += shapeKey(name) }
-            if (reads.isEmpty()) ready.addLast(shapeKey(name))
-        }
-        for (owner in if (position == Position.PLAIN) declarations.values.flatten() else emptyList()) {
-            val delegates = if (owner is KtClassOrObject) shapeDelegates(owner) else emptyList()
+        for (declaration in names.scopes.all) {
+            assume(declarationKey(declaration)) { isAllowedDeclaration(declaration, position, it) }
+            if (position != Position.PLAIN) continue
+            if (declaration is KtNamedFunction && isShapeFunction(declaration)) {
+                assume(shapeKey(declaration)) { isAllowed(declaration.bodyExpression, it) }
+            }
+            val delegates = if (declaration is KtClassOrObject) shapeDelegates(declaration) else emptyList()
             if (delegates.isEmpty()) continue
-            val reads = HashSet<String>()
-            val lookup = { read: String -> reads.add(read); true }
-            if (!delegates.all { it != null && badValues(it, "", position, lookup = lookup).isEmpty() }) continue
-            val key = delegateKey(owner as KtClassOrObject)
-            unresolved[key] = reads.size
-            reads.forEach { dependents.getOrPut(it) { mutableListOf() } += key }
-            if (reads.isEmpty()) ready.addLast(key)
+            assume(delegateKey(declaration as KtClassOrObject)) { lookup -> delegates.all { it != null && isAllowed(it, lookup) } }
         }
         while (values.isNotEmpty()) {
             val value = values.removeFirst()
             val key = valueKey(value)
-            if (!asked.add(key)) continue
-            val reads = HashSet<String>()
-            if (badValues(value, "", position) { read -> reads.add(read); true }.isNotEmpty()) continue
-            unresolved[key] = reads.size
-            reads.forEach { dependents.getOrPut(it) { mutableListOf() } += key }
-            if (reads.isEmpty()) ready.addLast(key)
+            if (asked.add(key)) assume(key) { isAllowed(value, it) }
         }
         elsewhere = null
         val proven = HashSet<String>()
@@ -692,8 +636,11 @@ private class TokenJudge(private val file: KtFile, settings: TokenSettings) {
         return proven
     }
 
-    /** The proof key of one class member, apart from every other declaration of its name. */
-    private fun memberKey(member: KtProperty): String = "\u0000${member.textRange.startOffset}"
+    /** The proof key of one declaration of the file. */
+    private fun declarationKey(declaration: KtNamedDeclaration): String =
+        declarationKeys.getOrPut(declaration) { "\u0000${declaration.textRange.startOffset}" }
+
+    private val declarationKeys = HashMap<KtNamedDeclaration, String>()
 
     private fun isAllowedDeclaration(
         declaration: KtNamedDeclaration,

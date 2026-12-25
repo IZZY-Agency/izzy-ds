@@ -15,7 +15,6 @@ import org.jetbrains.kotlin.psi.KtIfExpression
 import org.jetbrains.kotlin.psi.KtImportList
 import org.jetbrains.kotlin.psi.KtLambdaExpression
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
-import org.jetbrains.kotlin.psi.KtNamedDeclaration
 import org.jetbrains.kotlin.psi.KtPackageDirective
 import org.jetbrains.kotlin.psi.KtParenthesizedExpression
 import org.jetbrains.kotlin.psi.KtPrefixExpression
@@ -40,16 +39,15 @@ object RawValueAnalyzer {
         fun flag(element: PsiElement) {
             found += Violation.at(RuleIds.RAW_VALUE, element, rawValueMessage(element.text), objects)
         }
-        val declarations = lazy { namedDeclarations(file) }
-        val colorSources = lazy { ColorSources(declarations.value) }
+        val names = Names(file)
+        val colorSources = lazy { ColorSources(names) }
         val colors = { colorSources.value }
         val androidColorImported = file.importDirectives.any {
             it.importedFqName?.asString() == ANDROID_COLOR && it.aliasName == null
         }
 
         val foreignColorImported = foreignColorImported(file)
-        val names = Names(file)
-        val pixels = PixelAmounts(names, Insets(names) { declarations.value })
+        val pixels = PixelAmounts(names, Insets(names))
         val aliases = NumericAliases(names, pixels)
         val reported = HashSet<PsiElement>()
         // A number reached through an alias is reported at its literal, once however many sites name it.
@@ -64,7 +62,7 @@ object RawValueAnalyzer {
         forEachCodeElement(file) { element ->
             when (element) {
                 is KtQualifiedExpression ->
-                    if (isRawUnit(element) || isNamedValue(element, androidColorImported) || isRawFactoryCall(element)) {
+                    if (isRawUnit(element) || isNamedValue(element, androidColorImported, names) || isRawFactoryCall(element, names)) {
                         flag(element)
                     }
                 is KtCallExpression -> {
@@ -76,7 +74,7 @@ object RawValueAnalyzer {
                     if (names.isShapeConstructor(element)) {
                         element.valueArguments.mapNotNull { it.getArgumentExpression() }.forEach(flagNumbers)
                     } else {
-                        rawArguments(element, colors, foreignColorImported, aliases, ::flag, flagNumber)
+                        rawArguments(element, colors, foreignColorImported, names, aliases, ::flag, flagNumber)
                     }
                 }
                 is KtBinaryExpression -> element.right?.takeIf { isKeyframesTiming(element, aliases) }?.let(flagNumber)
@@ -98,23 +96,23 @@ object RawValueAnalyzer {
      * Compose value constructor (`Dp(4f)`, `Color(0)`), through parentheses and signs. `DsTokenUse` leaves these here,
      * so a value is never reported twice.
      */
-    internal fun judgesValue(expression: KtExpression?, foreignColorImported: Boolean): Boolean {
+    internal fun judgesValue(expression: KtExpression?, foreignColorImported: Boolean, names: Names): Boolean {
         val value = unwrapAmount(expression)
         if (isNumericLiteral(value)) return true
         val call = value as? KtCallExpression ?: (value as? KtDotQualifiedExpression)?.selectorExpression as? KtCallExpression
         val constructor = calleeName(call)
         if (call != null && constructor in RAW_VALUE_CONSTRUCTORS) {
-            return isComposeConstructor(call, constructor!!, foreignColorImported)
+            return isComposeConstructor(call, constructor!!, foreignColorImported, names)
         }
         if (value is KtQualifiedExpression && isUnitRead(value)) return true
         if (value !is KtDotQualifiedExpression) return false
         val selector = value.selectorExpression
         if (selector is KtNameReferenceExpression && selector.getReferencedName() != COMPANION &&
-            valueOwner(value.receiverExpression) != null
+            valueOwner(value.receiverExpression, names) != null
         ) {
             return true
         }
-        return isRawFactoryCall(value)
+        return isRawFactoryCall(value, names)
     }
 
     /** What a call flags: itself for a raw-value constructor, else the raw amounts among its arguments. */
@@ -122,6 +120,7 @@ object RawValueAnalyzer {
         expression: KtCallExpression,
         colors: () -> ColorSources,
         foreignColorImported: Boolean,
+        names: Names,
         aliases: NumericAliases,
         flag: (PsiElement) -> Unit,
         flagNumber: (KtExpression) -> Unit,
@@ -129,13 +128,13 @@ object RawValueAnalyzer {
         val name = calleeName(expression)
         when {
             name != null && name in RAW_VALUE_CONSTRUCTORS -> {
-                if (isComposeConstructor(expression, name, foreignColorImported) &&
+                if (isComposeConstructor(expression, name, foreignColorImported, names) &&
                     !isZeroConstruction(expression, name)
                 ) {
                     flag(expression)
                 }
             }
-            name in LITERAL_ARGUMENT_CALLS -> expression.valueArguments
+            isLiteralArgumentCall(expression, names) -> expression.valueArguments
                 .mapNotNull { it.getArgumentExpression() }
                 .forEach(flagNumber)
             name == "copy" && isMemberCall(expression) -> {
@@ -158,12 +157,16 @@ object RawValueAnalyzer {
         }
     }
 
+    /** One of [LITERAL_ARGUMENT_CALLS], not a function of the file: shared with `DsTokenUse`, which leaves its numbers here. */
+    internal fun isLiteralArgumentCall(call: KtCallExpression, names: Names): Boolean =
+        calleeName(call) in LITERAL_ARGUMENT_CALLS && !names.isOwnCall(call)
+
     /**
-     * True unless the call is some other type of the same name: a qualified one must be in the constructor's Compose
+     * True unless the call is the file's own or some other type of the same name: a qualified one must be in the constructor's Compose
      * package (`java.awt.Color(…)` isn't), and a bare `Color` in a file that imports another `Color` is that one.
      */
-    private fun isComposeConstructor(call: KtCallExpression, name: String, foreignColorImported: Boolean): Boolean {
-        if (!isMemberCall(call)) return name != COLOR_OWNER || !foreignColorImported
+    private fun isComposeConstructor(call: KtCallExpression, name: String, foreignColorImported: Boolean, names: Names): Boolean {
+        if (!isMemberCall(call)) return !names.isOwnCall(call) && (name != COLOR_OWNER || !foreignColorImported)
         val receiver = (call.parent as KtQualifiedExpression).receiverExpression
         return qualifiedName(receiver) == CONSTRUCTOR_PACKAGES[name]
     }
@@ -184,22 +187,22 @@ object RawValueAnalyzer {
      * `Companion` or the owner's fully qualified name. `Companion` itself is never a value. `android.graphics.Color`
      * (fully qualified, or a bare `Color` when the file imports it without an alias) has its own neutral members.
      */
-    private fun isNamedValue(expression: KtQualifiedExpression, androidColorImported: Boolean): Boolean {
+    private fun isNamedValue(expression: KtQualifiedExpression, androidColorImported: Boolean, names: Names): Boolean {
         if (expression !is KtDotQualifiedExpression) return false
         val member = (expression.selectorExpression as? KtNameReferenceExpression)?.getReferencedName() ?: return false
         if (member == COMPANION) return false
         val receiver = expression.receiverExpression
-        val owner = valueOwner(receiver) ?: return false
+        val owner = valueOwner(receiver, names) ?: return false
         val name = qualifiedName(receiver)?.removeSuffix(".$COMPANION")
         val android = name == ANDROID_COLOR || (owner == COLOR_OWNER && name == owner && androidColorImported)
         return member !in (if (android) ANDROID_COLOR_NEUTRAL else NAMED_VALUE_OWNERS.getValue(owner))
     }
 
     /** `Color.hsv(…)`, `Color.hsl(…)`: a raw-value factory called on its owner. */
-    private fun isRawFactoryCall(expression: KtQualifiedExpression): Boolean {
+    private fun isRawFactoryCall(expression: KtQualifiedExpression, names: Names): Boolean {
         if (expression !is KtDotQualifiedExpression) return false
         val call = expression.selectorExpression as? KtCallExpression ?: return false
-        val owner = valueOwner(expression.receiverExpression) ?: return false
+        val owner = valueOwner(expression.receiverExpression, names) ?: return false
         return calleeName(call) in RAW_VALUE_FACTORIES[owner].orEmpty()
     }
 
@@ -222,17 +225,6 @@ object RawValueAnalyzer {
     private fun isParameter(index: Int, argument: KtValueArgument, parameter: Pair<Int, String>): Boolean {
         val name = argument.getArgumentName()?.asName?.asString()
         return if (name != null) name == parameter.second else index == parameter.first
-    }
-
-    /** Every named declaration in [file], by name, for resolving a receiver by its same-file declarations. */
-    private fun namedDeclarations(file: KtFile): Map<String, List<KtNamedDeclaration>> {
-        val byName = mutableMapOf<String, MutableList<KtNamedDeclaration>>()
-        forEachCodeElement(file) { element ->
-            if (element is KtNamedDeclaration) {
-                element.name?.let { byName.getOrPut(it) { mutableListOf() } += element }
-            }
-        }
-        return byName
     }
 
     /**
@@ -440,12 +432,13 @@ internal fun qualifiedName(expression: KtExpression?): String? {
 
 /**
  * The owner a receiver names (`Color`), written bare or fully qualified, optionally followed by `.Companion`;
- * null for anything else, such as `other.Color`.
+ * null for anything else, such as `other.Color`, or a `Color` that the file declares.
  */
-internal fun valueOwner(receiver: KtExpression?): String? {
+internal fun valueOwner(receiver: KtExpression?, names: Names): String? {
     val name = qualifiedName(receiver)?.removeSuffix(".$COMPANION") ?: return null
     val owner = name.substringAfterLast('.')
     if (owner !in NAMED_VALUE_OWNERS) return null
+    if (name == owner && names.isOwn(receiver)) return null
     return owner.takeIf { name == owner || VALUE_OWNER_PACKAGES[owner].orEmpty().any { name == "$it.$owner" } }
 }
 

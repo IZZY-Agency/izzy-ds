@@ -28,6 +28,34 @@ class MessagesTest {
         )
     }
 
+    @Test
+    fun `a value the rule cannot follow is not called wrong, and the message says what a team can do (issue 102)`() {
+        // test input: a shape of another file, a token the registry does not have, a stroke's and an inset's value
+        val code = """
+            import androidx.compose.foundation.layout.WindowInsets
+            import androidx.compose.ui.graphics.drawscope.Stroke
+
+            fun a() = Surface(shape = ticketShape()) {}
+            fun b() = Modifier.padding(DsSpace.unknownGap)
+            fun DrawScope.c() { val r = (center - Offset(2f, 2f)).getDistance(); Stroke(r / 12) }
+            fun d() = WindowInsets(top = brandGap())
+        """.trimIndent()
+        val follow = "the rule reads this file alone and does not see what it is"
+        val exception = "if the value is right, say why: // izzy-ds: <reason> on the line above @Suppress(\"DsTokenUse\")"
+
+        assertEquals(
+            listOf(
+                "Cannot tell that 'ticketShape()' is a registry token for 'shape': $follow. Write the token here; $exception",
+                "Use a registry token for 'padding' (found 'DsSpace.unknownGap')",
+                "Cannot tell that 'r' is a registry token for 'Stroke': $follow. " +
+                    "Write a token through toPx(), or Stroke.HairlineWidth; $exception",
+                "Cannot tell that 'brandGap()' is a registry token for 'top': $follow. " +
+                    "Write <token>.roundToPx() in a Density scope for a side in pixels, or a Dp <token> for the Dp overload; $exception",
+            ),
+            TokenUseAnalyzer.analyze(parse(code), TokenSettings(setOf("DsSpace.inlineMd"), emptySet())).map { it.message },
+        )
+    }
+
     // The adapter's decodeIzzySuffix reads these exact strings: every character of a signature that could end the
     // suffix or a field (`]`, `;`, `=`) or upset percent-decoding is encoded.
     @Test
