@@ -154,7 +154,8 @@ func auditIssue(
     return Issue(
         rule: auditRuleName(type), message: message,
         element: element.map { elementName(identifier: identifier, type: $0.elementType, label: $0.label) } ?? "",
-        identifier: identifier, identifierCount: count, lookalikeCount: lookalikes
+        identifier: identifier, identifierCount: count, lookalikeCount: lookalikes,
+        elementNumber: element.flatMap { nodeIndex(of: $0, in: after) }.map { elementNumber(at: $0, in: after) } ?? 0
     )
 }
 

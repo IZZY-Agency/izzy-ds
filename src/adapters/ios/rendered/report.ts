@@ -44,42 +44,44 @@ export function snapshotUnitId(u: PlannedUnit): string {
 }
 
 /**
- * The component unit's findings. An element the runner could not name (it no longer resolves) comes as "". Nothing tells
- * two such elements apart, or knows one again on the next run, so those of one rule are one finding that says how many
- * there were and every message, sorted. It keeps the empty element, by which a baseline refuses it; and as `check` drops
- * every finding of a unit in which two have one id, it is one and not several.
+ * The component unit's findings, and why the unit is an error whatever they are, if it is. An element the runner could not
+ * name (it no longer resolves) comes as "". Nothing tells two such elements apart, or knows one again on the next run, so
+ * those of one rule are one finding that says how many there were and every message, sorted. It keeps the empty element, by
+ * which a baseline refuses it; and as `check` drops every finding of a unit in which two have one id, it is one and not
+ * several.
  *
- * Two elements can have one name (buttons without identifier or label are all `button:`): `distinctNames`.
+ * Two elements can have one name (buttons without identifier or label are all `button:`). The kit gives each its number
+ * among all the elements of that name on the screen, failing or not (`elementNumber` in ElementInfo.swift), so the second is
+ * `button: (2)` also when the first one stops failing (#208). What one rule says of one element is one finding with every
+ * message. Where a number is not known, findings of one name can't be told apart: they are one finding too, and an error.
  */
-function componentFindings(u: PlannedUnit, issues: Issue[], cli: string): Finding[] {
-  const own = distinctNames(issues.filter((i) => !isSnap(i)));
-  const unnamed = (rule: string) => own.filter((i) => i.element === '' && i.rule === rule);
-  return own.flatMap((i) => {
-    if (i.element !== '') return [finding(u, i, cli)];
-    const all = unnamed(i.rule);
-    if (all[0] !== i) return []; // said with the first
-    if (all.length === 1) return [finding(u, i, cli)];
-    return [finding(u, { ...i, message: `${all.length} elements that could not be named: ${all.map((x) => x.message).sort().join('; ')}` }, cli)];
+function componentFindings(u: PlannedUnit, issues: Issue[], cli: string): { findings: Finding[]; problem?: string } {
+  const groups = new Map<string, Issue[]>();
+  for (const i of issues.filter((x) => !isSnap(x))) {
+    const key = JSON.stringify([i.rule, printed(i)]);
+    groups.set(key, [...(groups.get(key) ?? []), i]);
+  }
+  const problems: string[] = [];
+  const findings = [...groups.values()].map((all) => {
+    const first = all[0]!;
+    if (all.length === 1) return finding(u, first, cli);
+    if (first.element === '') return finding(u, { ...first, message: `${all.length} elements that could not be named: ${all.map((x) => x.message).sort().join('; ')}` }, cli);
+    if (all.some((i) => !i.elementNumber)) problems.push(sameName(all, cli));
+    // of findings that may be on several elements, none has a name for an exception unless each has
+    const speaker = all.find((i) => 'refused' in exceptable(i, cli)) ?? first;
+    return finding(u, { ...speaker, element: first.element, elementNumber: first.elementNumber, message: [...new Set(all.map((x) => x.message))].sort().join('; ') }, cli);
   });
+  return problems.length === 0 ? { findings } : { findings, problem: problems.join('; ') };
 }
 
-/**
- * The issues, in which the second and later of one rule on elements of one name carry their number among them: the name
- * is `button: (2)`. The report has no frame, so its order counts: a target size's is the element tree's, depth first,
- * the same on every run of an unchanged screen; an audit's is the one XCTest raised the issues in, taken to be as steady
- * but not measured. A name that another issue of the rule has itself is passed over.
- */
-function distinctNames(issues: Issue[]): Issue[] {
-  const key = (rule: string, element: string) => JSON.stringify([rule, element]);
-  const reported = new Set(issues.map((i) => key(i.rule, i.element)));
-  const used = new Set<string>();
-  return issues.map((i) => {
-    let element = i.element;
-    if (element === '') return i;
-    for (let n = 2; used.has(key(i.rule, element)) || (element !== i.element && reported.has(key(i.rule, element))); n += 1) element = `${i.element} (${n})`;
-    used.add(key(i.rule, element));
-    return element === i.element ? i : { ...i, element };
-  });
+/** An issue's element as its finding prints it: from the second one of a name on, with its number. */
+const printed = (i: Issue): string => (i.element !== '' && i.elementNumber !== undefined && i.elementNumber > 1 ? `${i.element} (${i.elementNumber})` : i.element);
+
+function sameName(all: Issue[], cli: string): string {
+  const why = all.some((i) => i.elementNumber === undefined)
+    ? `this project's copy of the test kit is older than this izzy-ds and does not say which element each is on; run ${cli} update`
+    : 'the test kit could not tell which element each is on; give each of those elements an accessibilityIdentifier of its own';
+  return `${all.length} findings of ${all[0]!.rule} are on elements printed as ${all[0]!.element}, and ${why}`;
 }
 
 /**
@@ -116,7 +118,7 @@ function lookalikeText(identifier: string, n: number): string {
 
 function finding(u: PlannedUnit, i: Issue, cli: string): Finding {
   const names = iosExceptionRules(i.rule).allowed ? { exceptable: exceptable(i, cli) } : {}; // no other rule has an exception to name it
-  return { rule: i.rule, scope: 'ios', stage: 'rendered', message: i.message, render: { component: u.component, state: u.state, config: u.config, element: i.element, ...names } };
+  return { rule: i.rule, scope: 'ios', stage: 'rendered', message: i.message, render: { component: u.component, state: u.state, config: u.config, element: printed(i), ...names } };
 }
 
 const snapshotFinding = (u: PlannedUnit, i: Issue): Finding => ({
@@ -159,8 +161,9 @@ const nobodysRule = (r: UnitReport): string | undefined => {
 function erredUnits(u: PlannedUnit, r: UnitReport, cli: string, detail?: string): CheckUnitResult[] {
   const text = [detail, nobodysRule(r)].filter((t) => t !== undefined).join('; ');
   const known = r.issues.filter((i) => RULE.test(i.rule));
+  const { findings, problem } = componentFindings(u, known, cli);
   return [
-    result(u.id, 'error', componentFindings(u, known, cli), withNotes(r, text)),
+    result(u.id, 'error', findings, withNotes(r, problem === undefined ? text : `${text}; ${problem}`)),
     result(snapshotUnitId(u), 'error', known.filter(isSnap).map((i) => snapshotFinding(u, i)), text),
   ];
 }
@@ -169,9 +172,9 @@ function ranUnits(u: PlannedUnit, r: UnitReport, ctx: ReportContext): CheckUnitR
   const missing = auditsFor(u.config).filter((a) => !r.audits.includes(a));
   if (missing.length > 0) return erredUnits(u, r, ctx.cli, `the runner says this unit ran, but these audit types were not judged: ${missing.join(', ')}`);
   if (nobodysRule(r) !== undefined) return erredUnits(u, r, ctx.cli);
-  const component = componentFindings(u, r.issues, ctx.cli);
+  const { findings: component, problem } = componentFindings(u, r.issues, ctx.cli);
   const snaps = r.issues.filter(isSnap).map((i) => snapshotFinding(u, i));
-  const first = result(u.id, component.length > 0 ? 'fail' : 'pass', component, withNotes(r));
+  const first = result(u.id, problem !== undefined ? 'error' : component.length > 0 ? 'fail' : 'pass', component, withNotes(r, problem));
   const id = snapshotUnitId(u);
   let snap: CheckUnitResult;
   if (!ctx.compare) {

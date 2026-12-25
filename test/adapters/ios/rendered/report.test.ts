@@ -159,8 +159,8 @@ describe('reportToResults', () => {
   describe('what a spec\'s exception may call an element', () => {
     const NO_ID = { refused: 'it has no accessibilityIdentifier; give it one that no other element of the screen has' };
     const audit = (element: string, over: Partial<UnitReport['issues'][number]> = {}) => ({ rule: 'ios/a11y-contrast', message: 'Contrast failed', element, ...over });
-    const own = (id: string, n = 1, lookalikes = 0) => audit(id, { identifier: id, identifierCount: n, lookalikeCount: lookalikes });
-    const labelled = (label: string) => audit(`button:${label}`, { identifier: '', identifierCount: 0, lookalikeCount: 0 });
+    const own = (id: string, n = 1, lookalikes = 0) => audit(id, { identifier: id, identifierCount: n, lookalikeCount: lookalikes, elementNumber: 1 });
+    const labelled = (label: string) => audit(`button:${label}`, { identifier: '', identifierCount: 0, lookalikeCount: 0, elementNumber: 1 });
     const read = (issues: UnitReport['issues'], of = u, over: Partial<UnitReport> = {}) => byId(reportToResults([of], report(ran(of, { issues, ...over })), null, CTX)).get(of.id)!;
     const called = (...issues: UnitReport['issues']) => read(issues).findings.map((f) => f.render?.exceptable);
     const exception = (elements: string[] | 'all', config: string[] | 'all' = 'all') => ({
@@ -171,10 +171,10 @@ describe('reportToResults', () => {
 
     it('its accessibility identifier, when no other element of that audit\'s tree has it', () => {
       expect(called(own('contact-link'))).toEqual([{ name: 'contact-link' }]);
-      // two verdicts of one rule on one element: the second is printed with its number, and is the same element
-      const twice = read([own('contact-link'), own('contact-link')]);
-      expect(twice.findings.map((f) => [f.render?.element, f.render?.exceptable])).toEqual([['contact-link', { name: 'contact-link' }], ['contact-link (2)', { name: 'contact-link' }]]);
-      expect(covered(twice, ['contact-link'])).toEqual([true, true]);
+      // two verdicts of one rule on one element are one finding with both messages, as on Android
+      const twice = read([own('contact-link'), { ...own('contact-link'), message: 'Contrast nearly passed' }, own('contact-link')]);
+      expect(twice.findings.map((f) => [f.render?.element, f.render?.exceptable, f.message])).toEqual([['contact-link', { name: 'contact-link' }, 'Contrast failed; Contrast nearly passed']]);
+      expect(covered(twice, ['contact-link'])).toEqual([true]);
     });
 
     it('nothing, with the reason, in every other case', () => {
@@ -216,7 +216,7 @@ describe('reportToResults', () => {
       it('both on the screen: refused, each with what to do, whichever fails', () => {
         const [literal, unnamed] = [own('button:Open', 1, 1), labelled('Open')];
         for (const [issues, why] of [[[literal], [BOTH]], [[unnamed], [NONE_GIVEN]], [[unnamed, literal], [NONE_GIVEN, BOTH]], [[literal, unnamed], [BOTH, NONE_GIVEN]]] as const) {
-          const r = read([...issues]);
+          const r = read(issues.map((i, n) => ({ ...i, elementNumber: n + 1 }))); // as the kit numbers the two, which print alike
           expect(r.findings.map((f) => f.render!.exceptable)).toEqual(why.map((refused) => ({ refused })));
           expect(covered(r, LISTED)).toEqual(issues.map(() => false));
           // and the exception's own line says why it names neither, also for the one printed `button:Open (2)`
@@ -266,18 +266,61 @@ describe('reportToResults', () => {
     });
   });
 
-  // the same defect by another road: a name is not unique, so two buttons without identifier or label are both "button:"
-  it('two findings of one rule on elements of one name both stay in the unit, with the same ids on every reading', () => {
-    const small = (element: string, message = '20×20 pt is under 44×44 pt') => ({ rule: 'ios/target-size', message, element });
-    const issues = [small('button:'), small('button:'), { rule: 'ios/a11y-trait', message: 'm', element: 'button:' }];
-    const read = (of: typeof issues) => byId(reportToResults([u], report(ran(u, { issues: of })), null, CTX)).get(u.id)!;
-    const idsOf = (of: typeof issues) => [...fingerprintAll(read(of).findings).values()].map((f) => f.id);
-    expect([read(issues).outcome, read(issues).findings.map((f) => f.message)]).toEqual(['fail', issues.map((i) => i.message)]);
-    expect(new Set(idsOf(issues)).size).toBe(3);
-    expect(idsOf(issues)).toEqual(idsOf(issues));
-    // the first keeps its name, so the id of a name seen once is what it was; a name taken by an element of its own is passed over
-    expect(read(issues).findings.map((f) => f.render?.element)).toEqual(['button:', 'button: (2)', 'button:']);
-    expect(read([small('button:'), small('button:'), small('button: (2)')]).findings.map((f) => f.render?.element)).toEqual(['button:', 'button: (3)', 'button: (2)']);
+  // the same defect by another road: a name is not unique, so two buttons without identifier or label are both "button:".
+  // The kit reports each one's number among all the elements of that name on the screen, failing or not (#208, case 5)
+  describe('elements of one name', () => {
+    const small = (element: string, elementNumber?: number, message = '20×20 pt is under 44×44 pt') => ({ rule: 'ios/target-size', message, element, ...(elementNumber === undefined ? {} : { elementNumber }) });
+    const read = (issues: UnitReport['issues'], over: Partial<UnitReport> = {}) => byId(reportToResults([u], report(ran(u, { issues, ...over })), null, CTX)).get(u.id)!;
+    const elements = (r: CheckUnitResult) => r.findings.map((f) => f.render?.element);
+    const ids = (r: CheckUnitResult) => [...fingerprintAll(r.findings).values()].map((f) => f.id);
+
+    it('the second one keeps its name and its baseline id when the first stops failing', () => {
+      const both = read([small('button:', 1), small('button:', 2)]);
+      const second = read([small('button:', 2)]);
+      expect([elements(both), elements(second)]).toEqual([['button:', 'button: (2)'], ['button: (2)']]);
+      expect(ids(second)).toEqual([ids(both)[1]]);
+      expect(ids(read([small('button:', 1)]))).toEqual([ids(both)[0]]);
+      expect([both.outcome, second.outcome]).toEqual(['fail', 'fail']);
+    });
+
+    it('whatever order the audit raised them in, and whichever rule fails on which', () => {
+      const trait = { ...small('button:', 2), rule: 'ios/a11y-raw-4' };
+      expect(elements(read([small('button:', 3), trait, small('button:', 1)]))).toEqual(['button: (3)', 'button: (2)', 'button:']);
+    });
+
+    it('two results of one rule on one element are one finding that says both', () => {
+      const r = read([small('button:', 2, 'b'), small('button:', 2, 'a'), small('button:', 2, 'b'), small('button:', 1, 'c')]);
+      expect(r.findings.map((f) => [f.render?.element, f.message])).toEqual([['button: (2)', 'a; b'], ['button:', 'c']]);
+      expect(r.outcome).toBe('fail');
+    });
+
+    // where the kit can't know the place, two findings of one name are an error of the unit: nothing tells which is which
+    it('two whose numbers the kit could not tell are an error that says so, and keep what was found', () => {
+      const r = read([small('button:', 0, 'b'), small('button:', 0, 'a'), small('button:', 2, 'c'), small('link:Open', 0, 'd')]);
+      expect(r.outcome).toBe('error');
+      expect(r.detail).toBe('2 findings of ios/target-size are on elements printed as button:, and the test kit could not tell which element each is on; give each of those elements an accessibilityIdentifier of its own');
+      expect(r.findings.map((f) => [f.render?.element, f.message])).toEqual([['button:', 'a; b'], ['button: (2)', 'c'], ['link:Open', 'd']]);
+      expect(new Set(ids(r)).size).toBe(3); // `check` would drop every finding of a unit in which two have one id
+    });
+
+    it('one whose number is not known, beside the first of its name, is that error too', () => {
+      const r = read([small('button:', 1, 'a'), small('button:', 0, 'b')]);
+      expect([r.outcome, r.findings.map((f) => [f.render?.element, f.message])]).toEqual(['error', [['button:', 'a; b']]]);
+    });
+
+    it('from a kit copy older than izzy-ds, which reports no number: the error says to run update', () => {
+      const r = read([small('button:', undefined, 'b'), small('button:', undefined, 'a'), small('link:Open')]);
+      expect(r.outcome).toBe('error');
+      expect(r.detail).toBe('2 findings of ios/target-size are on elements printed as button:, and this project\'s copy of the test kit is older than this izzy-ds and does not say which element each is on; run npx izzy-ds@0.0.0 update');
+      expect(r.findings.map((f) => [f.render?.element, f.message])).toEqual([['button:', 'a; b'], ['link:Open', '20×20 pt is under 44×44 pt']]);
+      // one of a name is a finding as before, and so is one of each of two rules
+      expect(read([small('button:'), { ...small('button:'), rule: 'ios/a11y-raw-4' }])).toMatchObject({ outcome: 'fail', findings: [{ render: { element: 'button:' } }, { render: { element: 'button:' } }] });
+    });
+
+    it('a unit that is an error already says both reasons', () => {
+      const r = read([small('button:'), small('button:')], { status: 'error', detail: 'test input: element snapshot failed', audits: [], snapshot: 'skipped' });
+      expect([r.outcome, r.detail]).toEqual(['error', expect.stringMatching(/^test input: element snapshot failed; 2 findings of ios\/target-size are .*; run npx izzy-ds@0\.0\.0 update$/)]);
+    });
   });
 
   it('the stopped unit names the launch it was in, before how the runner ended; at launch 0 there is none to name', () => {

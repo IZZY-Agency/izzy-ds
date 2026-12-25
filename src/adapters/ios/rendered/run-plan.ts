@@ -16,6 +16,9 @@ export interface Issue {
   // In the same trees, the elements without an identifier that are printed as this one's (`button:Open`). Absent from an
   // older copy, whose count was of the tree after the audit alone.
   lookalikeCount?: number | undefined;
+  // The element's number among all the elements of the screen printed by the same name, failing or not: 1 for the first,
+  // 0 when the kit could not tell. Absent from a snapshot's issue, and from an older copy.
+  elementNumber?: number | undefined;
 }
 export interface UnitReport {
   id: string;
@@ -58,6 +61,7 @@ export const runReportSchema: ZodType<RunReport> = z.strictObject({
     audits: z.array(z.string()),
     issues: z.array(z.strictObject({
       rule: z.string(), message: z.string(), element: z.string(), identifier: z.string().optional(), identifierCount: z.number().int().min(0).optional(), lookalikeCount: z.number().int().min(0).optional(),
+      elementNumber: z.number().int().min(0).optional(),
     })),
     snapshot: z.enum(['compared', 'recorded', 'skipped']),
     // Absent from a kit copy installed before the two were added, which nothing stops from running: it launched a unit once.

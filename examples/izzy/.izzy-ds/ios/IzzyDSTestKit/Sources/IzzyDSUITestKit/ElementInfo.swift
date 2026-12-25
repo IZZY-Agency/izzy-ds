@@ -117,6 +117,24 @@ private func nodeIndex(
     return matches.count == 1 ? matches[0] : nil
 }
 
+/// The number izzy-ds prints behind the name of `infos[index]`, `button: (2)`, when it is not the first element of that
+/// name: its place among them in the tree's own order, depth first, moved on past a number that would make another
+/// element's own name. It depends on the elements of the screen and never on which of them fail.
+func elementNumber(at index: Int, in infos: [ElementInfo]) -> Int {
+    let names = infos.map(\.printedName)
+    let name = names[index]
+    var number = names[...index].filter { $0 == name }.count
+    guard number > 1 else { return 1 }
+    // the made names that are some element's own, ascending: the number moves on past each one it reaches
+    let taken = Set(names).compactMap { own -> Int? in
+        guard own.hasPrefix("\(name) ("), own.hasSuffix(")"), let n = Int(own.dropFirst(name.count + 2).dropLast()), n > 1,
+              own == "\(name) (\(n))" else { return nil }
+        return n
+    }
+    for n in taken.sorted() where n <= number { number += 1 }
+    return number
+}
+
 /// Whether the element an audit issue names lies inside a system bar. XCUITest gives an element no parent
 /// (`XCUIElement.h`, Xcode 27.0), so the element is matched to the app's snapshot tree (`nodeIndex`). It fails closed: only when exactly one node matches, and that node is inside a bar, is the answer yes; no
 /// match, or several (one may be outside a bar), counts as outside, so the issue is reported. `infos` must be the
