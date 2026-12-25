@@ -9,10 +9,19 @@ export interface RunPlan { version: 1; bundleId: string; reportPath: string; sna
 
 export interface Issue {
   rule: string; message: string; element: string;
-  // Of an audit's issue: the element's own accessibility identifier ('' when it has none) and how many elements of that
-  // audit call's tree have it. Absent on every other issue, and from a kit copy installed before the two were added.
+  // Of an audit's issue: the element's own accessibility identifier ('' when it has none) and how many elements of the
+  // trees read before and after that audit call have it, 0 when they do not show the element itself. Absent on every other
+  // issue, and from a kit copy installed before the two were added.
   identifier?: string | undefined;
   identifierCount?: number | undefined;
+  // In the same trees, the elements without an identifier that are printed as this one's (`button:Open`). Absent from an
+  // older copy, whose count was of the tree after the audit alone.
+  lookalikeCount?: number | undefined;
+  // The element's number among all the elements of the screen printed by the same name, failing or not: 1 for the first,
+  // 0 when the kit could not tell. Absent from a snapshot's issue, and from an older copy.
+  elementNumber?: number | undefined;
+  // Of an audit's issue, when the app's tree could not be read before or after that audit call. Absent otherwise.
+  treeUnread?: true | undefined;
 }
 export interface UnitReport {
   id: string;
@@ -46,6 +55,34 @@ export const runPlanSchema: ZodType<RunPlan> = z.strictObject({
   })),
 });
 
+/**
+ * Why the fields that prove which element an issue is on can't all be true, or undefined. They are read as a set (review 1
+ * of #219): each can be of its type in a report where together they would let an exception cover another element. What a
+ * kit copy writes: all four for an audit's issue (AuditRecorder.swift), of which one older than #208 has the first two and
+ * one older than #206 none; a number alone for any other issue, none in an older copy; nothing for a snapshot's.
+ */
+function proofProblem({ rule, element, identifier, identifierCount: count, lookalikeCount: lookalikes, elementNumber: number, treeUnread }: Issue): string | undefined {
+  const given = [identifier, count, lookalikes, number].filter((v) => v !== undefined).length;
+  if (treeUnread === true && given !== 4) return 'only an audit\'s issue, with all of its proof, says that a tree could not be read';
+  if (given === 0) return undefined;
+  if (rule.startsWith('ios/snapshot-')) return 'a snapshot has none';
+  if (!rule.startsWith('ios/a11y-')) return given === 1 && number !== undefined && number > 0 ? undefined : 'only an audit\'s issue has more than an elementNumber, from 1 on';
+  if (identifier === undefined || count === undefined || given === 3) return 'an audit\'s issue has identifier, identifierCount, lookalikeCount and elementNumber';
+  if (identifier === '') {
+    if (count !== 0 || (lookalikes ?? 0) !== 0) return 'nothing is counted for an element without an identifier';
+    if (element === '') return (number ?? 0) === 0 ? undefined : 'an element that could not be read has no number';
+    return /^[A-Za-z0-9-]+:/.test(element) ? undefined : 'an element without an identifier is named by its type and label';
+  }
+  if (element !== identifier) return 'an element with an identifier is named by it';
+  if (lookalikes === undefined) return undefined;
+  // no tree holds two elements printed as it (a count of 0 can stand for one, AuditRecorder.swift), so none is a second one
+  if (Math.max(count, 1) + lookalikes === 1 && number! > 1) return 'the only element of its name is number 1';
+  if (count !== 1) return undefined;
+  if (treeUnread === true) return 'an identifier is not proven by a tree that could not be read';
+  // both trees show it, so it has a number; and nothing else prints as it unless a look-alike does
+  return lookalikes === 0 ? (number === 1 ? undefined : 'the only element of its name is number 1') : number! > 0 ? undefined : 'an element that both trees show has a number';
+}
+
 export const runReportSchema: ZodType<RunReport> = z.strictObject({
   version: z.literal(1),
   units: z.array(z.strictObject({
@@ -55,6 +92,10 @@ export const runReportSchema: ZodType<RunReport> = z.strictObject({
     audits: z.array(z.string()),
     issues: z.array(z.strictObject({
       rule: z.string(), message: z.string(), element: z.string(), identifier: z.string().optional(), identifierCount: z.number().int().min(0).optional(),
+      lookalikeCount: z.number().int().min(0).optional(), elementNumber: z.number().int().min(0).optional(), treeUnread: z.literal(true).optional(),
+    }).superRefine((i, ctx) => {
+      const problem = proofProblem(i);
+      if (problem !== undefined) ctx.addIssue({ code: 'custom', message: `what it says of its element is contradictory: ${problem}` });
     })),
     snapshot: z.enum(['compared', 'recorded', 'skipped']),
     // Absent from a kit copy installed before the two were added, which nothing stops from running: it launched a unit once.

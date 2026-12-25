@@ -92,6 +92,22 @@ enum SampleGallery: IzzyGalleryRegistry {
         IzzyGalleryState("Sample", "bar") {
             SampleBar()
         },
+        // Issue #208: elements that are printed by one name. Of two buttons without identifier or label only the second is
+        // too small, and it is the second all the same; a button without an identifier is printed as the identifier of the
+        // one below it, so an exception can name neither.
+        IzzyGalleryState("Sample", "twins") {
+            VStack(spacing: 24) {
+                ForEach([44.0, 30.0], id: \.self) { side in
+                    Button {} label: { Color.gray.frame(width: side, height: side) }
+                        .buttonStyle(.plain)
+                }
+                Button {} label: { faint("Open") }
+                    .buttonStyle(.plain)
+                Button {} label: { faint("Other") }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("button:Open")
+            }
+        },
     ]
     #else
     static let states: [IzzyGalleryState] = []
@@ -99,6 +115,14 @@ enum SampleGallery: IzzyGalleryRegistry {
 }
 
 #if DEBUG
+/// A label of low contrast, large enough to hit.
+private func faint(_ text: String) -> some View {
+    Text(verbatim: text)
+        .foregroundStyle(Color(white: 0.85))
+        .frame(minWidth: 60, minHeight: 44)
+        .contentShape(Rectangle())
+}
+
 enum SampleEmptyFontGallery: IzzyGalleryRegistry {
     static let states: [IzzyGalleryState] = [
         IzzyGalleryState("Sample", "passing") { Text(verbatim: "test input: empty font name") },

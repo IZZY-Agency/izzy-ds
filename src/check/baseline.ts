@@ -325,7 +325,7 @@ export function serializeBaseline(b: Baseline): string {
 /**
  * Adds an entry per finding whose id is not yet in `b`; never removes one. Throws for a reason that fails REASON,
  * and (field `element`) for a rendered finding without `render.element`: its id would cover every other
- * element-less finding of that rule at that state and config.
+ * element-less finding of that rule at that state and config. So does one whose element is not known (`render.unplaced`).
  */
 export function withAccepted(b: Baseline, findings: readonly FingerprintedFinding[], reason: string, date: string): Baseline {
   if (!REASON.test(reason)) {
@@ -342,6 +342,7 @@ export function withAccepted(b: Baseline, findings: readonly FingerprintedFindin
         `${f.rule} at ${component}/${state} names no element, so it can't be accepted: its id would also cover every other element-less ${f.rule} finding there`,
       );
     }
+    if (f.render?.unplaced !== undefined) throw new BaselineError('element', `${f.rule} at ${f.render.component}/${f.render.state} can't be accepted: ${f.render.unplaced}`);
   }
   const ids = new Set(b.entries.map((e) => e.id));
   const added: BaselineEntry[] = [];

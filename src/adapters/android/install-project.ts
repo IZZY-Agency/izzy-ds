@@ -10,7 +10,7 @@ import { inConfig, yours } from '../../core/option-refusal.js';
 
 /** What the gradleRoot option's value is, for a retry whose value is the developer's to choose (review codex-1 #4). */
 export const ROOT_MEANS = 'the folder that holds the settings.gradle(.kts) of the Android build';
-import { AndroidInstallError, refuseLinks, type ProjectFiles } from './install-io.js';
+import { AndroidInstallError, refuseLinks, whyUnread, type ProjectFiles } from './install-io.js';
 import { accessorOf, moduleOf, parseCatalog, pluginIdOf, versionOf, type Catalog, type CatalogEntry } from './install-catalog.js';
 import { blocksNamed, dialectOf, GradleScriptError, lexGradle, mentions, startsStatement, type Token } from './gradle-script.js';
 
@@ -46,6 +46,7 @@ export interface Request {
 export interface Unresolved {
   file: string;
   line: number;
+  k: number; // token index of the request
   expr: string; // the alias expression, e.g. tools.plugins.lint
   applyFalse: boolean; // requested with apply false: never what makes its project an app
 }
@@ -206,6 +207,7 @@ export function scanTokens(rel: string, tokens: Token[], libs: CatalogRef | null
     const v = versionOf(libs!.catalog, entry);
     return v.text !== null || v.unreadable ? { ...v, file: libs!.file } : null;
   };
+  const plugins = blocksNamed(tokens, 'plugins'); // a module's, or the settings' `pluginManagement { plugins { } }`
   tokens.forEach((t, k) => {
     if (t.kind === 'string') {
       const v = t.value;
@@ -234,12 +236,15 @@ export function scanTokens(rel: string, tokens: Token[], libs: CatalogRef | null
         libs !== null && close > 0 && parts[0] === 'libs' && parts[1] === 'plugins'
           ? [...(libs.catalog.tables.plugins?.entries() ?? [])].find(([key]) => accessorOf(key) === parts.slice(2).join('.'))
           : undefined;
+      // a plugin request inside a plugins block only: anywhere else it is a helper of the file's own that has the name
+      const asks = plugins.some((b) => k > b.open && k < b.close);
       if (entry === undefined) {
-        unresolved.push({ file: rel, line: t.line, expr: expr === '' ? 'alias(…)' : expr, applyFalse: applyFalseAfter(tokens, k) });
+        if (asks) unresolved.push({ file: rel, line: t.line, k, expr: expr === '' ? 'alias(…)' : expr, applyFalse: applyFalseAfter(tokens, k) });
         return;
       }
       const id = pluginIdOf(entry[1]);
-      if (id === KIT_ID) kit.push({ file: rel, line: t.line, k });
+      if (id === KIT_ID) kit.push({ file: rel, line: t.line, k }); // a mention of the kit wherever it stands
+      if (!asks) return;
       if (id !== null) pluginIds.push({ id, line: t.line, applyFalse: applyFalseAfter(tokens, k) });
       const kind = id === null ? null : kindOf(id);
       // the version on the request goes before the catalog's
@@ -297,6 +302,22 @@ export interface Scan {
   libs: CatalogRef | null; // the default catalog, when it is the one Gradle builds
 }
 
+/**
+ * The text of a Gradle file or version catalog of the build, or null when there is none: the one reader for everything the
+ * install decides from. The default catalog above all: from it come the plugins the aliases name (the kit's own, which an
+ * edit would then request twice), the Android Gradle plugin's version (a refusal when it is too old) and the Compose BOM
+ * an edit copies to the instrumented tests. One that is there and can't be read is a refusal, never an install without it
+ * (issue #209). Which files a script applies is not followed, so a file no script names is one of them too.
+ */
+export async function gradleText(files: ProjectFiles, rel: string): Promise<string | null> {
+  try {
+    return await files.text(rel);
+  } catch (err) {
+    if (err instanceof AndroidInstallError) throw err;
+    throw new AndroidInstallError(rel, `${rel} could not be read (${whyUnread(files, err)}). izzy-ds reads every Gradle file and version catalog of this build to decide its edits, so the install changes nothing. Make ${rel} a file you can read, or move it out of the build's folder, and run the install again.`);
+  }
+}
+
 export async function scanProject(files: ProjectFiles, gradleRoot: string, libsReadable: boolean): Promise<Scan> {
   const list: string[] = [];
   const otherBuilds: string[] = [];
@@ -307,11 +328,11 @@ export async function scanProject(files: ProjectFiles, gradleRoot: string, libsR
   }
   list.sort();
   const libsFile = join(gradleRoot, 'gradle/libs.versions.toml');
-  const libsText = await files.text(libsFile);
+  const libsText = await gradleText(files, libsFile); // Gradle reads it wherever it exists, whatever the settings add or call it
   const libs: CatalogRef | null = libsReadable && libsText !== null ? { file: libsFile, catalog: parseCatalog(libsText) } : null;
   const out: ScannedFile[] = [];
   for (const rel of list) {
-    const text = await files.text(rel);
+    const text = await gradleText(files, rel);
     if (text === null) continue;
     if (rel.endsWith('.toml')) {
       out.push({ rel, text, tokens: null, lexError: null, requests: [], kit: catalogKit(rel, text), unresolved: [], pluginIds: [] });

@@ -97,19 +97,16 @@ class ElementNames(windows: List<View>) {
     fun settled(results: List<AtfResult>): List<AtfResult> {
         val saying = if (results.any { it.check == WINDOW_NOT_READ }) null else audited.keys.flatMap { it.allViews }.mapNotNull { e ->
             val text: CharSequence? = e.text
-            text?.let { sameWords(cutText(it.toString())) }
+            text?.let { digestOf(it.toString()) }
         }.groupingBy { it }.eachCount()
         val seen = audited.keys.flatMap { it.allViews }.flatMap { namesOf(it).distinct().map(::cut) }.groupingBy { it }.eachCount()
         return results.map { r ->
             r.copy(
                 elementName = r.elementName?.let { it.copy(count = maxOf(it.count, seen[it.name] ?: 0)) },
-                elementTextCount = r.elementText?.let { saying?.get(sameWords(it)) },
+                elementTextCount = r.elementText?.let { saying?.get(r.elementTextDigest ?: digestOf(it)) },
             )
         }
     }
-
-    /** A text as izzy-ds compares two (`asCompared` in `text-contrast.ts`): a line break or a run of spaces is one space, and there is none around it. */
-    private fun sameWords(text: String) = text.map { if (it.isWhitespace() || it == '\uFEFF') ' ' else it }.joinToString("").split(' ').filter(String::isNotEmpty).joinToString(" ")
 
     /** ATF's element's test tag, then its resource name, those it has. */
     private fun namesOf(element: ViewHierarchyElement): List<String> {

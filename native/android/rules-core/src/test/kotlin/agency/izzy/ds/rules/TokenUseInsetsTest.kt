@@ -131,7 +131,7 @@ class TokenUseInsetsTest {
                 "brandGap()",
                 "with(density) { brandPixels().toDp() }",
                 "with(density) { DsSpace.stackXl.toPx().toDp() }",
-            ).map { "Use a registry token for 'top' (found '$it')" },
+            ).map { "Cannot tell that '$it' is a registry token for 'top': the rule reads this file alone and does not see what it is. Write the token here; if the value is right, say why: // izzy-ds: <reason> on the line above @Suppress(\"DsTokenUse\")" },
             TokenUseAnalyzer.analyze(parsed(code), settings).map { it.message },
         )
     }

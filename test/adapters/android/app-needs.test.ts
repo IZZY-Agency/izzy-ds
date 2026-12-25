@@ -2,6 +2,7 @@
 // without a build. Every project is the Compose example, or a copy of a fixture app edited by the test: test input.
 import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
 import path from 'node:path';
+import { XMLValidator } from 'fast-xml-parser';
 import { describe, expect, it, vi } from 'vitest';
 import { androidSetupNotes, material3Note } from '../../../src/adapters/android/app-needs.js';
 import { lexGradle } from '../../../src/adapters/android/gradle-script.js';
@@ -101,7 +102,7 @@ describe('android:supportsRtl (issue #170)', () => {
     const root = copyFixture();
     withRtl(root, 'false');
     const text = vi.spyOn(ProjectFiles.prototype, 'text');
-    const list = vi.spyOn(ProjectFiles.prototype, 'list');
+    const list = vi.spyOn(ProjectFiles.prototype, 'entries'); // what every listing goes through
     const said = await rtl(root, { ...OPTIONS, variant });
     const asked = [...text.mock.calls, ...list.mock.calls].map(([rel]) => rel);
     vi.restoreAllMocks();
@@ -150,6 +151,14 @@ describe('android:supportsRtl (issue #170)', () => {
     expect(said[0]!.message).toContain(file);
     expect(said[0]!.message).toContain(what);
     expect(said[0]!.message).toContain('may name another manifest');
+  });
+
+  // review 2: a helper of the module's own that only has the name `alias` applies nothing
+  it('an alias(…) outside a plugins block is no plugin, so an explicit "false" stays a problem', async () => {
+    const root = copyFixture();
+    withRtl(root, 'false');
+    edit(root, BUILD, (t) => `${t}\nfun alias(name: String) = name\nval label = alias("release")\n`);
+    expect((await rtl(root)).map((n) => n.status)).toEqual(['problem']);
   });
 
   it('plugins izzy-ds knows, and ones declared with apply false, leave an explicit "false" a problem', async () => {
@@ -265,6 +274,114 @@ describe('Material 3 (issue #161)', () => {
     expect(await m3(root)).toEqual([]);
   });
 
+  // issue #209 case 3: the kit's plugin applied by a team's own rewrite of the line the install adds
+  const APPLIED = 'plugins {\n    id("agency.izzy.ds.android")\n';
+  it.each(['pluginManager.apply("agency.izzy.ds.android")', 'project.pluginManager.apply("agency.izzy.ds.android")', 'plugins.apply("agency.izzy.ds.android")', 'apply(plugin = "agency.izzy.ds.android")', 'apply { plugin("agency.izzy.ds.android") }', 'project.apply(plugin = "agency.izzy.ds.android")'])('%s applies the kit too: the info is made (issue #209)', async (line) => {
+    const root = without();
+    edit(root, BUILD, (t) => `${t.replace(APPLIED, 'plugins {\n')}\n${line}\n`);
+    expect((await m3(root)).map((n) => n.message)).toEqual([expect.stringMatching(/^could not tell whether :app has Material 3 /)]);
+  });
+
+  it.each(["pluginManager.apply 'agency.izzy.ds.android'", "apply plugin: 'agency.izzy.ds.android'", "apply(plugin: 'agency.izzy.ds.android')", "apply from: 'other.gradle', plugin: 'agency.izzy.ds.android'", "apply { plugin 'agency.izzy.ds.android' }"])('so does Groovy, %s', async (line) => {
+    const root = without(GROOVY_FIXTURE);
+    edit(root, 'android/app/build.gradle', (t) => `${t.replace("    id 'agency.izzy.ds.android'\n", '')}\n${line}\n`);
+    expect((await m3(root)).map((n) => n.message)).toEqual([expect.stringMatching(/^could not tell whether :app has Material 3 /)]);
+  });
+
+  // review 2: the string only begins the argument, so what is applied is not known
+  it.each(['pluginManager.apply("agency.izzy.ds.android".takeIf { wide } ?: "base")', 'apply(plugin = "agency.izzy.ds.android" + suffix)'])('a computed argument, %s: one info that izzy-ds does not follow it, and neither kit note', async (line) => {
+    const root = without();
+    edit(root, BUILD, (t) => `${t.replace(APPLIED, 'plugins {\n')}\n${line}\n`);
+    const said = (await notes(root)).filter((n) => !/supportsRtl/.test(n.message));
+    expect(said.map((n) => n.status)).toEqual(['info']);
+    expect(said[0]!.message).toMatch(/applies it in a way izzy-ds does not follow/);
+  });
+
+  // review 1: only a top-level statement is sure to run
+  it.each([
+    'if (wide) {\n    pluginManager.apply("agency.izzy.ds.android")\n}',
+    'if (wide) pluginManager.apply("agency.izzy.ds.android")',
+    'fun kit() {\n    pluginManager.apply("agency.izzy.ds.android")\n}',
+    'fun kit() = pluginManager.apply("agency.izzy.ds.android")',
+    'if (wide) {\n    apply(plugin = "agency.izzy.ds.android")\n}',
+    'fun kit() {\n    apply { plugin("agency.izzy.ds.android") }\n}',
+    'apply { if (wide) plugin("agency.izzy.ds.android") }',
+  ])('%s: one info that izzy-ds does not follow it, and neither kit note', async (code) => {
+    const root = without();
+    edit(root, BUILD, (t) => `${t.replace(APPLIED, 'plugins {\n')}\n${code}\n`);
+    const said = (await notes(root)).filter((n) => !/supportsRtl/.test(n.message));
+    expect(said.map((n) => n.status)).toEqual(['info']);
+    expect(said[0]!.message).toMatch(/^could not tell whether :app applies the kit's plugin .*build\.gradle\.kts, line \d+ applies it in a way izzy-ds does not follow/);
+  });
+
+  it.each(['pluginManager.apply(kitId)', '// pluginManager.apply("agency.izzy.ds.android")', 'project(":other").pluginManager.apply("agency.izzy.ds.android")', 'pluginManager.withPlugin("agency.izzy.ds.android") { }'])('%s does not say that this module applies it', async (line) => {
+    const root = without();
+    edit(root, BUILD, (t) => `${t.replace(APPLIED, 'plugins {\n')}\n${line}\n`);
+    expect(await m3(root)).toEqual([]);
+  });
+
+  const KIT_ALIAS = 'izzy-ds = { id = "agency.izzy.ds.android" }\n';
+  const byAlias = (): string => {
+    const root = without();
+    edit(root, BUILD, (t) => t.replace(APPLIED, 'plugins {\n    alias(libs.plugins.izzy.ds)\n'));
+    edit(root, CATALOG, (t) => t.replace('[plugins]\n', `[plugins]\n${KIT_ALIAS}`));
+    return root;
+  };
+  const SETTINGS_LIBS = '\ndependencyResolutionManagement {\n    versionCatalogs {\n        create("libs") {\n            from(files("other.toml"))\n        }\n    }\n}\n';
+  it.skipIf(process.getuid?.() === 0).each([
+    ['a folder in its place', (r: string) => { rmSync(path.join(r, CATALOG)); mkdirSync(path.join(r, CATALOG)); }, /libs\.versions\.toml could not be read \(.*is a directory/],
+    ['no permission to read it', (r: string) => chmodSync(path.join(r, CATALOG), 0o000), /libs\.versions\.toml could not be read \(EACCES\)/],
+    ['one the settings replace', (r: string) => edit(r, 'android/settings.gradle.kts', (t) => t + SETTINGS_LIBS), /creates or imports a version catalog named libs/],
+  ])('the kit applied by an alias of a catalog izzy-ds cannot read, %s: one info says what was not checked, and why (issue #209)', async (_n, change, why) => {
+    const root = byAlias();
+    expect((await m3(root)).map((n) => n.message)).toEqual([expect.stringMatching(/^could not tell whether :app has Material 3 /)]); // the alias read
+    change(root);
+    const said = await m3(root);
+    expect(said.map((n) => n.status)).toEqual(['info']);
+    expect(said[0]!.message).toMatch(/^could not tell whether :app applies the kit's plugin \(agency\.izzy\.ds\.android\)/);
+    expect(said[0]!.message).toMatch(/libs\.plugins\.izzy\.ds \(line \d+\)/);
+    expect(said[0]!.message).toMatch(why);
+    expect(said[0]!.message).toContain('androidx.compose.ui:ui-test');
+    expect(said[0]!.message).toContain('`id("agency.izzy.ds.android")`');
+    expect(said[0]!.message).not.toContain(root);
+  });
+
+  // review 1: a renamed default catalog, and an alias of it, or a helper that only has the name
+  it('the reason names the catalog the alias is of, and an alias(…) outside the plugins block is none', async () => {
+    const root = copyFixture();
+    edit(root, 'android/settings.gradle.kts', (t) => `${t}\ndependencyResolutionManagement {\n    defaultLibrariesExtensionName.set("deps")\n}\n`);
+    edit(root, BUILD, (t) => `${t.replace(/plugins \{[^}]*\}/, 'plugins {\n    id("com.android.application")\n}')}\nfun alias(name: String) = name\nval kind = alias("release")\nval other = alias(deps.plugins.izzy.ds)\n`);
+    expect(await about(root, /applies the kit's plugin/)).toEqual([]);
+    edit(root, BUILD, (t) => t.replace('plugins {\n', 'plugins {\n    alias(deps.plugins.izzy.ds)\n'));
+    const [said, ...more] = await about(root, /applies the kit's plugin/);
+    expect(more).toEqual([]);
+    expect(said!.message).toMatch(/applies deps\.plugins\.izzy\.ds \(line \d+\), of the version catalog deps, and izzy-ds reads only the default one, by the name libs/);
+    expect(said!.message).not.toContain('alias(…)');
+  });
+
+  // review 2: a request left open says so whatever the default catalog is
+  it.each([
+    ['tools.plugins.izzy.ds', /of the version catalog tools, and izzy-ds reads only the default one, by the name libs/],
+    ['libs.plugins.izzy.ds', /, which izzy-ds cannot resolve/],
+  ])('alias(%s) left open beside a default catalog izzy-ds reads: one info says why', async (alias, why) => {
+    const root = without();
+    edit(root, 'android/settings.gradle.kts', (t) => `${t}\ndependencyResolutionManagement {\n    versionCatalogs {\n        create("tools") {\n            from(files("tools.toml"))\n        }\n    }\n}\n`);
+    edit(root, BUILD, (t) => t.replace(APPLIED, `plugins {\n    alias(${alias})\n`));
+    const said = (await notes(root)).filter((n) => !/supportsRtl/.test(n.message));
+    expect(said.map((n) => n.status)).toEqual(['info']);
+    expect(said[0]!.message).toContain(`applies ${alias} (line `);
+    expect(said[0]!.message).toMatch(why);
+  });
+
+  it('no such line where no alias is left open: the kit by its id, or every alias with apply false', async () => {
+    for (const plugins of ['id("agency.izzy.ds.android")\n    alias(libs.plugins.android.application)', 'alias(libs.plugins.android.application) apply false', 'id("com.android.application")']) {
+      const root = copyFixture();
+      edit(root, 'android/settings.gradle.kts', (t) => t + SETTINGS_LIBS);
+      edit(root, BUILD, (t) => t.replace(/plugins \{[^}]*\}/, `plugins {\n    ${plugins}\n}`));
+      expect(await about(root, /applies the kit's plugin/)).toEqual([]);
+    }
+  });
+
   it('the line to add is in the dialect of the file, with a place for the version where nothing read gives one', async () => {
     expect((await m3(without(GROOVY_FIXTURE)))[0]!.message).toContain("add `implementation 'androidx.compose.material3:material3'` to");
     const root = without();
@@ -339,10 +456,114 @@ describe('Material 3 (issue #161)', () => {
     expect(said[0]!.message).toMatch(/line \d+ asks for one artifact of it/);
   });
 
-  it('so does an artifact block in Groovy, with no parentheses', async () => {
+  it.each([
+    ["implementation 'androidx.compose.material3:material3:1.4.0', { artifact { type = 'pom' } }"],
+    ["implementation('androidx.compose.material3:material3:1.4.0') { artifact { type = 'pom' } }"],
+    ["implementation('androidx.compose.material3:material3:1.4.0') { artifact({ type = 'pom' }) }"], // issue #209 case 4
+    ["implementation('androidx.compose.material3:material3:1.4.0', { artifact({ type = 'pom' }) })"],
+    ["implementation('androidx.compose.material3:material3:1.4.0') { it.artifact({ type = 'pom' }) }"], // review 2
+    ["implementation('androidx.compose.material3:material3:1.4.0') { it.artifact { type = 'pom' } }"],
+  ])('so does an artifact block in Groovy, with parentheses or not: %s', async (line) => {
     const root = without(GROOVY_FIXTURE);
-    edit(root, 'android/app/build.gradle', (t) => t.replace('dependencies {\n', "dependencies {\n    implementation 'androidx.compose.material3:material3:1.4.0', { artifact { type = 'pom' } }\n"));
+    edit(root, 'android/app/build.gradle', (t) => t.replace('dependencies {\n', `dependencies {\n    ${line}\n`));
     expect((await m3(root))[0]?.message).toMatch(/line \d+ asks for one artifact of it/);
+  });
+
+  // issue #209 case 2: a configuration of the team's own that implementation extends, one step, written out
+  const onUi = (extending: string, declaring = 'ui(libs.androidx.compose.material3)', from?: string): string => {
+    const root = without(from);
+    edit(root, from === undefined ? BUILD : 'android/app/build.gradle', (t) => `${t.replace('dependencies {\n', `dependencies {\n    ${declaring}\n`)}\n${extending}\n`);
+    return root;
+  };
+  const UI = 'val ui by configurations.creating\n';
+  it.each([
+    [`${UI}configurations.implementation { extendsFrom(ui) }`],
+    [`${UI}configurations.implementation.get().extendsFrom(ui)`],
+    [`${UI}configurations.implementation.configure { extendsFrom(ui) }`],
+    [`${UI}configurations { implementation { extendsFrom(ui) } }`],
+    [`${UI}configurations { implementation.get().extendsFrom(ui) }`],
+    [`${UI}configurations { "implementation" { extendsFrom(ui) } }`],
+    [`${UI}configurations.api { extendsFrom(ui) }`],
+    [`${UI}val other by configurations.creating\nconfigurations.implementation { extendsFrom(other, ui) }`],
+    ['val ui = configurations.create("ui")\nconfigurations.getByName("implementation").extendsFrom(ui)'],
+    ['configurations.create("ui")\nconfigurations.named("implementation") { extendsFrom(configurations.getByName("ui")) }', '"ui"(libs.androidx.compose.material3)'],
+    ['configurations.create("ui")\nconfigurations["implementation"].extendsFrom(configurations["ui"])', 'add("ui", libs.androidx.compose.material3)'],
+    [`${UI}val implementation by configurations.getting { extendsFrom(ui) }`],
+    ['val ui by configurations.registering\nconfigurations.implementation { extendsFrom(ui) }'],
+    ['val ui by configurations.creating { isCanBeResolved = false }\nconfigurations.implementation { extendsFrom(ui) }'],
+    ['val ui: Configuration by configurations.creating\nconfigurations.implementation { extendsFrom(ui) }'],
+    ['val ui = configurations.register("ui")\nconfigurations.implementation { extendsFrom(ui) }'],
+    // review 2: the provider's `.get()` is the same configuration
+    ['configurations.create("ui")\nval ui = configurations.named("ui").get()\nconfigurations.implementation { extendsFrom(ui) }', '"ui"(libs.androidx.compose.material3)'],
+    ['val ui = configurations.register("ui").get()\nconfigurations.implementation { extendsFrom(ui) }'],
+    ['configurations {\n    val ui = create("ui")\n    implementation { extendsFrom(ui) }\n}', '"ui"(libs.androidx.compose.material3)'],
+    [`${UI}val implementation by configurations.getting\nimplementation.extendsFrom(ui)`],
+    [`${UI}project.configurations.implementation { extendsFrom(configurations.named("ui").get()) }`],
+  ])('%s: what is on ui is on implementation too, and there is nothing to say (issue #209)', async (extending, declaring?: string) => {
+    expect(await m3(onUi(extending, declaring))).toEqual([]);
+  });
+
+  it.each([
+    ['configurations { ui; implementation.extendsFrom ui }'],
+    ['configurations {\n    ui\n    implementation.extendsFrom(ui)\n}'],
+    ['configurations {\n    ui\n    implementation { extendsFrom ui }\n}'],
+    ['configurations { ui }\nconfigurations.implementation.extendsFrom(configurations.ui)'],
+    ['configurations { ui }\nconfigurations.implementation.extendsFrom configurations.ui'],
+    ['configurations {\n    ui { canBeResolved = false }\n    implementation.extendsFrom(ui)\n}'],
+    ["def ui = configurations.create('ui')\nconfigurations.implementation.extendsFrom(ui)"],
+    ["configurations { ui }\nconfigurations.named('implementation') { extendsFrom(configurations.ui) }"],
+  ])('Groovy, %s: nothing to say either', async (extending) => {
+    expect(await m3(onUi(extending, "ui 'androidx.compose.material3:material3:1.4.0'", GROOVY_FIXTURE))).toEqual([]);
+  });
+
+  it.each([
+    ['no extendsFrom', UI],
+    ['one in a comment', `${UI}// configurations.implementation { extendsFrom(ui) }`],
+    ['the other way round', `${UI}ui.extendsFrom(configurations.implementation.get())`],
+    ['another configuration', `${UI}configurations.testImplementation { extendsFrom(ui) }`],
+    ['a second step', `${UI}val base by configurations.creating\nbase.extendsFrom(ui)\nconfigurations.implementation { extendsFrom(base) }`],
+    ['a name the build works out', `${UI}configurations.named(target) { extendsFrom(ui) }`],
+    ['a parent the build works out', `${UI}configurations.implementation { extendsFrom(pick(ui)) }`],
+    ['a condition around it', `${UI}if (wide) {\n    configurations.implementation { extendsFrom(ui) }\n}`],
+    ['a condition inside it', `${UI}configurations.implementation { if (wide) extendsFrom(ui) }`],
+    ['another project', `${UI}subprojects {\n    configurations.implementation { extendsFrom(ui) }\n}`],
+    ['another project by its name', `${UI}project(":other").configurations.implementation { extendsFrom(ui) }`],
+    // review 1: a variable is followed only where the file binds it to the configuration of the same name
+    ['a variable of another configuration', 'val ui = configurations.create("previewUi")\nconfigurations.create("ui")\nconfigurations.implementation { extendsFrom(ui) }', '"ui"(libs.androidx.compose.material3)'],
+    ['a dependency on such a variable', 'val ui = configurations.create("previewUi")\nconfigurations.create("ui")\nconfigurations["implementation"].extendsFrom(configurations["ui"])'],
+    ['a variable bound by something else', 'val ui = pick()\nconfigurations.implementation { extendsFrom(ui) }'],
+    ['a variable bound twice', 'var ui = configurations.create("ui")\nui = configurations.create("previewUi")\nconfigurations.implementation { extendsFrom(ui) }'],
+    ['a variable of a call after get()', 'val ui = configurations.named("ui").get().copy()\nconfigurations.implementation { extendsFrom(ui) }', '"ui"(libs.androidx.compose.material3)'],
+    ['a variable of a chained call', 'val ui = configurations.create("ui").copy()\nconfigurations.implementation { extendsFrom(ui) }'],
+    ['a variable of a function', 'fun f() {\n    val ui = configurations.create("ui")\n}\nconfigurations.implementation { extendsFrom(ui) }'],
+    ['a variable nothing binds', 'configurations.implementation { extendsFrom(ui) }'],
+    ['a receiver that is another configuration', `${UI}val implementation = configurations.create("other")\nimplementation.extendsFrom(ui)`],
+    ['a list that replaces it', `${UI}configurations.implementation { extendsFrom(ui) }\nconfigurations.implementation.get().setExtendsFrom(emptySet())`],
+    ['an assignment that replaces it', `${UI}configurations.implementation { extendsFrom(ui) }\nconfigurations.implementation.get().extendsFrom = emptySet()`],
+  ] as [string, string, string?][])('%s: still an info that says where it is', async (_n, extending, declaring) => {
+    const said = await m3(onUi(extending, declaring));
+    expect(said.map((n) => n.status)).toEqual(['info']);
+    expect(said[0]!.message).toMatch(/it is on ui \(line \d+\)/);
+  });
+
+  // `a b c` is `a(b).c` in Groovy: Gradle 9.7.1 fails the build ("Could not find method implementation()")
+  it("Groovy's `implementation extendsFrom ui`, with no dot, is not followed", async () => {
+    const said = await m3(onUi('configurations {\n    ui\n    implementation extendsFrom ui\n}', "ui 'androidx.compose.material3:material3:1.4.0'", GROOVY_FIXTURE));
+    expect(said[0]?.message).toMatch(/it is on ui \(line \d+\)/);
+  });
+
+  it('one artifact of it on such a configuration is still an info', async () => {
+    expect((await m3(onUi(`${UI}configurations.implementation { extendsFrom(ui) }`, 'ui("androidx.compose.material3:material3:1.4.0@pom")')))[0]?.message).toMatch(/line \d+ asks for one artifact of it/);
+  });
+
+  // review 1: a call of that name on another receiver, or inside another call's arguments
+  it.each([
+    'implementation(libs.androidx.compose.material3) { because(notes.artifact("ui")) }',
+    'implementation(libs.androidx.compose.material3) { because(artifact("ui")) }',
+    'implementation(libs.androidx.compose.material3) { notes.artifact { } }',
+    'implementation(libs.androidx.compose.material3) { artifact("ui") }',
+  ])('%s asks for the library: nothing to say', async (line) => {
+    expect(await m3(adding(line))).toEqual([]);
   });
 
   it('a commented-out line, a constraint and a test dependency are not Material 3 for the app', async () => {
@@ -433,14 +654,11 @@ describe('a file that cannot be read costs its own note only (review)', () => {
 
   it('a hint that fails in a way nobody foresaw never costs the install its plan', async () => {
     const root = copyFixture();
-    const real = ProjectFiles.prototype.list;
-    let asked = 0; // the install's own scan lists this folder twice first
-    vi.spyOn(ProjectFiles.prototype, 'list').mockImplementation(function (this: ProjectFiles, rel) {
-      if (rel === 'android/app/src' && ++asked === 3) throw new Error('test input: unforeseen');
-      return real.call(this, rel);
+    vi.spyOn(XMLValidator, 'validate').mockImplementation(() => {
+      throw new Error('test input: unforeseen');
     });
     try {
-      const steps = await androidInstallSteps(context(root, {}, androidProjectConfig({ ...OPTIONS, variant: 'freeStagingDebug' })), KIT_DIR);
+      const steps = await androidInstallSteps(context(root), KIT_DIR);
       const next = steps.flatMap((s) => (s.kind === 'set-platform-config' ? (s.next ?? []) : []));
       expect(next).toContainEqual('could not tell whether :app mirrors its layout right to left (android:supportsRtl): test input: unforeseen.');
     } finally {
@@ -466,7 +684,7 @@ describe('a folder reached through a link is never looked into (review)', () => 
 
   it.each([['the module', 'android/app', 'app'], ['the Gradle root', 'android', '']])('%s: one info that names the link, the same whatever the target holds', async (_n, rel, sub) => {
     const said: string[] = [];
-    const list = vi.spyOn(ProjectFiles.prototype, 'list');
+    const list = vi.spyOn(ProjectFiles.prototype, 'entries'); // what every listing goes through
     for (const builds of [[], ['build.gradle.kts'], ['build.gradle', 'build.gradle.kts']]) {
       const root = linked(rel, path.join(outside(builds), sub));
       const n = await notes(root);
@@ -479,10 +697,111 @@ describe('a folder reached through a link is never looked into (review)', () => 
     expect(new Set(said).size).toBe(1);
   });
 
+  // issue #209 case 1: a manifest that ranks above the main one, where izzy-ds does not look or cannot
+  const FLAVOURED = { ...OPTIONS, variant: 'freeStagingDebug' };
+  const REPLACED = debugManifest('android:supportsRtl="true" tools:replace="android:supportsRtl"');
+  it.each(['false', 'true'])('a folder of src that is a link and may be a flavour, over a main "%s": an info that names the link, and it is not followed (issue #209)', async (value) => {
+    const said: string[] = [];
+    for (const text of [REPLACED, debugManifest('android:supportsRtl="false"'), null]) {
+      const target = path.join(outside([]), 'free');
+      mkdirSync(target);
+      if (text !== null) write(target, 'AndroidManifest.xml', text);
+      const root = copyFixture();
+      withRtl(root, value);
+      link(root, 'android/app/src/free', target);
+      const n = await rtl(root, FLAVOURED);
+      expect(n.map((x) => x.status)).toEqual(['info']);
+      said.push(n[0]!.message);
+    }
+    expect(said[0]).toContain('android/app/src/free is a link');
+    expect(said[0]).toContain('which may be a source set of freeStagingDebug');
+    expect(said[0]).toContain("look for android:supportsRtl in the app's merged manifest");
+    expect(said[0]).not.toContain('write `');
+    expect(new Set(said).size).toBe(1);
+  });
+
+  // a source set of freeStagingDebug is named by whole words of it (review 1): flavours free and staging, or a build type
+  // stagingDebug; `Free` is none, for the first flavour's name begins the variant's as it is written
+  it.each([
+    ['free', 'info'], ['staging', 'info'], ['Staging', 'info'], ['debug', 'info'], ['freeStaging', 'info'], ['stagingDebug', 'info'], ['freeStagingDebug', 'info'],
+    ['ree', 'problem'], ['stag', 'problem'], ['Free', 'problem'], ['freeStag', 'problem'], ['paid', 'problem'],
+  ])('src/%s, a link, over a main "false" of freeStagingDebug: %s', async (name, status) => {
+    const root = copyFixture();
+    withRtl(root, 'false');
+    link(root, `android/app/src/${name}`, outside([]));
+    expect((await rtl(root, FLAVOURED)).map((n) => n.status)).toEqual([status]);
+  });
+
+  // review 2: a digit continues its word, and a run of capitals is one, so neither makes a boundary inside
+  it.each([
+    ['prod2QaDebug', 'prod2', 'info'], ['prod2QaDebug', 'qa', 'info'], ['prod2QaDebug', 'prod', 'problem'],
+    ['paidUSDebug', 'paid', 'info'], ['paidUSDebug', 'US', 'info'], ['paidUSDebug', 's', 'problem'], ['paidUSDebug', 'U', 'problem'],
+    ['XMLFreeDebug', 'XML', 'info'], ['XMLFreeDebug', 'free', 'info'], ['free4gPaidDebug', 'free', 'problem'], ['free4gPaidDebug', 'free4g', 'info'],
+  ])('%s, src/%s, a link, over a main "false": %s', async (variant, name, status) => {
+    const root = copyFixture();
+    withRtl(root, 'false');
+    link(root, `android/app/src/${name}`, outside([]));
+    expect((await rtl(root, { ...OPTIONS, variant })).map((n) => n.status)).toEqual([status]);
+  });
+
+  // review 1: a manifest that ranks above the doubt settles the value, for a lower one can only agree or fail the build
+  it.each([
+    ['debug', 'true', 'free', []],
+    ['debug', 'false', 'free', ['problem']],
+    ['freeStaging', 'true', 'staging', []],
+    ['freeStagingDebug', 'true', 'debug', []],
+    ['debug', 'true', 'freeStaging', []],
+    ['debug', 'true', 'stagingDebug', ['info']],
+    ['debug', 'true', 'freeStagingDebug', ['info']],
+    ['freeStaging', 'true', 'debug', ['info']],
+  ])('src/%s says "%s" and src/%s is a link: %j', async (says, value, linked2, statuses) => {
+    const root = copyFixture();
+    write(root, `android/app/src/${says}/AndroidManifest.xml`, debugManifest(`android:supportsRtl="${value}" tools:replace="android:supportsRtl"`));
+    link(root, `android/app/src/${linked2}`, outside([]));
+    expect((await rtl(root, FLAVOURED)).map((n) => n.status)).toEqual(statuses);
+  });
+
+  it.skipIf(process.getuid?.() === 0).each(['false', 'true'])('a src that can be entered and not listed, over a main "%s": an info that says so (issue #209)', async (value) => {
+    const root = copyFixture();
+    withRtl(root, value);
+    write(root, 'android/app/src/free/AndroidManifest.xml', REPLACED);
+    const src = path.join(root, 'android/app/src');
+    chmodSync(src, 0o300);
+    try {
+      const said = await rtl(root, FLAVOURED);
+      expect(said.map((n) => n.status)).toEqual(['info']);
+      expect(said[0]!.message).toContain('the folders of android/app/src could not be listed (EACCES), and one of them may be a source set of freeStagingDebug');
+      expect(said[0]!.message).toContain("look for android:supportsRtl in the app's merged manifest");
+      expect(said[0]!.message).not.toContain('write `');
+      // which folders there are is unknown, so which manifest decides is too: one read by its name settles nothing
+      write(root, DEBUG_MANIFEST, REPLACED);
+      expect((await rtl(root, FLAVOURED)).map((n) => n.status)).toEqual(['info']);
+      rmSync(path.join(root, DEBUG_MANIFEST));
+      // a variant of one flavour or none needs no listing: every folder it has is known by its name
+      expect((await rtl(root)).map((n) => n.status)).toEqual(value === 'false' ? ['problem'] : []);
+    } finally {
+      chmodSync(src, 0o700); // so that the temp folder can be removed
+    }
+  });
+
+  // review 2: `debug` here may be a folder the variant does not use, and `stagingDebug` its build type's
+  it.skipIf(process.getuid?.() === 0)('a src that cannot be listed: a "false" in src/debug is no problem of freeStagingDebug', async () => {
+    const root = copyFixture();
+    write(root, 'android/app/src/stagingDebug/AndroidManifest.xml', debugManifest('android:supportsRtl="true"'));
+    write(root, DEBUG_MANIFEST, debugManifest('android:supportsRtl="false"'));
+    const src = path.join(root, 'android/app/src');
+    chmodSync(src, 0o300);
+    try {
+      expect((await rtl(root, FLAVOURED)).map((n) => n.status)).toEqual(['info']);
+    } finally {
+      chmodSync(src, 0o700);
+    }
+  });
+
   it("the module's src, for a variant of several flavours: its folders are not listed", async () => {
     const target = path.join(outside([]), 'app/src');
     write(target, 'free/AndroidManifest.xml', debugManifest('android:supportsRtl="false"'));
-    const list = vi.spyOn(ProjectFiles.prototype, 'list');
+    const list = vi.spyOn(ProjectFiles.prototype, 'entries'); // what every listing goes through
     const said = await rtl(linked('android/app/src', target), { ...OPTIONS, variant: 'freeStagingDebug' });
     expect(list).not.toHaveBeenCalled();
     list.mockRestore();

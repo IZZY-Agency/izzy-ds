@@ -4,7 +4,7 @@ import { REPORT_UNIT, reportToResults, type PlannedUnit, type ReportContext } fr
 import type { RunReport, UnitReport } from '../../../../src/adapters/ios/rendered/run-plan.js';
 import { fingerprintAll, withAccepted } from '../../../../src/check/baseline.js';
 import { renderedUnitId } from '../../../../src/check/units.js';
-import { applyExceptions } from '../../../../src/check/rendered-exceptions.js';
+import { applyExceptions, misnamed } from '../../../../src/check/rendered-exceptions.js';
 import type { Spec } from '../../../../src/core/seams.js';
 import type { CheckUnitResult, RenderConfig } from '../../../../src/core/types.js';
 
@@ -32,11 +32,11 @@ describe('reportToResults', () => {
   });
 
   it('an audit issue fails the component unit with the full RenderConfig; the snapshot unit passes', () => {
-    const r = byId(reportToResults([u], report(ran(u, { issues: [{ rule: 'ios/a11y-contrast', message: 'Contrast failed', element: 'staticText:low', identifier: 'x', identifierCount: 1 }] })), null, CTX));
+    const r = byId(reportToResults([u], report(ran(u, { issues: [{ rule: 'ios/a11y-contrast', message: 'Contrast failed', element: 'low', identifier: 'low', identifierCount: 1, lookalikeCount: 0, elementNumber: 1 }] })), null, CTX));
     expect(r.get(u.id)!.outcome).toBe('fail');
     expect(r.get(u.id)!.findings).toEqual([{
       rule: 'ios/a11y-contrast', scope: 'ios', stage: 'rendered', message: 'Contrast failed',
-      render: { component: 'Button', state: 'default', config: DEFAULT, element: 'staticText:low', exceptable: { name: 'x' } },
+      render: { component: 'Button', state: 'default', config: DEFAULT, element: 'low', exceptable: { name: 'low' } },
     }]);
     expect(r.get(snap)!.outcome).toBe('pass');
   });
@@ -123,7 +123,7 @@ describe('reportToResults', () => {
   // which two have one id, and a baseline refuses a finding without an element
   describe('findings on elements that could not be named', () => {
     const unnamed = (message: string, rule = 'ios/a11y-contrast') => ({ rule, message, element: '' });
-    const named = { rule: 'ios/a11y-contrast', message: 'Contrast failed', element: 'button:Send' };
+    const named = { rule: 'ios/a11y-contrast', message: 'Contrast failed', element: 'button:Send', elementNumber: 1 };
     const failed: Partial<UnitReport> = { status: 'error', detail: 'accessibility audit of contrast failed after 3 issues: test input', audits: [], snapshot: 'skipped' };
     const component = (issues: UnitReport['issues'], over: Partial<UnitReport> = {}) => byId(reportToResults([u], report(ran(u, { issues, ...over })), null, CTX)).get(u.id)!;
     const said = (r: ReturnType<typeof component>) => r.findings.map((f) => [f.rule, f.render?.element, f.message]);
@@ -157,10 +157,10 @@ describe('reportToResults', () => {
 
   // review 1 of #206, finding 1: an exception names an element, and a label can be another control's on the next run
   describe('what a spec\'s exception may call an element', () => {
-    const NO_ID = { refused: 'it has no accessibilityIdentifier; give it one that no other element of the screen has' };
+    const NO_ID = { refused: 'an exception names an element by its accessibilityIdentifier, and this one has none; give it one that no other element of the screen has' };
     const audit = (element: string, over: Partial<UnitReport['issues'][number]> = {}) => ({ rule: 'ios/a11y-contrast', message: 'Contrast failed', element, ...over });
-    const own = (id: string, n = 1) => audit(id, { identifier: id, identifierCount: n });
-    const labelled = (label: string) => audit(`button:${label}`, { identifier: '', identifierCount: 0 });
+    const own = (id: string, n = 1, lookalikes = 0) => audit(id, { identifier: id, identifierCount: n, lookalikeCount: lookalikes, elementNumber: 1 });
+    const labelled = (label: string) => audit(`button:${label}`, { identifier: '', identifierCount: 0, lookalikeCount: 0, elementNumber: 1 });
     const read = (issues: UnitReport['issues'], of = u, over: Partial<UnitReport> = {}) => byId(reportToResults([of], report(ran(of, { issues, ...over })), null, CTX)).get(of.id)!;
     const called = (...issues: UnitReport['issues']) => read(issues).findings.map((f) => f.render?.exceptable);
     const exception = (elements: string[] | 'all', config: string[] | 'all' = 'all') => ({
@@ -171,19 +171,47 @@ describe('reportToResults', () => {
 
     it('its accessibility identifier, when no other element of that audit\'s tree has it', () => {
       expect(called(own('contact-link'))).toEqual([{ name: 'contact-link' }]);
-      // two verdicts of one rule on one element: the second is printed with its number, and is the same element
-      const twice = read([own('contact-link'), own('contact-link')]);
-      expect(twice.findings.map((f) => [f.render?.element, f.render?.exceptable])).toEqual([['contact-link', { name: 'contact-link' }], ['contact-link (2)', { name: 'contact-link' }]]);
-      expect(covered(twice, ['contact-link'])).toEqual([true, true]);
+      // two verdicts of one rule on one element are one finding with both messages, as on Android
+      const twice = read([own('contact-link'), { ...own('contact-link'), message: 'Contrast nearly passed' }, own('contact-link')]);
+      expect(twice.findings.map((f) => [f.render?.element, f.render?.exceptable, f.message])).toEqual([['contact-link', { name: 'contact-link' }, 'Contrast failed; Contrast nearly passed']]);
+      expect(covered(twice, ['contact-link'])).toEqual([true]);
+    });
+
+    // review 1 of #219, finding 9: one message spoke of both, and neither said what to do
+    const MOVED = 'the app\'s own tree did not show the element gone once both before and after it was judged. Either it came, went or moved meanwhile: let it stand still in this state; or a web view or the system draws it: then only `elements: all` covers it';
+    const UNREAD = 'the screen\'s tree could not be read when it was judged, so nothing shows that its accessibilityIdentifier is its alone; run the check again';
+    it('a tree that could not be read is told apart from an element the tree does not show, each with what to do', () => {
+      expect(called(own('gone', 0))).toEqual([{ refused: MOVED }]);
+      expect(called({ ...own('gone', 0), treeUnread: true })).toEqual([{ refused: UNREAD }]);
+      // what the tree that was read shows stays said
+      expect(called({ ...own('row', 2), treeUnread: true })).toEqual([{ refused: '2 elements of the screen have its accessibilityIdentifier; give each one of its own' }]);
+      const lost = { ...labelled('Open'), elementNumber: 0, treeUnread: true as const };
+      expect(read([lost]).findings[0]!.render!.unplaced).toBe('the screen\'s tree could not be read when it was judged, so nothing shows which of the elements printed as button:Open it is on; run the check again');
+      expect(read([lost, { ...lost, message: 'another' }]).detail).toBe('2 findings of ios/a11y-contrast are on elements printed as button:Open, and the screen\'s tree could not be read when they were judged, so nothing shows which element each is on; run the check again');
+    });
+
+    // review 2 of #219, finding 6
+    it('an element that could not be read keeps that the tree could not be read either, and to run the check again', () => {
+      const lost = audit('', { identifier: '', identifierCount: 0, lookalikeCount: 0, elementNumber: 0 });
+      const unread = { ...lost, treeUnread: true as const };
+      const refused = 'the runner could not read which element it is, and the screen\'s tree could not be read when it was judged; run the check again';
+      const unplaced = 'the screen\'s tree could not be read when it was judged, so nothing shows which element it is on; run the check again';
+      for (const issues of [[unread], [unread, unread], [lost, unread]]) {
+        const { findings } = read(issues);
+        expect(findings.map((f) => [f.render?.element, f.render?.exceptable, f.render?.unplaced])).toEqual([['', { refused }, unplaced]]);
+        expect(() => withAccepted({ version: 1, entries: [] }, [...fingerprintAll(findings)].map(([f, p]) => ({ ...f, ...p, baselined: false })), 'IZZY: test input', '2026-12-25')).toThrow(/names no element/);
+      }
+      expect(read([{ ...unread, rule: 'ios/a11y-raw-4' }]).findings[0]!.render).toMatchObject({ unplaced }); // no exception for that rule
+      expect(read([lost]).findings[0]!.render!.unplaced).toBeUndefined();
     });
 
     it('nothing, with the reason, in every other case', () => {
       expect(called(labelled('Open'))).toEqual([NO_ID]);
       expect(called(own('card-link', 3))).toEqual([{ refused: '3 elements of the screen have its accessibilityIdentifier; give each one of its own' }]);
-      expect(called(own('gone', 0))).toEqual([{ refused: 'its accessibilityIdentifier was not in the screen\'s tree when it was judged' }]);
+      expect(called(own('gone', 0))).toEqual([{ refused: MOVED }]);
       expect(called(own('izzy-ds.canvas|state=Button/default|scheme=light'))).toEqual([{ refused: 'it is the gallery\'s canvas, the whole screen' }]);
-      expect(called(audit('', { identifier: '', identifierCount: 0 }))).toEqual([{ refused: 'the runner could not read which element it is' }]);
-      expect(called(audit('', { identifier: '', identifierCount: 0 }), audit('', { identifier: '', identifierCount: 0 }))).toEqual([{ refused: 'the runner could not read which element it is' }]);
+      expect(called(audit('', { identifier: '', identifierCount: 0, lookalikeCount: 0 }))).toEqual([{ refused: 'the runner could not read which element it is' }]);
+      expect(called(audit('', { identifier: '', identifierCount: 0, lookalikeCount: 0 }), audit('', { identifier: '', identifierCount: 0, lookalikeCount: 0 }))).toEqual([{ refused: 'the runner could not read which element it is' }]);
     });
 
     // review 2 of #206, finding 4: nobody can see such a name in a report, or tell it from another
@@ -197,10 +225,48 @@ describe('reportToResults', () => {
       expect(covered(read([own(' contact link ')]), ['contact link'])).toEqual([false]);
     });
 
-    it('nothing when the project\'s copy of the test kit reports no identifiers: the reason names the update', () => {
-      expect(called(audit('contact-link'), audit('button:Open'))).toEqual(Array(2).fill({ refused: 'this project\'s copy of the test kit is older than this izzy-ds and reports no accessibilityIdentifier; run npx izzy-ds@0.0.0 update' }));
+    it('nothing when the project\'s copy of the test kit is older, reports no identifiers or does not prove them: the reason names the update', () => {
+      const older = { refused: 'this project\'s copy of the test kit is older than this izzy-ds and doesn\'t show that an accessibilityIdentifier is this element\'s alone; run npx izzy-ds@0.0.0 update' };
+      expect(called(audit('contact-link'), audit('button:Open'))).toEqual([older, older]);
+      // the kit before #208 counted identifiers in one tree, after the audit, and no element printed as one
+      expect(called(audit('contact-link', { identifier: 'contact-link', identifierCount: 1 }))).toEqual([older]);
       expect(covered(read([audit('contact-link')]), ['contact-link'])).toEqual([false]);
       expect(covered(read([audit('contact-link')]), 'all')).toEqual([true]);
+    });
+
+    // #208, case 2: a team copies `button:Open`, the printed name of a button without an identifier, into its exception, and
+    // another control has that text as its accessibilityIdentifier. What the exception `['button:Open']` does in each state:
+    describe('an identifier that is also the printed name of an element without one', () => {
+      const LISTED = ['button:Open'];
+      const BOTH = 'this element has the accessibilityIdentifier button:Open, and an element without one (button, label "Open") is printed as button:Open too; give that one an accessibilityIdentifier, or rename this one\'s';
+      const NONE_GIVEN = NO_ID.refused;
+
+      it('both on the screen: refused, each with what to do, whichever fails', () => {
+        const [literal, unnamed] = [own('button:Open', 1, 1), labelled('Open')];
+        for (const [issues, why] of [[[literal], [BOTH]], [[unnamed], [NONE_GIVEN]], [[unnamed, literal], [NONE_GIVEN, BOTH]], [[literal, unnamed], [BOTH, NONE_GIVEN]]] as const) {
+          const r = read(issues.map((i, n) => ({ ...i, elementNumber: n + 1 }))); // as the kit numbers the two, which print alike
+          expect(r.findings.map((f) => f.render!.exceptable)).toEqual(why.map((refused) => ({ refused })));
+          expect(covered(r, LISTED)).toEqual(issues.map(() => false));
+          // and the exception's own line says why it names neither, also for the one printed `button:Open (2)`
+          const says = misnamed(exception(LISTED), [r]);
+          for (const w of why) expect(says).toContain(w);
+        }
+        expect(called(own('button:Open', 1, 3))).toEqual([{ refused: expect.stringContaining('and 3 elements without one (button, label "Open") are printed as button:Open too; give those an accessibilityIdentifier') as string }]);
+      });
+
+      it('only the control whose identifier it literally is: covered', () => {
+        const r = read([own('button:Open')]);
+        expect([called(own('button:Open')), covered(r, LISTED), misnamed(exception(LISTED), [r])]).toEqual([[{ name: 'button:Open' }], [true], undefined]);
+      });
+
+      it('only the button without an identifier: the exception covers nothing, and its line says why', () => {
+        const r = read([labelled('Open')]);
+        expect([covered(r, LISTED), misnamed(exception(LISTED), [r])]).toEqual([[false], `it can't name button:Open: ${NONE_GIVEN}`]);
+      });
+
+      it('identifiers of the form role:text that real apps have are names like any other', () => {
+        for (const id of ['tab:home', 'cell:3', 'link:failed', 'group:tools']) expect(called(own(id))).toEqual([{ name: id }]);
+      });
     });
 
     it('two controls of one label: an exception made for the first does not cover the finding when it moves to the second', () => {
@@ -220,7 +286,7 @@ describe('reportToResults', () => {
     });
 
     it('is said only of a finding a spec could except, and changes no element, message or id', () => {
-      const issues = [{ rule: 'ios/target-size', message: 'm', element: 'button:x' }, { rule: 'ios/a11y-raw-4', message: 'm', element: 'button:x', identifier: '', identifierCount: 0 }];
+      const issues = [{ rule: 'ios/target-size', message: 'm', element: 'button:x' }, { rule: 'ios/a11y-raw-4', message: 'm', element: 'button:x', identifier: '', identifierCount: 0, lookalikeCount: 0 }];
       expect(called(...issues)).toEqual([undefined, undefined]);
       const [today, older] = [read([own('contact-link', 2), labelled('Open')]), read([audit('contact-link'), audit('button:Open')])];
       expect(today.findings.map((f) => [f.render?.element, f.message])).toEqual(older.findings.map((f) => [f.render?.element, f.message]));
@@ -228,18 +294,79 @@ describe('reportToResults', () => {
     });
   });
 
-  // the same defect by another road: a name is not unique, so two buttons without identifier or label are both "button:"
-  it('two findings of one rule on elements of one name both stay in the unit, with the same ids on every reading', () => {
-    const small = (element: string, message = '20×20 pt is under 44×44 pt') => ({ rule: 'ios/target-size', message, element });
-    const issues = [small('button:'), small('button:'), { rule: 'ios/a11y-trait', message: 'm', element: 'button:' }];
-    const read = (of: typeof issues) => byId(reportToResults([u], report(ran(u, { issues: of })), null, CTX)).get(u.id)!;
-    const idsOf = (of: typeof issues) => [...fingerprintAll(read(of).findings).values()].map((f) => f.id);
-    expect([read(issues).outcome, read(issues).findings.map((f) => f.message)]).toEqual(['fail', issues.map((i) => i.message)]);
-    expect(new Set(idsOf(issues)).size).toBe(3);
-    expect(idsOf(issues)).toEqual(idsOf(issues));
-    // the first keeps its name, so the id of a name seen once is what it was; a name taken by an element of its own is passed over
-    expect(read(issues).findings.map((f) => f.render?.element)).toEqual(['button:', 'button: (2)', 'button:']);
-    expect(read([small('button:'), small('button:'), small('button: (2)')]).findings.map((f) => f.render?.element)).toEqual(['button:', 'button: (3)', 'button: (2)']);
+  // the same defect by another road: a name is not unique, so two buttons without identifier or label are both "button:".
+  // The kit reports each one's number among all the elements of that name on the screen, failing or not (#208, case 5)
+  describe('elements of one name', () => {
+    const small = (element: string, elementNumber?: number, message = '20×20 pt is under 44×44 pt') => ({ rule: 'ios/target-size', message, element, ...(elementNumber === undefined ? {} : { elementNumber }) });
+    const read = (issues: UnitReport['issues'], over: Partial<UnitReport> = {}) => byId(reportToResults([u], report(ran(u, { issues, ...over })), null, CTX)).get(u.id)!;
+    const elements = (r: CheckUnitResult) => r.findings.map((f) => f.render?.element);
+    const ids = (r: CheckUnitResult) => [...fingerprintAll(r.findings).values()].map((f) => f.id);
+
+    it('the second one keeps its name and its baseline id when the first stops failing', () => {
+      const both = read([small('button:', 1), small('button:', 2)]);
+      const second = read([small('button:', 2)]);
+      expect([elements(both), elements(second)]).toEqual([['button:', 'button: (2)'], ['button: (2)']]);
+      expect(ids(second)).toEqual([ids(both)[1]]);
+      expect(ids(read([small('button:', 1)]))).toEqual([ids(both)[0]]);
+      expect([both.outcome, second.outcome]).toEqual(['fail', 'fail']);
+    });
+
+    it('whatever order the audit raised them in, and whichever rule fails on which', () => {
+      const trait = { ...small('button:', 2), rule: 'ios/a11y-raw-4' };
+      expect(elements(read([small('button:', 3), trait, small('button:', 1)]))).toEqual(['button: (3)', 'button: (2)', 'button:']);
+    });
+
+    it('two results of one rule on one element are one finding that says both', () => {
+      const r = read([small('button:', 2, 'b'), small('button:', 2, 'a'), small('button:', 2, 'b'), small('button:', 1, 'c')]);
+      expect(r.findings.map((f) => [f.render?.element, f.message])).toEqual([['button: (2)', 'a; b'], ['button:', 'c']]);
+      expect(r.outcome).toBe('fail');
+    });
+
+    // where the kit can't know the place, two findings of one name are an error of the unit: nothing tells which is which
+    it('two whose numbers the kit could not tell are an error that says so, and keep what was found', () => {
+      const r = read([small('button:', 0, 'b'), small('button:', 0, 'a'), small('button:', 2, 'c'), small('link:Open', 0, 'd')]);
+      expect(r.outcome).toBe('error');
+      expect(r.detail).toBe('2 findings of ios/target-size are on elements printed as button:, and the test kit could not tell which element each is on; give each of those elements an accessibilityIdentifier of its own');
+      expect(r.findings.map((f) => [f.render?.element, f.message])).toEqual([['button:', 'a; b'], ['button: (2)', 'c'], ['link:Open', 'd']]);
+      expect(new Set(ids(r)).size).toBe(3); // `check` would drop every finding of a unit in which two have one id
+    });
+
+    it('one whose number is not known, beside the first of its name, is that error too', () => {
+      const r = read([small('button:', 1, 'a'), small('button:', 0, 'b')]);
+      expect([r.outcome, r.findings.map((f) => [f.render?.element, f.message])]).toEqual(['error', [['button:', 'a; b']]]);
+    });
+
+    it('from a kit copy older than izzy-ds, which reports no number: the error says to run update', () => {
+      const r = read([small('button:', undefined, 'b'), small('button:', undefined, 'a'), small('link:Open')]);
+      expect(r.outcome).toBe('error');
+      expect(r.detail).toBe('2 findings of ios/target-size are on elements printed as button:, and this project\'s copy of the test kit is older than this izzy-ds and does not say which element each is on; run npx izzy-ds@0.0.0 update');
+      expect(r.findings.map((f) => [f.render?.element, f.message])).toEqual([['button:', 'a; b'], ['link:Open', '20×20 pt is under 44×44 pt']]);
+      // one of a name is a finding as before, and so is one of each of two rules
+      expect(read([small('button:'), { ...small('button:'), rule: 'ios/a11y-raw-4' }])).toMatchObject({ outcome: 'fail', findings: [{ render: { element: 'button:' } }, { render: { element: 'button:' } }] });
+    });
+
+    // review 1 of #219, finding 3: such a finding is printed as the first element of its name, and a baseline would take it for that
+    it('one alone whose place is not known keeps its name, and no baseline can hold it; the reason says what to do', () => {
+      const accept = (r: CheckUnitResult) => () => withAccepted({ version: 1, entries: [] }, [...fingerprintAll(r.findings)].map(([f, p]) => ({ ...f, ...p, baselined: false })), 'IZZY: test input', '2026-12-25');
+      const could = 'the test kit could not tell which of the elements printed as button: it is on; give the element an accessibilityIdentifier that no other element of the screen has';
+      const older = 'this project\'s copy of the test kit is older than this izzy-ds and does not say which of the elements printed as button: it is on; run npx izzy-ds@0.0.0 update';
+      for (const [issues, why] of [
+        [[small('button:', 0)], could], [[small('button:')], older],
+        [[small('button:', 1), small('button:', 0)], could], [[small('button:', 0), small('button:', 1)], could], // told as one finding, which is on either
+      ] as const) {
+        const r = read([...issues]);
+        expect([elements(r), r.findings.map((f) => f.render?.unplaced)]).toEqual([['button:'], [why]]);
+        expect(accept(r)).toThrow(why);
+      }
+      const known = read([small('button:', 1), small('button:', 2)]);
+      expect(known.findings.map((f) => f.render?.unplaced)).toEqual([undefined, undefined]);
+      expect(accept(known)).not.toThrow();
+    });
+
+    it('a unit that is an error already says both reasons', () => {
+      const r = read([small('button:'), small('button:')], { status: 'error', detail: 'test input: element snapshot failed', audits: [], snapshot: 'skipped' });
+      expect([r.outcome, r.detail]).toEqual(['error', expect.stringMatching(/^test input: element snapshot failed; 2 findings of ios\/target-size are .*; run npx izzy-ds@0\.0\.0 update$/)]);
+    });
   });
 
   it('the stopped unit names the launch it was in, before how the runner ended; at launch 0 there is none to name', () => {

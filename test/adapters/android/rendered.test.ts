@@ -628,7 +628,7 @@ describe('runAndroidRendered', () => {
     it('a text the JVM preview never drew keeps the force of its estimate, beside one that was measured', async () => {
       const more = low({ element: 'ds.filters', elementText: 'Filters' });
       const { ci } = await judged([low(), more], 'warning');
-      expect(ci).toMatchObject({ outcome: 'fail', findings: [{ rule: 'android/a11y.TextContrastCheck', render: { element: 'ds.filters' } }], advice: SAID });
+      expect(ci).toMatchObject({ outcome: 'fail', findings: [{ rule: 'android/a11y.TextContrastCheck', render: { element: 'ds.filters' } }], advice: `${SAID}; ATF's estimate at ds.filters is about a text the contrast unit found in no element, so what that unit says is not about it` });
       expect(ci.findings).toHaveLength(1);
       expect((await judged([more], 'warning', { textContrast: { ...MEASURED, texts: [], elements: [] } })).ci).toMatchObject({ outcome: 'fail' });
     });
@@ -2047,6 +2047,15 @@ describe('a rendered finding a spec excepts (#173)', () => {
     expect(unit(UNIT)).toMatchObject({ outcome: 'fail' });
     expect(text.match(/^FAIL .*TouchTargetSizeCheck .*2 elements of the screen have the name row; give each one a Modifier\.testTag of its own/gm)).toHaveLength(2);
     expect(text).toMatch(/^EXCEPT .*it can't name row: 2 elements of the screen have the name row/m);
+  });
+
+  // review 1 of #219, finding 8. test input: two elements whose test tag is literally `row (2)`; the exception lists `row`
+  it('an exception that lists row is told nothing of elements whose own tag is row (2)', async () => {
+    const literal: AtfResult = { ...SMALL, element: 'row (2)', elementName: { name: 'row (2)', count: 2 }, elementPlace: 1 };
+    const { unit, text } = await check(scene({ a11y: [literal] }), entry(RULE, '[row]'));
+    expect(unit(UNIT).findings.map((f) => f.render?.element)).toEqual(['row (2)']);
+    expect(text).toMatch(/^EXCEPT /m);
+    expect(text).not.toContain("it can't name");
   });
 
   // review 1 of #212, finding 3: the number was the turn among the failing results, so a baseline moved to another element

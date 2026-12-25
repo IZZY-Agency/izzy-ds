@@ -302,9 +302,9 @@ class PixelAmountTest {
         )
         assertEquals(
             listOf(
-                "Use a registry token through toPx(), or Stroke.HairlineWidth, for 'strokeWidth' (found 'brandLine()')",
-                "Use a registry token for 'top' (found 'brandGap()'): <token>.roundToPx() in a Density scope for a side in pixels, or a Dp <token> for the Dp overload",
-                "Use a registry token for 'bottom' (found 'brandGap()'): <token>.roundToPx() in a Density scope for a side in pixels, or a Dp <token> for the Dp overload",
+                "Cannot tell that 'brandLine()' is a registry token for 'strokeWidth': the rule reads this file alone and does not see what it is. Write a token through toPx(), or Stroke.HairlineWidth; if the value is right, say why: // izzy-ds: <reason> on the line above @Suppress(\"DsTokenUse\")",
+                "Cannot tell that 'brandGap()' is a registry token for 'top': the rule reads this file alone and does not see what it is. Write <token>.roundToPx() in a Density scope for a side in pixels, or a Dp <token> for the Dp overload; if the value is right, say why: // izzy-ds: <reason> on the line above @Suppress(\"DsTokenUse\")",
+                "Cannot tell that 'brandGap()' is a registry token for 'bottom': the rule reads this file alone and does not see what it is. Write <token>.roundToPx() in a Density scope for a side in pixels, or a Dp <token> for the Dp overload; if the value is right, say why: // izzy-ds: <reason> on the line above @Suppress(\"DsTokenUse\")",
             ),
             TokenUseAnalyzer.analyze(file, settings).map { it.message },
         )

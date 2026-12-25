@@ -62,6 +62,11 @@ async function snapshot(root: string, scopes: readonly Scope[], reason: string, 
     const listed = loose.map(({ unit, finding: f }) => `${f.rule} at ${f.render?.component}/${f.render?.state} (${unit})`);
     throw new PlanError('invalid', `the baseline can't hold these rendered findings, which name no element: ${listed.join(', ')}. Fix each one (run ${cli} check to see them), then ${again(cli)}`);
   }
+  const unplaced = found.filter(({ finding: f }) => f.render?.unplaced !== undefined);
+  if (unplaced.length > 0) {
+    const listed = unplaced.map(({ unit, finding: f }) => `${f.rule} (${unit}): ${f.render!.unplaced!}`);
+    throw new PlanError('invalid', `the baseline can't hold these rendered findings, whose element is not known: ${listed.join('; ')}. Do what each one says, then ${again(cli)}`);
+  }
   try {
     const text = serializeBaseline(withAccepted({ version: 1, entries: [] }, found.map((x) => x.finding), reason, date));
     parseBaseline(text); // what apply writes is what check loads

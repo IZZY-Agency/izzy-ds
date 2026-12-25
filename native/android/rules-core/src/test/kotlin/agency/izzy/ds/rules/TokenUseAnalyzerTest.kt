@@ -203,7 +203,7 @@ class TokenUseAnalyzerTest {
         assertEquals(
             listOf(
                 Triple(RuleIds.TOKEN_USE, "A()", "Use a registry token for 'padding' (found 'DsSpace.unknownGap')"),
-                Triple(RuleIds.TOKEN_USE, "B(String)", "Use a registry token for 'color' (found 'brandColor()')"),
+                Triple(RuleIds.TOKEN_USE, "B(String)", "Cannot tell that 'brandColor()' is a registry token for 'color': the rule reads this file alone and does not see what it is. Write the token here; if the value is right, say why: // izzy-ds: <reason> on the line above @Suppress(\"DsTokenUse\")"),
             ),
             TokenUseAnalyzer.analyze(parse(code), settings).map { Triple(it.ruleId, it.symbol, it.message) },
         )
@@ -298,7 +298,7 @@ class TokenUseAnalyzerTest {
     }
 
     @Test
-    fun `flags a var, a name with a non-token declaration, an animated non-token and a remembered non-token`() {
+    fun `flags a var, a non-token beside a parameter of its name, an animated non-token and a remembered non-token`() {
         // test input: `remember { … }` is read through to its result, so a remembered non-token is flagged
         val code = """
             @Composable fun A() { var gap = DsSpace.inlineMd; Box(Modifier.padding(gap)) }
@@ -308,6 +308,6 @@ class TokenUseAnalyzerTest {
             @Composable fun E() { val inset = remember { brandInset() }; Box(Modifier.padding(inset)) }
         """.trimIndent()
 
-        assertEquals(listOf("gap", "pad", "pad", "c", "inset"), flagged(code))
+        assertEquals(listOf("gap", "pad", "c", "inset"), flagged(code))
     }
 }
