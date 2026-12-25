@@ -3,8 +3,8 @@ import { existsSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { readSummary, runPlanTestProblem, summaryProblem, withResultBundle } from '../../../../src/adapters/ios/rendered/result-bundle.js';
-import { bootIfNeeded, findSimulator, shutdownSimulator } from '../../../../src/adapters/ios/rendered/simulator.js';
+import { readSummary, RUN_PLAN_TEST_URL, runPlanTestProblem, summaryProblem, withResultBundle } from '../../../../src/adapters/ios/rendered/result-bundle.js';
+import { bootIfNeeded, findSimulator, NoSimulatorError, shutdownSimulator } from '../../../../src/adapters/ios/rendered/simulator.js';
 import { IosToolError } from '../../../../src/adapters/ios/toolchain.js';
 import { simulatorOrSkip } from '../../../helpers/ios-simulator.js';
 import { fakeExec, done } from './support.js';
@@ -35,7 +35,6 @@ describe('findSimulator', () => {
   it.each([
     ['unavailable', { isAvailable: false }],
     ['without availability', { isAvailable: undefined }],
-    ['with a udid that is not a UUID', { udid: '-test-input' }],
   ])('a matching record %s is no simulator, and nothing but the list runs (D13)', async (_name, over) => {
     const doc = JSON.parse(LIST) as { devices: Record<string, Record<string, unknown>[]> };
     const rt = doc.devices['com.apple.CoreSimulator.SimRuntime.iOS-27-0']!;
@@ -43,6 +42,26 @@ describe('findSimulator', () => {
     const { exec, calls } = fakeExec(() => done(0, JSON.stringify(doc)));
     await expect(findSimulator('iPhone 17', 'iOS 27.0', ENV, exec)).rejects.toThrow(/no available simulator "iPhone 17" on iOS 27\.0/);
     expect(calls).toHaveLength(1);
+  });
+
+  // issue #208, case 4: simctl lists the device, so it is not absent, and the suite that skips without it must not skip
+  it('an available device whose udid is not a UUID is an error of the lookup, not an absent device', async () => {
+    const doc = JSON.parse(LIST) as { devices: Record<string, { name: string; udid: string }[]> };
+    const rt = doc.devices['com.apple.CoreSimulator.SimRuntime.iOS-27-0']!;
+    const mine = rt.find((d) => d.name === 'iPhone 17')!;
+    const twin = { ...mine };
+    mine.udid = '-test-input';
+    const why = 'xcrun simctl list gives the available simulator "iPhone 17" on iOS 27.0 the udid "-test-input", which is not a UUID, so izzy-ds can\'t use it';
+    for (const devices of [rt, [...rt, twin]]) { // also beside a sound device of that name: simctl's list is broken either way
+      doc.devices['com.apple.CoreSimulator.SimRuntime.iOS-27-0'] = devices;
+      const { exec, calls } = fakeExec(() => done(0, JSON.stringify(doc)));
+      const err: unknown = await findSimulator('iPhone 17', 'iOS 27.0', ENV, exec).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(IosToolError);
+      expect(err).not.toBeInstanceOf(NoSimulatorError);
+      expect((err as Error).message).toBe(why);
+      expect(calls).toHaveLength(1); // the udid never reaches a command (D13)
+      await expect(simulatorOrSkip('some.e2e', 'iPhone 17', 'iOS 27.0', ENV, exec)).rejects.toThrow(why);
+    }
   });
 
   it('a device of that name under another runtime is not the pinned one (D13)', async () => {
@@ -190,6 +209,7 @@ describe('withResultBundle (the one write outside the repository)', () => {
 describe('runPlanTestProblem', () => {
   const PASSED = readFileSync('test/adapters/ios/rendered/fixtures/xcresult-tests-passed.json', 'utf8');
   const SKIPPED = readFileSync('test/adapters/ios/rendered/fixtures/xcresult-tests-skipped-beside-a-pass.json', 'utf8');
+  const ELSEWHERE = readFileSync('test/adapters/ios/rendered/fixtures/xcresult-tests-in-another-target.json', 'utf8');
   const problem = (stdout: string) => runPlanTestProblem('/test-input/result.xcresult', ENV, fakeExec(() => done(0, stdout)).exec);
 
   it('null when the run-plan test passed; it asks the bundle for its tests', async () => {
@@ -198,16 +218,73 @@ describe('runPlanTestProblem', () => {
     expect(calls.map((c) => c.args)).toEqual([['xcresulttool', 'get', 'test-results', 'tests', '--path', '/test-input/result.xcresult', '--compact']]);
   });
 
-  it('says how it ended when it did not pass, also when it passed only in another configuration', async () => {
+  it('says how it ended when it did not pass', async () => {
     expect(await problem(SKIPPED)).toBe('the runner\'s own test RunPlanUITests/testRunPlan() was not passed: Skipped');
-    // test input: the two lists as one, as a test plan with two configurations nests them
-    const both = { ...JSON.parse(PASSED), testNodes: [...(JSON.parse(PASSED) as { testNodes: unknown[] }).testNodes, ...(JSON.parse(SKIPPED) as { testNodes: unknown[] }).testNodes] } as unknown;
-    expect(await problem(JSON.stringify(both))).toMatch(/was not passed: Skipped/);
     expect(await problem(PASSED.replace('"nodeType":"Test Case","result":"Passed"', '"nodeType":"Test Case"'))).toMatch(/was not passed: no result/);
   });
 
+  // review 1 of #219, finding 6: nothing tells which of two runs wrote the report, so proof is the one result of one run
+  it('a second result of that test is no proof, whatever each of them says', async () => {
+    type Node = { nodeType: string; nodeIdentifier?: string; nodeIdentifierURL?: string; children?: Node[] };
+    const lists = (...of: string[]) => JSON.stringify({ testNodes: of.flatMap((l) => (JSON.parse(l) as { testNodes: Node[] }).testNodes) }); // test input: recorded lists as one
+    const noUrl = PASSED.replace(/"nodeIdentifierURL":"[^"]*testRunPlan",/, '');
+    const URL = 'test://com.apple.xcode/IzzyDSRunner/IzzyDSRunnerUITests/RunPlanUITests/testRunPlan';
+    for (const [both, found] of [
+      [lists(PASSED, PASSED), `${URL}: Passed; ${URL}: Passed`],
+      [lists(PASSED, SKIPPED), `${URL}: Passed; ${URL}: Skipped`],
+      [lists(PASSED, ELSEWHERE), `${URL}: Passed; test://com.apple.xcode/IzzyDSRunner/TeamUITests/RunPlanUITests/testRunPlan: Passed`],
+      [lists(noUrl, PASSED), `no target named: Passed; ${URL}: Passed`], // the review's input
+    ] as const) {
+      expect(await problem(both)).toBe(`it holds 2 results of RunPlanUITests/testRunPlan(), and one run of the kit's runner gives one, so nothing shows which wrote the report: ${found}`);
+    }
+  });
+
+  it('a repeated or retried run is no proof, though xcodebuild and the summary call it passed', async () => {
+    expect(await problem(readFileSync('test/adapters/ios/rendered/fixtures/xcresult-tests-repeated.json', 'utf8')))
+      .toBe('it shows repeated runs of RunPlanUITests/testRunPlan(), so nothing shows which one wrote the report: Repetition 1: Passed; Repetition 2: Passed');
+    // test input: the recorded result with the nodes xcresulttool's schema has for other kinds of runs. Not recorded.
+    const under = (...nodes: { nodeType: string; name: string; result: string }[]) => PASSED.replace('"nodeType":"Test Case"', `"nodeType":"Test Case","children":${JSON.stringify(nodes)}`);
+    const node = (nodeType: string, name: string, result = 'Passed') => ({ nodeType, name, result });
+    expect(await problem(under(node('Repetition', 'First Run', 'Failed'), node('Repetition', 'Retry 1')))).toMatch(/First Run: Failed; Retry 1: Passed$/);
+    expect(await problem(under(node('Test Case Run', 'a'), node('Test Case Run', 'b')))).toMatch(/repeated runs.*a: Passed; b: Passed$/);
+    expect(await problem(under(node('Test Plan Configuration', 'light'), node('Test Plan Configuration', 'dark')))).toMatch(/repeated runs.*light: Passed; dark: Passed$/);
+    // what a single run can hold beside its result is no second run
+    expect(await problem(under(node('Attachment', 'a'), node('Runtime Warning', 'b'), node('Device', 'iPhone 17')))).toBeNull();
+  });
+
+  // review 2 of #219, finding 5. Test input: the recorded result with nodes of xcresulttool's schema below it. Not recorded.
+  it('a run record below the test has to agree that it passed', async () => {
+    const under = (...nodes: { nodeType: string; name: string; result?: string }[]) => problem(PASSED.replace('"nodeType":"Test Case"', `"nodeType":"Test Case","children":${JSON.stringify(nodes)}`));
+    const said = (what: string) => `the runner's own test RunPlanUITests/testRunPlan() is called passed, but its own record is not: ${what}`;
+    expect(await under({ nodeType: 'Test Case Run', name: 'a', result: 'Failed' })).toBe(said('a: Failed'));
+    expect(await under({ nodeType: 'Test Case Run', name: 'a' })).toBe(said('a: no result'));
+    expect(await under({ nodeType: 'Device', name: 'iPhone 17', result: 'Skipped' })).toBe(said('iPhone 17: Skipped'));
+    expect(await under({ nodeType: 'Test Case Run', name: 'a', result: 'Passed' })).toBeNull();
+    // one run on one device in one configuration is one run; a device without a result says nothing against it
+    expect(await under({ nodeType: 'Test Plan Configuration', name: 'c', result: 'Passed' }, { nodeType: 'Device', name: 'd' }, { nodeType: 'Test Case Run', name: 'a', result: 'Passed' })).toBeNull();
+    // a repetition and a run are two execution records
+    expect(await under({ nodeType: 'Test Case Run', name: 'a', result: 'Passed' }, { nodeType: 'Repetition', name: 'Retry 1', result: 'Passed' })).toMatch(/repeated runs.*a: Passed; Retry 1: Passed$/);
+    // what is no record of a run is not judged
+    expect(await under({ nodeType: 'Expected Failure', name: 'x', result: 'Failed' })).toBeNull();
+  });
+
+  // issue #208, case 3: the scheme leaves the kit's target out, and another target's test has the same class and method
+  it('a passing test of the same class and method in another target is no proof', async () => {
+    expect(JSON.parse(ELSEWHERE)).toMatchObject({ testNodes: [{ children: [{ name: 'TeamUITests', children: [{ children: [{ nodeIdentifier: 'RunPlanUITests/testRunPlan()', result: 'Passed' }] }] }] }] });
+    expect(await problem(ELSEWHERE)).toBe('it holds no RunPlanUITests/testRunPlan() of the target IzzyDSRunnerUITests, the test that runs the plan, but one of another target (test://com.apple.xcode/IzzyDSRunner/TeamUITests/RunPlanUITests/testRunPlan)');
+    // test input: a node without the URL that names its target proves nothing either
+    expect(await problem(PASSED.replace(/"nodeIdentifierURL":"[^"]*testRunPlan",/, ''))).toBe('it holds no RunPlanUITests/testRunPlan() of the target IzzyDSRunnerUITests, the test that runs the plan, but one that names no target');
+  });
+
+  it('the target it looks for is the one the kit\'s runner project has', () => {
+    const project = readFileSync('native/ios/IzzyDSTestKit/Runner/IzzyDSRunner.xcodeproj/project.pbxproj', 'utf8');
+    const uiTests = /\{\s*isa = PBXNativeTarget;(?:(?!\n\t\t\};)[^])*?\n\t\t\tname = (\w+);(?:(?!\n\t\t\};)[^])*?productType = "com\.apple\.product-type\.bundle\.ui-testing"/.exec(project)?.[1];
+    expect(RUN_PLAN_TEST_URL).toBe(`test://com.apple.xcode/IzzyDSRunner/${uiTests}/RunPlanUITests/testRunPlan`);
+    expect(readFileSync('native/ios/IzzyDSTestKit/Runner/UITests/RunPlanUITests.swift', 'utf8')).toMatch(/class RunPlanUITests: XCTestCase \{[^]*func testRunPlan\(\)/);
+  });
+
   it('says so when the bundle has no such test, or its list can\'t be read', async () => {
-    expect(await problem('{"testNodes":[]}')).toBe('it holds no RunPlanUITests/testRunPlan(), the test that runs the plan');
+    expect(await problem('{"testNodes":[]}')).toBe('it holds no RunPlanUITests/testRunPlan() of the target IzzyDSRunnerUITests, the test that runs the plan');
     expect(await problem('not json')).toMatch(/a test list izzy-ds can't read/);
     expect(await runPlanTestProblem('/b', ENV, fakeExec(() => done(1, '', 'boom')).exec)).toBe('xcrun xcresulttool exited 1: boom');
   });

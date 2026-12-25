@@ -118,11 +118,11 @@ async function lastFindings(root: string, cli: () => Promise<string>): Promise<F
 
 /**
  * Adds the one finding of the last run whose id starts with `idPrefix` to the baseline, with `reason` and `date`,
- * and returns its entry. Each refusal is a CheckUsageError: no last run, a bad reason or prefix, no match, more than
+ * and returns its entry, with a note when its element is known by a number only. Each refusal is a CheckUsageError: no last run, a bad reason or prefix, no match, more than
  * one match, or a finding already baselined. `cli` gives the izzy-ds a refusal names, in the form printed to the reader
  * (printedCli: the refusal is printed only, never stored); it is called only when a refusal names it.
  */
-export async function acceptFinding(root: string, idPrefix: string, reason: string, date: string, cli: () => Promise<string>): Promise<BaselineEntry> {
+export async function acceptFinding(root: string, idPrefix: string, reason: string, date: string, cli: () => Promise<string>): Promise<{ entry: BaselineEntry; note?: string }> {
   const findings = await lastFindings(root, cli);
   checkReason(reason);
   const hex = acceptedHex(idPrefix);
@@ -137,10 +137,17 @@ export async function acceptFinding(root: string, idPrefix: string, reason: stri
   }
   const baseline = await loadBaseline(root);
   // The last report may predate an earlier --accept, so the baseline file has the last word.
-  if (finding.baselined || baseline.entries.some((e) => e.id === finding.id)) {
+  // An entry with the id of a finding whose element is not known is another element's: withAccepted says so.
+  if (finding.render?.unplaced === undefined && (finding.baselined || baseline.entries.some((e) => e.id === finding.id))) {
     throw new CheckUsageError(`finding ${shortId(finding.id)} (${finding.rule}) is already in the baseline`);
   }
   const next = withAccepted(baseline, [finding], reason, date);
   await saveBaseline(root, next);
-  return next.entries.find((e) => e.id === finding.id)!;
+  const entry = next.entries.find((e) => e.id === finding.id)!;
+  const { element, numbered } = finding.render ?? {};
+  if (numbered === undefined) return { entry };
+  return {
+    entry,
+    note: `${element} is the element's place among those printed as ${numbered}, so the entry is as stable as the screen: when an element of that name is added, removed or moved before it, the entry covers another one. An identifier of its own (accessibilityIdentifier on iOS, Modifier.testTag on Android) makes it durable`,
+  };
 }

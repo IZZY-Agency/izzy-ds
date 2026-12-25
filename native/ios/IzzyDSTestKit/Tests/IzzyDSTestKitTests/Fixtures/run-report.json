@@ -14,22 +14,37 @@
       "issues" : [
         {
           "element" : "ds.control.chip",
+          "elementNumber" : 1,
           "message" : "40×40 pt is under 44×44 pt",
           "rule" : "ios/target-size"
         },
         {
           "element" : "button:test input",
+          "elementNumber" : 2,
           "identifier" : "",
           "identifierCount" : 0,
+          "lookalikeCount" : 0,
           "message" : "test input: audit message",
           "rule" : "ios/a11y-contrast"
         },
         {
           "element" : "test-input.link",
+          "elementNumber" : 1,
           "identifier" : "test-input.link",
           "identifierCount" : 1,
+          "lookalikeCount" : 0,
           "message" : "test input: audit message",
           "rule" : "ios/a11y-contrast"
+        },
+        {
+          "element" : "test-input.unread",
+          "elementNumber" : 0,
+          "identifier" : "test-input.unread",
+          "identifierCount" : 0,
+          "lookalikeCount" : 0,
+          "message" : "test input: audit message",
+          "rule" : "ios/a11y-contrast",
+          "treeUnread" : true
         }
       ],
       "launches" : 1,

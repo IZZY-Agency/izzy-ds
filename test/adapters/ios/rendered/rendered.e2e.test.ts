@@ -46,7 +46,7 @@ const SAMPLE = `${KIT}/Tests/SampleApp`;
 const LIGHT = 'izzy,light,ltr,default,en';
 const LOW = ['test-input.low-contrast', 'test-input.contact'];
 const TWIN = 'staticText:test input: low contrast';
-const NO_ID = 'it has no accessibilityIdentifier; give it one that no other element of the screen has';
+const NO_ID = 'an exception names an element by its accessibilityIdentifier, and this one has none; give it one that no other element of the screen has';
 const REASON = 'IZZY (2026-12-24): test input, the sample app draws this on purpose';
 const EVIDENCE = 'https://github.com/IZZY-Agency/izzy-ds/issues/173';
 const SPEC = 'specs/components/sample.md';
@@ -64,7 +64,7 @@ name: Sample
 status: stable
 platforms: [ios]
 tokens: { ios: [] }
-states: [passing, failing, type-sizes, direction, two-canvases, bar]
+states: [passing, failing, type-sizes, direction, two-canvases, bar, twins]
 a11y: { role: button, min-target: { ios: 44pt } }
 i18n: { expansion: 0%, rtl: none }
 implementations: { ios: ${SAMPLE}/Sources/IzzyDSSampleApp.swift }
@@ -83,7 +83,7 @@ Test input.
 
 ## Variants and states
 
-- `+"`passing`, `failing`, `type-sizes`, `direction`, `two-canvases`, `bar`"+`: test inputs.
+- `+"`passing`, `failing`, `type-sizes`, `direction`, `two-canvases`, `bar`, `twins`"+`: test inputs.
 
 ## Accessibility
 
@@ -192,9 +192,9 @@ describe.runIf(sim !== null)('the rendered stage on the pinned simulator (pr tie
 
   const unit = (id: string) => units.find((u) => u.unit === id);
 
-  it('answers every planned unit: the six sample states × nine configs, two units each, plus the tokens test', () => {
+  it('answers every planned unit: the seven sample states × nine configs, two units each, plus the tokens test', () => {
     const rendered = units.filter((u) => u.unit.startsWith('ios:rendered:Sample/'));
-    expect(rendered, rendered.map((u) => u.unit).join(', ')).toHaveLength(6 * 9 * 2);
+    expect(rendered, rendered.map((u) => u.unit).join(', ')).toHaveLength(7 * 9 * 2);
     expect(unit('ios:rendered:tokens-test')?.outcome, about(unit('ios:rendered:tokens-test'))).toBe('pass');
     expect(units.filter((u) => !u.unit.startsWith('ios:rendered:Sample/') && u.unit !== 'ios:rendered:tokens-test')).toEqual([]);
   });
@@ -253,6 +253,16 @@ describe.runIf(sim !== null)('the rendered stage on the pinned simulator (pr tie
     expect(text).toMatch(/^SUPPRESS ios\/a11y-contrast +ios Sample\/failing @izzy,light,ltr,default,en test-input\.low-contrast .*\(exception rendered-exceptions\[0\] in specs\/components\/sample\.md; evidence https:/m);
     expect(text).toContain(`${TWIN}  Contrast failed  (no exception can name this element: ${NO_ID})`);
     expect(text).toContain(`it can't name ${TWIN}: ${NO_ID}`);
+  });
+
+  // issue #208: names two elements print alike
+  it('of two buttons without a name the second keeps its number though only it is too small; an identifier another one is printed as is no name', () => {
+    const u = unit(`ios:rendered:Sample/twins@${LIGHT}`)!;
+    const on = (rule: string) => u.findings.filter((f) => f.rule === rule).map((f) => [f.render!.element!, f.render!.exceptable] as const).sort(([a], [b]) => a.length - b.length); // the numbered one last
+    expect(u.outcome, about(u)).toBe('fail');
+    expect(on('ios/target-size'), about(u)).toEqual([['button: (2)', undefined]]);
+    expect(on('ios/a11y-sufficient-element-description'), about(u)).toEqual([['button:', { refused: NO_ID }], ['button: (2)', { refused: NO_ID }]]);
+    expect(on('ios/a11y-contrast'), about(u)).toEqual([['button:Open', { refused: NO_ID }], ['button:Open (2)', { refused: expect.stringMatching(/^this element has the accessibilityIdentifier button:Open, and an element without one \(button, label "Open"\) is printed as button:Open too; /) as string }]]);
   });
 
   it('the state with two canvases is an error, never a pass', () => {

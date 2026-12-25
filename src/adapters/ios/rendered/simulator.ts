@@ -23,6 +23,7 @@ const listSchema = z.object({
   devices: z.record(z.string(), z.array(z.object({ udid: z.string(), name: z.string(), state: z.string(), isAvailable: z.boolean().optional() }))),
 });
 // A record is used only when it is available and its udid is a UUID (review D13): any other value never reaches a command.
+// An available device with another udid is one simctl lists and izzy-ds can't use: an error, not an absent device (#208).
 const UUID = /^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$/i;
 
 const ended = (r: ExecResult) => (r.timedOut ? 'timed out' : r.overflowed ? 'printed more output than izzy-ds keeps' : r.signal !== null ? `was ended by ${r.signal}` : `exited ${r.code}`);
@@ -45,7 +46,11 @@ export async function findSimulator(device: string, runtime: string, env: Record
   } catch {
     throw new IosToolError('simulator', 'xcrun simctl list printed something other than its device list');
   }
-  const found = (doc.devices[runtimeKey(runtime)] ?? []).filter((d) => d.name === device && d.isAvailable === true && UUID.test(d.udid));
+  const found = (doc.devices[runtimeKey(runtime)] ?? []).filter((d) => d.name === device && d.isAvailable === true);
+  const broken = found.find((d) => !UUID.test(d.udid));
+  if (broken !== undefined) {
+    throw new IosToolError('simulator', `xcrun simctl list gives the available simulator "${device}" on ${runtime} the udid ${JSON.stringify(broken.udid.slice(0, 80))}, which is not a UUID, so izzy-ds can't use it`);
+  }
   if (found.length === 0) {
     throw new NoSimulatorError(`no available simulator "${device}" on ${runtime}: install the ${runtime} runtime and that device in Xcode, or set platforms.ios.options.simulator`);
   }

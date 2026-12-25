@@ -343,6 +343,17 @@ describe('adopt --baseline', { timeout: SLOW }, () => {
     expect(exists(r.root, PLAN_PATH)).toBe(false);
   });
 
+  // review 1 of #219, finding 3
+  it('refuses rendered findings whose element is not known, listing each with its reason', async () => {
+    const r = repo({ web: 'observe' });
+    const lost = renderedFail('web', 'lost');
+    lost.findings[0]!.render!.unplaced = 'test input: which element it is on is not known';
+    const message = await refusal(planAdoptBaseline(r.root, { reason: REASON, date: DATE }, deps(r, stubCheck(fullReport(configOf(r), [lost])).fn)));
+    expect(message).toContain('web/axe/color-contrast (web:rendered:');
+    expect(message).toContain('test input: which element it is on is not known');
+    expect(message).toContain('adopt --baseline');
+  });
+
   it('refuses rendered findings that name no element, listing each; one of a scope it does not move is left out', async () => {
     const r = repo({ web: 'observe' });
     const noElement = renderedFail('web', 'no element', '');

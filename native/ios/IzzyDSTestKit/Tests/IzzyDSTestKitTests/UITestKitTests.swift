@@ -16,7 +16,7 @@ private func info(_ type: XCUIElement.ElementType, _ w: CGFloat, _ h: CGFloat, i
 
     @Test func aNarrowButtonFails() {
         let issues = targetSizeIssues([info(.button, 30, 44, label: "test input")], minTarget: 44)
-        #expect(issues == [IzzyDSUITestKit.Issue(rule: "ios/target-size", message: "30×44 pt is under 44×44 pt", element: "button:test input")])
+        #expect(issues == [IzzyDSUITestKit.Issue(rule: "ios/target-size", message: "30×44 pt is under 44×44 pt", element: "button:test input", elementNumber: 1)])
     }
 
     @Test func staticTextIsNotActionable() {
@@ -25,7 +25,7 @@ private func info(_ type: XCUIElement.ElementType, _ w: CGFloat, _ h: CGFloat, i
 
     @Test func aRegisteredCustomControlIsChecked() {
         let issues = targetSizeIssues([info(.other, 40, 40, id: "ds.control.chip")], minTarget: 44)
-        #expect(issues == [IzzyDSUITestKit.Issue(rule: "ios/target-size", message: "40×40 pt is under 44×44 pt", element: "ds.control.chip")])
+        #expect(issues == [IzzyDSUITestKit.Issue(rule: "ios/target-size", message: "40×40 pt is under 44×44 pt", element: "ds.control.chip", elementNumber: 1)])
     }
 
     @Test func partsOfASystemControlAreExempt() {
@@ -34,7 +34,7 @@ private func info(_ type: XCUIElement.ElementType, _ w: CGFloat, _ h: CGFloat, i
 
     @Test func aLargerMinimumApplies() {
         let issues = targetSizeIssues([info(.button, 44, 44, id: "test-input")], minTarget: 48)
-        #expect(issues == [IzzyDSUITestKit.Issue(rule: "ios/target-size", message: "44×44 pt is under 48×48 pt", element: "test-input")])
+        #expect(issues == [IzzyDSUITestKit.Issue(rule: "ios/target-size", message: "44×44 pt is under 48×48 pt", element: "test-input", elementNumber: 1)])
     }
 
     @Test func linksAndTextFieldsAreActionable() {
@@ -140,7 +140,7 @@ private func info(_ type: XCUIElement.ElementType, _ w: CGFloat, _ h: CGFloat, i
             info(.other, 334, 30, id: "ds.control.test-input-field"),
             info(.textField, 334, 22, markedContainer: box(30)),
         ], minTarget: 44, isHittable: { _ in true })
-        #expect(issues == [IzzyDSUITestKit.Issue(rule: "ios/target-size", message: "334×30 pt is under 44×44 pt", element: "ds.control.test-input-field")])
+        #expect(issues == [IzzyDSUITestKit.Issue(rule: "ios/target-size", message: "334×30 pt is under 44×44 pt", element: "ds.control.test-input-field", elementNumber: 1)])
     }
 
     @Test func anUnmarkedFieldIsJudgedByItsOwnFrame() {
@@ -411,26 +411,59 @@ private final class FakeSnapshot: NSObject, XCUIElementSnapshot {
     private let contentFrame = CGRect(x: 16, y: 200, width: 20, height: 20)
 }
 
-/// An audit issue says which identifier its element has and how many elements of the tree read after that audit call
-/// have it: a spec's exception can name an element only by one that is its own (review 1 of #206). The trees are shaped
+/// An audit issue says which identifier its element has and how many elements have it in the trees read before and after
+/// that audit call: a spec's exception can name an element only by one that is its own (review 1 of #206, #208). The trees are shaped
 /// as SwiftUI gave them on iOS 27.0: an identifier on a plain stack lands on each child, and a contrast issue is raised
 /// on the text inside a combined element, which has none.
 @Suite struct AuditIssueIdentifiers {
-    @MainActor private func issue(_ element: FakeSnapshot?, in children: [FakeSnapshot]) -> IzzyDSUITestKit.Issue {
-        auditIssue(.contrast, message: "test input", element: element, in: elementInfos(FakeSnapshot(.application, size: 400, children)))
+    @MainActor private func issue(_ element: FakeSnapshot?, before: [FakeSnapshot]? = nil, in after: [FakeSnapshot]) -> IzzyDSUITestKit.Issue {
+        let tree = { elementInfos(FakeSnapshot(.application, size: 400, $0)) }
+        return auditIssue(.contrast, message: "test input", element: element, before: tree(before ?? after), after: tree(after))
+    }
+
+    // #208, case 1: two controls share the identifier while the audit runs, and one is gone before the tree is read again
+    @Test @MainActor func oneSharedWhileTheAuditRanIsNoNameWhicheverIsLeft() {
+        let one = FakeSnapshot(.link, id: "open-link", label: "Open"), two = FakeSnapshot(.link, id: "open-link", label: "Open", at: CGPoint(x: 0, y: 50))
+        #expect(issue(one, before: [one, two], in: [one]).identifierCount == 2)
+        #expect(issue(two, before: [one, two], in: [one]).identifierCount == 2)
+        #expect(issue(one, before: [one], in: [one, two]).identifierCount == 2)
+    }
+
+    // The element the audit judged has to be the one that was counted: one that replaced another, or moved, is not proven
+    @Test @MainActor func aCountOfAnotherElementProvesNothing() {
+        let one = FakeSnapshot(.link, id: "open-link", label: "Open"), two = FakeSnapshot(.link, id: "open-link", label: "Open", at: CGPoint(x: 0, y: 50))
+        #expect(issue(one, before: [two], in: [one]).identifierCount == 0)
+        #expect(issue(one, before: [one], in: [two]).identifierCount == 0)
+        #expect(issue(one, before: [], in: [one]).identifierCount == 0)
+        #expect(issue(one, before: [one], in: [one]).identifierCount == 1)
     }
 
     @Test @MainActor func anIdentifierOfItsOwnIsCountedOnce() {
         let link = FakeSnapshot(.link, id: "test-input.link", label: "Open")
         #expect(issue(link, in: [FakeSnapshot(.other, [link]), FakeSnapshot(.link, id: "test-input.other", label: "Open")])
-            == IzzyDSUITestKit.Issue(rule: "ios/a11y-contrast", message: "test input", element: "test-input.link", identifier: "test-input.link", identifierCount: 1))
+            == IzzyDSUITestKit.Issue(rule: "ios/a11y-contrast", message: "test input", element: "test-input.link", identifier: "test-input.link", identifierCount: 1, lookalikeCount: 0, elementNumber: 1))
+    }
+
+    // #208, case 2: a button without an identifier is printed `button:Open`, and another control has that as its own
+    @Test @MainActor func anElementPrintedAsTheIdentifierIsCountedBesideIt() {
+        let unnamed = FakeSnapshot(.button, label: "Open"), literal = FakeSnapshot(.link, id: "button:Open", label: "Other", at: CGPoint(x: 0, y: 50))
+        let both = issue(literal, in: [unnamed, literal])
+        #expect([both.identifierCount, both.lookalikeCount] == [1, 1])
+        #expect(issue(literal, before: [unnamed, literal], in: [literal]).lookalikeCount == 1)
+        #expect(issue(literal, in: [literal]).lookalikeCount == 0)
+        // the other way round there is no identifier to be mistaken for
+        #expect(issue(unnamed, in: [unnamed, literal]).lookalikeCount == 0)
+        // another type, or another label, is printed otherwise
+        #expect(issue(literal, in: [literal, FakeSnapshot(.link, label: "Open"), FakeSnapshot(.button, label: "open")]).lookalikeCount == 0)
     }
 
     @Test @MainActor func twoButtonsOfOneLabelHaveNone() {
         let one = FakeSnapshot(.button, label: "Open"), two = FakeSnapshot(.button, label: "Open", at: CGPoint(x: 0, y: 50))
         for button in [one, two] {
             #expect(issue(button, in: [one, two])
-                == IzzyDSUITestKit.Issue(rule: "ios/a11y-contrast", message: "test input", element: "button:Open", identifier: "", identifierCount: 0))
+                == IzzyDSUITestKit.Issue(
+                    rule: "ios/a11y-contrast", message: "test input", element: "button:Open", identifier: "", identifierCount: 0, lookalikeCount: 0,
+                    elementNumber: button === one ? 1 : 2))
         }
     }
 
@@ -441,9 +474,87 @@ private final class FakeSnapshot: NSObject, XCUIElementSnapshot {
     }
 
     @Test @MainActor func anElementOrATreeThatCouldNotBeReadProvesNothing() {
-        #expect(issue(nil, in: []) == IzzyDSUITestKit.Issue(rule: "ios/a11y-contrast", message: "test input", element: "", identifier: "", identifierCount: 0))
+        #expect(issue(nil, in: []) == IzzyDSUITestKit.Issue(rule: "ios/a11y-contrast", message: "test input", element: "", identifier: "", identifierCount: 0, lookalikeCount: 0, elementNumber: 0))
         let link = FakeSnapshot(.link, id: "test-input.link")
-        #expect(auditIssue(.contrast, message: "test input", element: link, in: []).identifierCount == 0)
+        #expect(auditIssue(.contrast, message: "test input", element: link, before: [], after: []).identifierCount == 0)
+    }
+
+    // Review 1 of #219, finding 9: a reading that failed is not an element that came or went
+    @Test @MainActor func aTreeThatCouldNotBeReadIsSaidAndAMissingElementIsNot() {
+        let link = FakeSnapshot(.link, id: "test-input.link"), other = FakeSnapshot(.link, id: "test-input.other")
+        let tree = elementInfos(FakeSnapshot(.application, size: 400, [link]))
+        let said = { (before: [ElementInfo], after: [ElementInfo]) in auditIssue(.contrast, message: "test input", element: link, before: before, after: after) }
+        for (before, after) in [([], tree), (tree, []), ([], [])] as [([ElementInfo], [ElementInfo])] {
+            #expect(said(before, after).treeUnread == true)
+            #expect(said(before, after).identifierCount == 0)
+        }
+        #expect(said(tree, tree).treeUnread == nil)
+        #expect(issue(link, in: [other]).treeUnread == nil)
+        #expect(issue(link, in: [other]).identifierCount == 0)
+    }
+}
+
+/// Elements that are printed by one name are told apart by their place among all of them, failing or not (#208, case 5):
+/// the number of one never changes because another one stopped failing.
+@Suite struct ElementNumbers {
+    @MainActor private func at(_ y: CGFloat, _ type: XCUIElement.ElementType = .button, id: String = "", label: String = "", size: CGFloat = 20) -> FakeSnapshot {
+        FakeSnapshot(type, id: id, label: label, size: size, at: CGPoint(x: 0, y: y))
+    }
+    @MainActor private func tree(_ children: [FakeSnapshot]) -> [ElementInfo] {
+        elementInfos(FakeSnapshot(.application, size: 400, children))
+    }
+    @MainActor private func sizes(_ children: [FakeSnapshot]) -> [[String]] {
+        targetSizeIssues(tree(children), minTarget: 44).map { [$0.element, "\($0.elementNumber ?? -1)"] }
+    }
+
+    // the issue's input: two buttons without identifier or label are too small, and the first one is fixed
+    @Test @MainActor func theSecondButtonKeepsItsNumberWhenTheFirstIsFixed() {
+        #expect(sizes([at(0), at(50)]) == [["button:", "1"], ["button:", "2"]])
+        #expect(sizes([at(0, size: 44), at(50)]) == [["button:", "2"]])
+        #expect(sizes([at(0), at(50, size: 44)]) == [["button:", "1"]])
+    }
+
+    @Test @MainActor func soDoesTheSecondElementOfAnAuditInWhateverOrderItsIssuesCome() {
+        let one = at(0, .staticText, label: "low"), two = at(50, .staticText, label: "low")
+        let number = { (e: FakeSnapshot, infos: [ElementInfo]) in auditIssue(.contrast, message: "test input", element: e, before: infos, after: infos).elementNumber }
+        #expect([number(two, tree([one, two])), number(one, tree([one, two]))] == [2, 1])
+    }
+
+    // of an element that is not in the tree, or that another one equals in all a snapshot says, the number is not known
+    @Test @MainActor func anElementThatCannotBeToldApartHasNoNumber() {
+        let one = at(0, label: "Open"), same = at(0, label: "Open"), moved = at(60, label: "Open")
+        let number = { (e: FakeSnapshot?, infos: [ElementInfo]) in auditIssue(.contrast, message: "test input", element: e, before: infos, after: infos).elementNumber }
+        #expect([number(one, tree([one, same])), number(moved, tree([one])), number(one, []), number(nil, tree([one]))] == [0, 0, 0, 0])
+    }
+
+    // an identifier shared by the children of a stack, whatever they are, and a name an element has as its own
+    @Test @MainActor func countsWhatIsPrintedAndPassesOverAnElementsOwnName() {
+        let shared = tree([at(0, .staticText, id: "row"), at(50, .image, id: "row"), at(100, .staticText, label: "row")])
+        #expect(shared.indices.map { elementNumber(at: $0, in: shared) } == [1, 1, 2, 1])
+        let literal = tree([at(0, id: "row"), at(50, id: "row"), at(100, id: "row"), at(150, id: "row (2)"), at(200, id: "row (4)"), at(250, id: "row (03)"), at(300, id: "row (99999999999999999999)")])
+        #expect(literal.indices.dropFirst().map { elementNumber(at: $0, in: literal) } == [1, 3, 5, 1, 1, 1, 1])
+        // a button labelled ` (2)` is printed as the second unnamed one would be
+        let label = tree([at(0), at(50), at(100, label: " (2)")])
+        #expect(label.indices.dropFirst().map { elementNumber(at: $0, in: label) } == [1, 3, 1])
+    }
+
+    // Review 1 of #219, finding 4: the number is the place in the tree, depth first, wherever the elements are drawn; those at
+    // one place follow the tree too. Two runs of one state have one tree, and so one numbering.
+    @Test @MainActor func twoRunsOfOneTreeNumberItAlike() {
+        let run = {
+            self.tree([
+                self.at(100, label: "a"),
+                FakeSnapshot(.other, size: 400, [self.at(200, label: "b"), self.at(0, label: "a"), FakeSnapshot(.other, size: 400, [self.at(50, label: "a")])]),
+                self.at(0, label: "a"), self.at(200, label: "b"),
+            ])
+        }
+        let numbers = { (infos: [ElementInfo]) in infos.indices.filter { infos[$0].elementType == .button }.map { "\(infos[$0].label)\(elementNumber(at: $0, in: infos))" } }
+        #expect(numbers(run()) == ["a1", "b1", "a2", "a3", "a4", "b2"])
+        #expect(numbers(run()) == numbers(run()))
+    }
+
+    @Test func aMissingFontHasItsOwnName() {
+        #expect(fontIssues(["test input: Font"]).map(\.elementNumber) == [1])
     }
 }
 
@@ -507,7 +618,7 @@ private final class FakeSnapshot: NSObject, XCUIElementSnapshot {
     @Test func missingFontsAreAnIssueNotAMismatch() {
         let got = "izzy-ds.canvas|state=Button/disabled|scheme=dark|contrast=standard|size=accessibility5|dir=rtl|fonts=missing:Test Sans A,Test Sans B"
         #expect(checkCanvas(expected: expected, got: got) == .applied(missingFonts: ["Test Sans A", "Test Sans B"]))
-        #expect(fontIssues(["Test Sans A"]) == [IzzyDSUITestKit.Issue(rule: "ios/font-not-registered", message: "Test Sans A is not in UIFont.familyNames", element: "Test Sans A")])
+        #expect(fontIssues(["Test Sans A"]) == [IzzyDSUITestKit.Issue(rule: "ios/font-not-registered", message: "Test Sans A is not in UIFont.familyNames", element: "Test Sans A", elementNumber: 1)])
     }
 
     @Test func anotherTraitIsAMismatch() {

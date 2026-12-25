@@ -86,15 +86,27 @@ export function summaryProblem(s: Summary, udid: string, own: Own): string | nul
 }
 
 // `xcresulttool get test-results tests`, the same schema: the test plan's tree, of which only the test cases matter here.
-interface TestNode { nodeType: string; nodeIdentifier?: string | undefined; result?: string | undefined; children?: TestNode[] | undefined }
+interface TestNode { nodeType: string; name?: string | undefined; nodeIdentifier?: string | undefined; nodeIdentifierURL?: string | undefined; result?: string | undefined; children?: TestNode[] | undefined }
 const testNode: z.ZodType<TestNode> = z.lazy(() => z.object({
-  nodeType: z.string(), nodeIdentifier: z.string().optional(), result: z.string().optional(), children: z.array(testNode).optional(),
+  nodeType: z.string(), name: z.string().optional(), nodeIdentifier: z.string().optional(), nodeIdentifierURL: z.string().optional(), result: z.string().optional(), children: z.array(testNode).optional(),
 }));
 const testsSchema = z.object({ testNodes: z.array(testNode) });
-// The one test of the runner's project that runs the plan and writes the report (Runner/UITests/RunPlanUITests.swift).
+// The one test of the runner's project that runs the plan and writes the report (Runner/UITests/RunPlanUITests.swift). Its
+// `nodeIdentifier` names class and method only; the URL names the project and the target too, so a test of the same class
+// and method in another target is not taken for it (#208). Both names are the kit's own: the check runs that project.
 const RUN_PLAN_TEST = 'RunPlanUITests/testRunPlan()';
+const RUN_PLAN_TARGET = 'IzzyDSRunnerUITests';
+export const RUN_PLAN_TEST_URL = `test://com.apple.xcode/IzzyDSRunner/${RUN_PLAN_TARGET}/RunPlanUITests/testRunPlan`;
 
-/** Why the runner's bundle does not show that the test which runs the plan passed; null when it does. */
+// What xcresulttool can list below a test about its runs: a repetition or retry (recorded) and, by its schema, a run; and
+// where it ran, a configuration of a test plan or a device. The check asks xcodebuild for none of them.
+const RUN_NODES = ['Repetition', 'Test Case Run'];
+const PLACE_NODES = ['Test Plan Configuration', 'Device'];
+
+/**
+ * Why the runner's bundle does not show that the test which runs the plan passed; null when it does. The proof is one result
+ * of one run (review 1 of #219): of two, nothing tells which wrote the report. A record of that run has to agree with it.
+ */
 export async function runPlanTestProblem(bundlePath: string, env: Record<string, string>, exec: Exec): Promise<string | null> {
   const r = await testResults('tests', bundlePath, env, exec);
   if ('problem' in r) return r.problem;
@@ -105,8 +117,22 @@ export async function runPlanTestProblem(bundlePath: string, env: Record<string,
     return 'xcrun xcresulttool printed a test list izzy-ds can\'t read (not the schema 0.4.0 shape)';
   }
   const all = (of: TestNode[]): TestNode[] => of.flatMap((n) => [n, ...all(n.children ?? [])]);
-  const runs = all(nodes).filter((n) => n.nodeType === 'Test Case' && n.nodeIdentifier === RUN_PLAN_TEST);
-  if (runs.length === 0) return `it holds no ${RUN_PLAN_TEST}, the test that runs the plan`;
-  const other = runs.find((n) => n.result !== 'Passed'); // one per configuration of a test plan
-  return other === undefined ? null : `the runner's own test ${RUN_PLAN_TEST} was not passed: ${other.result ?? 'no result'}`;
+  const found = all(nodes).filter((n) => n.nodeType === 'Test Case' && (n.nodeIdentifier === RUN_PLAN_TEST || n.nodeIdentifierURL === RUN_PLAN_TEST_URL));
+  const said = (of: TestNode[], name: (n: TestNode) => string | undefined) => of.map((n) => `${name(n) ?? 'no target named'}: ${n.result ?? 'no result'}`).join('; ');
+  const [test, ...others] = found;
+  if (others.length > 0) return `it holds ${found.length} results of ${RUN_PLAN_TEST}, and one run of the kit's runner gives one, so nothing shows which wrote the report: ${said(found, (n) => n.nodeIdentifierURL)}`;
+  if (test?.nodeIdentifierURL !== RUN_PLAN_TEST_URL) {
+    const url = test?.nodeIdentifierURL;
+    const elsewhere = test === undefined ? '' : url === undefined ? ', but one that names no target' : `, but one of another target (${url})`;
+    return `it holds no ${RUN_PLAN_TEST} of the target ${RUN_PLAN_TARGET}, the test that runs the plan${elsewhere}`;
+  }
+  const below = all(test.children ?? []);
+  const runs = below.filter((n) => RUN_NODES.includes(n.nodeType));
+  const places = PLACE_NODES.map((type) => below.filter((n) => n.nodeType === type));
+  const several = [runs, ...places].find((of) => of.length > 1 || of[0]?.nodeType === 'Repetition');
+  if (several !== undefined) return `it shows repeated runs of ${RUN_PLAN_TEST}, so nothing shows which one wrote the report: ${said(several, (n) => n.name ?? n.nodeType)}`;
+  if (test.result !== 'Passed') return `the runner's own test ${RUN_PLAN_TEST} was not passed: ${test.result ?? 'no result'}`;
+  // a place without a result says nothing; a run without one does not say that it passed
+  const against = [...runs.filter((n) => n.result !== 'Passed'), ...places.flat().filter((n) => n.result !== undefined && n.result !== 'Passed')];
+  return against.length === 0 ? null : `the runner's own test ${RUN_PLAN_TEST} is called passed, but its own record is not: ${said(against, (n) => n.name ?? n.nodeType)}`;
 }

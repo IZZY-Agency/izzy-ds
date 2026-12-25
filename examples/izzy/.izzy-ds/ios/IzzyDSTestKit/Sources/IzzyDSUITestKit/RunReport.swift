@@ -63,16 +63,34 @@ public struct Issue: Codable, Sendable, Equatable {
     public let message: String
     public let element: String
     /// Of an audit's issue: the element's own accessibility identifier, empty when it has none, and how many elements of
-    /// the app's tree, read when that audit call had returned, have it. An exception in a spec can name the element only
-    /// by an identifier that is its alone, so 1 is the one count that lets it. `nil` on every other issue.
+    /// the app's tree have it, read right before that audit call and when it had returned (`auditIssue`). An exception in a
+    /// spec can name the element only by an identifier that is its alone, so 1 is the one count that lets it. `nil` on every
+    /// other issue.
     public let identifier: String?
     public let identifierCount: Int?
+    /// Of an audit's issue whose element has an identifier: how many elements without one are printed as that identifier
+    /// (`button:Open` for a button labelled Open), the larger number of the same two trees; 0 of an element without an
+    /// identifier. `nil` on every other issue.
+    public let lookalikeCount: Int?
+    /// The element's number among the elements of its tree that are printed by the same name, failing or not
+    /// (`elementNumber`), so it stays when another one stops failing (#208): 1 for the only or first one. 0 when the element
+    /// was not found in the tree, or could not be told from another one. `nil` on a snapshot's issue, which has no element.
+    public let elementNumber: Int?
+    /// `true` when the app's tree could not be read before or after the audit call that raised this issue, so the tree that
+    /// is missing shows nothing of the element (`auditIssue`); `nil` otherwise.
+    public let treeUnread: Bool?
 
-    public init(rule: String, message: String, element: String, identifier: String? = nil, identifierCount: Int? = nil) {
+    public init(
+        rule: String, message: String, element: String, identifier: String? = nil, identifierCount: Int? = nil,
+        lookalikeCount: Int? = nil, elementNumber: Int? = nil, treeUnread: Bool? = nil
+    ) {
         self.rule = rule
         self.message = message
         self.element = element
         self.identifier = identifier
         self.identifierCount = identifierCount
+        self.lookalikeCount = lookalikeCount
+        self.elementNumber = elementNumber
+        self.treeUnread = treeUnread
     }
 }
