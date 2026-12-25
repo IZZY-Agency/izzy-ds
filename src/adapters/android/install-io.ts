@@ -77,14 +77,28 @@ export class ProjectFiles {
     }
   }
 
-  /** The entries of a folder (files and real folders; links are left out), sorted; [] when it doesn't exist. */
+  /** The files, real folders and links of a folder, sorted, no link followed; [] when it doesn't exist, and any other error is thrown. */
+  async entries(rel: string): Promise<{ name: string; kind: 'file' | 'dir' | 'link' }[]> {
+    let entries;
+    try {
+      entries = await readdir(path.join(this.root, rel === '.' ? '' : rel), { withFileTypes: true });
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT' || code === 'ENOTDIR') return [];
+      throw err;
+    }
+    return entries
+      .flatMap((e) => {
+        const kind = e.isSymbolicLink() ? 'link' : e.isDirectory() ? 'dir' : e.isFile() ? 'file' : null;
+        return kind === null ? [] : [{ name: e.name, kind } as const];
+      })
+      .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  }
+
+  /** The files and real folders of a folder, sorted: links are left out, and a folder that can't be listed has none. */
   async list(rel: string): Promise<{ name: string; dir: boolean }[]> {
     try {
-      const entries = await readdir(path.join(this.root, rel === '.' ? '' : rel), { withFileTypes: true });
-      return entries
-        .filter((e) => !e.isSymbolicLink() && (e.isDirectory() || e.isFile()))
-        .map((e) => ({ name: e.name, dir: e.isDirectory() }))
-        .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+      return (await this.entries(rel)).filter((e) => e.kind !== 'link').map((e) => ({ name: e.name, dir: e.kind === 'dir' }));
     } catch {
       return [];
     }

@@ -166,24 +166,29 @@ export async function rtlNote(files: ProjectFiles, app: AppModule): Promise<Setu
   const certain = [...new Set(flavors === '' ? [variant, 'main'] : [variant, 'debug', flavors, 'main'])];
   const src = join(moduleDir, 'src');
   let maybe: string[] = [];
+  const doubts: string[] = [];
   if (/[A-Z]/.test(flavors)) {
     try {
       await refuseLinks(files.root, src); // a listing follows a link, so it is refused before it
     } catch (err) {
       return unsure(`the folders of ${src} could not be read (${whyUnread(files, err)})`);
     }
-    maybe = (await files.list(src)).filter((e) => e.dir && !certain.includes(e.name) && flavors.toLowerCase().includes(e.name.toLowerCase())).map((e) => e.name);
+    // a link is kept: reading its manifest below refuses it, so it is a doubt and never followed (issue #209)
+    try {
+      maybe = (await files.entries(src)).filter((e) => e.kind !== 'file' && !certain.includes(e.name) && flavors.toLowerCase().includes(e.name.toLowerCase())).map((e) => e.name);
+    } catch (err) {
+      doubts.push(`the folders of ${src} could not be listed (${whyUnread(files, err)}), and one of them may be a flavour of ${variant}`);
+    }
   }
   const literal = (d: Declared) => (/^(true|True|TRUE)$/.test(d.value) ? true : /^(false|False|FALSE)$/.test(d.value) ? false : null);
   const said: (Declared & { certain: boolean })[] = []; // highest rank first
-  const doubts: string[] = [];
   for (const set of [...certain.slice(0, -1), ...maybe, 'main']) {
     const file = manifestOf(set);
     let text: string | null;
     try {
       text = await files.text(file);
     } catch (err) {
-      doubts.push(`${file} could not be read (${whyUnread(files, err)})`);
+      doubts.push(`${file}${maybe.includes(set) ? `, which may be a flavour of ${variant},` : ''} could not be read (${whyUnread(files, err)})`);
       continue;
     }
     if (text === null) continue;

@@ -2,6 +2,7 @@
 // without a build. Every project is the Compose example, or a copy of a fixture app edited by the test: test input.
 import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
 import path from 'node:path';
+import { XMLValidator } from 'fast-xml-parser';
 import { describe, expect, it, vi } from 'vitest';
 import { androidSetupNotes, material3Note } from '../../../src/adapters/android/app-needs.js';
 import { lexGradle } from '../../../src/adapters/android/gradle-script.js';
@@ -101,7 +102,7 @@ describe('android:supportsRtl (issue #170)', () => {
     const root = copyFixture();
     withRtl(root, 'false');
     const text = vi.spyOn(ProjectFiles.prototype, 'text');
-    const list = vi.spyOn(ProjectFiles.prototype, 'list');
+    const list = vi.spyOn(ProjectFiles.prototype, 'entries'); // what every listing goes through
     const said = await rtl(root, { ...OPTIONS, variant });
     const asked = [...text.mock.calls, ...list.mock.calls].map(([rel]) => rel);
     vi.restoreAllMocks();
@@ -433,14 +434,11 @@ describe('a file that cannot be read costs its own note only (review)', () => {
 
   it('a hint that fails in a way nobody foresaw never costs the install its plan', async () => {
     const root = copyFixture();
-    const real = ProjectFiles.prototype.list;
-    let asked = 0; // the install's own scan lists this folder twice first
-    vi.spyOn(ProjectFiles.prototype, 'list').mockImplementation(function (this: ProjectFiles, rel) {
-      if (rel === 'android/app/src' && ++asked === 3) throw new Error('test input: unforeseen');
-      return real.call(this, rel);
+    vi.spyOn(XMLValidator, 'validate').mockImplementation(() => {
+      throw new Error('test input: unforeseen');
     });
     try {
-      const steps = await androidInstallSteps(context(root, {}, androidProjectConfig({ ...OPTIONS, variant: 'freeStagingDebug' })), KIT_DIR);
+      const steps = await androidInstallSteps(context(root), KIT_DIR);
       const next = steps.flatMap((s) => (s.kind === 'set-platform-config' ? (s.next ?? []) : []));
       expect(next).toContainEqual('could not tell whether :app mirrors its layout right to left (android:supportsRtl): test input: unforeseen.');
     } finally {
@@ -466,7 +464,7 @@ describe('a folder reached through a link is never looked into (review)', () => 
 
   it.each([['the module', 'android/app', 'app'], ['the Gradle root', 'android', '']])('%s: one info that names the link, the same whatever the target holds', async (_n, rel, sub) => {
     const said: string[] = [];
-    const list = vi.spyOn(ProjectFiles.prototype, 'list');
+    const list = vi.spyOn(ProjectFiles.prototype, 'entries'); // what every listing goes through
     for (const builds of [[], ['build.gradle.kts'], ['build.gradle', 'build.gradle.kts']]) {
       const root = linked(rel, path.join(outside(builds), sub));
       const n = await notes(root);
@@ -479,10 +477,56 @@ describe('a folder reached through a link is never looked into (review)', () => 
     expect(new Set(said).size).toBe(1);
   });
 
+  // issue #209 case 1: a manifest that ranks above the main one, where izzy-ds does not look or cannot
+  const FLAVOURED = { ...OPTIONS, variant: 'freeStagingDebug' };
+  const REPLACED = debugManifest('android:supportsRtl="true" tools:replace="android:supportsRtl"');
+  it.each(['false', 'true'])('a folder of src that is a link and may be a flavour, over a main "%s": an info that names the link, and it is not followed (issue #209)', async (value) => {
+    const said: string[] = [];
+    for (const text of [REPLACED, debugManifest('android:supportsRtl="false"'), null]) {
+      const target = path.join(outside([]), 'free');
+      mkdirSync(target);
+      if (text !== null) write(target, 'AndroidManifest.xml', text);
+      const root = copyFixture();
+      withRtl(root, value);
+      link(root, 'android/app/src/free', target);
+      const n = await rtl(root, FLAVOURED);
+      expect(n.map((x) => x.status)).toEqual(['info']);
+      said.push(n[0]!.message);
+    }
+    expect(said[0]).toContain('android/app/src/free is a link');
+    expect(said[0]).toContain('which may be a flavour of freeStagingDebug');
+    expect(new Set(said).size).toBe(1);
+  });
+
+  it('a link in src that is no part of the variant\'s name changes nothing', async () => {
+    const root = copyFixture();
+    withRtl(root, 'false');
+    link(root, 'android/app/src/paid', outside([]));
+    expect((await rtl(root, FLAVOURED)).map((n) => n.status)).toEqual(['problem']);
+  });
+
+  it.skipIf(process.getuid?.() === 0).each(['false', 'true'])('a src that can be entered and not listed, over a main "%s": an info that says so (issue #209)', async (value) => {
+    const root = copyFixture();
+    withRtl(root, value);
+    write(root, 'android/app/src/free/AndroidManifest.xml', REPLACED);
+    const src = path.join(root, 'android/app/src');
+    chmodSync(src, 0o300);
+    try {
+      const said = await rtl(root, FLAVOURED);
+      expect(said.map((n) => n.status)).toEqual(['info']);
+      expect(said[0]!.message).toContain('the folders of android/app/src could not be listed (EACCES), and one of them may be a flavour of freeStagingDebug');
+      expect(said[0]!.message.includes('write `android:supportsRtl="true"`')).toBe(value === 'false'); // where main says it, there is nothing to write
+      // a variant of one flavour or none needs no listing: every folder it has is known by its name
+      expect((await rtl(root)).map((n) => n.status)).toEqual(value === 'false' ? ['problem'] : []);
+    } finally {
+      chmodSync(src, 0o700); // so that the temp folder can be removed
+    }
+  });
+
   it("the module's src, for a variant of several flavours: its folders are not listed", async () => {
     const target = path.join(outside([]), 'app/src');
     write(target, 'free/AndroidManifest.xml', debugManifest('android:supportsRtl="false"'));
-    const list = vi.spyOn(ProjectFiles.prototype, 'list');
+    const list = vi.spyOn(ProjectFiles.prototype, 'entries'); // what every listing goes through
     const said = await rtl(linked('android/app/src', target), { ...OPTIONS, variant: 'freeStagingDebug' });
     expect(list).not.toHaveBeenCalled();
     list.mockRestore();
