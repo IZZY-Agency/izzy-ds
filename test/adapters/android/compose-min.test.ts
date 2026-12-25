@@ -388,6 +388,12 @@ it.each([
   expect(said[0]).toMatch(/^could not tell .*only an artifact/);
 });
 
+// review 2: a call of that name on another receiver, or inside another call's arguments, asks for no artifact
+it.each(['because(notes.artifact("ui"))', 'because(artifact("ui"))', 'notes.artifact { }'])('{ %s } beside a version is no artifact request: the line to change is said', async (inside) => {
+  const said = await saidFor(lines(`implementation(platform(${O}))`, `androidTestImplementation(platform(${O}))`, `implementation("androidx.compose.ui:ui:1.11.0") { ${inside} }; println("x")`));
+  expect(said.join('\n')).not.toContain('only an artifact');
+});
+
 it('a declaration in a form izzy-ds does not read leaves no line to change', async () => {
   const said = await saidFor(lines(`implementation(platform(${O}))`, `androidTestImplementation(platform(${O}))`, 'implementation(group = "androidx.compose.ui", name = "ui", version = "1.11.0")'));
   expect(said[0]).toMatch(/^could not tell /);
