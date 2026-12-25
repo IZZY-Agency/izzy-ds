@@ -4,11 +4,16 @@
 // Every process a build starts carries the environment variable IZZY_DS_BUILD_MARK=<a fresh id> from its start (the
 // client gets it from runProcess's env, and each JVM it forks inherits it), so the clean-up finds them all by it, even
 // before a task has run. The clean-up runs in afterEach, which vitest runs when a test times out too.
+//
+// No time in this file stands for how long Gradle takes to get somewhere (issue #205). A deadline falls when the build
+// has reached what the test is about. HANG_MS only ends a build that never gets there; the *_GONE_WITHIN_MS bounds are
+// what gradle.ts promises.
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { runProcess } from '../../../src/adapters/android/exec.js';
 import { gradleLaunch } from '../../../src/adapters/android/gradle.js';
 import { locateJava, probeJava } from '../../../src/adapters/android/java.js';
@@ -20,6 +25,8 @@ const MARK = 'IZZY_DS_BUILD_MARK';
 // The contract in src/adapters/android/gradle.ts: every process of the build is gone within this after its end.
 const GONE_WITHIN_MS = 2_000;
 const POLL_MS = 50;
+// A guard against a hang, not a measure of speed: no build here is meant to take this long on any machine.
+const HANG_MS = 300_000;
 
 /** The JDK 21 to run a real build with, or why there is none to. */
 async function jdk21(): Promise<{ home: string } | { skip: string }> {
@@ -71,18 +78,46 @@ interface Lifetime {
 }
 
 /**
- * Runs `tasks` in `dir` through gradleLaunch with a fresh mark, watching every marked process, until the run ends and
- * every marked process is gone (or `waitMs` after the end). Returns the lifetimes and how long after the end the last
- * one was seen.
+ * runProcess with its deadline in the caller's hand. `deadline()` runs, at once, what runProcess's own timer would run
+ * at `timeoutMs`: the timer is found by that delay among those runProcess sets as it starts (it does so before it
+ * returns). Nobody calling it, the deadline falls at `timeoutMs` as ever.
  */
-async function watchBuild(dir: string, tasks: string[], timeoutMs: number, waitMs: number) {
+function startProcess(command: string, args: string[], opts: { cwd: string; timeoutMs: number; env: NodeJS.ProcessEnv }) {
+  const timers = vi.spyOn(globalThis, 'setTimeout');
+  try {
+    const run = runProcess(command, args, opts);
+    const own = timers.mock.calls.filter(([, ms]) => ms === opts.timeoutMs);
+    if (own.length !== 1) throw new Error(`runProcess set ${own.length} timers of ${opts.timeoutMs} ms, not its one deadline`);
+    return { run, deadline: own[0]![0] as () => void };
+  } finally {
+    timers.mockRestore();
+  }
+}
+
+interface Watch {
+  /** The deadline falls as soon as this is true; without it the build runs to its end. */
+  deadlineWhen?: () => boolean;
+  /** How long after the build's end its processes are watched. */
+  waitMs: number;
+  env?: NodeJS.ProcessEnv;
+}
+
+/**
+ * Runs `tasks` in `dir` through gradleLaunch with a fresh mark, watching every marked process, until the run ends and
+ * every marked process is gone (or `waitMs` after the end). Returns whether the deadline was the one asked for, the
+ * lifetimes and how long after the end the last process was seen.
+ */
+async function watchBuild(dir: string, tasks: string[], { deadlineWhen, waitMs, env: extra }: Watch) {
   const mark = randomUUID();
   marks.push(mark);
   const gradle = await gradleLaunch(dir);
   if (!gradle.ok) throw new Error(gradle.problem);
-  const env = { ...process.env, JAVA_HOME: (jdk as { home: string }).home, [MARK]: mark };
+  const env = { ...process.env, ...extra, JAVA_HOME: (jdk as { home: string }).home, [MARK]: mark };
   const seen = new Map<number, Lifetime>();
   const start = Date.now();
+  let ended = false;
+  let reached = false;
+  const { run, deadline } = startProcess(gradle.command, [...gradle.args, ...tasks], { cwd: dir, timeoutMs: HANG_MS, env });
   const look = () => {
     const now = Date.now() - start;
     for (const p of marked(mark)) {
@@ -90,9 +125,14 @@ async function watchBuild(dir: string, tasks: string[], timeoutMs: number, waitM
       if (l === undefined) seen.set(p.pid, { kind: p.kind, firstMs: now, lastMs: now });
       else l.lastMs = now;
     }
+    if (!ended && !reached && deadlineWhen?.()) {
+      reached = true;
+      deadline();
+    }
   };
   const watcher = setInterval(look, POLL_MS);
-  const result = await runProcess(gradle.command, [...gradle.args, ...tasks], { cwd: dir, timeoutMs, env });
+  const result = await run;
+  ended = true;
   const endMs = Date.now() - start;
   while (marked(mark).length > 0 && Date.now() - start < endMs + waitMs) {
     look();
@@ -102,7 +142,14 @@ async function watchBuild(dir: string, tasks: string[], timeoutMs: number, waitM
   look();
   const left = marked(mark);
   const lastMs = Math.max(endMs, ...[...seen.values()].map((l) => l.lastMs));
-  return { result, endMs, goneAfterMs: lastMs - endMs, left, lifetimes: [...seen.entries()].map(([pid, l]) => ({ pid, ...l })) };
+  return { result, reached, endMs, goneAfterMs: lastMs - endMs, left, lifetimes: [...seen.entries()].map(([pid, l]) => ({ pid, ...l })) };
+}
+
+/** The build was ended by the deadline the test asked for, not by the guard against a hang and not by itself. */
+function expectEndedAtDeadline(w: Awaited<ReturnType<typeof watchBuild>>, what: string) {
+  const how = w.result.timedOut ? `was still on its way after ${w.endMs} ms, the guard against a hang` : `ended by itself after ${w.endMs} ms with code ${w.result.code}`;
+  expect(w.reached, `the build never reached ${what}: it ${how}\n${w.result.stdout}${w.result.stderr}`).toBe(true);
+  expect(w.result.timedOut, w.result.stdout + w.result.stderr).toBe(true);
 }
 
 const report = (what: string, w: Awaited<ReturnType<typeof watchBuild>>) => {
@@ -142,7 +189,6 @@ const CASES = [
     jvmargs: false,
   },
 ];
-const DEADLINE_MS = 30_000; // the build reaches its task after a few seconds; the rest is margin for a loaded machine
 
 /** A scratch Gradle project with the kit's wrapper. */
 function scratchBuild(build: string, jvmargs: boolean): string {
@@ -158,13 +204,12 @@ function scratchBuild(build: string, jvmargs: boolean): string {
 }
 
 describe('a real Gradle build ended at its deadline', () => {
-  it.for(CASES)(`leaves no process of the build alive ${GONE_WITHIN_MS} ms after the deadline: $name`, { timeout: DEADLINE_MS + 60_000 }, async ({ build, jvmargs }, t) => {
+  it.for(CASES)(`leaves no process of the build alive ${GONE_WITHIN_MS} ms after the deadline: $name`, { timeout: HANG_MS + 60_000 }, async ({ build, jvmargs }, t) => {
     if ('skip' in jdk) t.skip(`needs JDK 21: ${jdk.skip}`);
     const dir = scratchBuild(build, jvmargs);
-    const w = await watchBuild(dir, ['hang'], DEADLINE_MS, 15_000);
+    const w = await watchBuild(dir, ['hang'], { deadlineWhen: () => existsSync(path.join(dir, 'task.started')), waitMs: 15_000 });
     report(t.task.name, w);
-    expect(w.result.timedOut, w.result.stdout + w.result.stderr).toBe(true);
-    expect(existsSync(path.join(dir, 'task.started')), `the build had not reached its task: ${w.result.stdout}`).toBe(true);
+    expectEndedAtDeadline(w, 'its task');
     if (jvmargs) expect(w.result.stdout).toContain('single-use Daemon process will be forked');
     expect(w.left).toEqual([]);
     expect(w.goneAfterMs).toBeLessThanOrEqual(GONE_WITHIN_MS);
@@ -174,6 +219,9 @@ describe('a real Gradle build ended at its deadline', () => {
 // The Kotlin compiler (Kotlin 2.4.21's default strategy is a compiler daemon, a process of its own: kotlinlang.org,
 // "Compiler execution strategy"). The kit's own detekt-v1 module (it compiles rules-core) is compiled from scratch in a
 // copy of native/android, once to the end and once ended by the deadline while it compiles.
+//
+// A build uses any Kotlin daemon that fits and whose run file it finds (walkDaemons in Kotlin's ClientUtils.kt), another
+// build's too. So these builds look in a run-files folder of their own, and their daemon is one they started.
 const KOTLIN_TASKS = [':detekt-v1:compileKotlin', '--rerun-tasks', '--no-build-cache'];
 const KOTLIN_GONE_WITHIN_MS = 10_000;
 const KOTLIN_DAEMON = 'Kotlin compiler daemon';
@@ -190,25 +238,60 @@ function expectKotlinBuildGone(what: string, w: Awaited<ReturnType<typeof watchB
   expect(Math.max(0, ...after(false)), `${what}: the Gradle processes`).toBeLessThanOrEqual(GONE_WITHIN_MS);
 }
 
+/**
+ * A Gradle user home of the test's own: no settings, daemons or init scripts of the machine's. The downloads are the
+ * machine's (Gradle locks them between processes), so nothing is fetched twice and CI keeps what is fetched.
+ */
+function ownGradleHome(): string {
+  const machine = process.env.GRADLE_USER_HOME ?? path.join(homedir(), '.gradle');
+  const home = realpathSync(tempDir('izzy-gradle-home-'));
+  mkdirSync(path.join(home, 'caches'));
+  for (const downloads of ['wrapper', 'caches/modules-2']) {
+    mkdirSync(path.join(machine, downloads), { recursive: true });
+    symlinkSync(realpathSync(path.join(machine, downloads)), path.join(home, downloads));
+  }
+  return home;
+}
+
+/** Where one build's Kotlin daemon puts its run file and its log (Properties.kt and DaemonParams.kt of Kotlin 2.4.21). */
+function ownKotlinDaemon() {
+  const dir = realpathSync(tempDir('izzy-kotlin-daemon-'));
+  const log = path.join(dir, 'daemon.log');
+  writeFileSync(log, ''); // the daemon takes the path for a file only when there is one
+  mkdirSync(path.join(dir, 'run'));
+  return {
+    args: [`-Dkotlin.daemon.options=runFilesPath=${path.join(dir, 'run')}`, `-Dkotlin.daemon.log.path=${log}`],
+    compiles: () => readFileSync(log, 'utf8').includes('Starting compilation with args'),
+    compiled: () => readFileSync(log, 'utf8').includes('Done with result'),
+    log: () => readFileSync(log, 'utf8'),
+  };
+}
+
 describe('a real Kotlin compile', () => {
-  it('leaves no process of the build alive after it ends, completed or at its deadline', { timeout: 900_000 }, async (t) => {
+  it('leaves no process of the build alive after it ends, completed or at its deadline', { timeout: 2 * HANG_MS + 120_000 }, async (t) => {
     if ('skip' in jdk) t.skip(`needs JDK 21: ${jdk.skip}`);
     const dir = realpathSync(tempDir('izzy-gradle-kotlin-'));
     cpSync(KIT, dir, { recursive: true, filter: (src) => !/[/\\](build|\.gradle)$/.test(src) });
+    const env = { GRADLE_USER_HOME: ownGradleHome() };
 
-    const done = await watchBuild(dir, KOTLIN_TASKS, 600_000, 30_000);
+    const first = ownKotlinDaemon();
+    const done = await watchBuild(dir, [...KOTLIN_TASKS, ...first.args], { waitMs: 30_000, env });
     report('completed', done);
-    expect(done.result.code, done.result.stdout + done.result.stderr).toBe(0);
+    expect(done.result.code, `${done.result.timedOut ? `not done after ${HANG_MS} ms\n` : ''}${done.result.stdout}${done.result.stderr}`).toBe(0);
+    expect(first.compiled(), `the daemon's log tells of no compile that ended:\n${first.log()}`).toBe(true);
     expectKotlinBuildGone('completed', done);
 
-    // The deadline falls while the compiler works: halfway between the completed run's first sight of the daemon and its
-    // end. The two builds don't keep the same time: in 18 CI runs (2026-12-23 and 24) this one's daemon came between 3.3 s
-    // before and 1.0 s after the other's, and in run 51513153413 it hadn't come 1 s after, where the deadline then was.
-    // Halfway leaves at least 6.7 s on either side in all of them.
-    const deadline = Math.round((done.lifetimes.find((l) => l.kind === KOTLIN_DAEMON)!.firstMs + done.endMs) / 2);
-    const ended = await watchBuild(dir, KOTLIN_TASKS, deadline, 30_000);
-    report(`ended at ${deadline} ms`, ended);
-    expect(ended.result.timedOut).toBe(true);
-    expectKotlinBuildGone(`ended at ${deadline} ms`, ended);
+    const second = ownKotlinDaemon();
+    let compiledAtDeadline = false;
+    const deadlineWhen = () => {
+      if (!second.compiles()) return false;
+      compiledAtDeadline = second.compiled();
+      return true;
+    };
+    const ended = await watchBuild(dir, [...KOTLIN_TASKS, ...second.args], { deadlineWhen, waitMs: 30_000, env });
+    report('ended while it compiled', ended);
+    expectEndedAtDeadline(ended, 'its Kotlin compile');
+    expect(compiledAtDeadline, 'the compile was over before the deadline').toBe(false);
+    expectKotlinBuildGone('ended while it compiled', ended);
   });
 });
