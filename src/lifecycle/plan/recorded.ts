@@ -6,7 +6,7 @@ import { UnsafePathError } from '../../core/safe-fs.js';
 import { walkRealPath, type RealPath } from '../../check/real-path.js';
 import type { KitManifest } from './manifest.js';
 import { MANIFEST_PATH } from './manifest.js';
-import { KIT_THROUGH_LINK_WHY, kitPathTrusted } from './ownership.js';
+import { KIT_THROUGH_LINK_WHY, kitPathTrusted, realRepoPath } from './ownership.js';
 import type { ApplyStep, Plan } from './types.js';
 
 export type RecordStep = Extract<ApplyStep, { kind: 'record' }>;
@@ -38,8 +38,13 @@ export async function spelledOnDisk(root: string, p: string): Promise<string | n
   return w !== null && w.kind === 'refused' && w.problem === 'spelling' ? w.at : null;
 }
 
-/** Why the file at `p` can't be recorded as the kit's now, or null: a regular file at its exact name, no link leading elsewhere. */
-export async function unrecordable(root: string, p: string): Promise<string | null> {
+/**
+ * Why `step`'s file can't be recorded as the kit's now, or null: a regular file at its exact name, through no link but an
+ * agent folder's, in the very place the plan found it. A link that leads to another copy of the same bytes passes every
+ * other check, and equal bytes are all that says the file is the kit's, so the place is part of the plan.
+ */
+export async function unrecordable(root: string, step: Pick<RecordStep, 'path' | 'real'>): Promise<string | null> {
+  const p = step.path;
   const w = await walk(root, p);
   if (w === null) return 'leads out of the repository now';
   if (w.kind === 'missing') return 'is missing now';
@@ -47,7 +52,9 @@ export async function unrecordable(root: string, p: string): Promise<string | nu
     if (w.problem === 'spelling') return `is spelled ${w.at} on disk now`;
     return w.problem === 'symlink' ? 'is a link now, not the file izzy-ds wrote' : 'is not a regular file now';
   }
-  return (await kitPathTrusted(root, p)) ? null : `is not the kit's file now: ${KIT_THROUGH_LINK_WHY}`;
+  if (!(await kitPathTrusted(root, p))) return `is not the kit's file now: ${KIT_THROUGH_LINK_WHY}`;
+  const real = await realRepoPath(root, p);
+  return real === step.real ? null : `leads to ${real} now, and the plan was made for ${step.real}`;
 }
 
 const same = (a: Entry | undefined, b: Entry) => a !== undefined && a.digest === b.digest && a.source === b.source;

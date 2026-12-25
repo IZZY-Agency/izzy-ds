@@ -708,7 +708,7 @@ describe('kit', () => {
     await writeRepoFile(r.root, 'specs/_templates/component.md', `${contents}edited (test input)\n`);
     await writeRepoFile(r.root, '.izzy-ds/journal.json', JSON.stringify({ version: 1, entries: [], pending: { id: `sha256:${'c'.repeat(64)}`, startedAt: '2026-12-05T10:00:00.000Z', done: [], backups: {} } }));
     expect(problems(await doctor(r, clean(r.config)), 'kit').map((i) => i.message)).toEqual([
-      `specs/_templates/component.md modified locally; run ${STORED_CLI} update: it records a file that holds what izzy-ds writes now, and names any other as a conflict`,
+      `specs/_templates/component.md modified locally; run ${STORED_CLI} update: it shows whether izzy-ds can take the file as its own again; one that update leaves as it is needs a look by hand`,
       `an interrupted apply (sha256:${'c'.repeat(64)}) is pending; run ${STORED_CLI} apply --rollback`,
     ]);
   });
@@ -1364,6 +1364,19 @@ describe("review 1: update is advised only where update's own version check lets
       expect(m).not.toContain(`${STORED_CLI} update`);
       expect(m).toMatch(/update needs izzy-ds 9\.9\.8 or newer; install it in this project first$/);
     }
+  });
+
+  it("a modified kit file is named without advice to run update where update can't run: a newer kit, or no config", async () => {
+    const file = 'specs/_templates/component.md';
+    const files = { [file]: { digest: `sha256:${'a'.repeat(64)}`, source: null } }; // test input: not the file's digest
+    const kit = async (r: Awaited<ReturnType<typeof setUp>>) => {
+      await writeRepoFile(r.root, file, 'edited (test input)\n');
+      return problems(await doctor(r, clean(r.config)), 'kit').map((i) => i.message);
+    };
+    expect(await kit(await setUp({ manifest: { version: 1, kit: '9.9.8', files, blocks: {} } }))).toEqual([`${file} modified locally`]);
+    const bare = await setUp({ manifest: { version: 1, kit: KIT, files, blocks: {} } });
+    fs.rmSync(path.join(bare.root, '.izzy-ds/config.json'));
+    expect(await kit(bare)).toEqual([`${file} modified locally`]);
   });
 
   it('with no manifest or an invalid one, the advice says what update needs first', async () => {

@@ -26,7 +26,7 @@ import { isMissing, pathExists, readTextOptional } from './errno.js';
 import { listHomeTagCommits, type GitRunner } from './home/git.js';
 import { checkImpeccableRecord, IMPECCABLE_RELEASES, impeccableInstall } from './impeccable.js';
 import { cliCommand, kitVersion } from './package.js';
-import { kitVersionVerdict } from './update.js';
+import { kitVersionVerdict } from './kit-version.js';
 import { findBlock } from './plan/blocks.js';
 import { journalRefusal, pendingRefusal } from './plan/apply.js';
 import { JOURNAL_PATH } from './plan/paths.js';
@@ -319,10 +319,11 @@ interface UpdateAdvice {
   runs: boolean; // whether `text` is `run <cli> update`
   text: string;
 }
-function updateAdvice(manifest: KitManifest | null, manifestProblem: string | null, running: string, cli: string): UpdateAdvice {
+function updateAdvice(manifest: KitManifest | null, manifestProblem: string | null, configRead: boolean, running: string, cli: string): UpdateAdvice {
   const not = (text: string): UpdateAdvice => ({ runs: false, text });
   if (manifestProblem !== null) return not(`update can't run until ${MANIFEST_PATH} can be read`);
   if (manifest === null) return not(`izzy-ds hasn't set up this repo, so update can't run; run ${cli} init`);
+  if (!configRead) return not(`update can't run until ${CONFIG_PATH} can be read`);
   const verdict = kitVersionVerdict(manifest.kit, running);
   if (verdict.kind === 'same' || verdict.kind === 'older') return { runs: true, text: `run ${cli} update` };
   if (verdict.kind === 'newer') return not(`update needs izzy-ds ${manifest.kit} or newer; install it in this project first`);
@@ -573,9 +574,10 @@ async function kitArea(root: string, manifest: KitManifest | null, manifestProbl
         }
         const { bytes, tooLarge } = await readBytesStable(root, p, KIT_FILE_MAX);
         // issue #207: a file that holds what izzy-ds writes now reads the same as an edited one here, since doctor renders no
-        // kit file; update tells them apart, so it is named wherever it can run
+        // kit file; update tells them apart, so it is named wherever it can run. It records or replaces the file, reports a
+        // conflict, or, for one this version no longer produces, leaves it with a note
         if (tooLarge || sha256(bytes) !== entry.digest) {
-          out.push(item('kit', 'problem', `${p} modified locally${update.runs ? `; ${update.text}: it records a file that holds what izzy-ds writes now, and names any other as a conflict` : ''}`));
+          out.push(item('kit', 'problem', `${p} modified locally${update.runs ? `; ${update.text}: it shows whether izzy-ds can take the file as its own again; one that update leaves as it is needs a look by hand` : ''}`));
         }
       } catch (e) {
         out.push(item('kit', 'problem', isMissing(e) ? `${p} is missing (izzy-ds set it up)` : `${p} can't be read: ${messageOf(e)}`));
@@ -699,7 +701,7 @@ export async function diagnose(root: string, opts: DoctorOptions, deps: DoctorDe
     await guard('tokens', () => tokensArea(root, c, cli));
   }
   if (manifest !== null) await guard('versions', () => versionsArea(root, manifest, cli, packageDir, deps.pkgRoot));
-  const update = updateAdvice(manifest, manifestProblem, kitVersion(deps.pkgRoot), cli);
+  const update = updateAdvice(manifest, manifestProblem, config !== null, kitVersion(deps.pkgRoot), cli);
   let kitHook = true; // unknown until the hooks area says otherwise: trust is then checked
   await guard('hooks', async () => {
     const hooks = await hooksArea(root, manifest, packageDir, update);

@@ -405,7 +405,7 @@ function configAfter(step: ApplyStep, config: string | null): string | null {
 
 // `p` with its directory resolved through symlinks (inside the repo; one pointing outside throws UnsafePathError).
 // The leaf is left as spelled: a symlinked target is finalizePlan's conflict, and writeFileSafe refuses it.
-async function realRepoPath(root: string, p: string): Promise<string> {
+export async function realRepoPath(root: string, p: string): Promise<string> {
   const slash = p.lastIndexOf('/');
   if (slash === -1) return p;
   const realRoot = await resolveInside(root, '.');

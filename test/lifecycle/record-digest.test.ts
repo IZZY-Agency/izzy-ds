@@ -15,12 +15,13 @@ import { renderPlanDiff } from '../../src/lifecycle/plan/diff.js';
 import { finalizePlan } from '../../src/lifecycle/plan/finalize.js';
 import { JOURNAL_PATH, loadJournal } from '../../src/lifecycle/plan/journal.js';
 import { MANIFEST_PATH, loadManifest, saveManifest } from '../../src/lifecycle/plan/manifest.js';
+import { assertPlanAllowed } from '../../src/lifecycle/plan/ownership.js';
 import { planDigest, planShapeProblem, writePlan } from '../../src/lifecycle/plan/plan-file.js';
 import type { ApplyStep, Plan } from '../../src/lifecycle/plan/types.js';
 import { oneName } from '../helpers/mac-only.js';
 import { tempDir } from '../helpers/temp.js';
 import { writeRepoFile } from '../support/repo.js';
-import { applyOpts, draft, dropFixture, fakeRunner, makeFixture, planned, releaseStops, selfReadsAsDead, stopAt, type Fixture } from './helpers/apply-fixture.js';
+import { TODAY, applyOpts, draft, dropFixture, fakeRunner, makeFixture, planned, releaseStops, selfReadsAsDead, stopAt, type Fixture } from './helpers/apply-fixture.js';
 
 const WORKFLOW = '.github/workflows/izzy-ds-web.yml';
 const SKILL = '.claude/skills/izzy-ds/SKILL.md';
@@ -47,12 +48,13 @@ afterEach(async () => {
 const at = (rel: string) => path.join(f.root, ...rel.split('/'));
 const text = (rel: string) => readFileSync(at(rel), 'utf8');
 const create = (p: string = WORKFLOW, contents: string = now): ApplyStep => ({ kind: 'create', path: p, contents, owner: 'kit', source: SOURCE });
-const record = (p: string = WORKFLOW, contents: string = now, was: string = before) => ({
+const record = (p: string = WORKFLOW, contents: string = now, was: string = before, real: string = p) => ({
   kind: 'record',
   path: p,
   digest: sha256(contents),
   source: SOURCE,
   was: { digest: sha256(was), source: null },
+  real, // where the path leads: itself, when no agent folder's link is on it
 });
 const plan = (...steps: ApplyStep[]) => planned(f, draft('update', steps, { packageManager: 'npm' }));
 const install: ApplyStep = { kind: 'run', command: ['npm', 'install'], description: 'install' };
@@ -119,16 +121,43 @@ describe('a kit file that already holds the new output, recorded at an older one
   });
 
   // the rule of every run step, which plan.diff states ("don't edit files while it runs"): what changes meanwhile is the command's
-  it('a change of the file while a command runs is never recorded, and is undone as the command\'s', async () => {
-    const p = await plan(create(), install);
-    const { runner } = fakeRunner(async () => (await onDisk(`${now}# a line the command added\n`), 0));
+  // review 1 of #222, finding 3: the plan writes nothing there, so a change made while a command runs is not the apply's
+  it.each([
+    ['fails', 1],
+    ['succeeds', 0],
+  ])("the team's save of the file while a command runs that %s ends the apply, is named, and stays", async (_name, code) => {
+    const other = '.agents/skills/izzy-ds/SKILL.md';
+    await onDisk('skill 1\n', other);
+    await recorded('skill 1\n', other);
+    const p = await plan(create(), create(other, 'skill 2\n'), install);
+    expect(p.steps.map((s) => s.kind)).toEqual(['record', 'create', 'run']);
+    const edited = `${now}# a line of the team's\n`;
+    const { runner } = fakeRunner(async () => (await onDisk(edited), code));
     const err = await caught(applyPlan(f.root, applyOpts(f, p, { runner })));
     expect(err).toBeInstanceOf(ApplyError);
     expect((err as ApplyError).message).toContain(`${WORKFLOW} changed while izzy-ds was applying the plan`);
-    expect((err as ApplyError).restored).toEqual([WORKFLOW]);
-    expect(text(WORKFLOW)).toBe(now);
+    if (code !== 0) expect((err as ApplyError).message).toContain('npm install exited with code 1');
+    expect((err as ApplyError).message).toContain('izzy-ds left it as it is');
+    expect((err as ApplyError).restored).toEqual([other]); // what the plan wrote, and nothing else
+    expect(text(WORKFLOW)).toBe(edited);
+    expect(text(other)).toBe('skill 1\n');
     expect((await entry())?.digest).toBe(sha256(before));
     expect((await loadJournal(f.root)).pending).toBeNull();
+  });
+
+  // finding 4: the install may change its own lockfile, never another file of that name
+  it("a recorded file named as a lockfile is not the install's to change", async () => {
+    const nested = '.izzy-ds/android/yarn.lock';
+    await onDisk('lock 2\n', nested);
+    await recorded('lock 1\n', nested);
+    const p = await plan(create(nested, 'lock 2\n'), install);
+    expect(p.steps.map((s) => s.kind)).toEqual(['record', 'run']);
+    const { runner } = fakeRunner(async () => (await onDisk('lock 3\n', nested), 0));
+    const err = await caught(applyPlan(f.root, applyOpts(f, p, { runner })));
+    expect(err).toBeInstanceOf(ApplyError);
+    expect((err as ApplyError).message).toContain(`${nested} changed while izzy-ds was applying the plan`);
+    expect(text(nested)).toBe('lock 3\n');
+    expect((await entry(nested))?.digest).toBe(sha256('lock 1\n'));
   });
 
   it("the team's edit of it after the apply was killed is never recorded over, and --rollback leaves it", async () => {
@@ -206,7 +235,21 @@ describe('only finalizePlan makes a record step', () => {
     expect(problem({ digest: 'sha256:12' })).toMatch(/^steps\.0\.digest: /);
     expect(problem({ was: { digest: sha256('x') } })).toMatch(/^steps\.0\.was\.source: /);
     expect(problem({ was: undefined })).toMatch(/^steps\.0\.was: /);
+    expect(problem({ real: undefined })).toMatch(/^steps\.0\.real: /);
     expect(problem({ contents: 'x' })).toMatch(/^steps\.0: /);
+  });
+
+  it("a plan file whose step digest isn't the one its base holds is refused, and nothing is recorded", async () => {
+    await onDisk(now);
+    await recorded(before);
+    const { digest: _digest, ...body } = await plan(create());
+    const wrong = { ...body, steps: [{ ...record(), digest: sha256('a third text (test input)') }] as ApplyStep[] };
+    const forged = { ...wrong, digest: planDigest(wrong) } as Plan;
+    await recordPlan(f.root, forged, f.env);
+    await writePlan(f.root, forged);
+    expect(await caught(applyPlan(f.root, applyOpts(f, forged)))).toMatchObject({ name: 'PlanError', code: 'invalid', message: expect.stringContaining(WORKFLOW) });
+    expect((await entry())?.digest).toBe(sha256(before));
+    expect((await loadJournal(f.root)).pending).toBeNull();
   });
 
   it('remove, sync and migrate may not record', async () => {
@@ -235,6 +278,13 @@ describe("finding 1: the manifest's entry is part of the plan", () => {
     expect(await caught(applyPlan(f.root, applyOpts(f, p)))).toMatchObject({ name: 'PlanError', code: 'stale', message: expect.stringContaining(MANIFEST_PATH) });
     expect(text(MANIFEST_PATH)).toBe(manifest);
     expect((await loadJournal(f.root)).pending).toBeNull();
+  });
+
+  it('a plan whose entry changed before it is published is stale, and no plan file is written', async () => {
+    rmSync(at('.izzy-ds/plan.json'));
+    await setEntry(null);
+    expect(await caught(writePlan(f.root, p, f.env))).toMatchObject({ name: 'PlanError', code: 'stale', message: expect.stringContaining(`${MANIFEST_PATH} changed while it was planned`) });
+    expect(existsSync(at('.izzy-ds/plan.json'))).toBe(false);
   });
 
   it('an entry that changes while the apply runs fails it, and is left as it was changed or put back, never recorded over', async () => {
@@ -307,9 +357,93 @@ describe.skipIf(process.platform === 'win32')('finding 2: the target is checked 
     await onDisk('skill 2\n', SKILL);
     await recorded('skill 1\n', SKILL);
     const p = await plan(create(SKILL, 'skill 2\n'));
-    expect(p.steps).toEqual([record(SKILL, 'skill 2\n', 'skill 1\n')]);
+    expect(p.steps).toEqual([record(SKILL, 'skill 2\n', 'skill 1\n', '.agents/skills/izzy-ds/SKILL.md')]);
     expect((await applyPlan(f.root, applyOpts(f, p))).status).toBe('applied');
     expect((await entry(SKILL))?.digest).toBe(sha256('skill 2\n'));
+  });
+
+  it("the ownership rule alone refuses a record step whose folder is a link", async () => {
+    // the link leads to another place of the kit's own, so no other rule of the walk refuses it first
+    const nested = '.izzy-ds/android/izzy-ds-web.yml';
+    await onDisk(now, nested);
+    await recorded(before, nested);
+    const p = await plan(create(nested));
+    expect(p.steps).toEqual([record(nested)]);
+    linkTo('.izzy-ds/android', '.github/workflows');
+    expect(await caught(assertPlanAllowed(f.root, 'update', p.steps, await loadJournal(f.root)))).toMatchObject({ name: 'OwnershipError', rule: 'kit-through-link' });
+  });
+
+  // review 1 of #222, finding 2: equal bytes are a record's only evidence, so the place it was planned for is part of the plan
+  describe('an agent folder link that leads to another copy of the same bytes', () => {
+    const copy = (x: string) => `tools/claude-${x}/skills/izzy-ds/SKILL.md`;
+    const redirect = () => {
+      rmSync(at('.claude'));
+      symlinkSync('tools/claude-b', at('.claude'));
+    };
+    let undo = () => {};
+    beforeEach(async () => {
+      undo = selfReadsAsDead();
+      for (const x of ['a', 'b']) await onDisk('skill 2\n', copy(x));
+      symlinkSync('tools/claude-a', at('.claude'));
+      await recorded('skill 1\n', SKILL);
+    });
+    afterEach(() => undo());
+    const settled = async (err: unknown) => {
+      expect((err as Error).message).toContain(copy('a'));
+      expect((err as Error).message).toContain(copy('b'));
+      expect((await entry(SKILL))?.digest).toBe(sha256('skill 1\n'));
+      expect((await loadJournal(f.root)).pending).toBeNull();
+      expect((await loadJournal(f.root)).entries).toEqual([]);
+      for (const x of ['a', 'b']) expect(text(copy(x))).toBe('skill 2\n');
+    };
+
+    it('before the apply: stale, naming both places', async () => {
+      const p = await plan(create(SKILL, 'skill 2\n'));
+      expect(p.steps).toEqual([record(SKILL, 'skill 2\n', 'skill 1\n', copy('a'))]);
+      redirect();
+      const err = await caught(applyPlan(f.root, applyOpts(f, p)));
+      expect(err).toMatchObject({ name: 'PlanError', code: 'stale' });
+      await settled(err);
+    });
+
+    it('while a command of the apply runs', async () => {
+      const p = await plan(create(SKILL, 'skill 2\n'), install);
+      let saved = false; // `today` is asked for the journal entry, after the manifest is saved
+      const today = () => ((saved = true), TODAY);
+      const err = await caught(applyPlan(f.root, applyOpts(f, p, { today, runner: fakeRunner(async () => (redirect(), 0)).runner })));
+      expect(err).toBeInstanceOf(ApplyError);
+      expect(saved).toBe(false);
+      await settled(err);
+    });
+
+    it('between the saved manifest and the journal: the manifest goes back', async () => {
+      const p = await plan(create(SKILL, 'skill 2\n'));
+      let saved: string | undefined;
+      // `today` is asked for the journal entry, after the manifest is saved
+      const today = () => {
+        saved = (JSON.parse(text(MANIFEST_PATH)) as { files: Record<string, { digest: string }> }).files[SKILL]?.digest;
+        redirect();
+        return TODAY;
+      };
+      const err = await caught(applyPlan(f.root, applyOpts(f, p, { today })));
+      expect(saved).toBe(sha256('skill 2\n'));
+      expect(err).toBeInstanceOf(ApplyError);
+      await settled(err);
+    });
+
+    it.each([MANIFEST_PATH, JOURNAL_PATH])('while the apply is stopped right before it writes %s, then resumed', async (rel) => {
+      const p = await plan(create(SKILL, 'skill 2\n'));
+      const temp = tempNameFor(p.digest, 'file', rel);
+      const scope = [f.root, realpathSync.native(f.root), f.home, realpathSync.native(f.home)];
+      const recordedNow = () => text(MANIFEST_PATH).includes(sha256('skill 2\n'));
+      const stop = await stopAt(scope, { n: 1, after: false }, () => applyPlan(f.root, applyOpts(f, p)), (op, a) => op === 'open' && (a[0] ?? '').endsWith(temp) && (rel === MANIFEST_PATH || recordedNow()));
+      expect(stop.stopped).toBe(true);
+      expect(recordedNow()).toBe(rel === JOURNAL_PATH);
+      redirect();
+      const err = await caught(applyPlan(f.root, applyOpts(f, p)));
+      expect(err).toBeInstanceOf(ApplyError);
+      await settled(err);
+    });
   });
 });
 

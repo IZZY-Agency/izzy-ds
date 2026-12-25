@@ -87,6 +87,7 @@ const step = z.discriminatedUnion('kind', [
     digest: sha256Digest,
     source: repoPath.nullable(),
     was: z.strictObject({ digest: sha256Digest, source: repoPath.nullable() }),
+    real: z.string().min(1), // only ever compared with where the path leads (recorded.ts), never opened
   }),
 ]);
 

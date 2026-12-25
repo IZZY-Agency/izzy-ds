@@ -17,7 +17,7 @@ import { assertMayPlan } from './apply.js';
 import { BlockError, asFound, blockDigest, findBlock, upsertBlock } from './blocks.js';
 import { loadJournal, type Journal } from './journal.js';
 import { blockKey, loadManifest } from './manifest.js';
-import { KIT_THROUGH_LINK_WHY, assertAllowed, assertPlanAllowed, isIzzyOnlyHookHost, isProtectedKitBlock, isRegeneratedKitBlock, kitPathTrusted, loadOwnership, protectedKindVia, readAgentLinks, type Ownership } from './ownership.js';
+import { KIT_THROUGH_LINK_WHY, assertAllowed, assertPlanAllowed, isIzzyOnlyHookHost, isProtectedKitBlock, isRegeneratedKitBlock, kitPathTrusted, loadOwnership, protectedKindVia, readAgentLinks, realRepoPath, type Ownership } from './ownership.js';
 import { directoryInTheWay, isDirectoryRead, isProjectEditPath, stepPath } from './paths.js';
 import { planBodySchema, planDigest, planShapeProblem, storedPlan } from './plan-file.js';
 import { PlatformPatchError, mergePlatformPatch } from './platform-patch.js';
@@ -29,6 +29,7 @@ import { CODEOWNERS_CANDIDATES, CODEOWNERS_MAX_BYTES } from '../codeowners.js';
 import { fold } from '../../check/files.js';
 import { printedWord } from '../shell.js';
 import { isMissing } from '../errno.js';
+import { kitVersionVerdict } from '../kit-version.js';
 
 interface DiskFile {
   text: string;
@@ -48,8 +49,24 @@ const staleBlock = (version: string, cli: string) =>
 
 // remove's conflict for a kit file that isn't at its recorded digest (issue #207), in staleBlock's form: update records one
 // that holds what the kit writes now, and remove can then delete it
-const modifiedKitFile = (cli: string) =>
-  `modified since izzy-ds wrote it; run ${cli} update first (it records a file that holds what izzy-ds writes now), then ${cli} remove — or delete the file by hand`;
+// `stopped`: why update can't run here (updateStopped), or null; then the way is by hand alone
+const modifiedKitFile = (cli: string, stopped: string | null) =>
+  stopped === null
+    ? `modified since izzy-ds wrote it; run ${cli} update and apply its plan (it records a file that holds what izzy-ds writes now), then ${cli} remove again — or delete the file by hand`
+    : `modified since izzy-ds wrote it, and update can't run here (${stopped}): look at the file, and delete it by hand or restore what izzy-ds wrote, then run ${cli} remove again`;
+
+// Why update would refuse to plan in this repo, or null: its config is missing (finalizePlan refused an unreadable one
+// already), or the manifest is from an izzy-ds that update never moves back from
+async function updateStopped(root: string, version: string): Promise<string | null> {
+  try {
+    await readTextSafe(root, CONFIG_PATH);
+  } catch (e) {
+    if (isMissing(e)) return `there is no ${CONFIG_PATH}`;
+    throw e;
+  }
+  const verdict = kitVersionVerdict((await loadManifest(root)).kit, version);
+  return verdict.kind === 'newer' || verdict.kind === 'invalid' ? verdict.why : null;
+}
 
 function sameJson(a: string, b: string): boolean {
   try {
@@ -327,7 +344,7 @@ async function buildPlan(
           }
           if (skipped(step)) break;
           // not in keptDraft: it installs nothing, so no hook is listed for it
-          kept.push({ kind: 'record', path: step.path, digest, source: step.source ?? null, was: { ...recorded } });
+          kept.push({ kind: 'record', path: step.path, digest, source: step.source ?? null, was: { ...recorded }, real: await realRepoPath(root, step.path) });
           virtual.set(step.path, step.contents);
           recordNotes.push(recordNote(step.path));
           break;
@@ -460,7 +477,7 @@ async function buildPlan(
           break;
         }
         if ((await currentDigest(step.path)) !== step.digest) {
-          conflict(step.path, command === 'remove' && cls === 'kit' ? modifiedKitFile(cli) : 'modified since izzy-ds wrote it');
+          conflict(step.path, command === 'remove' && cls === 'kit' ? modifiedKitFile(cli, await updateStopped(root, version)) : 'modified since izzy-ds wrote it');
           break;
         }
         // a project file izzy-ds created and nobody has written to since: only whitespace, or for a hook host only

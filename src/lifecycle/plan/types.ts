@@ -22,8 +22,9 @@ export type ApplyStep =
   | { kind: 'delete'; path: string; digest: string; description: string }
   // Issue #207: a kit file that already holds what izzy-ds would write, recorded at another digest. Made by finalizePlan
   // alone, from a `create`: apply records `digest` (what the file holds) and `source` in the manifest, and writes no byte of
-  // the file. `was`: the manifest's entry the plan was made against; the plan is stale once it is another (recorded.ts)
-  | { kind: 'record'; path: string; digest: string; source: string | null; was: { digest: string; source: string | null } };
+  // the file. `was`: the manifest's entry the plan was made against; `real`: the repo-relative place the path led to then
+  // (another than `path` only below an agent folder's link). The plan is stale once either is another (recorded.ts)
+  | { kind: 'record'; path: string; digest: string; source: string | null; was: { digest: string; source: string | null }; real: string };
 export interface Conflict {
   path: string;
   reason: string;

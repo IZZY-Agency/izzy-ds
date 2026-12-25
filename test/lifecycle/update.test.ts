@@ -161,10 +161,10 @@ describe('a kit file that holds the new text, recorded at another digest: the wh
   it('doctor and remove name update; update says there is something to apply and that no byte of the file changes; then doctor is clean and remove goes through', async () => {
     const r = await inTheState();
     // before: both say how it goes on
-    expect(await kitProblems(r)).toEqual([expect.stringMatching(/^\.claude\/skills\/izzy-ds\/SKILL\.md modified locally; run .* update: it records a file that holds what izzy-ds writes now, and names any other as a conflict$/)]);
+    expect(await kitProblems(r)).toEqual([expect.stringMatching(/^\.claude\/skills\/izzy-ds\/SKILL\.md modified locally; run .* update: it shows whether izzy-ds can take the file as its own again; one that update leaves as it is needs a look by hand$/)]);
     const stopped = await removed(r);
     expect(stopped.code).toBe(1);
-    expect(stopped.out).toMatch(/SKILL\.md: modified since izzy-ds wrote it; run .* update first \(it records a file that holds what izzy-ds writes now\), then .* remove — or delete the file by hand/);
+    expect(stopped.out).toMatch(/SKILL\.md: modified since izzy-ds wrote it; run .* update and apply its plan \(it records a file that holds what izzy-ds writes now\), then .* remove again — or delete the file by hand/);
     // update: a plan with one step, no command to run, and the words
     const io = fakeIO(r.root, r.env);
     expect(await updateCommand({}, io, { adapters: [web()], pkgRoot: r.pkg })).toBe(0);
