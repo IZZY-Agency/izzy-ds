@@ -177,10 +177,23 @@ describe('reportToResults', () => {
       expect(covered(twice, ['contact-link'])).toEqual([true]);
     });
 
+    // review 1 of #219, finding 9: one message spoke of both, and neither said what to do
+    const MOVED = 'the app\'s own tree did not show the element gone once both before and after it was judged. Either it came, went or moved meanwhile: let it stand still in this state; or a web view or the system draws it: then only `elements: all` covers it';
+    const UNREAD = 'the screen\'s tree could not be read when it was judged, so nothing shows that its accessibilityIdentifier is its alone; run the check again';
+    it('a tree that could not be read is told apart from an element the tree does not show, each with what to do', () => {
+      expect(called(own('gone', 0))).toEqual([{ refused: MOVED }]);
+      expect(called({ ...own('gone', 0), treeUnread: true })).toEqual([{ refused: UNREAD }]);
+      // what the tree that was read shows stays said
+      expect(called({ ...own('row', 2), treeUnread: true })).toEqual([{ refused: '2 elements of the screen have its accessibilityIdentifier; give each one of its own' }]);
+      const lost = { ...labelled('Open'), elementNumber: 0, treeUnread: true as const };
+      expect(read([lost]).findings[0]!.render!.unplaced).toBe('the screen\'s tree could not be read when it was judged, so nothing shows which of the elements printed as button:Open it is on; run the check again');
+      expect(read([lost, { ...lost, message: 'another' }]).detail).toBe('2 findings of ios/a11y-contrast are on elements printed as button:Open, and the screen\'s tree could not be read when they were judged, so nothing shows which element each is on; run the check again');
+    });
+
     it('nothing, with the reason, in every other case', () => {
       expect(called(labelled('Open'))).toEqual([NO_ID]);
       expect(called(own('card-link', 3))).toEqual([{ refused: '3 elements of the screen have its accessibilityIdentifier; give each one of its own' }]);
-      expect(called(own('gone', 0))).toEqual([{ refused: 'the screen\'s tree did not show this very element both before and after it was judged: it came, went or moved meanwhile' }]);
+      expect(called(own('gone', 0))).toEqual([{ refused: MOVED }]);
       expect(called(own('izzy-ds.canvas|state=Button/default|scheme=light'))).toEqual([{ refused: 'it is the gallery\'s canvas, the whole screen' }]);
       expect(called(audit('', { identifier: '', identifierCount: 0, lookalikeCount: 0 }))).toEqual([{ refused: 'the runner could not read which element it is' }]);
       expect(called(audit('', { identifier: '', identifierCount: 0, lookalikeCount: 0 }), audit('', { identifier: '', identifierCount: 0, lookalikeCount: 0 }))).toEqual([{ refused: 'the runner could not read which element it is' }]);

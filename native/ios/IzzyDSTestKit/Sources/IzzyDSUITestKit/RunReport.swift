@@ -76,10 +76,13 @@ public struct Issue: Codable, Sendable, Equatable {
     /// (`elementNumber`), so it stays when another one stops failing (#208): 1 for the only or first one. 0 when the element
     /// was not found in the tree, or could not be told from another one. `nil` on a snapshot's issue, which has no element.
     public let elementNumber: Int?
+    /// `true` when the app's tree could not be read before or after the audit call that raised this issue, so the tree that
+    /// is missing shows nothing of the element (`auditIssue`); `nil` otherwise.
+    public let treeUnread: Bool?
 
     public init(
         rule: String, message: String, element: String, identifier: String? = nil, identifierCount: Int? = nil,
-        lookalikeCount: Int? = nil, elementNumber: Int? = nil
+        lookalikeCount: Int? = nil, elementNumber: Int? = nil, treeUnread: Bool? = nil
     ) {
         self.rule = rule
         self.message = message
@@ -88,5 +91,6 @@ public struct Issue: Codable, Sendable, Equatable {
         self.identifierCount = identifierCount
         self.lookalikeCount = lookalikeCount
         self.elementNumber = elementNumber
+        self.treeUnread = treeUnread
     }
 }

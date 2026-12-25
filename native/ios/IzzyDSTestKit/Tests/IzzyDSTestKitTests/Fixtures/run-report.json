@@ -35,6 +35,16 @@
           "lookalikeCount" : 0,
           "message" : "test input: audit message",
           "rule" : "ios/a11y-contrast"
+        },
+        {
+          "element" : "test-input.unread",
+          "elementNumber" : 0,
+          "identifier" : "test-input.unread",
+          "identifierCount" : 0,
+          "lookalikeCount" : 0,
+          "message" : "test input: audit message",
+          "rule" : "ios/a11y-contrast",
+          "treeUnread" : true
         }
       ],
       "launches" : 1,

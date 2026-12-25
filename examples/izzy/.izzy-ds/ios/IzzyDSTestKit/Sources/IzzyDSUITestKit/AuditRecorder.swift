@@ -135,7 +135,8 @@ public func reportsAuditIssue(
 /// identity binding to AX element", Xcode 27.0). So an identifier is this element's alone (`identifierCount` 1) only when
 /// each tree holds this very element once and no other one with its identifier. The count is the larger of the two trees'; it is
 /// 0 when neither has a second one but a tree doesn't show the element itself, which then came, went or moved. An element
-/// without an identifier that is printed as this one is counted apart (`lookalikeCount`), in the same two trees.
+/// without an identifier that is printed as this one is counted apart (`lookalikeCount`), in the same two trees. A tree that
+/// could not be read is empty, as the app's own holds at least the app, and the issue says so (`treeUnread`).
 @MainActor
 func auditIssue(
     _ type: XCUIAccessibilityAuditType, message: String, element: (any XCUIElementSnapshot)?,
@@ -155,7 +156,8 @@ func auditIssue(
         rule: auditRuleName(type), message: message,
         element: element.map { elementName(identifier: identifier, type: $0.elementType, label: $0.label) } ?? "",
         identifier: identifier, identifierCount: count, lookalikeCount: lookalikes,
-        elementNumber: element.flatMap { nodeIndex(of: $0, in: after) }.map { elementNumber(at: $0, in: after) } ?? 0
+        elementNumber: element.flatMap { nodeIndex(of: $0, in: after) }.map { elementNumber(at: $0, in: after) } ?? 0,
+        treeUnread: before.isEmpty || after.isEmpty ? true : nil
     )
 }
 

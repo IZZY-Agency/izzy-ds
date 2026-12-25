@@ -26,6 +26,7 @@ const CANVAS = 'izzy-ds.canvas'; // how the identifier starts that the gallery g
 // The audit types a unit at each size must have judged (Task 7: `largest` pins the size, so dynamic-type is left out).
 const AUDITS = ['contrast', 'element-detection', 'hit-region', 'sufficient-element-description', 'dynamic-type', 'text-clipped', 'trait'];
 const auditsFor = (c: RenderConfig) => (c.textSize === 'largest' ? AUDITS.filter((a) => a !== 'dynamic-type') : AUDITS);
+const UNREAD = "the screen's tree could not be read when"; // before or after the audit call (AuditRecorder.swift)
 const RULE = /^ios\/[a-z0-9-]+$/;
 
 const result = (unit: string, outcome: CheckUnitResult['outcome'], findings: Finding[], detail?: string): CheckUnitResult => ({
@@ -70,8 +71,8 @@ function componentFindings(u: PlannedUnit, issues: Issue[], cli: string): { find
     // of findings that may be on several elements, none has a name for an exception unless each has
     const speaker = all.find((i) => 'refused' in exceptable(i, cli)) ?? first;
     // nor is any placed unless each is: then its number is that one's, which is not known
-    const { elementNumber } = all.find((i) => !i.elementNumber) ?? first;
-    return finding(u, { ...speaker, element: first.element, elementNumber, message: [...new Set(all.map((x) => x.message))].sort().join('; ') }, cli);
+    const { elementNumber, treeUnread } = all.find((i) => !i.elementNumber) ?? first;
+    return finding(u, { ...speaker, element: first.element, elementNumber, treeUnread, message: [...new Set(all.map((x) => x.message))].sort().join('; ') }, cli);
   });
   return problems.length === 0 ? { findings } : { findings, problem: problems.join('; ') };
 }
@@ -85,15 +86,18 @@ const printed = (i: Issue): string => (i.element !== '' && i.elementNumber !== u
  */
 function unplaced(i: Issue, cli: string): string | undefined {
   if (i.element === '' || i.elementNumber) return undefined;
-  return i.elementNumber === undefined
-    ? `this project's copy of the test kit is older than this izzy-ds and does not say which of the elements printed as ${i.element} it is on; run ${cli} update`
+  if (i.elementNumber === undefined) return `this project's copy of the test kit is older than this izzy-ds and does not say which of the elements printed as ${i.element} it is on; run ${cli} update`;
+  return i.treeUnread === true
+    ? `${UNREAD} it was judged, so nothing shows which of the elements printed as ${i.element} it is on; run the check again`
     : `the test kit could not tell which of the elements printed as ${i.element} it is on; give the element an accessibilityIdentifier that no other element of the screen has`;
 }
 
 function sameName(all: Issue[], cli: string): string {
   const why = all.some((i) => i.elementNumber === undefined)
     ? `this project's copy of the test kit is older than this izzy-ds and does not say which element each is on; run ${cli} update`
-    : 'the test kit could not tell which element each is on; give each of those elements an accessibilityIdentifier of its own';
+    : all.some((i) => i.treeUnread === true)
+      ? `${UNREAD} they were judged, so nothing shows which element each is on; run the check again`
+      : 'the test kit could not tell which element each is on; give each of those elements an accessibilityIdentifier of its own';
   return `${all.length} findings of ${all[0]!.rule} are on elements printed as ${all[0]!.element}, and ${why}`;
 }
 
@@ -112,7 +116,8 @@ function exceptable(i: Issue, cli: string): NonNullable<NonNullable<Finding['ren
   if (identifier === '') return { refused: 'it has no accessibilityIdentifier; give it one that no other element of the screen has' };
   if (identifier.trim() === '') return { refused: 'its accessibilityIdentifier is only white space; give it one that no other element of the screen has' };
   if (identifier.startsWith(CANVAS)) return { refused: "it is the gallery's canvas, the whole screen" };
-  if (n === 0) return { refused: "the screen's tree did not show this very element both before and after it was judged: it came, went or moved meanwhile" };
+  if (n === 0 && i.treeUnread === true) return { refused: `${UNREAD} it was judged, so nothing shows that its accessibilityIdentifier is its alone; run the check again` };
+  if (n === 0) return { refused: `the app's own tree did not show the element ${identifier} once both before and after it was judged. Either it came, went or moved meanwhile: let it stand still in this state; or a web view or the system draws it: then only \`elements: all\` covers it` };
   if (n > 1) return { refused: `${n} elements of the screen have its accessibilityIdentifier; give each one of its own` };
   if (lookalikes > 0) return { refused: lookalikeText(identifier, lookalikes) };
   return { name: identifier };

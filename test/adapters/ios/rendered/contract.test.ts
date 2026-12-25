@@ -55,7 +55,8 @@ describe('the run plan and report contract', () => {
 
   it('an audit issue carries its element\'s identifier and how many elements have it; one from an older runner has neither', () => {
     const issues = runReportSchema.parse(JSON.parse(readFileSync(`${FIXTURES}/run-report.json`, 'utf8'))).units[0]!.issues;
-    expect(issues.map((i) => [i.element, i.identifier, i.identifierCount])).toEqual([['ds.control.chip', undefined, undefined], ['button:test input', '', 0], ['test-input.link', 'test-input.link', 1]]);
+    expect(issues.map((i) => [i.element, i.identifier, i.identifierCount])).toEqual([['ds.control.chip', undefined, undefined], ['button:test input', '', 0], ['test-input.link', 'test-input.link', 1], ['test-input.unread', 'test-input.unread', 0]]);
+    expect(issues.map((i) => i.treeUnread)).toEqual([undefined, undefined, undefined, true]);
     const older = { version: 1, units: [{ id: 'x', status: 'ran', audits: [], issues: [{ rule: 'ios/a11y-contrast', message: 'm', element: 'button:x' }], snapshot: 'skipped' }] };
     expect(runReportSchema.parse(older).units[0]!.issues).toEqual(older.units[0]!.issues);
     for (const bad of [{ identifier: 1 }, { identifierCount: -1 }, { identifierCount: 1.5 }]) {
@@ -67,7 +68,7 @@ describe('the run plan and report contract', () => {
   // test input; the allowed ones are what a kit copy can write (auditIssue, targetSizeIssues, fontIssues, the snapshot step)
   it('an issue whose proof fields contradict each other is no report of this version', () => {
     const AUDIT = 'ios/a11y-contrast', SIZE = 'ios/target-size', SNAP = 'ios/snapshot-mismatch';
-    const proof = (identifier?: string, identifierCount?: number, lookalikeCount?: number, elementNumber?: number) => ({ identifier, identifierCount, lookalikeCount, elementNumber });
+    const proof = (identifier?: string, identifierCount?: number, lookalikeCount?: number, elementNumber?: number, treeUnread?: boolean) => ({ identifier, identifierCount, lookalikeCount, elementNumber, treeUnread });
     const parses = (rule: string, element: string, fields: ReturnType<typeof proof>) => runReportSchema.safeParse({
       version: 1, units: [{ id: 'x', status: 'ran', audits: [], issues: [{ rule, message: 'm', element, ...Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== undefined)) }], snapshot: 'skipped' }],
     });
@@ -82,6 +83,9 @@ describe('the run plan and report contract', () => {
       ['an element without an identifier', AUDIT, 'button:Open', proof('', 0, 0, 2)],
       ['one without a label either, not placed', AUDIT, 'type-99:', proof('', 0, 0, 0)],
       ['an element that could not be read', AUDIT, '', proof('', 0, 0, 0)],
+      ['a tree that could not be read', AUDIT, 'checkout', proof('checkout', 0, 0, 0, true)],
+      ['the first of the two could not', AUDIT, 'row', proof('row', 2, 0, 1, true)],
+      ['neither it nor the element', AUDIT, '', proof('', 0, 0, 0, true)],
       ['a target size', SIZE, 'button:', proof(undefined, undefined, undefined, 2)],
       ['a snapshot', SNAP, 'snapshot', proof()],
       ['a copy before #208: an audit', AUDIT, 'checkout', proof('checkout', 1)],
@@ -106,12 +110,17 @@ describe('the run plan and report contract', () => {
       ['a number alone on an audit', AUDIT, 'checkout', proof(undefined, undefined, undefined, 1)],
       ['an identifier on a target size', SIZE, 'checkout', proof('checkout', 1, 0, 1)],
       ['a target size that is not placed', SIZE, 'button:', proof(undefined, undefined, undefined, 0)],
+      ['a proven identifier beside a tree that could not be read', AUDIT, 'checkout', proof('checkout', 1, 0, 1, true)],
+      ['trees that were read, said so', AUDIT, 'checkout', proof('checkout', 1, 0, 1, false)],
+      ['an unread tree in a copy before #208', AUDIT, 'checkout', proof('checkout', 0, undefined, undefined, true)],
+      ['an unread tree on a target size', SIZE, 'button:', proof(undefined, undefined, undefined, 1, true)],
+      ['an unread tree on a snapshot', SNAP, 'snapshot', proof(undefined, undefined, undefined, undefined, true)],
       ['a number on a snapshot', SNAP, 'snapshot', proof(undefined, undefined, undefined, 1)],
     ];
     for (const [why, rule, element, fields] of refused) {
       const r = parses(rule, element, fields);
       expect(r.success, why).toBe(false);
-      expect(r.error!.issues[0]!.path, why).toEqual(['units', 0, 'issues', 0]);
+      expect(r.error!.issues[0]!.path.slice(0, 4), why).toEqual(['units', 0, 'issues', 0]);
     }
   });
 

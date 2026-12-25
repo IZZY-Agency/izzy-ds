@@ -478,6 +478,20 @@ private final class FakeSnapshot: NSObject, XCUIElementSnapshot {
         let link = FakeSnapshot(.link, id: "test-input.link")
         #expect(auditIssue(.contrast, message: "test input", element: link, before: [], after: []).identifierCount == 0)
     }
+
+    // Review 1 of #219, finding 9: a reading that failed is not an element that came or went
+    @Test @MainActor func aTreeThatCouldNotBeReadIsSaidAndAMissingElementIsNot() {
+        let link = FakeSnapshot(.link, id: "test-input.link"), other = FakeSnapshot(.link, id: "test-input.other")
+        let tree = elementInfos(FakeSnapshot(.application, size: 400, [link]))
+        let said = { (before: [ElementInfo], after: [ElementInfo]) in auditIssue(.contrast, message: "test input", element: link, before: before, after: after) }
+        for (before, after) in [([], tree), (tree, []), ([], [])] as [([ElementInfo], [ElementInfo])] {
+            #expect(said(before, after).treeUnread == true)
+            #expect(said(before, after).identifierCount == 0)
+        }
+        #expect(said(tree, tree).treeUnread == nil)
+        #expect(issue(link, in: [other]).treeUnread == nil)
+        #expect(issue(link, in: [other]).identifierCount == 0)
+    }
 }
 
 /// Elements that are printed by one name are told apart by their place among all of them, failing or not (#208, case 5):
@@ -522,6 +536,21 @@ private final class FakeSnapshot: NSObject, XCUIElementSnapshot {
         // a button labelled ` (2)` is printed as the second unnamed one would be
         let label = tree([at(0), at(50), at(100, label: " (2)")])
         #expect(label.indices.dropFirst().map { elementNumber(at: $0, in: label) } == [1, 3, 1])
+    }
+
+    // Review 1 of #219, finding 4: the number is the place in the tree, depth first, wherever the elements are drawn; those at
+    // one place follow the tree too. Two runs of one state have one tree, and so one numbering.
+    @Test @MainActor func twoRunsOfOneTreeNumberItAlike() {
+        let run = {
+            self.tree([
+                self.at(100, label: "a"),
+                FakeSnapshot(.other, size: 400, [self.at(200, label: "b"), self.at(0, label: "a"), FakeSnapshot(.other, size: 400, [self.at(50, label: "a")])]),
+                self.at(0, label: "a"), self.at(200, label: "b"),
+            ])
+        }
+        let numbers = { (infos: [ElementInfo]) in infos.indices.filter { infos[$0].elementType == .button }.map { "\(infos[$0].label)\(elementNumber(at: $0, in: infos))" } }
+        #expect(numbers(run()) == ["a1", "b1", "a2", "a3", "a4", "b2"])
+        #expect(numbers(run()) == numbers(run()))
     }
 
     @Test func aMissingFontHasItsOwnName() {
