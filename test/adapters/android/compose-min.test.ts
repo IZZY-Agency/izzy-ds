@@ -190,3 +190,23 @@ describe('where it is said', () => {
     if (!file.startsWith('docs/')) expect(text).toContain(`${file === 'README.md' ? 'Android Gradle plugin' : 'Android plugin'} ${AGP_MIN}`);
   });
 });
+
+const saidFor = async (declared: string) => {
+  const root = wired();
+  dependency(root, declared);
+  return (await compose(root)).map((n) => n.message);
+};
+
+// docs.gradle.org, "Declaring Versions and Ranges", version ordering: "Extra Numeric Part: A version with an additional
+// numeric part is higher, even if it's zero: `1.1 < 1.1.0`." So 1.11 is below 1.11.0; Google publishes no such version.
+describe('a verdict needs a whole version (finding 8)', () => {
+  it.each(['1.11', '1', '1.11.0.1', '01.11.0', '1.11.0-rc01', '1.+', '[1.11.0,)'])('ui %s: could not tell', async (version) => {
+    expect((await saidFor(`    implementation("androidx.compose.ui:ui:${version}")\n`))[0]).toMatch(/^could not tell /);
+  });
+  it.each(['2026.4.1', '2026.04', '2026.04.01.1', '26.04.01'])('BOM %s: could not tell', async (version) => {
+    expect((await saidFor(`    implementation(platform("androidx.compose:compose-bom:${version}"))\n`))[0]).toMatch(/^could not tell /);
+  });
+  it.each(['1.11.0', '1.11.4', '1.12.0-alpha01', '2.0.0'])('ui %s is enough', async (version) => {
+    expect(await saidFor(`    implementation("androidx.compose.ui:ui:${version}")\n`)).toEqual([]);
+  });
+});

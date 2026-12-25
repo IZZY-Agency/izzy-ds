@@ -31,16 +31,17 @@ interface Given {
   enough: boolean | null; // null: can't be told
 }
 
-// Whether a version is the minimum or later; null for what is not one plain version, and for a pre-release of the minimum.
-function reaches(version: string | null, min: string): boolean | null {
-  const m = /^(\d+)\.(\d+)(?:\.(\d+))?(-[A-Za-z0-9.-]+)?$/.exec(version ?? '');
+// Whether a version is the minimum or later. Null for all but three plain numbers, for Gradle orders 1.11 below 1.11.0 and
+// 1.11.0.1 above it, and for a pre-release of the minimum.
+function reaches(version: string | null, min: string, bom: boolean): boolean | null {
+  const m = (bom ? /^(\d{4})\.(\d{2})\.(\d{2})()$/ : /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-[A-Za-z][A-Za-z0-9.-]*)?$/).exec(version ?? '');
   if (m === null) return null;
   const want = min.split('.').map(Number);
   for (let i = 0; i < 3; i++) {
-    const part = Number(m[i + 1] ?? 0);
+    const part = Number(m[i + 1]);
     if (part !== want[i]) return part > want[i]!;
   }
-  return m[4] === undefined ? true : null;
+  return m[4] === undefined || m[4] === '' ? true : null;
 }
 
 function reachOf(on: string, variant: string): Reach {
@@ -85,7 +86,7 @@ function givenBy({ moduleFile, moduleTokens, libs, variant }: AppModule, x: Toke
     const bom = [BOM, `${BOM}-alpha`, `${BOM}-beta`].includes(what);
     if (!bom && !what.startsWith(UI_GROUP)) return [];
     if (version === null && !unread && !bom) return []; // no version of its own: a BOM decides it
-    const enough = reaches(version, bom ? COMPOSE_MIN.bom : COMPOSE_MIN.uiTest);
+    const enough = reaches(version, bom ? COMPOSE_MIN.bom : COMPOSE_MIN.uiTest, bom);
     // an alpha or beta BOM holds later libraries than the stable one of its date, so an earlier date decides nothing
     return [{ ...at, bom, file, line, what, version, enough: enough === false && bom && what !== BOM ? null : enough }];
   };
