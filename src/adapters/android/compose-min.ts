@@ -111,7 +111,7 @@ interface Written {
 // `1.10.6!!` is strict (docs.gradle.org, "Declaring Versions and Ranges").
 const written = (text: string): Written => (/^[^!]+!!$/.test(text) ? { text: text.slice(0, -2), strict: true } : { text, strict: text.includes('!!') });
 
-// The version of a catalog entry, a rich one included; null when it has none.
+// The version of a catalog entry, a strict one included; null when it has none.
 function catalogVersion(libs: CatalogRef, entry: CatalogEntry): Written | null {
   const plain = versionOf(libs.catalog, entry);
   if (plain.text !== null) return written(plain.text);
@@ -120,8 +120,7 @@ function catalogVersion(libs: CatalogRef, entry: CatalogEntry): Written | null {
   let v = isTable(entry.value) ? entry.value.version : undefined;
   if (isTable(v) && typeof v.ref === 'string') v = libs.catalog.tables.versions?.get(v.ref)?.value;
   if (!isTable(v)) return { text: null, strict: false };
-  if (v.strictly !== undefined) return { text: typeof v.strictly === 'string' ? v.strictly : null, strict: true };
-  return { text: typeof v.require === 'string' ? v.require : null, strict: false };
+  return v.strictly === undefined ? { text: null, strict: false } : { text: typeof v.strictly === 'string' ? v.strictly : null, strict: true };
 }
 
 // What the block after a declaration changes: its version (`version { strictly("…") }`), or that it is no whole library.
@@ -130,8 +129,8 @@ function customised(tokens: Token[]): { version: Written | null; partial: boolea
   const partial = tokens.some((t, k) => t.kind === 'ident' && ((t.text === 'artifact' && ['{', '('].includes(tokens[k + 1]?.text ?? '')) || t.text === 'isTransitive' || t.text === 'transitive'));
   const block = tokens.findIndex((t, k) => t.kind === 'ident' && t.text === 'version' && tokens[k + 1]?.text === '{');
   if (block < 0) return { version: null, partial };
-  const [strictly, require] = [call('strictly'), call('require')];
-  const at = strictly >= 0 ? strictly : require;
+  const strictly = call('strictly');
+  const at = strictly >= 0 ? strictly : call('require');
   const value = at < 0 ? undefined : tokens[tokens[at + 1]?.text === '(' ? at + 2 : at + 1];
   return { version: { text: (value?.kind === 'string' ? value.value : null) ?? null, strict: strictly >= 0 }, partial };
 }
