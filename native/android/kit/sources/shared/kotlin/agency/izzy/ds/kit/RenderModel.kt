@@ -113,6 +113,7 @@ enum class NotMeasured(val id: String) {
     NO_INK("no-ink"),
     MASKED("masked"),
     LAYERED("layered"),
+    OUTLINE_COVERED("outline-covered"),
     TOO_LARGE("too-large"),
 }
 

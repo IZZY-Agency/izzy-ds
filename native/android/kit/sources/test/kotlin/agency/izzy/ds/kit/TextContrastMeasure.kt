@@ -180,9 +180,10 @@ private class Gaps(private val room: Room) {
 
 /**
  * The [colours] of an outline, one for each pixel of the letters: that of the nearest pixel beside them, which is [from] there:
- * the copy's, or the background's where the copy does not reach round them.
+ * the copy's, or the background's where the copy does not reach round them. [contacts]: all the pixels of the copy that border
+ * the letters.
  */
-private class Beside(val from: IntArray, val colours: IntArray)
+private class Beside(val from: IntArray, val colours: IntArray, val contacts: Ints)
 
 /**
  * Pixels of a text: [at], as y * [width] + x of the screen, row by row, with the letters' colour and the background there.
@@ -192,7 +193,7 @@ private class Ink(val width: Int, var at: IntArray, var letters: IntArray, var b
     var beside: Beside? = null
 
     /** What it takes of [DrawnText.MAX_KEPT]. */
-    val size get() = at.size + gaps.size + if (beside == null) 0 else at.size
+    val size get() = at.size + gaps.size + beside.let { if (it == null) 0 else at.size + it.contacts.size }
     val isEmpty get() = at.isEmpty()
 
     /** Where the pixel [p] stands in [at], negative where it is no ink. */
@@ -207,12 +208,12 @@ private class Ink(val width: Int, var at: IntArray, var letters: IntArray, var b
             at = IntArray(kept.size) { at[kept[it]] }
             letters = IntArray(kept.size) { letters[kept[it]] }
             behind = IntArray(kept.size) { behind[kept[it]] }
-            beside = beside?.let { all -> Beside(IntArray(kept.size) { all.from[kept[it]] }, IntArray(kept.size) { all.colours[kept[it]] }) }
+            beside = beside?.let { all -> Beside(IntArray(kept.size) { all.from[kept[it]] }, IntArray(kept.size) { all.colours[kept[it]] }, all.contacts) }
         }
         gaps = gaps.made { p, g -> if (which(p)) add(p, gaps.letters[g], gaps.behind[g]) }
     }
 
-    /** Puts a colour, that may let some of them through, over each pixel; and over what lies beside the letters the colour there, which may hide it. */
+    /** Puts a colour, that may let some of them through, over each pixel; and over what lies beside the letters the colour there. */
     inline fun veil(of: (Int) -> Int) {
         beside?.let { for (i in it.from.indices) it.colours[i] = blend(of(it.from[i]), it.colours[i]) }
         for (i in at.indices) {
@@ -481,6 +482,7 @@ private val WORDS = mapOf(
     NotMeasured.NO_INK to "its letters are too thin for their colour to be read",
     NotMeasured.MASKED to "a shader clips the text, which can leave a part of each pixel of it",
     NotMeasured.LAYERED to "another text shares pixels with it through a layer, a mask or a colour that lets one of them through, so it can't be told what people see of each",
+    NotMeasured.OUTLINE_COVERED to "a window above lies over a part of the outline that a copy of its words gives it, so it can't be told what is left of it",
     NotMeasured.NO_BACKGROUND to "nothing opaque is drawn behind the text",
     NotMeasured.DRAWN_DIFFERENTLY to "the capture shows this text otherwise than the measurement drew it (a blur or another effect of its layer)",
 )
@@ -896,9 +898,14 @@ internal class DrawnText private constructor(
                 val from = IntArray(ink.at.size) { -1 }
                 val colours = IntArray(ink.at.size)
                 val queue = Ints()
+                val contacts = Ints()
                 edges(i, ink) { n, at, o ->
                     val copy = copies[o]
                     if (!copy && !outlined[i]) return@edges
+                    if (copy) {
+                        room.kept.take(1)
+                        contacts += at
+                    }
                     if (from[n] < 0) queue += n
                     if (copy || from[n] < 0) {
                         from[n] = if (copy) at else ink.at[n]
@@ -921,7 +928,7 @@ internal class DrawnText private constructor(
                     from[n] = ink.at[n]
                     colours[n] = ink.behind[n]
                 }
-                ink.beside = Beside(from, colours)
+                ink.beside = Beside(from, colours, contacts)
             }
         }
 
@@ -992,6 +999,8 @@ internal class DrawnText private constructor(
                 }
                 if (scrim) f.dimmed = true
                 if (f.dimmed) return@forEachIndexed
+                val contacts = ink.beside?.contacts
+                if (f.problem == null && contacts != null && (0 until contacts.size).any { Color.alpha(cover(contacts[it])) != 0 }) f.problem = NotMeasured.OUTLINE_COVERED
                 if (inert[i]) {
                     ink.keep { Color.alpha(cover(it)) == 0 }
                     f.leave { Color.alpha(cover(it)) == 0 }

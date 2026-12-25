@@ -726,27 +726,32 @@ class TextContrastTest {
         assertTrue("an outline that can't be told from the page is no weak text: $dark", dark.texts.all { (it.outlinedRatio ?: it.ratio) > 7 })
     }
 
-    /** What a later window paints over the outline, it takes from the letters. */
+    /** Where a later window paints over a part of the outline, nobody can tell what is left of it: it lends the letters nothing, and they are not verified. */
     @Test
-    fun aWindowOverTheOutlineTakesItsContrast() {
-        fun drawn(above: Boolean) = measure {
+    fun aWindowOverTheOutlineLeavesTheLettersNotVerified() {
+        fun drawn(above: (android.graphics.Path) -> Unit = {}, there: Boolean = true) = measure {
             Box {
                 DrawnView { c ->
                     c.drawText("Lock", 10f, 60f, paint(60f).apply { color = android.graphics.Color.BLACK; style = android.graphics.Paint.Style.STROKE; strokeWidth = 8f })
                     c.drawText("Lock", 10f, 60f, paint(60f).apply { color = android.graphics.Color.WHITE })
                 }
-                if (above) Popup {
+                if (there) Popup(properties = PopupProperties(flags = LayoutParams.FLAG_NOT_TOUCHABLE or LayoutParams.FLAG_NOT_FOCUSABLE)) {
                     DrawnView { c ->
                         val hole = android.graphics.Path().also { paint(60f).getTextPath("Lock", 0, 4, 10f, 60f, it) }
+                        above(hole)
                         c.clipOutPath(hole)
                         c.drawColor(android.graphics.Color.WHITE)
                     }
                 }
             }
-        }.texts.single { it.foreground == "#ffffff" }
-        assertTrue("without the window", drawn(false).outlinedRatio!! > 7)
-        val covered = drawn(true)
-        assertTrue("white letters with only white beside them: $covered", covered.ratio < 1.5 && (covered.outlinedRatio ?: 1.0) < 1.5)
+        }
+        fun TextContrast.letters() = texts.filter { it.foreground == "#ffffff" }
+        val covered = listOf<Any>() to true
+        fun seen(c: TextContrast) = c.letters() to ("Lock" to "outline-covered" in c.notVerified.map { it.text to it.reason })
+        assertTrue("without the window", drawn(there = false).letters().single().outlinedRatio!! > 7)
+        assertTrue("a window that leaves the outline bare", drawn({ it.addRect(0f, 0f, 1_000f, 1_000f, android.graphics.Path.Direction.CW) }).letters().single().outlinedRatio!! > 7)
+        assertEquals("all of the outline", covered, seen(drawn()))
+        assertEquals("a part of it", covered, seen(drawn({ it.addRect(0f, 0f, 60f, 1_000f, android.graphics.Path.Direction.CW) })))
     }
 
     // -- which element a text belongs to
