@@ -726,6 +726,18 @@ describe('a folder reached through a link is never looked into (review)', () => 
     expect((await rtl(root, FLAVOURED)).map((n) => n.status)).toEqual([status]);
   });
 
+  // review 2: a digit continues its word, and a run of capitals is one, so neither makes a boundary inside
+  it.each([
+    ['prod2QaDebug', 'prod2', 'info'], ['prod2QaDebug', 'qa', 'info'], ['prod2QaDebug', 'prod', 'problem'],
+    ['paidUSDebug', 'paid', 'info'], ['paidUSDebug', 'US', 'info'], ['paidUSDebug', 's', 'problem'], ['paidUSDebug', 'U', 'problem'],
+    ['XMLFreeDebug', 'XML', 'info'], ['XMLFreeDebug', 'free', 'info'], ['free4gPaidDebug', 'free', 'problem'], ['free4gPaidDebug', 'free4g', 'info'],
+  ])('%s, src/%s, a link, over a main "false": %s', async (variant, name, status) => {
+    const root = copyFixture();
+    withRtl(root, 'false');
+    link(root, `android/app/src/${name}`, outside([]));
+    expect((await rtl(root, { ...OPTIONS, variant })).map((n) => n.status)).toEqual([status]);
+  });
+
   // review 1: a manifest that ranks above the doubt settles the value, for a lower one can only agree or fail the build
   it.each([
     ['debug', 'true', 'free', []],

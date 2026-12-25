@@ -130,10 +130,10 @@ async function unmodelled(files: ProjectFiles, { module, gradleRoot, moduleFile,
 }
 
 // Where `name` stands in a variant's name as whole words of its camel case ('staging' and 'stagingDebug' in
-// 'freeStagingDebug', not 'stag'), or null. The first part of a variant's name is written as it is; the others start with
-// a capital.
+// 'freeStagingDebug', not 'stag'), or null. A digit goes on with its word and a run of capitals is one ('prod2', 'US' in
+// 'prod2PaidUSDebug'). The first part of a variant's name is written as it is; the others start with a capital.
 function wordsOf(variant: string, name: string): { from: number; to: number } | null {
-  const starts = [...variant.matchAll(/^.|[A-Z]|(?<=[A-Za-z])[0-9]/g)].map((m) => m.index);
+  const starts = [...variant.matchAll(/^.|(?<=[a-z0-9])[A-Z]|(?<=[A-Z])[A-Z](?=[a-z])/g)].map((m) => m.index);
   for (const from of starts) {
     const to = from + name.length;
     if (to !== variant.length && !starts.includes(to)) continue;
