@@ -7,7 +7,8 @@ import type { Config } from '../../../src/core/config.js';
 import type { Registry } from '../../../src/core/registry.js';
 import type { CheckScope, Spec } from '../../../src/core/seams.js';
 import type { CheckUnitResult, Tier } from '../../../src/core/types.js';
-import { BaselineError, fingerprintAll, withAccepted } from '../../../src/check/baseline.js';
+import { updateBaseline } from '../../../src/check/baseline-ops.js';
+import { BaselineError, fingerprintAll, saveBaseline, withAccepted, type Baseline } from '../../../src/check/baseline.js';
 import { formatHuman } from '../../../src/check/format.js';
 import { runCheck } from '../../../src/check/run.js';
 import { renderedUnitId } from '../../../src/check/units.js';
@@ -1944,7 +1945,7 @@ describe('a rendered finding a spec excepts (#173)', () => {
     'rendered-exceptions: # test input', '  - platform: android', `    rule: ${rule}`, '    states: [default, disabled]', '    configurations: all', `    elements: ${elements}`,
     "    reason: 'IZZY (2026-12-24): test input'", '    evidence: [https://example.com/test-input]',
   ];
-  async function check(s: Scenario, exception: string[] = entry('android/a11y.TouchTargetSizeCheck', 'all'), how: { env?: NodeJS.ProcessEnv; deps?: Partial<Parameters<typeof runAndroidRendered>[1]>; opts?: Parameters<typeof ctx>[1] } = {}) {
+  async function check(s: Scenario, exception: string[] = entry('android/a11y.TouchTargetSizeCheck', 'all'), how: { env?: NodeJS.ProcessEnv; deps?: Partial<Parameters<typeof runAndroidRendered>[1]>; opts?: Parameters<typeof ctx>[1]; baseline?: Baseline } = {}) {
     const project_ = project();
     const rendered = await runAndroidRendered(ctx(project_, how.opts), { run: fakeRunner(project_, s).run, env: how.env ?? CI, runId: 'r1', ...how.deps });
     const button = readFileSync('test/fixtures/specs/components/button.md', 'utf8').replace(/^states: .*$/m, 'states: [default, disabled]');
@@ -1956,12 +1957,13 @@ describe('a rendered finding a spec excepts (#173)', () => {
       'tokens-dist/registry.json': JSON.stringify(testRegistry(['color.action.primary', 'space.inline.md'])),
       'specs/components/button.md': button.replace(/^fixtures: /m, [...exception, 'fixtures: '].join('\n')),
     });
+    if (how.baseline !== undefined) await saveBaseline(root, how.baseline);
     const adapter: Adapter = { ...stubAdapter('android', { run: (stage) => (stage === 'rendered' ? rendered : []) }), renderedExceptionRules: androidAdapter.renderedExceptionRules! };
     const report = await runCheck({ root, tier: 'pr', scope: { all: true }, stages: ['rendered'] }, {
       readOnly: true, builds: true, host: 'linux', env: {}, deps: { adapters: [adapter], coreChecks: [], compat: { izzyDs: '0.0.0', tools: {} } },
     });
     const unit = (u: string) => report.results.find((x) => x.unit === u)!;
-    return { report, unit, text: formatHuman(report), before: byId(rendered) };
+    return { report, unit, root, text: formatHuman(report), before: byId(rendered) };
   }
 
   it('passes when the excepted finding was its only reason to fail', async () => {
@@ -2131,6 +2133,30 @@ describe('a rendered finding a spec excepts (#173)', () => {
     // an entry or an exception written with the printed form holds nothing
     for (const f of found) expect(() => withAccepted({ version: 1, entries: [] }, [{ ...f, ...fingerprintAll([f]).get(f)!, baselined: false }], 'test: input', '2026-12-25')).toThrow(BaselineError);
     expect((await check(scene({ a11y: two }), entry(RULE, JSON.stringify(found.map((f) => f.render!.element))))).report.suppressions).toEqual([]);
+  });
+
+  // review 1 of #233, findings 2 and 11. test input: a baseline with an entry for the second row, and one somebody wrote by
+  // hand with the printed form and the id of the finding on the element without a place
+  it.each(['virtual', 'tree-changed', 'tree-unread', 'windows-changed'] as const)('an element without a place (%s): no entry of its printed form holds its finding, and --update-baseline keeps the entries of its rule in its configuration alone', async (elementUnplaced) => {
+    const rule = entry(RULE, '[nothing]');
+    const lost: AtfResult = { ...ROW(1), elementPlace: null, elementUnplaced, elementId: 7 };
+    const other: AtfResult = { ...ROW(1), check: 'SpeakableTextPresentCheck' };
+    const first = (await check(scene({ a11y: [ROW(2), other] }), rule)).report.findings;
+    const now = (await check(scene({ a11y: [lost] }), rule)).report.findings;
+    expect([...first, ...now].map((f) => f.render?.element).sort()).toEqual(['row', 'row (2)', 'row (place not known, element 7)']);
+    const { unplaced, ...render } = now[0]!.render!;
+    expect(unplaced).toBeTypeOf('string');
+    const baseline = withAccepted({ version: 1, entries: [] }, [...first, { ...now[0]!, render }], 'test: input', '2026-12-25');
+    expect(baseline.entries.map((e) => e.id)).toContain(now[0]!.id);
+
+    const { report, root } = await check(scene({ a11y: [lost] }), rule, { baseline });
+    expect(report.findings.map((f) => [f.id, f.baselined])).toEqual([[now[0]!.id, false]]);
+    expect(report.evaluation.exitCode).toBe(1);
+    const removed = async (r: typeof report, at: string) => (await updateBaseline(at, r)).map((e) => (e.identity.kind === 'rendered' ? `${e.identity.rule} ${e.identity.element}` : '')).sort();
+    expect(await removed(report, root)).toEqual(['android/a11y.SpeakableTextPresentCheck row']);
+    // with every element placed, all that is not found goes
+    const placed = await check(scene({ a11y: [ROW(1)] }), rule, { baseline });
+    expect(await removed(placed.report, placed.root)).toEqual(['android/a11y.SpeakableTextPresentCheck row', `${RULE} row (2)`, `${RULE} row (place not known, element 7)`]);
   });
 
   // review 1 of #233, finding 2: the first `android:id/button2` is a View, the other a button that a view draws. test input:
