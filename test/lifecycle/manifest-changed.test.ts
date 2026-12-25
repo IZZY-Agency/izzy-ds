@@ -13,10 +13,12 @@ import { JOURNAL_PATH, loadJournal } from '../../src/lifecycle/plan/journal.js';
 import { MANIFEST_PATH, loadManifest, saveManifest } from '../../src/lifecycle/plan/manifest.js';
 import { backupPath } from '../../src/lifecycle/plan/paths.js';
 import type { ApplyStep, Plan } from '../../src/lifecycle/plan/types.js';
+import { shellWord } from '../../src/lifecycle/shell.js';
 import { pendingRecordPath } from '../../src/lifecycle/user-dir.js';
 import { limit } from '../helpers/limits.js';
 import { writeRepoFile } from '../support/repo.js';
 import { TODAY, applyOpts, draft, dropFixture, fakeRunner, makeFixture, planned, releaseStops, selfReadsAsDead, stopAt, type Fixture } from './helpers/apply-fixture.js';
+import { cliAt } from './helpers/printed.js';
 
 const KIT = '.agents/skills/izzy-ds/SKILL.md';
 const OTHER = '.agents/skills/izzy-ds/playbooks/other.md'; // no step of any plan here touches it
@@ -337,20 +339,24 @@ describe.skipIf(process.platform === 'win32')("a FIFO in the manifest's place wh
 });
 
 describe.skipIf(process.platform === 'win32')("a FIFO in the manifest's place while an apply is stopped", { timeout: SLOW }, () => {
-  it('both commands refuse and say how to go on; the FIFO only removed, one --rollback finishes and names the copy', async () => {
-    const plan = await make('create');
-    const before = text(MANIFEST_PATH)!;
+  it.each([true, false])('both commands refuse and say how to go on (there was a manifest: %s); the FIFO only removed, one --rollback finishes', async (was) => {
+    const plan = was ? await make('create') : await planned(f, draft('update', [create]));
+    const before = text(MANIFEST_PATH);
     await killedBefore(plan, JOURNAL_PATH);
     rmSync(at(MANIFEST_PATH));
     execFileSync('mkfifo', [at(MANIFEST_PATH)]);
+    // a copy is promised only when the apply staged one
+    const promise = was ? ', which names the copy from before a stopped apply' : '';
     for (const attempt of [() => applyPlan(f.root, applyOpts(f, plan)), () => rollbackPending(f.root, f.env)]) {
       const err = await caught(attempt());
       expect(err).toMatchObject({ name: 'PlanError', code: 'ownership' });
-      expect(message(err)).toContain(`${MANIFEST_PATH} is not a regular file; restore it, then run `);
-      expect(message(err)).toMatch(/apply --rollback; if you can't restore it, remove it and run the same command, which names the copy from before a stopped apply$/);
+      expect(message(err)).toBe(`${MANIFEST_PATH} is not a regular file; restore it, then run ${cliAt(f.root)} apply --rollback; if you can't restore it, remove it and run the same command${promise}`);
     }
     rmSync(at(MANIFEST_PATH));
-    await keepsAndNames(plan, 'create', null, before);
+    if (was) return keepsAndNames(plan, 'create', null, before!);
+    await rollbackPending(f.root, f.env);
+    expect([text(KIT), text(MANIFEST_PATH)]).toEqual([null, null]);
+    await nothingLeft();
   });
 });
 
@@ -372,8 +378,12 @@ describe('a remove stopped after its journal was saved, then a changed manifest'
       expect(text(backupPath(plan.digest, KIT))).toBe('old\n');
       expect(text(MANIFEST_PATH)).toBe(merged);
       expect(message(err)).toContain(`the remove ${plan.digest} was applied, but ${MANIFEST_PATH} changed since`);
-      expect(message(err)).toContain('A remove deletes this file');
-      expect(message(err)).toContain(copy);
+      // the whole way out: the file to delete, by its path, and the command to run
+      const manifest = shellWord(path.join(realpathSync.native(f.root), ...MANIFEST_PATH.split('/')));
+      expect(message(err)).toContain(
+        `so izzy-ds deleted neither it nor ${JOURNAL_PATH}. A remove deletes this file as its last step, so to finish, save what you need from it, ` +
+          `delete ${manifest} and run ${cliAt(f.root)} apply --rollback; the version from before the remove is ${copy} until then`,
+      );
       expect(message(err)).not.toContain('no record');
     }
     rmSync(at(MANIFEST_PATH));

@@ -1449,9 +1449,14 @@ async function assertRegularStateFile(root: string, rel: string): Promise<void> 
   const st = await lstat(abs).catch(() => null);
   if (st === null || st.isFile()) return;
   const what = st.isSymbolicLink() ? `a link to ${await realpath(abs).catch(() => 'nowhere (it dangles)')}` : 'not a regular file';
-  // the manifest's own bytes may be nowhere the team can find them: without the file, --rollback finishes and names the copy
-  const without = rel === MANIFEST_PATH ? "; if you can't restore it, remove it and run the same command, which names the copy from before a stopped apply" : '';
-  throw new PlanError('ownership', `${rel} is ${what}; restore it, then run ${cli()} apply --rollback${without}`);
+  const failure = `${rel} is ${what}; restore it, then run ${cli()} apply --rollback`;
+  if (rel !== MANIFEST_PATH) throw new PlanError('ownership', failure);
+  // the manifest's own bytes may be nowhere the team can find them: without the file, --rollback finishes. It names a copy
+  // from before only where the stopped apply staged one: a first init had no manifest to copy
+  const id = (await loadJournal(root).catch(() => null))?.pending?.id;
+  const staged = id !== undefined && (await lstat(path.join(await resolveInside(root, '.'), ...manifestCopy(id).split('/'))).catch(() => null))?.isFile() === true;
+  const named = staged ? ', which names the copy from before a stopped apply' : '';
+  throw new PlanError('ownership', withHint(failure, `if you can't restore it, remove it and run the same command${named}`));
 }
 async function assertStateFilesReal(root: string): Promise<void> {
   await assertStateFolderReal(root);
@@ -2553,12 +2558,10 @@ async function removeManifestChanged(root: string, id: string): Promise<PlanErro
   const realRoot = await realpath(root).catch(() => path.resolve(root));
   const copy = manifestCopy(id);
   const there = (await lstat(path.join(realRoot, ...copy.split('/'))).catch(() => null))?.isFile() === true;
-  return new PlanError(
-    'pending',
+  const failure =
     `the remove ${id} was applied, but ${MANIFEST_PATH} changed since, ${SOMETHING_ELSE}, so izzy-ds deleted neither it nor ${JOURNAL_PATH}. ` +
-      `A remove deletes this file as its last step, so to finish, save what you need from it, delete ${shellWord(path.join(realRoot, ...MANIFEST_PATH.split('/')))} and run ${cli()} apply --rollback` +
-      (there ? `; the version from before the remove is ${copy} until then` : ''),
-  );
+    `A remove deletes this file as its last step, so to finish, save what you need from it, delete ${shellWord(path.join(realRoot, ...MANIFEST_PATH.split('/')))} and run ${cli()} apply --rollback`;
+  return new PlanError('pending', withHint(failure, there ? `the version from before the remove is ${copy} until then` : ''));
 }
 async function finishRemove(root: string, entry: JournalEntry, env: NodeJS.ProcessEnv, claimed: PendingRecord | null, stopped = true): Promise<void> {
   // both state files before anything is swept (issue #223): a refusal leaves the staged copies
