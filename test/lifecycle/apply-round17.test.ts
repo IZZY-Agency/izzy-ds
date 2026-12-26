@@ -188,10 +188,16 @@ describe.skipIf(!posix)("row 2 (E1/V3a): this user's record of another transacti
     writeFileSync(at(`.izzy-ds/staging/${dhex}/docs/y.md`), "D's copy\n");
     const file = pendingRecordPath(f.env);
     writeFileSync(file, readFileSync(file, 'utf8').split(plan.digest).join(other), { mode: 0o600 });
-    const said = message(await outcome(adoptPending(f.root, f.env)));
-    expect(said).toContain(`${stagingDir(other)}: this user's izzy-ds recorded another apply here (${other}), which the journal doesn't name, so izzy-ds took over the journal's (${plan.digest}) and keeps this folder, never deleting it`);
+    // issue #234: this user's own (D's record) is ended first, and the journal's transaction left to a second command
+    const journal = read('.izzy-ds/journal.json');
+    const notes: string[] = [];
+    const said = message(await outcome(adoptPending(f.root, f.env, { note: (n) => notes.push(n) })));
+    expect(said).toContain("the rollback finished, but izzy-ds kept what it couldn't safely undo");
+    expect(notes.join('\n')).toContain(stagingDir(other)); // named: it isn't the folder D's record made
+    expect(notes.join('\n')).toContain(plan.digest); // still pending, with its way out
+    expect([read('.izzy-ds/journal.json'), read(`.izzy-ds/staging/${dhex}/docs/y.md`), existsSync(pendingRecordPath(f.env)) && readFileSync(pendingRecordPath(f.env), 'utf8').includes(other)]).toEqual([journal, "D's copy\n", false]);
+    expect([...(await adoptPending(f.root, f.env))].sort()).toEqual(['docs/new/a.md', 'docs/x.md']);
     expect([read('docs/x.md'), read('docs/new/a.md'), read(`.izzy-ds/staging/${dhex}/docs/y.md`)]).toEqual(['x\n', null, "D's copy\n"]);
-    expect(read(`.izzy-ds/staging/${dhex}/.izzy-ds/kept.txt`)).toContain(`took over the journal's (${plan.digest})`);
     // a later apply, and its sweep, leave it
     const later = await planned(f, draft('init', [{ kind: 'create', path: 'docs/z.md', contents: 'z\n', owner: 'project' }], { phase: 'z' }));
     expect(await applyPlan(f.root, applyOpts(f, later))).toMatchObject({ status: 'applied' });

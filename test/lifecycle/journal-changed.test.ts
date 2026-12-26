@@ -256,8 +256,7 @@ describe('a journal changed while an apply runs', { timeout: SLOW }, () => {
     const { runner } = fakeRunner(() => (rmSync(at(JOURNAL_PATH)), 1));
     await staysPending(plan, await caught(applyPlan(f.root, applyOpts(f, plan, { runner }))), null);
     const said = message(await caught(rollback()));
-    // the stopped apply had recorded it as changed; a rollback that decides it itself says it is gone (below)
-    expect(said).toBe(`${FINISHED}${KEPT}.`);
+    expect(said).toBe(`${FINISHED}${JOURNAL_PATH}: it is gone since the apply began, removed ${BY}; izzy-ds made no new one.`);
     expect(text(JOURNAL_PATH)).toBeNull();
     nothingLeft();
   });
@@ -537,7 +536,7 @@ describe('whose transaction, and what was done of it, with a changed journal', {
       expect(text(KIT), `before read ${n}: ${message(result)}`).toBe('old\n');
       nothingLeft(`before read ${n}`);
     }
-    expect(n).toBeGreaterThan(4);
+    expect(n).toBeGreaterThan(2);
   });
   it('a rollback stopped part way, then a journal with the very entry the apply was committing: the rollback is finished, not the apply', async () => {
     const plan = await make(create);

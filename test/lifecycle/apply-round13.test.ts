@@ -295,7 +295,7 @@ describe.skipIf(!posix)('row 6 (N-2): the surviving mutants', () => {
     const plan = await planned(f, draft('init', [editX, editY]));
     await stoppedAfter(plan, 2);
     writeFileSync(at('docs/x.md'), 'x2\nthe team adds a line\n');
-    expect((await stopAt(scope(), { n: 1, after: true }, () => rollbackPending(f.root, f.env), recordSaved)).stopped).toBe(true);
+    expect((await stopAt(scope(), { n: 2, after: true }, () => rollbackPending(f.root, f.env), recordSaved)).stopped).toBe(true); // its first write is the mark (issue #234)
     return plan;
   };
   const teamEdit = (note: string) => `docs/x.md: changed since the apply stopped; izzy-ds kept your version. ${note}`;

@@ -2495,7 +2495,7 @@ async function rollBack(root: string, record: PendingRecord, was: JournalOnDisk,
     if (edit.changed) outcome.left.push(`${JOURNAL_PATH}: it changed while izzy-ds was applying the plan, ${SOMETHING_ELSE}; izzy-ds left it as it is`);
     return outcome;
   }
-  return finishCleanUp(root, await markRolledBack(root, record, env, outcome.kept, edit.disk), edit.disk, env, outcome, afterStop);
+  return finishCleanUp(root, await markRolledBack(root, record, env, outcome.kept, edit.changed && !afterStop ? undefined : edit.disk), edit.disk, env, outcome, afterStop);
 }
 
 // Round 11, row 3: the full kept list, every item with its reason and its copy, written durably in the per-user record
