@@ -77,7 +77,8 @@ export function isPackageFile(config: Pick<Config, 'packageDir'>, rel: string): 
  * for a path that isn't repo-relative POSIX or resolves outside `root`, for a path two generators (or one, twice)
  * return, and for a path that another returned path needs as a directory (`tokens-dist/x` and `tokens-dist/x/y`). Paths are
  * compared after NFC and case folding too (`tokens-dist/x.css` and `tokens-dist/X.css`, `tokens-dist/x` and `tokens-dist/X/y`): on a
- * case-insensitive or normalising filesystem they would overwrite each other. Writes nothing.
+ * case-insensitive or normalising filesystem they would overwrite each other. Writes nothing. Every generator's preflight
+ * runs before the first one generates.
  */
 export async function generateAll(root: string, config: Config, gens: readonly Generator[] = generators): Promise<GeneratedFile[]> {
   const out: GeneratedFile[] = [];
@@ -86,6 +87,7 @@ export async function generateAll(root: string, config: Config, gens: readonly G
   const files = new Map<string, First>(); // folded path → the first returned path with that fold
   const dirs = new Map<string, First>(); // folded directory above a returned path → the first path below it
   const who = (a: string, b: string) => (a === b ? `generator ${q(b)} returns` : `generators ${q(a)} and ${q(b)} return`);
+  for (const g of gens) if (runsFor(g, config.role)) await g.preflight?.(root, config);
   for (const g of gens) {
     if (!runsFor(g, config.role)) continue;
     for (const f of await g.generate(root, config)) {

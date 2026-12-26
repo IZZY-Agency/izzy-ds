@@ -152,6 +152,9 @@ export interface Generator {
   // true when another check already reports this generator's staleness (Plan 2's spec index, Plan 4's pseudo-locale);
   // Plan 1's freshness check skips it, so a stale file is reported once
   checkedElsewhere?: boolean;
+  // what has to hold of the files on disk before any generator reads them: run for every generator first (generateAll), so its
+  // refusal, which says what to do, comes before another one's raw error for the same files (issue #121)
+  preflight?(root: string, config: Config): Promise<void>;
   generate(root: string, config: Config): Promise<GeneratedFile[]>;
 }
 
