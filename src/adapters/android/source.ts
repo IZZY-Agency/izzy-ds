@@ -830,7 +830,8 @@ async function lintUnits(stage: Stage): Promise<CheckUnitResult[]> {
   // the project's to fix (the same folders sourceFiles leaves out), so its issues are left out (real run, Task 11)
   const ours = [`${androidDistDir(ctx.config)}/`, '.izzy-ds/'];
   const p = ctx.config.platforms.android;
-  // gaps: the source stage and the copy units walk these globs and name each gap; here they only place Lint's findings
+  // gaps: the source files and the copy units of this same run walked these globs before and named each gap; here they only
+  // place Lint's findings. A folder whose mode changes between the two walks is not told (review 1 of #255, finding 13)
   const { files: underGlobs } = await walkRepo(ctx.root, [...(p?.source ?? []), ...(p?.translations ?? [])], notChecked(ctx));
   const globbed = new Set(underGlobs);
   // The module a file is named by: the folder before `/src/`

@@ -153,7 +153,9 @@ export function kindsOf(files: readonly string[]): FileKinds & { unsupported: st
 }
 
 export async function fileKinds(root: string, globs: string[]): Promise<FileKinds> {
-  // gaps: only which tools the project needs is read from these; the source stage walks the same globs and names each gap
+  // gaps: only which tools the project needs is read from these; the source stage walks the same globs and names each gap.
+  // Where a tool is missing or not the pinned one the source stage does not run: the run fails with that error, and the
+  // next one that gets to the source stage names the gap (review 1 of #255, finding 12)
   const { files } = await walkRepo(root, globs);
   const { css, markup, scripts } = kindsOf(files);
   return { css, markup, scripts };
