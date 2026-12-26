@@ -51,6 +51,8 @@ describe('nightly.yml', () => {
     // for the overlayfs mount of the set-up, and the bind mount of a test
     expect(container!.options).toBe('--cap-add SYS_ADMIN --security-opt apparmor=unconfined');
     expect(steps.find((s) => s.run !== undefined)!.run).toBe('sh scripts/nightly-root-container.sh');
+    // GitHub sets HOME to a folder of the runner's account, where izzy-ds rightly keeps nothing for root
+    expect(steps.find((s) => s.id === 'tests')!.run).toMatch(/^HOME=\/root /);
     for (const [name, job] of Object.entries(tests)) if (name !== 'root-tests') expect(job.container).toBeUndefined();
   });
 

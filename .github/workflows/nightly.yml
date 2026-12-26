@@ -63,7 +63,8 @@ jobs:
       image: node:24-bookworm-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202
       # for the overlay mount of the set-up and the bind mount of a test
       options: --cap-add SYS_ADMIN --security-opt apparmor=unconfined
-    timeout-minutes: 30 # from the measured run
+    # 3 times the longest file: apply-sudo.test.ts took under 8 minutes on 26 December 2026, the other three under 1 each
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
@@ -79,9 +80,10 @@ jobs:
       - run: sh scripts/nightly-root-container.sh
       - run: npm ci
       - run: npm run build
+      # root's own home: GitHub sets HOME to a folder of the runner's account, where izzy-ds keeps nothing for root
       - id: tests
-        run: IZZY_SUDO_TEST_USER=1000:1000 LOWER_ROOT=/ov/merged/repo1 LOWER_ROOT2=/ov/merged/repo2 npx vitest run ${{ matrix.file }} --reporter=default --reporter=json --outputFile.json=nightly/vitest.json
-        timeout-minutes: 20 # from the measured run
+        run: HOME=/root IZZY_SUDO_TEST_USER=1000:1000 LOWER_ROOT=/ov/merged/repo1 LOWER_ROOT2=/ov/merged/repo2 npx vitest run ${{ matrix.file }} --reporter=default --reporter=json --outputFile.json=nightly/vitest.json
+        timeout-minutes: 22
       - if: ${{ !cancelled() }}
         env:
           FILE: ${{ matrix.file }}
