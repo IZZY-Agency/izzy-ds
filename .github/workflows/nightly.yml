@@ -7,8 +7,6 @@ on:
   schedule:
     - cron: '41 0 * * *'
   workflow_dispatch:
-  push:
-    branches: [ci/nightly-root-tests]
 
 permissions:
   contents: read
@@ -24,6 +22,7 @@ jobs:
       matrix:
         file:
           - test/lifecycle/journal-changed.test.ts
+          - test/lifecycle/kill-sweep.test.ts
           - test/lifecycle/manifest-changed.test.ts
           - test/lifecycle/record-digest.test.ts
     steps:
@@ -129,6 +128,7 @@ jobs:
           # every file the jobs above test: one that hands on no result is reported as well
           FILES: |
             test/lifecycle/journal-changed.test.ts
+            test/lifecycle/kill-sweep.test.ts
             test/lifecycle/manifest-changed.test.ts
             test/lifecycle/record-digest.test.ts
             test/lifecycle/apply-round8.test.ts
