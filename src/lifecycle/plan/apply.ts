@@ -2331,7 +2331,7 @@ const manifestStill = (root: string, digest: string | null, why: string) => asyn
 // - Codex A2-4: in the process that applied, given `wrote` (every path a write of this process began on, while no command
 //   ran whose results went unrecorded), a path outside it holding no state the apply left is the team's, saved while the
 //   apply ran: nothing is written over it; it is left, and `izzy-ds apply --rollback` keeps it as a conflict.
-async function restore(root: string, record: PendingRecord, copies: ReadonlyMap<string, Copy>, manifest: Copy | undefined, afterStop: boolean, wrote: ReadonlySet<string> | undefined, ev: Evidence): Promise<Restored> {
+async function restore(root: string, record: PendingRecord, copies: ReadonlyMap<string, Copy>, manifest: Copy | undefined, afterStop: boolean, wrote: ReadonlySet<string> | undefined, ev: Evidence, notWritten: string): Promise<Restored> {
   const restored: string[] = [];
   const left: string[] = [];
   const kept: Kept[] = [];
@@ -2367,7 +2367,7 @@ async function restore(root: string, record: PendingRecord, copies: ReadonlyMap<
     // told apart from the apply's own, and is deleted as the apply's. Its siblings, the placed-folder limit with no birth
     // time (round 9, row 1) and the re-made begin-time folder limit (round 10, row 2), are at samePlaced and sameId.
     if (data === null) throw new PlanError('invalid', "it isn't the file the apply wrote");
-    if (wrote !== undefined && !wrote.has(p)) throw new Error(NEVER_WROTE); // Codex A2-4
+    if (wrote !== undefined && !wrote.has(p)) throw new Error(notWritten); // Codex A2-4
     return 'act';
   };
   // Round 12, row 2: a path whose copy can't be used is decided from the file alone, and never refused over: nothing to do
@@ -2476,7 +2476,9 @@ async function rollBack(root: string, record: PendingRecord, was: JournalOnDisk,
   // round 12, row 3: with no journal `pending` (lost, or never saved; issue #234: or in a journal that changed), the record is
   // marked rolling back instead, before any restore, so no apply starts a fresh transaction over a rollback under way
   if (!marked(journal) && record.rollingBack !== true) record = await markRecord(root, record, env, { rollingBack: true });
-  const outcome = await restore(root, record, copies, manifest, afterStop, wrote, await evidenceOf(root, record, journal, env));
+  // issue #234: a changed journal says a checkout or a merge happened, and it can have brought any other file too. From then on
+  // that this process wrote a path says nothing of what it holds now: only its bytes do, as after a stop
+  const outcome = await restore(root, record, copies, manifest, afterStop, edit.changed ? new Set() : wrote, await evidenceOf(root, record, journal, env), edit.changed ? REPLACED_SINCE : NEVER_WROTE);
   await removeDebris(root, record, true);
   for (const { path: rel, why } of await foldersLeft(root, record)) {
     if (afterStop) outcome.kept.push({ path: rel, why, copy: null });
