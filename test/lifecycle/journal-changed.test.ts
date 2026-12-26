@@ -311,9 +311,7 @@ describe('a journal changed while an apply runs', { timeout: SLOW }, () => {
     expect(message(await caught(rollback()))).toBe(
       FINISHED +
         [
-          // Wrong, and main prints it too, whatever the journal holds: the first rollback deleted this file and its folders, so
-          // nothing is left to undo. The line goes with the fix of #246
-          `.claude/${GONE}: its folder ${DIR}/commands is gone (through the symlink .claude, which leads to ${realpathSync.native(at(DIR))}); izzy-ds left it as it is. To undo it in the folder the apply worked in, delete ${DIR}/${GONE}, if the apply created it`,
+          // nothing of GONE: the first rollback deleted it and its folders (issue #246)
           `${moved}; izzy-ds left it as it is. To undo it in the folder the apply worked in, delete ${DIR}/${REMADE}, if the apply created it`,
           `.claude/${SKILL}: changed since the apply stopped; izzy-ds kept your version. The version from before the apply is ${backupPath(plan.digest, `.claude/${SKILL}`)}`,
           ...folders,

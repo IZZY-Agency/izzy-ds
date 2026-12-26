@@ -85,7 +85,7 @@ import { PlatformPatchError, mergePlatformPatch } from './platform-patch.js';
 import { assertInstallTarget, type ApprovedLockfile } from '../detect.js';
 import { PM_COMMANDS, assertNoCommittedNodeModules, assertRunAllowed, createRunner, runPathArgs, splitOf, type CommandRunner } from './run.js';
 import { PLAN_DIFF_PATH, PLAN_PATH, PlanError, type ApplyStep, type Plan } from './types.js';
-import { codeOf, isMissing } from '../errno.js';
+import { codeOf, isMissing, pathExists } from '../errno.js';
 
 export const STAGING_DIR = STAGING_ROOT; // '.izzy-ds/staging'
 
@@ -541,6 +541,9 @@ async function checkFolders(root: string, record: PendingRecord, env: NodeJS.Pro
 // apply's own is listed too when it stays for another reason than the team's files: a temporary file or folder that couldn't
 // be removed, and a folder that couldn't be, that can't be read, that holds something listed here or a file `kept` lists
 // (by what is there, never by the path alone), or that a link on its place keeps izzy-ds from looking at.
+//
+// With no link (issue #245) the same is listed, in the same words, but a folder of the apply's own is not listed for holding a
+// folder or a file that isn't the apply's: that one has its own line.
 async function foldersLeft(root: string, record: PendingRecord, kept: readonly Kept[]): Promise<{ path: string; why: string; at?: string }[]> {
   const realRoot = await resolveInside(root, '.');
   const out: { path: string; why: string; at?: string }[] = [];
@@ -562,55 +565,62 @@ async function foldersLeft(root: string, record: PendingRecord, kept: readonly K
     if (place !== undefined) named.push(place);
   };
   for (const k of kept) if (k.at !== undefined && (await look(k.at)) !== null) named.push(k.at);
-  for (const p of Object.keys(record.places ?? {})) {
+  const paths = [...new Set([...Object.keys(record.places ?? {}), ...Object.keys(record.backups)])];
+  const writes = paths.filter((p) => mayWrite(record, p));
+  const madeFor = (rel: string) => writes.some((p) => p.startsWith(`${rel}/`)); // a folder only a read-only input needs is never made
+  // and a file this rollback couldn't put back: an earlier one may have been stopped while it did, with no record of the change (a
+  // command's results that couldn't be saved). One that wasn't there before the apply is only ever deleted
+  for (const p of paths.filter((rel) => writes.includes(rel) || (record.base[rel] !== null && kept.some((k) => k.path === rel)))) {
     const temp = tempFileAt(record, p);
     const now = await look(temp);
     if (now !== null && 'unread' in now) list(temp, temp, `a temporary file of the apply may be there, and izzy-ds can't look (${now.unread}); delete it if it is`);
     else if (now?.st.isFile()) list(temp, temp, "it is a temporary file of the apply, and it couldn't be removed; delete it");
   }
-  for (const [rel, place] of places) {
-    const temp = within(parentOf(place), tempNameFor(record.id, 'dir', rel));
+  for (const rel of [...new Set([...places.keys(), ...(record.folders ?? [])])].filter(madeFor)) {
+    const temp = within(parentOf(places.get(rel) ?? rel), tempNameFor(record.id, 'dir', rel));
     const now = await look(temp);
     // one marked placed has its own name, so nothing is left under the temporary one
     const placed = record.segments !== undefined && Object.hasOwn(record.segments, rel) && record.segments[rel]!.placed === true;
     if (now !== null && 'unread' in now) {
-      if (!placed) list(temp, temp, `a temporary folder of the apply may be there, and izzy-ds can't look (${now.unread}); delete it if it is`);
+      if (!placed) list(temp, temp, `a temporary folder of the apply may be there, and izzy-ds can't look (${now.unread}); look into it once you can, and delete it once it is empty`);
     } else if (now?.st.isDirectory()) list(temp, temp, "it is a temporary folder of the apply, and it couldn't be removed; delete it once it is empty");
   }
   for (const rel of record.folders ?? []) {
     const place = places.get(rel);
+    const spot = place ?? rel;
     const own = record.segments !== undefined && Object.hasOwn(record.segments, rel) ? record.segments[rel] : undefined;
     // what is known of one izzy-ds can't look at: one recorded and not marked placed was made under its temporary name, and
     // may never have got its own; an adopted record has none. null: the apply never made it, so nothing is said of it
     const known =
       own?.placed === true
-        ? `the apply made it in ${place}`
+        ? `the apply made it in ${spot}`
         : own !== undefined
-          ? `the apply was putting it in ${place} when it stopped, and its temporary name was ${tempNameFor(record.id, 'dir', rel)}`
-          : record.adopted === true
-            ? `the plan needed it in ${place}, and izzy-ds has no record of making it`
+          ? `the apply was putting it in ${spot} when it stopped, and its temporary name was ${tempNameFor(record.id, 'dir', rel)}`
+          : record.adopted === true && madeFor(rel)
+            ? `the plan needed it in ${spot}, and izzy-ds has no record of making it`
             : null;
     if (place !== undefined && known !== null && (await behindLink(place))) {
       list(rel, undefined, `${known}; a link is on that path now, so izzy-ds didn't look there: check where the folder went before you delete anything`);
       continue;
     }
-    const abs = path.join(realRoot, ...(place ?? rel).split('/'));
-    const now = place === undefined ? await lstat(abs, { bigint: true }).then((st) => ({ st }), () => null) : await look(place);
+    const abs = path.join(realRoot, ...spot.split('/'));
+    const plain = await look(spot);
+    const now = plain ?? (place === undefined ? await lstat(abs, { bigint: true }).then((st) => ({ st }), () => null) : null);
     if (now === null) continue;
     if ('unread' in now) {
       // its identity was never compared, so it isn't said to be the apply's
-      if (known !== null) list(rel, place, `${known}; izzy-ds can't look there (${now.unread}), so it doesn't know whether what is there is the folder the apply made: check that before you delete anything`);
+      if (known !== null) list(rel, spot, `${known}; izzy-ds can't look there (${now.unread}), so it doesn't know whether what is there is the folder the apply made: check that before you delete anything`);
       continue;
     }
     const { st } = now;
     const match = recordedMatch(record, rel, idOf(st));
     const entriesOf = async () => (st.isDirectory() ? readdir(abs).catch((e: unknown) => codeOf(e) ?? messageOf(e)) : []); // or why it can't be read
     if (match === 'same' || match === 'proven') {
-      if (place === undefined) continue;
+      if (plain === null) continue; // seen through a link that is on its path now
       const entries = await entriesOf();
-      if (typeof entries === 'string') list(rel, place, `the apply made it in ${place}, and it can't be read (${entries}); look into it, and delete it if it is empty`);
-      else if (entries.length === 0) list(rel, place, `the apply made it in ${place}, and it couldn't be removed; delete it`);
-      else if (named.some((n) => n.startsWith(`${place}/`))) list(rel, place, `the apply made it in ${place}, and it isn't empty; delete it once it is`);
+      if (typeof entries === 'string') list(rel, spot, `the apply made it in ${spot}, and it can't be read (${entries}); look into it, and delete it if it is empty`);
+      else if (entries.length === 0) list(rel, spot, `the apply made it in ${spot}, and it couldn't be removed; delete it`);
+      else if (named.some((n) => n.startsWith(`${spot}/`))) list(rel, spot, `the apply made it in ${spot}, and it isn't empty; delete it once it is`);
       continue;
     }
     // once the link leads elsewhere the path names another folder, so the line says where this one is; one that isn't the
@@ -2171,8 +2181,9 @@ async function segmentIds(root: string, p: string): Promise<Map<string, SegmentI
 // and never through a symlink. Below a folder that was a link when the apply began it looks in the recorded place (issue
 // #232), which holds no link, wherever the link leads now (#224): the names and the identities say there what is the
 // apply's. writeFileSafe's temps under `.izzy-ds` (the journal's, the manifest's, the staging copies') are sweepState's, in
-// izzy-ds's own folder.
-async function removeDebris(root: string, record: PendingRecord, folders: boolean): Promise<void> {
+// izzy-ds's own folder. Returns the plan's folders it removed itself, by their spelled paths.
+async function removeDebris(root: string, record: PendingRecord, folders: boolean): Promise<string[]> {
+  const removed: string[] = [];
   const realRoot = await resolveInside(root, '.');
   const places = folderPlaces(record);
   const placeFor = (rel: string) => places.get(rel) ?? rel;
@@ -2201,13 +2212,22 @@ async function removeDebris(root: string, record: PendingRecord, folders: boolea
     const ours = st !== null && (['same', 'proven', 'unproven'].includes(recordedMatch(record, rel, idOf(st))) || taken);
     if (!ours) continue;
     // rmdir removes only an empty folder (the WRITE_ALLOWLIST waiver): one something else was written to stays
-    await rmdir(path.join(realRoot, ...dir.split('/'))).catch(() => undefined);
+    await rmdir(path.join(realRoot, ...dir.split('/'))).then(
+      () => void removed.push(rel),
+      () => undefined,
+    );
   }
+  return removed;
 }
 const parentOf = (rel: string): string => (rel.includes('/') ? rel.slice(0, rel.lastIndexOf('/')) : '.');
 const within = (dir: string, name: string): string => (dir === '.' ? name : `${dir}/${name}`);
 // Where the apply's temporary file for `p` is: beside `p`'s file, in its place when a link was on its path (issue #232).
 const tempFileAt = (record: PendingRecord, p: string): string => within(parentOf(linkedPlace(record, p) ?? p), tempNameFor(record.id, 'file', p));
+// Whether izzy-ds may have written `p`, and so may have left its temporary file, or that of a folder made for it: a step left it
+// in another state than it began in (a file step's planned one, or what a command did, which the rollback writes back). Not one
+// the plan only read or recorded. A record from before byStep doesn't tell.
+const mayWrite = (record: PendingRecord, p: string): boolean =>
+  record.byStep === undefined || (Object.hasOwn(record.byStep, p) && record.byStep[p]!.some(([, d]) => d !== record.base[p]));
 // Where each folder the plan needed below a link was to be made (issue #224), by its spelled path: below any link.
 function folderPlaces(record: PendingRecord): Map<string, string> {
   const places = new Map<string, string>();
@@ -2331,11 +2351,49 @@ async function evidenceOf(root: string, record: PendingRecord, journal: Journal 
 // be another folder's, and say nothing of the file the apply changed.
 const placeFirst = async (root: string, record: PendingRecord, p: string): Promise<boolean> => linkedPlace(record, p) !== undefined || (await symlinkOnPath(root, p).catch(() => true));
 
+// Issue #246: what a file says that isn't there, below a link that is where it was, in a folder that wasn't there when the apply
+// began. The apply writes a file only once every folder it made for it is marked placed, so all the levels it made are asked:
+// - one is recorded and not marked placed: the apply never reached the write, and nothing is said (null). One with no record was
+//   never made, and says the same, unless a rollback was under way before this run: that one may have removed it and forgotten
+//   it (forgetFolders), so it says nothing here;
+// - else one is gone, or is another folder: the file may have gone with it, so the path is kept, with that reason;
+// - else the file is simply absent, as it was before the apply ('as it was').
+async function absentBelow(root: string, record: PendingRecord, p: string, at: string, resumed: boolean): Promise<{ why: string } | null | 'as it was'> {
+  const realRoot = await resolveInside(root, '.');
+  const levels = p.split('/').slice(0, -1);
+  const placed: { rel: string; place: string }[] = [];
+  for (let i = 1; i <= levels.length; i++) {
+    const rel = levels.slice(0, i).join('/');
+    if (!madeByPlan(record, rel)) continue;
+    const was = recordOfFolder(record, rel);
+    if (was === undefined ? !resumed : was.placed === false) return null;
+    if (was !== undefined) placed.push({ rel, place: levelIn(parentOf(at), levels.length - i) });
+  }
+  for (const { rel, place } of placed) {
+    const now = await lstat(path.join(realRoot, ...place.split('/')), { bigint: true }).then(idOf, () => null);
+    if (now === null) return { why: `its folder ${place} is gone` };
+    if (recordedMatch(record, rel, now) !== 'same') return { why: notTheOne(record, rel) };
+  }
+  return 'as it was';
+}
+// Whether `a` and `b` are one folder below a link: one path, or two spellings of it (`foldsTo`) with the same place, which a disk
+// that opens both as one gives a link spelled two ways (`.claude`, `.Claude`). A folder below the link that is spelled two ways
+// has two places, and no step writes through the other's (targetRefusal).
+const onePlace = (places: ReadonlyMap<string, string>, a: string, b: string): boolean => a === b || (foldsTo(a, b) && places.has(a) && places.get(a) === places.get(b));
+// The record of the folder `rel`: its own, or that of its other spelling.
+function recordOfFolder(record: PendingRecord, rel: string): SegmentId | undefined {
+  const segments = record.segments ?? {};
+  if (Object.hasOwn(segments, rel)) return segments[rel];
+  const places = folderPlaces(record);
+  return Object.entries(segments).find(([other]) => onePlace(places, other, rel))?.[1];
+}
+
 // Issue #224: whether `p` still leads to the folder it was in when the transaction began, without a look at `p` itself:
 // `at` is where its file then is read, written and deleted, so a link moved after this check redirects nothing;
-// `why` says what is another folder now, and the path is kept unread; null: it is in a folder the plan needed that the apply
-// has no record of placing, so nothing at `p` is the apply's, and foldersLeft lists that folder.
-async function placeCheck(root: string, record: PendingRecord, p: string): Promise<{ at: string } | { why: string } | null> {
+// `why` says what is another folder now, and the path is kept unread; null: nothing at `p` is the apply's. Either it is in a
+// folder the plan needed that the apply has no record of placing, and foldersLeft lists that folder; or no file is there and the
+// apply never wrote it (absentBelow, issue #246). `resumed`: the record was marked rolling back before this run began.
+async function placeCheck(root: string, record: PendingRecord, p: string, resumed: boolean): Promise<{ at: string } | { why: string } | null> {
   const recorded = record.real !== undefined && Object.hasOwn(record.real, p) ? record.real[p] : undefined;
   const linked = linkedPlace(record, p);
   const link = await symlinkOnPath(root, p);
@@ -2358,6 +2416,11 @@ async function placeCheck(root: string, record: PendingRecord, p: string): Promi
     if (place.dev === null) return { why: `its folder ${recorded.dir} is gone` };
     if (place.dir !== recorded.dir) return { why: `it now resolves to ${at}, not to the folder it was in when the apply began` };
     if (place.dev !== recorded.dev || place.ino !== recorded.ino) return { why: `its folder ${recorded.dir} isn't the one that was there when the apply began` };
+  }
+
+  if (linked !== undefined && recorded !== undefined && recorded.dev === null && !(await pathExists(path.join(await resolveInside(root, '.'), ...at.split('/'))))) {
+    const absent = await absentBelow(root, record, p, at, resumed);
+    if (absent !== 'as it was') return absent;
   }
 
   // the folders above a path whose folder wasn't there: each still the one recorded, by its identity whatever its spelling
@@ -2422,7 +2485,7 @@ const manifestStill = (root: string, digest: string | null, why: string) => asyn
 // - Codex A2-4: in the process that applied, given `wrote` (every path a write of this process began on, while no command
 //   ran whose results went unrecorded), a path outside it holding no state the apply left is the team's, saved while the
 //   apply ran: nothing is written over it; it is left, and `izzy-ds apply --rollback` keeps it as a conflict.
-async function restore(root: string, record: PendingRecord, copies: ReadonlyMap<string, Copy>, manifest: Copy | undefined, afterStop: boolean, wrote: ReadonlySet<string> | undefined, ev: Evidence, notWritten: string): Promise<Restored> {
+async function restore(root: string, record: PendingRecord, copies: ReadonlyMap<string, Copy>, manifest: Copy | undefined, afterStop: boolean, wrote: ReadonlySet<string> | undefined, ev: Evidence, notWritten: string, resumed: boolean): Promise<Restored> {
   const restored: string[] = [];
   const left: string[] = [];
   const kept: Kept[] = [];
@@ -2481,7 +2544,7 @@ async function restore(root: string, record: PendingRecord, copies: ReadonlyMap<
     let at = p;
     // whether `p`'s folder is the recorded one (`at`: its file there); if not, the path is kept (after a stop) or left
     const inPlace = async (): Promise<boolean> => {
-      const place = await placeCheck(root, record, p).catch((e: unknown) => ({ why: messageOf(e) }));
+      const place = await placeCheck(root, record, p, resumed).catch((e: unknown) => ({ why: messageOf(e) }));
       if (place !== null && 'at' in place) at = place.at;
       if (place === null || 'at' in place) return place !== null;
       const note = await linkNote(root, p).catch(() => '');
@@ -2559,7 +2622,8 @@ async function rollBack(root: string, record: PendingRecord, was: JournalOnDisk,
   let edit: PendingEdit = { disk: was, changed: moved };
   // issue #234: this user's record first, whatever the journal says: a checkout can bring back a journal that names the apply
   // without the mark, or none, and no apply may then resume, or start, over a rollback under way (round 12, row 3)
-  if (record.rollingBack !== true) record = await markRecord(root, record, env, { rollingBack: true });
+  const resumed = record.rollingBack === true;
+  if (!resumed) record = await markRecord(root, record, env, { rollingBack: true });
   if (!moved && !marked(was.journal)) {
     try {
       edit = await endPending(root, record, was, (p) => ({ ...p, rollingBack: true }), afterStop);
@@ -2571,8 +2635,8 @@ async function rollBack(root: string, record: PendingRecord, was: JournalOnDisk,
   const { journal } = edit.disk;
   // issue #234: a changed journal says a checkout or a merge happened, and it can have brought any other file too. From then on
   // that this process wrote a path says nothing of what it holds now: only its bytes do, as after a stop
-  const outcome = await restore(root, record, copies, manifest, afterStop, edit.changed ? new Set() : wrote, await evidenceOf(root, record, journal, env), edit.changed ? REPLACED_SINCE : NEVER_WROTE);
-  await removeDebris(root, record, true);
+  const outcome = await restore(root, record, copies, manifest, afterStop, edit.changed ? new Set() : wrote, await evidenceOf(root, record, journal, env), edit.changed ? REPLACED_SINCE : NEVER_WROTE, resumed);
+  const swept = await removeDebris(root, record, true);
   for (const { path: rel, why, at } of await foldersLeft(root, record, outcome.kept)) {
     if (afterStop) outcome.kept.push({ path: rel, why, copy: null, ...(at === undefined ? {} : { at }) });
     else outcome.left.push(`${rel}: ${why}; izzy-ds left it as it is`);
@@ -2580,6 +2644,9 @@ async function rollBack(root: string, record: PendingRecord, was: JournalOnDisk,
   if (afterStop) outcome.kept.push(...(record.displaced ?? [])); // round 17, row 2: kept and reported, never swept
   if (edit.changed && afterStop) outcome.kept = withJournal(outcome.kept, journalKept(record.id, edit)); // issue #234
   if (outcome.left.length > 0) {
+    // issue #246: the folders this rollback removed leave the record, so the --rollback that finishes it doesn't take them, and
+    // the files it deleted in them, for gone with something else. Stopped before this, or not saved, that one lists the files
+    if (swept.length > 0) await forgetFolders(root, record, env, swept).catch(() => undefined);
     if (edit.changed) outcome.left.push(`${JOURNAL_PATH}: it changed while izzy-ds was applying the plan, ${SOMETHING_ELSE}; izzy-ds left it as it is`);
     return outcome;
   }
@@ -2605,6 +2672,15 @@ async function markRecord(root: string, record: PendingRecord, env: NodeJS.Proce
     if (all.get(realRoot)?.id === record.id) all.set(realRoot, next);
   });
   return next;
+}
+
+// The record without the identities of `gone`, saved as every update of it.
+async function forgetFolders(root: string, record: PendingRecord, env: NodeJS.ProcessEnv, gone: readonly string[]): Promise<void> {
+  const places = folderPlaces(record); // the sweep names a folder by one of its spellings, and the record may hold the other
+  const segments = Object.fromEntries(Object.entries(record.segments ?? {}).filter(([rel]) => !gone.some((g) => onePlace(places, g, rel))));
+  await updateRecords(root, env, (all, realRoot) => {
+    if (all.get(realRoot)?.id === record.id) all.set(realRoot, { ...record, segments });
+  });
 }
 
 // The clean-up of a rollback whose restores are done (round 11, row 3), in an order that leaves every stop in it

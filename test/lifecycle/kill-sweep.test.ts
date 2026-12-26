@@ -196,8 +196,9 @@ const sameState = (s: Scenario, tree: Record<string, TreeEntry>): Record<string,
   return Object.fromEntries(Object.entries(tree).map(([p, e]) => [p, { ...e, value: same(p, e.value) }]));
 };
 
-// The expected points at STRIDE 1 (the self-check asserts the exact count): they only size each test's limit.
-const POINTS = { clean: 533, failing: 600, rollback: 140, kept: 260, adopt: 200, runStep: 300, remove: 1259 };
+// The expected points at STRIDE 1 (the self-check asserts the exact count): they only size each test's limit. Counted on
+// 2026-12-26, every one but the remove's corrected: the others had stayed at older counts (a failing apply's at 600 for 861).
+const POINTS = { clean: 847, failing: 861, rollback: 230, kept: 214, adopt: 262, runStep: 483, remove: 1259 };
 
 describe.skipIf(process.platform === 'win32')('the kill sweep', () => {
   for (const recover of ['rollback', 'apply'] as const) {
