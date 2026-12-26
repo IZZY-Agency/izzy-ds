@@ -965,7 +965,7 @@ The summary line then reads `1 suppressed (1 by exception)`. Every run with the 
 
 - **The page scrolls sideways.** The finding names each outermost element past the page's edge, or `html` for what no element accounts for. Let it wrap or shrink. WCAG exempts only the part of a page that needs two dimensions (a table, a map, code): put that part in a region that scrolls by itself (`overflow-x: auto`), and it passes with no exception.
 - **A text or a control is cut off** at 320 px and whole at 1280, because a box or the page hides its overflow, or because it runs off an edge no scrolling reaches. Hiding the overflow of a page that is too wide doesn't make it pass. What is cut off at both widths (a skip link, a closed drawer, the next slide of a carousel) is taken as hidden on purpose, and so is what is `inert`, `aria-hidden`, fully transparent (`opacity: 0`), or in a box of 1 px. A loss above or below counts only inside a box that hides it, never against the window's height.
-- **A text or a control is cut off at 320 px and nothing at 1280 px is clearly the same.** The two widths are compared by what an item is: its id or test id, its element or role, and its text or accessible name. Markup that only the narrow page has fails here when it is cut off. A closed menu passes once it is really hidden (`visibility: hidden`, `display: none` or `inert`), which also keeps the keyboard out of it.
+- **A text or a control is cut off at 320 px, partly in view, and nothing at 1280 px is clearly the same.** The two widths are compared by what an item is: its id or test id, its element or role, and its text or accessible name. Markup that only the narrow page has fails here when a part of it is in view and the rest is cut off. What lies wholly out of view there is taken as parked (a closed drawer, a skip link that waits for the focus).
 
 An exception is for content the page shows another way, such as links that move into a drawer with a button at a narrow width, or a title cut by an ellipsis whose full text is one click away. It needs what every exception needs: the states, the configurations, the element as the finding prints it, a reason that says where the content is, and evidence. A route has no spec, so its finding goes to the baseline: `check --accept <id> --reason '<who decided>: <why>'`.
 
@@ -976,6 +976,7 @@ The unit is an error, not a pass, when the page can't be judged: it throws an un
 It measures the page; it doesn't rebuild the browser's layout. A person still looks at:
 
 - content in a frame, in a shadow root, or under a `clip-path` or a mask. When the page has any, the unit's detail says so;
+- content that only the narrow page has and that lies wholly out of view there. The unit's detail says how many elements;
 - content whose element is fixed inside an ancestor with a `transform`: it is judged against the window, not against that ancestor;
 - a button or link whose text is whole while part of its box is cut off;
 - a text already shortened at 1280 px, by an ellipsis for example, however much shorter it is at 320;

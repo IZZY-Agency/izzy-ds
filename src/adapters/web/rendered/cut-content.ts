@@ -15,6 +15,7 @@ export interface ContentItem {
 export interface CutItem extends ContentItem {
   element: string; // the outermost element that runs past the edge which cuts it (a tag + :nth-of-type path)
   by: number; // CSS px, rounded
+  gone: boolean; // nothing of it is in view, nor can be scrolled into it; else a part is
 }
 /** Elements that hold content contentAt doesn't judge, by kind. The unit's detail says so (reflow.ts). */
 export interface Unjudged {
@@ -39,7 +40,7 @@ const px = z.number().finite();
 const ITEM = { id: text(200), kind: text(200), name: text(200), place: text(10_000) };
 const CONTENT = z.strictObject({
   scrolls: z.array(z.strictObject({ element: text(10_000), by: px })).max(40_000),
-  cut: z.array(z.strictObject({ ...ITEM, element: text(10_000), by: px })).max(40_000),
+  cut: z.array(z.strictObject({ ...ITEM, element: text(10_000), by: px, gone: z.boolean() })).max(40_000),
   whole: z.array(z.strictObject(ITEM)).max(40_000),
   unjudged: z.strictObject({ shadow: px, shape: px, frame: px }),
   complete: z.boolean(),
@@ -139,14 +140,18 @@ export function contentAt(chrome: string | null = null): PageContent {
   };
 
   const shaped = new Set<Element>(); // with a clip-path or a mask, around content that is judged
-  type Verdict = 'hidden' | 'whole' | { by: number; side: Side; edge: Box; hider: Element | null };
+  type Verdict = 'hidden' | 'whole' | { by: number; side: Side; edge: Box; hider: Element | null; gone: boolean };
   // Walks from `start` through the boxes that can clip it: an absolutely placed element is clipped by its containing block
   // (offsetParent), a fixed one by the window alone. `whole`: `drawn` is the element's own box, which its own overflow
   // doesn't clip.
   const judge = (start: Element, drawn: Box, tall: number, whole: boolean): Verdict => {
     const box = { left: drawn.left, top: drawn.top, right: drawn.right, bottom: drawn.bottom };
-    let found: Exclude<Verdict, string> | null = null;
+    let found: Omit<Exclude<Verdict, string>, 'gone'> | null = null;
+    const seen = { ...box }; // what every edge so far leaves of it
+    let gone = false;
     const lose = (edge: Box, hider: Element | null) => {
+      Object.assign(seen, { left: Math.max(seen.left, edge.left), right: Math.min(seen.right, edge.right), top: Math.max(seen.top, edge.top), bottom: Math.min(seen.bottom, edge.bottom) });
+      gone ||= seen.right - seen.left <= SLACK || seen.bottom - seen.top <= tall;
       for (const { side, by } of past(box, edge)) {
         if (by > (side === 'left' || side === 'right' ? SLACK : tall) && (found === null || (found.hider === hider && by > found.by))) found = { by, side, edge, hider };
       }
@@ -167,9 +172,9 @@ export function contentAt(chrome: string | null = null): PageContent {
             const fromRight = (style.direction === 'rtl') !== (style.display.endsWith('flex') && style.flexDirection === 'row-reverse');
             const origin = -el.scrollLeft * (el instanceof HTMLElement && el.offsetWidth > 0 ? el.getBoundingClientRect().width / el.offsetWidth : 1);
             lose({ left: fromRight ? -Infinity : own.left + origin, right: fromRight ? own.right + origin : Infinity, top: -Infinity, bottom: Infinity }, el);
-            Object.assign(box, { left: own.left, right: own.right });
+            for (const b of [box, seen]) Object.assign(b, { left: own.left, right: own.right });
           }
-          if (scrolls(style.overflowY)) Object.assign(box, { top: own.top, bottom: own.bottom });
+          if (scrolls(style.overflowY)) for (const b of [box, seen]) Object.assign(b, { top: own.top, bottom: own.bottom });
           const x = painted || hides(style.overflowX) ? own : { left: -Infinity, right: Infinity };
           const y = painted || hides(style.overflowY) ? own : { top: -Infinity, bottom: Infinity };
           lose({ left: x.left, right: x.right, top: y.top, bottom: y.bottom }, el);
@@ -185,7 +190,7 @@ export function contentAt(chrome: string | null = null): PageContent {
     // overflow or the content is fixed. What is higher than the window is a matter of the window's height, not its width
     lose({ left: 0, right: fixed || hides(pageStyle.overflowX) ? page.width : Infinity, top: -Infinity, bottom: Infinity }, null);
     for (const el of shapes) shaped.add(el);
-    return found ?? 'whole';
+    return found === null ? 'whole' : { ...(found as Exclude<Verdict, string>), gone };
   };
   // the outermost element between the content and what cuts it that itself runs past that edge
   const culprit = (start: Element, v: Exclude<Verdict, string>): Element => {
@@ -202,7 +207,7 @@ export function contentAt(chrome: string | null = null): PageContent {
     const v = judge(el, box, tall, whole);
     const item = { ...what, id: idOf(el).slice(0, 200), kind: what.kind.slice(0, 200), name: what.name.slice(0, 200) };
     if (v === 'whole') out.whole.push(item);
-    else if (v !== 'hidden') out.cut.push({ ...item, element: pathOf(culprit(el, v)), by: Math.round(v.by) });
+    else if (v !== 'hidden') out.cut.push({ ...item, element: pathOf(culprit(el, v)), by: Math.round(v.by), gone: v.gone });
   };
   const visit = (el: Element): void => {
     if (el.matches(SKIPPED) || (chrome !== null && el.matches(chrome))) return;

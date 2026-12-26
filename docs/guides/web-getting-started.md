@@ -357,7 +357,7 @@ The rendered stage opens each state of each component in a browser, in each comb
 - **Accessibility (axe)**: in every combination. (With a Storybook gallery, axe runs through Storybook's accessibility addon instead.) Forced colours (Windows high-contrast mode) are not judged in this version, at any tier: axe reads the colours the page sets, not the ones the browser paints under forced colours.
 - **Hard-coded strings**: only in the pseudo-locale combinations. A string that stays plain English there didn't come from a catalog.
 - **Looping animations**: in one combination, the theme's default look, left to right, default text size, your locale.
-- **Reflow** (`web/reflow`, WCAG 1.4.10): in that same combination, in a page visit of its own at 320 CSS px wide, which is a 1280 px window at 400% zoom. It is a unit of its own, `…#reflow`. It fails when the page scrolls sideways, and when a text or a control is cut off at 320 that is whole at 1280 px, or that nothing there matches. [What it does not judge](web-w1-setup.md#what-webreflow-does-not-judge) is in the setup guide.
+- **Reflow** (`web/reflow`, WCAG 1.4.10): in that same combination, in a page visit of its own at 320 CSS px wide, which is a 1280 px window at 400% zoom. It is a unit of its own, `…#reflow`. It fails when the page scrolls sideways, and when a text or a control is cut off at 320 that is whole at 1280 px, or cut off in part when nothing there matches it. [What it does not judge](web-w1-setup.md#what-webreflow-does-not-judge) is in the setup guide.
 
 It needs three things from you, for each component:
 

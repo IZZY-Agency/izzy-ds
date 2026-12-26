@@ -133,8 +133,7 @@ describe.concurrent('the reflow check on the example', () => {
 
   it('fails a text that is cut off at 320 px and has nothing to compare it with at 1280 px, in words of its own', async () => {
     expect((await reflowAt('Card', 'other-title')).reflow).toEqual([{ element: `${CARD} > h4:nth-of-type(1)`, by: near(44), why: 'unmatched', text: 'Corporate AI Training' }]);
-    // a closed drawer that only the narrow page has, past its edge and not hidden (`visibility: hidden` passes, below)
-    expect((await reflowAt('Navigation', 'narrow-drawer')).reflow).toEqual([{ element: `${HEADER} > nav:nth-of-type(1) > ul:nth-of-type(1)`, by: near(18), why: 'unmatched', text: 'CAPABILITIES' }]);
+    expect((await reflowAt('Navigation', 'narrow-half-out')).reflow).toEqual([{ element: `${HEADER} > nav:nth-of-type(1) > a:nth-of-type(1)`, by: near(40, 12), why: 'unmatched', text: 'CONTACT US' }]);
   });
 
   it('counts a loss above or below only inside a box that hides it: the 256 px of the page alone fail nothing', async () => {
@@ -181,6 +180,15 @@ describe.concurrent('what the reflow check does not judge', () => {
     const framed = await reflowAt('Card', 'framed');
     expect([framed.error, framed.reflow, framed.reflowNotes]).toEqual([undefined, [], ['not judged for being cut off at 320 px: content in a frame (1 on this page)']]);
     expect((await reflowAt('Card', 'default')).reflowNotes).toBeUndefined();
+  });
+});
+
+describe.concurrent('what only the narrow page has, wholly out of view', () => {
+  it.each([
+    ['narrow-drawer', '5 elements exist only at 320 px and lie wholly out of view'], ['narrow-skip-link', '1 element exists only at 320 px and lies wholly out of view'],
+  ])('is parked there, not cut: it passes, and the note counts it: %s', async (state, says) => {
+    const o = await reflowAt('Navigation', state);
+    expect([o.error, o.reflow, o.reflowNotes]).toEqual([undefined, [], [`not judged for being cut off at 320 px: ${says}`]]);
   });
 });
 
@@ -232,6 +240,22 @@ describe.concurrent('contentAt', () => {
   it('clips inside the border, not under it', async () => {
     const c = await at('<div style="overflow:hidden;border-left:20px solid"><button aria-label="Test input" style="display:block;margin-left:-10px;border:0;width:90px;height:9px"></button></div>');
     expect(c.cut.map((i) => i.by)).toEqual([10]);
+  });
+
+  it('tells what is cut in part from what is wholly out of view, through every box that cuts it', async () => {
+    const gone = async (body: string) => (await at(body)).cut.map((c) => c.gone);
+    const box = (style: string, inner: string) => `<div style="position:relative;height:40px;${style}">${inner}</div>`;
+    const link = (style: string) => `<a href="#" aria-label="Test input" style="position:absolute;width:40px;height:20px;${style}"></a>`;
+    expect(await gone(box('', link('left:300px') + link('left:-20px')) + '<style>body{overflow-x:hidden}</style>')).toEqual([false, false]);
+    expect(await gone(box('', link('left:320px') + link('left:-40px')) + '<style>body{overflow-x:hidden}</style>')).toEqual([true, true]);
+    expect(await gone(box('overflow:hidden', link('top:30px') + link('top:40px')))).toEqual([false, true]);
+    // each box leaves a part, the two together nothing
+    expect(await gone(box('overflow:hidden;width:100px;margin-left:300px', box('overflow:hidden;width:60px;left:-40px', link('left:0'))) + '<style>body{overflow-x:hidden}</style>')).toEqual([true]);
+    // a region that scrolls can show what it holds, but nothing when it is out of view itself
+    const region = (left: number) => box(`overflow-x:auto;width:100px;left:${left}px`, link('left:150px')) + '<style>body{overflow-x:hidden}</style>';
+    expect([await gone(region(0)), await gone(region(290)), await gone(region(320))]).toEqual([[], [false], [true]]);
+    // a line's box is taller than its letters: what is left of it here shows none
+    expect(await gone('<div style="height:20px;overflow:hidden"><p style="margin:17px 0 0">Test input</p></div>')).toEqual([true]);
   });
 
   it('walks no page above its bound', async () => {

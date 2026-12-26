@@ -6,7 +6,7 @@ import { renderedUnitId } from '../../../src/check/units.js';
 import { readPageContent, type ContentItem, type PageContent } from '../../../src/adapters/web/rendered/cut-content.js';
 import { defaultLooks } from '../../../src/adapters/web/rendered/matrix.js';
 import type { RenderUnit } from '../../../src/adapters/web/rendered/plan-file.js';
-import { reflowFaults, unjudgedNote } from '../../../src/adapters/web/rendered/reflow.js';
+import { parkedCount, reflowFaults, unjudgedNote } from '../../../src/adapters/web/rendered/reflow.js';
 import { impeccableUnits, unitResults } from '../../../src/adapters/web/rendered/run-rendered.js';
 import type { ThemesManifest } from '../../../src/adapters/web/tokens/output.js';
 
@@ -27,7 +27,7 @@ describe('defaultLooks', () => {
 
 const content = (c: Partial<PageContent>): PageContent => ({ scrolls: [], cut: [], whole: [], unjudged: { shadow: 0, shape: 0, frame: 0 }, complete: true, ...c });
 const item = (name: string, more: Partial<ContentItem> = {}): ContentItem => ({ id: '', kind: 'a', name, place: name, ...more });
-const cut = (name: string, element: string, by: number, more: Partial<ContentItem> = {}) => ({ ...item(name, more), element, by });
+const cut = (name: string, element: string, by: number, more: Partial<ContentItem> = {}) => ({ ...item(name, more), element, by, gone: false });
 
 describe('readPageContent', () => {
   it('takes a measurement as it is', () => {
@@ -92,6 +92,18 @@ describe('reflowFaults', () => {
     });
   });
 
+  it('takes an item that only the narrow page has when part of it is in view, and counts it as parked when none is', () => {
+    const [part, none] = [cut('part', 'x', 9), { ...cut('none', 'y', 99, { place: 'li 1#0' }), gone: true }];
+    const narrow = content({ cut: [part, none, { ...none, name: 'more of it', place: 'li 1#2' }, { ...none, name: 'next', place: 'li 2#0' }] });
+    expect(reflowFaults(narrow, content({}))).toEqual([{ element: 'x', by: 9, why: 'unmatched', text: 'part' }]);
+    expect(parkedCount(narrow, content({}))).toBe(2);
+    // the wide page has it: whole there it is cut, cut there too it is hidden on purpose, and neither is parked
+    const both = content({ whole: [item('none'), item('more of it')], cut: [cut('next', 'y', 9)] });
+    expect(reflowFaults(content({ cut: narrow.cut.slice(1) }), both)).toEqual([{ element: 'y', by: 99, why: 'cut', text: 'none' }]);
+    expect(parkedCount(narrow, both)).toBe(0);
+    expect(parkedCount(content({}), null)).toBe(0);
+  });
+
   it('refuses to judge a cut without the wide measurement', () => {
     expect(() => reflowFaults(content({ cut: [cut('k', 'x', 9)] }), null)).toThrow(/wide/);
   });
@@ -99,8 +111,9 @@ describe('reflowFaults', () => {
 
 describe('unjudgedNote', () => {
   it('names in one sentence each kind the page has, or is null', () => {
-    expect(unjudgedNote({ shadow: 0, shape: 0, frame: 0 })).toBeNull();
-    expect(unjudgedNote({ shadow: 2, shape: 1, frame: 3 })).toBe('not judged for being cut off at 320 px: content in a shadow root (2 on this page), content under a clip-path or a mask (1 on this page), content in a frame (3 on this page)');
+    expect(unjudgedNote({ shadow: 0, shape: 0, frame: 0 }, 0)).toBeNull();
+    expect(unjudgedNote({ shadow: 2, shape: 1, frame: 3 }, 0)).toBe('not judged for being cut off at 320 px: content in a shadow root (2 on this page), content under a clip-path or a mask (1 on this page), content in a frame (3 on this page)');
+    expect(unjudgedNote({ shadow: 0, shape: 0, frame: 1 }, 2)).toBe('not judged for being cut off at 320 px: content in a frame (1 on this page), 2 elements exist only at 320 px and lie wholly out of view');
   });
 });
 

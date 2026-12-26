@@ -47,7 +47,7 @@ export interface UnitOutcome {
   motion?: Finding[]; // loopingAnimations' findings
   motionNotes?: string[]; // what the motion pass couldn't judge (a hover that failed, a covered parking point)
   reflow?: ReflowFault[];
-  reflowNotes?: string[]; // what the reflow check couldn't look at (content in a shadow root or a frame, under a clip-path)
+  reflowNotes?: string[]; // what the reflow check couldn't look at (content in a shadow root or a frame, under a clip-path; what only the narrow page has, out of view)
   visual?: { status: 'match' | 'diff' | 'missing' | 'updated'; message?: string };
 }
 

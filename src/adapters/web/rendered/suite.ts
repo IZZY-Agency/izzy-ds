@@ -21,7 +21,7 @@ import { contentAt, readPageContent, type PageContent } from './cut-content.js';
 import { loopingAnimations, settle } from './looping-animations.js';
 import { REFLOW_VIEWPORTS, viewportFor } from './matrix.js';
 import { PLAN_ENV, STORYBOOK_CHROME, resultFile, screenshotsComparable, UPDATE_ENV, type RenderPlan, type RenderUnit, type UnitOutcome } from './plan-file.js';
-import { reflowFaults, unjudgedNote } from './reflow.js';
+import { parkedCount, reflowFaults, unjudgedNote } from './reflow.js';
 
 // the ANSI colour codes Playwright's expect messages carry
 const ANSI = /\u001b\[[0-9;]*m/g;
@@ -200,7 +200,7 @@ async function reflow(browser: Browser, unit: RenderUnit): Promise<UnitOutcome> 
     });
   const narrow = await at(REFLOW_VIEWPORTS.narrow);
   const wide = narrow.cut.length > 0 ? await at(REFLOW_VIEWPORTS.wide) : null;
-  const note = unjudgedNote(narrow.unjudged);
+  const note = unjudgedNote(narrow.unjudged, parkedCount(narrow, wide));
   return { id: unit.id, reflow: reflowFaults(narrow, wide), ...(note === null ? {} : { reflowNotes: [note] }) };
 }
 
