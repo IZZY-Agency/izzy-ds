@@ -85,7 +85,7 @@ import { PlatformPatchError, mergePlatformPatch } from './platform-patch.js';
 import { assertInstallTarget, type ApprovedLockfile } from '../detect.js';
 import { PM_COMMANDS, assertNoCommittedNodeModules, assertRunAllowed, createRunner, runPathArgs, splitOf, type CommandRunner } from './run.js';
 import { PLAN_DIFF_PATH, PLAN_PATH, PlanError, type ApplyStep, type Plan } from './types.js';
-import { codeOf, isMissing } from '../errno.js';
+import { codeOf, isMissing, pathExists } from '../errno.js';
 
 export const STAGING_DIR = STAGING_ROOT; // '.izzy-ds/staging'
 
@@ -2333,9 +2333,12 @@ const placeFirst = async (root: string, record: PendingRecord, p: string): Promi
 
 // Issue #224: whether `p` still leads to the folder it was in when the transaction began, without a look at `p` itself:
 // `at` is where its file then is read, written and deleted, so a link moved after this check redirects nothing;
-// `why` says what is another folder now, and the path is kept unread; null: it is in a folder the plan needed that the apply
-// has no record of placing, so nothing at `p` is the apply's, and foldersLeft lists that folder.
-async function placeCheck(root: string, record: PendingRecord, p: string): Promise<{ at: string } | { why: string } | null> {
+// `why` says what is another folder now, and the path is kept unread; null: nothing at `p` is the apply's. Either it is in a
+// folder the plan needed that the apply has no record of placing, and foldersLeft lists that folder, or no file was there when
+// the apply began (`created`) and none is there now, where a link still leads to the recorded place (issue #246): whosever the
+// folders the plan needed are, that needs nothing, as with no link. The path is kept where the link leads elsewhere, or the
+// file's folder was there when the apply began and is another one now: the file may have gone with the folder of then.
+async function placeCheck(root: string, record: PendingRecord, p: string, created: boolean): Promise<{ at: string } | { why: string } | null> {
   const recorded = record.real !== undefined && Object.hasOwn(record.real, p) ? record.real[p] : undefined;
   const linked = linkedPlace(record, p);
   const link = await symlinkOnPath(root, p);
@@ -2347,6 +2350,8 @@ async function placeCheck(root: string, record: PendingRecord, p: string): Promi
   });
   if ('why' in now) return now;
   const { place, at } = now;
+  const moved = recorded !== undefined && recorded.dev !== null && (place.dev !== recorded.dev || place.ino !== recorded.ino);
+  if (created && at === linked && !moved && !(await pathExists(path.join(await resolveInside(root, '.'), ...at.split('/'))))) return null;
   // an adopted record holds no folder's identity (round 16), so where its path runs through a link nothing can be checked
   if (record.adopted === true && linked !== undefined) return { why: `it led to ${linked} through a linked folder when the apply began, and leads to ${at} now; without the apply's own record izzy-ds can't check that folder` };
   if (record.adopted === true && link) return { why: 'a folder on its path is a link' };
@@ -2481,7 +2486,7 @@ async function restore(root: string, record: PendingRecord, copies: ReadonlyMap<
     let at = p;
     // whether `p`'s folder is the recorded one (`at`: its file there); if not, the path is kept (after a stop) or left
     const inPlace = async (): Promise<boolean> => {
-      const place = await placeCheck(root, record, p).catch((e: unknown) => ({ why: messageOf(e) }));
+      const place = await placeCheck(root, record, p, 'bytes' in c && c.bytes === null).catch((e: unknown) => ({ why: messageOf(e) }));
       if (place !== null && 'at' in place) at = place.at;
       if (place === null || 'at' in place) return place !== null;
       const note = await linkNote(root, p).catch(() => '');
