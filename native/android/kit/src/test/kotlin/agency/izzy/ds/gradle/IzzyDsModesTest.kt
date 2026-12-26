@@ -258,7 +258,8 @@ class IzzyDsModesTest : KitFixtureTest() {
         settings.delete()
         val out = File(root, "out")
         val test = ":feature:app:testDebugUnitTest"
-        val args = arrayOf(test, "--tests", SEEN_TEST, "-Pizzyds.run=r1", "-Pizzyds.out=${out.absolutePath}", "--configuration-cache")
+        val named = "-Pizzyds.record=:feature:app:izzyDsRunRecordDebugUnitTest"
+        val args = arrayOf(test, "--tests", SEEN_TEST, "-Pizzyds.run=r1", "-Pizzyds.out=${out.absolutePath}", named, "--configuration-cache")
         build(project, *args)
         val record = File(out, "r1/module.json")
         val expected = "{\"version\":1,\"run\":\"r1\",\"module\":\":feature:app\",\"projectDir\":${toJson(moduleDir.canonicalPath)}," +
@@ -270,14 +271,23 @@ class IzzyDsModesTest : KitFixtureTest() {
         assertEquals(expected, record.readText().trim())
 
         // the emulator run writes it before its tests too; without izzyds.out nothing is written
-        val dry = build(project, ":feature:app:connectedDebugAndroidTest", "--dry-run", "$EMULATOR_RUN=e1", "-Pizzyds.out=${out.absolutePath}").output
+        val dry = build(
+            project, ":feature:app:connectedDebugAndroidTest", "--dry-run", "$EMULATOR_RUN=e1", "-Pizzyds.out=${out.absolutePath}",
+            "-Pizzyds.record=:feature:app:izzyDsRunRecordDebugAndroidTest",
+        ).output
         // the dry run lists the tasks in execution order
         val order = dry.lines().filter { it.endsWith(" SKIPPED") }.map { it.removeSuffix(" SKIPPED") }
         assertTrue(dry, ":feature:app:izzyDsRunRecordDebugAndroidTest" in order && ":feature:app:connectedDebugAndroidTest" in order)
         assertTrue(dry, order.indexOf(":feature:app:izzyDsRunRecordDebugAndroidTest") < order.indexOf(":feature:app:connectedDebugAndroidTest"))
-        val without = build(project, test, "--tests", SEEN_TEST, "-Pizzyds.run=r2")
+        val without = build(project, test, "--tests", SEEN_TEST, "-Pizzyds.run=r2", named)
         assertNull(without.output, without.task(":feature:app:izzyDsRunRecordDebugUnitTest"))
         assertFalse(File(out, "r2/module.json").exists())
+        // a name of no task of this module (another module's, a variant it has not) leaves no record at all
+        for ((id, wrong) in listOf("r3" to ":app:izzyDsRunRecordDebugUnitTest", "r4" to ":feature:app:izzyDsRunRecordPaidDebugUnitTest")) {
+            val run = build(project, test, "--tests", SEEN_TEST, "-Pizzyds.run=$id", "-Pizzyds.out=${out.absolutePath}", "-Pizzyds.record=$wrong")
+            assertEquals(wrong, emptyList<String>(), run.tasks.map { it.path }.filter { "RunRecord" in it })
+            assertFalse(wrong, File(out, "$id/module.json").exists())
+        }
     }
 
     // Issue #178: Gradle takes the highest ATF anything asks for, and the judge reads ATF's results by one version's table.
@@ -305,12 +315,15 @@ class IzzyDsModesTest : KitFixtureTest() {
         otherAtf(app)
         val out = File(app, "../out").canonicalFile
         fun record(task: String, atf: String?, vararg run: String): String {
-            build(app, task, *run, "-Pizzyds.out=${out.path}", *(if (atf == null) arrayOf() else arrayOf("-PfixtureAtf=$atf")))
+            build(app, task, *run, "-Pizzyds.out=${out.path}", "-Pizzyds.record=$task", *(if (atf == null) arrayOf() else arrayOf("-PfixtureAtf=$atf")))
             return File(out, "a1/module.json").readText().trim().substringAfter(",\"buildDir\":").substringAfter(",").removeSuffix("}")
         }
         val jvm = "-Pizzyds.run=a1"
         // a run whose tests run with the newer one, not only the record's task
-        build(app, ":testDebugUnitTest", "--tests", SEEN_TEST, jvm, "-Pizzyds.out=${out.path}", "-PfixtureAtf=library")
+        build(
+            app, ":testDebugUnitTest", "--tests", SEEN_TEST, jvm, "-Pizzyds.out=${out.path}", "-PfixtureAtf=library",
+            "-Pizzyds.record=:izzyDsRunRecordDebugUnitTest",
+        )
         assertTrue(File(out, "a1/module.json").readText(), File(out, "a1/module.json").readText().trim().endsWith(",${atf(OTHER_ATF, "test.input:atf-user:1.0")}}"))
 
         val unit = ":izzyDsRunRecordDebugUnitTest"
@@ -349,19 +362,63 @@ class IzzyDsModesTest : KitFixtureTest() {
         val other = atf(OTHER_ATF, "test.input:atf-user:1.0")
         fun record() = File(out, "f1/module.json").readText().trim()
         for ((variant, expected) in listOf("Free" to atf("4.1.1", "project :"), "Paid" to other)) {
-            val run = build(app, ":test${variant}DebugUnitTest", "--tests", SEEN_TEST, "-Pizzyds.run=f1", "-Pizzyds.out=${out.path}")
+            val run = build(
+                app, ":test${variant}DebugUnitTest", "--tests", SEEN_TEST, "-Pizzyds.run=f1", "-Pizzyds.out=${out.path}",
+                "-Pizzyds.record=:izzyDsRunRecord${variant}DebugUnitTest",
+            )
             assertEquals(listOf(":izzyDsRunRecord${variant}DebugUnitTest"), run.tasks.map { it.path }.filter { "RunRecord" in it })
             assertTrue(record(), record().endsWith(",$expected}"))
         }
         // as the adapter asks for each engine: the variant's own record, before its tests
         for ((task, record) in listOf(":compareRoborazziFreeDebug" to ":izzyDsRunRecordFreeDebugUnitTest", ":connectedPaidDebugAndroidTest" to ":izzyDsRunRecordPaidDebugAndroidTest")) {
-            val dry = build(app, task, "--dry-run", "-Pizzyds.run=f1", "$EMULATOR_RUN=f1", "-Pizzyds.out=${out.path}").output
+            val dry = build(app, task, "--dry-run", "-Pizzyds.run=f1", "$EMULATOR_RUN=f1", "-Pizzyds.out=${out.path}", "-Pizzyds.record=$record").output
             val order = dry.lines().filter { it.endsWith(" SKIPPED") }.map { it.removeSuffix(" SKIPPED") }
             assertEquals(dry, listOf(record), order.filter { "RunRecord" in it })
             assertTrue(dry, order.indexOf(record) < order.indexOf(if ("compare" in task) ":testFreeDebugUnitTest" else task))
         }
-        build(app, ":izzyDsRunRecordPaidDebugAndroidTest", "-Pizzyds.run=f1", "$EMULATOR_RUN=f1", "-Pizzyds.out=${out.path}")
+        val paid = ":izzyDsRunRecordPaidDebugAndroidTest"
+        build(app, paid, "-Pizzyds.run=f1", "$EMULATOR_RUN=f1", "-Pizzyds.out=${out.path}", "-Pizzyds.record=$paid")
         assertTrue(record(), record().endsWith(",$other}"))
+        // another variant's tests in the same invocation, after the named one's: the record stays the named variant's
+        build(
+            app, ":testPaidDebugUnitTest", "--tests", SEEN_TEST, ":testFreeDebugUnitTest", "--tests", SEEN_TEST,
+            "-Pizzyds.run=f1", "-Pizzyds.out=${out.path}", "-Pizzyds.record=:izzyDsRunRecordPaidDebugUnitTest",
+        )
+        assertTrue(record(), record().endsWith(",$other}"))
+    }
+
+    // Every record task writes the one <out>/<run>/module.json, and a project's convention can run the other engine's tests
+    // in an invocation: only the task the invocation names may exist, so the other engine's ATF is never written over it.
+    @Test
+    fun theRunRecordStaysItsEnginesWhenTheInvocationRunsTheOtherEnginesTests() {
+        val app = fixture("minimal-app", "atf-two-engines") {
+            it + """
+
+                // test input: the androidTest gets another ATF than the unit test, and a convention runs the unit tests after
+                // the connected ones
+                dependencies { androidTestImplementation("test.input:atf-user:1.0") }
+                tasks.matching { it.name == "connectedDebugAndroidTest" }.configureEach { finalizedBy("testDebugUnitTest") }
+            """.trimIndent()
+        }
+        otherAtf(app)
+        val out = File(app, "../out").canonicalFile
+        fun record() = File(out, "o1/module.json").readText().trim()
+        fun order(dry: String) = dry.lines().filter { it.endsWith(" SKIPPED") }.map { it.removeSuffix(" SKIPPED") }
+        val device = ":izzyDsRunRecordDebugAndroidTest"
+        val connected = arrayOf("-Pizzyds.run=o1", "$EMULATOR_RUN=o1", "-Pizzyds.out=${out.path}", "-Pizzyds.record=$device")
+        // no emulator here: the record's task and then the unit tests, the order the connected invocation below has them
+        build(app, device, ":testDebugUnitTest", "--tests", SEEN_TEST, *connected)
+        assertTrue(record(), record().endsWith(",${atf(OTHER_ATF, "test.input:atf-user:1.0")}}"))
+        val dry = build(app, ":connectedDebugAndroidTest", "--dry-run", *connected).output
+        assertTrue(dry, order(dry).indexOf(device) < order(dry).indexOf(":testDebugUnitTest"))
+        assertEquals(dry, listOf(device), order(dry).filter { "RunRecord" in it })
+        // and a JVM run whose invocation runs the connected tests too: only the unit test's record exists
+        val unit = ":izzyDsRunRecordDebugUnitTest"
+        val jvm = build(
+            app, ":testDebugUnitTest", ":connectedDebugAndroidTest", "--dry-run",
+            "-Pizzyds.run=o1", "-Pizzyds.out=${out.path}", "-Pizzyds.record=$unit",
+        ).output
+        assertEquals(jvm, listOf(unit), order(jvm).filter { "RunRecord" in it })
     }
 
     /** The record's `atf` member. */

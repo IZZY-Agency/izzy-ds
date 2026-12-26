@@ -281,12 +281,15 @@ describe('runAndroidRendered: the kit test sources it renders with (Tasks 22 and
 });
 
 describe('runAndroidRendered', () => {
-  // the kit's own test of a project with flavours shows that each of these tasks writes its own variant's run record (#178)
-  it("a project with flavours: each engine is asked for the variant's own task", async () => {
+  // the kit writes the one record the invocation names, whatever else the invocation runs (#178); its own tests show that
+  it("a project with flavours: each engine is asked for the variant's own task and names that variant's record", async () => {
     const root = project();
     const f = fakeRunner(root, { jvm: { units: fullUnits('pr'), gallery: galleryOf() }, emu: { units: fullUnits('pr') } });
     await runAndroidRendered(ctx(root, { options: { variant: 'paidDebug' } }), { run: f.run, env: CI, runId: 'r1' });
     expect(f.calls.flatMap((c) => c.args.filter((a) => a.startsWith(':')))).toEqual([':app:compareRoborazziPaidDebug', ':app:connectedPaidDebugAndroidTest']);
+    expect(f.calls.flatMap((c) => c.args.filter((a) => a.startsWith('-Pizzyds.record=')))).toEqual(
+      ['-Pizzyds.record=:app:izzyDsRunRecordPaidDebugUnitTest', '-Pizzyds.record=:app:izzyDsRunRecordPaidDebugAndroidTest'],
+    );
   });
 
   it('edit tier returns [] and runs nothing', async () => {
@@ -501,6 +504,7 @@ describe('runAndroidRendered', () => {
       '-Pizzyds.a11y=off',
       '-Pizzyds.run=r1',
       `-Pizzyds.out=${path.join(root, RENDERED_CACHE)}`,
+      '-Pizzyds.record=:app:izzyDsRunRecordDebugUnitTest',
     ]);
     expect(gradle[1]!.args).toEqual([
       '--no-daemon',
@@ -513,6 +517,7 @@ describe('runAndroidRendered', () => {
       '-Pandroid.testInstrumentationRunnerArguments.izzyds.run=r1',
       '-Pizzyds.run=r1',
       `-Pizzyds.out=${path.join(root, RENDERED_CACHE)}`,
+      '-Pizzyds.record=:app:izzyDsRunRecordDebugAndroidTest',
     ]);
     expect(gradle[1]!.env?.['ANDROID_SERIAL']).toBe('emulator-5554');
     expect(existsSync(path.join(root, RENDERED_CACHE, 'r1'))).toBe(false); // the run folder is removed once read
@@ -1889,6 +1894,9 @@ describe('runAndroidRendered', () => {
       const f = fakeRunner(root, { jvm: { units: fullUnits('pr'), gallery: galleryOf() }, emu: { units: fullUnits('pr') }, record: rec });
       const out = await runAndroidRendered(ctx(root, { options: { module: ':feature:app' } }), { run: f.run, env: CI, runId: 'r1' });
       expect(out.filter((u) => u.outcome !== 'pass')).toEqual([]);
+      expect(f.calls.flatMap((c) => c.args.filter((a) => a.startsWith('-Pizzyds.record=')))).toEqual(
+        ['-Pizzyds.record=:feature:app:izzyDsRunRecordDebugUnitTest', '-Pizzyds.record=:feature:app:izzyDsRunRecordDebugAndroidTest'],
+      );
     });
 
     for (const [name, s] of [

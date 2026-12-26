@@ -42,9 +42,10 @@ import org.gradle.work.DisableCachingByDefault
 /**
  * The izzy-ds run properties of this invocation, read and checked once when the plugin is applied (P13).
  * [jvmRun] is `-Pizzyds.run`, [emulatorRun] is `-Pandroid.testInstrumentationRunnerArguments.izzyds.run`, and [out] is
- * `-Pizzyds.out`, the folder that holds each run's folder.
+ * `-Pizzyds.out`, the folder that holds each run's folder. [recordTask] is `-Pizzyds.record`, the path of the one record
+ * task this invocation is for (`:app:izzyDsRunRecordDebugUnitTest`): izzy-ds names the engine and variant it asked for.
  */
-internal class RunProperties(val jvmRun: String?, val emulatorRun: String?, val out: File?) {
+internal class RunProperties(val jvmRun: String?, val emulatorRun: String?, val out: File?, val recordTask: String?) {
     val run: String? get() = jvmRun ?: emulatorRun
 
     companion object {
@@ -66,7 +67,7 @@ internal class RunProperties(val jvmRun: String?, val emulatorRun: String?, val 
             val out = project.providers.gradleProperty("izzyds.out").orNull?.let { value ->
                 File(value).also { if (!it.isAbsolute) throw GradleException("izzyds.out must be an absolute path; got ${toJson(value)}.") }
             }
-            return RunProperties(jvm, emulator, out)
+            return RunProperties(jvm, emulator, out, project.providers.gradleProperty("izzyds.record").orNull)
         }
     }
 }
@@ -241,15 +242,18 @@ internal fun configureEmulatorRun(project: Project, ext: IzzyDsExtension, kit: K
     }
 }
 
-// The run record task of one test component, registered when the invocation is a run with izzyds.out: an invocation runs one
-// variant's tests on one engine, and the record says what that engine's own [classpath] resolved.
+// The run record task of one test component, registered when the invocation is a run with izzyds.out that names it. Every
+// component's record is the same file and an invocation can run others' tests too (a finalizer, a convention), so only the
+// named one exists; what it says is of that engine's own [classpath].
 private fun runRecord(project: Project, runs: RunProperties, component: String, classpath: Configuration): TaskProvider<IzzyDsRunRecordTask>? {
     val out = runs.out ?: return null
     val run = runs.run ?: return null
+    val task = "izzyDsRunRecord$component"
+    if (runs.recordTask != "${project.path.trimEnd(':')}:$task") return null
     // Lazy: the task reads it when it runs, so nothing is resolved while Gradle configures the build, and the tests use the
     // same resolution.
     val atf = classpath.incoming.resolutionResult.rootComponent.map { resolvedAtf(it) }
-    return project.tasks.register("izzyDsRunRecord$component", IzzyDsRunRecordTask::class.java) {
+    return project.tasks.register(task, IzzyDsRunRecordTask::class.java) {
         description = "Writes <izzyds.out>/<izzyds.run>/module.json: where this module and its build folder are, and the ATF the run uses."
         this.run.set(run)
         modulePath.set(project.path)

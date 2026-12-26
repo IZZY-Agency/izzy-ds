@@ -484,6 +484,9 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
     const brands = appBrands.join(',');
     const variant = capitalized(options.variant);
     const budget = new ReadBudget(deps.limits); // one for the run: both engines' folders and every screenshot
+    // Every component's run record is the same file, and an invocation can run another engine's or variant's tests too
+    // (a finalizer, a convention): the kit writes only the record task named here (#178).
+    const recordArg = (component: 'UnitTest' | 'AndroidTest') => `-Pizzyds.record=${options.module}:izzyDsRunRecord${variant}${component}`;
 
     const jvmArgs = [
       ...gradle.args,
@@ -494,6 +497,7 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
       `-Pizzyds.a11y=${inCi ? 'off' : 'jvm'}`,
       `-Pizzyds.run=${runId}`,
       `-Pizzyds.out=${path.join(root, RENDERED_CACHE)}`,
+      recordArg('UnitTest'),
     ];
     const noRecord = withHint(
       `the run wrote no ${runDir}/${MODULE_RECORD}: the module ${options.module} may not apply ${KIT_PLUGIN_ID}, or the installed kit is older than the CLI`,
@@ -567,6 +571,7 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
         `${p}izzyds.run=${runId}`,
         `-Pizzyds.run=${runId}`,
         `-Pizzyds.out=${path.join(root, RENDERED_CACHE)}`,
+        recordArg('AndroidTest'),
       ];
       emuStarted = true;
       // the record is written again by this run; the JVM run's copy goes first, so what is read after is this run's
