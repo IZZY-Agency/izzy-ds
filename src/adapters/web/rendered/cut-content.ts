@@ -171,14 +171,21 @@ export function contentAt(chrome: string | null = null): PageContent {
         if ((hides(style.overflowX) && own.right - own.left <= 1) || (hides(style.overflowY) && own.bottom - own.top <= 1)) return 'hidden';
         if (!(whole && el === start)) {
           // an axis that scrolls brings its content into the region's own box, but for what lies before its scrolling
-          // starts: at the left, or at the right in a region that runs from right to left
+          // starts: at the left and the top, or at the far side in a region that runs the other way
+          const flows = (reversed: string) => style.display.endsWith('flex') && style.flexDirection === reversed;
+          const drawnAt = el.getBoundingClientRect();
           if (scrolls(style.overflowX)) {
-            const fromRight = (style.direction === 'rtl') !== (style.display.endsWith('flex') && style.flexDirection === 'row-reverse');
-            const origin = -el.scrollLeft * (el instanceof HTMLElement && el.offsetWidth > 0 ? el.getBoundingClientRect().width / el.offsetWidth : 1);
+            const fromRight = (style.direction === 'rtl') !== flows('row-reverse');
+            const origin = -el.scrollLeft * (el instanceof HTMLElement && el.offsetWidth > 0 ? drawnAt.width / el.offsetWidth : 1);
             lose({ left: fromRight ? -Infinity : own.left + origin, right: fromRight ? own.right + origin : Infinity, top: -Infinity, bottom: Infinity }, el);
             for (const b of [box, seen]) Object.assign(b, { left: own.left, right: own.right });
           }
-          if (scrolls(style.overflowY)) for (const b of [box, seen]) Object.assign(b, { top: own.top, bottom: own.bottom });
+          if (scrolls(style.overflowY)) {
+            const fromBottom = flows('column-reverse');
+            const origin = -el.scrollTop * (el instanceof HTMLElement && el.offsetHeight > 0 ? drawnAt.height / el.offsetHeight : 1);
+            lose({ left: -Infinity, right: Infinity, top: fromBottom ? -Infinity : own.top + origin, bottom: fromBottom ? own.bottom + origin : Infinity }, el);
+            for (const b of [box, seen]) Object.assign(b, { top: own.top, bottom: own.bottom });
+          }
           const x = painted || hides(style.overflowX) ? own : { left: -Infinity, right: Infinity };
           const y = painted || hides(style.overflowY) ? own : { top: -Infinity, bottom: Infinity };
           lose({ left: x.left, right: x.right, top: y.top, bottom: y.bottom }, el);

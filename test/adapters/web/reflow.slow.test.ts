@@ -161,6 +161,7 @@ describe.concurrent('the reflow check on the example', () => {
 
   it('fails what lies before the start of the region that scrolls it', async () => {
     expect((await reflowAt('Navigation', 'scroll-region-end')).reflow).toEqual([{ element: `${HEADER} > nav:nth-of-type(1) > ul:nth-of-type(1)`, by: near(460, 12), why: 'cut', text: 'CAPABILITIES' }]);
+    expect((await reflowAt('Navigation', 'scroll-down-above')).reflow).toEqual([{ element: `${HEADER} > nav:nth-of-type(1) > ul:nth-of-type(1)`, by: near(116), why: 'cut', text: 'CAPABILITIES' }]);
   });
 
   it.each(['logo-cut', 'logo-cut-hidden', 'logo-cut-title', 'logo-cut-glyph'])('fails a control that draws no text to read, by its accessible name: %s', async (state) => {
@@ -168,7 +169,7 @@ describe.concurrent('the reflow check on the example', () => {
   });
 
   it.each([
-    ['Navigation', 'scroll-region'], ['Card', 'decoration'], // nothing is lost
+    ['Navigation', 'scroll-region'], ['Navigation', 'scroll-down'], ['Card', 'decoration'], // nothing is lost
     ['Navigation', 'off-screen-link'], ['Navigation', 'closed-drawer'], ['Navigation', 'carousel'], // hidden at every width
     ['Navigation', 'narrow-label'], // hidden visually on purpose
     ['Navigation', 'narrow-invisible'], ['Navigation', 'inert'], ['Navigation', 'aria-hidden'], // taken out of the page
@@ -324,7 +325,7 @@ describe.concurrent('contentAt', () => {
     expect([whole.cut, whole.whole.map((c) => c.name)]).toEqual([[], ['Name', 'Size', 'Note']]);
   });
 
-  it('knows where the scrolling of a region starts: right to left, reversed, scrolled already', async () => {
+  it('knows where the scrolling of a region starts: right to left, reversed, up and down, scrolled already', async () => {
     const lost = async (style: string, script = '') => (await at(`<div style="display:flex;overflow-x:auto;width:200px;${style}"><b style="flex:none;width:150px">Test</b><b style="flex:none;width:150px">input</b></div>${script}`)).cut.map((c) => c.name);
     expect(await lost('')).toEqual([]);
     expect(await lost('', '<script>document.querySelector("div").scrollLeft = 90</script>')).toEqual([]);
@@ -332,6 +333,12 @@ describe.concurrent('contentAt', () => {
     expect(await lost('flex-direction:row-reverse')).toEqual([]);
     expect(await lost('justify-content:flex-end')).toEqual(['Test']);
     expect(await lost('direction:rtl;justify-content:flex-end')).toEqual(['Test']);
+    const above = (style: string, script = '') => lost(`flex-direction:column;height:20px;${style}`, script);
+    expect(await above('')).toEqual([]);
+    expect(await above('', '<script>document.querySelector("div").scrollTop = 9</script>')).toEqual([]);
+    expect(await above('flex-direction:column-reverse')).toEqual([]);
+    expect(await above('justify-content:flex-end')).toEqual(['Test']);
+    expect(await above('flex-direction:column-reverse;justify-content:flex-end')).toEqual(['Test']);
   });
 
   it("leaves out a gallery's own markup", async () => {
