@@ -1,0 +1,4 @@
+/* test input: Navigation whose links scroll in their own region, on a page that hides its own overflow */
+.navigation nav, .navigation ul { flex-wrap: nowrap !important; }
+.navigation nav { overflow-x: auto; }
+body { overflow-x: hidden; }

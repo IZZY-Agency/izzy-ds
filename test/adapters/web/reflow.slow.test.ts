@@ -1,0 +1,150 @@
+// The reflow check (WCAG 1.4.10, issue #125) on the IZZY example's real components, in Playwright's Chromium. The passing
+// side is the example as it is. Each failing or control page is one of its pages with one CSS change, a test input from
+// test/fixtures/web-reflow/<Component>.<name>.css.
+// Slow-tier file: it needs the example installed (`npm ci --prefix examples/izzy/web`) and Chromium.
+import { cpSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { chromium, type Browser } from '@playwright/test';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import type { RenderConfig } from '../../../src/core/types.js';
+import { renderedUnitId } from '../../../src/check/units.js';
+import type { RenderPlan, RenderUnit, UnitOutcome } from '../../../src/adapters/web/rendered/plan-file.js';
+import type { Running } from '../../../src/adapters/web/rendered/server.js';
+import { contentAt } from '../../../src/adapters/web/rendered/cut-content.js';
+import { serveStatic } from '../../../src/adapters/web/rendered/static-server.js';
+import { renderUnit } from '../../../src/adapters/web/rendered/suite.js';
+import { besideCheckout, buildExample } from '../../support/example-site.js';
+
+vi.setConfig({ testTimeout: 30_000, hookTimeout: 180_000 });
+
+const FIXTURES = path.join(import.meta.dirname, '../../fixtures/web-reflow');
+const config: RenderConfig = { brand: 'izzy', appearance: 'dark', direction: 'ltr', textSize: 'default', locale: 'en' };
+const STATES = 'en/izzy-ds/states';
+
+let browser: Browser;
+let server: Running;
+let site: string;
+let states: { component: string; state: string }[];
+beforeAll(async () => {
+  site = besideCheckout('izzy-ds-reflow-site-');
+  await buildExample(['--outDir', site]);
+  states = readdirSync(path.join(site, STATES)).flatMap((component) => readdirSync(path.join(site, STATES, component)).map((state) => ({ component, state })));
+  for (const file of readdirSync(FIXTURES)) {
+    const [component, name] = file.split('.') as [string, string];
+    const css = readFileSync(path.join(FIXTURES, file), 'utf8');
+    const to = path.join(site, STATES, component, name);
+    mkdirSync(to);
+    cpSync(path.join(site, STATES, component, 'default/index.html'), path.join(to, 'index.html'));
+    const html = readFileSync(path.join(to, 'index.html'), 'utf8');
+    const out = html.replace('</head>', `<style>${css}</style></head>`);
+    expect(out).not.toBe(html);
+    writeFileSync(path.join(to, 'index.html'), out);
+  }
+  // test input: the Navigation that is cut off, its links marked as no part of the page
+  for (const attribute of ['inert', 'aria-hidden="true"']) {
+    const to = path.join(site, STATES, 'Navigation', attribute.split('=')[0]!);
+    mkdirSync(to);
+    const html = readFileSync(path.join(site, STATES, 'Navigation/no-wrap-wrapper-hidden/index.html'), 'utf8');
+    expect(html).toContain('<nav ');
+    writeFileSync(path.join(to, 'index.html'), html.replace('<nav ', `<nav ${attribute} `));
+  }
+  server = await serveStatic(site);
+  browser = await chromium.launch();
+});
+afterAll(async () => {
+  await browser?.close();
+  await server?.stop();
+});
+
+async function reflowAt(component: string, state: string): Promise<UnitOutcome> {
+  const unit: RenderUnit = {
+    id: renderedUnitId('web', component, state, config, 'reflow'), component, state, config,
+    url: `${server.url}/${STATES}/${component}/${state}/?brand=izzy&theme=dark&dir=ltr`, checks: ['reflow'], screenshot: '',
+  };
+  const plan: RenderPlan = { v: 1, root: site, results: 'results', a11yTags: [], units: [unit] };
+  return renderUnit(browser, unit, plan, { timeout: 0, snapshotPath: () => path.join(site, 'unused.png') }, false, Date.now());
+}
+const HEADER = 'body > div:nth-of-type(1) > header:nth-of-type(1)';
+const CARD = 'body > div:nth-of-type(1) > article:nth-of-type(1)';
+
+describe('the reflow check on the example', () => {
+  it('passes every state of every component as it is', async () => {
+    expect(states.length).toBe(15);
+    const faults = await Promise.all(states.map(async (s) => [s, (await reflowAt(s.component, s.state))] as const));
+    for (const [s, o] of faults) expect([s, o.error, o.reflow]).toEqual([s, undefined, []]);
+  });
+
+  it('fails a page that scrolls sideways, naming the outermost element past the edge', async () => {
+    const nav = (await reflowAt('Navigation', 'no-wrap')).reflow!;
+    expect(nav).toEqual([{ element: `${HEADER} > nav:nth-of-type(1)`, by: expect.any(Number), why: 'scrolls' }]);
+    expect(nav[0]!.by).toBeGreaterThan(100);
+    expect((await reflowAt('Card', 'fixed-width')).reflow).toEqual([{ element: CARD, by: 184, why: 'scrolls' }]);
+  });
+
+  it.each(['no-wrap-body-hidden', 'no-wrap-page-clip', 'no-wrap-wrapper-hidden', 'fixed-bar'])('fails links that nothing brings into view: %s', async (state) => {
+    const faults = (await reflowAt('Navigation', state)).reflow!;
+    expect(faults).toEqual([{ element: `${HEADER} > nav:nth-of-type(1)`, by: expect.any(Number), why: 'cut', text: expect.any(String) }]);
+    expect(faults[0]!.by).toBeGreaterThan(100);
+  });
+
+  it('fails content that runs off the start edge, where no scrolling goes', async () => {
+    const faults = (await reflowAt('Navigation', 'end-aligned')).reflow!;
+    expect(faults.length).toBeGreaterThan(0);
+    expect(faults.every((f) => f.why === 'cut')).toBe(true);
+  });
+
+  it.each([['fixed-height', 'p'], ['ellipsis', 'h2']])('fails text of the Card that is whole at 1280 px and cut at 320 px: %s', async (state, tag) => {
+    const faults = (await reflowAt('Card', state)).reflow!;
+    expect(faults).toEqual([{ element: `${CARD} > ${tag}:nth-of-type(1)`, by: expect.any(Number), why: 'cut', text: expect.any(String) }]);
+  });
+
+  it('fails a control without text, by its accessible name', async () => {
+    expect((await reflowAt('Navigation', 'logo-cut')).reflow).toEqual([{ element: `${HEADER} > a:nth-of-type(1)`, by: expect.any(Number), why: 'cut', text: 'izzy.agency home' }]);
+  });
+
+  it.each([
+    ['Navigation', 'scroll-region'], ['Card', 'decoration'], // nothing is lost
+    ['Navigation', 'off-screen-link'], ['Navigation', 'closed-drawer'], ['Navigation', 'carousel'], // hidden at every width
+    ['Navigation', 'narrow-drawer'], ['Navigation', 'narrow-label'], // not shown at 1280 px; hidden visually on purpose
+    ['Navigation', 'narrow-invisible'], ['Navigation', 'inert'], ['Navigation', 'aria-hidden'], // taken out of the page
+    ['Navigation', 'placed-outside'], // the box that hides its overflow doesn't contain them
+  ])('passes %s with %s', async (component, state) => {
+    const o = await reflowAt(component, state);
+    expect([o.error, o.reflow]).toEqual([undefined, []]);
+  });
+});
+
+describe('contentAt', () => {
+  // Test inputs: minimal pages, 320 px wide, for what the example has no component for.
+  const at = async (body: string, chrome: string | null = null) => {
+    const page = await browser.newPage({ viewport: { width: 320, height: 256 } });
+    try {
+      await page.setContent(`<!doctype html><title>Test input</title><style>body{margin:0;font:16px/1 sans-serif}</style>${body}`);
+      return await page.evaluate(contentAt, chrome);
+    } finally {
+      await page.close();
+    }
+  };
+  const CUT = '<div style="width:60px;overflow:hidden;white-space:nowrap">Test input text that is cut</div>';
+
+  it('names what makes the page scroll, not what a region or a fixed element holds', async () => {
+    const wide = '<div style="width:900px;height:9px"></div>';
+    const c = await at(`<div style="overflow-x:auto">${wide}</div><div style="overflow:hidden">${wide}</div><div style="position:fixed;width:900px;height:9px"></div><section style="width:400px;height:9px"></section>`);
+    expect(c.scrolls).toEqual({ by: 80, elements: [{ element: 'body > section:nth-of-type(1)', by: 80 }] });
+  });
+
+  it("leaves out a gallery's own markup", async () => {
+    expect((await at(`<div class="sb-wrapper">${CUT}</div>`)).cut).toHaveLength(1);
+    expect((await at(`<div class="sb-wrapper">${CUT}</div>`, '.sb-wrapper')).cut).toEqual([]);
+  });
+
+  it("does not take a line's box for its letters: a tight line in a box that hides its overflow is whole", async () => {
+    const c = await at('<p style="margin:0;font-size:40px;line-height:1;height:1em;overflow:hidden">Test input</p>');
+    expect([c.cut, c.whole]).toEqual([[], ['body > p:nth-of-type(1)#0']]);
+  });
+
+  it('counts the elements whose shadow root it does not look into', async () => {
+    const c = await at(`<x-test><template shadowrootmode="open">${CUT}</template></x-test>`);
+    expect([c.unread, c.cut]).toEqual([1, []]);
+  });
+});

@@ -1,0 +1,2 @@
+/* test input: Navigation whose last link hides its label visually at a narrow width */
+@media (width < 640px) { .contact { position: absolute; inline-size: 1px; block-size: 1px; min-block-size: 0 !important; padding: 0 !important; overflow: hidden; } }

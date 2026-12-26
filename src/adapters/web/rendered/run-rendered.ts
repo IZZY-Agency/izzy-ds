@@ -4,7 +4,8 @@
 //
 // runRendered builds the project (IZZY_DS_PSEUDO=1), starts its server (or serves a built Storybook), writes the plan,
 // runs `playwright test` with the kit's config and spec, and maps each unit's outcome to CheckUnitResults: the component
-// unit (axe, pseudo-locale, motion, impeccable) and its '#screenshot' unit; routes split the same way. Forced colours are
+// unit (axe, pseudo-locale, motion, impeccable) and its '#screenshot' unit, and in the default look a '#reflow' unit, which
+// has a page visit of its own at 320 px (reflow.ts); routes split the same way. Forced colours are
 // not judged: axe reads the author's colours, not what is painted under forced colours (PR #60). The server stops in a `finally`.
 import { randomBytes } from 'node:crypto';
 import { readdir } from 'node:fs/promises';
@@ -15,6 +16,7 @@ import type { AdapterContext } from '../../../core/adapter.js';
 import { readBytesSafe, readTextSafe, removeTreeSafe, resolveInside, sha256, writeFileSafe } from '../../../core/safe-fs.js';
 import type { Spec } from '../../../core/seams.js';
 import type { CheckUnitResult, Finding, Gap, RenderConfig, Tier } from '../../../core/types.js';
+import { withHint } from '../../../check/hints.js';
 import { renderedUnitId } from '../../../check/units.js';
 import { pseudoLocaleOf, type WebOptions } from '../options.js';
 import { classifyProject, readWebProject, type WebProject } from '../project.js';
@@ -28,7 +30,8 @@ import { cliCommand } from '../../../lifecycle/package.js';
 import { missingChromium, missingChromiumDetail } from './browser.js';
 import { impeccableBrowserEnv } from './impeccable-browser.js';
 import { loopingAnimationConfig } from './looping-animations.js';
-import { renderMatrix } from './matrix.js';
+import { defaultLooks, renderMatrix } from './matrix.js';
+import { REFLOW_RULE, type ReflowFault } from './reflow.js';
 import {
   PLAN_ENV, resultFile, RUNS_DIR, runLayout, SCREENSHOTS_DIR, screenshotsComparable, UPDATE_ENV, type RenderCheck, type RenderPlan,
   type RenderUnit, type RunLayout, type UnitOutcome,
@@ -94,9 +97,12 @@ function parseThemes(text: string, file: string): ThemesManifest {
   return t as ThemesManifest;
 }
 
-/** The plan's units: one per entry or route and configuration. */
+/**
+ * The plan's units: one per entry or route and configuration, and one `#reflow` unit per entry or route and each of
+ * `looks` (defaultLooks; [] for a screenshot update, which judges nothing).
+ */
 export function planUnits(
-  ctx: AdapterContext<WebOptions>, themes: ThemesManifest, configs: RenderConfig[], entries: GalleryEntry[], routes: string[], baseUrl: string,
+  ctx: AdapterContext<WebOptions>, themes: ThemesManifest, configs: RenderConfig[], entries: GalleryEntry[], routes: string[], baseUrl: string, looks: RenderConfig[] = [],
 ): { units: RenderUnit[]; projection: RenderConfig } {
   const r = ctx.options.rendered!;
   const storybook = r.gallery.kind === 'storybook';
@@ -119,6 +125,10 @@ export function planUnits(
   };
   for (const e of entries) for (const c of configs) units.push(entryUnit(e, c, checksAt(c, !storybook)));
   for (const t of routes) for (const c of configs) units.push(routeUnit(t, c, checksAt(c, false)));
+
+  const reflowUnit = (u: RenderUnit): RenderUnit => ({ ...u, id: checkUnitOf(u, 'reflow'), screenshot: '' });
+  for (const e of entries) for (const c of looks) units.push(reflowUnit(entryUnit(e, c, ['reflow'])));
+  for (const t of routes) for (const c of looks) units.push(reflowUnit(routeUnit(t, c, ['reflow'])));
 
   // impeccable's configuration, the DESIGN.md projection; a unit there that the matrix lacks carries only its findings
   const projection: RenderConfig = {
@@ -187,8 +197,9 @@ export function plannedResults(
   return units.flatMap((u) => unitResults(u, outcomes.get(u.id) ?? { id: u.id, error: missing(u) }, imp.get(u.id), comparable, update));
 }
 
-/** A unit's '#screenshot' unit id: renderedUnitId's for a gallery entry, the route unit's id + '#screenshot' for a route. */
-const shotUnitOf = (u: RenderUnit) => (u.route === undefined ? renderedUnitId('web', u.component, u.state, u.config, 'screenshot') : `${u.id}#screenshot`);
+/** The id of a unit's own unit for one check: renderedUnitId's for a gallery entry, the route unit's id + '#<check>' for a route. */
+const checkUnitOf = (u: RenderUnit, check: string) => (u.route === undefined ? renderedUnitId('web', u.component, u.state, u.config, check) : `${routeUnitId(u.route, u.config)}#${check}`);
+const shotUnitOf = (u: RenderUnit) => checkUnitOf(u, 'screenshot');
 
 interface Built {
   unit: string;
@@ -231,6 +242,16 @@ const hardCodedFinding = (u: RenderUnit, t: TextItem): Finding => ({
   snippet: t.text, render: renderOf(u, t.where),
 });
 
+const reflowFinding = (u: RenderUnit, f: ReflowFault): Finding => ({
+  rule: REFLOW_RULE, scope: 'web', stage: 'rendered',
+  message: f.why === 'scrolls'
+    ? withHint(`at 320 CSS px wide the page scrolls sideways: this element ends ${f.by} px past its edge (WCAG 1.4.10)`,
+      'let it wrap or shrink, or put content that needs two dimensions (a table, a map, code) in a region that scrolls by itself')
+    : withHint(`${f.text ? JSON.stringify(f.text) : 'a control'} is whole at 1280 CSS px wide and cut off by ${f.by} px at 320 (WCAG 1.4.10)`,
+      'let it wrap or shrink, or, where the page shows it another way, add a rendered exception with that reason to the spec'),
+  ...(f.text ? { snippet: f.text } : {}), render: renderOf(u, f.element, 'reflow'),
+});
+
 export type Impeccable = { findings: Finding[] } | { error: string };
 
 /**
@@ -268,14 +289,17 @@ export function unitResults(u: RenderUnit, o: UnitOutcome, imp: Impeccable | und
         else main.findings.push(...o.motion);
         main.notes.push(...(o.motionNotes ?? []));
       }
+      if (carried.includes('reflow')) {
+        if (o.reflow === undefined) main.errors.push('the reflow check recorded no result');
+        else main.findings.push(...o.reflow.map((f) => reflowFinding(u, f)));
+        main.notes.push(...(o.reflowNotes ?? []));
+      }
       if (imp !== undefined) {
         if ('error' in imp) main.notRun.push({ check: 'impeccable', why: `impeccable didn't run (${IMPECCABLE})` });
         else main.findings.push(...imp.findings);
       }
     }
-    // a gallery entry's sibling is renderedUnitId's with the check; a route's, the route unit's id + '#<check>'
-    const sibling = (c: string) => (u.route === undefined ? renderedUnitId('web', u.component, u.state, u.config, c) : `${u.id}#${c}`);
-    out.push(...resultsOf(main, sibling));
+    out.push(...resultsOf(main, (c) => checkUnitOf(u, c)));
   }
   if (u.checks.includes('visual')) {
     const shot = built(shotUnitOf(u));
@@ -298,6 +322,10 @@ export function unitResults(u: RenderUnit, o: UnitOutcome, imp: Impeccable | und
 }
 
 // ---- impeccable at the projection ----
+
+/** The units that carry impeccable's findings: those at the projection, never a check's own unit at another viewport. */
+export const impeccableUnits = (units: readonly RenderUnit[], projection: RenderConfig): RenderUnit[] =>
+  units.filter((u) => sameConfig(u.config, projection) && !u.checks.includes('reflow'));
 
 /** What `runImpeccable` returns, as `impeccableByUnit` reads it. */
 export interface ImpeccableOut {
@@ -667,7 +695,7 @@ export async function runRendered(ctx: AdapterContext<WebOptions>, mode: { updat
       const uncovered = uncoveredStates(ctx.specs, components, [...entries, ...collided], ctx.config.platforms.web?.gaps ?? []);
       if (uncovered.length > 0) return [...uncovered, ...collisions];
     }
-    const { units, projection } = planUnits(ctx, themes, configs, entries, routes, baseUrl);
+    const { units, projection } = planUnits(ctx, themes, configs, entries, routes, baseUrl, mode.update ? [] : defaultLooks(themes, ctx.config, ctx.tier));
     const plan: RenderPlan = { v: 1, root: ctx.root, results: run.results, a11yTags: ctx.config.a11yLevel === 'AAA' ? [...A11Y_AA, ...A11Y_AAA] : A11Y_AA, units };
 
     // the run's own folder, new: no outcome, report or screenshot in it is another run's, or stale
@@ -684,7 +712,7 @@ export async function runRendered(ctx: AdapterContext<WebOptions>, mode: { updat
     const runError = ran.code === 0 || ran.code === 1 ? null
       : `playwright test exited with ${ran.code ?? 'a signal'}${tail(ran.stderr || ran.stdout, 10) === '' ? '' : `: ${tail(ran.stderr || ran.stdout, 10)}`}`;
     const a11y = await storybookA11yAt(ctx, p, configs, entries, { a11yTags: plan.a11yTags });
-    const atProjection = units.filter((u) => sameConfig(u.config, projection));
+    const atProjection = impeccableUnits(units, projection);
     const imp = await impeccableAt(p, atProjection, cli);
 
     const outcomes = new Map<string, UnitOutcome | null>();

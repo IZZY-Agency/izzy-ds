@@ -1,0 +1,160 @@
+// What of a rendered page a reader can't get into view: the measurement behind the reflow check (WCAG 1.4.10, issue
+// #125). It runs in the page through `page.evaluate(contentAt, chrome)`, which sends the function's source text, so
+// contentAt uses nothing from outside its own body: no import, no helper of this module. It only measures; what fails is
+// reflowFaults' decision (reflow.ts).
+
+/** One text or control that is cut off, and the element to name for it. */
+export interface CutItem {
+  key: string; // the text's or control's place in the page, the same at every width
+  element: string; // the outermost element that runs past the edge which cuts it (a tag + :nth-of-type path)
+  by: number; // CSS px, rounded
+  text: string; // the text, or a control's accessible text ('' when it has none)
+}
+export interface PageContent {
+  /** The page can be scrolled sideways: by how much, and each outermost element past its right edge. */
+  scrolls: { by: number; elements: { element: string; by: number }[] } | null;
+  cut: CutItem[];
+  whole: string[]; // the keys of what is entirely in view, or can be scrolled into it
+  unread: number; // elements with an open shadow root, whose content isn't looked at
+}
+
+/**
+ * Judges each text and each control without text (an icon button, a field) of the page: `cut` when a box that hides its
+ * overflow, or an edge of the page no scrolling passes, takes some of it away; else `whole`. Left out, as hidden on
+ * purpose: what isn't rendered or visible, `inert` and `aria-hidden="true"` subtrees, and what sits in a box of at most
+ * 1 px (visually hidden text, a collapsed panel). A region that scrolls counts by its own box, since its content can be
+ * scrolled into it. `chrome` selects a gallery's own markup, left out too (Storybook's `.sb-wrapper` panels).
+ *
+ * A text counts as cut from 1 px sideways, and from a quarter of its font size up or down: a line's box is taller than
+ * its letters.
+ */
+export function contentAt(chrome: string | null = null): PageContent {
+  interface Box { left: number; top: number; right: number; bottom: number }
+  type Side = keyof Box;
+  const SKIPPED = 'script, style, template, noscript, [inert], [aria-hidden="true" i]';
+  const CONTROL = 'a[href], button, input, select, textarea, summary, [role="button"], [tabindex]';
+  const html = document.documentElement;
+  const page = { width: html.clientWidth, height: html.clientHeight };
+  const hides = (overflow: string) => overflow === 'hidden' || overflow === 'clip';
+  const scrolls = (overflow: string) => overflow === 'auto' || overflow === 'scroll';
+  const clean = (s: string | null | undefined) => (s ?? '').replace(/\s+/g, ' ').trim();
+  // the page takes its overflow from <html>, or from <body> when <html> sets none (CSS Overflow, viewport propagation)
+  const htmlStyle = getComputedStyle(html);
+  const fromBody = htmlStyle.overflowX === 'visible' && htmlStyle.overflowY === 'visible';
+  const pageStyle = fromBody ? getComputedStyle(document.body) : htmlStyle;
+  const pathOf = (el: Element): string => {
+    const parts: string[] = [];
+    for (let cur: Element | null = el; cur !== null && cur !== document.body; cur = cur.parentElement) {
+      let n = 1;
+      for (let sib = cur.previousElementSibling; sib !== null; sib = sib.previousElementSibling) if (sib.localName === cur.localName) n += 1;
+      parts.unshift(`${cur.localName}:nth-of-type(${n})`);
+    }
+    return ['body', ...parts].join(' > ');
+  };
+  const clipBox = (el: Element): Box => {
+    const b = el.getBoundingClientRect();
+    if (!(el instanceof HTMLElement)) return b;
+    const left = b.left + el.clientLeft;
+    const top = b.top + el.clientTop;
+    // the borders and scroll bars on the far sides
+    return { left, top, right: b.right - (el.offsetWidth - el.clientLeft - el.clientWidth), bottom: b.bottom - (el.offsetHeight - el.clientTop - el.clientHeight) };
+  };
+  const clips = (el: Element, display: string) => !(el === document.body && fromBody) && display !== 'inline' && display !== 'contents';
+  const past = (box: Box, edge: Box): { side: Side; by: number }[] => [
+    { side: 'left', by: edge.left - box.left }, { side: 'right', by: box.right - edge.right },
+    { side: 'top', by: edge.top - box.top }, { side: 'bottom', by: box.bottom - edge.bottom },
+  ];
+
+  type Verdict = 'hidden' | 'whole' | { by: number; side: Side; edge: Box; hider: Element | null };
+  // Walks from `start` through the boxes that can clip it: an absolutely placed element is clipped by its containing block
+  // (offsetParent), a fixed one by the window alone.
+  const judge = (start: Element, drawn: Box, tall: number): Verdict => {
+    const box = { left: drawn.left, top: drawn.top, right: drawn.right, bottom: drawn.bottom };
+    let found: Exclude<Verdict, string> | null = null;
+    const lose = (edge: Box, hider: Element | null) => {
+      for (const { side, by } of past(box, edge)) {
+        if (by > (side === 'left' || side === 'right' ? 1 : tall) && (found === null || (found.hider === hider && by > found.by))) found = { by, side, edge, hider };
+      }
+    };
+    let fixed = false;
+    for (let el: Element | null = start; el !== null && el !== html; ) {
+      const style = getComputedStyle(el);
+      if (clips(el, style.display) && (style.overflowX !== 'visible' || style.overflowY !== 'visible')) {
+        const own = clipBox(el);
+        if ((hides(style.overflowX) && own.right - own.left <= 1) || (hides(style.overflowY) && own.bottom - own.top <= 1)) return 'hidden';
+        // an axis that scrolls brings its content into the region's own box
+        if (scrolls(style.overflowX)) Object.assign(box, { left: own.left, right: own.right });
+        if (scrolls(style.overflowY)) Object.assign(box, { top: own.top, bottom: own.bottom });
+        const x = hides(style.overflowX) ? own : { left: -Infinity, right: Infinity };
+        const y = hides(style.overflowY) ? own : { top: -Infinity, bottom: Infinity };
+        lose({ left: x.left, right: x.right, top: y.top, bottom: y.bottom }, el);
+      }
+      if (style.position === 'fixed') {
+        fixed = true;
+        break;
+      }
+      el = style.position === 'absolute' && el instanceof HTMLElement ? el.offsetParent : el.parentElement;
+    }
+    // the page itself: nothing scrolls past its start and top edges, nor past the others when it hides its overflow or
+    // the content is fixed
+    lose({
+      left: 0, top: 0, right: fixed || hides(pageStyle.overflowX) ? page.width : Infinity, bottom: fixed || hides(pageStyle.overflowY) ? page.height : Infinity,
+    }, null);
+    return found ?? 'whole';
+  };
+  // the outermost element between the content and what cuts it that itself runs past that edge
+  const culprit = (start: Element, v: Exclude<Verdict, string>): Element => {
+    let out = start;
+    for (let el: Element | null = start; el !== null && el !== v.hider && el !== html; el = el.parentElement) {
+      if (past(el.getBoundingClientRect(), v.edge).some((p) => p.side === v.side && p.by > 1)) out = el;
+    }
+    return out;
+  };
+
+  const out: PageContent = { scrolls: null, cut: [], whole: [], unread: 0 };
+  const add = (key: string, el: Element, box: Box, tall: number, text: string) => {
+    const v = judge(el, box, tall);
+    if (v === 'whole') out.whole.push(key);
+    else if (v !== 'hidden') out.cut.push({ key, element: pathOf(culprit(el, v)), by: Math.round(v.by), text });
+  };
+  const visit = (el: Element): void => {
+    if (el.matches(SKIPPED) || (chrome !== null && el.matches(chrome)) || !el.checkVisibility()) return;
+    if (el.shadowRoot !== null) out.unread += 1;
+    const style = getComputedStyle(el);
+    const visible = style.visibility === 'visible';
+    if (visible && el.matches(CONTROL) && clean(el.textContent) === '') {
+      const b = el.getBoundingClientRect();
+      if (b.width > 0 && b.height > 0) add(pathOf(el), el, b, 1, clean(el.getAttribute('aria-label') ?? el.getAttribute('placeholder') ?? el.getAttribute('title')));
+    }
+    Array.from(el.childNodes).forEach((child, i) => {
+      if (child.nodeType === Node.ELEMENT_NODE) visit(child as Element);
+      else if (visible && child.nodeType === Node.TEXT_NODE && clean(child.textContent) !== '') {
+        const range = document.createRange();
+        range.selectNodeContents(child);
+        const lines = Array.from(range.getClientRects()).filter((r) => r.width > 0 && r.height > 0);
+        if (lines.length === 0) return;
+        const box = {
+          left: Math.min(...lines.map((r) => r.left)), top: Math.min(...lines.map((r) => r.top)),
+          right: Math.max(...lines.map((r) => r.right)), bottom: Math.max(...lines.map((r) => r.bottom)),
+        };
+        add(`${pathOf(el)}#${i}`, el, box, parseFloat(style.fontSize) / 4, clean(child.textContent).slice(0, 80));
+      }
+    });
+  };
+  visit(document.body);
+
+  const by = html.scrollWidth - page.width;
+  if (by > 0 && !hides(pageStyle.overflowX)) {
+    const elements: { element: string; by: number }[] = [];
+    const widest = (el: Element): void => {
+      const style = getComputedStyle(el);
+      if (style.display === 'none' || style.position === 'fixed') return; // a fixed element never makes the page scroll
+      const b = el.getBoundingClientRect();
+      if (b.width > 0 && b.right > page.width + 1) elements.push({ element: pathOf(el), by: Math.round(b.right - page.width) });
+      else if (!clips(el, style.display) || style.overflowX === 'visible') Array.from(el.children).forEach(widest);
+    };
+    widest(document.body);
+    out.scrolls = { by, elements };
+  }
+  return out;
+}

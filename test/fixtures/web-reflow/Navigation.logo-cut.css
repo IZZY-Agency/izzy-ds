@@ -1,0 +1,3 @@
+/* test input: Navigation whose logo, a link without text, runs past the edge of a page that hides the overflow */
+.logo { flex-shrink: 0; margin-inline-start: 250px; }
+body { overflow-x: hidden; }

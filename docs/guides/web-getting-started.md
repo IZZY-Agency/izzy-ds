@@ -357,6 +357,7 @@ The rendered stage opens each state of each component in a browser, in each comb
 - **Accessibility (axe)**: in every combination. (With a Storybook gallery, axe runs through Storybook's accessibility addon instead.) Forced colours (Windows high-contrast mode) are not judged in this version, at any tier: axe reads the colours the page sets, not the ones the browser paints under forced colours.
 - **Hard-coded strings**: only in the pseudo-locale combinations. A string that stays plain English there didn't come from a catalog.
 - **Looping animations**: in one combination, the theme's default look, left to right, default text size, your locale.
+- **Reflow** (`web/reflow`, WCAG 1.4.10): in that same combination, in a page visit of its own at 320 CSS px wide, which is a 1280 px window at 400% zoom. It is a unit of its own, `…#reflow`. It fails when the page scrolls sideways, and when a text or a control that is whole at 1280 px is cut off at 320.
 
 It needs three things from you, for each component:
 
@@ -421,7 +422,7 @@ coverage web  11 source units · 1 components, 1 states, 5 configurations (0 cac
 0 new · 0 baselined · 0 observed · 0 suppressed · 0 errors · 5 not-run (0 blocking) · 5 ci-only → exit 0
 ```
 
-The check exited 0. All five configurations passed axe. The three `en-XA` configurations passed the hard-coded string check, and `izzy,light,ltr,default,en` passed the animation check. Passing units print nothing. A unit's name reads `component/state@brand,appearance,direction,text size,locale`.
+The check exited 0. All five configurations passed axe. The three `en-XA` configurations passed the hard-coded string check, and `izzy,light,ltr,default,en` passed the animation check (this output is from before the reflow check, which adds one unit and, when it passes, no line). Passing units print nothing. A unit's name reads `component/state@brand,appearance,direction,text size,locale`.
 
 The `CI-ONLY` lines are the screenshots. They compare only on linux, in the Playwright image the generated workflow uses, so on macOS and Windows they are skipped and don't block. To record the screenshots that CI compares against, run `izzy-ds web update-screenshots` on linux, in that image. On macOS it stops:
 

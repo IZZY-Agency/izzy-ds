@@ -17,9 +17,11 @@ import { appearanceAttributes } from '../tokens/appearance.js';
 import { decoratorRegistration } from '../storybook-registration.js';
 import type { RenderConfig } from '../../../core/types.js';
 import { collectTexts } from './collect-text.js';
+import { contentAt, type PageContent } from './cut-content.js';
 import { loopingAnimations } from './looping-animations.js';
-import { viewportFor } from './matrix.js';
+import { REFLOW_VIEWPORTS, viewportFor } from './matrix.js';
 import { PLAN_ENV, STORYBOOK_CHROME, resultFile, screenshotsComparable, UPDATE_ENV, type RenderPlan, type RenderUnit, type UnitOutcome } from './plan-file.js';
+import { reflowFaults } from './reflow.js';
 
 // the ANSI colour codes Playwright's expect messages carry
 const ANSI = /\u001b\[[0-9;]*m/g;
@@ -128,13 +130,9 @@ export function pageConfigProblem(had: PageConfig, c: RenderConfig, storybook: b
   );
 }
 
-// One unit: a context in its configuration (reduced motion, as every check but the motion pass wants), one page visit.
-async function render(browser: Browser, unit: RenderUnit, plan: RenderPlan, testInfo: SuiteTestInfo, update: boolean, started: number): Promise<UnitOutcome> {
-  const outcome: UnitOutcome = { id: unit.id };
-  const comparable = screenshotsComparable(process.platform);
-  const runs = unit.checks.filter((c) => c !== 'visual' || comparable);
-  if (runs.length === 0) return outcome; // nothing to check here (a screenshot off linux, or impeccable's unit only)
-  const vp = viewportFor(unit.config);
+// One page visit: `use` gets the unit's page, loaded and in the unit's configuration (reduced motion, as every check but
+// the motion pass wants), in a context of its own at the viewport `vp`.
+async function visit<T>(browser: Browser, unit: RenderUnit, vp: ReturnType<typeof viewportFor>, use: (page: Page) => Promise<T>): Promise<T> {
   const attrs = appearanceAttributes(unit.config.appearance);
   const context = await browser.newContext({
     viewport: { width: vp.width, height: vp.height },
@@ -158,6 +156,33 @@ async function render(browser: Browser, unit: RenderUnit, plan: RenderPlan, test
     });
     const problem = pageConfigProblem(had, unit.config, unit.gallery === 'storybook');
     if (problem !== null) throw new Error(problem); // the unit's error, as for a page that answered HTTP >= 400
+    return await use(page);
+  } finally {
+    // after a timeout Playwright has closed the page already: a failed close never hides the error that ended the unit
+    await context.close().catch(() => undefined);
+  }
+}
+
+// The reflow check's unit: the page at 320 px, and once more at 1280 px only when something is cut off at 320.
+async function reflow(browser: Browser, unit: RenderUnit): Promise<UnitOutcome> {
+  const at = (vp: ReturnType<typeof viewportFor>): Promise<PageContent> =>
+    visit(browser, unit, vp, (page) => page.evaluate(contentAt, unit.gallery === 'storybook' ? STORYBOOK_CHROME : null));
+  const narrow = await at(REFLOW_VIEWPORTS.narrow);
+  const wide = narrow.cut.length > 0 ? await at(REFLOW_VIEWPORTS.wide) : null;
+  return {
+    id: unit.id, reflow: reflowFaults(narrow, wide),
+    ...(narrow.unread > 0 ? { reflowNotes: [`content in a shadow root isn't judged for being cut off at 320 px (${narrow.unread} on this page)`] } : {}),
+  };
+}
+
+// One unit: one page visit in its configuration, which each of its checks reads.
+async function render(browser: Browser, unit: RenderUnit, plan: RenderPlan, testInfo: SuiteTestInfo, update: boolean, started: number): Promise<UnitOutcome> {
+  if (unit.checks.includes('reflow')) return reflow(browser, unit);
+  const outcome: UnitOutcome = { id: unit.id };
+  const comparable = screenshotsComparable(process.platform);
+  const runs = unit.checks.filter((c) => c !== 'visual' || comparable);
+  if (runs.length === 0) return outcome; // nothing to check here (a screenshot off linux, or impeccable's unit only)
+  return visit(browser, unit, viewportFor(unit.config), async (page) => {
     if (runs.includes('axe')) outcome.axe = await axe(page, plan.a11yTags);
     if (runs.includes('pseudo')) {
       const items = await page.evaluate(collectTexts, unit.gallery === 'storybook' ? STORYBOOK_CHROME : null);
@@ -172,10 +197,7 @@ async function render(browser: Browser, unit: RenderUnit, plan: RenderPlan, test
       if (notes.length > 0) outcome.motionNotes = notes;
     }
     return outcome;
-  } finally {
-    // after a timeout Playwright has closed the page already: a failed close never hides the error that ended the unit
-    await context.close().catch(() => undefined);
-  }
+  });
 }
 
 /**

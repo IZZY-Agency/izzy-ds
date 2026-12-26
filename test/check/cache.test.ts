@@ -77,7 +77,7 @@ describe('rendered-result cache', () => {
     await writeFileSafe(root, rel(KEY), JSON.stringify({ version: 1, key: KEY, digest: D1, results: [shot] }));
     expect(await readCache(root, KEY, D1)).toBeNull();
     expect(await writeCache(root, KEY, D1, [PASS])).toBe(true);
-    expect((JSON.parse(await readTextSafe(root, rel(KEY))) as { version: number }).version).toBe(5);
+    expect((JSON.parse(await readTextSafe(root, rel(KEY))) as { version: number }).version).toBe(6);
     expect(await readCache(root, KEY, D1)).toEqual([PASS]);
   });
 
@@ -98,7 +98,7 @@ describe('rendered-result cache', () => {
     await writeFileSafe(root, rel(KEY), JSON.stringify({ version: 3, key: KEY, digest: D1, results: [old] }));
     expect(await readCache(root, KEY, D1)).toBeNull();
     expect(await writeCache(root, KEY, D1, [PASS])).toBe(true);
-    expect((JSON.parse(await readTextSafe(root, rel(KEY))) as { version: number }).version).toBe(5);
+    expect((JSON.parse(await readTextSafe(root, rel(KEY))) as { version: number }).version).toBe(6);
     expect(await readCache(root, KEY, D1)).toEqual([PASS]);
   });
 
@@ -110,13 +110,21 @@ describe('rendered-result cache', () => {
     await writeFileSafe(root, rel(KEY), JSON.stringify({ version: 4, key: KEY, digest: D1, results: [joined] }));
     expect(await readCache(root, KEY, D1)).toBeNull();
     expect(await writeCache(root, KEY, D1, [PASS])).toBe(true);
-    expect((JSON.parse(await readTextSafe(root, rel(KEY))) as { version: number }).version).toBe(5);
+    expect((JSON.parse(await readTextSafe(root, rel(KEY))) as { version: number }).version).toBe(6);
     expect(await readCache(root, KEY, D1)).toEqual([PASS]);
   });
 
-  it('bad JSON, a wrong key, version 4 or 6 and a bad shape all miss', async () => {
+  // Issue #125: a format 5 entry holds a state's results from before its reflow was judged. Reused, the state would have
+  // no `#reflow` unit, and nothing would say that the check never ran. Every one is a miss.
+  it('ignores an entry in format 5, written before the reflow check', async () => {
     const root = await repo();
-    const good = { version: 5, key: KEY, digest: D1, results: [PASS] };
+    await writeFileSafe(root, rel(KEY), JSON.stringify({ version: 5, key: KEY, digest: D1, results: [PASS] }));
+    expect(await readCache(root, KEY, D1)).toBeNull();
+  });
+
+  it('bad JSON, a wrong key, version 5 or 7 and a bad shape all miss', async () => {
+    const root = await repo();
+    const good = { version: 6, key: KEY, digest: D1, results: [PASS] };
     const cases: string[] = [
       '{not json',
       '',
@@ -125,7 +133,8 @@ describe('rendered-result cache', () => {
       JSON.stringify({ ...good, version: 2 }), // format 2: may hold an unanswered '@platform' [] (PR #47 review W06)
       JSON.stringify({ ...good, version: 3 }), // format 3: may hold element-less Storybook findings (PR #60 review 2)
       JSON.stringify({ ...good, version: 4 }), // format 4: may hold a not-run check inside a fail unit (#160 review 2)
-      JSON.stringify({ ...good, version: 6 }),
+      JSON.stringify({ ...good, version: 5 }), // format 5: may lack a state's `#reflow` unit (issue #125)
+      JSON.stringify({ ...good, version: 7 }),
       JSON.stringify({ ...good, results: [{ unit: 'x' }] }),
       JSON.stringify({ ...good, results: [{ ...PASS, outcome: 'error' }] }),
       JSON.stringify({ ...good, results: [{ ...PASS, outcome: 'not-run' }] }),
@@ -191,7 +200,7 @@ describe('rendered-result cache', () => {
   it('an empty digest is never cached or hit', async () => {
     const root = await repo();
     expect(await writeCache(root, KEY, '', [PASS])).toBe(false);
-    await writeFileSafe(root, rel(KEY), JSON.stringify({ version: 5, key: KEY, digest: '', results: [PASS] }));
+    await writeFileSafe(root, rel(KEY), JSON.stringify({ version: 6, key: KEY, digest: '', results: [PASS] }));
     expect(await readCache(root, KEY, '')).toBeNull();
   });
 
@@ -204,7 +213,7 @@ describe('rendered-result cache', () => {
     expect(names[0]).not.toContain(':');
     expect(CACHE_DIR).toBe('.izzy-ds/cache');
     const stored = JSON.parse(await readTextSafe(root, rel(KEY))) as unknown;
-    expect(stored).toEqual({ version: 5, key: KEY, digest: D1, results: [PASS] });
+    expect(stored).toEqual({ version: 6, key: KEY, digest: D1, results: [PASS] });
   });
 
   it('overwriting replaces the entry', async () => {
