@@ -487,6 +487,20 @@ describe('a leftover that is named', () => {
         ]);
       });
 
+      it('the same, stopped while a folder in it had its temporary name: that is named as the temporary file is', async () => {
+        const p = await planned(f, draft('update', [CREATE]));
+        await stopped(p, makingFolder, true, 2);
+        const { said } = await rolledBack(p, () => shut());
+        const maybe = (what: string, rel: string) => `${rel}: a temporary ${what} of the apply may be there, and izzy-ds can't look (EACCES); delete it if it is${LEFT}`;
+        expect(entries(said)).toEqual([
+          SKILL,
+          maybe('file', temp(p)),
+          maybe('folder', tempFolder(p, 'skills/izzy-ds')),
+          `.claude/skills: the apply made it in ${MADE[0]}, and it can't be read (EACCES); look into it, and delete it if it is empty${LEFT}`,
+        ]);
+        expect(Object.keys(tree(A))).toEqual([MADE[0], tempFolder(p, 'skills/izzy-ds')]);
+      });
+
       it('the same, one recorded and not marked placed: what is known of it is said', async () => {
         const p = await killed();
         editRecord((r) => (r.segments['.claude/skills/izzy-ds'] = { ...r.segments['.claude/skills/izzy-ds'], placed: false })); // test input: a stop right after its rename
