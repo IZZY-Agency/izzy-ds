@@ -17,7 +17,7 @@ import { binOf, resolveFromProject } from '../tools.js';
 import type { GalleryEntry } from './gallery.js';
 import { viewportFor } from './matrix.js';
 import { newRun } from './run-folder.js';
-import { afterError, ANSI, spawnRunner, tail } from './spawn-runner.js';
+import { afterError, ANSI, leftRunning, spawnRunner, tail } from './spawn-runner.js';
 
 // ---- parsing ----
 
@@ -955,8 +955,7 @@ export async function runStorybookA11y(
         set(storyUnits({ stories, result, overrides, preview, config, fileOf, why }));
       } catch (err) {
         if (/both map to unit|two stories map to unit/.test(errorText(err))) throw err;
-        failAll(config, withHint(errorText(err), ran.notStopped !== null ? 'it may still be running: look for its vitest process, and end it' : !ran.outputHeld ? '' :
-          `a process it started may still be running (the run's output was still open after the run ${ran.timedOut || ran.error !== null ? 'was stopped' : 'had ended'}): look for one that a setup file or a plugin starts, and end it`));
+        failAll(config, withHint(errorText(err), leftRunning(ran, 'vitest', 'one that a setup file or a plugin starts')));
       }
     }
   } finally {

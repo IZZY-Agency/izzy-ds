@@ -24,6 +24,14 @@ export const tail = (s: string, n: number): string => s.replace(ANSI, '').split(
 export const afterError = (ran: Spawned): string => (ran.notStopped === null ? `was stopped after an error: ${tail(ran.stderr, 8)}`
   : `had an error (${ran.error}) and could not be stopped: ${ran.notStopped}`);
 
+/** The hint of a failed run that may have left a process: itself (`tool`), or one it started (`one`: where to look); else ''. */
+export function leftRunning(ran: Spawned, tool: string, one: string): string {
+  if (ran.notStopped !== null) return `it may still be running: look for its ${tool} process, and end it`;
+  if (!ran.outputHeld) return '';
+  const ended = ran.timedOut || ran.error !== null ? 'was stopped' : 'had ended';
+  return `a process it started may still be running (the run's output was still open after the run ${ended}): look for ${one}, and end it`;
+}
+
 // How long the pipes may stay open once the child has exited, or its stop has ended.
 export const SETTLE_MARGIN_MS = 1000;
 

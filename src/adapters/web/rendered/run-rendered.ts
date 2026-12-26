@@ -13,6 +13,7 @@ import type { AdapterContext } from '../../../core/adapter.js';
 import { readBytesSafe, readTextSafe, removeTreeSafe, resolveInside, sha256, writeFileSafe } from '../../../core/safe-fs.js';
 import type { Spec } from '../../../core/seams.js';
 import type { CheckUnitResult, Finding, Gap, RenderConfig, Tier } from '../../../core/types.js';
+import { withHint } from '../../../check/hints.js';
 import { renderedUnitId } from '../../../check/units.js';
 import { pseudoLocaleOf, type WebOptions } from '../options.js';
 import { classifyProject, readWebProject, type WebProject } from '../project.js';
@@ -35,7 +36,7 @@ import { runBuild, startServer, type Running } from './server.js';
 import { serveStatic } from './static-server.js';
 import { previewEnforcesA11y, projectA11yTags, runStorybookA11y, uncheckedTags, type StoryA11yResult } from './storybook-a11y.js';
 import { hostTag, newRun } from './run-folder.js';
-import { afterError, ANSI, spawnRunner, tail } from './spawn-runner.js';
+import { afterError, ANSI, leftRunning, spawnRunner, tail } from './spawn-runner.js';
 
 export { screenshotsComparable };
 
@@ -679,6 +680,9 @@ export async function runRendered(ctx: AdapterContext<WebOptions>, mode: { updat
     const runError = ran.code === 0 || ran.code === 1 ? null
       : ran.error !== null ? `playwright test ${afterError(ran)}`
       : `playwright test exited with ${ran.code ?? 'a signal'}${tail(ran.stderr || ran.stdout, 10) === '' ? '' : `: ${tail(ran.stderr || ran.stdout, 10)}`}`;
+    // for the units with no result of their own: the wait for the output was cut short, so what is quoted of it may be too
+    const lingering = leftRunning(ran, 'playwright', 'a browser or another program that it left');
+    const left = lingering === '' ? '' : `its output may be incomplete, and ${lingering}`;
     const a11y = await storybookA11yAt(ctx, p, configs, entries, { a11yTags: plan.a11yTags });
     const atProjection = units.filter((u) => sameConfig(u.config, projection));
     const imp = await impeccableAt(p, atProjection, cli);
@@ -686,8 +690,8 @@ export async function runRendered(ctx: AdapterContext<WebOptions>, mode: { updat
     const outcomes = new Map<string, UnitOutcome | null>();
     for (const u of units) outcomes.set(u.id, await readOutcome(ctx.root, u.id, run.results));
 
-    const rendered = plannedResults(units, outcomes, (u) => report.byTitle.get(u.id) ?? report.runWide ?? runError ??
-      `Playwright wrote no result for this unit${tail(ran.stderr, 6) === '' ? '' : `: ${tail(ran.stderr, 6)}`}`, imp.byId, comparable, update);
+    const rendered = plannedResults(units, outcomes, (u) => withHint(report.byTitle.get(u.id) ?? report.runWide ?? runError ??
+      `Playwright wrote no result for this unit${tail(ran.stderr, 6) === '' ? '' : `: ${tail(ran.stderr, 6)}`}`, left), imp.byId, comparable, update);
     if (imp.unit !== null) rendered.push(imp.unit);
     rendered.push(...a11y.units, ...collisions);
     const results = mergeStorybookA11y(rendered, a11y.byUnit);
