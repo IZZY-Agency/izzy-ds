@@ -291,7 +291,7 @@ export const homeArtifactGenerator: Generator = {
       if ((typeof bytes === 'string' ? bytes.includes('\r') : bytes.includes(0x0d))) {
         throw new ArtifactError(
           rel,
-          `${rel} has CR (\\r) line endings in the working tree, and git may commit other bytes than the ones izzy-ds hashes, so every consumer would refuse the release; add "${rel} text eol=lf" to .gitattributes, so git checks it out with LF, save the file with LF line endings, then build`,
+          `${rel} has CR (\\r) line endings in the working tree, and git may commit other bytes than the ones izzy-ds hashes, so every consumer would refuse the release; add the line \`${attributePattern(rel)} text eol=lf\` to .gitattributes in the home's root folder, so git checks it out with LF, save the file with LF line endings, then build`,
         );
       }
       // A4-11: the consumer's own rules, so a release no consumer can install is refused here, naming the path: the one
@@ -434,6 +434,14 @@ async function inWorkTree(root: string): Promise<boolean> {
 // An answer of git that isn't the one its documentation gives is never believed: the build is refused with it.
 const unreadable = (command: string, answer: string) =>
   new ArtifactError(ARTIFACT_PATH, `git ${command} gave an answer izzy-ds can't read (${JSON.stringify(answer.slice(0, 200))}), so izzy-ds can't tell whether git commits the bytes it hashes; build again once it runs`);
+
+// The .gitattributes pattern, in the home's root folder, of the one file `rel` (gitattributes, gitignore): a slash at the
+// start ties it to that folder, a backslash takes a pattern character as it is, and a pattern with a space is written in
+// double quotes, C style (each backslash and quote after a backslash).
+function attributePattern(rel: string): string {
+  const pattern = `/${rel.replace(/[\\*?[\]]/g, '\\$&')}`;
+  return /\s/.test(pattern) ? `"${pattern.replace(/[\\"]/g, '\\$&')}"` : pattern;
+}
 
 // The NUL-ended fields git prints for one question about the home's files (remoteGit: a path is literal, never a
 // pattern); any failure refuses the build.

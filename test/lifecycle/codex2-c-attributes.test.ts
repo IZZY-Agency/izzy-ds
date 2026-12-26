@@ -333,9 +333,9 @@ describe("a home file git's index holds with other bytes (issue #262)", { timeou
       const file = path.join(home, 'PRODUCT.md');
       expect(fs.readFileSync(file, 'utf8'), name).toContain('\r');
       expect(await refused(home), name).toBe(
-        'PRODUCT.md has CR (\\r) line endings in the working tree, and git may commit other bytes than the ones izzy-ds hashes, so every consumer would refuse the release; add "PRODUCT.md text eol=lf" to .gitattributes, so git checks it out with LF, save the file with LF line endings, then build',
+        'PRODUCT.md has CR (\\r) line endings in the working tree, and git may commit other bytes than the ones izzy-ds hashes, so every consumer would refuse the release; add the line `/PRODUCT.md text eol=lf` to .gitattributes in the home\'s root folder, so git checks it out with LF, save the file with LF line endings, then build',
       );
-      write(home, '.gitattributes', 'PRODUCT.md text eol=lf\n');
+      write(home, '.gitattributes', '/PRODUCT.md text eol=lf\n');
       fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace(/\r\n?/g, '\n'));
       const lf = '# Product (test input)\n\nline\n';
       expect(fs.readFileSync(file, 'utf8'), name).toBe(lf);
@@ -344,6 +344,25 @@ describe("a home file git's index holds with other bytes (issue #262)", { timeou
       const clone = path.join(tempDir('izzy-ds-clone-'), 'home');
       git(home, '-c', 'core.autocrlf=true', 'clone', '-q', home, clone);
       expect(fs.readFileSync(path.join(clone, 'PRODUCT.md'), 'utf8'), name).toBe(lf);
+    }
+  });
+
+  // Review 2 of #268, finding 7: gitattributes reads a name as a pattern, matched in every folder unless it starts with a slash
+  it.skipIf(process.platform === 'win32')('the line the CR refusal prints is for the file it names and no other', async () => {
+    const others = ['specs/a.md', 'specs/PRODUCT.md', 'specs/ab.md', 'specs/a b.md'];
+    for (const rel of ['PRODUCT.md', 'specs/[a].md', 'specs/a b.md', 'specs/[a] b.md', 'specs/#a.md', 'specs/!a.md']) {
+      const home = await copyFixture('basic');
+      git(home, 'init', '-q', '-b', 'main');
+      const beside = others.filter((o) => o !== rel);
+      for (const o of beside) write(home, o, '# Beside it (test input)\n');
+      write(home, rel, '# Named (test input)\r\n');
+      const line = /add the line `(.+?)` to \.gitattributes in the home's root folder/.exec(await refused(home))?.[1];
+      write(home, '.gitattributes', `${line}\n`);
+      const eol = (f: string) => git(home, 'check-attr', '-z', 'eol', '--', f).split('\0')[2];
+      expect(eol(rel), `${rel}: ${line}`).toBe('lf');
+      expect(beside.map(eol), `${rel}: ${line}`).toEqual(beside.map(() => 'unspecified'));
+      write(home, rel, '# Named (test input)\n');
+      expect(await refused(home), rel).toBe('built');
     }
   });
 
