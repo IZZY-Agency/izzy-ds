@@ -39,11 +39,10 @@ const closed = (dir: string) => `${dir} can't be listed (EACCES): make the folde
 const platform = (over: Partial<PlatformConfig>): PlatformConfig => ({ level: 'observe', gaps: [], source: [], generated: [], components: [], galleries: [], translations: [], ...over });
 
 describe.skipIf(!asUser)('the search for the Xcode project, with a folder it cannot list', () => {
-  it('one project found: it is taken, and each such folder is a next line', async () => {
+  it('one project found: it is taken, with each such folder', async () => {
     const got = await withLocked(['.'], [LOCKED, 'other'], (root) => derive(root));
     expect(got.options.project).toBe('FixtureApp.xcodeproj');
-    expect(got.next).toEqual([LOCKED, 'other'].map((d) =>
-      `${d} can't be listed (EACCES), so izzy-ds could not look for an Xcode project there and took FixtureApp.xcodeproj; if the app's project is there, make the folder readable (run chmod u+rx ${d} from the repository root) and set platforms.ios.options.project to it`));
+    expect(got.unsearched.map((g) => g.path)).toEqual([LOCKED, 'other']);
   });
 
   it('none found: refused, naming each folder and the option', async () => {
@@ -68,13 +67,13 @@ describe.skipIf(!asUser)('the search for the Xcode project, with a folder it can
 
   it('says nothing with the option set, or of a folder the search never enters', async () => {
     const got = await withLocked(['.'], ['Pods', 'Carthage', '.cache'], (root) => derive(root));
-    expect(got.next).toEqual([]);
+    expect([got.unsearched, got.next]).toEqual([[], []]);
     const set = await withLocked(['.'], [LOCKED], (root) => derive(root, platform({ options: { ...got.options } })));
-    expect([set.options.project, set.next]).toEqual(['FixtureApp.xcodeproj', []]);
+    expect([set.options.project, set.unsearched]).toEqual(['FixtureApp.xcodeproj', []]);
   });
 });
 
-describe.skipIf(!asUser)("the count for the CI job's time limit, with a folder it cannot list", () => {
+describe.skipIf(!asUser)("the next lines: the search for the project and the count for the CI job's time limit, with a folder they cannot list", () => {
   const d = () => deps(entryChecker().exec, { pkgRoot: kitPkg() });
   const ictx = (root: string, ios?: PlatformConfig): InstallContext => {
     const config = testConfig({ role: 'both', locales: ['en'] });
@@ -93,8 +92,19 @@ describe.skipIf(!asUser)("the count for the CI job's time limit, with a folder i
     expect(await run(['AppCode', 'Strings/fr'])).toEqual([{ patch: {}, next: [line('AppCode'), line('Strings/fr')] }]);
   });
 
+  // review 1 of #273, finding 8: one folder, one line, whichever of the two met it
+  const there = (dir: string) => `make the folder readable (run chmod u+rx ${dir} from the repository root)`;
+  const both = (dir: string) => `${dir} can't be listed (EACCES), so izzy-ds could not look for an Xcode project there and took FixtureApp.xcodeproj, and the time limit of the CI job in .github/workflows/izzy-ds-ios.yml does not count the files there; ${there(dir)}, then plan again; if the app's project is there, set platforms.ios.options.project to it`;
+  const searched = (dir: string) => `${dir} can't be listed (EACCES), so izzy-ds could not look for an Xcode project there and took FixtureApp.xcodeproj; if the app's project is there, ${there(dir)} and set platforms.ios.options.project to it`;
+
+  it('a folder both met is one line that says both; one that either met alone says that', async () => {
+    const ios = platform({ source: ['App*/**/*.swift'], translations: ['Pods/**/*.xcstrings'] });
+    const steps = await withLocked(['.'], ['AppCode', LOCKED, 'Pods'], async (root) => configStep(await iosInstallSteps(ictx(root, ios), d())));
+    expect(steps[0]!.next!.slice(0, -1)).toEqual([both('AppCode'), searched(LOCKED), line('Pods')]); // the search enters no Pods
+  });
+
   it('comes before the line of the catalog gate, which goes only with a real change of the config', async () => {
     const [step] = await withLocked(['.'], ['Locked'], async (root) => configStep(await iosInstallSteps(ictx(root), d())));
-    expect(step!.next).toEqual([expect.stringMatching(/^Locked can't be listed .* and took FixtureApp\.xcodeproj; /), line('Locked'), expect.stringContaining('CatalogSourcePackages')]);
+    expect(step!.next).toEqual([both('Locked'), expect.stringContaining('CatalogSourcePackages')]);
   });
 });

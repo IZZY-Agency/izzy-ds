@@ -244,7 +244,7 @@ function refuseInvisible(key: 'project' | 'workspace' | 'scheme', value: string 
  * merged as `{ ...derived, ...current.options }`. Values the config already sets are used in place of derived ones.
  */
 export async function deriveIosConfig(root: string, config: Pick<Config, 'role'>, current: PlatformConfig | undefined, deps: IosDeps): Promise<{
-  options: IosOptions; appTargetId: string; entryFile: string; registryMentions: string[]; patch: Patch; next: string[];
+  options: IosOptions; appTargetId: string; entryFile: string; registryMentions: string[]; patch: Patch; unsearched: RepoGap[]; next: string[];
 }> {
   void deps; // spawns nothing: the checker is asked only by the entry step
   const given = isObj(current?.options) ? current.options : {};
@@ -254,8 +254,8 @@ export async function deriveIosConfig(root: string, config: Pick<Config, 'role'>
   refuseInvisible('workspace', text('workspace'));
 
   let project = text('project');
-  // where the search for the project could not look: it goes on when it found one, and says each place
-  let unsearched: string[] = [];
+  // where the search for the project could not look: it goes on when it found one, and allSteps says each place
+  let unsearched: RepoGap[] = [];
   if (project === undefined) {
     const { projects, gaps } = await findProjects(root);
     const found: { project: string; pbx: Pbx }[] = [];
@@ -268,7 +268,7 @@ export async function deriveIosConfig(root: string, config: Pick<Config, 'role'>
       throw refuse(gaps.length === 0 ? 'no Xcode project outside .izzy-ds, Pods, node_modules and .build has an iOS application target' : `no Xcode project with an iOS application target was found${elsewhere}`, PROJECT_OPTION);
     }
     if (found.length > 1) throw refuse(`several Xcode projects have an iOS application target (${found.map((f) => f.project).join(', ')})${elsewhere}`, verified('project', found[0]!.project));
-    unsearched = gaps.map((g) => withHint(`${gapProblem(g)}, so izzy-ds could not look for an Xcode project there and took ${found[0]!.project}`, `if the app's project is there, ${gapRemedy(g)} and set ${OPT}.project to it`));
+    unsearched = gaps;
     project = found[0]!.project;
   }
   refuseInvisible('project', project);
@@ -340,11 +340,10 @@ export async function deriveIosConfig(root: string, config: Pick<Config, 'role'>
   // a local package the project links by a folder reference (older Xcode: its product dependency names no package) isn't
   // read: the developer is told which, and where to add it, when the lists are filled here (R17)
   const byFolder = Object.keys(patch).includes('source') ? folderLinkedProducts(pbx) : [];
-  const next = byFolder.length === 0 ? unsearched : [
-    ...unsearched,
+  const next = byFolder.length === 0 ? [] : [
     `${project} links ${byFolder.map((p) => JSON.stringify(p)).join(', ')} from local Swift packages by a folder reference, which izzy-ds doesn't read, so their files aren't checked: if they hold this app's code, add each package folder's \`<folder>/**/*.swift\` to platforms.ios.source and \`<folder>/**/*.xcstrings\` to platforms.ios.translations`,
   ];
-  return { options: (valid ? given : derived) as IosOptions, appTargetId, entryFile, registryMentions, patch, next };
+  return { options: (valid ? given : derived) as IosOptions, appTargetId, entryFile, registryMentions, patch, unsearched, next };
 }
 
 /** The kit's test kit files, checked against the package's native manifest, each as [package path, text]. */
@@ -504,9 +503,18 @@ async function allSteps(ctx: InstallContext, deps: IosDeps): Promise<PlanStep[]>
     if (err instanceof IosToolError) return undefined;
     throw err;
   }) : undefined;
-  const unread = files.gaps.map((g) => withHint(`${gapProblem(g)}, so the time limit of the CI job in ${IOS_WORKFLOW_PATH} does not count the files there`, `${gapRemedy(g)}, then plan again`));
+  // one line for each place, with both consequences where the search for the project and this count met it
+  const uncounted = `the time limit of the CI job in ${IOS_WORKFLOW_PATH} does not count the files there`;
+  const unsearched = derived.unsearched.map((g) => {
+    const taken = `${gapProblem(g)}, so izzy-ds could not look for an Xcode project there and took ${options.project}`;
+    return files.gaps.some((o) => o.path === g.path)
+      ? withHint(`${taken}, and ${uncounted}`, `${gapRemedy(g)}, then plan again; if the app's project is there, set ${OPT}.project to it`)
+      : withHint(taken, `if the app's project is there, ${gapRemedy(g)} and set ${OPT}.project to it`);
+  });
+  const unread = files.gaps.filter((g) => !derived.unsearched.some((o) => o.path === g.path))
+    .map((g) => withHint(`${gapProblem(g)}, so ${uncounted}`, `${gapRemedy(g)}, then plan again`));
   const patched = Object.keys(derived.patch).length > 0;
-  const next = [...derived.next, ...unread, ...(patched && developerDir !== undefined ? [catalogNext(developerDir, options)] : [])];
+  const next = [...unsearched, ...derived.next, ...unread, ...(patched && developerDir !== undefined ? [catalogNext(developerDir, options)] : [])];
   // an empty patch with something to say goes out too: the planner drops the step and keeps its lines
   if (patched || next.length > 0) steps.push({ kind: 'set-platform-config', platform: 'ios', patch: derived.patch, ...(next.length > 0 ? { next } : {}) });
   // 1. the test kit
