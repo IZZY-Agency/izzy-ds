@@ -4215,17 +4215,13 @@ export function reservedClaim(root: string, env: NodeJS.ProcessEnv, finishing: '
 // one line for each run step that ended or may have begun (run-leaves.ts). A running apply knows which those are. After a stop
 // the notes read plan.json and nothing else of the transaction, so each of its run steps may have run.
 
-// Says what each step in `reached` left. `plan`: null when plan.json isn't this apply's any more. `lead`: said once, first,
-// when there is a line.
-async function sayLeft(root: string, record: PendingRecord, reached: ReadonlyMap<number, RunReached>, plan: Plan | null, kept: readonly Kept[], lead?: string): Promise<void> {
-  const sink = notes.getStore();
-  const say = sink?.left ?? sink?.note;
-  if (say === undefined) return;
+// What each step in `reached` left, one line each. `plan`: null when plan.json isn't this apply's any more.
+async function leftLines(root: string, record: PendingRecord, reached: readonly [number, RunReached][], plan: Plan | null, kept: readonly Kept[]): Promise<string[]> {
   const lines: string[] = [];
-  for (const [index, how] of [...reached].sort(([a], [b]) => a - b)) {
+  for (const [index, how] of reached) {
     const step = plan?.steps[index];
     if (plan === null || step?.kind !== 'run') {
-      lines.push(unknownRunLine(index, how));
+      lines.push(unknownRunLine(index, how, 'no plan'));
       continue;
     }
     const lockfile = lockfileOf(plan);
@@ -4236,6 +4232,16 @@ async function sayLeft(root: string, record: PendingRecord, reached: ReadonlyMap
     });
     if (line !== null) lines.push(line);
   }
+  return lines;
+}
+// Says it, once the rollback's clean-up is done: nothing that only serves a note runs before that, and a note that can't be
+// worked out is the general line, never a failure of the rollback. `lead`: said once, first, when there is a line.
+async function sayLeft(root: string, record: PendingRecord, reached: readonly [number, RunReached][], plan: () => Promise<Plan | null>, kept: readonly Kept[], lead?: string): Promise<void> {
+  const sink = notes.getStore();
+  const say = sink?.left ?? sink?.note;
+  if (say === undefined || reached.length === 0) return;
+  const work = async () => leftLines(root, record, reached, await plan(), kept);
+  const lines = await work().catch(() => reached.map(([index, how]) => unknownRunLine(index, how)));
   for (const line of lines.length > 0 && lead !== undefined ? [lead, ...lines] : lines) say(line);
 }
 // The plan a stopped apply was applying: plan.json, when its digest is the record's id. Read bounded and never through a link:
@@ -4247,8 +4253,7 @@ const planOf = async (root: string, record: PendingRecord): Promise<Plan | null>
 const STOPPED_LEAD = withHint("the apply was stopped, and izzy-ds doesn't know how far it got", '');
 async function rollBackStopped(root: string, record: PendingRecord, disk: JournalOnDisk, env: NodeJS.ProcessEnv): Promise<Restored> {
   const outcome = await rollBack(root, record, disk, env, true);
-  const reached = new Map((record.runs ?? []).map((i): [number, RunReached] => [i, 'maybe']));
-  if (reached.size > 0) await sayLeft(root, record, reached, await planOf(root, record), outcome.kept, STOPPED_LEAD);
+  await sayLeft(root, record, (record.runs ?? []).map((i) => [i, 'maybe']), () => planOf(root, record), outcome.kept, STOPPED_LEAD);
   return outcome;
 }
 
@@ -4725,15 +4730,6 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
     // the rollback after a stop): a stop between an earlier run's two result writes left its state in that copy alone
     const current = await ownRecord(root, env).catch(() => null);
     if (current !== null && current.id === record.id) record = await stepsResults(root, current).catch(() => current);
-    // issue #139: what the rollback doesn't undo, said once it has finished: every command that ended, in this run or, as
-    // the resume took it, before it; the one this run started; and the one it resumed at, which the stopped run may have begun
-    const commands = new Map(
-      plan.steps.flatMap((st, i): [number, RunReached][] => {
-        if (st.kind !== 'run' || (plan.command === 'remove' && formOf(st.command) === 'install')) return []; // a remove's install: `reinstall` below
-        const how = done.has(i) ? 'ran' : launched.has(i) && !unstarted.has(i) ? 'began' : i === resumedAt ? 'maybe' : undefined;
-        return how === undefined ? [] : [[i, how]];
-      }),
-    );
     let outcome: Restored;
     try {
       outcome = await rollBack(root, record, disk, env, false, unrecordedRun ? undefined : wrote, moved || err instanceof JournalChanged); // in-process: it saw every write; the staged manifest too (review M-1)
@@ -4746,7 +4742,15 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
       throw new ApplyError(`${failed} failed: ${why}; rolling back failed too: ${messageOf(again)}; run ${cli()} apply --rollback`, { stepIndex: index, restored: [], ran });
     }
     if (outcome.left.length > 0) throw new ApplyError(`${failed} failed: ${why}; the rollback is not finished: ${leftMessage(outcome)}`, { stepIndex: index, restored: outcome.restored, ran });
-    await sayLeft(root, record, commands, plan, outcome.kept); // only here: rollBack returned, so its clean-up is done too
+    // issue #139: what the rollback doesn't undo, said only here: rollBack returned, so its clean-up is done too. Every command
+    // that ended, in this run or, as the resume took it, before it; the one this run started; and the one it resumed at, which
+    // the stopped run may have begun
+    const commands = plan.steps.flatMap((st, i): [number, RunReached][] => {
+      if (st.kind !== 'run' || (plan.command === 'remove' && formOf(st.command) === 'install')) return []; // a remove's install: `reinstall` below
+      const how = done.has(i) ? 'ran' : launched.has(i) && !unstarted.has(i) ? 'began' : i === resumedAt ? 'maybe' : undefined;
+      return how === undefined ? [] : [[i, how]];
+    });
+    await sayLeft(root, record, commands, () => Promise.resolve(plan), outcome.kept);
     const what = outcome.restored.length === 0 ? 'nothing needed restoring' : `restored ${outcome.restored.join(', ')}`;
     // review 1, R03: a remove whose install had started leaves node_modules (and maybe the lockfile) as the install left
     // them; the outcome names the package manager's install, which brings them back in line with the restored files

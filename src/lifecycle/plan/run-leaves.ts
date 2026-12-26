@@ -107,9 +107,9 @@ export type RunReached = 'ran' | 'began' | 'maybe';
 const REACHED: Record<RunReached, string> = { ran: 'ran', began: 'began', maybe: 'may have run' };
 const LOOK = 'look at git status, ignored files too';
 
-/** The line for a command no plan names any more: the record holds only which step it was. */
-export const unknownRunLine = (index: number, reached: RunReached): string =>
-  withHint(`the apply ${REACHED[reached]} a command at step ${index + 1}, and izzy-ds can't tell what it left, because ${PLAN_PATH} no longer holds this apply's plan`, LOOK);
+/** The general line, for a command whose own can't be worked out; 'no plan': because plan.json isn't this apply's any more. */
+export const unknownRunLine = (index: number, reached: RunReached, why?: 'no plan'): string =>
+  withHint(`the apply ${REACHED[reached]} a command at step ${index + 1}, and izzy-ds can't tell what it left${why === undefined ? '' : `, because ${PLAN_PATH} no longer holds this apply's plan`}`, LOOK);
 
 /**
  * What a rolled-back apply says of step `index`'s command, as one sentence, or null when nothing it is known to leave is on

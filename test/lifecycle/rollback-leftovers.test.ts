@@ -5,7 +5,7 @@
 // Every repo, plan and file content is a test input. The stop of the iOS plan is covered at this level only.
 import { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { applyCommand } from '../../src/cli/commands/apply.js';
 import { ApplyError, adoptPending, applyPlan, applyStepAt, beginTransaction, printingFrom, rollbackPending, type ApplyOptions } from '../../src/lifecycle/plan/apply.js';
 import { PLAN_NOTE_MAX } from '../../src/lifecycle/plan/plan-file.js';
@@ -16,6 +16,14 @@ import { pendingRecordPath } from '../../src/lifecycle/user-dir.js';
 import { fakeIO, writeRepoFile } from '../support/repo.js';
 import { applyOpts, draft, dropFixture, fakeRunner, makeFixture, planned, releaseStops, selfReadsAsDead, stopAt, type Fixture } from './helpers/apply-fixture.js';
 
+// a note's own lookup that fails; every other test uses the real one
+const note = vi.hoisted(() => ({ fails: false }));
+vi.mock('../../src/lifecycle/plan/run-leaves.js', async (original) => {
+  const real = await original<typeof import('../../src/lifecycle/plan/run-leaves.js')>();
+  const runLeftLine: typeof real.runLeftLine = (...a) => (note.fails ? Promise.reject(new Error('a failing lookup (test input)')) : real.runLeftLine(...a));
+  return { ...real, runLeftLine };
+});
+
 let f: Fixture;
 let undo: () => void;
 beforeEach(async () => {
@@ -23,6 +31,7 @@ beforeEach(async () => {
   undo = selfReadsAsDead();
 });
 afterEach(async () => {
+  note.fails = false;
   await releaseStops();
   undo();
   await dropFixture(f);
@@ -474,6 +483,31 @@ describe('what the commands left, after apply --rollback', () => {
       await dropFixture(other);
     }
     expect((await rolledBack()).left).toEqual([LEAD, GENERAL, GENERAL.replace('step 2', 'step 3')]);
+  });
+});
+
+describe("a note that can't be worked out never touches the rollback's result", () => {
+  const UNKNOWN = "a command at step 2, and izzy-ds can't tell what it left; look at git status, ignored files too";
+  it("the apply's own rollback: the same failure, and the general line", async () => {
+    note.fails = true;
+    const { message, left } = await failed(await web());
+    expect(message).toBe('step 3 failed: npm install exited with code 1; the plan was rolled back (restored docs/x.md)');
+    expect(left).toEqual([`the apply ran ${UNKNOWN}`, `the apply began ${UNKNOWN.replace('step 2', 'step 3')}`]);
+    expect(readFileSync(path.join(f.root, 'docs/x.md'), 'utf8')).toBe('x\n');
+  });
+  it('apply --rollback: exit 0 with what it restored', async () => {
+    await killed(await web(), 1);
+    note.fails = true;
+    const io = fakeIO(f.root, f.env);
+    expect(await applyCommand({ rollback: true }, io)).toBe(0);
+    expect(io.stderr).toEqual([]);
+    expect(io.stdout.map((s) => s.trimEnd())).toEqual([
+      'izzy-ds apply --rollback: restored 1 file',
+      '  docs/x.md',
+      `izzy-ds apply: ${LEAD}`,
+      `izzy-ds apply: the apply may have run ${UNKNOWN}`,
+      `izzy-ds apply: the apply may have run ${UNKNOWN.replace('step 2', 'step 3')}`,
+    ]);
   });
 });
 
