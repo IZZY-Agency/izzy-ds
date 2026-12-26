@@ -38,7 +38,7 @@ async function locked<T>(dirs: string[], fn: () => Promise<T>): Promise<T> {
   }
 }
 const unlisted = (dir: string, globs: string) =>
-  `${dir} can't be listed (EACCES), so what it holds was not checked; make the folder readable (chmod u+rx ${dir}) or narrow ${globs}, then check again`;
+  `${dir} can't be listed (EACCES), so what it holds was not checked; make the folder readable (run chmod u+rx ${dir} from the repository root) or narrow ${globs}, then check again`;
 
 beforeAll(async () => {
   root = await copyFixture('basic');

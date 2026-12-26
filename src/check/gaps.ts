@@ -13,10 +13,11 @@ import { withHint } from './hints.js';
  */
 export function gapRemedy(gap: RepoGap, platform: NodeJS.Platform = process.platform): string {
   if (gap.why === 'name') return 'rename it';
-  return `make the folder readable${gap.code === 'EACCES' && platform !== 'win32' ? ` (chmod u+rx ${shellWord(gap.path)})` : ''}`;
+  const operand = shellWord(gap.path.startsWith('-') ? `./${gap.path}` : gap.path); // `-private` alone would read as an option
+  return `make the folder readable${gap.code === 'EACCES' && platform !== 'win32' ? ` (run chmod u+rx ${operand} from the repository root)` : ''}`;
 }
 
-/** `src/a can't be listed (EACCES), so what it holds was not checked; make the folder readable (…) or narrow <globs>, then check again`. */
+/** `src/a can't be listed (EACCES), so what it holds was not checked; make the folder readable (run … from the repository root) or narrow <globs>, then check again`. */
 export function gapMessage(gap: RepoGap, globs?: string, platform: NodeJS.Platform = process.platform): string {
   const what =
     gap.why === 'unreadable' ? ', so what it holds was not checked'

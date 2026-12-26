@@ -1125,7 +1125,7 @@ describe('runAndroidSource: copy tells in string resources', () => {
       const errorsOf = async (scope: CheckScope) =>
         (await runAndroidSource(ctx({ cfg: copyCfg(), scope }), deps(fake().run))).filter((u) => u.unit.includes(':unread:')).map((u) => [u.unit, u.outcome, u.detail]);
       const words = (dir: string, globs: string) =>
-        `${dir} can't be listed (EACCES), so what it holds was not checked; make the folder readable (chmod u+rx ${dir}) or narrow ${globs}, then check again`;
+        `${dir} can't be listed (EACCES), so what it holds was not checked; make the folder readable (run chmod u+rx ${dir} from the repository root) or narrow ${globs}, then check again`;
       expect(await errorsOf({ all: true })).toEqual([
         ['android:source:unread:app/src/main/kotlin/locked', 'error', words(dirs[0]!, 'platforms.android.source')],
         [`android:source:copy:unread:${RES}/values-fr`, 'error', words(dirs[1]!, 'platforms.android.translations')],

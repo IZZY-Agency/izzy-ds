@@ -9,14 +9,20 @@ const odd = (path: string, kind: 'file' | 'folder' = 'file'): RepoGap => ({ path
 describe('gapMessage', () => {
   it('names the folder, the code and what to do, never what the folder may hold', () => {
     expect(gapMessage(folder('src/locked'), 'platforms.web.source', 'linux')).toBe(
-      "src/locked can't be listed (EACCES), so what it holds was not checked; make the folder readable (chmod u+rx src/locked) or narrow platforms.web.source, then check again",
+      "src/locked can't be listed (EACCES), so what it holds was not checked; make the folder readable (run chmod u+rx src/locked from the repository root) or narrow platforms.web.source, then check again",
     );
     expect(gapMessage(folder("my app/it's"), undefined, 'linux')).toBe(
-      "my app/it's can't be listed (EACCES), so what it holds was not checked; make the folder readable (chmod u+rx 'my app/it'\\''s'), then check again",
+      "my app/it's can't be listed (EACCES), so what it holds was not checked; make the folder readable (run chmod u+rx 'my app/it'\\''s' from the repository root), then check again",
     );
     expect(gapMessage(folder('.'), undefined, 'linux')).toBe(
-      "the project's root folder can't be listed (EACCES), so what it holds was not checked; make the folder readable (chmod u+rx .), then check again",
+      "the project's root folder can't be listed (EACCES), so what it holds was not checked; make the folder readable (run chmod u+rx . from the repository root), then check again",
     );
+  });
+
+  // review 1 of #255, finding 15
+  it('writes a folder whose name begins with a dash as an operand, never as an option', () => {
+    expect(gapMessage(folder('-private'), undefined, 'linux')).toContain('(run chmod u+rx ./-private from the repository root)');
+    expect(gapMessage(folder('-my app'), undefined, 'linux')).toContain("(run chmod u+rx './-my app' from the repository root)");
   });
 
   it('gives no chmod where no mode refused: on Windows, and for EPERM', () => {

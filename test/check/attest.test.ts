@@ -238,7 +238,7 @@ it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('computeCont
     const err = await contextOf(root).then(() => undefined, (e: unknown) => e);
     expect(err).toBeInstanceOf(AttestationError);
     expect((err as Error).message).toBe(
-      "foundations: specs/foundations can't be listed (EACCES), so what it holds was not checked; make the folder readable (chmod u+rx specs/foundations), then check again",
+      "foundations: specs/foundations can't be listed (EACCES), so what it holds was not checked; make the folder readable (run chmod u+rx specs/foundations from the repository root), then check again",
     );
   } finally {
     chmodSync(dir, 0o755);
