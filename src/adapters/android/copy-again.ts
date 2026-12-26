@@ -14,7 +14,7 @@ import path from 'node:path';
 import { mkdirSafe } from '../../core/safe-fs.js';
 import { ADDITIONAL_OUTPUT, adbCommand, collectEmulatorResults, type EmulatorRead } from './emulator.js';
 import type { ProcessResult, Runner } from './exec.js';
-import { ReadBudget, type ReadLimits, readRunFolder, resultFile, screenshotSize } from './render-results.js';
+import { ReadBudget, type ReadLimits, readRunFolder, resultFile, screenshotFile, screenshotSize, type Checked } from './render-results.js';
 
 /** Where androidx's test storage service writes on the device; the plugin above pulls the same folder. It empties it only before a run. */
 export const DEVICE_OUTPUT = '/sdcard/googletest/test_outputfiles';
@@ -54,6 +54,8 @@ export interface EmulatorRunPlace {
 export interface EmulatorRun {
   read: EmulatorRead; // the copy to judge: Gradle's, or the second one alone
   budget: ReadBudget; // the one `read` was read with: a second copy has its own (CopyBudget)
+  /** What was found in the pictures that were read whole already, by unitKey: the check does not read those again. */
+  pictures: ReadonlyMap<string, Checked>;
   /** Why no plan was read, or null when one was: the run then has no answer for any unit. */
   noPlan: string | null;
   /** For each planned unit that has no result, or not the picture its result names: why (unitKey → a sentence). */
@@ -76,7 +78,7 @@ type State = 'valid' | 'refused' | 'missing';
 interface Items {
   plan: boolean;
   results: Map<string, State>; // by unitKey
-  pictures: Map<string, number>; // its size, 0 for none: what is in it is read once, by the check, in the copy that is judged
+  pictures: Map<string, number>; // its size, 0 for none: this alone starts a second copy
 }
 
 const ownFile = (key: string) => resultFile(...(JSON.parse(key) as [string, string, string]));
@@ -131,6 +133,7 @@ interface Taken {
   read: EmulatorRead;
   planned: ReadonlySet<string>; // its plan: a copy without one is never judged instead of Gradle's
   budget: ReadBudget;
+  checked: ReadonlyMap<string, Checked>;
   back: Lead;
   items: Items;
 }
@@ -348,7 +351,8 @@ export async function readEmulatorRun(
   const { serial } = device;
   const noted = budget.noted();
   const first = await collectEmulatorResults(root, buildDir, variant, runId, budget);
-  const whole: EmulatorRun = { read: first, budget, noPlan: null, lost: new Map(), summary: null, note: null };
+  const gradlesPictures = new Map<string, Checked>();
+  const whole: EmulatorRun = { read: first, budget, pictures: gradlesPictures, noPlan: null, lost: new Map(), summary: null, note: null };
   if (first.cut || first.olderKit || (first.folder === null && first.problems.length > 0)) return whole;
   const time = new RecoveryTime(limits.totalMs);
   const firstItems = await itemsOf(root, first);
@@ -370,8 +374,23 @@ export async function readEmulatorRun(
     // the words name what this copy brought back: results that Gradle's copy holds without a plan had arrived
     const back = { ...leadOf(now, first.planned === null ? await itemsOf(root, { ...first, planned: read.planned }) : firstItems), plan: now.plan && !firstItems.plan };
     if (read.planned !== null && nothing(gone) && !nothing(back)) {
-      own.judged();
-      return { taken: { read, planned: read.planned, budget: own, back, items: now } };
+      // its pictures are read whole now, and by nobody later. One that is bad here may be good in Gradle's copy: only then
+      // is a picture of that copy read
+      const checked = new Map<string, Checked>();
+      for (const [key, size] of now.pictures) {
+        if (size === 0) continue;
+        const here = await screenshotFile(root, folder, read.results.get(key)!.screenshot!.path, own);
+        checked.set(key, here);
+        if (here.ok || (firstItems.pictures.get(key) ?? 0) === 0) continue;
+        const gradles = gradlesPictures.get(key) ?? (await screenshotFile(root, first.folder!, pictureOf(key), budget));
+        gradlesPictures.set(key, gradles);
+        if (gradles.ok) gone.pictures.push(key);
+      }
+      back.pictures = back.pictures.filter((key) => checked.get(key)?.ok === true);
+      if (nothing(gone) && !nothing(back)) {
+        own.judged();
+        return { taken: { read, planned: read.planned, budget: own, checked, back, items: now } };
+      }
     }
     const why = read.planned === null ? `the copy from ${serial} holds no plan that can be read` : nothing(gone) ? `the copy from ${serial} holds no more than Gradle's` : `the copy from ${serial} lacked ${inWords(gone)} that Gradle's copy holds`;
     // of what Gradle's copy lacks, which files this one has: they lie on the device
@@ -384,12 +403,12 @@ export async function readEmulatorRun(
   const again = `Run the check again; if it comes back, look at the connection to ${serial}`;
 
   if (second.kind === 'copied') {
-    const { read, planned: itsPlan, budget: own, back, items } = second.taken;
+    const { read, planned: itsPlan, budget: own, checked, back, items } = second.taken;
     budget.forgetNotesSince(noted); // the problems of Gradle's copy are nobody's now
     const lost = inWords(back, itsPlan.size); // only what this copy brought back is known to have been lost on the way
     const lacking = isWhole(items) ? '' : ` That copy is not whole either: ${countsOf(items)}.`;
     const note = `Gradle's copy from the device lost ${lost} of the emulator run, though Gradle succeeded; izzy-ds copied the run's folder again from ${serial}${second.tries > 1 ? ` (try ${second.tries})` : ''} and judged that copy.${lacking} The connection to the emulator most likely dropped: if this comes back, look at it before it fails a run`;
-    return { read, budget: own, noPlan: null, lost: whyNone(items, () => 'no', () => 'no'), summary: null, note };
+    return { read, budget: own, pictures: checked, noPlan: null, lost: whyNone(items, () => 'no', () => 'no'), summary: null, note };
   }
 
   const { onDevice, why } = second;

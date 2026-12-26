@@ -820,7 +820,7 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
       if (check === 'screenshot') {
         if (r.screenshot === null) return err('the emulator run wrote no screenshot');
         const folder = emu.folder!;
-        const shot = await screenshotFile(root, folder, r.screenshot.path, copied?.budget ?? budget);
+        const shot = copied?.pictures.get(key) ?? (await screenshotFile(root, folder, r.screenshot.path, copied?.budget ?? budget));
         const lost = lostOf(emu, key);
         return shot.ok ? pass() : err(lost === undefined ? shot.detail : `${shot.detail}: ${lost}`);
       }

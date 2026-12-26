@@ -445,6 +445,34 @@ describe('readEmulatorRun: a copy from the device that is not whole (#258)', () 
       expect(got.summary).toMatch(/lacked 1 picture that Gradle's copy holds/);
     });
 
+    // review 2 of #259, finding 2
+    const corrupt = Buffer.concat([Buffer.from('no picture'), PNG.subarray(10)]); // test input: of the same size
+    it('does not judge a second copy whose picture is no picture where the one Gradle brought is', async () => {
+      const s = pictured(PNG, corrupt);
+      rmSync(path.join(s.host, GAP[1]!));
+      const got = await s.read();
+      expect(got.read.folder).toBe(path.relative(s.root, s.host));
+      expect(got.summary).toMatch(/lacked 1 picture that Gradle's copy holds/);
+      expect([...got.pictures.values()]).toEqual([{ ok: true, file: 'screenshots/a.png' }]); // read for that, and not again
+    });
+
+    it('judges it where that picture is bad in both, and gives what it found in each picture to the check', async () => {
+      const s = pictured(corrupt, corrupt);
+      rmSync(path.join(s.host, GAP[1]!));
+      const got = await s.read();
+      expect(got.note).toMatch(/lost 1 of 10 results of the emulator run/);
+      expect([...got.pictures.values()]).toEqual([{ ok: false, detail: expect.stringMatching(/is not a PNG image/) }]);
+      const good = pictured(null, PNG);
+      expect([...(await good.read()).pictures.values()]).toEqual([{ ok: true, file: 'screenshots/a.png' }]);
+    });
+
+    it('does not count a picture that is none as more', async () => {
+      const s = pictured(Buffer.alloc(0), corrupt);
+      const got = await s.read();
+      expect(got.read.folder).toBe(path.relative(s.root, s.host));
+      expect(got.summary).toMatch(/holds no more than Gradle's/);
+    });
+
     it('does not fail a recovered run for the problems of the copy that is not judged', async () => {
       const s = scene({ host: ALL, device: ALL, plan: 'of the results' });
       for (const f of GAP) writeFileSync(path.join(s.host, f), '{'); // 4 problems, where 2 are kept
