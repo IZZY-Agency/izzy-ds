@@ -1,7 +1,7 @@
 // Issue #121: what the iOS installer could not look at, in its search for the app's project and in its count of the files
 // the CI job's time limit is for. A search that found its answer goes on and says the gap; one that found none is refused.
 // Every file is a test input.
-import { chmodSync, cpSync, mkdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { deriveIosConfig, iosInstallSteps } from '../../../../src/adapters/ios/install/steps.js';
@@ -56,6 +56,14 @@ describe.skipIf(!asUser)('the search for the Xcode project, with a folder it can
     const several = 'several Xcode projects have an iOS application target (A/FixtureApp.xcodeproj, B/FixtureApp.xcodeproj)';
     expect(await withLocked(['A', 'B'], [LOCKED], refusal)).toBe(`${several}, and izzy-ds could not look everywhere (${closed(LOCKED)}): set platforms.ios.options.project by hand`);
     expect(await withLocked(['A', 'B'], [], refusal)).toBe(`${several}: set platforms.ios.options.project by hand`);
+  });
+
+  it('a link the search meets is refused as before, also with a project found and a folder it cannot list', async () => {
+    const got = await withLocked(['.'], [LOCKED], (root) => {
+      symlinkSync('FixtureApp.xcodeproj', path.join(root, 'Linked.xcodeproj'));
+      return refusal(root);
+    });
+    expect(got).toMatch(/^Linked\.xcodeproj: is a link; .*set platforms\.ios\.options\.project to the app's project$/);
   });
 
   it('says nothing with the option set, or of a folder the search never enters', async () => {

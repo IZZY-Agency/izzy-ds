@@ -65,7 +65,7 @@ describe.skipIf(!asUser)('a folder that cannot be listed', () => {
   it('at edit, is an error only for a changed file the stage would read there, in either Unicode form', async () => {
     const [onDisk, named] = ['ios/E\u0301cran', 'ios/\u00c9cran'];
     const files = ['ios/App/A.swift', `${onDisk}/B.swift`];
-    const edit = async (...changed: string[]) => (await run(files, [onDisk], { tier: 'edit', translations: CATALOGS, scope: scope(...changed) })).units;
+    const edit = async (...changed: string[]) => (await run(files, [onDisk], { tier: 'edit', translations: [...CATALOGS, 'ios/*/.izzy-ds/*'], scope: scope(...changed) })).units;
     for (const dir of [onDisk, named]) expect(await edit(`${dir}/B.swift`)).toEqual([[`ios:source:unread:${onDisk}`, 'error']]);
     expect(await edit(`${named}/B.xcstrings`)).toEqual([[`ios:source:copy:unread:${onDisk}`, 'error']]);
     expect(await edit('ios/App/A.swift')).toEqual([['ios:source:ios/App/A.swift', 'pass']]);
@@ -78,7 +78,7 @@ describe.skipIf(process.platform === 'win32')('a name no path can hold', () => {
   const unread = (prefix: string, name: string) => [`${prefix}:unread:${JSON.stringify(name)}`, 'error'];
 
   it('is an error for a file the stage would read, and nothing for another', async () => {
-    const { units } = await run(['ios/App/A.swift', ...Object.values(names)], [], { translations: ['ios/**'] });
+    const { units } = await run(['ios/App/A.swift', ...Object.values(names)], [], { source: ['ios/**'], translations: ['ios/**'] });
     expect(units).toEqual([unread('ios:source', names.swift), unread('ios:source:copy', names.catalog), ['ios:source:ios/App/A.swift', 'pass']]);
   });
 

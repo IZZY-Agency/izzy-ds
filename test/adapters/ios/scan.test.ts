@@ -405,10 +405,12 @@ describe('scanIos', () => {
     put(root, 'Odd/E.xcassets/e\\2.imageset/Contents.json', '{}'); // an image set is not read
     put(root, 'Odd/f\\1.colorset/Contents.json', '{}'); // nor is a colour set outside a catalog
     mkdirSync(path.join(root, 'Odd/g\\1'));
+    mkdirSync(path.join(root, 'Odd/E.xcassets/e\\3.colorset')); // holds nothing to read
     const s = await scanIos(root, deps(checker().exec));
     expect(gapLines(s.unsupported)).toEqual([
       ...read.map((f) => `Odd/${f}`), 'Odd/b\\1', 'Odd/b\\2.xcodeproj', 'Odd/b\\3.xcworkspace', 'Odd/C.xcodeproj/xcshareddata/xcschemes/c\\1.xcscheme', 'Odd/d\\1', 'Odd/E.xcassets/e\\1',
     ].sort().map(name));
+    expect(s.unsupported.filter((u) => u.includes('e\\3'))).toEqual([]);
   });
 
   it.skipIf(!asUser)('says a folder once and judges nothing in it: a locked colour set has no "no Contents.json"', async () => {
