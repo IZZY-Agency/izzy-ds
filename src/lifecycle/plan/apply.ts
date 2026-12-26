@@ -1821,7 +1821,8 @@ async function stateModes(root: string, rel: string): Promise<void> {
   for (let i = 1; i < segments.length; i++) await modeOf(path.join(realRoot, ...segments.slice(0, i)), 0o755);
 }
 // Every journal save: under the temp name derived for the transaction `id`, 0644 before it is renamed into place, then its
-// folder's mode and, as root, the owner. `first`: the commit's own last check (issue #223, manifestStill).
+// folder's mode and, as root, the owner. `first`: the commit's own last check (issue #223, manifestStill); the journal's comes
+// after it, since a journal changed between the two would be overwritten, and a manifest is only kept as it is.
 // Issue #234: a merge or a checkout can put another journal there while an apply runs, with entries of the team's. So the
 // journal is replaced (or deleted, endPending, finishRemove) only while the file holds the very bytes this process last read or
 // wrote (`was`), asked inside the write, right before the rename; anything else is JournalChanged, and stays as it is.

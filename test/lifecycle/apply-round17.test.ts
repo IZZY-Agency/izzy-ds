@@ -157,7 +157,8 @@ describe.skipIf(!posix)("row 2 (E1/V3a): this user's record of another transacti
     finished(t, 2);
     // issue #234: this user's own is finished first (here a record with no staging folder: nothing to do), so nothing is
     // displaced; then the journal's is taken over
-    expect(last(t)).toBe('izzy-ds apply --rollback: restored 2 files');
+    expect(last(t)).toContain('izzy-ds apply --rollback: restored 2 files');
+    expect(last(t)).not.toContain('izzy-ds kept');
     expect([read('docs/x.md'), read('docs/new/a.md')]).toEqual(['x\n', null]);
     await nothingPending();
   });

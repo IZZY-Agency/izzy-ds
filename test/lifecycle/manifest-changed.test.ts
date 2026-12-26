@@ -710,6 +710,7 @@ describe.skipIf(process.platform === 'win32')('at every disk call of an apply', 
     claimed: number; // the rename that names it in the checkout's lock: killed before it, an apply is only told to roll back
     save: number; // the rename of the manifest's save
     journaled: number; // the rename that ends the transaction
+    looked: number; // the journal's own comparison before that rename, after the manifest's (issue #234)
     command: [number, number]; // the last read of the manifest before the command, and the first after it
   }
   /** A counting run, with nothing merged: how many calls the apply makes, and which are which. */
@@ -738,12 +739,14 @@ describe.skipIf(process.platform === 'win32')('at every disk call of an apply', 
       claimed: nth((c, n) => n > journals[0]! && c.op === 'rename' && c.name === 'owner.json')[0]!,
       save: save!,
       journaled,
+      looked: nth((c, n) => n < journaled && c.op === 'open' && c.name === path.basename(JOURNAL_PATH)).at(-1)!,
       command: [reads.findLast((n) => n <= ranAt)!, reads.find((n) => n > ranAt)!] as [number, number],
     };
     expect(found.claimed).toBeGreaterThan(found.begun);
     expect(found.claimed).toBeLessThan(found.command[0]);
     expect(found.command[1]).toBeLessThan(found.save);
     expect(found.save).toBeLessThan(found.journaled);
+    expect(found.looked).toBe(found.journaled - 1); // nothing else is between the manifest's comparison and the rename
     return found;
   };
 
@@ -760,9 +763,11 @@ describe.skipIf(process.platform === 'win32')('at every disk call of an apply', 
       let calls = 0;
       let merged = '';
       const err = await acting(() => applyPlan(f.root, applyOpts(f, p)), () => ++calls === n, () => void (merged = merge()));
-      // what stays open: the save's own rename; the command's window (known limit 4); the journal's own rename
+      // what stays open: the save's own rename; the command's window (known limit 4); the journal's own rename, and the
+      // journal's comparison right before it: it comes last, since a journal changed after it would be overwritten, and a
+      // manifest merged there is only kept (issue #234)
       const command = n > c.command[0] && n <= c.command[1];
-      if (n > c.begun && n < c.journaled && n !== c.save && !command) {
+      if (n > c.begun && n < c.looked && n !== c.save && !command) {
         ended += 1;
         expect(err, point).toBeInstanceOf(ApplyError);
         expect(message(err), point).toContain(MANIFEST_PATH);
@@ -770,7 +775,7 @@ describe.skipIf(process.platform === 'win32')('at every disk call of an apply', 
         await keepsAndNames(p, 'create', merged, before, undefined, point);
         continue;
       }
-      if (n === c.save || n === c.journaled || command) expect(err, point).toMatchObject({ status: 'applied' });
+      if (n === c.save || n === c.looked || n === c.journaled || command) expect(err, point).toMatchObject({ status: 'applied' });
       if (n === c.save) expect(await hasMerged(), point).toBe(false);
       else expect(await hasMerged(), point).toBe(true);
       if (err instanceof Error) await caught(rollbackPending(f.root, f.env));
