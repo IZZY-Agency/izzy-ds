@@ -287,7 +287,9 @@ const lockfileOf = (plan: Plan): string | undefined => {
 const entryDigest = (e: JournalEntry): string => sha256(canonicalJson(e));
 const completedIn = (record: PendingRecord, journal: Journal): boolean => {
   const e = journal.entries.find((x) => x.id === record.id);
-  return e !== undefined && record.completed === entryDigest(e);
+  // issue #234: a remove past its commit (`removing`) is applied while the journal has an entry of its id, whatever a merge
+  // made of the rest of it: undoing it would contradict that entry (removalJournalMoved then says the journal changed)
+  return e !== undefined && (record.removing !== undefined || record.completed === entryDigest(e));
 };
 const legacyCompletion = (record: PendingRecord, journal: Journal): boolean =>
   record.marksCompletion !== true && record.completed === undefined && journal.entries.some((x) => x.id === record.id);
@@ -1225,7 +1227,7 @@ async function planningRefusal(root: string, env: NodeJS.ProcessEnv, journal: ()
   if (unfinished === null) return null;
   const proven = await removalRecord(unfinished, record);
   if (proven === null) return removeUnproven(root, unfinished.id);
-  return removalJournalMoved(proven, await stateDigest(root, JOURNAL_PATH)) ? removeJournalChanged(unfinished.id) : removeUnfinished(unfinished.id);
+  return removalJournalMoved(proven, await stateDigest(root, JOURNAL_PATH)) ? await removeJournalChanged(root, unfinished.id) : removeUnfinished(unfinished.id);
 }
 async function mayPlan(root: string, env: NodeJS.ProcessEnv): Promise<void> {
   const refusal = await planningRefusal(root, env, () => loadJournal(root), () => ownRecord(root, env));
@@ -2184,7 +2186,9 @@ interface Evidence {
 }
 const ranStep = (record: PendingRecord, i: number) => record.runs?.includes(i) === true;
 const ownStates = (record: PendingRecord, p: string, ev: Evidence): (string | null)[] | undefined => {
-  const listed = resultsOf(record, p);
+  const recorded = resultsOf(record, p);
+  // issue #234: a committed remove deletes the manifest itself, so its absence is a state the remove left
+  const listed = recorded !== undefined && p === MANIFEST_PATH && record.removing !== undefined ? [...recorded, null] : recorded;
   // a path `results` doesn't list is one the record lists nothing for (an adopted copy of the steps with it taken out)
   if (listed === undefined || record.byStep === undefined || !Object.hasOwn(record.byStep, p)) return listed;
   return [...listed, ...record.byStep[p]!.filter(([i]) => ranStep(record, i) || ev.wrote(i)).map(([, d]) => d)];
@@ -2764,17 +2768,26 @@ async function coversJournal(root: string, record: PendingRecord, journal: Journ
   if ('missing' in copy || copy.bytes === null) return false;
   return canonicalJson((JSON.parse(text(copy.bytes)) as Journal).entries) === canonicalJson(journal.entries);
 }
-const removeJournalChanged = (id: string) =>
+const removeJournalChanged = async (root: string, id: string) =>
   new PlanError(
     'pending',
     withHint(
-      `the remove ${id} was applied, but ${JOURNAL_PATH} changed since, ${SOMETHING_ELSE}, so izzy-ds left it as it is`,
-      `run ${cli()} apply --rollback, which keeps it, finishes the rest and says what is left to do`,
+      `the remove ${id} was applied, but ${JOURNAL_PATH} changed since, ${SOMETHING_ELSE}, so izzy-ds left it as it is${await manifestDeleted(root)}`,
+      `run ${cli()} apply --rollback, which keeps it, finishes the remove if it lists it, or undoes it, and says what is left to do`,
     ),
   );
+// The clean-up deletes the manifest before the journal, so a journal that changes in between is met with the manifest gone.
+const manifestDeleted = async (root: string) => ((await stateDigest(root, MANIFEST_PATH)) === null ? `; ${MANIFEST_PATH} is deleted already` : '');
 async function finishRemoveKept(root: string, record: PendingRecord, env: NodeJS.ProcessEnv): Promise<ApplyError> {
   await cleanUpApplied(root, record.id, env, record, true);
-  const failure = `the remove ${record.id} was applied, but ${JOURNAL_PATH} changed since, ${SOMETHING_ELSE}, so izzy-ds deleted neither ${JOURNAL_PATH} nor ${MANIFEST_PATH}, and finished the rest. ${await bothWaysOut(root)}`;
+  // Only ways that work from here: what the remove deleted is gone, its copies with it, so bringing the state files back from
+  // git would leave izzy-ds half set up, and git's own version of them can hold the remove too
+  const real = await realpath(root).catch(() => path.resolve(root));
+  const left: string[] = [];
+  for (const rel of [JOURNAL_PATH, MANIFEST_PATH]) if ((await stateDigest(root, rel)) !== null) left.push(rel);
+  const failure =
+    `the remove ${record.id} was applied, but ${JOURNAL_PATH} changed since, ${SOMETHING_ELSE}, so izzy-ds kept ${left.join(' and ')} and finished the rest${await manifestDeleted(root)}. ` +
+    `To finish the removal, delete ${left.map((rel) => shellWord(path.join(real, ...rel.split('/')))).join(' and ')} yourself; to set izzy-ds up again, do that first, then run ${cli()} init`;
   await dropRemovalRecord(root, env, record.id);
   return new ApplyError(failure, { stepIndex: null, restored: [], ran: [] });
 }
@@ -2786,7 +2799,7 @@ async function stateDigest(root: string, rel: string): Promise<string | null> {
 // user's record is read (planningRefusal passes doctor's read-only one).
 async function removalRecord(entry: JournalEntry, read: () => Promise<PendingRecord | null>): Promise<PendingRecord | null> {
   const record = await read();
-  return record === null || record.id !== entry.id || record.removing === undefined || record.completed !== entryDigest(entry) ? null : record;
+  return record === null || record.id !== entry.id || record.removing === undefined ? null : record;
 }
 // The journal proves the remove, and the manifest changed since its commit (a merge, a checkout): the one way out, which
 // loses nothing but what the remove takes anyway, and names the copy from before it while there is one.
@@ -2802,14 +2815,14 @@ async function removeManifestChanged(root: string, id: string): Promise<PlanErro
 async function finishRemove(root: string, entry: JournalEntry, env: NodeJS.ProcessEnv, claimed: PendingRecord | null, stopped = true): Promise<void> {
   const mine = await removalRecord(entry, () => ownRecord(root, env));
   if (mine === null) throw await removeUnproven(root, entry.id);
-  if (removalJournalMoved(mine, await stateDigest(root, JOURNAL_PATH))) throw removeJournalChanged(entry.id); // issue #234
+  if (removalJournalMoved(mine, await stateDigest(root, JOURNAL_PATH))) throw await removeJournalChanged(root, entry.id); // issue #234
   // issue #223: the manifest goes first, asked once more inside its delete, and the copies are swept only after it: a
   // refusal leaves them
   const now = await stateDigest(root, MANIFEST_PATH); // null: deleted by an earlier, stopped run of this clean-up
   if (now !== null && now !== mine.removing!.manifest) throw await removeManifestChanged(root, entry.id);
   await removeFileSafe(root, MANIFEST_PATH, {
     beforeUnlink: async () => {
-      if (removalJournalMoved(mine, await stateDigest(root, JOURNAL_PATH))) throw removeJournalChanged(entry.id); // issue #234
+      if (removalJournalMoved(mine, await stateDigest(root, JOURNAL_PATH))) throw await removeJournalChanged(root, entry.id); // issue #234
       if (digestOf(await manifestBytes(root)) !== mine.removing!.manifest) throw await removeManifestChanged(root, entry.id);
     },
   });
@@ -2817,8 +2830,8 @@ async function finishRemove(root: string, entry: JournalEntry, env: NodeJS.Proce
   // while the journal is there, the next run knows the remove isn't finished; asked once more inside its delete (issue #234)
   await removeFileSafe(root, JOURNAL_PATH, {
     beforeUnlink: () =>
-      journalStill(root, { journal: { version: 1, entries: [], pending: null }, digest: mine.removing!.journal })().catch((e: unknown) => {
-        throw e instanceof JournalChanged ? removeJournalChanged(entry.id) : e;
+      journalStill(root, { journal: { version: 1, entries: [], pending: null }, digest: mine.removing!.journal })().catch(async (e: unknown) => {
+        throw e instanceof JournalChanged ? await removeJournalChanged(root, entry.id) : e;
       }),
   });
   await dropRemovalRecord(root, env, entry.id);
@@ -3895,12 +3908,14 @@ async function rollbackLocked(root: string, env: NodeJS.ProcessEnv): Promise<str
     // clean-up and the list is reported again, whether or not its staging folder was swept yet.
     const record = await ownRecord(root, env);
     if (record !== null && !isMarked(record) && legacyCompletion(record, journal) && (await stagingExists(root, record.id))) throw completionUnknown(record.id);
-    if (record !== null && (isMarked(record) || (!completedIn(record, journal) && (await stagingExists(root, record.id))))) {
+    // issue #234: a remove that reached its commit, with no entry of its id in the journal, is undone even with its copies gone:
+    // nothing proves it was applied, and each path that isn't as before is listed (removalLeft: both its deletes are done)
+    if (record !== null && (isMarked(record) || (!completedIn(record, journal) && ((await stagingExists(root, record.id)) || (record.removing !== undefined && !(await removalLeft(root, record))))))) {
       const known = await stepsResults(root, record); // round 17, row 4
       return finishedAfterStop(root, known, await rollBack(root, known, disk, env, true));
     }
     // issue #234: a remove past its commit whose journal something else changed since: finished, with both state files kept
-    if (record !== null && removalJournalMoved(record, disk.digest) && disk.digest !== record.journal) throw await finishRemoveKept(root, record, env);
+    if (record !== null && completedIn(record, journal) && removalJournalMoved(record, disk.digest)) throw await finishRemoveKept(root, record, env);
     // Task 16: a remove past its commit can't be rolled back (its copies go in its clean-up); it is finished instead
     const unfinished = unfinishedRemove(journal);
     if (unfinished !== null) {
@@ -4137,7 +4152,7 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
   if (stopped !== null) {
     const { journal: now, digest } = await readJournal(root);
     // issue #234: a committed remove whose journal changed since, whatever entry that one ends with
-    if (completedIn(stopped, now) && removalJournalMoved(stopped, digest)) throw removeJournalChanged(stopped.id);
+    if (completedIn(stopped, now) && removalJournalMoved(stopped, digest)) throw await removeJournalChanged(root, stopped.id);
     if ((now.pending === null && !completedIn(stopped, now)) || (await unnamed(root, stopped, now)) !== null) throw unfinishedOwn(stopped);
   }
   // Task 16: a remove stopped in its clean-up is finished first (its plan.json goes with it, so it isn't applied again)

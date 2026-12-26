@@ -510,15 +510,16 @@ describe('a journal changed after a remove was applied', { timeout: SLOW }, () =
     const plan = await planned(f, draft('remove', [{ kind: 'delete', path: KIT, digest: sha256('old\n'), description: 'retired' }], { drafted: await draftedState(f.root) }));
     return { plan, run: () => applyPlan(f.root, applyOpts(f, plan, { consented: true })) };
   };
-  const REFUSED = (id: string) =>
-    `the remove ${id} was applied, but ${JOURNAL_PATH} changed since, ${BY}, so izzy-ds left it as it is; ` +
-    `run ${cliAt(f.root)} apply --rollback, which keeps it, finishes the rest and says what is left to do`;
+  // what is said of a manifest that an earlier part of the clean-up deleted
+  const DELETED = `; ${MANIFEST_PATH} is deleted already`;
+  const REFUSED = (id: string, deleted = '') =>
+    `the remove ${id} was applied, but ${JOURNAL_PATH} changed since, ${BY}, so izzy-ds left it as it is${deleted}; ` +
+    `run ${cliAt(f.root)} apply --rollback, which keeps it, finishes the remove if it lists it, or undoes it, and says what is left to do`;
   const ENDED = (id: string, left: string[]) => {
     const root = realpathSync.native(f.root);
     return (
-      `the remove ${id} was applied, but ${JOURNAL_PATH} changed since, ${BY}, so izzy-ds deleted neither ${JOURNAL_PATH} nor ${MANIFEST_PATH}, and finished the rest. ` +
-      `To finish the removal, delete ${left.map((rel) => shellWord(path.join(root, ...rel.split('/')))).join(' and ')} yourself; to keep izzy-ds set up, bring both back from git as they were before that entry: ` +
-      `git -C ${shellWord(root)} checkout HEAD -- ${JOURNAL_PATH} ${MANIFEST_PATH}`
+      `the remove ${id} was applied, but ${JOURNAL_PATH} changed since, ${BY}, so izzy-ds kept ${left.join(' and ')} and finished the rest${left.includes(MANIFEST_PATH) ? '' : DELETED}. ` +
+      `To finish the removal, delete ${left.map((rel) => shellWord(path.join(root, ...rel.split('/')))).join(' and ')} yourself; to set izzy-ds up again, do that first, then run ${cliAt(f.root)} init`
     );
   };
   // what the changed journal holds beside the remove's own entry
@@ -560,19 +561,6 @@ describe('a journal changed after a remove was applied', { timeout: SLOW }, () =
     expect(JSON.parse(text(MANIFEST_PATH)!)).toMatchObject({ files: { [KIT]: { digest: sha256('old\n') } } });
   });
 
-  it('stopped right before its commit, the copies deleted, the journal as before it: nothing says that the remove was applied', async () => {
-    await writeRepoFile(f.root, JOURNAL_PATH, JSON.stringify({ version: 1, entries: [entry(OWN)], pending: null }));
-    const was = text(JOURNAL_PATH)!;
-    const { plan, run } = await start();
-    expect((await stopAt(scope(), { n: 2, after: false }, run, writesJournal(plan))).stopped).toBe(true);
-    expect(recordLeft()).toHaveProperty('removing');
-    rmSync(at('.izzy-ds/staging'), { recursive: true });
-    writeFileSync(at(JOURNAL_PATH), was);
-    expect(await rollback()).toEqual([]);
-    expect(text(JOURNAL_PATH)).toBe(was);
-    nothingLeft();
-  });
-
   it("changed right before the manifest's delete is checked: neither is deleted, and the copies are there", async () => {
     const { plan, run } = await start();
     let theirs = '';
@@ -597,9 +585,11 @@ describe('a journal changed after a remove was applied', { timeout: SLOW }, () =
     const act = () => void (theirs = checkOut(what === 'never heard of it' ? {} : { entries: [entry(), ...now().entries] }));
     // the last delete of the clean-up before the journal's own: plan.json
     const err = await acting(run, (op, a) => op === 'unlink' && a[0]!.endsWith(path.join('.izzy-ds', 'plan.json')), act);
-    expect(message(err)).toBe(REFUSED(plan.digest));
+    expect(message(err)).toBe(REFUSED(plan.digest, DELETED));
     expect([text(JOURNAL_PATH), text(MANIFEST_PATH)]).toEqual([theirs, null]);
-    expect(message(await caught(rollback()))).toBe(ENDED(plan.digest, [JOURNAL_PATH]));
+    // finding 15: nothing but the journal's entry says that the remove was applied; without it, what can't be put back is listed
+    const GONE = 'its copy from before the apply is gone; izzy-ds left it as it is';
+    expect(message(await caught(rollback()))).toBe(what === 'never heard of it' ? `${FINISHED}${KIT}: ${GONE}. ${MANIFEST_PATH}: ${GONE}. ${KEPT}.` : ENDED(plan.digest, [JOURNAL_PATH]));
     expect([text(JOURNAL_PATH), text(MANIFEST_PATH), text(KIT)]).toEqual([theirs, null, null]);
     nothingLeft();
   });
@@ -664,6 +654,52 @@ describe('a journal changed after a remove was applied', { timeout: SLOW }, () =
     expect(await caught(run())).toMatchObject({ status: 'applied' });
     expect([text(JOURNAL_PATH), text(MANIFEST_PATH), text(KIT)]).toEqual([null, null, null]);
     nothingLeft();
+  });
+
+  // finding 14: an entry of the remove's id, whatever else it holds, says that the remove was applied
+  it.each(['alone', 'before another entry'])('stopped after its commit, a field of its own entry changed (%s): never undone, both state files kept and reported', async (where) => {
+    const { plan, run } = await stopped();
+    const manifest = text(MANIFEST_PATH);
+    const edited = { ...(now().entries[0] as object), kitVersion: '9.9.9', id: plan.digest };
+    const theirs = checkOut({ entries: where === 'alone' ? [edited] : [edited, entry()] });
+    expect(message(await caught(run()))).toBe(REFUSED(plan.digest));
+    if (where === 'alone') {
+      expect(message(await caught(finishStoppedRemove(f.root, { env: f.env })))).toBe(REFUSED(plan.digest));
+      expect(message(await caught(assertMayPlan(f.root, f.env)))).toBe(REFUSED(plan.digest));
+    }
+    expect(message(await caught(rollback()))).toBe(ENDED(plan.digest, [JOURNAL_PATH, MANIFEST_PATH]));
+    expect([text(JOURNAL_PATH), text(MANIFEST_PATH), text(KIT)]).toEqual([theirs, manifest, null]);
+    nothingLeft();
+  });
+
+  // finding 15: with the copies gone, nothing says "applied" without the journal's entry, and each path is accounted for
+  it.each(["another journal", "the journal from before it"])('stopped right before its commit, the copies deleted, then %s: each path that is not as before is listed as not restored', async (what) => {
+    await writeRepoFile(f.root, JOURNAL_PATH, JSON.stringify({ version: 1, entries: [entry(OWN)], pending: null }));
+    const was = text(JOURNAL_PATH)!;
+    const { plan, run } = await start();
+    expect((await stopAt(scope(), { n: 2, after: false }, run, writesJournal(plan))).stopped).toBe(true);
+    expect(recordLeft()).toHaveProperty('removing');
+    rmSync(at('.izzy-ds/staging'), { recursive: true });
+    writeFileSync(at(JOURNAL_PATH), was);
+    const theirs = what === 'another journal' ? checkOut() : was;
+    const said = message(await caught(rollback()));
+    expect(said).not.toContain('was applied');
+    expect(said).toContain(FINISHED);
+    expect(said).toContain(`${KIT}: `);
+    expect(said).toContain(`${MANIFEST_PATH}: `);
+    expect(said.includes(KEPT)).toBe(what === 'another journal');
+    expect([text(JOURNAL_PATH), text(KIT)]).toEqual([theirs, null]);
+    nothingLeft();
+  });
+
+  it('stopped right after it deleted the manifest, then a journal that never heard of it: the manifest is put back with the rest', async () => {
+    const { run } = await start();
+    const was = text(MANIFEST_PATH);
+    const deletes: Op = (op, a) => op === 'unlink' && a[0]!.endsWith(path.join('.izzy-ds', 'manifest.json'));
+    expect((await stopAt(scope(), { n: 1, after: true }, run, deletes)).stopped).toBe(true);
+    expect(text(MANIFEST_PATH)).toBeNull();
+    await keepsAndNames(checkOut());
+    expect(text(MANIFEST_PATH)).toBe(was);
   });
 
   // finding 5: a journal that is gone changed too, unless this process deleted it
