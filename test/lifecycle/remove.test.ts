@@ -445,8 +445,11 @@ describe('a stopped or failed remove', { timeout: SLOW }, () => {
     const plan = await writtenRemoval(r);
     const before = await readTreeAndFolders(r.root);
     await recordPlan(r.root, plan, r.env);
-    const err = await applyPlan(r.root, { confirmedDigest: plan.digest, consented: true, env: r.env, today: () => DATE, runner: fakeRunner(() => 1).runner }).catch((e: unknown) => e);
+    const left: string[] = [];
+    const err = await applyPlan(r.root, { confirmedDigest: plan.digest, consented: true, env: r.env, today: () => DATE, left: (s) => void left.push(s), runner: fakeRunner(() => (fs.mkdirSync(path.join(r.root, 'node_modules'), { recursive: true }), 1)).runner }).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(ApplyError);
+    expect(left).toEqual([]); // issue #139: said once, by the hint below
+    fs.rmdirSync(path.join(r.root, 'node_modules')); // what the install left: no part of the rollback
     // R03: the install had started, so the outcome names the command that brings node_modules and the lockfile back in line
     expect((err as ApplyError).message).toContain(`run ${PM_COMMANDS.npm.install.join(' ')} to bring node_modules and the lockfile back in line`);
     expect(await readTreeAndFolders(r.root)).toEqual(before);
@@ -1136,12 +1139,17 @@ describe('review 2: what a remove plan binds and schedules', { timeout: SLOW }, 
 
   it('Z13: with --root from another folder, the install is printed with the folder it must run in', async () => {
     const r = await wired();
-    expect(await removeCommand({}, fakeIO(r.root, r.env), {})).toBe(0);
+    // a checkout whose name each shell has to quote, and quotes its own way
+    const parent = fs.realpathSync.native(tempDir('izzy-ds-quoted-'));
+    const root = path.join(parent, "it's here");
+    fs.cpSync(r.root, root, { recursive: true });
+    expect(await removeCommand({}, fakeIO(root, r.env), {})).toBe(0);
     const other = tempDir('izzy-ds-other-shell-'); // the shell's folder: not the checkout
-    const io = { ...fakeIO(other, r.env), findRoot: async () => r.root };
+    const io = { ...fakeIO(other, r.env), findRoot: async () => root };
     expect(await applyCommand({ yes: true }, io, { confirm: noTTY, runner: fakeRunner(() => 1).runner })).toBe(2);
-    const npm = PM_COMMANDS.npm;
-    expect(io.stderr.join('')).toContain(`run ${npm.install[0]} ${npm.dirFlag} ${shellWord(fs.realpathSync.native(r.root))} ${npm.install.slice(1).join(' ')} ${REINSTALL}`);
+    // written out for the shell izzy-ds prints for on this host: PowerShell on Windows, else a POSIX one
+    const install = process.platform === 'win32' ? `npm --prefix '${parent}\\it''s here' install` : `npm --prefix '${parent}/it'\\''s here' install`;
+    expect(io.stderr.join('')).toContain(`so run ${install} ${REINSTALL}`);
   });
 });
 

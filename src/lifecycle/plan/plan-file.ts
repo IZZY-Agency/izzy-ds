@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { lstat, realpath } from 'node:fs/promises';
 import path from 'node:path';
-import { isRepoPath, readBytesSafe, readTextSafe, resolveInside, sha256, writeFileSafe } from '../../core/safe-fs.js';
+import { isRepoPath, readBytesSafe, readTextCappedNoLink, readTextSafe, resolveInside, sha256, writeFileSafe } from '../../core/safe-fs.js';
 import { jsonValueProblem, prettyJson } from '../json.js';
 import { MARKER_PATTERN, blockTextProblem } from './blocks.js';
 import { printedCli } from '../package.js';
@@ -316,6 +316,22 @@ export async function readPlan(root: string): Promise<Plan> {
     if (codeOf(e) === 'ENOENT') throw new PlanError('missing', `${PLAN_PATH} does not exist; run a planning command first`);
     throw e;
   }
+  return parsePlan(text);
+}
+
+/** The most of a plan.json a rollback reads for its notes (issue #139). */
+export const PLAN_NOTE_MAX = 16 * 1024 * 1024;
+/** plan.json as readPlan reads it, or null for one that is linked, longer than PLAN_NOTE_MAX or no plan: for a note only. */
+export async function readPlanForNote(root: string): Promise<Plan | null> {
+  try {
+    const { text, tooLarge } = await readTextCappedNoLink(root, PLAN_PATH, PLAN_NOTE_MAX);
+    return tooLarge ? null : parsePlan(text);
+  } catch {
+    return null;
+  }
+}
+
+function parsePlan(text: string): Plan {
   let json: unknown;
   try {
     json = JSON.parse(text);

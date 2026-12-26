@@ -33,6 +33,7 @@ export type CommandRunner = (argv: string[], opts: { cwd: string; repo?: string 
 export interface CommandOutcome {
   code: number;
   stderr: string;
+  started?: boolean; // false: the spawn itself failed, so no child ran (issue #139)
 }
 /**
  * A command resolved for its spawn (Codex re-check 3, S3-3): the real path of the program, its arguments, folder and
@@ -141,8 +142,14 @@ const sameArgs = (a: readonly string[], b: readonly string[]) => a.length === b.
 // A repo-relative POSIX path (no '..', empty, '.' or '\' segment, not absolute) that can't be read as a flag.
 const relativeArg = (p: string | undefined): p is string => p !== undefined && isRepoPath(p) && !p.startsWith('-');
 
-// Why `argv` isn't on the allowlist, or null when it is.
-function runProblem(argv: readonly string[], compat: Compat, pm: PackageManager | null, packageDir: string): string | null {
+// The forms of command the allowlist takes. Issue #139: what each leaves in the project is stated in run-leaves.ts, whose
+// table and test are keyed by this type, so a form added here has to say what its command leaves.
+export const RUN_FORMS = ['install', 'build', 'tools-fetch', 'swift-resolve', 'xcode-resolve', 'impeccable'] as const;
+export type RunForm = (typeof RUN_FORMS)[number];
+const verdict = (problem: string | null, form: RunForm): string | { form: RunForm } => problem ?? { form };
+
+// The form of an allowed command, or why `argv` isn't on the allowlist.
+function judge(argv: readonly string[], compat: Compat, pm: PackageManager | null, packageDir: string): string | { form: RunForm } {
   if (argv.length === 0) return 'an empty command';
   // Review H20: the container of `xcodebuild -resolvePackageDependencies` is judged below as a typed repo-relative path
   // (spaces and non-ASCII letters are ordinary in an Xcode project's name), and so is a workspace's scheme (review L04);
@@ -164,17 +171,17 @@ function runProblem(argv: readonly string[], compat: Compat, pm: PackageManager 
     } else if (packageDir !== '.') {
       return `a package dir other than "." needs ${pmc.dirFlag} ${packageDir} right after ${bin}`;
     }
-    if (sameArgs(args, pmc.install.slice(1))) return null;
+    if (sameArgs(args, pmc.install.slice(1))) return { form: 'install' };
     // PR #29 review F01: no planner emits a package-manager add (an unplanned manifest edit); the tools an adapter
     // drives are a planned package.json edit followed by this install, as the wire installs izzy-ds
     return `${bin} runs only ${pmc.install.join(' ')}`;
   }
 
   if (bin === 'izzy-ds') {
-    if (sameArgs(rest, ['build'])) return null;
-    if (rest.length === 2 && rest[0] === 'build' && rest[1]!.startsWith(ONLY_DELETE)) return onlyDeleteProblem(rest[1]!.slice(ONLY_DELETE.length));
+    if (sameArgs(rest, ['build'])) return { form: 'build' };
+    if (rest.length === 2 && rest[0] === 'build' && rest[1]!.startsWith(ONLY_DELETE)) return verdict(onlyDeleteProblem(rest[1]!.slice(ONLY_DELETE.length)), 'build');
     if (rest.length === 3 && rest[0] === 'build' && rest[1]!.startsWith(ONLY_DELETE) && rest[2]!.startsWith(ONLY_WRITE)) {
-      return onlyDeleteProblem(rest[1]!.slice(ONLY_DELETE.length)) ?? onlyWriteProblem(rest[2]!.slice(ONLY_WRITE.length));
+      return verdict(onlyDeleteProblem(rest[1]!.slice(ONLY_DELETE.length)) ?? onlyWriteProblem(rest[2]!.slice(ONLY_WRITE.length)), 'build');
     }
     if (rest[0] === 'tools' && rest[1] === 'fetch' && rest[2] !== undefined && PLATFORMS.includes(rest[2])) {
       let tail = rest.slice(3);
@@ -182,7 +189,7 @@ function runProblem(argv: readonly string[], compat: Compat, pm: PackageManager 
         if (tail[1] !== '.' && !relativeArg(tail[1])) return `--root takes "." or a repo-relative directory, not ${JSON.stringify(tail[1] ?? '')}`;
         tail = tail.slice(2);
       }
-      if (sameArgs(tail, []) || sameArgs(tail, ['--all'])) return null;
+      if (sameArgs(tail, []) || sameArgs(tail, ['--all'])) return { form: 'tools-fetch' };
     }
     return `izzy-ds runs only 'build [--only-delete=<${OUTPUT_DIR}/ paths>] [--only-write=<paths outside ${OUTPUT_DIR}/>]' and 'tools fetch <platform> [--root <dir>] [--all]'`;
   }
@@ -190,7 +197,7 @@ function runProblem(argv: readonly string[], compat: Compat, pm: PackageManager 
   if (bin === 'swift') {
     const dir = rest[2];
     if (rest.length === 4 && rest[0] === 'package' && rest[1] === '--package-path' && rest[3] === 'resolve') {
-      if (relativeArg(dir) && dir.startsWith(IOS_KIT) && dir.length > IOS_KIT.length) return null;
+      if (relativeArg(dir) && dir.startsWith(IOS_KIT) && dir.length > IOS_KIT.length) return { form: 'swift-resolve' };
       return `--package-path must be a folder under ${IOS_KIT}, not ${JSON.stringify(dir)}`;
     }
     return 'swift runs only package --package-path <.izzy-ds/ios/…> resolve';
@@ -218,7 +225,7 @@ function runProblem(argv: readonly string[], compat: Compat, pm: PackageManager 
     if (workspace && (scheme === undefined || scheme === '' || scheme.startsWith('-'))) {
       return `-scheme takes a scheme's name (not empty, not starting with "-"), not ${JSON.stringify(scheme ?? '')}`;
     }
-    return null;
+    return { form: 'xcode-resolve' };
   }
 
   if (bin === 'npx') {
@@ -235,7 +242,7 @@ function runProblem(argv: readonly string[], compat: Compat, pm: PackageManager 
       providers.every((p) => PROVIDERS.includes(p)) &&
       new Set(providers).size === providers.length
     ) {
-      return null;
+      return { form: 'impeccable' };
     }
     return `npx runs only impeccable@${impeccable ?? '<compat>'} install -y --providers=<claude,codex,cursor> --scope=project`;
   }
@@ -251,9 +258,15 @@ function runProblem(argv: readonly string[], compat: Compat, pm: PackageManager 
  * error (default `init`).
  */
 export function assertRunAllowed(argv: string[], compat: Compat, pm: PackageManager | null, packageDir: string, command: LifecycleCommand = 'init'): void {
-  const problem = runProblem(argv, compat, pm, packageDir);
-  if (problem === null) return;
+  const problem = judge(argv, compat, pm, packageDir);
+  if (typeof problem !== 'string') return;
   throw new OwnershipError('', command, 'run-allowlist', `${command} may not run ${escapeControls(argv.join(' '))}: ${escapeControls(problem)} (rule run-allowlist)`);
+}
+
+/** The form of `argv` when the allowlist takes it (assertRunAllowed), or null. */
+export function runFormOf(argv: readonly string[], compat: Compat, pm: PackageManager | null, packageDir: string): RunForm | null {
+  const judged = judge(argv, compat, pm, packageDir);
+  return typeof judged === 'string' ? null : judged.form;
 }
 
 /**
@@ -416,7 +429,7 @@ function spawnOnce(file: string, args: string[], cwd: string, env: NodeJS.Proces
     child.stderr?.on('data', (chunk: string) => {
       stderr = (stderr + chunk).slice(-STDERR_KEPT);
     });
-    child.on('error', (e) => resolve({ code: 127, stderr: `${stderr}could not run ${file}: ${e.message}` }));
+    child.on('error', (e) => resolve({ code: 127, stderr: `${stderr}could not run ${file}: ${e.message}`, ...(child.pid === undefined ? { started: false } : {}) }));
     child.on('close', (code, signal) => resolve({ code: code ?? (signal ? 128 : 1), stderr }));
   });
 }

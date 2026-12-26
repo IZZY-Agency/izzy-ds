@@ -47,6 +47,7 @@ import { canonicalJson } from '../../check/digest.js';
 import { withHint } from '../../check/hints.js';
 import { jsonValueProblem, prettyJson } from '../json.js';
 import { EXACT_VERSION, cliCommand, kitVersion, localCli, printedCli as printedCliOf } from '../package.js';
+import { printedWord } from '../shell.js';
 import {
   assertRootMayStart,
   checkUserStateFile,
@@ -80,10 +81,11 @@ import { assertPlanAllowed, kitPathTrusted, readAgentLinks, symlinkOnPath, unres
 import { APPLY_CLAIM_PATH, DIGEST_PATTERN, JOURNAL_PATH, STAGING_ROOT, backupPath, fold, isProjectEditPath, isStatePath, stagingDir, stepPath, tempNameFor } from './paths.js';
 import { walkRealPath } from '../../check/real-path.js';
 import { digestInPlace, expectsEntry, holdsEntry, isPlaced, moved, placeIn, recordSteps, throughUnresolved, unrecordable } from './recorded.js';
-import { draftedMoved, readPlan } from './plan-file.js';
+import { draftedMoved, readPlan, readPlanForNote } from './plan-file.js';
 import { PlatformPatchError, mergePlatformPatch } from './platform-patch.js';
 import { assertInstallTarget, type ApprovedLockfile } from '../detect.js';
-import { PM_COMMANDS, assertNoCommittedNodeModules, assertRunAllowed, createRunner, runPathArgs, splitOf, type CommandRunner } from './run.js';
+import { PM_COMMANDS, assertNoCommittedNodeModules, assertRunAllowed, createRunner, runPathArgs, splitOf, type CommandOutcome, type CommandRunner } from './run.js';
+import { formOf, runLeftLine, unknownRunLine, type RunReached } from './run-leaves.js';
 import { PLAN_DIFF_PATH, PLAN_PATH, PlanError, type ApplyStep, type Plan } from './types.js';
 import { codeOf, isMissing, pathExists } from '../errno.js';
 
@@ -97,6 +99,7 @@ export interface ApplyOptions {
   consented: boolean; // the developer typed the answer, or passed --yes
   env?: NodeJS.ProcessEnv; // for the per-user records; tests set XDG_CONFIG_HOME
   note?: (s: string) => void; // round 14, row 4: what the run says besides its result (a staging folder no record claims)
+  left?: (s: string) => void; // issue #139: what a finished rollback doesn't undo, one line for each command; default: `note`
   // Codex re-check R2-6: the CLI's check that what the developer read (plan.diff) is this plan's, when consent did not
   // come from the prompt; called under the checkout claim right before a fresh transaction starts (no pending transaction
   // of this plan, no journal entry for it), never on a resume, whose plan was read before its apply began
@@ -2801,7 +2804,7 @@ const keptNote = (id: string, kept: readonly Kept[]) =>
 
 // Round 14, row 4: what a run says besides its result, each once: a staging folder no record of this user's claims. The
 // sink is the run's own (applyPlan's and rollbackPending's `note`), carried through its calls.
-const notes = new AsyncLocalStorage<{ seen: Set<string>; note: ((s: string) => void) | undefined }>();
+const notes = new AsyncLocalStorage<{ seen: Set<string>; note: ((s: string) => void) | undefined; left?: ((s: string) => void) | undefined }>();
 function noteOnce(s: string): void {
   const sink = notes.getStore();
   if (sink === undefined || sink.seen.has(s)) return;
@@ -2921,7 +2924,18 @@ async function installIn(root: string, plan: Plan, step: Extract<ApplyStep, { ki
   if (shell === undefined || pm === null || (await realpath(shell).catch(() => path.resolve(shell))) === realRoot) return step.command.join(' ');
   const { install, dirFlag } = PM_COMMANDS[pm];
   const folder = path.join(realRoot, ...(plan.packageDir ?? '.').split('/'));
-  return [install[0]!, dirFlag, shellWord(folder), ...install.slice(1)].join(' ');
+  return [install[0]!, dirFlag, printedWord(folder), ...install.slice(1)].join(' ');
+}
+// Issue #139: the same as an instruction. Corepack picks pnpm or Yarn from the folder the shell is in, before the manager reads
+// `--dir` or `--cwd` (prepareRun starts them in the package for that reason), so theirs says to change into the package first.
+export async function installAgain(root: string, plan: Plan, step: Extract<ApplyStep, { kind: 'run' }>, again: string): Promise<string> {
+  const shell = shellFolder.getStore();
+  const realRoot = await realpath(root).catch(() => path.resolve(root));
+  const atRoot = shell === undefined || (await realpath(shell).catch(() => path.resolve(shell))) === realRoot;
+  const pm = plan.packageManager;
+  const dir = plan.packageDir ?? '.';
+  if (pm === null || pm === 'npm' || (atRoot && dir === '.')) return `run ${await installIn(root, plan, step)}${again}`;
+  return `change into ${printedWord(atRoot ? dir : path.join(realRoot, ...dir.split('/')))} and run ${PM_COMMANDS[pm].install.join(' ')} there`;
 }
 function unfinishedRemove(journal: Journal | null): JournalEntry | null {
   const last = journal?.entries.at(-1);
@@ -3371,6 +3385,7 @@ function approvedLockfile(plan: Plan, record: PendingRecord): ApprovedLockfile {
   return { path: lockfile, digests: [...new Set(digests)] };
 }
 
+class NotStarted extends Error {} // a command no child was started for (issue #139)
 async function prepareRun(ctx: Context, step: RunStep, record: PendingRecord): Promise<{ recheck: () => Promise<void>; start: () => Promise<void> }> {
   assertRunAllowed(step.command, ctx.compat, ctx.plan.packageManager, ctx.plan.packageDir, ctx.plan.command);
   await assertPlanAllowed(ctx.root, ctx.plan.command, [step], ctx.journal, ctx.links);
@@ -3410,10 +3425,13 @@ async function prepareRun(ctx: Context, step: RunStep, record: PendingRecord): P
     },
     start: async () => {
       // the first statement: the child is forked before anything is awaited (SplitRunner.spawn)
-      const { code, stderr } = await (split === null ? ctx.runner(argv, { cwd, repo }) : split.spawn(resolved!));
+      const outcome: CommandOutcome = await (split === null ? ctx.runner(argv, { cwd, repo }) : split.spawn(resolved!));
+      const { code, stderr } = outcome;
       if (code !== 0) {
         const tail = stderr.trim().slice(-2000);
-        throw new Error(`${step.command.join(' ')} exited with code ${code}${tail === '' ? '' : `: ${tail}`}`);
+        const failure = `${step.command.join(' ')} exited with code ${code}${tail === '' ? '' : `: ${tail}`}`;
+        // a lookup that found no program is an outcome already, and its spawn forks nothing
+        throw (resolved !== null && !('file' in resolved)) || outcome.started === false ? new NotStarted(failure) : new Error(failure);
       }
     },
   };
@@ -3765,8 +3783,8 @@ async function stepAt(root: string, plan: Plan, index: number, opts?: ApplyOptio
  * Rolls back the journal's pending transaction from its staged copies, when this machine started it (otherwise
  * PlanError('pending'), and nothing changes), and clears it. The restored paths; [] when nothing is pending.
  */
-export async function rollbackPending(root: string, env: NodeJS.ProcessEnv = process.env, opts: { note?: (s: string) => void; pkgRoot?: string } = {}): Promise<string[]> {
-  return withCli(root, opts.pkgRoot, () => notes.run({ seen: new Set(), note: opts.note }, () => rollbackRun(root, env)));
+export async function rollbackPending(root: string, env: NodeJS.ProcessEnv = process.env, opts: Pick<ApplyOptions, 'note' | 'left' | 'pkgRoot'> = {}): Promise<string[]> {
+  return withCli(root, opts.pkgRoot, () => notes.run({ seen: new Set(), note: opts.note, left: opts.left }, () => rollbackRun(root, env)));
 }
 async function rollbackRun(root: string, env: NodeJS.ProcessEnv, finishing: 'rollback' | 'adopt' = 'rollback'): Promise<string[]> {
   await assertMayRun(root, env); // rounds 11 and 12: before the lock, which is a write too
@@ -3808,8 +3826,8 @@ async function rollbackRun(root: string, env: NodeJS.ProcessEnv, finishing: 'rol
  * transaction another run finished meanwhile is said so, with nothing written. Already this run's: the rollback, as it is.
  * Nothing pending: as --rollback. The restored paths.
  */
-export async function adoptPending(root: string, env: NodeJS.ProcessEnv = process.env, opts: { note?: (s: string) => void; pkgRoot?: string } = {}): Promise<string[]> {
-  return withCli(root, opts.pkgRoot, () => notes.run({ seen: new Set(), note: opts.note }, async () => {
+export async function adoptPending(root: string, env: NodeJS.ProcessEnv = process.env, opts: Pick<ApplyOptions, 'note' | 'left' | 'pkgRoot'> = {}): Promise<string[]> {
+  return withCli(root, opts.pkgRoot, () => notes.run({ seen: new Set(), note: opts.note, left: opts.left }, async () => {
     const found = await pendingHere(root, env);
     const me = await whoAmI(env);
     let target: { ids: string[]; journal: boolean; owner?: Owner | undefined };
@@ -4131,7 +4149,7 @@ async function rollbackLocked(root: string, env: NodeJS.ProcessEnv): Promise<str
     // nothing proves it was applied, and each path that isn't as before is listed (removalLeft: both its deletes are done)
     if (record !== null && (isMarked(record) || (!completedIn(record, journal) && ((await stagingExists(root, record.id)) || (record.removing !== undefined && !(await removalLeft(root, record))))))) {
       const known = await stepsResults(root, record); // round 17, row 4
-      return finishedAfterStop(root, known, await rollBack(root, known, disk, env, true));
+      return finishedAfterStop(root, known, await rollBackStopped(root, known, disk, env));
     }
     // issue #234: a remove past its commit whose journal something else changed since: finished, with both state files kept
     if (record !== null && completedIn(record, journal) && removalJournalMoved(record, disk.digest)) throw await finishRemoveKept(root, record, env);
@@ -4153,7 +4171,7 @@ async function rollbackLocked(root: string, env: NodeJS.ProcessEnv): Promise<str
   // round 17, row 8: a journal whose backups aren't the recorded ones: its copies listed and kept, and the pending ended
   if (matched === 'mismatch') throw await keepUntied(root, env, disk, "whose backups in the journal aren't the ones izzy-ds recorded when it began");
   const record = await stepsResults(root, matched); // round 17, row 4: a state staging's copy recorded first counts too
-  return finishedAfterStop(root, record, await rollBack(root, record, disk, env, true));
+  return finishedAfterStop(root, record, await rollBackStopped(root, record, disk, env));
 }
 
 // An apply while a rollback's clean-up is unfinished (its record marked, the journal's `pending` cleared): --rollback
@@ -4191,6 +4209,53 @@ export function reservedClaim(root: string, env: NodeJS.ProcessEnv, finishing: '
           `if that run, container or machine is gone for good, run ${cli()} apply --rollback --adopt`,
       );
     });
+}
+
+// ---- what a rollback leaves of the commands (issue #139) ------------------------------------------------------------
+// A rollback restores the plan's own paths and deletes nothing a command wrote elsewhere: once it has finished, it says so,
+// one line for each run step that ended or may have begun (run-leaves.ts). A running apply knows which those are. After a stop
+// the notes read plan.json and nothing else of the transaction, so each of its run steps may have run.
+
+// What each step in `reached` left, one line each. `plan`: null when plan.json isn't this apply's any more.
+async function leftLines(root: string, record: PendingRecord, reached: readonly [number, RunReached][], plan: Plan | null, kept: readonly Kept[]): Promise<string[]> {
+  const lines: string[] = [];
+  for (const [index, how] of reached) {
+    const step = plan?.steps[index];
+    if (plan === null || step?.kind !== 'run') {
+      lines.push(unknownRunLine(index, how, 'no plan'));
+      continue;
+    }
+    const lockfile = lockfileOf(plan);
+    const line = await runLeftLine(root, index, step.command, how, { packageManager: plan.packageManager, packageDir: plan.packageDir, ...(lockfile === undefined ? {} : { lockfile }) }, {
+      restores: (rel) => Object.hasOwn(record.backups, rel),
+      ...(lockfile === undefined ? {} : { lockfile: kept.some((k) => k.path === lockfile) ? 'kept' : 'restored' }),
+      install: await installAgain(root, plan, step, ' again'),
+    });
+    if (line !== null) lines.push(line);
+  }
+  return lines;
+}
+// Says it, once the rollback's clean-up is done: nothing that only serves a note runs before that, and a note that can't be
+// worked out is the general line, never a failure of the rollback. `lead`: said once, first, when there is a line.
+async function sayLeft(root: string, record: PendingRecord, reached: readonly [number, RunReached][], plan: () => Promise<Plan | null>, kept: readonly Kept[], lead?: string): Promise<void> {
+  const sink = notes.getStore();
+  const say = sink?.left ?? sink?.note;
+  if (say === undefined || reached.length === 0) return;
+  const work = async () => leftLines(root, record, reached, await plan(), kept);
+  const lines = await work().catch(() => reached.map(([index, how]) => unknownRunLine(index, how)));
+  for (const line of lines.length > 0 && lead !== undefined ? [lead, ...lines] : lines) say(line);
+}
+// The plan a stopped apply was applying: plan.json, when its digest is the record's id. Read bounded and never through a link:
+// it only words a note, so one that can't be read that way gives the general line and changes nothing of the rollback.
+const planOf = async (root: string, record: PendingRecord): Promise<Plan | null> => {
+  const plan = await readPlanForNote(root);
+  return plan?.digest === record.id ? plan : null;
+};
+const STOPPED_LEAD = withHint("the apply was stopped, and izzy-ds doesn't know how far it got", '');
+async function rollBackStopped(root: string, record: PendingRecord, disk: JournalOnDisk, env: NodeJS.ProcessEnv): Promise<Restored> {
+  const outcome = await rollBack(root, record, disk, env, true);
+  await sayLeft(root, record, (record.runs ?? []).map((i) => [i, 'maybe']), () => planOf(root, record), outcome.kept, STOPPED_LEAD);
+  return outcome;
 }
 
 // A rollback after a stop always finishes (round 10, row 1); what it kept is reported (round 8, row 2).
@@ -4330,7 +4395,7 @@ async function holdsWhatItLeft(root: string, entry: JournalEntry): Promise<boole
  */
 export async function applyPlan(root: string, opts: ApplyOptions): Promise<ApplyResult> {
   const env = opts.env ?? process.env;
-  return withCli(root, opts.pkgRoot, () => notes.run({ seen: new Set(), note: opts.note }, async () => {
+  return withCli(root, opts.pkgRoot, () => notes.run({ seen: new Set(), note: opts.note, left: opts.left }, async () => {
     await assertMayRun(root, env); // rounds 11 and 12: before the lock, which is a write too
     // one apply or rollback per repo at a time (review I-4): taken before anything is read, held to the end
     return withApplyLock(await realpath(root), env, () => applyLocked(root, opts, env), undefined, reservedClaim(root, env));
@@ -4439,7 +4504,7 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
     if (journal.pending.rollingBack === true || isMarked(record)) {
       // after a stop: the team may have changed files since; it always finishes, keeping what it can't safely undo
       record = await stepsResults(root, record); // round 17, row 4
-      const outcome = await rollBack(root, record, disk, env, true);
+      const outcome = await rollBackStopped(root, record, disk, env);
       const what = outcome.restored.length === 0 ? 'nothing needed restoring' : `restored ${outcome.restored.join(', ')}`;
       const kept = outcome.kept.length === 0 ? '' : `. ${keptList(record.id, await presentKept(root, record, outcome.kept))}`;
       throw new ApplyError(
@@ -4529,8 +4594,11 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
   if (resuming) await removeDebris(root, record, false); // the temp files a killed run left
   const done = new Set(checkpoint ?? (await doneSteps(root, plan, journal.pending!, env)));
   const previouslyDone = done.size;
+  // issue #139: how far each command got, said more surely as this run learns it and never less: what the resume took as done
+  // ran, and the step it resumed at may have; then what this run's own child did
+  const resumedAt = resuming ? plan.steps.findIndex((_, i) => !done.has(i)) : -1;
+  const howFar = new Map(plan.steps.flatMap((_, i): [number, RunReached][] => (done.has(i) ? [[i, 'ran']] : i === resumedAt ? [[i, 'maybe']] : [])));
   const ran: string[][] = [];
-  const launched = new Set<number>(); // Z13: the run steps this process launched (every check before the start passed)
   let index: number | null = null;
   const final = new Map<string, Bytes | null>();
   for (const e of expected) if (e) final.set(e.path, e.after);
@@ -4555,7 +4623,6 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
         const before = await resultStates(root, record, plan);
         await launch.recheck(); // S3-3: nothing awaited between it and the start
         ran.push(step.command);
-        launched.add(i);
         unrecordedRun = true;
         // review 1, L02: the paths the command changed join `wrote` once they are read, before they are recorded, so a
         // failed record write leaves the write guard on for every other path. A path unreadable before or after keeps
@@ -4572,7 +4639,9 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
         };
         try {
           await launch.start(); // re-run on resume: only idempotent installs are allowed
+          howFar.set(i, 'ran'); // at its exit with 0, whatever fails after it
         } catch (e) {
+          if (!(e instanceof NotStarted)) howFar.set(i, 'began');
           const failed = record;
           record = await known(failed)
             .then((changes) => recordRunResults(root, failed, env, changes, i))
@@ -4675,14 +4744,21 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
       throw new ApplyError(`${failed} failed: ${why}; rolling back failed too: ${messageOf(again)}; run ${cli()} apply --rollback`, { stepIndex: index, restored: [], ran });
     }
     if (outcome.left.length > 0) throw new ApplyError(`${failed} failed: ${why}; the rollback is not finished: ${leftMessage(outcome)}`, { stepIndex: index, restored: outcome.restored, ran });
+    // issue #139: what the rollback doesn't undo, said only here: rollBack returned, so its clean-up is done too
+    const commands = plan.steps.flatMap((st, i): [number, RunReached][] => {
+      const how = howFar.get(i);
+      if (st.kind !== 'run' || how === undefined || (plan.command === 'remove' && formOf(st.command) === 'install')) return []; // a remove's install: `reinstall` below
+      return [[i, how]];
+    });
+    await sayLeft(root, record, commands, () => Promise.resolve(plan), outcome.kept);
     const what = outcome.restored.length === 0 ? 'nothing needed restoring' : `restored ${outcome.restored.join(', ')}`;
     // review 1, R03: a remove whose install had started leaves node_modules (and maybe the lockfile) as the install left
     // them; the outcome names the package manager's install, which brings them back in line with the restored files
-    // Z13: from whether the install was reached: done before the failing step (in this run or a stopped one), launched by
-    // it, or done before the commit that failed; printed with the folder it runs in
+    // Z13: only when the install was started, by this run or by a stopped one before it (issue #139: `howFar`), or may have
+    // been; printed with the folder it runs in
     const at = plan.command === 'remove' ? plan.steps.findIndex((st) => st.kind === 'run') : -1;
-    const reached = at !== -1 && (index === null || at < index || launched.has(at));
-    const reinstall = reached ? `the install had started, so run ${await installIn(root, plan, plan.steps[at] as Extract<ApplyStep, { kind: 'run' }>)} to bring node_modules and the lockfile back in line` : '';
+    const started = howFar.get(at);
+    const reinstall = started !== undefined ? `the install ${started === 'maybe' ? 'may have' : 'had'} started, so ${await installAgain(root, plan, plan.steps[at] as Extract<ApplyStep, { kind: 'run' }>, '')} to bring node_modules and the lockfile back in line` : '';
     throw new ApplyError(withHint(`${failed} failed: ${why}; the plan was rolled back (${what})`, reinstall), { stepIndex: index, restored: outcome.restored, ran });
   }
 
