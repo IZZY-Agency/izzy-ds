@@ -1754,7 +1754,8 @@ const checkpointOf = (json: unknown, id: string, steps: number, realRoot?: strin
   return cp.version === 1 ? { done: cp.done, writing: cp.done, skipped: [] } : { done: cp.done, writing: cp.writing ?? null, skipped: cp.skipped ?? [] };
 };
 // The private copy, or null when there is none (or it isn't one izzy-ds wrote: checkUserStateFile refuses it, then).
-async function readPrivateCheckpoint(root: string, id: string, steps: number, env: NodeJS.ProcessEnv): Promise<Checkpoint | null> {
+// `max`: as readStagedCheckpoint's.
+async function readPrivateCheckpoint(root: string, id: string, steps: number, env: NodeJS.ProcessEnv, max?: number): Promise<Checkpoint | null> {
   const dir = await userStateDirIfAny(env).catch(() => null);
   if (dir === null || dir === undefined) return null;
   const own = await privateCheckpoint(root, id).catch(() => null);
@@ -1762,7 +1763,8 @@ async function readPrivateCheckpoint(root: string, id: string, steps: number, en
   const file = path.join(dir, own.name);
   if ((await checkUserStateFile(file, undefined, undefined, env).catch(() => 'absent')) === 'absent') return null;
   try {
-    return checkpointOf(JSON.parse(await readTextSafe(dir, own.name)), id, steps, own.realRoot);
+    const { text, tooLarge } = max === undefined ? { text: await readTextSafe(dir, own.name), tooLarge: false } : await readTextCappedNoLink(dir, own.name, max);
+    return tooLarge ? null : checkpointOf(JSON.parse(text), id, steps, own.realRoot);
   } catch {
     return null;
   }
@@ -4202,18 +4204,22 @@ export function reservedClaim(root: string, env: NodeJS.ProcessEnv, finishing: '
 // one line for each run step that ended or may have begun (run-leaves.ts).
 
 const PROGRESS_NOTE_MAX = 1024 * 1024;
-// The run steps a stopped apply reached, by the evidence it left; read before the rollback, whose clean-up removes that.
-// Nothing is saved before a command starts, so the step after the last one done may have begun. A rollback already under
-// way may have swept the checkpoint, or the whole staging folder: then no run step can be ruled out.
-async function reachedBeforeStop(root: string, record: PendingRecord, pending: PendingTransaction | null): Promise<Map<number, RunReached>> {
+// The run steps a stopped apply reached, by the evidence evidenceOf trusts: the private checkpoint (none for an adopted
+// record), staging's, and the journal's `done`. Read before the rollback, whose clean-up removes it. A step below the
+// furthest of them ran. Nothing is saved before a command starts, so the step at staging's count may have begun; the private
+// one holds only the last file step begun, so without staging's no later step is ruled out.
+async function reachedBeforeStop(root: string, record: PendingRecord, { journal, digest }: JournalOnDisk, env: NodeJS.ProcessEnv): Promise<Map<number, RunReached>> {
   const runs = record.runs ?? [];
   if (runs.length === 0) return new Map();
-  const mine = pending?.id === record.id;
-  const held = await stagingHeld(root, record); // S2-1: nothing is read from another folder put at its name
-  const staged = held === 'held' ? await readStagedCheckpoint(root, record.id, Number.MAX_SAFE_INTEGER, PROGRESS_NOTE_MAX) : null;
-  const lost = staged === null && (isMarked(record) || (mine && held !== 'held'));
-  const begun = !lost && staged === null && !mine ? -1 : (staged?.done ?? 0); // -1: stopped before its transaction began
-  return new Map(runs.flatMap((i): [number, RunReached][] => (i < begun ? [[i, 'ran']] : lost || i === begun ? [[i, 'maybe']] : [])));
+  const mine = isOwnPending(journal.pending, record);
+  const own = record.adopted === true ? null : await readPrivateCheckpoint(root, record.id, Number.MAX_SAFE_INTEGER, env, PROGRESS_NOTE_MAX);
+  // S2-1: nothing is read from another folder put at its name
+  const staged = (await stagingHeld(root, record)) === 'held' ? await readStagedCheckpoint(root, record.id, Number.MAX_SAFE_INTEGER, PROGRESS_NOTE_MAX) : null;
+  // stopped before its transaction began: the journal is still the one from before it, and no step had started
+  if (own === null && staged === null && !mine && !isMarked(record) && digest === record.journal) return new Map();
+  const done = new Set(mine ? journal.pending!.done : []);
+  const sure = Math.max(own?.done ?? 0, staged?.done ?? 0);
+  return new Map(runs.flatMap((i): [number, RunReached][] => (i < sure || done.has(i) ? [[i, 'ran']] : staged === null || i === sure ? [[i, 'maybe']] : [])));
 }
 // Says what each step in `reached` left. `plan`: null when plan.json isn't this apply's any more.
 async function sayLeft(root: string, record: PendingRecord, reached: ReadonlyMap<number, RunReached>, plan: Plan | null, kept: readonly Kept[]): Promise<void> {
@@ -4242,7 +4248,7 @@ const planOf = async (root: string, record: PendingRecord): Promise<Plan | null>
   return plan?.digest === record.id ? plan : null;
 };
 async function rollBackStopped(root: string, record: PendingRecord, disk: JournalOnDisk, env: NodeJS.ProcessEnv): Promise<Restored> {
-  const reached = await reachedBeforeStop(root, record, disk.journal.pending);
+  const reached = await reachedBeforeStop(root, record, disk, env);
   const outcome = await rollBack(root, record, disk, env, true);
   if (reached.size > 0) await sayLeft(root, record, reached, await planOf(root, record), outcome.kept);
   return outcome;
@@ -4584,7 +4590,7 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
   if (resuming) await removeDebris(root, record, false); // the temp files a killed run left
   const done = new Set(checkpoint ?? (await doneSteps(root, plan, journal.pending!, env)));
   const previouslyDone = done.size;
-  const resumedAt = resuming ? plan.steps.findIndex((_, i) => !done.has(i)) : -1; // issue #139: the stopped run may have begun it
+  const before = resuming ? await reachedBeforeStop(root, record, disk, env) : new Map<number, RunReached>(); // issue #139: the stopped run's commands
   const ran: string[][] = [];
   const launched = new Set<number>(); // Z13: the run steps this process launched (every check before the start passed)
   let index: number | null = null;
@@ -4720,11 +4726,12 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
     const current = await ownRecord(root, env).catch(() => null);
     if (current !== null && current.id === record.id) record = await stepsResults(root, current).catch(() => current);
     // issue #139: what the rollback doesn't undo, said once it has finished: every command that ended, in this run or a
-    // stopped one before it; the one this run started; and the one a stopped run may have begun (resumedAt)
+    // stopped one before it; the one this run started; and each one a stopped run may have begun (`before`)
     const commands = new Map(
       plan.steps.flatMap((st, i): [number, RunReached][] => {
         if (st.kind !== 'run' || (plan.command === 'remove' && formOf(st.command) === 'install')) return []; // a remove's install: `reinstall` below
-        return done.has(i) ? [[i, 'ran']] : launched.has(i) ? [[i, 'began']] : i === resumedAt ? [[i, 'maybe']] : [];
+        const how = done.has(i) ? 'ran' : launched.has(i) ? 'began' : before.get(i);
+        return how === undefined ? [] : [[i, how]];
       }),
     );
     let outcome: Restored;

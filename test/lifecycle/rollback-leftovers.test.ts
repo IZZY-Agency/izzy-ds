@@ -333,6 +333,55 @@ describe('what the commands left, after apply --rollback', () => {
     expect(left).toEqual([expect.stringMatching(/^step 2 may have run npx /), expect.stringMatching(/^step 3 may have run npm install, /)]);
   });
 
+  // the checkpoint in staging, whose loss leaves the private one (the last file step begun) and the journal's `done`
+  const progress = () => path.join(f.root, '.izzy-ds/staging', readdirSync(path.join(f.root, '.izzy-ds/staging'))[0]!, '.izzy-ds/progress.json');
+  const editJournal = (change: (pending: Record<string, unknown>) => unknown) => {
+    const file = path.join(f.root, '.izzy-ds/journal.json');
+    const journal = JSON.parse(readFileSync(file, 'utf8')) as { pending: Record<string, unknown> };
+    writeFileSync(file, `${JSON.stringify({ ...journal, pending: change(journal.pending) }, null, 2)}\n`);
+  };
+  /** What a rollback says, whether it lists files it kept or not. */
+  const leftBy = async () => {
+    const left: string[] = [];
+    await rollbackPending(f.root, f.env, { left: (s) => void left.push(s) }).catch((e: unknown) => expect(String(e)).toContain('the rollback finished, but'));
+    return left.map((s) => s.slice(0, s.indexOf(' ', s.indexOf('n ') + 2))); // `step 2 may have run npx`
+  };
+  it.each([
+    ['gone', () => rmSync(progress())],
+    ['over the size izzy-ds reads for a note', () => appendFileSync(progress(), ' '.repeat(1024 * 1024))],
+  ])('the staged checkpoint %s: a step whose place is not known may have run', async (_name, spoil) => {
+    await killed(await web(), 2);
+    spoil();
+    expect(await leftBy()).toEqual(['step 2 may have run npx', 'step 3 may have run npm']);
+  });
+
+  it('the staged checkpoint gone: the private one still says what ran before the last file step', async () => {
+    await killed(await web([IMPECCABLE, edit, NPM]), 2);
+    rmSync(progress());
+    expect(await leftBy()).toEqual(['step 1 ran npx', 'step 3 may have run npm']);
+  });
+
+  it("the staged checkpoint gone: the journal's own list of done steps counts", async () => {
+    await killed(await web(), 2);
+    rmSync(progress());
+    editJournal((pending) => ({ ...pending, done: [0, 1] }));
+    expect(await leftBy()).toEqual(['step 2 ran npx', 'step 3 may have run npm']);
+  });
+
+  it('no checkpoint yet and another journal in place: the first command may have run', async () => {
+    await killed(await web([IMPECCABLE, edit]), 1);
+    editJournal(() => null);
+    expect(await leftBy()).toEqual(['step 1 may have run npx']);
+  });
+
+  it('a resumed apply that fails, its first checkpoint lost: a later step the stopped run may have run is named too', async () => {
+    const plan = await web();
+    await killed(plan, 2);
+    rmSync(progress());
+    const { left } = await failed(plan, runner('npx'));
+    expect(left).toEqual([expect.stringMatching(/^step 2 began npx /), expect.stringMatching(/^step 3 may have run npm install, /)]);
+  });
+
   it("another plan's plan.json is never read for this apply's commands", async () => {
     await killed(await web(), 1);
     const other = await makeFixture({ 'docs/x.md': 'x\n' });
