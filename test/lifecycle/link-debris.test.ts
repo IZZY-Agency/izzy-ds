@@ -718,6 +718,8 @@ describe('a file the apply created that is not there, the link where it was (iss
     expect((await rolledBack(p)).said).toEqual([]);
   });
 
+  /** The link by both its spellings: one entry on a disk that folds case, and a second link where it tells them apart. */
+  const spellTwoWays = () => existsSync(at('.Claude')) || linkTo(A, '.Claude');
   // two paths of the plan, stopped right after the write of `last`; then their folder is moved away
   const spelled = async (paths: readonly string[], last: string) => {
     const p = await planned(f, draft('update', paths.map((rel) => ({ ...CREATE, path: rel }) as ApplyStep)));
@@ -725,8 +727,8 @@ describe('a file the apply created that is not there, the link where it was (iss
     renameSync(at(`${A}/skills`), at('tools/away'));
     return messageOf(await caught(rollbackPending(f.root, f.env)));
   };
-  it('written into a folder made for a path that spells the link another way, and gone since: listed too', async (ctx) => {
-    ctx.skip(!existsSync(at('.CLAUDE')), 'this disk tells the two spellings apart');
+  it('written into a folder made for a path that spells the link another way, and gone since: listed too', async () => {
+    spellTwoWays();
     const said = await spelled(['.claude/skills/a.md', '.Claude/skills/b.md'], 'b.md');
     expect(readdirSync(at('tools/away')).sort()).toEqual(['a.md', 'b.md']);
     for (const rel of ['.claude/skills/a.md', '.Claude/skills/b.md']) expect(said).toContain(`${rel}: its folder ${A}/skills is gone`);
@@ -756,8 +758,8 @@ describe('a file the apply created that is not there, the link where it was (iss
   it.for([
     ['.claude/skills/a.md', '.Claude/skills/b.md'],
     ['.Claude/skills/a.md', '.claude/skills/b.md'],
-  ])('the same, one folder made for %s and %s, which spell the link two ways: nothing is said of either', async ([first, second], ctx) => {
-    ctx.skip(!existsSync(at('.CLAUDE')), 'this disk tells the two spellings apart');
+  ])('the same, one folder made for %s and %s, which spell the link two ways: nothing is said of either', async ([first, second]) => {
+    spellTwoWays();
     const p = await planned(f, draft('update', [...[first!, second!, OTHERS].map((rel) => ({ ...CREATE, path: rel }) as ApplyStep), INSTALL], { packageManager: 'npm' }));
     const { runner } = fakeRunner(() => (renameSync(at(`${A}/other`), at('tools/away')), mkdirSync(at(`${A}/other`)), 1));
     await caught(applyPlan(f.root, applyOpts(f, p, { runner })));
@@ -967,6 +969,20 @@ describe.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('with 
     expect(messageOf(said)).toContain('locked/read.md: ');
     expect(messageOf(said)).toContain(maybe('file', `locked/${tempNameFor(p.digest, 'file', 'locked/read.md')}`));
     expect((said as ApplyError).restored).toEqual(['docs/a.md']);
+  });
+
+  it('the same, killed while the rollback wrote it back, and put back by hand since: nothing is left to restore, and the temporary file is still named', async () => {
+    await writeRepoFile(f.root, 'locked/read.md', TEAM);
+    const p = await planned(f, draft('update', [INSTALL, OTHER], { reads: ['package-lock.json', 'locked/read.md'], packageManager: 'npm' }));
+    const { runner } = fakeRunner(() => (writeFileSync(at('locked/read.md'), NEW), 0));
+    const scope = [f.root, realpathSync.native(f.root)];
+    expect((await stopAt(scope, { n: 1, after: true }, () => applyPlan(f.root, applyOpts(f, p, { runner })), (op, args) => op === 'rename' && path.basename(args[1]!) === 'a.md')).stopped).toBe(true);
+    const left = `locked/${tempNameFor(p.digest, 'file', 'locked/read.md')}`;
+    expect((await stopAt(scope, { n: 1, after: false }, () => rollbackPending(f.root, f.env), (op, args) => op === 'rename' && path.basename(args[0]!) === path.basename(left))).stopped).toBe(true);
+    writeFileSync(at('locked/read.md'), TEAM);
+    const said = messageOf(await shut('locked', 0o555));
+    expect(said).toContain(`${left}: it is a temporary file of the apply, and it couldn't be removed; delete it${LEFT}`);
+    expect(said).not.toContain('locked/read.md: ');
   });
 
   it("a lockfile an install changed, its results never saved, and the apply's own rollback killed while it wrote it back: its temporary file is named", async () => {
