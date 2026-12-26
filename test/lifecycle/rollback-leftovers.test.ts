@@ -1,0 +1,302 @@
+// Issue #139. Invariant: a finished rollback says, for each command the apply ran or may have begun, what it is known to
+// have left on disk and what a person does about it, and deletes none of it; it says nothing of a command that wasn't
+// reached or that left nothing izzy-ds can see. The commands are the ones izzy-ds plans; the runner here stands in for them
+// and writes at the paths the real ones wrote on 2026-12-26 (impeccable 4.7.0's install, SwiftPM's resolve, izzy-ds build).
+// Every repo, plan and file content is a test input. The stop of the iOS plan is covered at this level only.
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { applyCommand } from '../../src/cli/commands/apply.js';
+import { ApplyError, adoptPending, applyPlan, applyStepAt, beginTransaction, rollbackPending } from '../../src/lifecycle/plan/apply.js';
+import type { ApplyStep, Plan } from '../../src/lifecycle/plan/types.js';
+import { pendingRecordPath } from '../../src/lifecycle/user-dir.js';
+import { fakeIO, writeRepoFile } from '../support/repo.js';
+import { applyOpts, draft, dropFixture, fakeRunner, makeFixture, planned, releaseStops, selfReadsAsDead, stopAt, type Fixture } from './helpers/apply-fixture.js';
+
+let f: Fixture;
+let undo: () => void;
+beforeEach(async () => {
+  f = await makeFixture({ 'docs/x.md': 'x\n' });
+  undo = selfReadsAsDead();
+});
+afterEach(async () => {
+  await releaseStops();
+  undo();
+  await dropFixture(f);
+});
+
+const put = (rel: string, data = 'test input\n') => {
+  mkdirSync(path.dirname(path.join(f.root, rel)), { recursive: true });
+  writeFileSync(path.join(f.root, rel), data);
+};
+const scope = () => [f.root, f.home].flatMap((d) => [d, realpathSync.native(d)]);
+const has = (rel: string) => existsSync(path.join(f.root, rel));
+const HOOKED = JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: 'command', command: '".agents/skills/impeccable/scripts/impeccable" hook' }] }] } });
+const edit: ApplyStep = { kind: 'integrate', path: 'docs/x.md', before: 'x\n', after: 'x2\n', description: 'edit' };
+const run = (...command: string[]): ApplyStep => ({ kind: 'run', command, description: command.join(' ') });
+const IMPECCABLE = run('npx', 'impeccable@4.7.0', 'install', '-y', '--providers=claude,codex', '--scope=project');
+const NPM = run('npm', 'install');
+const SWIFT = run('swift', 'package', '--package-path', '.izzy-ds/ios/tools', 'resolve');
+const BUILD = run('izzy-ds', 'build', '--only-delete=', '--only-write=specs/index.md,DESIGN.md,.github/CODEOWNERS');
+const XCODE = run('xcodebuild', '-resolvePackageDependencies', '-project', 'App.xcodeproj');
+
+// what each command writes; a command named in `fails` writes nothing and exits 1
+const WRITES: Record<string, () => void> = {
+  npx: () => {
+    put('.claude/skills/impeccable/SKILL.md');
+    put('.claude/agents/impeccable-documenter.md');
+    put('.agents/skills/impeccable/SKILL.md');
+    put('.claude/settings.local.json', HOOKED);
+    put('.codex/hooks.json', HOOKED);
+  },
+  npm: () => put('node_modules/.package-lock.json'),
+  swift: () => {
+    put('.izzy-ds/ios/tools/.build/workspace-state.json');
+    put('.izzy-ds/ios/tools/Package.resolved');
+  },
+  'izzy-ds': () => {
+    put('tokens-dist/registry.json');
+    put('specs/index.md');
+    put('.github/CODEOWNERS');
+  },
+};
+const runner = (...fails: string[]) =>
+  fakeRunner((argv) => {
+    if (fails.includes(argv[0]!)) return 1;
+    WRITES[argv[0]!]?.();
+    return 0;
+  });
+
+const web = (steps: ApplyStep[] = [edit, IMPECCABLE, NPM]) => planned(f, draft('init', steps, { packageManager: 'npm' }));
+const ios = () => planned(f, draft('init', [edit, SWIFT, BUILD, XCODE]));
+/** The failed apply's message, and what it said was left. */
+async function failed(plan: Plan, r = runner('npm')): Promise<{ message: string; left: string[] }> {
+  const left: string[] = [];
+  const e: unknown = await applyPlan(f.root, applyOpts(f, plan, { runner: r.runner, left: (s) => void left.push(s) })).catch((x: unknown) => x);
+  expect(e).toBeInstanceOf(ApplyError);
+  return { message: (e as Error).message, left };
+}
+/** Applies `plan` and kills it at the first write to the disk after its `calls`-th command was started. */
+async function killed(plan: Plan, calls: number, r = runner()): Promise<void> {
+  const at = await stopAt(scope(), { n: 1, after: false }, () => applyPlan(f.root, applyOpts(f, plan, { runner: r.runner })), () => r.calls.length >= calls);
+  expect(at.stopped).toBe(true);
+}
+async function rolledBack(how = rollbackPending): Promise<{ restored: string[]; left: string[] }> {
+  const left: string[] = [];
+  return { restored: await how(f.root, f.env, { left: (s) => void left.push(s) }), left };
+}
+
+const CMD = 'npx impeccable@4.7.0 install -y --providers=claude,codex --scope=project';
+const WROTE = '.claude/skills/impeccable/, .claude/agents/impeccable-*.md, .agents/skills/impeccable/, and hooks in .claude/settings.local.json and .codex/hooks.json, which your agent tools go on running';
+const WAY =
+  "; impeccable has no uninstall command: if you don't want it here, delete those files and folders and remove its entries from .claude/settings.local.json and .codex/hooks.json";
+const GIT_WAY = '; delete the ones that are new, and restore from git the ones that were there before';
+const SWIFT_LEFT = '.izzy-ds/ios/tools/.build/, .izzy-ds/ios/tools/Package.resolved';
+const BUILD_LEFT = 'tokens-dist/, specs/index.md, .github/CODEOWNERS';
+
+describe("what the commands left, after the apply's own rollback (issue #139)", () => {
+  it('web: impeccable ran and npm install failed: names its files, its hooks and the way out, and deletes none', async () => {
+    const { message, left } = await failed(await web());
+    expect(message).toBe('step 3 failed: npm install exited with code 1; the plan was rolled back (restored docs/x.md)');
+    expect(left).toEqual([`step 2 ran ${CMD}, and the rollback doesn't undo what it wrote: ${WROTE}${WAY}`]);
+    expect(has('.claude/skills/impeccable/SKILL.md') && has('.codex/hooks.json')).toBe(true);
+  });
+
+  it("iOS: the kit's own build and swift ran and xcodebuild failed: one line each, the build's arguments left out", async () => {
+    const { left } = await failed(await ios(), runner('xcodebuild'));
+    expect(left).toEqual([
+      `step 2 ran swift package --package-path .izzy-ds/ios/tools resolve, and the rollback doesn't undo what it wrote: ${SWIFT_LEFT}${GIT_WAY}`,
+      `step 3 ran izzy-ds build, and the rollback doesn't undo what it wrote: ${BUILD_LEFT}${GIT_WAY}`,
+    ]);
+  });
+
+  it('a command that failed part way counts too, as one that began', async () => {
+    const r = fakeRunner((argv) => {
+      if (argv[0] === 'npx') put('.claude/skills/impeccable/SKILL.md');
+      return 1;
+    });
+    const { left } = await failed(await web([edit, IMPECCABLE]), r);
+    expect(left).toEqual([
+      `step 2 began ${CMD}, and the rollback doesn't undo what it may have written: .claude/skills/impeccable/; impeccable has no uninstall command: if you don't want it here, delete those files and folders`,
+    ]);
+  });
+
+  it('a hook file that holds nothing of impeccable is never named', async () => {
+    put('.claude/settings.local.json', '{ "permissions": {} }\n');
+    const { left } = await failed(await web([edit, IMPECCABLE]), runner('npx'));
+    expect(left).toEqual([]);
+  });
+
+  it("the package manager's install: the lockfile is restored, node_modules may not match it", async () => {
+    const { left } = await failed(await web([edit, NPM, IMPECCABLE]), runner('npx'));
+    expect(left).toEqual([
+      "step 2 ran npm install, and the rollback doesn't undo what it wrote: node_modules/; the lockfile is restored, and node_modules/ may no longer match it: run npm install again",
+    ]);
+  });
+
+  it('a path the rollback restores is not named as left', async () => {
+    put('.github/CODEOWNERS', '* @octo-org/team\n'); // the team's own, there before and restored
+    const block: ApplyStep = { kind: 'managed-block', path: '.github/CODEOWNERS', marker: 'izzy-ds', block: '/tokens/ @octo-org/design\n' };
+    const { left } = await failed(await planned(f, draft('init', [block, BUILD, XCODE])), runner('xcodebuild'));
+    expect(left).toEqual([`step 2 ran izzy-ds build, and the rollback doesn't undo what it wrote: tokens-dist/, specs/index.md${GIT_WAY}`]);
+  });
+
+  it('nothing is said with no run step, with none reached, or with nothing left on disk', async () => {
+    const taken: ApplyStep = { kind: 'create', path: 'docs/y.md', contents: 'y\n', owner: 'project' };
+    const plan = await web([edit, taken, NPM]);
+    mkdirSync(path.join(f.root, 'node_modules')); // there before; the install is never reached
+    put('docs/y.md', 'the team made it meanwhile\n');
+    const left: string[] = [];
+    await expect(applyPlan(f.root, applyOpts(f, plan, { left: (s) => void left.push(s) }))).rejects.toThrow();
+    expect(left).toEqual([]);
+  });
+});
+
+describe('what the commands left, after apply --rollback', () => {
+  it.each([
+    ['killed while impeccable ran', 1, `step 2 may have run ${CMD}, and the rollback doesn't undo what it may have written: ${WROTE}${WAY}`],
+    ['killed while the step after it ran', 2, `step 2 ran ${CMD}, and the rollback doesn't undo what it wrote: ${WROTE}${WAY}`],
+  ])('web, %s', async (_name, calls, line) => {
+    await killed(await web(), calls, runner('npm'));
+    expect(await rolledBack()).toEqual({ restored: ['docs/x.md'], left: [line] });
+    expect(await rolledBack()).toEqual({ restored: [], left: [] }); // said once
+  });
+
+  it('an apply that finishes an interrupted rollback says it as well', async () => {
+    const plan = await web();
+    const r = runner('npm');
+    let undoing = false; // the restore of docs/x.md, in the apply's own rollback
+    const at = await stopAt(scope(), { n: 1, after: true }, () => applyPlan(f.root, applyOpts(f, plan, { runner: r.runner })), (op, args) => (undoing ||= r.calls.length === 2 && op === 'rename' && String(args[1]).endsWith('docs/x.md')));
+    expect(at.stopped).toBe(true);
+    const { message, left } = await failed(plan, fakeRunner());
+    expect(message).toContain('izzy-ds finished the rollback');
+    expect(left).toEqual([`step 2 ran ${CMD}, and the rollback doesn't undo what it wrote: ${WROTE}${WAY}`]);
+  });
+
+  it('a rollback stopped in its clean-up, its checkpoint gone: no run step is ruled out', async () => {
+    const plan = await web();
+    await killed(plan, 1);
+    let swept = false; // the staging folder's delete, near the end of the rollback
+    const at = await stopAt(scope(), { n: 1, after: true }, () => rollbackPending(f.root, f.env), (op, args) => (swept ||= op === 'rm' && String(args[0]).includes('staging')));
+    expect(at.stopped).toBe(true);
+    put('node_modules/x.json');
+    expect((await rolledBack()).left).toEqual([
+      `step 2 may have run ${CMD}, and the rollback doesn't undo what it may have written: ${WROTE}${WAY}`,
+      expect.stringMatching(/^step 3 may have run npm install, /),
+    ]);
+  });
+
+  it('stopped before its transaction began: no command can have started, and none is named', async () => {
+    WRITES.npx!(); // impeccable was there before
+    const plan = await web([IMPECCABLE, edit]);
+    let begun = false; // the journal's save, right after the copies are staged
+    const at = await stopAt(scope(), { n: 1, after: false }, () => applyPlan(f.root, applyOpts(f, plan)), (op, args) => (begun ||= op === 'rename' && String(args[1]).endsWith('journal.json')));
+    expect(at.stopped).toBe(true);
+    expect((await rolledBack()).left).toEqual([]);
+  });
+
+  it('a resumed apply that fails before it starts the command again: the stopped run may have run it', async () => {
+    const plan = await web();
+    await killed(plan, 1);
+    const refusing = Object.assign(runner().runner, { resolve: () => Promise.reject(new Error('no such program (test input)')), spawn: () => Promise.reject(new Error('never')) });
+    const { left } = await failed(plan, { calls: [], runner: refusing });
+    expect(left).toEqual([`step 2 may have run ${CMD}, and the rollback doesn't undo what it may have written: ${WROTE}${WAY}`]);
+  });
+
+  it("a lockfile the rollback kept as the team's is not called restored", async () => {
+    await killed(await web([edit, NPM]), 1);
+    put('package-lock.json', '{ "lockfileVersion": 3, "team": true }\n');
+    const left: string[] = [];
+    await expect(rollbackPending(f.root, f.env, { left: (s) => void left.push(s) })).rejects.toThrow('package-lock.json');
+    expect(left).toEqual(["step 2 may have run npm install, and the rollback doesn't undo what it may have written: node_modules/; node_modules/ may no longer match the lockfile: run npm install again"]);
+  });
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)("a folder that can't be looked at counts as holding what the command writes there", async () => {
+    await killed(await web(), 1);
+    rmSync(path.join(f.root, '.claude/agents/impeccable-documenter.md'));
+    chmodSync(path.join(f.root, '.claude/agents'), 0);
+    try {
+      expect((await rolledBack()).left).toEqual([expect.stringContaining('.claude/agents/impeccable-*.md')]);
+    } finally {
+      chmodSync(path.join(f.root, '.claude/agents'), 0o755);
+    }
+  });
+
+  it('a caller with a note and no `left` gets the lines as notes', async () => {
+    await killed(await web(), 1);
+    const said: string[] = [];
+    await rollbackPending(f.root, f.env, { note: (s) => void said.push(s) });
+    expect(said).toEqual([expect.stringMatching(/^step 2 may have run npx impeccable@4\.7\.0/)]);
+  });
+
+  it('iOS, killed while xcodebuild ran', async () => {
+    await killed(await ios(), 3);
+    expect((await rolledBack()).left).toEqual([
+      `step 2 ran swift package --package-path .izzy-ds/ios/tools resolve, and the rollback doesn't undo what it wrote: ${SWIFT_LEFT}${GIT_WAY}`,
+      `step 3 ran izzy-ds build, and the rollback doesn't undo what it wrote: ${BUILD_LEFT}${GIT_WAY}`,
+    ]);
+  });
+
+  it('--adopt, the record lost: the plan is found by the digest the journal names', async () => {
+    await killed(await web(), 1);
+    rmSync(pendingRecordPath(f.env));
+    expect((await rolledBack(adoptPending)).left).toEqual([`step 2 may have run ${CMD}, and the rollback doesn't undo what it may have written: ${WROTE}${WAY}`]);
+  });
+
+  it.each([
+    ['gone', () => rmSync(path.join(f.root, '.izzy-ds/plan.json'))],
+    ['not a plan', () => put('.izzy-ds/plan.json', '{}\n')],
+  ])('plan.json %s: the general line, for the step the record names', async (_name, spoil) => {
+    await killed(await web(), 1);
+    spoil();
+    expect((await rolledBack()).left).toEqual([
+      "the apply may have run a command at step 2, and izzy-ds can't tell what it left, because .izzy-ds/plan.json no longer holds this apply's plan; look at git status, ignored files too",
+    ]);
+  });
+
+  it("another plan's plan.json is never read for this apply's commands", async () => {
+    await killed(await web(), 1);
+    const other = await makeFixture({ 'docs/x.md': 'x\n' });
+    try {
+      await planned(other, draft('init', [edit, SWIFT]));
+      put('.izzy-ds/plan.json', readFileSync(path.join(other.root, '.izzy-ds/plan.json'), 'utf8'));
+    } finally {
+      await dropFixture(other);
+    }
+    expect((await rolledBack()).left).toEqual([expect.stringContaining('the apply may have run a command at step 2')]);
+  });
+});
+
+describe('the lines as izzy-ds apply prints them', () => {
+  it('--rollback: on stdout after the restored files, exit 0', async () => {
+    await killed(await web(), 1);
+    const io = fakeIO(f.root, f.env);
+    expect(await applyCommand({ rollback: true }, io)).toBe(0);
+    expect(io.stderr).toEqual([]);
+    expect(io.stdout.map((s) => s.trimEnd())).toEqual([
+      'izzy-ds apply --rollback: restored 1 file',
+      '  docs/x.md',
+      `izzy-ds apply: step 2 may have run ${CMD}, and the rollback doesn't undo what it may have written: ${WROTE}${WAY}`,
+    ]);
+  });
+
+  it('--rollback that kept a file: on stderr after the kept list, exit 2', async () => {
+    await killed(await web(), 1);
+    await writeRepoFile(f.root, 'docs/x.md', 'the team edited it\n');
+    const io = fakeIO(f.root, f.env);
+    expect(await applyCommand({ rollback: true }, io)).toBe(2);
+    expect(io.stdout).toEqual([]);
+    expect(io.stderr).toHaveLength(2);
+    expect(io.stderr[0]).toContain('the rollback finished, but');
+    expect(io.stderr[1]).toContain('step 2 may have run npx impeccable@4.7.0');
+  });
+
+  it('a rollback of a plan with no run step prints what it printed before', async () => {
+    const plan = await planned(f, draft('init', [edit, { kind: 'create', path: 'docs/y.md', contents: 'y\n', owner: 'project' }]));
+    await beginTransaction(f.root, plan, f.env);
+    await applyStepAt(f.root, plan, 0, applyOpts(f, plan));
+    const io = fakeIO(f.root, f.env);
+    expect(await applyCommand({ rollback: true }, io)).toBe(0);
+    expect(io.stdout.map((s) => s.trimEnd())).toEqual(['izzy-ds apply --rollback: restored 1 file', '  docs/x.md']);
+  });
+});

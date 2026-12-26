@@ -1,0 +1,132 @@
+// Issue #139: what each command izzy-ds may run is known to leave in the project beyond the plan's own paths, and what a
+// person does about it. A rollback restores the plan's files only; it deletes nothing a command wrote, and says so with
+// these lines. The table is keyed by the forms of the run allowlist (run.ts), and what varies is read from the command
+// itself (the providers, `--only-write`, the package path, the Xcode container), so no plan or record holds anything new.
+import { lstat, readdir } from 'node:fs/promises';
+import path from 'node:path';
+import { withHint } from '../../check/hints.js';
+import { OUTPUT_DIR } from '../../core/layout.js';
+import { readTextSafe, resolveInside } from '../../core/safe-fs.js';
+import type { PackageManager } from '../../core/seams.js';
+import { isMissing } from '../errno.js';
+import { IMPECCABLE_LEAVES, IMPECCABLE_RELEASES, holdsImpeccableHook, installOf } from '../impeccable.js';
+import { escapeControls } from './diff.js';
+import { ONLY_WRITE, onlyDeletePaths, type RunForm } from './run.js';
+import { PLAN_PATH } from './types.js';
+
+/** The plan's facts an entry needs: `lockfile` is the one its install rewrites, whose folder a workspace installs into. */
+export interface RunAt {
+  packageManager: PackageManager | null;
+  packageDir: string;
+  lockfile?: string;
+}
+export interface RunLeaves {
+  form: RunForm;
+  shown: string; // the command as a line names it
+  paths: string[]; // a folder ends in '/'; a `*` in a last segment stands for any text
+  hooks: string[]; // files a team shares with the command: named only while they hold a hook it wrote
+}
+
+/** The form of a planned command by its shape alone, or null. Both forms of impeccable's: with `--prefix=/` and without. */
+export function formOf(argv: readonly string[]): RunForm | null {
+  const [bin, first, second] = argv;
+  if (bin === 'npm' || bin === 'pnpm' || bin === 'yarn') return argv.at(-1) === 'install' ? 'install' : null;
+  if (bin === 'izzy-ds') return first === 'build' ? 'build' : first === 'tools' && second === 'fetch' ? 'tools-fetch' : null;
+  if (bin === 'swift') return first === 'package' && argv.at(-1) === 'resolve' ? 'swift-resolve' : null;
+  if (bin === 'xcodebuild') return first === '-resolvePackageDependencies' ? 'xcode-resolve' : null;
+  return installOf(argv) === null ? null : 'impeccable';
+}
+
+const below = (dir: string, rel: string) => (dir === '.' ? rel : `${dir}/${rel}`);
+// What Yarn's own installs leave beside node_modules (its Plug'n'Play files and install state), seen in a real install
+const YARN_BERRY = ['.pnp.cjs', '.pnp.loader.mjs', '.yarn/unplugged/', '.yarn/install-state.gz'];
+
+type Entry = (argv: readonly string[], at: RunAt) => Pick<RunLeaves, 'paths'> & Partial<Pick<RunLeaves, 'shown' | 'hooks'>>;
+const TABLE: Record<RunForm, Entry> = {
+  // the lockfile is one of the plan's own paths, so the rollback restores it
+  install: (_argv, { packageManager, packageDir, lockfile }) => {
+    const dirs = [...new Set([...(lockfile === undefined ? [] : [path.posix.dirname(lockfile)]), packageDir])];
+    return { paths: dirs.flatMap((d) => ['node_modules/', ...(packageManager === 'yarn-berry' ? YARN_BERRY : [])].map((p) => below(d, p))) };
+  },
+  // `--only-write=` names every file outside the output folder the build may write; a build without it (migrate's) writes
+  // the spec index, DESIGN.md and its sidecar there
+  build: (argv, { packageDir }) => {
+    const only = argv.find((a) => a.startsWith(ONLY_WRITE));
+    return {
+      shown: argv.slice(0, 2).join(' '), // without its arguments, which can name hundreds of paths
+      paths: [`${OUTPUT_DIR}/`, ...(only === undefined ? ['specs/index.md', below(packageDir, 'DESIGN.md'), '.impeccable/design.json'] : onlyDeletePaths(only.slice(ONLY_WRITE.length)))],
+    };
+  },
+  'tools-fetch': () => ({ paths: [] }), // nothing in the project: the tools go in the per-user izzy-ds cache
+  'swift-resolve': (argv) => ({ paths: [`${argv[3]}/.build/`, `${argv[3]}/Package.resolved`] }),
+  'xcode-resolve': (argv) => ({ paths: [`${argv[3]}/${argv[2] === '-project' ? 'project.xcworkspace/' : ''}xcshareddata/swiftpm/Package.resolved`] }),
+  impeccable: (argv) => {
+    const { installer, agents } = installOf(argv)!;
+    const release = Object.hasOwn(IMPECCABLE_RELEASES, installer) ? IMPECCABLE_RELEASES[installer]! : Object.values(IMPECCABLE_RELEASES).at(-1)!;
+    return { paths: agents.flatMap((a) => IMPECCABLE_LEAVES[a]), hooks: [...new Set(agents.flatMap((a) => release.hooks[a].map((h) => h.file)))] };
+  },
+};
+
+/** What `argv` is known to leave, or null when izzy-ds has no entry for it. */
+export function leavesOf(argv: readonly string[], at: RunAt): RunLeaves | null {
+  const form = formOf(argv);
+  return form === null ? null : { form, shown: escapeControls(argv.join(' ')), hooks: [], ...TABLE[form](argv, at) };
+}
+
+// Whether `rel` is on disk now. One that can't be looked at counts as there: the person is told where to look.
+async function isThere(root: string, rel: string): Promise<boolean> {
+  try {
+    if (!rel.includes('*')) return (await lstat(await resolveInside(root, rel.replace(/\/$/, ''))), true);
+    const [before, after] = path.posix.basename(rel).split('*') as [string, string];
+    const names = await readdir(await resolveInside(root, path.posix.dirname(rel)));
+    return names.some((n) => n.startsWith(before) && n.endsWith(after));
+  } catch (e) {
+    return !isMissing(e);
+  }
+}
+const hookThere = (root: string, rel: string): Promise<boolean> => readTextSafe(root, rel).then(holdsImpeccableHook, (e: unknown) => !isMissing(e));
+async function onDisk(paths: readonly string[], there: (rel: string) => Promise<boolean>): Promise<string[]> {
+  const found = await Promise.all(paths.map(there));
+  return paths.filter((_, i) => found[i]);
+}
+
+/** How far a command got: it ended with exit 0; this run started it and it didn't; or a stop left no word of whether it began. */
+export type RunReached = 'ran' | 'began' | 'maybe';
+const REACHED: Record<RunReached, string> = { ran: 'ran', began: 'began', maybe: 'may have run' };
+const LOOK = 'look at git status, ignored files too';
+
+/** The line for a command no plan names any more: the record holds only which step it was. */
+export const unknownRunLine = (index: number, reached: RunReached): string =>
+  withHint(`the apply ${REACHED[reached]} a command at step ${index + 1}, and izzy-ds can't tell what it left, because ${PLAN_PATH} no longer holds this apply's plan`, LOOK);
+
+/**
+ * What a rolled-back apply says of step `index`'s command, as one sentence, or null when nothing it is known to leave is on
+ * disk. `restores` says whether the rollback answers for a path itself (it restored or listed it); `lockfileBack` whether the
+ * lockfile is as it was before the apply; `again` is the install as the reader runs it.
+ */
+export async function runLeftLine(
+  root: string,
+  index: number,
+  argv: readonly string[],
+  reached: RunReached,
+  at: RunAt,
+  opts: { restores: (rel: string) => boolean; lockfileBack: boolean; again: string },
+): Promise<string | null> {
+  const did = `step ${index + 1} ${REACHED[reached]}`;
+  const leaves = leavesOf(argv, at);
+  if (leaves === null) return withHint(`${did} ${escapeControls(argv.join(' '))}, and izzy-ds doesn't know what it left`, LOOK);
+  const own = (rel: string) => !opts.restores(rel);
+  const paths = (await onDisk(leaves.paths.filter(own), (p) => isThere(root, p))).map(escapeControls);
+  const hooks = await onDisk(leaves.hooks.filter(own), (p) => hookThere(root, p));
+  if (paths.length === 0 && hooks.length === 0) return null;
+  const hooked = hooks.length === 0 ? [] : [`${paths.length === 0 ? '' : 'and '}hooks in ${hooks.join(' and ')}, which your agent tools go on running`];
+  const said = `${did} ${leaves.shown}, and the rollback doesn't undo what it ${reached === 'ran' ? 'wrote' : 'may have written'}: ${[...paths, ...hooked].join(', ')}`;
+  if (leaves.form === 'impeccable') {
+    const undo = [...(paths.length === 0 ? [] : ['delete those files and folders']), ...(hooks.length === 0 ? [] : [`remove its entries from ${hooks.join(' and ')}`])];
+    return withHint(said, `impeccable has no uninstall command: if you don't want it here, ${undo.join(' and ')}`);
+  }
+  if (leaves.form === 'install') {
+    return withHint(said, `${opts.lockfileBack ? 'the lockfile is restored, and ' : ''}${paths.join(' and ')} may no longer match ${opts.lockfileBack ? 'it' : 'the lockfile'}: run ${opts.again} again`);
+  }
+  return withHint(said, 'delete the ones that are new, and restore from git the ones that were there before');
+}

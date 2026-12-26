@@ -84,6 +84,7 @@ import { draftedMoved, readPlan } from './plan-file.js';
 import { PlatformPatchError, mergePlatformPatch } from './platform-patch.js';
 import { assertInstallTarget, type ApprovedLockfile } from '../detect.js';
 import { PM_COMMANDS, assertNoCommittedNodeModules, assertRunAllowed, createRunner, runPathArgs, splitOf, type CommandRunner } from './run.js';
+import { formOf, runLeftLine, unknownRunLine, type RunReached } from './run-leaves.js';
 import { PLAN_DIFF_PATH, PLAN_PATH, PlanError, type ApplyStep, type Plan } from './types.js';
 import { codeOf, isMissing, pathExists } from '../errno.js';
 
@@ -97,6 +98,7 @@ export interface ApplyOptions {
   consented: boolean; // the developer typed the answer, or passed --yes
   env?: NodeJS.ProcessEnv; // for the per-user records; tests set XDG_CONFIG_HOME
   note?: (s: string) => void; // round 14, row 4: what the run says besides its result (a staging folder no record claims)
+  left?: (s: string) => void; // issue #139: what a finished rollback doesn't undo, one line for each command; default: `note`
   // Codex re-check R2-6: the CLI's check that what the developer read (plan.diff) is this plan's, when consent did not
   // come from the prompt; called under the checkout claim right before a fresh transaction starts (no pending transaction
   // of this plan, no journal entry for it), never on a resume, whose plan was read before its apply began
@@ -2801,7 +2803,7 @@ const keptNote = (id: string, kept: readonly Kept[]) =>
 
 // Round 14, row 4: what a run says besides its result, each once: a staging folder no record of this user's claims. The
 // sink is the run's own (applyPlan's and rollbackPending's `note`), carried through its calls.
-const notes = new AsyncLocalStorage<{ seen: Set<string>; note: ((s: string) => void) | undefined }>();
+const notes = new AsyncLocalStorage<{ seen: Set<string>; note: ((s: string) => void) | undefined; left?: ((s: string) => void) | undefined }>();
 function noteOnce(s: string): void {
   const sink = notes.getStore();
   if (sink === undefined || sink.seen.has(s)) return;
@@ -3765,8 +3767,8 @@ async function stepAt(root: string, plan: Plan, index: number, opts?: ApplyOptio
  * Rolls back the journal's pending transaction from its staged copies, when this machine started it (otherwise
  * PlanError('pending'), and nothing changes), and clears it. The restored paths; [] when nothing is pending.
  */
-export async function rollbackPending(root: string, env: NodeJS.ProcessEnv = process.env, opts: { note?: (s: string) => void; pkgRoot?: string } = {}): Promise<string[]> {
-  return withCli(root, opts.pkgRoot, () => notes.run({ seen: new Set(), note: opts.note }, () => rollbackRun(root, env)));
+export async function rollbackPending(root: string, env: NodeJS.ProcessEnv = process.env, opts: Pick<ApplyOptions, 'note' | 'left' | 'pkgRoot'> = {}): Promise<string[]> {
+  return withCli(root, opts.pkgRoot, () => notes.run({ seen: new Set(), note: opts.note, left: opts.left }, () => rollbackRun(root, env)));
 }
 async function rollbackRun(root: string, env: NodeJS.ProcessEnv, finishing: 'rollback' | 'adopt' = 'rollback'): Promise<string[]> {
   await assertMayRun(root, env); // rounds 11 and 12: before the lock, which is a write too
@@ -3808,8 +3810,8 @@ async function rollbackRun(root: string, env: NodeJS.ProcessEnv, finishing: 'rol
  * transaction another run finished meanwhile is said so, with nothing written. Already this run's: the rollback, as it is.
  * Nothing pending: as --rollback. The restored paths.
  */
-export async function adoptPending(root: string, env: NodeJS.ProcessEnv = process.env, opts: { note?: (s: string) => void; pkgRoot?: string } = {}): Promise<string[]> {
-  return withCli(root, opts.pkgRoot, () => notes.run({ seen: new Set(), note: opts.note }, async () => {
+export async function adoptPending(root: string, env: NodeJS.ProcessEnv = process.env, opts: Pick<ApplyOptions, 'note' | 'left' | 'pkgRoot'> = {}): Promise<string[]> {
+  return withCli(root, opts.pkgRoot, () => notes.run({ seen: new Set(), note: opts.note, left: opts.left }, async () => {
     const found = await pendingHere(root, env);
     const me = await whoAmI(env);
     let target: { ids: string[]; journal: boolean; owner?: Owner | undefined };
@@ -4131,7 +4133,7 @@ async function rollbackLocked(root: string, env: NodeJS.ProcessEnv): Promise<str
     // nothing proves it was applied, and each path that isn't as before is listed (removalLeft: both its deletes are done)
     if (record !== null && (isMarked(record) || (!completedIn(record, journal) && ((await stagingExists(root, record.id)) || (record.removing !== undefined && !(await removalLeft(root, record))))))) {
       const known = await stepsResults(root, record); // round 17, row 4
-      return finishedAfterStop(root, known, await rollBack(root, known, disk, env, true));
+      return finishedAfterStop(root, known, await rollBackStopped(root, known, disk, env));
     }
     // issue #234: a remove past its commit whose journal something else changed since: finished, with both state files kept
     if (record !== null && completedIn(record, journal) && removalJournalMoved(record, disk.digest)) throw await finishRemoveKept(root, record, env);
@@ -4153,7 +4155,7 @@ async function rollbackLocked(root: string, env: NodeJS.ProcessEnv): Promise<str
   // round 17, row 8: a journal whose backups aren't the recorded ones: its copies listed and kept, and the pending ended
   if (matched === 'mismatch') throw await keepUntied(root, env, disk, "whose backups in the journal aren't the ones izzy-ds recorded when it began");
   const record = await stepsResults(root, matched); // round 17, row 4: a state staging's copy recorded first counts too
-  return finishedAfterStop(root, record, await rollBack(root, record, disk, env, true));
+  return finishedAfterStop(root, record, await rollBackStopped(root, record, disk, env));
 }
 
 // An apply while a rollback's clean-up is unfinished (its record marked, the journal's `pending` cleared): --rollback
@@ -4191,6 +4193,54 @@ export function reservedClaim(root: string, env: NodeJS.ProcessEnv, finishing: '
           `if that run, container or machine is gone for good, run ${cli()} apply --rollback --adopt`,
       );
     });
+}
+
+// ---- what a rollback leaves of the commands (issue #139) ------------------------------------------------------------
+// A rollback restores the plan's own paths and deletes nothing a command wrote elsewhere: once it has finished, it says so,
+// one line for each run step that ended or may have begun (run-leaves.ts).
+
+// The run steps a stopped apply reached, by the evidence it left; read before the rollback, whose clean-up removes that.
+// Nothing is saved before a command starts, so the step after the last one done may have begun. A rollback already under
+// way may have swept the checkpoint, or the whole staging folder: then no run step can be ruled out.
+async function reachedBeforeStop(root: string, record: PendingRecord, pending: PendingTransaction | null): Promise<Map<number, RunReached>> {
+  const runs = record.runs ?? [];
+  if (runs.length === 0) return new Map();
+  const mine = pending?.id === record.id;
+  const staged = await readStagedCheckpoint(root, record.id, Number.MAX_SAFE_INTEGER);
+  const lost = staged === null && (isMarked(record) || (mine && !(await stagingExists(root, record.id))));
+  const begun = !lost && staged === null && !mine ? -1 : (staged?.done ?? 0); // -1: stopped before its transaction began
+  return new Map(runs.flatMap((i): [number, RunReached][] => (i < begun ? [[i, 'ran']] : lost || i === begun ? [[i, 'maybe']] : [])));
+}
+// Says what each step in `reached` left. `plan`: null when plan.json isn't this apply's any more.
+async function sayLeft(root: string, record: PendingRecord, reached: ReadonlyMap<number, RunReached>, plan: Plan | null, kept: readonly Kept[]): Promise<void> {
+  const sink = notes.getStore();
+  const say = sink?.left ?? sink?.note;
+  if (say === undefined) return;
+  for (const [index, how] of [...reached].sort(([a], [b]) => a - b)) {
+    const step = plan?.steps[index];
+    if (plan === null || step?.kind !== 'run') {
+      say(unknownRunLine(index, how));
+      continue;
+    }
+    const lockfile = lockfileOf(plan);
+    const line = await runLeftLine(root, index, step.command, how, { packageManager: plan.packageManager, packageDir: plan.packageDir, ...(lockfile === undefined ? {} : { lockfile }) }, {
+      restores: (rel) => Object.hasOwn(record.backups, rel),
+      lockfileBack: lockfile !== undefined && !kept.some((k) => k.path === lockfile),
+      again: await installIn(root, plan, step),
+    });
+    if (line !== null) say(line);
+  }
+}
+// The plan a stopped apply was applying: plan.json, when its digest is the record's id (readPlan checks the digest).
+const planOf = async (root: string, record: PendingRecord): Promise<Plan | null> => {
+  const plan = await readPlan(root).catch(() => null);
+  return plan?.digest === record.id ? plan : null;
+};
+async function rollBackStopped(root: string, record: PendingRecord, disk: JournalOnDisk, env: NodeJS.ProcessEnv): Promise<Restored> {
+  const reached = await reachedBeforeStop(root, record, disk.journal.pending);
+  const outcome = await rollBack(root, record, disk, env, true);
+  if (reached.size > 0) await sayLeft(root, record, reached, await planOf(root, record), outcome.kept);
+  return outcome;
 }
 
 // A rollback after a stop always finishes (round 10, row 1); what it kept is reported (round 8, row 2).
@@ -4330,7 +4380,7 @@ async function holdsWhatItLeft(root: string, entry: JournalEntry): Promise<boole
  */
 export async function applyPlan(root: string, opts: ApplyOptions): Promise<ApplyResult> {
   const env = opts.env ?? process.env;
-  return withCli(root, opts.pkgRoot, () => notes.run({ seen: new Set(), note: opts.note }, async () => {
+  return withCli(root, opts.pkgRoot, () => notes.run({ seen: new Set(), note: opts.note, left: opts.left }, async () => {
     await assertMayRun(root, env); // rounds 11 and 12: before the lock, which is a write too
     // one apply or rollback per repo at a time (review I-4): taken before anything is read, held to the end
     return withApplyLock(await realpath(root), env, () => applyLocked(root, opts, env), undefined, reservedClaim(root, env));
@@ -4439,7 +4489,7 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
     if (journal.pending.rollingBack === true || isMarked(record)) {
       // after a stop: the team may have changed files since; it always finishes, keeping what it can't safely undo
       record = await stepsResults(root, record); // round 17, row 4
-      const outcome = await rollBack(root, record, disk, env, true);
+      const outcome = await rollBackStopped(root, record, disk, env);
       const what = outcome.restored.length === 0 ? 'nothing needed restoring' : `restored ${outcome.restored.join(', ')}`;
       const kept = outcome.kept.length === 0 ? '' : `. ${keptList(record.id, await presentKept(root, record, outcome.kept))}`;
       throw new ApplyError(
@@ -4529,6 +4579,7 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
   if (resuming) await removeDebris(root, record, false); // the temp files a killed run left
   const done = new Set(checkpoint ?? (await doneSteps(root, plan, journal.pending!, env)));
   const previouslyDone = done.size;
+  const resumedAt = resuming ? plan.steps.findIndex((_, i) => !done.has(i)) : -1; // issue #139: the stopped run may have begun it
   const ran: string[][] = [];
   const launched = new Set<number>(); // Z13: the run steps this process launched (every check before the start passed)
   let index: number | null = null;
@@ -4663,11 +4714,20 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
     // the rollback after a stop): a stop between an earlier run's two result writes left its state in that copy alone
     const current = await ownRecord(root, env).catch(() => null);
     if (current !== null && current.id === record.id) record = await stepsResults(root, current).catch(() => current);
+    // issue #139: what the rollback doesn't undo, said once it has finished: every command that ended, in this run or a
+    // stopped one before it; the one this run started; and the one a stopped run may have begun (resumedAt)
+    const commands = new Map(
+      plan.steps.flatMap((st, i): [number, RunReached][] => {
+        if (st.kind !== 'run' || (plan.command === 'remove' && formOf(st.command) === 'install')) return []; // a remove's install: `reinstall` below
+        return done.has(i) ? [[i, 'ran']] : launched.has(i) ? [[i, 'began']] : i === resumedAt ? [[i, 'maybe']] : [];
+      }),
+    );
     let outcome: Restored;
     try {
       outcome = await rollBack(root, record, disk, env, false, unrecordedRun ? undefined : wrote, moved || err instanceof JournalChanged); // in-process: it saw every write; the staged manifest too (review M-1)
     } catch (again) {
       if (again instanceof ApplyError && again.message.startsWith('rolling back finished')) {
+        await sayLeft(root, record, commands, plan, []);
         throw new ApplyError(`${failed} failed: ${why}; ${again.message}`, { stepIndex: index, restored: again.restored, ran });
       }
       // round 12, row 2: no refusal inside a rollback names `izzy-ds apply --rollback` any more (round 11, row 6's guard
@@ -4675,6 +4735,7 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
       throw new ApplyError(`${failed} failed: ${why}; rolling back failed too: ${messageOf(again)}; run ${cli()} apply --rollback`, { stepIndex: index, restored: [], ran });
     }
     if (outcome.left.length > 0) throw new ApplyError(`${failed} failed: ${why}; the rollback is not finished: ${leftMessage(outcome)}`, { stepIndex: index, restored: outcome.restored, ran });
+    await sayLeft(root, record, commands, plan, outcome.kept);
     const what = outcome.restored.length === 0 ? 'nothing needed restoring' : `restored ${outcome.restored.join(', ')}`;
     // review 1, R03: a remove whose install had started leaves node_modules (and maybe the lockfile) as the install left
     // them; the outcome names the package manager's install, which brings them back in line with the restored files

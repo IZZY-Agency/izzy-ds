@@ -445,8 +445,11 @@ describe('a stopped or failed remove', { timeout: SLOW }, () => {
     const plan = await writtenRemoval(r);
     const before = await readTreeAndFolders(r.root);
     await recordPlan(r.root, plan, r.env);
-    const err = await applyPlan(r.root, { confirmedDigest: plan.digest, consented: true, env: r.env, today: () => DATE, runner: fakeRunner(() => 1).runner }).catch((e: unknown) => e);
+    const left: string[] = [];
+    const err = await applyPlan(r.root, { confirmedDigest: plan.digest, consented: true, env: r.env, today: () => DATE, left: (s) => void left.push(s), runner: fakeRunner(() => (fs.mkdirSync(path.join(r.root, 'node_modules'), { recursive: true }), 1)).runner }).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(ApplyError);
+    expect(left).toEqual([]); // issue #139: said once, by the hint below
+    fs.rmdirSync(path.join(r.root, 'node_modules')); // what the install left: no part of the rollback
     // R03: the install had started, so the outcome names the command that brings node_modules and the lockfile back in line
     expect((err as ApplyError).message).toContain(`run ${PM_COMMANDS.npm.install.join(' ')} to bring node_modules and the lockfile back in line`);
     expect(await readTreeAndFolders(r.root)).toEqual(before);
