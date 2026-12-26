@@ -101,6 +101,7 @@ function nothingLeft(point = ''): void {
 const BY = 'by something else (a merge or a checkout, for example)';
 const KEPT = `${JOURNAL_PATH}: it changed since the apply began, ${BY}; izzy-ds kept it, and took out only this apply's own pending mark, if it was there`;
 const FINISHED = "the rollback finished, but izzy-ds kept what it couldn't safely undo: ";
+const REMOVED = `${JOURNAL_PATH} changed while the apply ran and was put back since; izzy-ds removed it, because the apply had made it and it held only the apply's own pending mark`;
 const stays = () =>
   `rolling back finished, but ${JOURNAL_PATH} changed while izzy-ds was applying the plan, ${BY}, so izzy-ds overwrote nothing in it; ` +
   `run ${cliAt(f.root)} apply --rollback, which keeps it and ends the apply, then plan again`;
@@ -589,6 +590,14 @@ describe('whose transaction, and what was done of it, with a changed journal', {
     expect(recordLeft()).toBeUndefined();
   });
 
+  it('nothing changed: the rollback removes only its own journal, and says nothing of it', async () => {
+    await killed(await make(create));
+    const notes: string[] = [];
+    expect(await caught(rollbackPending(f.root, f.env, { note: (n) => void notes.push(n) }))).toEqual([KIT, MANIFEST_PATH]);
+    expect([notes, text(JOURNAL_PATH)]).toEqual([[], null]);
+    nothingLeft();
+  });
+
   // review 2, finding 1
   it.each([
     ['a file it brought too', []],
@@ -614,11 +623,17 @@ describe('whose transaction, and what was done of it, with a changed journal', {
     expect(recordLeft()).toMatchObject({ id: plan.digest, rollingBack: true });
     if (what === 'the journal alone') {
       await staysPending(plan, err, begun);
-      await keepsAndNames(null); // the journal the apply had made goes with its pending mark; the list saved then is still reported
-      return;
+      // the journal the apply had made goes with its pending mark: said as that, not as the list saved then has it
+      const notes: string[] = [];
+      expect(await caught(rollbackPending(f.root, f.env, { note: (n) => void notes.push(n) }))).toEqual([]);
+      expect(notes).toEqual([REMOVED]);
+      expect([text(KIT), text(JOURNAL_PATH)]).toEqual(['old\n', null]);
+      return nothingLeft();
     }
     expect(message(err)).toContain(`${KIT}: `);
-    expect(message(await caught(rollback()))).toContain(`${KIT}: changed since the apply stopped; izzy-ds kept your version. The version from before the apply is ${backupPath(plan.digest, KIT)}`);
+    const said = message(await caught(rollback()));
+    expect(said).toContain(`${KIT}: changed since the apply stopped; izzy-ds kept your version. The version from before the apply is ${backupPath(plan.digest, KIT)}`);
+    expect(said).not.toContain(JOURNAL_PATH);
     expect([text(KIT), text(JOURNAL_PATH), text(backupPath(plan.digest, KIT))]).toEqual(['theirs\n', null, 'old\n']);
     expect(recordLeft()).toBeUndefined();
   });

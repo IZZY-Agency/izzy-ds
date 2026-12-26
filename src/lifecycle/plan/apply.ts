@@ -1885,6 +1885,7 @@ interface PendingEdit {
   disk: JournalOnDisk;
   changed: boolean;
   unsettled?: true;
+  removed?: true; // this run deleted it: the apply had made it, and it held only its `pending`
 }
 async function endPending(root: string, record: PendingRecord, was: JournalOnDisk, edit: (p: PendingTransaction) => PendingTransaction | null, afterStop: boolean): Promise<PendingEdit> {
   let disk = was;
@@ -1902,7 +1903,7 @@ async function endPending(root: string, record: PendingRecord, was: JournalOnDis
       if (pending === null && record.journal === null && journal.entries.length === 0) {
         await journalAFile(root); // as in writeJournal
         await removeFileSafe(root, JOURNAL_PATH, { beforeUnlink: journalStill(root, disk) });
-        return { disk: { journal: { ...journal, pending }, digest: null }, changed };
+        return { disk: { journal: { ...journal, pending }, digest: null }, changed, removed: true };
       }
       return { disk: await writeJournal(root, { ...journal, pending }, record.id, disk), changed };
     } catch (e) {
@@ -2554,7 +2555,12 @@ async function finishCleanUp(root: string, record: PendingRecord, was: JournalOn
   try {
     if (moved && !afterStop) throw new JournalChanged(); // issue #234: met before, so not asked again (rollBack)
     const edit = await endPending(root, record, was, () => null, afterStop);
-    if (edit.changed) {
+    if (edit.removed === true && (edit.changed || outcome.kept.some((k) => k.path === JOURNAL_PATH))) {
+      // issue #234: the saved list says it was kept; that one was put back since, and has just been deleted
+      outcome = { ...outcome, kept: outcome.kept.filter((k) => k.path !== JOURNAL_PATH) };
+      record = await markRolledBack(root, record, env, outcome.kept, edit.disk);
+      noteOnce(`${JOURNAL_PATH} changed while the apply ran and was put back since; izzy-ds removed it, because the apply had made it and it held only the apply's own pending mark`);
+    } else if (edit.changed) {
       outcome = { ...outcome, kept: withJournal(outcome.kept, journalKept(record.id, edit)) };
       record = await markRolledBack(root, record, env, outcome.kept, edit.disk);
     }
