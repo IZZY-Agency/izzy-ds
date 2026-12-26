@@ -1,11 +1,24 @@
 // The words and units of a walk's gaps (issue #121). Paths below are test inputs.
-import { writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { gapMessage, gapsInScope, gapUnits } from '../../src/check/gaps.js';
 import type { RepoGap } from '../../src/core/glob.js';
 import { makeRepo, removeRepo } from '../support/repo.js';
 import { formsAreOne } from '../support/unicode.js';
+
+// The real lstatSync, but for a code a test puts here for a path: no test can make a disk answer EIO.
+const broken = vi.hoisted(() => new Map<string, string>());
+vi.mock('node:fs', async (original) => {
+  const fs = await original<typeof import('node:fs')>();
+  const look = vi.fn((...a: Parameters<typeof fs.lstatSync>) => {
+    const code = broken.get(String(a[0]));
+    if (code !== undefined) throw Object.assign(new Error(`${code}: test input`), { code });
+    return fs.lstatSync(...a);
+  });
+  return { ...fs, lstatSync: look };
+});
+afterEach(() => broken.clear());
 
 const folder = (path: string, code = 'EACCES'): RepoGap => ({ path, kind: 'folder', why: 'unreadable', code });
 const odd = (path: string, kind: 'file' | 'folder' = 'file'): RepoGap => ({ path, kind, why: 'name' });
@@ -106,6 +119,32 @@ it.skipIf(process.platform === 'win32')('gapsInScope: a name no path can hold, t
   const root = await makeRepo({ 'src/a.css': '' });
   writeFileSync(path.join(root, `${split}\u0001.css`), '');
   expect(gapsInScope(root, [odd(`${split}\u0001.css`)], scope(), () => true, [`${composed}\u0001.css`])).toHaveLength(formsAreOne() ? 1 : 0);
+  await removeRepo(root);
+});
+
+// review 2 of #273, finding 1: a gap is dropped only where the two spellings are shown to be two entries
+it('gapsInScope: the other Unicode form counts unless the file system shows that it is another entry', async () => {
+  const root = await makeRepo({ [`${split}/A.swift`]: '// test input\n' });
+  const met = (ownCode?: string, otherCode?: string) => {
+    broken.clear();
+    if (ownCode !== undefined) broken.set(path.join(root, split), ownCode);
+    if (otherCode !== undefined) broken.set(path.join(root, composed), otherCode);
+    return gapsInScope(root, [folder(split)], scope(`${composed}/A.swift`), () => true).length;
+  };
+  for (const code of ['EIO', 'EACCES', 'ENAMETOOLONG']) {
+    expect([code, met(undefined, code), met(code), met(code, 'ENOENT'), met('ENOENT', code), met(code, 'EPERM')]).toEqual([code, 1, 1, 1, 1, 1]);
+  }
+  for (const gone of ['ENOENT', 'ENOTDIR']) expect([gone, met(undefined, gone), met(gone, gone)]).toEqual([gone, 0, 1]);
+  expect(met('ENOENT', 'ENOTDIR')).toBe(1); // neither is there: nothing shows two entries
+  await removeRepo(root);
+});
+
+it.skipIf(formsAreOne())('gapsInScope: a spelling too long for the file system to look up shows nothing, so the gap counts', async () => {
+  const [short, long] = ['\u00e9'.repeat(120), 'e\u0301'.repeat(120)]; // 240 and 360 bytes; ext4 takes 255
+  const root = await makeRepo({ 'src/a.css': '' });
+  mkdirSync(path.join(root, 'src', short));
+  expect(() => lstatSync(path.join(root, 'src', long))).toThrow('ENAMETOOLONG');
+  expect(gapsInScope(root, [folder(`src/${short}`)], scope(`src/${long}/A.swift`), () => true)).toHaveLength(1);
   await removeRepo(root);
 });
 

@@ -77,20 +77,21 @@ export function unreadUnits(platform: 'ios' | 'android', source: readonly RepoGa
 const nfc = (p: string) => p.normalize('NFC');
 
 /**
- * Whether `named`, another spelling of the gap's path, is the gap's own entry to the file system: macOS finds a name by
- * either Unicode form, and most Linux ones keep the two apart, as two entries. Where neither can be looked at any more it
- * can't be told, and the gap counts.
+ * Whether the file system shows that `named`, another spelling of the gap's path, is another entry than the gap's: both
+ * are there and differ, or one is there and the other is not. macOS finds a name by either Unicode form; most Linux ones
+ * keep the two apart, as two entries. Any other answer (a failed lookup, or neither there any more) shows nothing.
  */
-function sameEntry(root: string, gap: RepoGap, named: string): boolean {
-  const entry = (rel: string): string => {
+function isAnother(root: string, gap: RepoGap, named: string): boolean {
+  const look = (rel: string): string => {
     try {
       const { dev, ino } = lstatSync(path.join(root, ...rel.split('/')), { bigint: true });
       return `${dev}:${ino}`;
     } catch (err) {
-      return String((err as NodeJS.ErrnoException).code);
+      return ['ENOENT', 'ENOTDIR'].includes(String((err as NodeJS.ErrnoException).code)) ? 'absent' : 'unknown';
     }
   };
-  return entry(gap.path) === entry(named);
+  const [own, other] = [look(gap.path), look(named)];
+  return own !== other && own !== 'unknown' && other !== 'unknown';
 }
 
 /**
@@ -98,7 +99,7 @@ function sameEntry(root: string, gap: RepoGap, named: string): boolean {
  * (takesFile). `rejected` are the run's changed paths the scope can't hold (AdapterContext.rejected), judged the same way.
  * The whole scope answers for every gap.
  * A path is compared as it is written, then in NFC: a file system may list a name in another Unicode form than git gives
- * it. The other form counts only where it names the same entry (sameEntry), and `takes` is then asked for both spellings
+ * it. The other form counts unless it is shown to be another entry (isAnother), and `takes` is then asked for both spellings
  * of the way to the file, as the globs may hold either.
  */
 export function gapsInScope(root: string, gaps: readonly RepoGap[], scope: CheckScope, takes: (file: string) => boolean, rejected: readonly string[] = []): RepoGap[] {
@@ -110,6 +111,6 @@ export function gapsInScope(root: string, gaps: readonly RepoGap[], scope: Check
     const named = segs.slice(0, depth).join('/');
     if (named === g.path) return takes(f);
     if (nfc(named) !== nfc(g.path)) return false;
-    return (takes(f) || takes([g.path, ...segs.slice(depth)].join('/'))) && sameEntry(root, g, named);
+    return (takes(f) || takes([g.path, ...segs.slice(depth)].join('/'))) && !isAnother(root, g, named);
   }));
 }
