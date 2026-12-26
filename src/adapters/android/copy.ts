@@ -3,16 +3,15 @@
 // `platforms.android.translations` goes through copyTells. Units, one per file read:
 // - android:source:copy:<file>: `fail` with one android/copy-emoji or android/copy-exclamation finding per string and
 //   kind, `pass`, or `error` when the file can't be read or isn't well-formed XML.
-// - android:source:copy:unread:<path>: `error`, a folder the walk of the globs could not list, or a name no path can hold.
 // The pseudo-locale folders (`values-en-rXA`, `values-ar-rXB`) are never read: the build makes them (debug
 // `isPseudoLocalesEnabled`), not the team. A string marked `translatable="false"` is skipped. Nothing here runs a tool,
-// so it runs in every tier, the edit tier included.
+// so it runs in every tier, the edit tier included. What the walk of the globs could not look at goes back beside the
+// units: the source stage, whose own walk may have met the same folder, says it (source.ts).
 import { XMLValidator } from 'fast-xml-parser';
 import path from 'node:path';
 import { COPY_RULE, copyTellMessage, copyTells } from '../../check/copy-tells.js';
-import { gapUnits } from '../../check/gaps.js';
 import type { AdapterContext } from '../../core/adapter.js';
-import { walkRepo } from '../../core/glob.js';
+import { walkRepo, type RepoGap } from '../../core/glob.js';
 import { isRepoPath, readTextSafe } from '../../core/safe-fs.js';
 import type { CheckUnitResult, Finding } from '../../core/types.js';
 import { lineAt, lineStartsOf } from './kotlin-text.js';
@@ -111,10 +110,10 @@ function findingsOf(file: string, locale: string, src: string): Finding[] {
 const localeOf = (dir: string) => folderLocale(path.posix.basename(dir));
 const isPseudo = (dir: string) => PSEUDO.has(localeOf(dir) ?? '');
 
-/** The copy units of the files in scope (see the header). */
-export async function copyUnits(ctx: AdapterContext<AndroidOptions>): Promise<CheckUnitResult[]> {
+/** The copy units of the files in scope, and the gaps of the walk that found them (see the header). */
+export async function copyUnits(ctx: AdapterContext<AndroidOptions>): Promise<{ units: CheckUnitResult[]; gaps: RepoGap[] }> {
   const globs = ctx.config.platforms.android?.translations ?? [];
-  if (globs.length === 0) return [];
+  if (globs.length === 0) return { units: [], gaps: [] };
   // a scoped run walks nothing: a file of its scope that can't be read is that file's own error below
   const keep = (f: string) => !isPseudo(path.posix.dirname(f));
   const { files, gaps } = ctx.scope.all ? await walkRepo(ctx.root, globs, [], { keep, rejectsIn: isPseudo }) : {
@@ -122,7 +121,7 @@ export async function copyUnits(ctx: AdapterContext<AndroidOptions>): Promise<Ch
     gaps: [],
   };
   const configured = [ctx.config.sourceLocale, ...ctx.config.locales];
-  const units = gapUnits(gaps, { prefix: 'android:source:copy', scope: 'android', stage: 'source', globs: 'platforms.android.translations' });
+  const units: CheckUnitResult[] = [];
   for (const file of files) {
     const named = localeOf(path.posix.dirname(file));
     const locale = named === null ? ctx.config.sourceLocale : (configured.find((l) => canonicalLocale(l) === named) ?? named);
@@ -150,5 +149,5 @@ export async function copyUnits(ctx: AdapterContext<AndroidOptions>): Promise<Ch
     }
     units.push({ unit, scope: 'android', stage: 'source', outcome: findings.length > 0 ? 'fail' : 'pass', findings });
   }
-  return units;
+  return { units, gaps };
 }

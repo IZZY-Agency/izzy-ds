@@ -16,6 +16,8 @@
 // - android:source:suppressions:<file>: the suppression markers of a file no detekt unit reports (an XML file, or a
 //   Kotlin file whose detekt run didn't complete), `fail` only.
 // - android:source:copy:<file>: copy.ts.
+// - android:source:unread:<path>, or android:source:copy:unread:<path> where only the copy rules' walk met it: `error`, a
+//   folder that could not be listed, or a name no path can hold.
 // In a run that writes nothing into the project (AdapterContext.readOnly: `doctor`, issue #172) no Gradle build starts, so
 // the Lint invocation is `not-run` with `requires: 'build'`; detekt needs no build and judges as ever, its run folder in
 // the system temp folder.
@@ -883,7 +885,7 @@ export async function runAndroidSource(ctx: AdapterContext<AndroidOptions>, deps
   const { files, gaps } = await sourceFiles(ctx);
   const kotlin = files.filter(isKotlin);
   const xml = files.filter((f) => f.endsWith('.xml'));
-  const units: CheckUnitResult[] = gapUnits(gaps, { prefix: 'android:source', scope: 'android', stage: 'source', globs: 'platforms.android.source' });
+  const units: CheckUnitResult[] = [];
 
   const ids = suppressionIds(ctx.options);
   const suppressions = new Map<string, Finding[]>();
@@ -926,6 +928,18 @@ export async function runAndroidSource(ctx: AdapterContext<AndroidOptions>, deps
   if (paths.length > 0) {
     units.push(errorUnit('android:source:paths', `a tool reported locations that are not files of this repository, so their findings could not be placed:\n${paths.join('\n')}`));
   }
-  units.push(...(await copyUnits(ctx)));
-  return units;
+  const copy = await copyUnits(ctx);
+  return [...unreadUnits(gaps, copy.gaps), ...units, ...copy.units];
+}
+
+// One unit per folder or name in this stage: where the source and the copy walk both met it, the source unit, which names
+// both config keys.
+function unreadUnits(source: readonly RepoGap[], copy: readonly RepoGap[]): CheckUnitResult[] {
+  const met = (gaps: readonly RepoGap[]) => (g: RepoGap) => gaps.some((o) => o.path === g.path);
+  const place = { scope: 'android', stage: 'source' } as const;
+  const [ownKey, copyKey] = ['platforms.android.source', 'platforms.android.translations'];
+  return [
+    ...source.flatMap((g) => gapUnits([g], { ...place, prefix: 'android:source', globs: met(copy)(g) ? `${ownKey} and ${copyKey}` : ownKey })),
+    ...gapUnits(copy.filter((g) => !met(source)(g)), { ...place, prefix: 'android:source:copy', globs: copyKey }),
+  ];
 }

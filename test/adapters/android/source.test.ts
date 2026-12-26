@@ -1139,6 +1139,26 @@ describe('runAndroidSource: copy tells in string resources', () => {
     }
   });
 
+  // review 2 of #255, finding 5: the source and the copy walk meet the same folder in one stage
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('a folder both the source and the translation globs reach is said once, with both keys', async () => {
+    strings();
+    write('app/i18n/values-fr/strings.xml', '<resources/>');
+    const cfg = copyCfg();
+    cfg.platforms.android!.source = [`${RES}/**/*.xml`];
+    cfg.platforms.android!.translations = [`${RES}/values*/*.xml`, 'app/i18n/values*/*.xml'];
+    const dirs = [`${RES}/values-fr`, 'app/i18n/values-fr'];
+    for (const d of dirs) chmodSync(path.join(root, d), 0o000);
+    try {
+      const units = (await runAndroidSource(ctx({ cfg }), deps(fake().run))).filter((u) => u.unit.includes(':unread:'));
+      expect(units.map((u) => [u.unit, / or narrow (.*), then/.exec(u.detail!)?.[1]])).toEqual([
+        [`android:source:unread:${dirs[0]}`, 'platforms.android.source and platforms.android.translations'],
+        [`android:source:copy:unread:${dirs[1]}`, 'platforms.android.translations'],
+      ]);
+    } finally {
+      for (const d of dirs) chmodSync(path.join(root, d), 0o755);
+    }
+  });
+
   // review 1 of #255, finding 7: nothing in a pseudo-locale folder is read, so nothing in it can be missed
   it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('a pseudo-locale folder gives no gap, for a name in it or when it cannot be listed', async () => {
     strings();
