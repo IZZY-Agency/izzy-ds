@@ -38,7 +38,8 @@ const STRIDE = process.env.IZZY_KILL_SWEEP === '1' ? 1 : 9;
 const limit = (points: number, msPerPoint = 2_000) => Math.max(30 * 60_000, Math.ceil(points / STRIDE) * msPerPoint);
 // A remove's point (a whole wire, then the remove) took 1.46 to 1.79 s alone (1458 to 1790 s for 1001 points, 2026-12-05):
 // twice that, so a loaded machine doesn't time it out. By 2026-12-15 the remove had 1249 points, and a loaded machine took
-// about 58 min for them, 2 min short of the limit 1001 points gave.
+// about 58 min for them, 2 min short of the limit 1001 points gave. 1259 points on 2026-12-26 (issue #234: its begin stages
+// the journal too), at 1.25 to 1.41 s each.
 const REMOVE_MS_PER_POINT = 3_600;
 const STEPS: ApplyStep[] = [
   { kind: 'create', path: 'docs/new/a.md', contents: 'a\n', owner: 'project' },
@@ -197,7 +198,7 @@ const sameState = (s: Scenario, tree: Record<string, string>) =>
   );
 
 // The expected points at STRIDE 1 (the self-check asserts the exact count): they only size each test's limit.
-const POINTS = { clean: 533, failing: 600, rollback: 140, kept: 260, adopt: 200, runStep: 300, remove: 1249 };
+const POINTS = { clean: 533, failing: 600, rollback: 140, kept: 260, adopt: 200, runStep: 300, remove: 1259 };
 
 describe.skipIf(process.platform === 'win32')('the kill sweep', () => {
   for (const recover of ['rollback', 'apply'] as const) {
