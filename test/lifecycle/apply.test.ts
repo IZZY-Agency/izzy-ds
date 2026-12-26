@@ -441,7 +441,13 @@ describe('applyPlan', () => {
     const journal = await loadJournal(root);
     const other = 'sha256:' + 'e'.repeat(64); // test input: an id this machine never started
     await saveJournal(root, { ...journal, pending: { ...journal.pending!, id: other, backups: {} } });
-    await expect(rollbackPending(root, env)).rejects.toMatchObject({ code: 'pending' });
+    const theirs = await readFile(path.join(root, '.izzy-ds/journal.json'), 'utf8');
+    // issue #234: this user's own is finished from its record; that journal is left as it is, and then refused as before
+    await expect(applyPlan(root, opts(first))).rejects.toMatchObject({ code: 'pending', message: expect.stringContaining(`the apply ${first.digest} stopped before it finished`) });
+    await expect(rollbackPending(root, env)).rejects.toMatchObject({ name: 'ApplyError', message: expect.stringContaining('.izzy-ds/journal.json: it changed since the apply began') });
+    expect(await readFile(path.join(root, '.izzy-ds/journal.json'), 'utf8')).toBe(theirs);
+    await expect(rollbackPending(root, env)).rejects.toMatchObject({ code: 'pending', message: expect.stringContaining(other) });
+    expect(await readFile(path.join(root, '.izzy-ds/journal.json'), 'utf8')).toBe(theirs);
   });
 
   // Round 12, row 2: a resume from a copy that isn't what izzy-ds staged still refuses; a rollback after the stop never

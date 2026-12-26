@@ -73,7 +73,10 @@ async function forgedComplete(): Promise<Plan> {
 describe('a journal that lists an interrupted plan as applied (A2-5)', () => {
   it('--rollback restores from the copies instead of sweeping them', async () => {
     const plan = await forgedComplete();
-    await rollbackPending(root, env);
+    // issue #234: that journal isn't the apply's, so it is kept, and named
+    const forged = await readFile(path.join(root, '.izzy-ds/journal.json'), 'utf8');
+    await expect(rollbackPending(root, env)).rejects.toThrow("the rollback finished, but izzy-ds kept what it couldn't safely undo: .izzy-ds/journal.json: it changed since the apply began");
+    expect(await readFile(path.join(root, '.izzy-ds/journal.json'), 'utf8')).toBe(forged);
     expect(await readFile(path.join(root, 'docs/a.md'), 'utf8')).toBe('a\n');
     expect(await readFile(path.join(root, 'docs/b.md'), 'utf8')).toBe('b\n');
     void plan;

@@ -155,10 +155,9 @@ describe.skipIf(!posix)("row 2 (E1/V3a): this user's record of another transacti
     writeFileSync(file, readFileSync(file, 'utf8').split(plan.digest).join(other), { mode: 0o600 });
     const t = await follow();
     finished(t, 2);
-    expect(last(t)).toBe(
-      `izzy-ds apply: the rollback finished, but izzy-ds kept what it couldn't safely undo: ${stagingDir(other)}: this user's izzy-ds recorded another apply here ` +
-        `(${other}), which the journal doesn't name, so izzy-ds took over the journal's (${plan.digest}) and this folder isn't here; izzy-ds left it as it is.`,
-    );
+    // issue #234: this user's own is finished first (here a record with no staging folder: nothing to do), so nothing is
+    // displaced; then the journal's is taken over
+    expect(last(t)).toBe('izzy-ds apply --rollback: restored 2 files');
     expect([read('docs/x.md'), read('docs/new/a.md')]).toEqual(['x\n', null]);
     await nothingPending();
   });

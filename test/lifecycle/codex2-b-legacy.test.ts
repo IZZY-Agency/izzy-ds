@@ -8,7 +8,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { sha256 } from '../../src/core/safe-fs.js';
 import { kitVersion } from '../../src/lifecycle/package.js';
-import { applyPlan, applyStepAt, beginTransaction, rollbackPending } from '../../src/lifecycle/plan/apply.js';
+import { type ApplyError, applyPlan, applyStepAt, beginTransaction, rollbackPending } from '../../src/lifecycle/plan/apply.js';
 import { loadJournal, saveJournal } from '../../src/lifecycle/plan/journal.js';
 import { JOURNAL_PATH, stagingDir } from '../../src/lifecycle/plan/paths.js';
 import type { ApplyStep, Plan } from '../../src/lifecycle/plan/types.js';
@@ -102,7 +102,10 @@ describe.skipIf(process.platform === 'win32')('R2-8: an older record whose apply
 
   it("this build's record with no completion is rolled back on its own (A2-5 holds)", async () => {
     await finishedBeforeCleanUp(false);
-    expect((await rollbackPending(f.root, f.env)).sort()).toEqual(['docs/a.md', 'docs/b.md']);
+    // issue #234: the journal that lists it isn't one the apply left, so it is kept, and named
+    const err = await rollbackPending(f.root, f.env).catch((e: unknown) => e as ApplyError);
+    expect(err).toMatchObject({ name: 'ApplyError', message: expect.stringContaining("the rollback finished, but izzy-ds kept what it couldn't safely undo: .izzy-ds/journal.json: it changed since the apply began") });
+    expect((err as ApplyError).restored.toSorted()).toEqual(['docs/a.md', 'docs/b.md']);
     expect([read('docs/a.md'), read('docs/b.md')]).toEqual(['a\n', 'b\n']);
   });
 });

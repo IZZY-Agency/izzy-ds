@@ -1,0 +1,695 @@
+// Issue #234: a journal that something else changed (a merge, a checkout) while an apply runs, or while one is stopped, is
+// never overwritten: the apply ends and says so, and `apply --rollback` finishes from this user's record, keeps the journal
+// and names it. What the transaction counts as its own is the journal it read, and each one it wrote.
+// Repos, kit texts and journal entries are test inputs.
+import { existsSync, promises, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { sha256 } from '../../src/core/safe-fs.js';
+import { ApplyError, adoptPending, applyPlan, assertMayPlan, finishStoppedRemove, rollbackPending, tempNameFor } from '../../src/lifecycle/plan/apply.js';
+import { JOURNAL_PATH, loadJournal } from '../../src/lifecycle/plan/journal.js';
+import { MANIFEST_PATH, saveManifest } from '../../src/lifecycle/plan/manifest.js';
+import { backupPath } from '../../src/lifecycle/plan/paths.js';
+import type { ApplyStep, Plan } from '../../src/lifecycle/plan/types.js';
+import { pendingRecordPath, shellWord } from '../../src/lifecycle/user-dir.js';
+import { limit } from '../helpers/limits.js';
+import { writeRepoFile } from '../support/repo.js';
+import { TODAY, applyOpts, draft, dropFixture, fakeRunner, makeFixture, planned, releaseStops, selfReadsAsDead, stopAt, type Fixture } from './helpers/apply-fixture.js';
+import { cliAt } from './helpers/printed.js';
+
+const KIT = '.agents/skills/izzy-ds/SKILL.md';
+const OTHER = '.agents/skills/izzy-ds/playbooks/other.md'; // no step of any plan here touches it
+const SOURCE = 'templates/x.md';
+const SLOW = limit(60_000); // up to three applies a test: 5 s is short on a loaded machine
+
+let f: Fixture;
+let undo = () => {};
+beforeEach(async () => {
+  f = await makeFixture();
+  undo = selfReadsAsDead(); // a stopped run's lock reads as a killed run's
+});
+afterEach(async () => {
+  undo();
+  await releaseStops();
+  await dropFixture(f);
+});
+
+const at = (rel: string) => path.join(f.root, ...rel.split('/'));
+const text = (rel: string) => (existsSync(at(rel)) ? readFileSync(at(rel), 'utf8') : null);
+const caught = (p: Promise<unknown>): Promise<unknown> => p.then((r) => r, (e: unknown) => e);
+const install: ApplyStep = { kind: 'run', command: ['npm', 'install'], description: 'install' };
+const create: ApplyStep = { kind: 'create', path: KIT, contents: 'new\n', owner: 'kit', source: SOURCE };
+
+/** What a merge does: one more entry in the manifest, written whatever lock is held. */
+function mergeManifest(): void {
+  const now = JSON.parse(text(MANIFEST_PATH)!) as { files: object };
+  writeFileSync(at(MANIFEST_PATH), `${JSON.stringify({ ...now, files: { ...now.files, [OTHER]: { digest: sha256('merged\n'), source: null } } }, null, 2)}\n`);
+}
+async function make(...steps: ApplyStep[]): Promise<Plan> {
+  await writeRepoFile(f.root, KIT, 'old\n');
+  await saveManifest(f.root, { version: 1, kit: '0.0.0', files: { [KIT]: { digest: sha256('old\n'), source: null } }, blocks: {} });
+  return planned(f, draft('update', steps, { packageManager: 'npm' }));
+}
+
+const message = (e: unknown) => (e instanceof Error ? e.message : `finished ${JSON.stringify(e)}`);
+const scope = () => [f.root, realpathSync.native(f.root), f.home, realpathSync.native(f.home)];
+type Op = (op: string, args: readonly string[]) => boolean;
+/** The open of the temp file that the journal is written through: after it was read, before the comparison. */
+const writesJournal = (plan: Plan): Op => (op, a) => op === 'open' && (a[0] ?? '').endsWith(tempNameFor(plan.digest, 'file', JOURNAL_PATH));
+const rollback = () => rollbackPending(f.root, f.env);
+
+type Json = { version: 1; entries: { id: string }[]; pending: ({ id: string } & Record<string, unknown>) | null };
+const now = (): Json => JSON.parse(text(JOURNAL_PATH) ?? '{"version":1,"entries":[],"pending":null}') as Json;
+/** The entry a checkout brings: a teammate's plan, applied and committed. */
+const entry = (id = THEIRS) => ({ id, command: 'update', phase: 'update', appliedAt: TODAY, kitVersion: '0.0.0', edits: [], runs: [], created: [], deleted: [], left: {} });
+/** What a checkout does to the journal: the team's, with no pending apply in it. Its layout isn't izzy-ds's, so its bytes tell. */
+function checkOut(j: Partial<Json> = {}): string {
+  const bytes = JSON.stringify({ version: 1, entries: [entry()], pending: null, ...j }, null, 1);
+  writeFileSync(at(JOURNAL_PATH), bytes);
+  return bytes;
+}
+/** The same where the working copy's pending apply survived (a stash and a pop around a pull). */
+const mergeIn = (id = THEIRS) => checkOut({ entries: [...now().entries, entry(id)], pending: now().pending });
+
+/** Runs `run`, and `act` once, right before the n-th disk call `when` names. */
+async function acting(run: () => Promise<unknown>, when: Op, act: () => void, n = 1): Promise<unknown> {
+  let seen = 0;
+  let result: unknown;
+  await stopAt(scope(), null, async () => (result = await caught(run())), (op, a) => {
+    if (when(op, a) && ++seen === n) act();
+    return false;
+  });
+  expect(seen).toBeGreaterThanOrEqual(n);
+  return result;
+}
+/** This repo's per-user record, if one is left. */
+function recordLeft(): Record<string, unknown> | undefined {
+  const file = pendingRecordPath(f.env);
+  return existsSync(file) ? Object.values((JSON.parse(readFileSync(file, 'utf8')) as { transactions: Record<string, Record<string, unknown>> }).transactions)[0] : undefined;
+}
+/** Nothing of a transaction is left: no record of this repo's, no lock, no temp file, no staging folder. */
+function nothingLeft(point = ''): void {
+  expect(recordLeft(), point).toBeUndefined();
+  const names = [f.home, at('.izzy-ds')].flatMap((d) => (existsSync(d) ? readdirSync(d, { recursive: true, encoding: 'utf8' }) : []));
+  expect(names.filter((n) => n.includes('.lock') || path.basename(n).startsWith('.izzy-tmp-') || n.startsWith(`staging${path.sep}`)), point).toEqual([]);
+}
+
+const BY = 'by something else (a merge or a checkout, for example)';
+const KEPT = `${JOURNAL_PATH}: it changed since the apply began, ${BY}; izzy-ds kept it, and took out only this apply's own pending mark, if it was there`;
+const FINISHED = "the rollback finished, but izzy-ds kept what it couldn't safely undo: ";
+const stays = () =>
+  `rolling back finished, but ${JOURNAL_PATH} changed while izzy-ds was applying the plan, ${BY}, so izzy-ds overwrote nothing in it; ` +
+  `run ${cliAt(f.root)} apply --rollback, which keeps it and ends the apply, then plan again`;
+/** The apply's refusal: `why`, its own files rolled back, the journal `there` left, and the transaction still pending. */
+async function staysPending(plan: Plan, err: unknown, there: string | null, point = ''): Promise<void> {
+  expect(err, point).toBeInstanceOf(ApplyError);
+  expect(message(err), point).toContain(stays());
+  expect(text(JOURNAL_PATH), point).toBe(there);
+  expect(text(KIT), point).toBe('old\n');
+  expect(recordLeft(), point).toMatchObject({ id: plan.digest });
+  await expect(assertMayPlan(f.root, f.env), point).rejects.toMatchObject({ code: 'pending' });
+}
+/** One --rollback finishes, keeps the journal as `kept`, and names it. */
+async function keepsAndNames(kept: string | null, run: () => Promise<unknown> = rollback, point = ''): Promise<string> {
+  const said = message(await caught(run()));
+  expect(said, point).toBe(`${FINISHED}${KEPT}.`);
+  expect(text(JOURNAL_PATH), point).toBe(kept);
+  expect(text(KIT), point).toBe('old\n');
+  nothingLeft(point);
+  return said;
+}
+
+const THEIRS = `sha256:${'a'.repeat(64)}`; // the id of the entry a checkout brings
+describe('a journal checked out while an update runs', { timeout: SLOW }, () => {
+  it.each(['the command fails', 'the command succeeds'])('%s: the entry the checkout brought is still there', async (name) => {
+    // a first applied plan gives a real journal entry; the "branch" is the same journal with that entry twice, under another id
+    expect(await applyPlan(f.root, applyOpts(f, await make(create)))).toMatchObject({ status: 'applied' });
+    const plan = await planned(f, draft('update', [{ ...create, contents: 'newer\n' }, install], { packageManager: 'npm' }));
+    const { runner } = fakeRunner(() => {
+      const j = JSON.parse(text(JOURNAL_PATH)!) as { entries: object[]; pending: unknown };
+      writeFileSync(at(JOURNAL_PATH), JSON.stringify({ ...j, entries: [...j.entries, { ...j.entries[0], id: THEIRS }], pending: null }, null, 2));
+      mergeManifest();
+      return name === 'the command fails' ? 1 : 0;
+    });
+    await caught(applyPlan(f.root, applyOpts(f, plan, { runner })));
+    expect((await loadJournal(f.root)).entries.map((e) => e.id)).toContain(THEIRS);
+  });
+});
+
+describe('a journal changed while an apply runs', { timeout: SLOW }, () => {
+  it.each(['the command fails', 'the command succeeds'])('checked out during a command, %s: the apply ends pending, and --rollback keeps it and names it', async (name) => {
+    const plan = await make(create, install);
+    let theirs = '';
+    const { runner } = fakeRunner(() => ((theirs = checkOut()), name === 'the command fails' ? 1 : 0));
+    const err = await caught(applyPlan(f.root, applyOpts(f, plan, { runner })));
+    expect(message(err)).toBe(
+      name === 'the command fails'
+        ? `step 2 failed: npm install exited with code 1; ${stays()}`
+        : `recording the applied plan failed: ${JOURNAL_PATH} changed since izzy-ds last read or wrote it; ${stays()}`,
+    );
+    await staysPending(plan, err, theirs);
+    expect(await caught(applyPlan(f.root, applyOpts(f, plan)))).toMatchObject({ code: 'pending', message: expect.stringContaining(`the rollback of the apply ${plan.digest} stopped before it finished`) });
+    await keepsAndNames(theirs);
+    await assertMayPlan(f.root, f.env);
+  });
+
+  it('checked out while the begin saves its own: nothing is begun, and the plan can be applied again', async () => {
+    const plan = await make(create);
+    let theirs = '';
+    const err = await acting(() => applyPlan(f.root, applyOpts(f, plan)), writesJournal(plan), () => void (theirs = checkOut()));
+    expect(message(err)).toBe(
+      `starting the apply failed: ${JOURNAL_PATH} changed since izzy-ds last read or wrote it; nothing in the repo was changed and nothing is pending: fix what made it fail, then apply the plan again`,
+    );
+    expect([text(JOURNAL_PATH), text(KIT)]).toEqual([theirs, 'old\n']);
+    nothingLeft();
+    expect(await applyPlan(f.root, applyOpts(f, plan))).toMatchObject({ status: 'applied' });
+    expect(now().entries.map((e) => e.id)).toEqual([THEIRS, plan.digest]);
+  });
+
+  it("right after the begin saved its own: what the apply holds is the journal it saved, not one read again", async () => {
+    const plan = await make(create);
+    let theirs = '';
+    // the first disk call after the journal's rename that writes: the lock's record, which stops naming the begin
+    const err = await acting(() => applyPlan(f.root, applyOpts(f, plan)), (op, a) => op === 'rename' && now().pending !== null && path.basename(a.at(-1)!) === 'owner.json', () => void (theirs = checkOut()));
+    await staysPending(plan, err, theirs);
+    await keepsAndNames(theirs);
+  });
+
+  it("while the commit's own is written: the plan is not journaled as applied", async () => {
+    const plan = await make(create);
+    let theirs = '';
+    const err = await acting(() => applyPlan(f.root, applyOpts(f, plan)), writesJournal(plan), () => void (theirs = checkOut()), 2);
+    await staysPending(plan, err, theirs);
+    await keepsAndNames(theirs);
+  });
+
+  it.each([
+    ['the mark that it is rolling back', 2],
+    ["the end of its `pending`", 3],
+  ] as const)('while a failed apply writes %s: the same', async (_, n) => {
+    await writeRepoFile(f.root, JOURNAL_PATH, JSON.stringify({ version: 1, entries: [entry(OWN)], pending: null })); // so the end is a write, not a delete
+    const plan = await make(create, install);
+    let theirs = '';
+    const { runner } = fakeRunner(() => 1);
+    const err = await acting(() => applyPlan(f.root, applyOpts(f, plan, { runner })), writesJournal(plan), () => void (theirs = checkOut()), n);
+    await staysPending(plan, err, theirs);
+    await keepsAndNames(theirs);
+  });
+
+  it('right before a failed apply deletes the journal it had created: it is kept', async () => {
+    const plan = await make(create, install);
+    let theirs = '';
+    const { runner } = fakeRunner(() => 1);
+    const err = await looks(() => void (theirs = checkOut()), () => applyPlan(f.root, applyOpts(f, plan, { runner })));
+    await staysPending(plan, err, theirs);
+    await keepsAndNames(theirs);
+  });
+
+  it('one that still names the apply, with an entry more: a plain apply finishes the rollback and never resumes, and the entry stays', async () => {
+    const plan = await make(create, install);
+    let theirs = '';
+    const { runner } = fakeRunner(() => ((theirs = mergeIn()), 1));
+    await staysPending(plan, await caught(applyPlan(f.root, applyOpts(f, plan, { runner }))), theirs);
+    expect(now().pending).toMatchObject({ id: plan.digest });
+    expect(now().pending).not.toHaveProperty('rollingBack');
+    const again = fakeRunner(() => 0);
+    const err = await caught(applyPlan(f.root, applyOpts(f, plan, { runner: again.runner })));
+    expect(message(err)).toContain('its rollback was interrupted; izzy-ds finished the rollback (nothing needed restoring). Nothing was applied');
+    expect(message(err)).toContain(KEPT);
+    expect(again.calls).toEqual([]);
+    expect(now()).toEqual({ version: 1, entries: [entry()], pending: null });
+    expect(text(KIT)).toBe('old\n');
+    nothingLeft();
+  });
+
+  it('a file left too: the message names both, and --rollback finishes', async () => {
+    const plan = await make(create, install);
+    let theirs = '';
+    const { runner } = fakeRunner(() => {
+      theirs = checkOut();
+      rmSync(at(KIT));
+      symlinkSync('elsewhere', at(KIT)); // the path itself is a link now: nothing is put back through it
+      return 1;
+    });
+    const said = message(await caught(applyPlan(f.root, applyOpts(f, plan, { runner }))));
+    expect(said).toContain('the rollback is not finished');
+    expect(said).toContain(`${KIT}: `);
+    expect(said).toContain(`${JOURNAL_PATH}: it changed while izzy-ds was applying the plan, ${BY}; izzy-ds left it as it is; run ${cliAt(f.root)} apply --rollback`);
+    expect(text(JOURNAL_PATH)).toBe(theirs);
+    const after = message(await caught(rollback()));
+    expect(after).toContain(KEPT);
+    expect(text(JOURNAL_PATH)).toBe(theirs);
+    expect(recordLeft()).toBeUndefined();
+  });
+
+  it('gone (a branch without one): none is made again, and it is named as gone', async () => {
+    await writeRepoFile(f.root, JOURNAL_PATH, JSON.stringify({ version: 1, entries: [entry(OWN)], pending: null }));
+    const plan = await make(create, install);
+    const { runner } = fakeRunner(() => (rmSync(at(JOURNAL_PATH)), 1));
+    await staysPending(plan, await caught(applyPlan(f.root, applyOpts(f, plan, { runner }))), null);
+    const said = message(await caught(rollback()));
+    // the stopped apply had recorded it as changed; a rollback that decides it itself says it is gone (below)
+    expect(said).toBe(`${FINISHED}${KEPT}.`);
+    expect(text(JOURNAL_PATH)).toBeNull();
+    nothingLeft();
+  });
+
+  it('left with merge-conflict markers: not overwritten; --rollback says what to do, and finishes once it is resolved', async () => {
+    const plan = await make(create, install);
+    const torn = '<<<<<<< ours\n{}\n=======\n{}\n>>>>>>> theirs\n';
+    const { runner } = fakeRunner(() => (writeFileSync(at(JOURNAL_PATH), torn), 0));
+    const err = await caught(applyPlan(f.root, applyOpts(f, plan, { runner })));
+    expect(message(err)).toContain(stays());
+    expect(text(JOURNAL_PATH)).toBe(torn);
+    expect(message(await caught(rollback()))).toContain('holds git merge-conflict markers');
+    expect(text(JOURNAL_PATH)).toBe(torn);
+    await keepsAndNames(checkOut());
+  });
+
+  it.skipIf(process.platform === 'win32').each(['during a command', "while the commit's own is written"])("a link put in the journal's place %s, to a file with the same bytes: the link stays, the files are rolled back", async (when) => {
+    const plan = await make(create, install);
+    const link = () => {
+      writeFileSync(at('.izzy-ds/same.json'), text(JOURNAL_PATH)!);
+      rmSync(at(JOURNAL_PATH));
+      symlinkSync('same.json', at(JOURNAL_PATH));
+    };
+    const { runner } = fakeRunner(() => (when === 'during a command' && link(), 0));
+    const run = () => applyPlan(f.root, applyOpts(f, plan, { runner }));
+    const err = when === 'during a command' ? await caught(run()) : await acting(run, writesJournal(plan), link, 2);
+    expect(message(err)).toContain(stays());
+    expect(readdirSync(at('.izzy-ds'), { withFileTypes: true }).find((d) => d.name === 'journal.json')?.isSymbolicLink()).toBe(true);
+    expect(JSON.parse(text('.izzy-ds/same.json')!)).toMatchObject({ pending: { id: plan.digest } });
+    expect(text(KIT)).toBe('old\n');
+    // --rollback never reads state through a link; with it gone, it finishes
+    expect(await caught(rollback())).toMatchObject({ name: 'PlanError' });
+    rmSync(at(JOURNAL_PATH));
+    expect(message(await caught(rollback()))).toBe(`${FINISHED}${KEPT}.`);
+    nothingLeft();
+  });
+
+  it('nothing changed: a journal save that fails after its rename is still taken back by the rollback', async () => {
+    await writeRepoFile(f.root, JOURNAL_PATH, JSON.stringify({ version: 1, entries: [entry(OWN)], pending: null }));
+    const plan = await make(create);
+    const real = promises.rename;
+    let failed = false;
+    Object.assign(promises, {
+      rename: async (from: string, to: string) => {
+        await real(from, to);
+        if (failed || !to.endsWith(path.join('.izzy-ds', 'journal.json')) || now().entries.length !== 2) return;
+        failed = true;
+        throw Object.assign(new Error('EIO: i/o error, rename'), { code: 'EIO' });
+      },
+    });
+    syncBuiltinESMExports();
+    try {
+      expect(message(await caught(applyPlan(f.root, applyOpts(f, plan))))).toContain('the plan was rolled back (restored');
+    } finally {
+      Object.assign(promises, { rename: real });
+      syncBuiltinESMExports();
+    }
+    expect(failed).toBe(true);
+    expect(now()).toEqual({ version: 1, entries: [entry(OWN)], pending: null });
+    nothingLeft();
+  });
+});
+
+const OWN = `sha256:${'b'.repeat(64)}`; // an entry that was there before the apply
+/** `act` right before the last look (lstat) at the journal's path before its delete (the manifest's: before its own check starts): `run` counts the looks, then, after `again`, runs again. */
+async function looks(act: () => void, run: () => Promise<unknown>, name = 'journal.json', again: () => Promise<unknown> = async () => undefined): Promise<unknown> {
+  const real = { lstat: promises.lstat, unlink: promises.unlink };
+  const isIt = (p: unknown) => typeof p === 'string' && p.endsWith(path.join('.izzy-ds', name)) && !p.includes('staging');
+  const count = async (go: () => Promise<unknown>, at: number | null) => {
+    let n = 0;
+    let last = 0;
+    Object.assign(promises, {
+      lstat: async (...a: Parameters<typeof real.lstat>) => {
+        if (isIt(a[0]) && ++n === at) act();
+        return real.lstat(...a);
+      },
+      unlink: async (p: string) => {
+        if (isIt(p)) last = n;
+        return real.unlink(p);
+      },
+    });
+    syncBuiltinESMExports();
+    try {
+      return { result: await caught(go()), last };
+    } finally {
+      Object.assign(promises, real);
+      syncBuiltinESMExports();
+    }
+  };
+  const { last } = await count(run, null);
+  expect(last).toBeGreaterThan(0);
+  await again();
+  return (await count(run, name === 'journal.json' ? last : last - 1)).result;
+}
+
+/** An apply killed right before its commit writes the journal: the files and the manifest are the apply's. */
+async function killed(plan: Plan): Promise<void> {
+  expect((await stopAt(scope(), { n: 2, after: false }, () => applyPlan(f.root, applyOpts(f, plan)), writesJournal(plan))).stopped).toBe(true);
+  expect(text(KIT)).toBe('new\n');
+}
+describe('a journal changed while an apply is stopped', { timeout: SLOW }, () => {
+  it.each([true, false])('it no longer names the apply (there was one when it began: %s): kept byte for byte, and named', async (was) => {
+    if (was) await writeRepoFile(f.root, JOURNAL_PATH, JSON.stringify({ version: 1, entries: [entry(OWN)], pending: null }));
+    const plan = await make(create);
+    await killed(plan);
+    const theirs = checkOut();
+    expect(await caught(applyPlan(f.root, applyOpts(f, plan)))).toMatchObject({ code: 'pending', message: expect.stringContaining(`the apply ${plan.digest} stopped before it finished`) });
+    expect(text(JOURNAL_PATH)).toBe(theirs);
+    await keepsAndNames(theirs);
+  });
+
+  it('gone: none is made again, and it is named as gone', async () => {
+    await writeRepoFile(f.root, JOURNAL_PATH, JSON.stringify({ version: 1, entries: [entry(OWN)], pending: null }));
+    await killed(await make(create));
+    rmSync(at(JOURNAL_PATH));
+    expect(message(await caught(rollback()))).toBe(`${FINISHED}${JOURNAL_PATH}: it is gone since the apply began, removed ${BY}; izzy-ds made no new one.`);
+    expect([text(JOURNAL_PATH), text(KIT)]).toEqual([null, 'old\n']);
+    nothingLeft();
+  });
+
+  it('checked out as it was when the apply began: a clean rollback, and its bytes stay', async () => {
+    const was = JSON.stringify({ version: 1, entries: [entry(OWN)], pending: null });
+    await writeRepoFile(f.root, JOURNAL_PATH, was);
+    await killed(await make(create));
+    writeFileSync(at(JOURNAL_PATH), was);
+    expect(await rollback()).toContain(KIT);
+    expect(text(JOURNAL_PATH)).toBe(was);
+    nothingLeft();
+  });
+
+  it('it still names the apply and has an entry more: only `pending` goes on a rollback, and a resume adds its own entry', async () => {
+    const plan = await make(create);
+    await killed(plan);
+    mergeIn();
+    expect(await rollback()).toContain(KIT);
+    expect(now()).toEqual({ version: 1, entries: [entry()], pending: null });
+    nothingLeft();
+
+    await dropFixture(f);
+    f = await makeFixture();
+    const other = await make(create);
+    await killed(other);
+    mergeIn();
+    expect(await applyPlan(f.root, applyOpts(f, other))).toMatchObject({ status: 'applied' });
+    expect(now().entries.map((e) => e.id)).toEqual([THEIRS, other.digest]);
+    expect(now().pending).toBeNull();
+    nothingLeft();
+  });
+
+  it("it names someone else's apply as pending: this user's own is finished, that journal kept byte for byte, and what is still pending is said", async () => {
+    const plan = await make(create);
+    await killed(plan);
+    const foreign = { ...now().pending!, id: OWN, backups: {}, stateDir: '/nowhere/izzy-ds' };
+    const theirs = checkOut({ pending: foreign });
+    for (const run of [() => applyPlan(f.root, applyOpts(f, plan)), () => assertMayPlan(f.root, f.env)]) {
+      expect(await caught(run())).toMatchObject({ code: 'pending', message: expect.stringContaining(`the apply ${plan.digest} stopped before it finished; run ${cliAt(f.root)} apply --rollback`) });
+    }
+    const notes: string[] = [];
+    await keepsAndNames(theirs, () => rollbackPending(f.root, f.env, { note: (n) => void notes.push(n) }));
+    expect(notes.join('\n')).toContain(OWN);
+    // then it is that apply's own refusal, as before
+    expect(await caught(rollback())).toMatchObject({ code: 'pending', message: expect.stringContaining(OWN) });
+    expect(text(JOURNAL_PATH)).toBe(theirs);
+  });
+});
+
+describe('a journal changed while a rollback runs', { timeout: SLOW }, () => {
+  const UNSETTLED = (id: string) =>
+    `${FINISHED}${JOURNAL_PATH}: it changed again and again while izzy-ds was rolling the apply back, or can't be read, so izzy-ds left it as it is; ` +
+    `if it still names the apply ${id} as pending, run ${cliAt(f.root)} apply --rollback --adopt.`;
+  const start = async () => {
+    await writeRepoFile(f.root, JOURNAL_PATH, JSON.stringify({ version: 1, entries: [entry(OWN)], pending: null }));
+    const plan = await make(create);
+    await killed(plan);
+    return plan;
+  };
+  it.each([
+    ['its mark', 1],
+    ['the end of `pending`', 2],
+  ] as const)('while %s is written: read and decided again, so the one run finishes', async (_, n) => {
+    const plan = await start();
+    let theirs = '';
+    expect(message(await acting(rollback, writesJournal(plan), () => void (theirs = checkOut()), n))).toBe(`${FINISHED}${KEPT}.`);
+    expect([text(JOURNAL_PATH), text(KIT)]).toEqual([theirs, 'old\n']);
+    nothingLeft();
+
+    await dropFixture(f);
+    f = await makeFixture();
+    const again = await start();
+    const said = message(await acting(rollback, writesJournal(again), () => void mergeIn(), n)); // still naming the apply
+    expect(said).toBe(`${FINISHED}${KEPT}.`);
+    expect(now()).toEqual({ version: 1, entries: [entry(OWN), entry()], pending: null });
+    nothingLeft();
+  });
+
+  it('nothing changed, killed right after it ended `pending`: the next one finishes, and names no journal', async () => {
+    const plan = await start();
+    const ended: Op = (op, a) => op === 'rename' && a.at(-1)!.endsWith(path.join('.izzy-ds', 'journal.json')) && now().pending?.rollingBack === true;
+    expect((await stopAt(scope(), { n: 1, after: true }, rollback, ended)).stopped).toBe(true);
+    expect(now()).toEqual({ version: 1, entries: [entry(OWN)], pending: null });
+    expect(recordLeft()).toMatchObject({ id: plan.digest, kept: [] });
+    expect(await rollback()).toEqual([]);
+    nothingLeft();
+  });
+
+  it('changed at every write it tries: the run still finishes, that journal kept and named, and --adopt ends what it names', async () => {
+    const plan = await start();
+    let writes = 0;
+    let last = '';
+    let result: unknown;
+    await stopAt(scope(), null, async () => (result = await caught(rollback())), (op, a) => {
+      if (writesJournal(plan)(op, a)) last = mergeIn(`sha256:${String(++writes).padStart(64, '0')}`);
+      return false;
+    });
+    expect(writes).toBe(10); // five tries for the mark, five for the end
+    expect(message(result)).toBe(UNSETTLED(plan.digest));
+    expect([text(JOURNAL_PATH), text(KIT)]).toEqual([last, 'old\n']);
+    expect(now().pending).toMatchObject({ id: plan.digest });
+    nothingLeft();
+    await caught(adoptPending(f.root, f.env));
+    expect(now().pending).toBeNull();
+    expect(now().entries).toHaveLength(11);
+  });
+
+  it('left unreadable by a merge meanwhile: the same', async () => {
+    const plan = await start();
+    const said = message(await acting(rollback, writesJournal(plan), () => writeFileSync(at(JOURNAL_PATH), '<<<<<<< ours\n'), 2));
+    expect(said).toBe(UNSETTLED(plan.digest));
+    expect([text(JOURNAL_PATH), text(KIT)]).toEqual(['<<<<<<< ours\n', 'old\n']);
+    nothingLeft();
+  });
+
+  it('while --adopt ends a pending apply it only lists: kept, and said after the list', async () => {
+    const plan = await start();
+    rmSync(pendingRecordPath(f.env)); // the record lost, and staging's copy of the steps with it
+    rmSync(at(backupPath(plan.digest, '.izzy-ds/transaction.json')));
+    let theirs = '';
+    const said = message(await acting(() => adoptPending(f.root, f.env), writesJournal(plan), () => void (theirs = checkOut())));
+    expect(said).toContain('izzy-ds keeps this folder, never deletes it, and no longer counts it as pending');
+    expect(said).toContain(`; ${KEPT}`);
+    expect(text(JOURNAL_PATH)).toBe(theirs);
+    expect(recordLeft()).toBeUndefined();
+  });
+});
+
+describe('a journal changed after a remove was applied', { timeout: SLOW }, () => {
+  const start = async () => {
+    await writeRepoFile(f.root, KIT, 'old\n');
+    await saveManifest(f.root, { version: 1, kit: '0.0.0', files: { [KIT]: { digest: sha256('old\n'), source: null } }, blocks: {} });
+    const plan = await planned(f, draft('remove', [{ kind: 'delete', path: KIT, digest: sha256('old\n'), description: 'retired' }]));
+    return { plan, run: () => applyPlan(f.root, applyOpts(f, plan, { consented: true })) };
+  };
+  const REFUSED = (id: string) =>
+    `the remove ${id} was applied, but ${JOURNAL_PATH} changed since, ${BY}, so izzy-ds left it as it is; ` +
+    `run ${cliAt(f.root)} apply --rollback, which keeps it, finishes the rest and says what is left to do`;
+  const ENDED = (id: string, left: string[]) => {
+    const root = realpathSync.native(f.root);
+    return (
+      `the remove ${id} was applied, but ${JOURNAL_PATH} changed since, ${BY}, so izzy-ds deleted neither ${JOURNAL_PATH} nor ${MANIFEST_PATH}, and finished the rest. ` +
+      `To finish the removal, delete ${left.map((rel) => shellWord(path.join(root, ...rel.split('/')))).join(' and ')} yourself; to keep izzy-ds set up, bring both back from git as they were before that entry: ` +
+      `git -C ${shellWord(root)} checkout HEAD -- ${JOURNAL_PATH} ${MANIFEST_PATH}`
+    );
+  };
+  // what the changed journal holds beside the remove's own entry
+  const WAYS = { 'an entry before it': (own: { id: string }[]) => [entry(), ...own], 'an entry after it': (own: { id: string }[]) => [...own, entry()] };
+  const stopped = async () => {
+    const r = await start();
+    const journaled: Op = (op, a) => op === 'rename' && a.at(-1)!.endsWith(path.join('.izzy-ds', 'journal.json')) && now().pending !== null;
+    expect((await stopAt(scope(), { n: 1, after: true }, r.run, journaled)).stopped).toBe(true);
+    expect(now().entries.map((e) => e.id)).toEqual([r.plan.digest]);
+    return r;
+  };
+
+  it.each(Object.keys(WAYS) as (keyof typeof WAYS)[])('stopped after its commit, then %s: apply refuses, --rollback finishes; neither state file is deleted or written', async (way) => {
+    const { plan, run } = await stopped();
+    const manifest = text(MANIFEST_PATH);
+    expect(manifest).not.toBeNull();
+    const theirs = checkOut({ entries: WAYS[way](now().entries) });
+    expect(message(await caught(run()))).toBe(REFUSED(plan.digest));
+    if (way === 'an entry before it') {
+      expect(message(await caught(finishStoppedRemove(f.root, { env: f.env })))).toBe(REFUSED(plan.digest));
+      expect(message(await caught(assertMayPlan(f.root, f.env)))).toBe(REFUSED(plan.digest));
+    }
+    expect([text(JOURNAL_PATH), text(MANIFEST_PATH)]).toEqual([theirs, manifest]);
+    expect(text(backupPath(plan.digest, KIT))).toBe('old\n');
+    expect(message(await caught(rollback()))).toBe(ENDED(plan.digest, [JOURNAL_PATH, MANIFEST_PATH]));
+    expect([text(JOURNAL_PATH), text(MANIFEST_PATH), text(KIT)]).toEqual([theirs, manifest, null]);
+    nothingLeft();
+  });
+
+  it('stopped after its commit, then a journal that never heard of the remove: the remove is undone, and that journal kept and named', async () => {
+    const { plan, run } = await stopped();
+    const theirs = checkOut();
+    expect(await caught(run())).toMatchObject({ code: 'pending', message: expect.stringContaining(`the apply ${plan.digest} stopped before it finished`) });
+    await keepsAndNames(theirs);
+    expect(JSON.parse(text(MANIFEST_PATH)!)).toMatchObject({ files: { [KIT]: { digest: sha256('old\n') } } });
+  });
+
+  it('stopped right before its commit, the copies deleted, the journal as before it: nothing says that the remove was applied', async () => {
+    await writeRepoFile(f.root, JOURNAL_PATH, JSON.stringify({ version: 1, entries: [entry(OWN)], pending: null }));
+    const was = text(JOURNAL_PATH)!;
+    const { plan, run } = await start();
+    expect((await stopAt(scope(), { n: 2, after: false }, run, writesJournal(plan))).stopped).toBe(true);
+    expect(recordLeft()).toHaveProperty('removing');
+    rmSync(at('.izzy-ds/staging'), { recursive: true });
+    writeFileSync(at(JOURNAL_PATH), was);
+    expect(await rollback()).toEqual([]);
+    expect(text(JOURNAL_PATH)).toBe(was);
+    nothingLeft();
+  });
+
+  it("changed right before the manifest's delete is checked: neither is deleted, and the copies are there", async () => {
+    const { plan, run } = await start();
+    let theirs = '';
+    let kept: string | null = null;
+    const err = await looks(() => {
+      theirs = checkOut({ entries: [entry(), ...now().entries] });
+      kept = text(MANIFEST_PATH);
+    }, run, 'manifest.json', async () => {
+      await dropFixture(f);
+      f = await makeFixture();
+      await start();
+    });
+    expect(message(err)).toBe(REFUSED(plan.digest));
+    expect(kept).not.toBeNull();
+    expect([text(JOURNAL_PATH), text(MANIFEST_PATH)]).toEqual([theirs, kept]);
+    expect(text(backupPath(plan.digest, KIT))).toBe('old\n');
+  });
+
+  it.each(['still ends with it', 'never heard of it'])("changed once the manifest was deleted (it %s): kept, and --rollback says what is left", async (what) => {
+    const { plan, run } = await start();
+    let theirs = '';
+    const act = () => void (theirs = checkOut(what === 'never heard of it' ? {} : { entries: [entry(), ...now().entries] }));
+    // the last delete of the clean-up before the journal's own: plan.json
+    const err = await acting(run, (op, a) => op === 'unlink' && a[0]!.endsWith(path.join('.izzy-ds', 'plan.json')), act);
+    expect(message(err)).toBe(REFUSED(plan.digest));
+    expect([text(JOURNAL_PATH), text(MANIFEST_PATH)]).toEqual([theirs, null]);
+    expect(message(await caught(rollback()))).toBe(ENDED(plan.digest, [JOURNAL_PATH]));
+    expect([text(JOURNAL_PATH), text(MANIFEST_PATH), text(KIT)]).toEqual([theirs, null, null]);
+    nothingLeft();
+  });
+});
+
+// Every disk call of an apply with a command step (stopAt, the kill sweep's instrument), every 9th by default and all of them
+// with IZZY_KILL_SWEEP=1, the calls on the journal itself at any stride: the comparisons are there. Skipped on Windows, as the
+// kill sweep is. The one thing left open is asserted as such: a journal put there right before the rename that replaces it.
+const STRIDE = process.env.IZZY_KILL_SWEEP === '1' ? 1 : 9;
+describe.skipIf(process.platform === 'win32')('at every disk call of an apply with a command', () => {
+  const LIMIT = 30 * 60_000;
+  const fresh = async () => {
+    await dropFixture(f);
+    f = await makeFixture();
+    return make(create, install);
+  };
+  const apply = (plan: Plan, code: number) => applyPlan(f.root, applyOpts(f, plan, { runner: fakeRunner(() => code).runner }));
+  const counted = async (code: number) => {
+    const plan = await fresh();
+    const names = [path.basename(JOURNAL_PATH), tempNameFor(plan.digest, 'file', JOURNAL_PATH)];
+    const own = new Set<number>();
+    const replaced = new Set<number>(); // the renames onto the journal, and its delete
+    let ops = 0;
+    await stopAt(scope(), null, () => caught(apply(plan, code)), (op, a) => {
+      ops += 1;
+      const to = a.at(-1)!;
+      if (names.includes(path.basename(op === 'open' ? a[0]! : to)) && !to.includes('staging')) own.add(ops);
+      if ((op === 'rename' || op === 'unlink') && path.basename(to) === names[0]) replaced.add(ops);
+      return false;
+    });
+    expect(replaced.size).toBe(code === 0 ? 2 : 3);
+    return { ops, own, replaced };
+  };
+
+  it.each([
+    ['succeeds', 0],
+    ['fails', 1],
+  ] as const)('a journal checked out right before the call, the command %s: never overwritten, but in the instant before a rename', { timeout: LIMIT }, async (_, code) => {
+    const { ops, own, replaced } = await counted(code);
+    const ended = { pending: 0, begun: 0, applied: 0, open: 0 };
+    for (let n = 1; n <= ops; n++) {
+      if (n % STRIDE !== 0 && !own.has(n)) continue;
+      const plan = await fresh();
+      const point = `checked out before call ${n} of ${ops}`;
+      let theirs = '';
+      const result = await acting(() => apply(plan, code), () => true, () => void (theirs = checkOut()), n);
+      if (replaced.has(n)) {
+        ended.open += 1;
+        expect(text(JOURNAL_PATH), point).not.toBe(theirs);
+      } else if (message(result).includes(stays())) {
+        ended.pending += 1;
+        await staysPending(plan, result, theirs, point);
+        await keepsAndNames(theirs, rollback, point);
+      } else if (result instanceof Error) {
+        // not begun yet: refused with nothing pending, or read in by the begin, and the command failed
+        ended.begun += 1;
+        expect(now().entries, point).toContainEqual(entry());
+        await caught(rollback());
+        expect(now().entries, point).toContainEqual(entry());
+        expect(text(KIT), point).toBe('old\n');
+        nothingLeft(point);
+      } else {
+        // read in by the begin, or put there after the commit
+        ended.applied += 1;
+        expect(now().entries, point).toContainEqual(entry());
+        expect(text(KIT), point).toBe('new\n');
+        nothingLeft(point);
+      }
+    }
+    console.info(`journal checked out, the command ${code === 0 ? 'succeeds' : 'fails'}: ${ops} calls, ${JSON.stringify(ended)}`);
+    expect(ended.pending).toBeGreaterThan(5);
+    expect(ended.open).toBe(replaced.size);
+  });
+
+  it('killed before or after the call, the journal checked out, applied again, rolled back: it is there whatever was applied', { timeout: LIMIT }, async () => {
+    const { ops, own } = await counted(0);
+    let points = 0;
+    let named = 0;
+    for (let n = 1; n <= ops; n++) {
+      for (const after of [false, true]) {
+        if ((2 * n + (after ? 1 : 0)) % STRIDE !== 0 && !own.has(n)) continue;
+        const plan = await fresh();
+        const point = `${after ? 'after' : 'before'} call ${n} of ${ops}`;
+        if (!(await stopAt(scope(), { n, after }, () => apply(plan, 0))).stopped) continue;
+        points += 1;
+        const theirs = checkOut();
+        const unfinished = recordLeft() !== undefined;
+        const again = await caught(apply(plan, 0));
+        if (unfinished) {
+          expect(again, point).toMatchObject({ code: 'pending' });
+          expect(text(JOURNAL_PATH), point).toBe(theirs);
+        }
+        const said = message(await caught(rollback()));
+        if (unfinished) expect(text(JOURNAL_PATH), point).toBe(theirs);
+        if (said.includes(KEPT)) named += 1;
+        expect(now().entries, point).toContainEqual(entry());
+        expect(now().pending, point).toBeNull();
+        nothingLeft(point);
+      }
+    }
+    console.info(`killed, then the journal checked out: ${ops} calls, ${points} kill points, ${named} named by --rollback`);
+    expect(named).toBeGreaterThan(5);
+  });
+});

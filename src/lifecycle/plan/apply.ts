@@ -73,7 +73,7 @@ import {
 } from '../user-dir.js';
 import { blockDigest, findBlock, upsertBlock } from './blocks.js';
 import { applyConfirmation, assertConfirmedPlan, assertPlanMadeHere, plansMadeHere } from './consent.js';
-import { journalText, loadJournal, saveJournal, type Journal, type JournalEdit, type JournalEntry, type PendingTransaction } from './journal.js';
+import { journalText, loadJournal, readJournal, saveJournal, type Journal, type JournalEdit, type JournalEntry, type JournalOnDisk, type PendingTransaction } from './journal.js';
 import { MANIFEST_PATH, blockKey, loadManifest, manifestText, parseManifest, saveManifest, type ImpeccableRecord, type KitManifest } from './manifest.js';
 import { impeccableRecordAfter } from '../impeccable.js';
 import { assertPlanAllowed, kitPathTrusted, readAgentLinks, symlinkOnPath, unresolvedLink, type AgentLinks } from './ownership.js';
@@ -1059,13 +1059,14 @@ async function recordHere(root: string, env: NodeJS.ProcessEnv): Promise<{ recor
 // asked first, for the journal's `pending` as for a staging folder; it alone makes a transaction this run's.
 // - `other`: a transaction this run's record doesn't hold, from the journal's `pending`, or, with no `pending` (lost, or set
 //   to null), from a staging folder's owner.json (row 1: never `mine`, whatever uid it names), with the refusal ownerOf's
-//   answer builds (`decision`, which adoptPending reads; `id`: its digest);
+//   answer builds (`decision`, which adoptPending reads; `id`: its digest). `own` (issue #234): this run's own unfinished
+//   transaction, which a journal checked out since no longer names; --rollback finishes that one first;
 // - `mine`: this run's own, held by the journal (`journal`) or by its per-user record alone (`record`, round 13, row 3;
 //   `marked`: a rollback under way);
 // - null: none. A staging folder that is kept, or of a plan the journal lists as applied, holds nothing pending; one with no
 //   owner.json never blocks (the sweep names it, with --adopt).
 type Pending =
-  | { other: PlanError; decision?: Exclude<Decision, { kind: 'me' }>; id?: string; owner?: Owner; subject?: 'journal' | 'staging' }
+  | { other: PlanError; decision?: Exclude<Decision, { kind: 'me' }>; id?: string; owner?: Owner; subject?: 'journal' | 'staging'; own?: PendingRecord }
   | { mine: string; held: 'journal' }
   | { mine: string; held: 'record'; marked: boolean };
 async function pendingHere(root: string, env: NodeJS.ProcessEnv, planning = false): Promise<Pending | null> {
@@ -1083,7 +1084,8 @@ async function pendingHere(root: string, env: NodeJS.ProcessEnv, planning = fals
       // it ended the journal's pending) never makes that transaction this run's: its refusal stays the other uid's
       const holds = record?.id === pending.id && (record.listed === undefined || pending.uid === me.uid);
       const decision = await ownerOf(root, owner, me, pending.id, holds, env, own.error);
-      if (decision.kind !== 'me') return { other: await refusalOf(root, { journal: true }, pending.id, owner, decision, me, env), decision, id: pending.id, owner, subject: 'journal' };
+      const mine = decision.kind === 'me' ? null : await unnamed(root, record, journal!);
+      if (decision.kind !== 'me') return { other: await refusalOf(root, { journal: true }, pending.id, owner, decision, me, env), decision, id: pending.id, owner, subject: 'journal', ...(mine === null ? {} : { own: mine }) };
     }
     return { mine: pending.id, held: 'journal' };
   }
@@ -1131,6 +1133,12 @@ async function beginning(realRoot: string, id: string): Promise<boolean> {
 // and kept because its steps couldn't be tied to the journal's `pending`. --rollback finishes it; no apply starts over it.
 const isMarked = (r: PendingRecord) => r.kept !== undefined || r.rollingBack === true || r.listed !== undefined;
 
+// Issue #234: `record` while it holds an unfinished transaction that isn't the one `journal` names as pending; else null.
+async function unnamed(root: string, record: PendingRecord | null, journal: Journal): Promise<PendingRecord | null> {
+  if (record === null || journal.pending === null || journal.pending.id === record.id) return null;
+  return completedIn(record, journal) || (await removalLeft(root, record)) ? null : record;
+}
+
 // Rounds 12 and 13, row 1: who may run here, decided before anything is written (the lock included).
 // (b) A transaction belongs to the uid that began it, from the per-user folder it recorded. Any other run that finds it
 //     pending, in the journal or (its `pending` lost) in staging, is refused, and told the one way out; never a chown.
@@ -1141,7 +1149,7 @@ const isMarked = (r: PendingRecord) => r.kept !== undefined || r.rollingBack ===
 //     transaction pending, a chown is named only for repo state, and for this user's own per-user folder (row 1(d)).
 async function assertMayRun(root: string, env: NodeJS.ProcessEnv): Promise<void> {
   const found = await pendingHere(root, env);
-  if (found !== null && 'other' in found) throw found.other;
+  if (found !== null && 'other' in found && found.own === undefined) throw found.other;
   const uid = process.getuid?.();
   if (uid === undefined || process.platform === 'win32') return;
   if (uid === 0 && found !== null) return;
@@ -1162,10 +1170,11 @@ export async function assertApplyMayStart(root: string, env: NodeJS.ProcessEnv =
   await withCli(root, undefined, () => assertMayRun(root, env));
 }
 
+const unfinishedOwn = (r: PendingRecord) => (isMarked(r) ? rollbackUnfinished(r.id) : stoppedApply(r.id));
 // The refusal a planning run gives for what pendingHere found, or null when nothing is pending.
 function refusalFor(found: Pending | null): PlanError | null {
   if (found === null) return null;
-  if ('other' in found) return found.other;
+  if ('other' in found) return found.own === undefined ? found.other : unfinishedOwn(found.own);
   if (found.held === 'journal') return new PlanError('pending', `an interrupted apply (${found.mine}) is pending; run ${cli()} apply --rollback`);
   return found.marked ? rollbackUnfinished(found.mine) : stoppedApply(found.mine);
 }
@@ -1214,7 +1223,9 @@ async function planningRefusal(root: string, env: NodeJS.ProcessEnv, journal: ()
   // R01: one this user's record proves; any other journal ending in a remove is refused, never acted on
   const unfinished = unfinishedRemove(await journal());
   if (unfinished === null) return null;
-  return (await provesRemoval(root, unfinished, env, JOURNAL_PATH, record)) !== null ? removeUnfinished(unfinished.id) : await removeUnproven(root, unfinished.id);
+  const proven = await removalRecord(unfinished, record);
+  if (proven === null) return removeUnproven(root, unfinished.id);
+  return removalJournalMoved(proven, await stateDigest(root, JOURNAL_PATH)) ? removeJournalChanged(unfinished.id) : removeUnfinished(unfinished.id);
 }
 async function mayPlan(root: string, env: NodeJS.ProcessEnv): Promise<void> {
   const refusal = await planningRefusal(root, env, () => loadJournal(root), () => ownRecord(root, env));
@@ -1810,12 +1821,91 @@ async function stateModes(root: string, rel: string): Promise<void> {
   for (let i = 1; i < segments.length; i++) await modeOf(path.join(realRoot, ...segments.slice(0, i)), 0o755);
 }
 // Every journal save: under the temp name derived for the transaction `id`, 0644 before it is renamed into place, then its
-// folder's mode and, as root, the owner. `beforeRename`: the commit's last check (issue #223, manifestStill).
-async function writeJournal(root: string, journal: Journal, id: string, beforeRename?: () => Promise<void>): Promise<void> {
-  await saveJournal(root, journal, tempNameFor(id, 'file', JOURNAL_PATH), process.platform === 'win32' ? undefined : 0o644, beforeRename);
+// folder's mode and, as root, the owner. `first`: the commit's own last check (issue #223, manifestStill).
+// Issue #234: a merge or a checkout can put another journal there while an apply runs, with entries of the team's. So the
+// journal is replaced (or deleted, endPending, finishRemove) only while the file holds the very bytes this process last read or
+// wrote (`was`), asked inside the write, right before the rename; anything else is JournalChanged, and stays as it is.
+// Unlike the manifest, the journal is never put back from a copy: a run after a stop reads the one there and changes only
+// `pending`, or adds its own entry, so whatever that journal holds is kept, and the record needs no list of its states.
+// Open: a writer that ignores the checkout lock, between this comparison and the rename; and a journal of the same bytes.
+async function writeJournal(root: string, journal: Journal, id: string, was: JournalOnDisk, first?: () => Promise<void>): Promise<JournalOnDisk> {
+  const digest = sha256(journalText(journal));
+  await journalAFile(root); // before the write, which has its own refusal for a link
+  await saveJournal(root, journal, tempNameFor(id, 'file', JOURNAL_PATH), process.platform === 'win32' ? undefined : 0o644, async () => {
+    await first?.();
+    await journalStill(root, was)();
+    was.tried = digest;
+  });
   await stateModes(root, JOURNAL_PATH);
   await ownLikeFolder(root, JOURNAL_PATH);
+  return { journal, digest };
 }
+class JournalChanged extends Error {
+  constructor() {
+    super(`${JOURNAL_PATH} changed since izzy-ds last read or wrote it`);
+  }
+}
+// The path itself, never through a link put there meanwhile (as manifestBytes).
+async function journalAFile(root: string): Promise<void> {
+  const leaf = await lstat(path.join(await resolveInside(root, '.'), ...JOURNAL_PATH.split('/'))).catch(() => null);
+  if (leaf !== null && !leaf.isFile()) throw new JournalChanged();
+}
+const journalStill = (root: string, was: JournalOnDisk) => async (): Promise<void> => {
+  await journalAFile(root);
+  const now = digestOf(await readOrNull(root, JOURNAL_PATH));
+  if (now !== was.digest && (was.tried === undefined || now !== was.tried)) throw new JournalChanged();
+};
+// The journal's `pending` as `edit` makes it (null: ended; a journal this transaction created goes with it, round 2, M-1),
+// while the journal names this transaction; one that doesn't is never written. In the process that applied, a journal
+// changed since is JournalChanged. After a stop the one there is read again and decided again, so one --rollback finishes;
+// `unsettled`: it changed at each of TRIES tries, or can't be read any more, and is left as it is. `changed`: something else
+// changed it, by what this run saw or, on a rollback's first look, by the digest recorded when the transaction began.
+const TRIES = 5;
+interface PendingEdit {
+  disk: JournalOnDisk;
+  changed: boolean;
+  unsettled?: true;
+}
+async function endPending(root: string, record: PendingRecord, was: JournalOnDisk, edit: (p: PendingTransaction) => PendingTransaction | null, afterStop: boolean): Promise<PendingEdit> {
+  let disk = was;
+  let changed = false;
+  for (let n = 1; ; n++) {
+    const { journal } = disk;
+    if (journal.pending?.id !== record.id) {
+      // one that holds nothing, where there was none, is no team's journal: left there, and not worth a word
+      const empty = record.journal === null && journal.pending === null && journal.entries.length === 0;
+      const moved = record.journal === undefined ? changed : disk.digest !== record.journal && !empty;
+      return { disk, changed: moved && (changed || record.kept === undefined) };
+    }
+    const pending = edit(journal.pending);
+    try {
+      if (pending === null && record.journal === null && journal.entries.length === 0) {
+        await journalAFile(root); // as in writeJournal
+        await removeFileSafe(root, JOURNAL_PATH, { beforeUnlink: journalStill(root, disk) });
+        return { disk: { journal: { ...journal, pending }, digest: null }, changed };
+      }
+      return { disk: await writeJournal(root, { ...journal, pending }, record.id, disk), changed };
+    } catch (e) {
+      if (!(e instanceof JournalChanged) || !afterStop) throw e;
+      const now = n === TRIES ? null : await readJournal(root).catch(() => null);
+      if (now === null) return { disk, changed: true, unsettled: true };
+      disk = now;
+      changed = true;
+    }
+  }
+}
+// The changed journal in a rollback's kept list (keptLine prints it as it stands here).
+const journalKept = (id: string, edit: PendingEdit): Kept => ({
+  path: JOURNAL_PATH,
+  why:
+    edit.unsettled === true
+      ? withHint(`it changed again and again while izzy-ds was rolling the apply back, or can't be read, so izzy-ds left it as it is`, `if it still names the apply ${id} as pending, run ${cli()} apply --rollback --adopt`)
+      : edit.disk.digest === null
+        ? `it is gone since the apply began, removed ${SOMETHING_ELSE}; izzy-ds made no new one`
+        : `it changed since the apply began, ${SOMETHING_ELSE}; izzy-ds kept it, and took out only this apply's own pending mark, if it was there`,
+  copy: null,
+});
+const withJournal = (kept: readonly Kept[], item: Kept): Kept[] => [...kept.filter((k) => k.path !== JOURNAL_PATH), item];
 
 // The staged copies of a pending transaction, each checked against the digest recorded per user before anything is
 // written. The two uses differ:
@@ -2353,21 +2443,28 @@ async function restore(root: string, record: PendingRecord, copies: ReadonlyMap<
 // (`keptMarker`), until the team deletes it, whenever a kept path has a version from before the apply in it (round 8,
 // row 2). A record already marked with its kept list is a rollback stopped in its clean-up (round 11, row 3): its restores
 // are done, so only the clean-up is finished, and the list it recorded is the one reported.
-async function rollBack(root: string, record: PendingRecord, journal: Journal, env: NodeJS.ProcessEnv, afterStop: boolean, wrote?: ReadonlySet<string>): Promise<Restored> {
-  if (record.listed !== undefined) throw await finishListed(root, record, journal, env); // round 17, row 1: nothing to restore
-  if (record.kept !== undefined) return finishCleanUp(root, record, journal, env, { restored: [], left: [], kept: record.kept });
+async function rollBack(root: string, record: PendingRecord, was: JournalOnDisk, env: NodeJS.ProcessEnv, afterStop: boolean, wrote?: ReadonlySet<string>): Promise<Restored> {
+  if (record.listed !== undefined) throw await finishListed(root, record, was, env); // round 17, row 1: nothing to restore
+  if (record.kept !== undefined) return finishCleanUp(root, record, was, env, { restored: [], left: [], kept: record.kept }, afterStop);
   // durably marked first (round 3, row 4): a run killed during the restores leaves a journal a later apply or --rollback
   // finishes rolling back, never one it resumes as if the restored steps were still done
   // every copy is looked at first (round 12, row 2: none is refused over; restore decides each path from its file)
   const copies = await rollbackCopies(root, record);
   const manifest = await rollbackManifest(root, record);
-  if (journal.pending !== null && journal.pending.rollingBack !== true) {
-    journal = { ...journal, pending: { ...journal.pending, rollingBack: true } };
-    await writeJournal(root, journal, record.id);
+  const marked = (j: Journal) => j.pending?.id === record.id && j.pending.rollingBack === true;
+  let edit: PendingEdit = { disk: was, changed: false };
+  if (!marked(was.journal)) {
+    try {
+      edit = await endPending(root, record, was, (p) => ({ ...p, rollingBack: true }), afterStop);
+    } catch (e) {
+      if (!(e instanceof JournalChanged)) throw e;
+      edit = { disk: was, changed: true }; // in the process that applied: the changed journal is met again, and named, by the clean-up
+    }
   }
-  // round 12, row 3: with no journal `pending` (lost, or never saved), the record is marked rolling back instead, before
-  // any restore, so no apply starts a fresh transaction over a rollback under way
-  if (journal.pending === null && record.rollingBack !== true) record = await markRecord(root, record, env, { rollingBack: true });
+  const { journal } = edit.disk;
+  // round 12, row 3: with no journal `pending` (lost, or never saved; issue #234: or in a journal that changed), the record is
+  // marked rolling back instead, before any restore, so no apply starts a fresh transaction over a rollback under way
+  if (!marked(journal) && record.rollingBack !== true) record = await markRecord(root, record, env, { rollingBack: true });
   const outcome = await restore(root, record, copies, manifest, afterStop, wrote, await evidenceOf(root, record, journal, env));
   await removeDebris(root, record, true);
   for (const { path: rel, why } of await foldersLeft(root, record)) {
@@ -2375,8 +2472,12 @@ async function rollBack(root: string, record: PendingRecord, journal: Journal, e
     else outcome.left.push(`${rel}: ${why}; izzy-ds left it as it is`);
   }
   if (afterStop) outcome.kept.push(...(record.displaced ?? [])); // round 17, row 2: kept and reported, never swept
-  if (outcome.left.length > 0) return outcome;
-  return finishCleanUp(root, await markRolledBack(root, record, env, outcome.kept), journal, env, outcome);
+  if (edit.changed && afterStop) outcome.kept = withJournal(outcome.kept, journalKept(record.id, edit)); // issue #234
+  if (outcome.left.length > 0) {
+    if (edit.changed) outcome.left.push(`${JOURNAL_PATH}: it changed while izzy-ds was applying the plan, ${SOMETHING_ELSE}; izzy-ds left it as it is`);
+    return outcome;
+  }
+  return finishCleanUp(root, await markRolledBack(root, record, env, outcome.kept), edit.disk, env, outcome, afterStop);
 }
 
 // Round 11, row 3: the full kept list, every item with its reason and its copy, written durably in the per-user record
@@ -2403,7 +2504,7 @@ async function markRecord(root: string, record: PendingRecord, env: NodeJS.Proce
 // 4. the record dropped, last.
 // A stop before 4 leaves the marked record: the next --rollback (or an apply finishing the rollback) does 1 to 4 again
 // and reports the recorded list, and an apply refuses until it has. After 4 the rollback is over.
-async function finishCleanUp(root: string, record: PendingRecord, journal: Journal, env: NodeJS.ProcessEnv, outcome: Restored): Promise<Restored> {
+async function finishCleanUp(root: string, record: PendingRecord, was: JournalOnDisk, env: NodeJS.ProcessEnv, outcome: Restored, afterStop: boolean): Promise<Restored> {
   // the staging folder is kept only for a kept path with a version from before the apply (round 9, row 5: a file the
   // apply created has none), and only while it is there: a copy the team deleted since isn't made again
   // Codex re-check 4, T2-1: only into the folder this record's begin made (stagingHeld): one moved in at its name since
@@ -2416,11 +2517,24 @@ async function finishCleanUp(root: string, record: PendingRecord, journal: Journ
     await ownPathLikeFolder(root, keptMarker(record.id));
   }
   try {
-    if (record.journal === null && journal.entries.length === 0) await removeFileSafe(root, JOURNAL_PATH);
-    else {
-      await writeJournal(root, { ...journal, pending: null }, record.id);
+    const edit = await endPending(root, record, was, () => null, afterStop);
+    if (edit.changed) {
+      outcome = { ...outcome, kept: withJournal(outcome.kept, journalKept(record.id, edit)) };
+      record = await markRolledBack(root, record, env, outcome.kept);
     }
   } catch (e) {
+    if (e instanceof JournalChanged) {
+      // issue #234: in the process that applied, the changed journal stays, named in the record's kept list, and so does the
+      // record: --rollback, which reads that journal afresh, ends the transaction
+      await markRolledBack(root, record, env, withJournal(outcome.kept, journalKept(record.id, { disk: was, changed: true })));
+      throw new ApplyError(
+        withHint(
+          `rolling back finished, but ${JOURNAL_PATH} changed while izzy-ds was applying the plan, ${SOMETHING_ELSE}, so izzy-ds overwrote nothing in it`,
+          `run ${cli()} apply --rollback, which keeps it and ends the apply, then plan again`,
+        ),
+        { stepIndex: null, restored: outcome.restored, ran: [] },
+      );
+    }
     throw new ApplyError(`rolling back finished, but the journal couldn't be saved (${messageOf(e)}); run ${cli()} apply --rollback`, { stepIndex: null, restored: outcome.restored, ran: [] });
   }
   await sweepState(root, null, [record], env);
@@ -2442,6 +2556,7 @@ async function isKept(root: string, id: string): Promise<boolean> {
 // with no usable copy says what became of it (round 12, rows 2 and 8).
 const sentence = (s: string) => `${s[0]!.toUpperCase()}${s.slice(1)}`;
 const keptLine = (k: Kept): string => {
+  if (k.path === JOURNAL_PATH) return `${k.path}: ${k.why}`; // issue #234: journalKept says what was done with it
   const copy = k.copy !== null ? `. The version from before the apply is ${k.copy}` : k.note !== undefined ? `. ${sentence(k.note)}` : '';
   if (k.why === null) {
     // the apply may have stopped before it saved a manifest of its own, so the one there is never called its creation
@@ -2621,34 +2736,43 @@ const removeUnfinished = (id: string) => new PlanError('pending', `the remove ${
 // Z05: both ways out, named for the reader's shell: finish the removal by deleting the state files left, or keep the setup
 // by bringing both back from git
 async function removeUnproven(root: string, id: string): Promise<PlanError> {
+  return new PlanError(
+    'pending',
+    `${JOURNAL_PATH} ends with the remove ${id}, but this user has no record of applying it in this checkout, so izzy-ds deletes neither ${JOURNAL_PATH} nor ${MANIFEST_PATH}. ${await bothWaysOut(root)}`,
+  );
+}
+async function bothWaysOut(root: string): Promise<string> {
   const realRoot = await realpath(root).catch(() => path.resolve(root));
   const left = [];
   for (const rel of [JOURNAL_PATH, MANIFEST_PATH]) if ((await readOrNull(root, rel)) !== null) left.push(shellWord(path.join(realRoot, ...rel.split('/'))));
-  return new PlanError(
+  return `To finish the removal, delete ${left.join(' and ')} yourself; to keep izzy-ds set up, bring both back from git as they were before that entry: git -C ${shellWord(realRoot)} checkout HEAD -- ${JOURNAL_PATH} ${MANIFEST_PATH}`;
+}
+// Issue #234: this user's record proves the remove, and something else changed the journal since its commit: neither state
+// file is izzy-ds's to delete then. An apply refuses (removeJournalChanged); --rollback ends it (finishRemoveKept).
+const removalJournalMoved = (record: PendingRecord, now: string | null): boolean => record.removing !== undefined && now !== null && now !== record.removing.journal;
+const removeJournalChanged = (id: string) =>
+  new PlanError(
     'pending',
-    `${JOURNAL_PATH} ends with the remove ${id}, but this user has no record of applying it in this checkout, so izzy-ds deletes neither ${JOURNAL_PATH} nor ${MANIFEST_PATH}. ` +
-      `To finish the removal, delete ${left.join(' and ')} yourself; to keep izzy-ds set up, bring both back from git as they were before that entry: git -C ${shellWord(realRoot)} checkout HEAD -- ${JOURNAL_PATH} ${MANIFEST_PATH}`,
+    withHint(
+      `the remove ${id} was applied, but ${JOURNAL_PATH} changed since, ${SOMETHING_ELSE}, so izzy-ds left it as it is`,
+      `run ${cli()} apply --rollback, which keeps it, finishes the rest and says what is left to do`,
+    ),
   );
+async function finishRemoveKept(root: string, record: PendingRecord, env: NodeJS.ProcessEnv): Promise<ApplyError> {
+  await cleanUpApplied(root, record.id, env, record, true);
+  const failure = `the remove ${record.id} was applied, but ${JOURNAL_PATH} changed since, ${SOMETHING_ELSE}, so izzy-ds deleted neither ${JOURNAL_PATH} nor ${MANIFEST_PATH}, and finished the rest. ${await bothWaysOut(root)}`;
+  await dropRemovalRecord(root, env, record.id);
+  return new ApplyError(failure, { stepIndex: null, restored: [], ran: [] });
 }
 async function stateDigest(root: string, rel: string): Promise<string | null> {
   const text = await readOrNull(root, rel);
   return text === null ? null : sha256(text);
 }
-// The record that proves this checkout committed the remove `entry` (R01), with the state file still as the commit left
-// it: `rel`'s digest is the recorded one, or the file is gone (deleted by an earlier, stopped run of this clean-up).
-// `read`: how this user's record is read (planningRefusal passes doctor's read-only one).
-async function provesRemoval(
-  root: string,
-  entry: JournalEntry,
-  env: NodeJS.ProcessEnv,
-  rel: string,
-  read: () => Promise<PendingRecord | null> = () => ownRecord(root, env),
-): Promise<PendingRecord | null> {
+// The record that proves this checkout committed the remove `entry` (R01), whatever the state files hold now. `read`: how this
+// user's record is read (planningRefusal passes doctor's read-only one).
+async function removalRecord(entry: JournalEntry, read: () => Promise<PendingRecord | null>): Promise<PendingRecord | null> {
   const record = await read();
-  if (record === null || record.id !== entry.id || record.removing === undefined || record.completed !== entryDigest(entry)) return null;
-  const now = await stateDigest(root, rel);
-  const expected = rel === MANIFEST_PATH ? record.removing.manifest : record.removing.journal;
-  return now === null || now === expected ? record : null;
+  return record === null || record.id !== entry.id || record.removing === undefined || record.completed !== entryDigest(entry) ? null : record;
 }
 // The journal proves the remove, and the manifest changed since its commit (a merge, a checkout): the one way out, which
 // loses nothing but what the remove takes anyway, and names the copy from before it while there is one.
@@ -2662,19 +2786,27 @@ async function removeManifestChanged(root: string, id: string): Promise<PlanErro
   return new PlanError('pending', withHint(failure, there ? `the version from before the remove is ${copy} until then` : ''));
 }
 async function finishRemove(root: string, entry: JournalEntry, env: NodeJS.ProcessEnv, claimed: PendingRecord | null, stopped = true): Promise<void> {
-  if ((await provesRemoval(root, entry, env, JOURNAL_PATH)) === null) throw await removeUnproven(root, entry.id);
+  const mine = await removalRecord(entry, () => ownRecord(root, env));
+  if (mine === null) throw await removeUnproven(root, entry.id);
+  if (removalJournalMoved(mine, await stateDigest(root, JOURNAL_PATH))) throw removeJournalChanged(entry.id); // issue #234
   // issue #223: the manifest goes first, asked once more inside its delete, and the copies are swept only after it: a
   // refusal leaves them
-  const proven = await provesRemoval(root, entry, env, MANIFEST_PATH);
-  if (proven === null) throw await removeManifestChanged(root, entry.id);
+  const now = await stateDigest(root, MANIFEST_PATH); // null: deleted by an earlier, stopped run of this clean-up
+  if (now !== null && now !== mine.removing!.manifest) throw await removeManifestChanged(root, entry.id);
   await removeFileSafe(root, MANIFEST_PATH, {
     beforeUnlink: async () => {
-      if (digestOf(await manifestBytes(root)) !== proven.removing!.manifest) throw await removeManifestChanged(root, entry.id);
+      if (removalJournalMoved(mine, await stateDigest(root, JOURNAL_PATH))) throw removeJournalChanged(entry.id); // issue #234
+      if (digestOf(await manifestBytes(root)) !== mine.removing!.manifest) throw await removeManifestChanged(root, entry.id);
     },
   });
   await cleanUpApplied(root, entry.id, env, claimed?.id === entry.id ? claimed : null, true);
-  if ((await provesRemoval(root, entry, env, JOURNAL_PATH)) === null) throw await removeUnproven(root, entry.id);
-  await removeFileSafe(root, JOURNAL_PATH); // while it is there, the next run knows the remove isn't finished
+  // while the journal is there, the next run knows the remove isn't finished; asked once more inside its delete (issue #234)
+  await removeFileSafe(root, JOURNAL_PATH, {
+    beforeUnlink: () =>
+      journalStill(root, { journal: { version: 1, entries: [], pending: null }, digest: mine.removing!.journal })().catch((e: unknown) => {
+        throw e instanceof JournalChanged ? removeJournalChanged(entry.id) : e;
+      }),
+  });
   await dropRemovalRecord(root, env, entry.id);
   if (stopped) noteOnce(`the remove ${entry.id} was applied but stopped before it finished; izzy-ds finished it`);
 }
@@ -2953,6 +3085,9 @@ interface RunChanges {
 // attempt of the step recorded another state for it, and the state it found is the plan-time one or one an attempt of the
 // step left: recordResults appends it, so a resume reads what the successful attempt left. A state it found that is
 // neither (a team edit) is never recorded as the command's.
+// Known limit (issue #223; design §9.6, limit 4): a manifest merged while the command runs is taken for the command's own
+// change, since an install may rewrite it. Issue #234: no command has a say in the journal, so one that changed meanwhile
+// shows that a checkout or a merge happened, a signal this limit did not have; nothing acts on it here.
 async function runChanges(root: string, before: ReadonlyMap<string, string | null | undefined>, record: PendingRecord, step: number): Promise<RunChanges> {
   const now: [string, string | null][] = [];
   let complete = true;
@@ -3108,13 +3243,14 @@ async function context(root: string, plan: Plan, journal: Journal, opts?: Partia
  * by the repo's real path) and then in the journal's `pending`. Exported for the crash tests; applyPlan calls it.
  */
 export async function beginTransaction(root: string, plan: Plan, env: NodeJS.ProcessEnv = process.env): Promise<void> {
-  await withCli(root, undefined, async () => withApplyLock(await realpath(root), env, () => startTransaction(root, plan, env), undefined, reservedClaim(root, env)));
+  await withCli(root, undefined, async () => void (await withApplyLock(await realpath(root), env, () => startTransaction(root, plan, env), undefined, reservedClaim(root, env))));
 }
 
 // beginTransaction under a lock the caller holds: the staging folder is removed only once the lock is taken, so a
 // concurrent apply's copies are never deleted (review I-4).
-async function startTransaction(root: string, plan: Plan, env: NodeJS.ProcessEnv): Promise<void> {
-  const journal = await loadJournal(root);
+async function startTransaction(root: string, plan: Plan, env: NodeJS.ProcessEnv): Promise<JournalOnDisk> {
+  const was = await readJournal(root); // read once: its digest is what the record holds, and what `pending` is saved over (issue #234)
+  const { journal } = was;
   if (journal.pending) throw new PlanError('pending', `an apply is already pending (${journal.pending.id}); run ${cli()} apply to finish it or ${cli()} apply --rollback`);
   // a fresh transaction never starts over a rollback stopped in its clean-up (round 11, row 3)
   const leftover = await recordNow(root, env);
@@ -3135,7 +3271,6 @@ async function startTransaction(root: string, plan: Plan, env: NodeJS.ProcessEnv
   // record is lost, so it is never written into, and a begin that fails never removes it (beginFailed removes only the
   // folder this run made, which this check makes the only one there can be under the apply lock)
   if (await stagingExists(root, plan.digest)) throw new PlanError('pending', stagingTaken(plan.digest));
-  const journalBefore = digestOf(await readOrNull(root, JOURNAL_PATH));
   const real: [string, { dir: string; dev: string | null; ino: string | null; birth: string }][] = [];
   const segments = new Map<string, SegmentId>();
   // issue #224: where the plan's steps write below a link; a path no step writes (one a command may) has none in the plan
@@ -3192,7 +3327,7 @@ async function startTransaction(root: string, plan: Plan, env: NodeJS.ProcessEnv
     segments: Object.fromEntries(segments),
     ...(places.length === 0 ? {} : { places: Object.fromEntries(places) }),
     kit: plan.steps.flatMap((st) => (st.kind === 'create' && st.owner === 'kit' ? [st.path] : [])),
-    journal: journalBefore,
+    journal: was.digest,
     results: Object.fromEntries([...results].map(([p, ds]) => [p, [...ds]])),
     byStep,
     runs: plan.steps.flatMap((st, i) => (st.kind === 'run' ? [i] : [])),
@@ -3208,7 +3343,7 @@ async function startTransaction(root: string, plan: Plan, env: NodeJS.ProcessEnv
   // copy, then the copies, then the journal's `pending`, the same owner in it.
   const reserved: Reserved = {};
   try {
-    await begin(root, plan, env, journal, record, backups, initial, modes, manifest, startedAt, reserved);
+    return await begin(root, plan, env, was, record, backups, initial, modes, manifest, startedAt, reserved);
   } catch (e) {
     if (e instanceof PlanError || e instanceof ApplyError) throw e;
     throw await beginFailed(root, plan.digest, env, e, reserved.made);
@@ -3280,7 +3415,7 @@ async function begin(
   root: string,
   plan: Plan,
   env: NodeJS.ProcessEnv,
-  journal: Journal,
+  was: JournalOnDisk,
   record: PendingRecord,
   backups: [string, string | null][],
   initial: Map<string, Bytes | null>,
@@ -3288,7 +3423,7 @@ async function begin(
   manifest: Bytes | null,
   startedAt: string,
   reserved: Reserved,
-): Promise<void> {
+): Promise<JournalOnDisk> {
   // Round 14, row 4: the record first (`reservesStaging`, no folder yet), so its own --rollback can always sweep what this
   // begin makes. Codex re-check 3, S2-1: then the staging folder, exclusively, and the record again with that folder's
   // identity (`staging`), before anything is written into it. A stop between the two record writes leaves a record that
@@ -3343,8 +3478,9 @@ async function begin(
   for (const [p, to] of backups) if (to !== null) await copy(() => writeCopy(root, plan.digest, p, initial.get(p)!, modes.get(p)));
   if (manifest !== null) await copy(() => writeCopy(root, plan.digest, MANIFEST_PATH, manifest, modes.get(MANIFEST_PATH)));
   if (!(await stillReserved(root, plan.digest, made))) throw notReserved(plan.digest);
-  await writeJournal(root, { ...journal, pending: { id: plan.digest, startedAt, done: [], backups: record.backups, ...(owner ?? {}) } }, plan.digest);
+  const begun = await writeJournal(root, { ...was.journal, pending: { id: plan.digest, startedAt, done: [], backups: record.backups, ...(owner ?? {}) } }, plan.digest, was);
   await setClaimReserving(realRoot, null); // the journal's `pending` now names it
+  return begun;
 }
 
 /**
@@ -3386,11 +3522,18 @@ export async function rollbackPending(root: string, env: NodeJS.ProcessEnv = pro
 }
 async function rollbackRun(root: string, env: NodeJS.ProcessEnv, finishing: 'rollback' | 'adopt' = 'rollback'): Promise<string[]> {
   await assertMayRun(root, env); // rounds 11 and 12: before the lock, which is a write too
-  const restored = await withApplyLock(await realpath(root), env, () => rollbackLocked(root, env), undefined, reservedClaim(root, env, finishing));
   // round 17: a run that finished its own transaction says what is still pending here, with its way out (another
   // transaction's staging folder, its record lost), so the person is never left with a finished run and a pending one unsaid
-  const left = await pendingHere(root, env).catch(() => null);
-  if (left !== null && 'other' in left) noteOnce(left.other.message);
+  const stillPending = async (inJournal: boolean) => {
+    const left = await pendingHere(root, env).catch(() => null);
+    if (left !== null && 'other' in left && left.own === undefined && (!inJournal || left.subject === 'journal')) noteOnce(left.other.message);
+  };
+  const restored = await withApplyLock(await realpath(root), env, () => rollbackLocked(root, env), undefined, reservedClaim(root, env, finishing)).catch(async (e: unknown) => {
+    // issue #234: one that finished and named what it kept too, when the journal it kept names someone else's as pending
+    if (e instanceof ApplyError) await stillPending(true);
+    throw e;
+  });
+  await stillPending(false);
   return restored;
 }
 
@@ -3458,14 +3601,15 @@ export async function adoptPending(root: string, env: NodeJS.ProcessEnv = proces
     }
     return withApplyLock(realRoot, env, async () => {
       await assertStateFilesReal(root);
-      const journal = await journalOrWayOut(root); // round 18, finding 6: its way out, as --rollback names it
+      const disk = await journalOrWayOut(root); // round 18, finding 6: its way out, as --rollback names it
+      const { journal } = disk;
       if (target.journal) {
         const id = target.ids[0]!;
         // row 6: another run finished it meanwhile (its own --adopt, or its owner's --rollback): nothing is written
         if (journal.pending?.id !== id) return finishedMeanwhile([id]);
         if ((await recordNow(root, env))?.id === id) return rollbackLocked(root, env); // this user's own by now
         const steps = await tiedSteps(root, id);
-        if (!('record' in steps)) throw await keepUntied(root, env, journal, steps.why);
+        if (!('record' in steps)) throw await keepUntied(root, env, disk, steps.why);
         if (uid !== undefined && !takeover) await assertOwnState(root, env); // tied by now: round 11's pre-check too
         const displaced = await displace(root, env, id);
         const record: PendingRecord = { ...steps.record, ...(displaced === null ? {} : { displaced: [displaced] }) };
@@ -3619,8 +3763,8 @@ async function displace(root: string, env: NodeJS.ProcessEnv, taken: string): Pr
 // list, the listing is written to this run's own record (`listed`), the journal's `pending` ended, and the record dropped
 // (finishListed): a stop anywhere in that is finished by the next --rollback, which says the same. A staging folder that is
 // a link or a file names its own way out first (remove it), with nothing written.
-async function keepUntied(root: string, env: NodeJS.ProcessEnv, journal: Journal, why: string): Promise<PlanError> {
-  const pending = journal.pending!;
+async function keepUntied(root: string, env: NodeJS.ProcessEnv, was: JournalOnDisk, why: string): Promise<PlanError> {
+  const pending = was.journal.pending!;
   const id = pending.id;
   await assertStagingReal(root, id);
   const exists = await stagingExists(root, id);
@@ -3640,17 +3784,17 @@ async function keepUntied(root: string, env: NodeJS.ProcessEnv, journal: Journal
   if (displaced !== null) text = `${text}. ${keptLine(displaced)}`;
   const record: PendingRecord = { id, startedAt: pending.startedAt, backups: pending.backups, base: {}, listed: text };
   await updateRecords(root, env, (all, key) => void all.set(key, record));
-  return finishListed(root, record, journal, env);
+  return finishListed(root, record, was, env);
 }
 // The end of a listing (round 17, row 1), once its text is in the record: the journal's `pending` ended, then the record
 // dropped. Nothing is swept: the folder is kept, or isn't this run's to remove.
-async function finishListed(root: string, record: PendingRecord, journal: Journal, env: NodeJS.ProcessEnv): Promise<PlanError> {
-  if (journal.pending?.id === record.id) await writeJournal(root, { ...journal, pending: null }, record.id);
+async function finishListed(root: string, record: PendingRecord, was: JournalOnDisk, env: NodeJS.ProcessEnv): Promise<PlanError> {
+  const edit = await endPending(root, record, was, () => null, true);
   await dropPrivateCheckpoint(root, record.id, env); // T1-2: before the record that claims it
   await updateRecords(root, env, (all, realRoot) => {
     if (all.get(realRoot)?.id === record.id) all.delete(realRoot);
   });
-  return new PlanError('pending', record.listed ?? '');
+  return new PlanError('pending', withHint(record.listed ?? '', edit.changed ? keptLine(journalKept(record.id, edit)) : ''));
 }
 // Round 17, row 5: staging folders the journal doesn't name as pending (an owner.json's, its record lost, or one no record or
 // owner.json claims) are listed, never taken over: each copy named with its path, and each folder marked kept where this run
@@ -3700,8 +3844,8 @@ async function unclaimedStagings(root: string): Promise<string[]> {
 // (finding 6): --adopt's re-read under the lock too, and git's merge-conflict markers (a committed journal, merged) are
 // named as such, with the step that makes it parse: resolve the conflict.
 const CONFLICT = /^(?:<{7}|>{7})(?: |$)|^={7}$/m;
-async function journalOrWayOut(root: string): Promise<Journal> {
-  return loadJournal(root).catch(async (e: unknown) => {
+async function journalOrWayOut(root: string): Promise<JournalOnDisk> {
+  return readJournal(root).catch(async (e: unknown) => {
     if (!(e instanceof PlanError) || e.code !== 'invalid') throw e;
     const text = await readTextSafe(root, JOURNAL_PATH).catch(() => '');
     if (CONFLICT.test(text)) {
@@ -3713,8 +3857,11 @@ async function journalOrWayOut(root: string): Promise<Journal> {
 
 async function rollbackLocked(root: string, env: NodeJS.ProcessEnv): Promise<string[]> {
   await assertStateFilesReal(root); // round 3, row 2 and round 4, row 1: never read state, or drop the record, through a link
-  const journal = await journalOrWayOut(root);
-  if (journal.pending === null) {
+  const disk = await journalOrWayOut(root);
+  const { journal } = disk;
+  // issue #234: a journal checked out meanwhile can name another transaction as pending (someone else's): this user's own is
+  // finished from its record all the same, that journal is left as it is, and rollbackRun says what is still pending
+  if (journal.pending === null || (await unnamed(root, await ownRecord(root, env), journal)) !== null) {
     // No journal `pending`. A per-user record of this repo's is either an applied plan's (the journal lists it), or a
     // transaction whose `pending` never reached the journal or was lost since (Codex A2-5: or one the journal lists as
     // applied without the record's `completed` matching that entry): it is rolled back from the record, which is trusted,
@@ -3729,8 +3876,10 @@ async function rollbackLocked(root: string, env: NodeJS.ProcessEnv): Promise<str
     if (record !== null && !isMarked(record) && legacyCompletion(record, journal) && (await stagingExists(root, record.id))) throw completionUnknown(record.id);
     if (record !== null && (isMarked(record) || (!completedIn(record, journal) && (await stagingExists(root, record.id))))) {
       const known = await stepsResults(root, record); // round 17, row 4
-      return finishedAfterStop(root, known, await rollBack(root, known, journal, env, true));
+      return finishedAfterStop(root, known, await rollBack(root, known, disk, env, true));
     }
+    // issue #234: a remove past its commit whose journal something else changed since: finished, with both state files kept
+    if (record !== null && removalJournalMoved(record, disk.digest) && disk.digest !== record.journal) throw await finishRemoveKept(root, record, env);
     // Task 16: a remove past its commit can't be rolled back (its copies go in its clean-up); it is finished instead
     const unfinished = unfinishedRemove(journal);
     if (unfinished !== null) {
@@ -3747,9 +3896,9 @@ async function rollbackLocked(root: string, env: NodeJS.ProcessEnv): Promise<str
   }
   const matched = await recordMatching(root, journal.pending, env);
   // round 17, row 8: a journal whose backups aren't the recorded ones: its copies listed and kept, and the pending ended
-  if (matched === 'mismatch') throw await keepUntied(root, env, journal, "whose backups in the journal aren't the ones izzy-ds recorded when it began");
+  if (matched === 'mismatch') throw await keepUntied(root, env, disk, "whose backups in the journal aren't the ones izzy-ds recorded when it began");
   const record = await stepsResults(root, matched); // round 17, row 4: a state staging's copy recorded first counts too
-  return finishedAfterStop(root, record, await rollBack(root, record, journal, env, true));
+  return finishedAfterStop(root, record, await rollBack(root, record, disk, env, true));
 }
 
 // An apply while a rollback's clean-up is unfinished (its record marked, the journal's `pending` cleared): --rollback
@@ -3965,8 +4114,10 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
     stopped = null;
   }
   if (stopped !== null) {
-    const now = await loadJournal(root);
-    if (now.pending === null && !completedIn(stopped, now)) throw isMarked(stopped) ? rollbackUnfinished(stopped.id) : stoppedApply(stopped.id);
+    const { journal: now, digest } = await readJournal(root);
+    // issue #234: a committed remove whose journal changed since, whatever entry that one ends with
+    if (completedIn(stopped, now) && removalJournalMoved(stopped, digest)) throw removeJournalChanged(stopped.id);
+    if ((now.pending === null && !completedIn(stopped, now)) || (await unnamed(root, stopped, now)) !== null) throw unfinishedOwn(stopped);
   }
   // Task 16: a remove stopped in its clean-up is finished first (its plan.json goes with it, so it isn't applied again)
   const unfinished = unfinishedRemove(await loadJournal(root));
@@ -3998,7 +4149,8 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
   // A plan with conflicts is never partly applied: what it would leave out can change what the rest means, and the
   // checks at write time can see what the plan check couldn't (a foreign tokens-dist/registry.json under a home config).
   if (plan.conflicts.length > 0) throw new PlanError('conflicts', `the plan lists ${plan.conflicts.length} conflict(s); resolve them and plan again`);
-  let journal = await loadJournal(root);
+  let disk = await readJournal(root); // what every write of the journal below is made over (issue #234)
+  let journal = disk.journal;
   const entry = journal.entries.find((e) => e.id === plan.digest);
   if (entry !== undefined) {
     // a run killed in its clean-up (round 2, M-1); its copies only when this user's record still claims them (round 14, row 4)
@@ -4025,10 +4177,11 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
     }
     // round 3, row 4: a rollback under way is finished, never resumed as an apply (a record marked rolled back, round 11,
     // row 3, always has its journal marked rolling back first, or no `pending` at all)
-    if (journal.pending.rollingBack === true) {
+    // issue #234: or its record is marked, and a journal changed since still names it unmarked
+    if (journal.pending.rollingBack === true || isMarked(record)) {
       // after a stop: the team may have changed files since; it always finishes, keeping what it can't safely undo
       record = await stepsResults(root, record); // round 17, row 4
-      const outcome = await rollBack(root, record, journal, env, true);
+      const outcome = await rollBack(root, record, disk, env, true);
       const what = outcome.restored.length === 0 ? 'nothing needed restoring' : `restored ${outcome.restored.join(', ')}`;
       const kept = outcome.kept.length === 0 ? '' : `. ${keptList(record.id, await presentKept(root, record, outcome.kept))}`;
       throw new ApplyError(
@@ -4101,8 +4254,8 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
   const resuming = record !== null;
   if (record === null) {
     if (opts.review !== undefined) await opts.review(plan); // R2-6: under the claim, right before the fresh transaction
-    await startTransaction(root, plan, env);
-    journal = await loadJournal(root);
+    disk = await startTransaction(root, plan, env); // as it was saved, never read again: one checked out since isn't the apply's
+    journal = disk.journal;
     record = await recordOf(root, journal.pending!, env);
   }
   if (resuming) await removeDebris(root, record, false); // the temp files a killed run left
@@ -4226,7 +4379,7 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
     record = await markCompleted(root, record, env, entry, removing); // Codex A2-5: the per-user evidence first, then the journal
     await assertReadsHold(root, plan); // S4-5: and again at the commit boundary, right before the journal names it applied
     await assertTargetsHold(root, plan); // issue #207: a refusal here takes the saved manifest back
-    await writeJournal(root, next, record.id, manifestStill(root, saved, MANIFEST_CHANGED)); // issue #223
+    disk = await writeJournal(root, next, record.id, disk, manifestStill(root, saved, MANIFEST_CHANGED)); // issue #223
     journal = next;
   } catch (err) {
     const failed = index === null ? 'recording the applied plan' : `step ${index + 1}`;
@@ -4238,7 +4391,7 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
     if (current !== null && current.id === record.id) record = await stepsResults(root, current).catch(() => current);
     let outcome: Restored;
     try {
-      outcome = await rollBack(root, record, journal, env, false, unrecordedRun ? undefined : wrote); // in-process: it saw every write; the staged manifest too (review M-1)
+      outcome = await rollBack(root, record, disk, env, false, unrecordedRun ? undefined : wrote); // in-process: it saw every write; the staged manifest too (review M-1)
     } catch (again) {
       if (again instanceof ApplyError && again.message.startsWith('rolling back finished')) {
         throw new ApplyError(`${failed} failed: ${why}; ${again.message}`, { stepIndex: index, restored: again.restored, ran });
