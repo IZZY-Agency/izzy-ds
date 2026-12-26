@@ -292,8 +292,9 @@ private fun nameOf(id: ComponentIdentifier): String? = when (id) {
 private const val ATF_MODULE = "com.google.android.apps.common.testing.accessibility.framework:accessibility-test-framework"
 
 /**
- * `izzyDsRunRecord<test component>`: writes `<izzyds.out>/<izzyds.run>/module.json`, so izzy-ds never guesses where a module and its
- * build folder are, nor which ATF gave the results (Gradle takes the highest version anything asks for). It runs before the tests of a run; never up to date (izzy-ds deletes the record between runs).
+ * `izzyDsRunRecord<test component>`: writes `<izzyds.out>/<izzyds.run>/module.json`, so izzy-ds never guesses where a module
+ * and its build folder are, nor which ATF gave the results (Gradle takes the highest version anything asks for). It runs
+ * before the tests of a run; never up to date (izzy-ds deletes the record between runs).
  */
 @DisableCachingByDefault(because = "A small record izzy-ds deletes and requires again after every run.")
 abstract class IzzyDsRunRecordTask : DefaultTask() {
