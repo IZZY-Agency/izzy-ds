@@ -1133,6 +1133,7 @@ describe('runAndroidSource: copy tells in string resources', () => {
       const edit = (file: string) => errorsOf({ all: false, files: [file], components: [] });
       expect(await edit('app/src/main/kotlin/demo/Screen.kt')).toEqual([]);
       expect((await edit('app/src/main/kotlin/locked/Bad.kt')).map(([u]) => u)).toEqual(['android:source:unread:app/src/main/kotlin/locked']);
+      expect(await edit('app/src/main/kotlin/locked/notes.md')).toEqual([]); // no file the source globs take
     } finally {
       for (const d of dirs) chmodSync(path.join(root, d), 0o755);
     }

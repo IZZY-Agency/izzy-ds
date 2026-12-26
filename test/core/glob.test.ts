@@ -4,7 +4,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { isCI } from '../../src/core/env.js';
-import { couldReach, expandRepoGlobs, gapProblem, reachesBelow, walkRepo, walkRepoWhole, WalkGapError } from '../../src/core/glob.js';
+import { couldReach, expandRepoGlobs, gapProblem, reachesBelow, takesFile, walkRepo, walkRepoWhole, WalkGapError } from '../../src/core/glob.js';
 import { logCost, measured } from '../helpers/cpu.js';
 import { tempDir } from '../helpers/temp.js';
 
@@ -417,6 +417,16 @@ describe('reachesBelow and couldReach', () => {
       for (let i = 0; i < segs.length; i++) expect(reachesBelow(segs.slice(0, i).join('/'), g), `${segs.slice(0, i).join('/')} for ${g}`).toBe(true);
     }
     expect(hits).toBeGreaterThan(20);
+  });
+
+  it('takesFile: as the walk judges a file, by the globs, the excludes and the filter', () => {
+    const keep = (f: string) => !f.endsWith('.md');
+    expect(takesFile('src/a.ts', ['src/**'], [], keep)).toBe(true);
+    expect(takesFile('lib/a.ts', ['src/**'], [], keep)).toBe(false);
+    expect(takesFile('src/a.md', ['src/**'], [], keep)).toBe(false);
+    expect(takesFile('src/gen/a.ts', ['src/**'], ['**/gen/*.ts'])).toBe(false);
+    expect(takesFile('src/gen/.a.ts', ['src/*/.a.ts'], ['src/gen/**'])).toBe(false); // the whole folder, dotfiles too
+    expect(takesFile('src/gen/.a.ts', ['src/*/.a.ts'], ['src/*/**'])).toBe(true);
   });
 
   it('couldReach: a glob that reaches below the folder, and no exclude that prunes it or a folder above it', () => {

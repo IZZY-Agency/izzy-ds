@@ -29,7 +29,7 @@ import { z } from 'zod';
 import { reportedToAbsolute, resolveToolPath } from '../../check/tool-paths.js';
 import type { AdapterContext } from '../../core/adapter.js';
 import { loadCompat } from '../../core/compat.js';
-import { walkRepo, type RepoGap } from '../../core/glob.js';
+import { takesFile, walkRepo, type RepoGap } from '../../core/glob.js';
 import { NativeIntegrityError } from '../../core/native.js';
 import { makeScratchDir, mkdirSafe, readBytesCapped, readTextSafe, removeTreeSafe, resolveInside, sha256, writeFileSafe } from '../../core/safe-fs.js';
 import type { CheckUnitResult, Finding } from '../../core/types.js';
@@ -162,10 +162,12 @@ const notChecked = (ctx: AdapterContext<AndroidOptions>) => [...(ctx.config.plat
  * what the walk could not look at.
  */
 async function sourceFiles(ctx: AdapterContext<AndroidOptions>): Promise<{ files: string[]; gaps: RepoGap[] }> {
-  const { files: whole, gaps } = await walkRepo(ctx.root, ctx.config.platforms.android?.source ?? [], notChecked(ctx), { keep: (f) => isKotlin(f) || f.endsWith('.xml') });
+  const globs = ctx.config.platforms.android?.source ?? [];
+  const keep = (f: string) => isKotlin(f) || f.endsWith('.xml');
+  const { files: whole, gaps } = await walkRepo(ctx.root, globs, notChecked(ctx), { keep });
   if (ctx.scope.all) return { files: whole, gaps };
   const scoped = new Set(ctx.scope.files);
-  return { files: whole.filter((f) => scoped.has(f)), gaps: gapsInScope(gaps, ctx.scope) };
+  return { files: whole.filter((f) => scoped.has(f)), gaps: gapsInScope(gaps, ctx.scope, (f) => takesFile(f, globs, notChecked(ctx), keep)) };
 }
 
 type Java = { bin: string; home: string } | { problem: string };

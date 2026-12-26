@@ -3,7 +3,7 @@
 import path from 'node:path';
 import type { AdapterContext } from '../../../core/adapter.js';
 import { gapsInScope } from '../../../check/gaps.js';
-import { walkRepo, type RepoGap } from '../../../core/glob.js';
+import { takesFile, walkRepo, type RepoGap } from '../../../core/glob.js';
 import { indexRegistry, type RegistryToken } from '../../../core/registry.js';
 import { readTextSafe, resolveInside } from '../../../core/safe-fs.js';
 import type { WebOptions } from '../options.js';
@@ -20,6 +20,11 @@ import type { FeedKey, ValueScope } from './value-check.js';
 export interface SourceFiles extends FileKinds {
   unsupported: string[];
   gaps: RepoGap[]; // what the walk of the source globs could not look at: each an `error` unit (issue #121)
+}
+
+/** The whole source set, and how its walk judges one file, for the scope of a run (narrow). */
+export interface WholeSource extends SourceFiles {
+  takes: (file: string) => boolean;
 }
 
 /** The web platform's generated files: what the source scan skips, and the kit files only partly exempt. */
@@ -54,21 +59,22 @@ export async function sourceFiles(ctx: AdapterContext<WebOptions>): Promise<Sour
 }
 
 /** The whole source set, whatever the context's scope: one walk of the source globs. */
-export async function wholeSourceFiles(ctx: AdapterContext<WebOptions>): Promise<SourceFiles> {
+export async function wholeSourceFiles(ctx: AdapterContext<WebOptions>): Promise<WholeSource> {
   const generated = await generatedOf(ctx);
-  const keep = (file: string) => !isGenerated(generated, file);
   // a name counts as a gap only for a file some check reads: one of a known kind
   const known = (file: string) => Object.values(kindsOf([file])).some((list) => list.length > 0);
-  const { files, gaps } = await walkRepo(ctx.root, ctx.config.platforms.web?.source ?? [], generated.globs, { keep: (file) => keep(file) && known(file) });
-  return { ...kindsOf(files), gaps };
+  const globs = ctx.config.platforms.web?.source ?? [];
+  const keep = (file: string) => !isGenerated(generated, file) && known(file);
+  const { files, gaps } = await walkRepo(ctx.root, globs, generated.globs, { keep });
+  return { ...kindsOf(files), gaps, takes: (file) => takesFile(file, globs, generated.globs, keep) };
 }
 
 /** A source set intersected with `scope.files` (unchanged for the whole scope), with the gaps those files lie in. */
-export function narrow(files: SourceFiles, scope: AdapterContext<WebOptions>['scope']): SourceFiles {
+export function narrow({ takes, ...files }: WholeSource, scope: AdapterContext<WebOptions>['scope']): SourceFiles {
   if (scope.all) return files;
   const scoped = new Set(scope.files);
   const keep = (file: string) => scoped.has(file);
-  return { css: files.css.filter(keep), markup: files.markup.filter(keep), scripts: files.scripts.filter(keep), unsupported: files.unsupported.filter(keep), gaps: gapsInScope(files.gaps, scope) };
+  return { css: files.css.filter(keep), markup: files.markup.filter(keep), scripts: files.scripts.filter(keep), unsupported: files.unsupported.filter(keep), gaps: gapsInScope(files.gaps, scope, takes) };
 }
 
 /**
@@ -165,7 +171,7 @@ export async function runScope(ctx: AdapterContext<WebOptions>, texts: Map<strin
   scope: RunScope;
   tailwind: Record<string, string>;
   project: WebProject;
-  whole: SourceFiles;
+  whole: WholeSource;
   tailwindEntry: TailwindEntry;
 }> {
   const project = await webProjectOf(ctx);
@@ -187,9 +193,9 @@ export async function runScope(ctx: AdapterContext<WebOptions>, texts: Map<strin
  */
 export async function withResolvedStylesheets(
   ctx: AdapterContext<WebOptions>,
-  run: { project: WebProject; whole: SourceFiles; scope: RunScope; texts: Map<string, string>; parses: ParseCache },
+  run: { project: WebProject; whole: WholeSource; scope: RunScope; texts: Map<string, string>; parses: ParseCache },
   added: readonly string[],
-): Promise<{ whole: SourceFiles; scope: RunScope }> {
+): Promise<{ whole: WholeSource; scope: RunScope }> {
   if (added.length === 0) return { whole: run.whole, scope: run.scope };
   await readTexts(ctx.root, added, run.texts);
   const inputs = added.filter((f) => run.texts.has(f)).map((f) => ({ path: f, text: run.texts.get(f)! }));

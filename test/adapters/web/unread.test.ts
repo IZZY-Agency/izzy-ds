@@ -122,6 +122,9 @@ describe.skipIf(!modesHold)('a source folder that cannot be listed', () => {
     expect(errors(elsewhere)).toEqual([]);
     expect(elsewhere.evaluation.exitCode).toBe(0);
     expect(errors(await locked(['src/locked'], () => edit('src/locked/bad.css'))).map(([u]) => u)).toEqual(['web:source:unread:src/locked']);
+    // a file in it that the source globs don't take is no edit the check answers for (review 1 of #255, finding 11)
+    const files = ['src/a.css', 'src/locked/notes.md'];
+    expect(errors(await locked(['src/locked'], () => check({ tier: 'edit', scope: { all: false, files, components: [] } })))).toEqual([]);
   }, 120_000);
 
   // once in the stage (review 1 of #255, finding 14): the dependency graph says it when an input could be there too

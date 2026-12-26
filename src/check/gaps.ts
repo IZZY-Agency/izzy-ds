@@ -40,8 +40,12 @@ export const gapUnits = (gaps: readonly RepoGap[], { prefix, scope, stage, globs
     unit: `${prefix}:unread:${g.why === 'name' ? JSON.stringify(g.path) : g.path}`, scope, stage, outcome: 'error', findings: [], detail: gapMessage(g, globs),
   }));
 
-/** The gaps a scoped run answers for: those a file of the scope lies in (or is). The whole scope answers for every gap. */
-export function gapsInScope(gaps: readonly RepoGap[], scope: CheckScope): RepoGap[] {
+/**
+ * The gaps a scoped run answers for: those a file of the scope lies in (or is), of the files `takes` says the walk takes
+ * (takesFile). The whole scope answers for every gap.
+ */
+export function gapsInScope(gaps: readonly RepoGap[], scope: CheckScope, takes: (file: string) => boolean): RepoGap[] {
   if (scope.all) return [...gaps];
-  return gaps.filter((g) => g.path === '.' ? scope.files.length > 0 : scope.files.some((f) => f === g.path || f.startsWith(`${g.path}/`)));
+  const files = scope.files.filter(takes);
+  return gaps.filter((g) => g.path === '.' ? files.length > 0 : files.some((f) => f === g.path || f.startsWith(`${g.path}/`)));
 }

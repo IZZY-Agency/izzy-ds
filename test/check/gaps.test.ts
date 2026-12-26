@@ -44,9 +44,13 @@ it('gapUnits: one error unit per gap, an odd name quoted in the id', () => {
 it('gapsInScope: every gap for the whole scope; for files, only a gap one of them lies in', () => {
   const gaps = [folder('src/locked'), folder('src/lock'), odd('src/b\u0001.css')];
   const files = (...f: string[]) => ({ all: false as const, files: f, components: [] });
-  expect(gapsInScope(gaps, { all: true })).toEqual(gaps);
-  expect(gapsInScope(gaps, files('src/a.css', 'src/locked/deep/b.css'))).toEqual([gaps[0]]);
-  expect(gapsInScope(gaps, files('src/a.css'))).toEqual([]);
-  expect(gapsInScope([folder('.')], files('src/a.css'))).toEqual([folder('.')]);
-  expect(gapsInScope([folder('.')], files())).toEqual([]);
+  const all = () => true;
+  expect(gapsInScope(gaps, { all: true }, all)).toEqual(gaps);
+  expect(gapsInScope(gaps, files('src/a.css', 'src/locked/deep/b.css'), all)).toEqual([gaps[0]]);
+  expect(gapsInScope(gaps, files('src/a.css'), all)).toEqual([]);
+  expect(gapsInScope([folder('.')], files('src/a.css'), all)).toEqual([folder('.')]);
+  expect(gapsInScope([folder('.')], files(), all)).toEqual([]);
+  // a file the walk would not take is none of its scope
+  expect(gapsInScope(gaps, files('src/locked/notes.md'), (f) => f.endsWith('.css'))).toEqual([]);
+  expect(gapsInScope(gaps, { all: true }, () => false)).toEqual(gaps);
 });

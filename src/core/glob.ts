@@ -174,6 +174,12 @@ export function couldReach(dir: string, globs: readonly string[], exclude: reado
   return globs.some((g) => !exclude.includes(g) && reachesBelow(dir, g)) && !prunedBy(exclude).some((d) => under(dir, d));
 }
 
+/** True when a walk of `globs` less `exclude`, with the caller's filter `keep`, would answer `file` if it is there. */
+export function takesFile(file: string, globs: readonly string[], exclude: readonly string[] = [], keep: (file: string) => boolean = () => true): boolean {
+  const matches = (g: string) => path.posix.matchesGlob(file, g);
+  return globs.some(matches) && !exclude.some(matches) && !prunedBy(exclude).some((d) => under(file, d)) && keep(file);
+}
+
 /**
  * The repo's regular files that match one of `globs` and none of `exclude` (`path.posix.matchesGlob`), as sorted
  * repo-relative POSIX paths. Excludes win over includes. An exclude of the form `<literal>/**` removes that whole
