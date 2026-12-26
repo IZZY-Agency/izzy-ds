@@ -499,6 +499,24 @@ export async function headCommit(root: string): Promise<string | null> {
   }
 }
 
+/** Where a folder stands for a caller about what `git add` and `git commit` would store of it (workTreeState). */
+export type WorkTreeState = { kind: 'work-tree' } | { kind: 'none' } | { kind: 'unusable'; why: string };
+/**
+ * Whether `root` is in a git work tree, by git's exit status and its fixed answer, never by its words (review of #268):
+ * `none` only when git finds no repository and no `.git` entry stands in `root` or above it; a repository git can't use
+ * (a linked worktree whose data is gone, dubious ownership, an empty `.git` folder), or one with no work tree here (a
+ * bare one, the inside of a `.git` folder), is `unusable`, with why. GitError when git can't be run or its answer can't
+ * be read.
+ */
+export async function workTreeState(root: string): Promise<WorkTreeState> {
+  const run = await remoteGit(['rev-parse', '--is-inside-work-tree'], { cwd: root });
+  if (run.code !== 0) return hasDotGit(realOf(root)) ? { kind: 'unusable', why: firstLine(run.stderr) ?? `git rev-parse ended with ${run.code}` } : { kind: 'none' };
+  const answer = Buffer.from(run.stdout).toString('utf8').trimEnd();
+  if (answer === 'true') return { kind: 'work-tree' };
+  if (answer === 'false') return { kind: 'unusable', why: 'git says it has no work tree here: it is bare, or the home is inside a .git folder' };
+  throw new GitError(`git rev-parse gave an answer izzy-ds can't read (${JSON.stringify(answer.slice(0, 200))})`);
+}
+
 // Asked only after ls-files failed, so a repo pays one git call. When git can't answer either, a `.git` entry in `root`
 // or above it still counts as a work tree: git refusing a repo (dubious ownership, a broken index) must not read as
 // "no repo here" and let a committed cache through.

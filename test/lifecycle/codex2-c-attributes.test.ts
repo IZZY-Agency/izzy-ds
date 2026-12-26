@@ -2,6 +2,7 @@
 // the working tree, which `git add` collapses to `$Id$`, so the build hashed bytes the commit never held and every
 // consumer refused the release. The build refuses such an attribute (and a filter or a working-tree-encoding) instead;
 // with the attribute unset the same home builds, is tagged and syncs. Every file and config below is a test input.
+import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -198,6 +199,23 @@ describe("a home file git's index holds with other bytes (issue #262)", { timeou
     expect(await releaseAndSync(home)).toEqual([0, []]);
   });
 
+  it('a file whose merge is not finished builds: git add ends the merge with the bytes it holds', async () => {
+    const home = await copyFixture('basic');
+    write(home, 'PRODUCT.md', '# Product (test input)\n');
+    initRepo(home);
+    for (const [branch, text] of [['theirs', 'their line'], ['main', 'our line']] as const) {
+      if (branch === 'theirs') git(home, 'checkout', '-q', '-b', branch);
+      else git(home, 'checkout', '-q', branch);
+      write(home, 'PRODUCT.md', `# Product, ${text} (test input)\n`);
+      git(home, 'commit', '-q', '-am', `${text} (test input)`);
+    }
+    expect(() => git(home, 'merge', '-q', 'theirs')).toThrow();
+    expect(git(home, 'ls-files', '--unmerged').trim().split('\n')).toHaveLength(3);
+    write(home, 'PRODUCT.md', '# Product, both lines (test input)\n');
+    await build(home);
+    expect(await releaseAndSync(home)).toEqual([0, []]);
+  });
+
   it('an untracked file builds, and is committed as it is', async () => {
     const home = await copyFixture('basic');
     initRepo(home);
@@ -263,6 +281,67 @@ describe("a home file git's index holds with other bytes (issue #262)", { timeou
     expect(await refused(home)).toBe(refusal('PRODUCT.md'));
     expect(fs.existsSync(ran)).toBe(false);
     expect(fs.readFileSync(path.join(home, '.git/index')).equals(index)).toBe(true);
+  });
+
+  // Review of #268, finding 11: only "no repository at all" skips the comparison; git's exit status says so, not its words
+  it('a home in a broken or bare repository is refused with what git said, never taken for one in none', async () => {
+    const refusedAs = (why: string) => `the home's git repository can't be used (${why}), so izzy-ds can't tell whether git commits the bytes it hashes; repair it, then build`;
+    const top = fs.realpathSync.native(tempDir('izzy-ds-broken-'));
+    const main = path.join(top, 'main');
+    fs.cpSync(await copyFixture('basic'), main, { recursive: true });
+    write(main, 'PRODUCT.md', '# Product (test input)\n');
+    initRepo(main);
+    const linked = path.join(top, 'linked');
+    git(main, 'worktree', 'add', '-q', linked);
+    expect(await refused(linked)).toBe('built');
+    fs.rmSync(path.join(main, '.git/worktrees'), { recursive: true });
+    const said = spawnSync('git', ['rev-parse', '--is-inside-work-tree'], { cwd: linked, encoding: 'utf8' });
+    expect(said.status).not.toBe(0);
+    expect(await refused(linked)).toBe(refusedAs(said.stderr.split('\n')[0]!));
+
+    const empty = await copyFixture('basic');
+    fs.mkdirSync(path.join(empty, '.git'));
+    expect(await refused(empty)).toMatch(/^the home's git repository can't be used \(fatal: not a git repository/);
+
+    const noTree = "git says it has no work tree here: it is bare, or the home is inside a .git folder";
+    const bare = path.join(top, 'bare.git');
+    git(top, 'init', '-q', '--bare', bare);
+    fs.cpSync(await copyFixture('basic'), path.join(bare, 'home'), { recursive: true });
+    expect(await refused(path.join(bare, 'home'))).toBe(refusedAs(noTree));
+    const bareByConfig = await copyFixture('basic');
+    initRepo(bareByConfig);
+    git(bareByConfig, 'config', 'core.bare', 'true');
+    expect(await refused(bareByConfig)).toBe(refusedAs(noTree));
+  });
+
+  it.skipIf(process.platform === 'win32')('an answer of git that is not whole is refused, never believed', async () => {
+    const real = execFileSync('/bin/sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+    const pathBefore = process.env.PATH!;
+    const oid = 'a'.repeat(40);
+    // `answer`: what printf prints instead of the real git's answer to `command` (test input)
+    const faults: [command: string, what: string, answer: string][] = [
+      ['rev-parse --is-inside-work-tree', 'neither true nor false', 'perhaps\\n'],
+      ['check-attr', 'nothing', ''],
+      ['check-attr', 'one path of many', 'PRODUCT.md\\0ident\\0unspecified\\0'],
+      ['check-attr', 'a missing field', 'PRODUCT.md\\0ident\\0'],
+      ['ls-files', 'no path', `H 100644 ${oid} 0\\0`],
+      ['ls-files', 'no closing NUL', `H 100644 ${oid} 0\\tPRODUCT.md`],
+      ['ls-files', 'a short object id', 'H 100644 abc 0\\tPRODUCT.md\\0'],
+      ['ls-files', 'no stage', `H 100644 ${oid}\\tPRODUCT.md\\0`],
+      ['ls-files', 'a path that was not asked for', `H 100644 ${oid} 0\\tother.md\\0`],
+      ['ls-files', 'one path twice', `H 100644 ${oid} 0\\tPRODUCT.md\\0H 100644 ${oid} 0\\tPRODUCT.md\\0`],
+      ['diff-files', 'no closing NUL', 'PRODUCT.md'],
+      ['diff-files', 'a path that was not asked for', 'PRODUCT.md\\0other.md\\0'],
+    ];
+    for (const [command, what, answer] of faults) {
+      const home = await unfilteredHome('PRODUCT.md');
+      const bin = fs.realpathSync.native(tempDir('izzy-ds-git-'));
+      write(bin, 'git', `#!/bin/sh\ncase " $* " in *" ${command} "*) printf '${answer}'; exit 0;; esac\nexec '${real}' "$@"\n`);
+      fs.chmodSync(path.join(bin, 'git'), 0o755);
+      vi.stubEnv('PATH', `${bin}${path.delimiter}${pathBefore}`);
+      expect(await refused(home), `${command}: ${what}`).toMatch(new RegExp(`git ${command.split(' ')[0]} gave an answer izzy-ds can't read \\(.+\\)`));
+      vi.stubEnv('PATH', pathBefore);
+    }
   });
 
   it('asks git about many files in one call, and in more only past what a command line holds', () => {

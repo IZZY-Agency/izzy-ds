@@ -16,7 +16,7 @@ import { expandRepoGlobs } from '../../core/glob.js';
 import { isRepoPath, readBytesCapped, readBytesSafe, readTextCapped, sha256 } from '../../core/safe-fs.js';
 import type { CoreCheck, GeneratedFile, Generator } from '../../core/seams.js';
 import type { CheckUnitResult } from '../../core/types.js';
-import { GitError, headCommit, ignoredBy, remoteGit, type IgnoreRule } from '../../check/git.js';
+import { GitError, headCommit, ignoredBy, remoteGit, workTreeState, type IgnoreRule, type WorkTreeState } from '../../check/git.js';
 import { ignoredOutput } from '../../build/ignored-output.js';
 import { mirrorHomes } from '../../tokens/design-md/mirror.js';
 import { loadTokenSource } from '../../tokens/resolve.js';
@@ -357,8 +357,10 @@ export const homeArtifactGenerator: Generator = {
     // R4-8, Codex re-check 3 S4-6. Invariant: every path the release commits, each listed file and tokens-dist/artifact.json
     // itself (the one sync parses), passes the one check that git commits the bytes the working tree holds.
     if (EXPANDED_ID.test(contents)) expandedIds.add(ARTIFACT_PATH);
-    await assertNoCommitConversion(root, [...hashes.keys(), ARTIFACT_PATH], expandedIds);
-    await assertIndexHoldsInputs(root, inputs); // after it: with no conversion left, git stores the bytes as they are
+    if (await inWorkTree(root)) {
+      await assertNoCommitConversion(root, [...hashes.keys(), ARTIFACT_PATH], expandedIds);
+      await assertIndexHoldsInputs(root, inputs); // after it: with no conversion left, git stores the bytes as they are
+    }
     // the fetch's other caps (A4-11): the files listed, and every mirrored byte with tokens-dist/artifact.json's own
     if (Object.keys(files).length > MAX_HOME_FILES) {
       throw new ArtifactError(ARTIFACT_PATH, `${ARTIFACT_PATH} would list ${Object.keys(files).length} files; a consumer installs at most ${MAX_HOME_FILES}`);
@@ -385,19 +387,20 @@ const EXPANDED_ID = /\$Id:[^$\n]*\$/;
 /**
  * Refuses (ArtifactError, naming the first path in code-point order) a published path a CONVERTING_ATTRIBUTES attribute
  * applies to (ident only to a path in `expandedIds`, one holding an expanded `$Id: …$`), as `git check-attr` reports it from the working tree's and the repository's attribute files. check-attr only
- * reads attributes: no filter or hook runs. Outside a git work tree nothing is committed, so nothing is refused; any other
- * failure of git refuses the build (fail closed: the release would not be checked).
+ * reads attributes: no filter or hook runs. Any failure of git refuses the build (fail closed: the release would not be
+ * checked).
  */
 async function assertNoCommitConversion(root: string, rels: readonly string[], expandedIds: ReadonlySet<string>): Promise<void> {
   if (rels.length === 0) return;
   const input = new TextEncoder().encode(rels.map((r) => `${r}\0`).join(''));
-  const listed = await askGit(root, 'check-attr', ['-z', '--stdin', ...CONVERTING_ATTRIBUTES], "which attributes the home's files have", input);
-  if (listed === null) return;
-  // -z output: <path> NUL <attribute> NUL <value> NUL, for each path and attribute asked
-  const fields = listed.split('\0');
+  const fields = await askGit(root, 'check-attr', ['-z', '--stdin', ...CONVERTING_ATTRIBUTES], "which attributes the home's files have", input);
+  // -z output: <path> NUL <attribute> NUL <value> NUL, for each path asked, in that order, each attribute asked
+  const asked = rels.flatMap((rel) => CONVERTING_ATTRIBUTES.map((attr) => ({ rel, attr })));
+  if (fields.length !== asked.length * 3) throw unreadable('check-attr', `${fields.length} fields for ${asked.length} questions`);
   const found: { rel: string; attr: string; value: string }[] = [];
-  for (let i = 0; i + 2 < fields.length; i += 3) {
-    const [rel, attr, value] = [fields[i]!, fields[i + 1]!, fields[i + 2]!];
+  for (const [i, { rel, attr }] of asked.entries()) {
+    const value = fields[i * 3 + 2]!;
+    if (fields[i * 3] !== rel || fields[i * 3 + 1] !== attr || value === '') throw unreadable('check-attr', fields.slice(i * 3, i * 3 + 3).join(' '));
     if (value === 'unspecified' || value === 'unset') continue;
     if (attr === 'ident' && !expandedIds.has(rel)) continue; // nothing in it for ident to collapse
     found.push({ rel, attr, value });
@@ -412,9 +415,28 @@ async function assertNoCommitConversion(root: string, rels: readonly string[], e
   );
 }
 
-// What git prints for one question about the home's files (remoteGit: a path is literal, never a pattern), or null
-// outside a git repository; any other failure refuses the build.
-async function askGit(root: string, command: string, args: readonly string[], what: string, input?: Uint8Array): Promise<string | null> {
+// Whether git commits what `root` holds: false only where there is no repository at all (then no commit can differ from
+// the working tree); one git can't use, or with no work tree here, refuses the build with git's words.
+async function inWorkTree(root: string): Promise<boolean> {
+  let state: WorkTreeState;
+  try {
+    state = await workTreeState(root);
+  } catch (err) {
+    throw new ArtifactError(ARTIFACT_PATH, `git can't say whether the home is in a repository (${err instanceof Error ? err.message : String(err)}); build again once git runs`);
+  }
+  if (state.kind === 'unusable') {
+    throw new ArtifactError(ARTIFACT_PATH, `the home's git repository can't be used (${state.why}), so izzy-ds can't tell whether git commits the bytes it hashes; repair it, then build`);
+  }
+  return state.kind === 'work-tree';
+}
+
+// An answer of git that isn't the one its documentation gives is never believed: the build is refused with it.
+const unreadable = (command: string, answer: string) =>
+  new ArtifactError(ARTIFACT_PATH, `git ${command} gave an answer izzy-ds can't read (${JSON.stringify(answer.slice(0, 200))}), so izzy-ds can't tell whether git commits the bytes it hashes; build again once it runs`);
+
+// The NUL-ended fields git prints for one question about the home's files (remoteGit: a path is literal, never a
+// pattern); any failure refuses the build.
+async function askGit(root: string, command: string, args: readonly string[], what: string, input?: Uint8Array): Promise<string[]> {
   let run: { code: number; stdout: Uint8Array; stderr: string };
   try {
     run = await remoteGit([command, ...args], { cwd: root, ...(input === undefined ? {} : { input }) });
@@ -422,11 +444,12 @@ async function askGit(root: string, command: string, args: readonly string[], wh
     throw new ArtifactError(ARTIFACT_PATH, `git can't say ${what} (${err instanceof Error ? err.message : String(err)}); build again once git runs`);
   }
   if (run.code !== 0) {
-    if (/not a git repository/i.test(run.stderr)) return null;
     const line = run.stderr.split('\n').find((l) => l.trim() !== '') ?? `exit ${run.code}`;
     throw new ArtifactError(ARTIFACT_PATH, `git ${command} failed (${line.trim()}), so izzy-ds can't tell whether git commits the bytes it hashes; build again once it runs`);
   }
-  return Buffer.from(run.stdout).toString('utf8');
+  const fields = Buffer.from(run.stdout).toString('utf8').split('\0');
+  if (fields.pop() !== '') throw unreadable(command, 'the last field has no end');
+  return fields;
 }
 
 // The names git gives a file's bytes stored as they are, in a repository of either object format.
@@ -438,6 +461,9 @@ function blobIds(bytes: Uint8Array): BlobIds {
   const id = (algorithm: 'sha1' | 'sha256') => createHash(algorithm).update(`blob ${bytes.byteLength}\0`).update(bytes).digest('hex');
   return { sha1: id('sha1'), sha256: id('sha256') };
 }
+
+// One record of `git ls-files -t --stage`: <tag> SP <mode> SP <object> SP <stage> TAB <path>
+const INDEX_ENTRY = /^([A-Za-z?]) [0-7]{6} ([0-9a-f]{40}|[0-9a-f]{64}) ([0-3])\t(.+)$/s;
 
 // The most bytes of paths one git call is given: Windows takes a command line of at most 32,767 characters.
 const MAX_PATHSPEC_BYTES = 24_000;
@@ -462,8 +488,7 @@ export function pathspecBatches(rels: readonly string[], max: number = MAX_PATHS
  * hashed while git takes the file for unchanged (issue #262). `git add` compares a file's size and times with its index
  * entry, not its attributes, so a file committed under `ident` or a filter that .gitattributes has dropped since (or one
  * marked assume-unchanged or skip-worktree and then edited) keeps its old blob in the next commit, which every consumer
- * refuses. Not refused: a file git sees as changed (the next `git add` reads it), an untracked one, a home in no git
- * repository. `inputs` holds only what the build reads and never writes: a generated file is a new file after each
+ * refuses. Not refused: a file git sees as changed (the next `git add` reads it) and an untracked one. `inputs` holds only what the build reads and never writes: a generated file is a new file after each
  * build, so git reads it again. Call it after assertNoCommitConversion and `take`'s CR rule: what git would store is then
  * the bytes as they are. diff-files is asked only about the inputs that differ, none of which has a filter, so no filter
  * runs.
@@ -472,19 +497,25 @@ async function assertIndexHoldsInputs(root: string, inputs: ReadonlyMap<string, 
   if (inputs.size === 0) return;
   const tops = [...new Set([...inputs.keys()].map((rel) => rel.split('/')[0]!))];
   const index = await askGit(root, 'ls-files', ['-z', '-t', '--stage', '--', ...tops], "which bytes its index holds for the home's files");
-  if (index === null) return;
   const stale = new Map<string, boolean>(); // path -> whether git skips it in the work tree (tag S)
-  for (const record of index.split('\0')) {
-    // <tag> SP <mode> SP <object> SP <stage> TAB <path>
-    const tab = record.indexOf('\t');
-    if (tab === -1) continue;
-    const [tag, , object] = record.slice(0, tab).split(' ');
-    const ids = inputs.get(record.slice(tab + 1));
-    if (ids !== undefined && object !== (object!.length === ids.sha256.length ? ids.sha256 : ids.sha1)) stale.set(record.slice(tab + 1), tag === 'S');
+  const entries = new Set<string>(); // an unmerged path has an entry for each side (stages 1 to 3), never two of one
+  for (const record of index) {
+    const m = INDEX_ENTRY.exec(record);
+    if (m === null) throw unreadable('ls-files', record);
+    const [, tag, object, stage, rel] = m as unknown as [string, string, string, string, string];
+    if (!tops.includes(rel.split('/')[0]!)) throw unreadable('ls-files', record);
+    const ids = inputs.get(rel);
+    if (ids === undefined) continue;
+    if (entries.has(`${stage} ${rel}`)) throw unreadable('ls-files', record);
+    entries.add(`${stage} ${rel}`);
+    if (object !== (object.length === ids.sha256.length ? ids.sha256 : ids.sha1)) stale.set(rel, tag === 'S');
   }
   for (const batch of pathspecBatches([...stale.keys()])) {
-    const changed = await askGit(root, 'diff-files', ['-z', '--name-only', '--relative', '--', ...batch], "which of the home's files it sees as changed");
-    for (const rel of changed?.split('\0') ?? []) stale.delete(rel);
+    const asked = new Set(batch);
+    for (const rel of await askGit(root, 'diff-files', ['-z', '--name-only', '--relative', '--', ...batch], "which of the home's files it sees as changed")) {
+      if (!asked.has(rel)) throw unreadable('diff-files', rel);
+      stale.delete(rel);
+    }
   }
   if (stale.size === 0) return;
   const rels = [...stale.keys()].sort(byCodePoint);
