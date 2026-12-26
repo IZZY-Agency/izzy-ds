@@ -10,11 +10,12 @@ import { tempDir } from './temp.js';
 
 export const HELD_OUTPUT_CHILD = path.join(import.meta.dirname, 'held-output-child.mjs');
 /** The guard against a test that is stuck; a test that waits gives itself more (STUCK_TEST_MS). */
-const STUCK_MS = limit(20_000);
+export const STUCK_MS = limit(20_000);
 export const STUCK_TEST_MS = limit(60_000);
 
+const now = performance.now.bind(performance); // the real clock, also while a test holds the one its subject reads
 const until = async (ok: () => boolean, ms: number): Promise<boolean> => {
-  for (const end = performance.now() + ms; performance.now() < end && !ok(); ) await new Promise((r) => setTimeout(r, 25));
+  for (const end = now() + ms; now() < end && !ok(); ) await new Promise((r) => setTimeout(r, 25));
   return ok();
 };
 /** How long a process has to end by itself once the lifeline has gone (it looks every 100 ms), before it is killed. */

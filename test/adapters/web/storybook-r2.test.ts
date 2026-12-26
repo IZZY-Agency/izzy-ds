@@ -18,7 +18,7 @@ import type { AdapterContext } from '../../../src/core/adapter.js';
 import type { RenderConfig } from '../../../src/core/types.js';
 import { renderedUnitId } from '../../../src/check/units.js';
 import type { ThemesManifest } from '../../../src/adapters/web/tokens/output.js';
-import { HELD_OUTPUT_CHILD, heldOutput, limitInHand, settled, STUCK_TEST_MS, type HeldOutput } from '../../helpers/held-output.js';
+import { HELD_OUTPUT_CHILD, heldOutput, limitInHand, settled, STUCK_MS, STUCK_TEST_MS, type HeldOutput } from '../../helpers/held-output.js';
 import { startedChildren } from '../../helpers/started-children.js';
 import { tempDir } from '../../helpers/temp.js';
 
@@ -294,12 +294,20 @@ describe('runStorybookA11y with a fake vitest', () => {
   });
 
   it('stops at one shared deadline for every run, and says so for the runs it left no time for (finding 10)', async () => {
-    const started = Date.now();
-    const r = await runStorybookA11y(project({ exit: 0, sleepMs: 5_000, report: passedReport }), [LIGHT, DARK], entries, { limits: { runMs: 60_000, passMs: 1_500 } });
-    expect(Date.now() - started).toBeLessThan(4_500);
-    expect(r.get(idOf(LIGHT))).toMatchObject({ error: expect.stringMatching(/stopped at the Storybook pass's deadline \(1.5 s for every run\)/) });
-    expect(r.get(idOf(DARK))).toMatchObject({ error: expect.stringMatching(/didn't start: the Storybook pass ran out of its 1.5 s/) });
-  }, 20_000);
+    heldOutput(startedChildren); // ends the run if this test stops half way
+    const limit = limitInHand();
+    let now = 0; // the pass's clock stands still until the first run is under way: what a machine takes to start it is not measured
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => now);
+    onTestFinished(() => clock.mockRestore());
+    const ctx = project({ exit: 0, sleepMs: 60_000, report: passedReport });
+    const pass = runStorybookA11y(ctx, [LIGHT, DARK], entries, { limits: { runMs: 2 * limit.ms, passMs: limit.ms } });
+    await vi.waitFor(() => expect(existsSync(path.join(ctx.root, 'started')), 'the first run did not start').toBe(true), { timeout: STUCK_MS });
+    now = limit.ms;
+    limit.reach();
+    const r = await settled(pass);
+    expect(r.get(idOf(LIGHT))).toMatchObject({ error: expect.stringMatching(/stopped at the Storybook pass's deadline \(3600.011 s for every run\)/) });
+    expect(r.get(idOf(DARK))).toMatchObject({ error: expect.stringMatching(/didn't start: the Storybook pass ran out of its 3600.011 s/) });
+  }, STUCK_TEST_MS);
 
   const holderIn = (held: HeldOutput) => ({ module: pathToFileURL(HELD_OUTPUT_CHILD).href, folder: held.folder });
 
