@@ -1,7 +1,7 @@
 // Which tests run only on request, and which of them no CI job runs (issue #135). A test behind a variable is skipped where
 // nobody sets it, so one that breaks stays broken unseen: test/lifecycle/pr29-install-rollback.slow.test.ts did. Every file
-// that asks for such a variable is run by a command of ci.yml that sets it, or stands in NO_JOB with what it needs. The
-// Mac-only tests (IZZY_DS_IOS_E2E, and the one test of run-rendered.slow.test.ts that Linux skips) are held by mac-tests.test.ts.
+// that asks for such a variable is run by a command of ci.yml or nightly.yml that sets it, or stands in NO_JOB with what it
+// needs. The Mac-only tests (IZZY_DS_IOS_E2E, and the one test of run-rendered.slow.test.ts that Linux skips) are held by mac-tests.test.ts.
 import { readdirSync, readFileSync } from 'node:fs';
 import { parse } from 'yaml';
 import { describe, expect, it } from 'vitest';
@@ -11,10 +11,6 @@ const SLOW = 'IZZY_DS_SLOW_TESTS'; // asked for by a file's name (vitest.config.
 const NO_JOB: { variable: string; needs: string; files: string[] }[] = [
   { variable: SLOW, needs: 'the npm registry, for a lockfile the real npm writes', files: ['test/lifecycle/pr29-install-rollback.slow.test.ts'] },
   { variable: SLOW, needs: "npm run build, the web example's packages and Playwright's Chromium", files: ['test/lifecycle/doctor-rendered.slow.test.ts'] },
-  {
-    variable: 'IZZY_KILL_SWEEP', needs: 'time: every kill point, where every job runs each 9th; up to an hour and more a file',
-    files: ['test/lifecycle/journal-changed.test.ts', 'test/lifecycle/kill-sweep.test.ts', 'test/lifecycle/manifest-changed.test.ts', 'test/lifecycle/record-digest.test.ts'],
-  },
   {
     variable: 'IZZY_SUDO_TEST_USER', needs: 'a Linux container run as root, with a second account that may use sudo',
     files: ['test/lifecycle/apply-sudo.test.ts', 'test/lifecycle/codex-a-checkout-claim.test.ts', 'test/lifecycle/codex-b-ownstate.test.ts'],
@@ -29,8 +25,8 @@ const NO_JOB: { variable: string; needs: string; files: string[] }[] = [
     ],
   },
 ];
-// Asked for in ci.yml, by the files that read them.
-const IN_CI = ['IZZY_DS_ANDROID_E2E', 'IZZY_DS_ANDROID_EMULATOR', 'IZZY_DS_ANDROID_INTEGRATION', 'IZZY_DS_INSTALLED_PACKAGE'];
+// Set in ci.yml or nightly.yml, for the files that read them.
+const IN_CI = ['IZZY_DS_ANDROID_E2E', 'IZZY_DS_ANDROID_EMULATOR', 'IZZY_DS_ANDROID_INTEGRATION', 'IZZY_DS_INSTALLED_PACKAGE', 'IZZY_KILL_SWEEP'];
 // Every other variable the tests read by name, and why none of them hides a test.
 const NO_GATE: Record<string, string[]> = {
   'held by mac-tests.test.ts': ['IZZY_DS_IOS_E2E', 'IZZY_DS_IOS_CHECKER', 'IZZY_DS_REQUIRE_MAC_TESTS'],
@@ -78,13 +74,18 @@ function asked(files: Map<string, string>): Map<string, string[]> {
 }
 
 interface Step { run?: string; if?: unknown; 'continue-on-error'?: unknown; with?: { script?: string } }
-interface Job { if?: unknown; steps?: Step[] }
-/** Every vitest command of ci.yml that sets a variable and always runs: the variables, and the paths it is given. */
-const commands = Object.values((parse(readFileSync('.github/workflows/ci.yml', 'utf8')) as { jobs: Record<string, Job> }).jobs)
-  .filter((job) => job.if === undefined).flatMap((job) => job.steps ?? [])
-  .filter((s) => s.if === undefined && s['continue-on-error'] === undefined)
-  .flatMap((s) => [...`${s.run ?? ''}\n${s.with?.script ?? ''}`.matchAll(/((?:\b[A-Z][A-Z0-9_]*=(?:"[^"]*"|\S+) )+)npx vitest run((?: +[^\s&|;]+)*)/g)])
-  .map((m) => ({ sets: [...m[1]!.matchAll(/([A-Z][A-Z0-9_]*)=/g)].map((v) => v[1]!), paths: m[2]!.trim().split(/ +/) }));
+interface Job { if?: unknown; strategy?: { matrix?: Record<string, unknown> }; steps?: Step[] }
+/** A step's text as each leg of its job's matrix runs it (`${{ matrix.<key> }}` with every value of that key's list). */
+const legs = (job: Job, text: string) => Object.entries(job.strategy?.matrix ?? {}).reduce(
+  (texts, [key, values]) => (Array.isArray(values) ? texts.flatMap((t) => (t.includes(`\${{ matrix.${key} }}`) ? values.map((v) => t.replaceAll(`\${{ matrix.${key} }}`, String(v))) : [t])) : texts), [text]);
+/** Every vitest command that sets a variable and always runs, on each pull request or each night: the variables, and the paths it is given. */
+const commandsOf = (jobs: Record<string, Job>) => Object.values(jobs)
+  .filter((job) => job.if === undefined).flatMap((job) => (job.steps ?? [])
+    .filter((s) => s.if === undefined && s['continue-on-error'] === undefined)
+    .flatMap((s) => legs(job, `${s.run ?? ''}\n${s.with?.script ?? ''}`)))
+  .flatMap((text) => [...text.matchAll(/((?:\b[A-Z][A-Z0-9_]*=(?:"[^"]*"|\S+) )+)npx vitest run((?: +[^\s&|;]+)*)/g)])
+  .map((m) => ({ sets: [...m[1]!.matchAll(/([A-Z][A-Z0-9_]*)=/g)].map((v) => v[1]!), paths: m[2]!.trim().split(/ +/).filter((p) => !/^--[\w.-]+=/.test(p)) }));
+const commands = ['ci.yml', 'nightly.yml'].flatMap((f) => commandsOf((parse(readFileSync(`.github/workflows/${f}`, 'utf8')) as { jobs: Record<string, Job> }).jobs));
 const runs = (variable: string, file: string) => commands.some((c) => c.sets.includes(variable) && c.paths.some((p) => file === p || file.startsWith(`${p}/`)));
 
 const known = [SLOW, ...NO_JOB.map((n) => n.variable), ...IN_CI, ...Object.values(NO_GATE).flat()];
@@ -93,7 +94,7 @@ const noJob = (files: Map<string, string>) =>
     .flatMap(([v, list]) => list.filter((f) => !runs(v, f)).map((f) => `${v} ${f}`)).sort();
 
 describe('the tests that run only on request', () => {
-  it('each is run by a job of ci.yml, or stands in the list of those that none runs', () => {
+  it('each is run by a job of ci.yml or nightly.yml, or stands in the list of those that none runs', () => {
     expect(noJob(sources)).toEqual(NO_JOB.flatMap((n) => n.files.map((f) => `${n.variable} ${f}`)).sort());
   });
 
@@ -118,6 +119,13 @@ describe('the tests that run only on request', () => {
   it('a new variable has no place', () => {
     const files = new Map([['test/made-up.test.ts', "describe.runIf(process.env.MADE_UP === '1')('x', () => {});"]]);
     expect([...asked(files).keys()].filter((v) => !known.includes(v))).toEqual(['MADE_UP']);
+  });
+
+  // test input: a made-up job
+  it('a matrix job runs the file of each leg, and a leg taken out runs no more', () => {
+    const job = (file: string[]) => commandsOf({ sweep: { strategy: { matrix: { file } }, steps: [{ run: 'MADE_UP=1 npx vitest run ${{ matrix.file }} --reporter=json' }] } });
+    expect(job(['test/a.test.ts', 'test/b.test.ts'])).toEqual([{ sets: ['MADE_UP'], paths: ['test/a.test.ts'] }, { sets: ['MADE_UP'], paths: ['test/b.test.ts'] }]);
+    expect(job(['test/a.test.ts'])).toEqual([{ sets: ['MADE_UP'], paths: ['test/a.test.ts'] }]);
   });
 
   it('every vitest command that sets a variable names its files, so the list can tell what it runs', () => {

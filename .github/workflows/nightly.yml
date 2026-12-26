@@ -1,0 +1,91 @@
+name: nightly
+# The tests that take too long for a pull request (issue #135). A file of its own, and no required check: release.yml asks
+# for a green ci.yml, so a red night holds up no release. It opens an issue instead (the report job), one for each test
+# file that failed, or adds a comment to the open one. GitHub runs a schedule on the default branch only, and turns it off
+# in a public repository where nothing happened for 60 days.
+on:
+  schedule:
+    - cron: '41 0 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # Every kill point of an apply, a rollback and a remove, where ci.yml's jobs run each 9th. One job a file.
+  kill-sweep:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      matrix:
+        file:
+          - test/lifecycle/journal-changed.test.ts
+          - test/lifecycle/kill-sweep.test.ts
+          - test/lifecycle/manifest-changed.test.ts
+          - test/lifecycle/record-digest.test.ts
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      # its limit is below the job's, so that a file out of time still hands on its result
+      - id: tests
+        run: IZZY_KILL_SWEEP=1 npx vitest run ${{ matrix.file }} --reporter=default --reporter=json --outputFile.json=nightly/vitest.json
+        timeout-minutes: 340
+      - if: ${{ !cancelled() }}
+        env:
+          FILE: ${{ matrix.file }}
+          OUTCOME: ${{ steps.tests.outcome }}
+        run: |
+          mkdir -p nightly
+          jq -n '{file: env.FILE, outcome: env.OUTCOME}' > nightly/job.json
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nightly-kill-sweep-${{ strategy.job-index }}
+          path: nightly/
+          if-no-files-found: error
+          # a job run again replaces its result, and the results of the others stay
+          overwrite: true
+
+  report:
+    needs: [kill-sweep]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    # one at a time: two that look for the open issue at once would each open one
+    concurrency:
+      group: nightly-report
+      cancel-in-progress: false
+      queue: max
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      # no install: the script needs Node alone, and no package runs beside a token that writes
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: nightly-*
+          path: nightly
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          # every file the jobs above test: one that hands on no result is reported as well
+          FILES: |
+            test/lifecycle/journal-changed.test.ts
+            test/lifecycle/kill-sweep.test.ts
+            test/lifecycle/manifest-changed.test.ts
+            test/lifecycle/record-digest.test.ts
+        run: node scripts/nightly-issues.mjs nightly
