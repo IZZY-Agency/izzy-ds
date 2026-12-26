@@ -28,15 +28,30 @@ const start = (cmd: string[], limitMs?: number) => spawnRunner(cmd, process.cwd(
 describe('spawnRunner at its limit (issue #107)', () => {
   // POSIX: the helper leads a group of its own, so the group's end does not reach it. Windows: its parent has gone, so the
   // tree's end does not find it. Either way it lives on with the pipes, and only the bounded wait can settle the run.
-  it('settles as timed out though a helper out of the guard\'s reach holds the pipes', async () => {
+  it('once the child has exited the pipes get a bounded wait: its own exit code, no timeout, and that the output was held', async () => {
     const held = heldOutput();
     const limit = limitInHand();
-    const run = start(held.leader({ ownGroup: true, exits: 0 }), limit.ms);
-    const { leader, helper } = await held.ready();
-    await allGone([leader]);
-    limit.reach();
-    expect(await settled(run)).toEqual({ code: null, stdout: 'started\n', stderr: '', timedOut: true });
+    const run = start(held.leader({ ownGroup: true, exits: 3 }), limit.ms); // the limit is never reached
+    const { helper } = await held.ready();
+    expect(await settled(run)).toEqual({ code: 3, stdout: 'started\n', stderr: '', timedOut: false, outputHeld: true });
     expect(gone(helper)).toBe(false); // it did hold them to the end
+  }, STUCK_TEST_MS);
+
+  it('so does a run without a limit, as Playwright\'s', async () => {
+    const held = heldOutput();
+    const run = start(held.leader({ ownGroup: true, exits: 0 }));
+    await held.ready();
+    expect(await settled(run)).toMatchObject({ code: 0, timedOut: false, outputHeld: true });
+  }, STUCK_TEST_MS);
+
+  it.skipIf(process.platform === 'win32')('a timeout whose helper left the group says that the output was held', async () => {
+    const held = heldOutput();
+    const limit = limitInHand();
+    const run = start(held.leader({ ownGroup: true }), limit.ms);
+    const { leader, helper } = await held.ready();
+    limit.reach();
+    expect(await settled(run)).toMatchObject({ code: null, timedOut: true, outputHeld: true });
+    expect([gone(leader), gone(helper)]).toEqual([true, false]);
   }, STUCK_TEST_MS);
 
   // Windows: taskkill /T ends the child and its helper together. POSIX: the signal to the group does.
@@ -46,7 +61,7 @@ describe('spawnRunner at its limit (issue #107)', () => {
     const run = start(held.leader({ ownGroup: false }), limit.ms);
     const { leader, helper } = await held.ready();
     limit.reach();
-    expect(await settled(run)).toMatchObject({ code: null, timedOut: true });
+    expect(await settled(run)).toMatchObject({ code: null, timedOut: true, outputHeld: false });
     expect(await allGone([leader, helper])).toBe(true);
     // its pipes closed with it, so the wait for them is over: no timer for it keeps izzy-ds up
     await new Promise((r) => setTimeout(r, 300));
@@ -70,7 +85,7 @@ describe('spawnRunner at its limit (issue #107)', () => {
     const clear = vi.spyOn(globalThis, 'clearTimeout');
     try {
       const ran = await settled(start([process.execPath, '-e', "process.stdout.write('done'); process.exitCode = 3;"], limit.ms));
-      expect(ran).toEqual({ code: 3, stdout: 'done', stderr: '', timedOut: false });
+      expect(ran).toEqual({ code: 3, stdout: 'done', stderr: '', timedOut: false, outputHeld: false });
       // a timer left behind would keep izzy-ds up until the limit
       const set = vi.mocked(setTimeout).mock;
       const own = set.results.filter((_, i) => set.calls[i]![1] === limit.ms).map((r) => r.value as NodeJS.Timeout);
@@ -94,10 +109,10 @@ describe('spawnRunner: an error of a child that runs (review 1 of #279, ruling 2
 
   it('goes through the bounded end, and is kept for the caller', async () => {
     const held = heldOutput();
-    const run = start(held.leader({ ownGroup: false }));
+    const run = start(held.leader({ ownGroup: false, exitsWellOnTerm: true })); // a run that was ended has no code of its own
     const { leader, helper } = await held.ready();
     children[0]!.emit('error', new Error('test input: the child had an error'));
-    expect(await settled(run)).toEqual({ code: null, stdout: 'started\n', stderr: '\ntest input: the child had an error', timedOut: false });
+    expect(await settled(run)).toEqual({ code: null, stdout: 'started\n', stderr: '\ntest input: the child had an error', timedOut: false, outputHeld: false });
     expect(leftOn(children[0]!)).toEqual(NOTHING);
     expect(await allGone([leader, helper])).toBe(true);
   }, STUCK_TEST_MS);
@@ -119,7 +134,7 @@ describe('spawnRunner: an error of a child that runs (review 1 of #279, ruling 2
     try {
       const at = performance.now();
       limit.reach();
-      expect(await settled(run)).toEqual({ code: null, stdout: 'started\n', stderr: '\nkill EPERM', timedOut: true });
+      expect(await settled(run)).toEqual({ code: null, stdout: 'started\n', stderr: '\nkill EPERM', timedOut: true, outputHeld: true });
       expect(performance.now() - at).toBeGreaterThanOrEqual(GRACE_MS);
       expect(leftOn(child)).toEqual(NOTHING);
       // it still runs, and does not keep izzy-ds up (whose exit ends it: the guard)
@@ -132,7 +147,7 @@ describe('spawnRunner: an error of a child that runs (review 1 of #279, ruling 2
   it('a child that cannot start settles at once with why', async () => {
     const limit = limitInHand();
     const ran = await settled(start(['izzy-ds-test-no-such-program'], limit.ms));
-    expect(ran).toMatchObject({ code: null, timedOut: false, stderr: expect.stringMatching(/ENOENT/) });
+    expect(ran).toMatchObject({ code: null, timedOut: false, outputHeld: false, stderr: expect.stringMatching(/ENOENT/) });
     expect(leftOn(children[0]!)).toEqual(NOTHING);
   }, STUCK_TEST_MS);
 });

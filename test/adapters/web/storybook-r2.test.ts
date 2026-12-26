@@ -296,6 +296,12 @@ describe('runStorybookA11y with a fake vitest', () => {
 
   const holderIn = (held: HeldOutput) => ({ module: pathToFileURL(HELD_OUTPUT_CHILD).href, folder: held.folder });
 
+  it('a run that ended well is read though a helper keeps its output open (review 1 of #279, ruling 5)', async () => {
+    const held = heldOutput();
+    const r = await settled(runStorybookA11y(project({ exit: 0, report: passedReport, holder: holderIn(held) }), [LIGHT], entries));
+    expect(r.get(idOf(LIGHT))).toEqual({ findings: [] });
+  }, STUCK_TEST_MS);
+
   it('a helper that keeps the output open does not keep the pass waiting past its limit (issue #107)', async () => {
     const held = heldOutput();
     const limit = limitInHand();

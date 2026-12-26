@@ -25,7 +25,7 @@ export interface Holders {
 export interface HeldOutput {
   folder: string;
   /** The command of a leader that starts a helper on its own output; it exits with `exits`, or stays when that is not given. */
-  leader: (how: { ownGroup: boolean; exits?: number; deaf?: boolean }) => string[];
+  leader: (how: { ownGroup: boolean; exits?: number; deaf?: boolean; exitsWellOnTerm?: boolean }) => string[];
   /** The processes, once the helper has been started. */
   ready: () => Promise<Holders>;
 }

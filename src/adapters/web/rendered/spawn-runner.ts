@@ -4,10 +4,11 @@ import { spawn } from 'node:child_process';
 import { terminateGroup, track } from '../../../core/process-guard.js';
 
 export interface Spawned {
-  code: number | null; // null when a signal ended it, when it could not start, and on a timeout
+  code: number | null; // its own; null when a signal ended it, when it could not start, and when this runner ended it
   stdout: string;
   stderr: string; // with the child's own errors after it: why it could not start, a kill that was refused
   timedOut: boolean;
+  outputHeld: boolean; // something still held the output when the wait for it ran out: a process the child started may run on
 }
 
 // the ANSI colour codes in a tool's messages
@@ -17,7 +18,7 @@ const STD_KEEP = 8000;
 /** The last `n` non-empty lines of a tool's output, without colour codes. */
 export const tail = (s: string, n: number): string => s.replace(ANSI, '').split('\n').filter((l) => l.trim() !== '').slice(-n).join('\n');
 
-// How long the pipes may stay open once the stop of a child at its limit has ended.
+// How long the pipes may stay open once the child has exited, or its stop has ended.
 export const SETTLE_MARGIN_MS = 1000;
 
 /**
@@ -25,9 +26,10 @@ export const SETTLE_MARGIN_MS = 1000;
  * of each output. Once the leader exits, whatever it left in its group is killed, and izzy-ds being stopped ends it first,
  * SIGTERM before SIGKILL so Playwright closes the browsers it leads (src/core/process-guard.ts, `graceMs`).
  *
- * A child still running, or whose pipes are still open, after `limitMs` is stopped the same way and the result is `timedOut`.
- * A helper out of the guard's reach (in a group of its own) can hold the pipes after that, so 'close' may never come: the
- * result then settles SETTLE_MARGIN_MS after the stop has ended, `graceMs` at most, with the output it has.
+ * A child still running after `limitMs` is stopped the same way and the result is `timedOut`. A helper out of the guard's
+ * reach (in a group of its own) can hold the pipes after the child has gone, so 'close' may never come: SETTLE_MARGIN_MS
+ * after the child's exit, or after its stop when it did not exit, the result settles with the output there is, the child's
+ * own exit code and `outputHeld`.
  */
 export function spawnRunner(cmd: string[], cwd: string, env: Record<string, string>, graceMs: number, limitMs?: number): Promise<Spawned> {
   return new Promise((resolve) => {
@@ -37,7 +39,9 @@ export function spawnRunner(cmd: string[], cwd: string, env: Record<string, stri
     let stderr = '';
     let timedOut = false;
     let ending = false;
-    let settled = false;
+    let draining = false;
+    let outputHeld = false;
+    let exitCode: number | null = null;
     let timer: NodeJS.Timeout | undefined; // the limit's, then the margin's
     const errors = new Set<string>();
     const onStdout = (d: string) => {
@@ -47,31 +51,44 @@ export function spawnRunner(cmd: string[], cwd: string, env: Record<string, stri
       stderr = (stderr + d).slice(-STD_KEEP);
     };
     // the one way out: nothing of this run stays on the child, and neither its pipes nor itself keep izzy-ds up
-    const finish = (code: number | null) => {
-      settled = true;
+    const finish = () => {
+      draining = true;
       clearTimeout(timer);
       child.stdout!.off('data', onStdout).destroy();
       child.stderr!.off('data', onStderr).destroy();
-      child.off('error', onError).off('close', finish);
+      child.off('error', onError).off('exit', onExit).off('close', finish);
       child.unref();
-      resolve({ code: timedOut ? null : code, stdout, stderr: [stderr, ...errors].join('\n'), timedOut });
+      resolve({ code: ending ? null : exitCode, stdout, stderr: [stderr, ...errors].join('\n'), timedOut, outputHeld });
+    };
+    // nothing more is to come but what is left in the pipes, which close at once unless something else holds them
+    const drain = () => {
+      if (draining) return;
+      draining = true;
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        outputHeld = true;
+        finish();
+      }, SETTLE_MARGIN_MS);
     };
     const end = async () => {
-      if (ending) return;
+      if (ending || draining) return;
       ending = true;
-      clearTimeout(timer);
       await terminateGroup(child, graceMs);
-      if (!settled) timer = setTimeout(() => finish(null), SETTLE_MARGIN_MS);
+      drain();
+    };
+    const onExit = (code: number | null) => {
+      exitCode = code;
+      drain();
     };
     // a child that never started has nothing to end; one that runs (a kill that was refused) goes through the same end
     const onError = (err: Error) => {
       errors.add(err.message);
-      if (child.pid === undefined) finish(null);
+      if (child.pid === undefined) finish();
       else void end();
     };
     child.stdout!.setEncoding('utf8').on('data', onStdout);
     child.stderr!.setEncoding('utf8').on('data', onStderr);
-    child.on('error', onError).once('close', finish);
+    child.on('error', onError).once('exit', onExit).once('close', finish);
     if (limitMs !== undefined) {
       timer = setTimeout(() => {
         timedOut = true;

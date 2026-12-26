@@ -30,6 +30,7 @@ if (process.argv[1] === SELF) {
   else {
     const how = JSON.parse(json);
     if (how.deaf) process.on('SIGTERM', () => {});
+    if (how.exitsWellOnTerm) process.on('SIGTERM', () => process.exit(0));
     process.stdout.write('started\n');
     startHelper(folder, how.ownGroup);
     if (how.exits === undefined) stay(folder);
