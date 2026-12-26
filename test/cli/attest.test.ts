@@ -1,5 +1,5 @@
 // `izzy-ds attest` (Plan 2 Task 13). Every repo, spec, token value and stub here is a labelled test input.
-import { writeFileSync } from 'node:fs';
+import { chmodSync, writeFileSync } from 'node:fs';
 import { readFile, symlink } from 'node:fs/promises';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -101,6 +101,24 @@ async function attest(root: string, spec = 'Button', opts: Partial<AttestCliOpti
   return { code, io, out: io.stdout.join(''), err: io.stderr.join('') };
 }
 const exists = (root: string, rel: string) => readFile(path.join(root, rel), 'utf8').then(() => true, () => false);
+
+// review 1 of #255, finding 8
+it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('a folder that cannot be listed refuses the review only where the reviewed context could reach it', async () => {
+  const config = JSON.stringify({ ...JSON.parse(CONFIG), platforms: { web: { ...WEB, translations: ['locales/**/*.json'], galleries: ['src/stories/<component>/*.tsx'] } } });
+  const root = await repo({ ...FILES, '.izzy-ds/config.json': config, 'locales/locked/de.json': '{}\n', 'src/stories/Button/a.tsx': 'a\n' });
+  const lockedRun = async (dir: string) => {
+    chmodSync(path.join(root, dir), 0o000);
+    try {
+      return await attest(root);
+    } finally {
+      chmodSync(path.join(root, dir), 0o755);
+    }
+  };
+  const refused = await lockedRun('src/stories/Button');
+  expect(refused.code).toBe(2);
+  expect(refused.err).toContain("the reviewed context can't be computed: src/stories/Button can't be listed (EACCES)");
+  expect(await lockedRun('locales/locked')).toMatchObject({ code: 0, err: '' });
+});
 
 // The real web adapter on an Astro project. The component is the web-install-astro fixture's; the page, the spec and
 // the config are test inputs: the page holds Astro's redirect form, a `return` outside any function.

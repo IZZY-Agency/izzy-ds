@@ -1,6 +1,6 @@
 // The attestation freshness check (Plan 2 Task 14; spec §7.6). Every repo, spec, record, token value and stub here is a
 // labelled test input.
-import { rm, symlink } from 'node:fs/promises';
+import { chmod, rm, symlink } from 'node:fs/promises';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { attestationCheck, createAttestationCheck } from '../../src/check/attest-check.js';
@@ -122,6 +122,31 @@ describe('attestation check', () => {
       });
       expect(seen.length).toBeGreaterThan(0);
       expect(new Set(seen)).toEqual(new Set([readOnly]));
+    }
+  });
+
+  // review 1 of #255, finding 8: the reviewed context holds no translation, and only the galleries of its own component
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('a folder that cannot be listed refuses a review only where the reviewed context could reach it', async () => {
+    const root = await makeRepo({ ...FILES, 'locales/locked/de.json': '{}\n', 'src/stories/Button/a.tsx': 'a\n', 'src/stories/Card/a.tsx': 'a\n' });
+    const config = (): Config => testConfig({
+      platforms: { web: { ...WEB, translations: ['locales/**/*.json', 'src/locales/*.json'], galleries: ['src/stories/<component>/**'] } }, outputs: ['web'],
+    });
+    await recordFresh(root, { config });
+    const lockedRun = async (dir: string) => {
+      await chmod(path.join(root, dir), 0o000);
+      try {
+        return (await runCheckOf(root, { config })).units;
+      } finally {
+        await chmod(path.join(root, dir), 0o755);
+      }
+    };
+    expect((await lockedRun('locales/locked')).map((u) => [u.unit, u.outcome])).toEqual([['core:attestation:Button', 'pass']]);
+    expect((await lockedRun('src/stories/Card')).map((u) => [u.unit, u.outcome])).toEqual([['core:attestation:Button', 'pass']]);
+    for (const dir of ['src/stories/Button', 'src/stories']) {
+      expect(await lockedRun(dir), dir).toEqual([{
+        unit: 'core:attestation:Button', scope: 'core', stage: 'spec', outcome: 'error', findings: [],
+        detail: expect.stringMatching(new RegExp(`^the reviewed context can't be computed: ${dir} can't be listed \\(EACCES\\), .*, then check again$`)),
+      }]);
     }
   });
 

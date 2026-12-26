@@ -18,9 +18,9 @@ import type { ResolvedSet, Spec } from '../core/seams.js';
 import type { Platform } from '../core/types.js';
 import { kebabName, SPEC_NAME } from '../spec/parse.js';
 import { canonicalJson, type Digester } from './digest.js';
-import { matchesAny } from './files.js';
+import { galleryGlobs, matchesAny } from './files.js';
 import { gapMessage } from './gaps.js';
-import { walkRepoWhole, WalkGapError } from '../core/glob.js';
+import { couldReach, walkRepoWhole, WalkGapError } from '../core/glob.js';
 import { CLOSURE_PLATFORMS, type DependencyGraph } from './graph.js';
 import { builtPlatforms, PLATFORM_ORDER, type PreparedAdapter } from './prepare.js';
 import type { CheckUnitResult } from '../core/types.js';
@@ -255,7 +255,7 @@ export function unverifiedClosures(
 ): string[] {
   const out: string[] = [];
   for (const p of PLATFORM_ORDER) {
-    if (!platforms.includes(p) || !CLOSURE_PLATFORMS.includes(p) || !graph.unresolved.includes(p)) continue;
+    if (!platforms.includes(p) || !CLOSURE_PLATFORMS.includes(p) || !graph.closureless.includes(p)) continue;
     const failed = prepared.errors.find((e) => e.scope === p);
     const pa = prepared.ready.find((r) => r.platform === p);
     const why = failed
@@ -268,6 +268,21 @@ export function unverifiedClosures(
     out.push(`${p}: ${why}`);
   }
   return out;
+}
+
+/**
+ * What nobody could look at in the reviewed context of `spec`: the message of each gap of the graph where one of its own
+ * gallery files could be. A gap elsewhere (the translations, another component's galleries, the source globs) holds no
+ * file the context digests; one that hides an import leaves the closure unresolved, which unverifiedClosures says.
+ */
+export function unreadContext(graph: DependencyGraph, spec: Spec, platforms: readonly Platform[]): string[] {
+  return graph.gaps
+    .filter(({ platform, gap }) => {
+      if (!platforms.includes(platform)) return false;
+      const globs = galleryGlobs(graph.config.platforms[platform]!.galleries, spec.name);
+      return gap.kind === 'file' ? matchesAny(gap.path, globs) : couldReach(gap.path === '.' ? '' : gap.path, globs);
+    })
+    .map(({ unit }) => unit.detail!);
 }
 
 /** A record as stored. Throws AttestationError naming the field. */
