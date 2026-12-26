@@ -1055,6 +1055,28 @@ describe('a file the apply created that is not there, the link where it was (iss
     expect(tree(A)).toEqual({});
   });
 
+  it.each([1, 2])('the record saved before the folders go, and its lock not released at once (%i failures): the rollback finishes', async (times) => {
+    undo(); // this process is alive, so a lock it left behind is waited for
+    const p = await planned(f, draft('update', [CREATE, INSTALL], { packageManager: 'npm' }));
+    const real = promises.rename;
+    let refused = 0;
+    promises.rename = (async (from: string, to: string) => {
+      if (!to.endsWith('-released') || !path.basename(from).startsWith(path.basename(pendingRecordPath(f.env))) || existsSync(at(FILE)) || !existsSync(at(MADE[1]!)) || refused >= times) return real(from, to);
+      refused += 1;
+      throw Object.assign(new Error('EIO'), { code: 'EIO' });
+    }) as typeof promises.rename;
+    syncBuiltinESMExports();
+    try {
+      expect(messageOf(await caught(applyPlan(f.root, applyOpts(f, p, { runner: fakeRunner(() => 1).runner }))))).toContain(`the plan was rolled back (restored ${SKILL})`);
+    } finally {
+      promises.rename = real;
+      syncBuiltinESMExports();
+    }
+    expect(refused).toBe(times);
+    expect(tree(A)).toEqual({});
+    expect((await loadJournal(f.root)).pending).toBeNull();
+  });
+
   it('the record that can not be saved before the folders go: the rollback removes them all the same, and finishes', async () => {
     const p = await written();
     const real = promises.rename;

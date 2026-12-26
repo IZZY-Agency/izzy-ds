@@ -193,6 +193,53 @@ describe('round 3: the lock is released by rename, so its name is never ownerles
     }
   });
 
+  // review of #282: the release's rename fails, and `then` happens to the lock before it is tried again
+  const releaseFailing = async (times: number, then: (lock: string) => void = () => {}) => {
+    const lock = lockOf();
+    const fsp = fs.promises as unknown as { rename: (from: string, to: string) => Promise<void> };
+    const real = fsp.rename;
+    let tries = 0;
+    fsp.rename = async (from, to) => {
+      if (from !== lock || !to.endsWith('-released')) return real(from, to);
+      tries += 1;
+      if (tries > times) return real(from, to);
+      then(lock);
+      throw Object.assign(new Error('EIO: i/o error, rename'), { code: 'EIO' });
+    };
+    syncBuiltinESMExports();
+    try {
+      const said = await withApplyLock(realpathSync.native(f.root), f.env, async () => 'done').catch((e: unknown) => e);
+      return { said, tries, lock };
+    } finally {
+      fsp.rename = real;
+      syncBuiltinESMExports();
+    }
+  };
+
+  it('a release that fails for a moment is tried again', async () => {
+    const { said, tries, lock } = await releaseFailing(3);
+    expect({ said, tries }).toEqual({ said: 'done', tries: 4 });
+    expect(existsSync(lock)).toBe(false);
+  });
+
+  it('one that goes on failing is said, and the lock stays', async () => {
+    const { said, tries, lock } = await releaseFailing(Infinity);
+    expect(said).toMatchObject({ code: 'EIO' });
+    expect(tries).toBe(4);
+    expect(existsSync(path.join(lock, 'owner.json'))).toBe(true);
+  });
+
+  it("one that failed, with another run's lock at the name since: that one is left alone", async () => {
+    const theirs = JSON.stringify({ pid: process.ppid, startedAt: '2026-10-30T09:00:00.000Z', host: hostname() }) + '\n'; // test input: a live holder
+    const { said, tries, lock } = await releaseFailing(1, (at) => {
+      fs.renameSync(at, `${at}.moved-by-test`);
+      fs.mkdirSync(at);
+      fs.writeFileSync(path.join(at, 'owner.json'), theirs);
+    });
+    expect({ said, tries }).toEqual({ said: 'done', tries: 1 });
+    expect(fs.readFileSync(path.join(lock, 'owner.json'), 'utf8')).toBe(theirs);
+  });
+
   it('reads a lock swapped while its owner record is read again, never as ownerless', async () => {
     const lock = lockOf();
     const owner = JSON.stringify({ pid: process.ppid, startedAt: '2026-10-30T09:00:00.000Z', host: hostname() }) + '\n'; // test input: a live holder
