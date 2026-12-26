@@ -2784,7 +2784,6 @@ async function coversJournal(root: string, record: PendingRecord, journal: Journ
   if (record.journal === null) return journal.entries.length === 0;
   if (record.journal === undefined) return false;
   if (sha256(journalText({ ...journal, pending: null })) === record.journal) return true;
-  if ((await stagingHeld(root, record)) !== 'held') return false;
   const copy = await copyState(root, backupPath(record.id, JOURNAL_PATH), record.journal);
   if ('missing' in copy || copy.bytes === null) return false;
   return canonicalJson((JSON.parse(text(copy.bytes)) as Journal).entries) === canonicalJson(journal.entries);
@@ -3525,13 +3524,10 @@ async function begin(
   await copy(() => writeSteps(root, held));
   for (const [p, to] of backups) if (to !== null) await copy(() => writeCopy(root, plan.digest, p, initial.get(p)!, modes.get(p)));
   if (manifest !== null) await copy(() => writeCopy(root, plan.digest, MANIFEST_PATH, manifest, modes.get(MANIFEST_PATH)));
-  // issue #234: a remove deletes the journal, so its resume needs the entries it was drafted for (coversJournal): the very
-  // bytes the record's digest is of
-  if (plan.command === 'remove' && was.digest !== null) {
-    const now = await readOrNull(root, JOURNAL_PATH);
-    if (now === null || digestOf(now) !== was.digest) throw new JournalChanged();
-    await copy(() => writeCopy(root, plan.digest, JOURNAL_PATH, now, 'state'));
-  }
+  // issue #234: a remove deletes the journal, so its resume needs the entries it was drafted for (coversJournal). One that
+  // changed since `was` makes the write below fail, so what is copied here is what the record's digest is of
+  const before = plan.command === 'remove' ? await readOrNull(root, JOURNAL_PATH) : null;
+  if (before !== null) await copy(() => writeCopy(root, plan.digest, JOURNAL_PATH, before, 'state'));
   if (!(await stillReserved(root, plan.digest, made))) throw notReserved(plan.digest);
   const begun = await writeJournal(root, { ...was.journal, pending: { id: plan.digest, startedAt, done: [], backups: record.backups, ...(owner ?? {}) } }, plan.digest, was);
   await setClaimReserving(realRoot, null); // the journal's `pending` now names it
@@ -4187,8 +4183,7 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
   const unfinished = unfinishedRemove(disk.journal);
   if (unfinished !== null) {
     await finishRemove(root, unfinished, env, stopped);
-    stopped = null; // its record is dropped, and its journal deleted
-    disk = await readJournal(root);
+    disk = await readJournal(root); // it deleted the one read above
   }
   let plan: Plan;
   try {

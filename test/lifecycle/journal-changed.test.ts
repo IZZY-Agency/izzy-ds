@@ -609,6 +609,30 @@ describe('whose transaction, and what was done of it, with a changed journal', {
     await keepsAndNames(checkOut());
   });
 
+  it('a rollback stopped right before it dropped its record, an entry having been merged in beside its `pending`: the next one names no journal', async () => {
+    const plan = await make(create);
+    await killed(plan);
+    mergeIn();
+    const dropped: Op = (op, a) => op === 'unlink' && a[0]!.endsWith(path.join('izzy-ds', 'pending.json'));
+    expect((await stopAt(scope(), { n: 1, after: false }, rollback, dropped)).stopped).toBe(true);
+    expect(recordLeft()).toMatchObject({ kept: [] });
+    expect(await caught(rollback())).toEqual([]);
+    expect(now()).toEqual({ version: 1, entries: [entry()], pending: null });
+    nothingLeft();
+  });
+  it('changed during a command, then put back as it was before the apply: the rollback ends, and that journal stays', async () => {
+    const was = JSON.stringify({ version: 1, entries: [entry(OWN)], pending: null });
+    await writeRepoFile(f.root, JOURNAL_PATH, was);
+    const plan = await make(create, install);
+    const { runner } = fakeRunner(() => (checkOut(), 1));
+    await caught(applyPlan(f.root, applyOpts(f, plan, { runner })));
+    expect(recordLeft()).toMatchObject({ journal: sha256(was) });
+    writeFileSync(at(JOURNAL_PATH), was);
+    await caught(rollback());
+    expect(text(JOURNAL_PATH)).toBe(was);
+    nothingLeft();
+  });
+
   // finding 12
   it("--adopt with this user's own stopped apply and someone's adoptable one in the journal: the own one is finished, the other needs a second command", async () => {
     const plan = await make(create);
@@ -737,6 +761,40 @@ describe('a journal changed after a remove was applied', { timeout: SLOW }, () =
     expect(n).toBeGreaterThan(4);
   });
 
+  it('another journal, away for one read only: what the draft check accepts is what is deleted', async () => {
+    let n = 0;
+    for (let reached = true; reached; ) {
+      await dropFixture(f);
+      f = await makeFixture();
+      const drafted = { entries: [entry(OWN)] };
+      await writeRepoFile(f.root, JOURNAL_PATH, '{}');
+      checkOut(drafted);
+      const { run } = await start();
+      const other = { entries: [entry(OWN), entry()] };
+      checkOut(other);
+      n += 1;
+      let seen = 0;
+      await stopAt(scope(), null, () => caught(run()), (op, a) => {
+        if (op !== 'open' || !a[0]!.endsWith(path.join('.izzy-ds', 'journal.json')) || a[0]!.includes('staging')) return false;
+        seen += 1;
+        if (seen === n && now().pending === null) checkOut(drafted);
+        else if (seen === n + 1 && now().pending === null) checkOut(other);
+        return false;
+      });
+      reached = seen >= n + 1;
+      if (reached) expect(now().entries, `away for read ${n}`).toContainEqual(entry());
+    }
+    expect(n).toBeGreaterThan(1);
+  });
+  it('stopped after its commit, and another plan put back: the remove is finished, then that plan is applied over what is left', async () => {
+    const other = await planned(f, draft('init', [{ kind: 'create', path: 'docs/z.md', contents: 'z\n', owner: 'project' }]));
+    const files = ['plan.json', 'plan.diff'].map((name) => [at(`.izzy-ds/${name}`), readFileSync(at(`.izzy-ds/${name}`), 'utf8')] as const);
+    await stopped();
+    for (const [file, was] of files) writeFileSync(file, was);
+    expect(await caught(applyPlan(f.root, applyOpts(f, other)))).toMatchObject({ status: 'applied' });
+    expect([text(KIT), text('docs/z.md'), now().entries.map((e) => e.id)]).toEqual([null, 'z\n', [other.digest]]);
+  });
+
   // finding 2: a resumed remove deletes only the journal it was drafted for
   const before = { 'with an entry': [entry(OWN)], 'with none': null };
   const stoppedBefore = async (what: keyof typeof before, write: (j: object) => string = (j) => JSON.stringify(j)) => {
@@ -822,6 +880,32 @@ describe('a journal changed after a remove was applied', { timeout: SLOW }, () =
     expect(text(MANIFEST_PATH)).toBeNull();
     await keepsAndNames(checkOut());
     expect(text(MANIFEST_PATH)).toBe(was);
+  });
+
+  it.each(['its record has no digest of the journal before it', "staging's copy of it was edited, with the entry in both"])('stopped before its commit, %s: refused', async (what) => {
+    const { plan, run } = await stoppedBefore('with an entry');
+    if (what.startsWith('its record')) {
+      const file = pendingRecordPath(f.env);
+      writeFileSync(file, readFileSync(file, 'utf8').replace(/,?\s*"journal": ?"sha256:[0-9a-f]{64}"/, ''));
+      expect(recordLeft()).not.toHaveProperty('journal');
+    } else {
+      mergeIn();
+      writeFileSync(at(backupPath(plan.digest, JOURNAL_PATH)), JSON.stringify({ version: 1, entries: now().entries, pending: null }));
+    }
+    const there = text(JOURNAL_PATH);
+    expect(await caught(run())).toMatchObject({ code: 'stale' });
+    expect(text(JOURNAL_PATH)).toBe(there);
+  });
+
+  it('stopped after both its deletes, before its record was dropped: --rollback only drops the record', async () => {
+    const { run } = await start();
+    const last: Op = (op, a) => op === 'unlink' && a[0]!.endsWith(path.join('.izzy-ds', 'journal.json'));
+    expect((await stopAt(scope(), { n: 1, after: true }, run, last)).stopped).toBe(true);
+    expect([text(JOURNAL_PATH), text(MANIFEST_PATH)]).toEqual([null, null]);
+    expect(recordLeft()).toHaveProperty('removing');
+    expect(await caught(rollback())).toEqual([]);
+    expect([text(JOURNAL_PATH), text(MANIFEST_PATH), text(KIT)]).toEqual([null, null, null]);
+    nothingLeft();
   });
 
   // finding 5: a journal that is gone changed too, unless this process deleted it
