@@ -930,6 +930,7 @@ export async function runStorybookA11y(
         RUN_GRACE_MS,
         limit,
       );
+      const said = (error: string) => withHint(error, leftRunning(ran, 'vitest', 'one that a setup file or a plugin starts')); // each error of this run
       try {
         if (ran.timedOut) {
           const pass = `the Storybook pass's deadline (${passMs / 1000} s for every run)`;
@@ -952,10 +953,11 @@ export async function runStorybookA11y(
         } catch (err) {
           throw new Error(`${why}: ${errorText(err)}${tail(ran.stderr, 4) === '' ? '' : `: ${tail(ran.stderr, 4)}`}`, { cause: err });
         }
-        set(storyUnits({ stories, result, overrides, preview, config, fileOf, why }));
+        const units = storyUnits({ stories, result, overrides, preview, config, fileOf, why });
+        set(new Map([...units].map(([id, r]) => [id, 'error' in r ? { error: said(r.error) } : r])));
       } catch (err) {
         if (/both map to unit|two stories map to unit/.test(errorText(err))) throw err;
-        failAll(config, withHint(errorText(err), leftRunning(ran, 'vitest', 'one that a setup file or a plugin starts')));
+        failAll(config, said(errorText(err)));
       }
     }
   } finally {

@@ -326,6 +326,11 @@ describe('runStorybookA11y with a fake vitest', () => {
     expect(quiet.get(idOf(LIGHT))).toMatchObject({ error: expect.stringMatching(/ exited with 3$/) });
   }, STUCK_TEST_MS);
 
+  it('a story with no result in the report of such a run says so too (review 2, ruling 3)', async () => {
+    const r = await settled(runStorybookA11y(project({ exit: 0, report: { testResults: [] }, holder: holderIn(heldOutput(startedChildren)) }), [LIGHT], entries));
+    expect(r.get(idOf(LIGHT))).toMatchObject({ error: expect.stringMatching(/no result for story b--a: its tags are dev, test; a process it started may still be running \(the run's output was still open after the run had ended\): look for one that/) });
+  }, STUCK_TEST_MS);
+
   it('never reads the report a writer of an earlier pass writes late, and leaves no folder of a pass behind (ruling 3)', async () => {
     const holder = holderIn(heldOutput(startedChildren));
     const ctx = project({ exit: 0, report: passedReport, holder, late: 'starts' });
