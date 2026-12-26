@@ -572,6 +572,40 @@ describe('whose transaction, and what was done of it, with a changed journal', {
     expect(recordLeft()).toBeUndefined();
   });
 
+  // review 2, finding 1
+  it.each([
+    ['a file it brought too', []],
+    ['a file it brought too', [install]],
+    ['the journal alone', []],
+  ])('checked out right before the commit (%s), and the journal put back before the rollback: strict all the same, and that journal is not written', async (what, steps) => {
+    const plan = await make(create, ...steps);
+    let begun = '';
+    let back = 0;
+    let commits = 0;
+    const err = await acting(() => applyPlan(f.root, applyOpts(f, plan)), (op, a) => {
+      if (writesJournal(plan)(op, a) && ++commits === 2) {
+        begun = text(JOURNAL_PATH)!;
+        checkOut();
+        if (what !== 'the journal alone') writeFileSync(at(KIT), 'theirs\n');
+      }
+      // the record is marked first, before the rollback's own look at the journal
+      return begun !== '' && op === 'rename' && a.at(-1)!.endsWith(path.join('izzy-ds', 'pending.json')) && ++back === 1;
+    }, () => writeFileSync(at(JOURNAL_PATH), begun));
+    expect(err).toBeInstanceOf(ApplyError);
+    expect(text(KIT)).toBe(what === 'the journal alone' ? 'old\n' : 'theirs\n');
+    expect(text(JOURNAL_PATH)).toBe(begun);
+    expect(recordLeft()).toMatchObject({ id: plan.digest, rollingBack: true });
+    if (what === 'the journal alone') {
+      await staysPending(plan, err, begun);
+      await keepsAndNames(null); // the journal the apply had made goes with its pending mark; the list saved then is still reported
+      return;
+    }
+    expect(message(err)).toContain(`${KIT}: `);
+    expect(message(await caught(rollback()))).toContain(`${KIT}: changed since the apply stopped; izzy-ds kept your version. The version from before the apply is ${backupPath(plan.digest, KIT)}`);
+    expect([text(KIT), text(JOURNAL_PATH), text(backupPath(plan.digest, KIT))]).toEqual(['theirs\n', null, 'old\n']);
+    expect(recordLeft()).toBeUndefined();
+  });
+
   // finding 9
   it.each(['right after the journal was marked', 'right before the first restore'])('a rollback stopped %s, then a journal that names the apply without the mark: never resumed', async (when) => {
     const plan = await make(create);

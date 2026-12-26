@@ -2461,7 +2461,7 @@ async function restore(root: string, record: PendingRecord, copies: ReadonlyMap<
 // (`keptMarker`), until the team deletes it, whenever a kept path has a version from before the apply in it (round 8,
 // row 2). A record already marked with its kept list is a rollback stopped in its clean-up (round 11, row 3): its restores
 // are done, so only the clean-up is finished, and the list it recorded is the one reported.
-async function rollBack(root: string, record: PendingRecord, was: JournalOnDisk, env: NodeJS.ProcessEnv, afterStop: boolean, wrote?: ReadonlySet<string>): Promise<Restored> {
+async function rollBack(root: string, record: PendingRecord, was: JournalOnDisk, env: NodeJS.ProcessEnv, afterStop: boolean, wrote?: ReadonlySet<string>, moved = false): Promise<Restored> {
   if (record.listed !== undefined) throw await finishListed(root, record, was, env); // round 17, row 1: nothing to restore
   if (record.kept !== undefined) return finishCleanUp(root, record, was, env, { restored: [], left: [], kept: record.kept }, afterStop);
   // durably marked first (round 3, row 4): a run killed during the restores leaves a journal a later apply or --rollback
@@ -2470,11 +2470,13 @@ async function rollBack(root: string, record: PendingRecord, was: JournalOnDisk,
   const copies = await rollbackCopies(root, record);
   const manifest = await rollbackManifest(root, record);
   const marked = (j: Journal) => isOwnPending(j.pending, record) && j.pending.rollingBack === true;
-  let edit: PendingEdit = { disk: was, changed: false };
+  // issue #234: `moved`: the process that applied met a changed journal already. That stays so whatever the journal holds a
+  // moment later (it can come back, and the files that came with the other one stay): it is not written, here or below
+  let edit: PendingEdit = { disk: was, changed: moved };
   // issue #234: this user's record first, whatever the journal says: a checkout can bring back a journal that names the apply
   // without the mark, or none, and no apply may then resume, or start, over a rollback under way (round 12, row 3)
   if (record.rollingBack !== true) record = await markRecord(root, record, env, { rollingBack: true });
-  if (!marked(was.journal)) {
+  if (!moved && !marked(was.journal)) {
     try {
       edit = await endPending(root, record, was, (p) => ({ ...p, rollingBack: true }), afterStop);
     } catch (e) {
@@ -2497,7 +2499,7 @@ async function rollBack(root: string, record: PendingRecord, was: JournalOnDisk,
     if (edit.changed) outcome.left.push(`${JOURNAL_PATH}: it changed while izzy-ds was applying the plan, ${SOMETHING_ELSE}; izzy-ds left it as it is`);
     return outcome;
   }
-  return finishCleanUp(root, await markRolledBack(root, record, env, outcome.kept, edit.changed && !afterStop ? undefined : edit.disk), edit.disk, env, outcome, afterStop);
+  return finishCleanUp(root, await markRolledBack(root, record, env, outcome.kept, edit.changed && !afterStop ? undefined : edit.disk), edit.disk, env, outcome, afterStop, edit.changed);
 }
 
 // Round 11, row 3: the full kept list, every item with its reason and its copy, written durably in the per-user record
@@ -2531,7 +2533,7 @@ async function markRecord(root: string, record: PendingRecord, env: NodeJS.Proce
 // 4. the record dropped, last.
 // A stop before 4 leaves the marked record: the next --rollback (or an apply finishing the rollback) does 1 to 4 again
 // and reports the recorded list, and an apply refuses until it has. After 4 the rollback is over.
-async function finishCleanUp(root: string, record: PendingRecord, was: JournalOnDisk, env: NodeJS.ProcessEnv, outcome: Restored, afterStop: boolean): Promise<Restored> {
+async function finishCleanUp(root: string, record: PendingRecord, was: JournalOnDisk, env: NodeJS.ProcessEnv, outcome: Restored, afterStop: boolean, moved = false): Promise<Restored> {
   // the staging folder is kept only for a kept path with a version from before the apply (round 9, row 5: a file the
   // apply created has none), and only while it is there: a copy the team deleted since isn't made again
   // Codex re-check 4, T2-1: only into the folder this record's begin made (stagingHeld): one moved in at its name since
@@ -2544,6 +2546,7 @@ async function finishCleanUp(root: string, record: PendingRecord, was: JournalOn
     await ownPathLikeFolder(root, keptMarker(record.id));
   }
   try {
+    if (moved && !afterStop) throw new JournalChanged(); // issue #234: met before, so not asked again (rollBack)
     const edit = await endPending(root, record, was, () => null, afterStop);
     if (edit.changed) {
       outcome = { ...outcome, kept: withJournal(outcome.kept, journalKept(record.id, edit)) };
@@ -4463,7 +4466,7 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
     if (current !== null && current.id === record.id) record = await stepsResults(root, current).catch(() => current);
     let outcome: Restored;
     try {
-      outcome = await rollBack(root, record, disk, env, false, unrecordedRun ? undefined : wrote); // in-process: it saw every write; the staged manifest too (review M-1)
+      outcome = await rollBack(root, record, disk, env, false, unrecordedRun ? undefined : wrote, err instanceof JournalChanged); // in-process: it saw every write; the staged manifest too (review M-1)
     } catch (again) {
       if (again instanceof ApplyError && again.message.startsWith('rolling back finished')) {
         throw new ApplyError(`${failed} failed: ${why}; ${again.message}`, { stepIndex: index, restored: again.restored, ran });
