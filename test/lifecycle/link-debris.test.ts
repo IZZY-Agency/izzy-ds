@@ -104,6 +104,7 @@ const entries = (said: unknown): string[] => {
 };
 const LEFT = '; izzy-ds left it as it is';
 const NOT_LOOKED = `; a link is on that path now, so izzy-ds didn't look there: check where the folder went before you delete anything${LEFT}`;
+const NOT_SEEN = `; izzy-ds can't look there (EACCES), so it doesn't know whether what is there is the folder the apply made: check that before you delete anything${LEFT}`;
 const toUndo = (dir: string) => `. To undo it in the folder the apply worked in, delete ${dir}, if the apply created it`;
 const holds = (rel: string) => `.claude/${rel}: the apply made it in ${A}/${rel}, and it isn't empty; delete it once it is${LEFT}`;
 
@@ -481,9 +482,32 @@ describe('a leftover that is named', () => {
         expect(entries(said)).toEqual([
           SKILL,
           `${temp(p)}: a temporary file of the apply may be there, and izzy-ds can't look (EACCES); delete it if it is${LEFT}`,
-          `.claude/skills/izzy-ds: the apply made it in ${MADE[1]}, and it can't be read (EACCES); look into it, and delete it if it is empty${LEFT}`,
+          `.claude/skills/izzy-ds: the apply made it in ${MADE[1]}${NOT_SEEN}`,
           `.claude/skills: the apply made it in ${MADE[0]}, and it can't be read (EACCES); look into it, and delete it if it is empty${LEFT}`,
         ]);
+      });
+
+      it('the same, one recorded and not marked placed: what is known of it is said', async () => {
+        const p = await killed();
+        editRecord((r) => (r.segments['.claude/skills/izzy-ds'] = { ...r.segments['.claude/skills/izzy-ds'], placed: false })); // test input: a stop right after its rename
+        const { said } = await rolledBack(p, () => shut());
+        expect(entries(said)).toContain(`.claude/skills/izzy-ds: the apply was putting it in ${MADE[1]} when it stopped, and its temporary name was ${path.basename(tempFolder(p, 'skills/izzy-ds'))}${NOT_SEEN}`);
+      });
+
+      it('the same with --adopt: named too', async () => {
+        const p = await killed();
+        rmSync(pendingRecordPath(f.env));
+        const { said } = await rolledBack(p, () => shut(() => adoptPending(f.root, f.env)));
+        expect(entries(said)).toContain(`.claude/skills/izzy-ds: the plan needed it in ${MADE[1]}, and izzy-ds has no record of making it${NOT_SEEN}`);
+      });
+
+      it("the same, with the team's own empty folder in its place: it is not said to be the apply's", async () => {
+        const p = await killed();
+        renameSync(at(MADE[1]!), at('tools/away'));
+        mkdirSync(at(MADE[1]!));
+        const { said } = await rolledBack(p, () => shut());
+        expect(entries(said)).toContain(`.claude/skills/izzy-ds: the apply made it in ${MADE[1]}${NOT_SEEN}`);
+        expect(Object.keys(tree(A))).toEqual(MADE);
       });
     });
 

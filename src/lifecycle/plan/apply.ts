@@ -574,23 +574,26 @@ async function foldersLeft(root: string, record: PendingRecord, kept: readonly K
   for (const rel of record.folders ?? []) {
     const place = places.get(rel);
     const own = record.segments !== undefined && Object.hasOwn(record.segments, rel) ? record.segments[rel] : undefined;
-    if (place !== undefined && (own !== undefined || record.adopted === true) && (await behindLink(place))) {
-      // one recorded and not marked placed was made under its temporary name, and may never have got its own
-      const made =
-        own === undefined
-          ? `the plan needed it in ${place}, and izzy-ds has no record of making it`
-          : own.placed === true
-            ? `the apply made it in ${place}`
-            : `the apply was putting it in ${place} when it stopped, and its temporary name was ${tempNameFor(record.id, 'dir', rel)}`;
-      list(rel, undefined, `${made}; a link is on that path now, so izzy-ds didn't look there: check where the folder went before you delete anything`);
+    // what is known of one izzy-ds can't look at: one recorded and not marked placed was made under its temporary name, and
+    // may never have got its own; an adopted record has none. null: the apply never made it, so nothing is said of it
+    const known =
+      own?.placed === true
+        ? `the apply made it in ${place}`
+        : own !== undefined
+          ? `the apply was putting it in ${place} when it stopped, and its temporary name was ${tempNameFor(record.id, 'dir', rel)}`
+          : record.adopted === true
+            ? `the plan needed it in ${place}, and izzy-ds has no record of making it`
+            : null;
+    if (place !== undefined && known !== null && (await behindLink(place))) {
+      list(rel, undefined, `${known}; a link is on that path now, so izzy-ds didn't look there: check where the folder went before you delete anything`);
       continue;
     }
     const abs = path.join(realRoot, ...(place ?? rel).split('/'));
     const now = place === undefined ? await lstat(abs, { bigint: true }).then((st) => ({ st }), () => null) : await look(place);
     if (now === null) continue;
-    const unreadable = (code: string) => list(rel, place, `the apply made it in ${place}, and it can't be read (${code}); look into it, and delete it if it is empty`);
     if ('unread' in now) {
-      if (own?.placed === true) unreadable(now.unread);
+      // its identity was never compared, so it isn't said to be the apply's
+      if (known !== null) list(rel, place, `${known}; izzy-ds can't look there (${now.unread}), so it doesn't know whether what is there is the folder the apply made: check that before you delete anything`);
       continue;
     }
     const { st } = now;
@@ -599,7 +602,7 @@ async function foldersLeft(root: string, record: PendingRecord, kept: readonly K
     if (match === 'same' || match === 'proven') {
       if (place === undefined) continue;
       const entries = await entriesOf();
-      if (typeof entries === 'string') unreadable(entries);
+      if (typeof entries === 'string') list(rel, place, `the apply made it in ${place}, and it can't be read (${entries}); look into it, and delete it if it is empty`);
       else if (entries.length === 0) list(rel, place, `the apply made it in ${place}, and it couldn't be removed; delete it`);
       else if (named.some((n) => n.startsWith(`${place}/`))) list(rel, place, `the apply made it in ${place}, and it isn't empty; delete it once it is`);
       continue;
