@@ -1,7 +1,7 @@
 // Plan 4 Task 13, round 2: the Storybook path never counts a story as checked when it wasn't, and never lets an override
 // go unrecorded. Every story text, report, index and package below is a test input; the fake `vitest` writes the report a
 // test gives it, so the run's exit codes, statuses and deadline are tested without a browser.
-import { chmodSync, existsSync, mkdirSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -237,7 +237,7 @@ describe('the story wait (finding 9)', () => {
 // ---- the run itself, through a fake vitest (findings 4, 5, 7, 10) ----
 describe('runStorybookA11y with a fake vitest', () => {
   // test input: a package with the two modules the config imports, a `vitest` whose run writes the given report
-  function project(behaviour: { exit: number; sleepMs?: number; report?: unknown; holder?: { module: string; folder: string }; late?: 'starts' | 'writes' }, dir = realpathSync(tempDir('izzy-sb-r2-'))): AdapterContext<WebOptions> {
+  function project(behaviour: { exit: number; sleepMs?: number; report?: unknown; holder?: { module: string; folder: string }; late?: 'starts' | 'writes'; blocks?: string }, dir = realpathSync(tempDir('izzy-sb-r2-'))): AdapterContext<WebOptions> {
     const put = (rel: string, text: string) => {
       mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
       writeFileSync(path.join(dir, rel), text);
@@ -249,12 +249,14 @@ describe('runStorybookA11y with a fake vitest', () => {
     put('node_modules/@vitest/browser-playwright/index.js', 'export const playwright = () => ({});\n');
     put('node_modules/vitest/package.json', '{"name":"vitest","version":"5.0.3","bin":{"vitest":"vitest.mjs"}}\n');
     put('node_modules/vitest/vitest.mjs', [
-      "import { existsSync, writeFileSync } from 'node:fs';",
+      "import { existsSync, mkdirSync, writeFileSync } from 'node:fs';",
+      "import path from 'node:path';",
       `const b = ${JSON.stringify(behaviour)};`,
       "const out = process.argv.find((a) => a.startsWith('--outputFile=')).slice('--outputFile='.length);",
       // a helper in a group of its own, on this process's stdout and stderr, which outlives it (test/helpers/held-output.ts)
       'const held = b.holder && await import(b.holder.module);',
       "writeFileSync('started', out);", // its folder is the package's
+      "if (b.blocks) mkdirSync(path.join(path.dirname(out), b.blocks), { recursive: true });", // a folder where a later run's file goes
       // `starts`: a writer that outlives this run has this run's report path; `writes`: it writes there while this run goes on
       "if (b.late === 'starts') held.startLateWriter(b.holder.folder, out, JSON.stringify(b.report));",
       "else if (b.late === 'writes') { writeFileSync(b.holder.folder + '/go', ''); while (!existsSync(b.holder.folder + '/wrote')) await new Promise((r) => setTimeout(r, 25)); }",
@@ -402,6 +404,19 @@ describe('runStorybookA11y with a fake vitest', () => {
       expect(r.get(idOf(LIGHT))).toMatchObject({ error: expect.stringMatching(/didn't start: the Storybook pass ran out of its 60 s/) });
       expect(started(ctx)).toBe(false);
     });
+
+    it('writes no file for a run it has no time for, and keeps the results it has (review 2, ruling 6)', async () => {
+      const ctx = project({ exit: 0, report: passedReport });
+      await runStorybookA11y(ctx, [DARK], entries);
+      const config = path.basename(readFileSync(path.join(ctx.root, 'started'), 'utf8')).replace(/\.json$/, '.config.mjs');
+      const blocked = () => project({ exit: 0, report: passedReport, blocks: config }); // its first run leaves no way to write the second's config
+      await expect(runStorybookA11y(blocked(), [LIGHT, DARK], entries)).rejects.toThrow(config);
+      const late = blocked();
+      clocks(() => 0, () => (started(late) ? 120_000 : 0)); // the first run takes two minutes
+      const r = await settled(runStorybookA11y(late, [LIGHT, DARK], entries, { limits: { runMs: 60_000, passMs: 60_000 } }));
+      expect(r.get(idOf(LIGHT))).toEqual({ findings: [] });
+      expect(r.get(idOf(DARK))).toMatchObject({ error: expect.stringMatching(/didn't start: the Storybook pass ran out of its 60 s/) });
+    }, STUCK_TEST_MS);
 
     it('is not moved by a change of the system clock', async () => {
       const ctx = project({ exit: 0, report: passedReport });

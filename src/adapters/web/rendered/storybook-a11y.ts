@@ -907,14 +907,19 @@ export async function runStorybookA11y(
       const why = `Storybook's Vitest run (${renderedUnitId('web', 'x', 'y', config).slice('web:rendered:x/y@'.length)})`;
       const configFile = `${folder}/vitest.${key}.config.mjs`;
       const reportFile = `${folder}/vitest.${key}.json`;
+      const didNotStart = `${why} didn't start: the Storybook pass ran out of its ${passMs / 1000} s`;
+      if (deadline - performance.now() <= 0) { // before the write too: one that fails would lose the results there are
+        failAll(config, didNotStart);
+        continue;
+      }
       await writeFileSafe(ctx.root, configFile, storybookVitestConfig({
         root: dir, configDir, project: `izzy-ds-${key}`, config, viewport: viewportFor(config), modules,
         ...(viteConfigPath === undefined ? {} : { viteConfig: viteConfigPath }),
       }));
-      // looked at right before the start: writing the config took time too
+      // and again right before the start: writing the config took time too
       const left = deadline - performance.now();
       if (left <= 0) {
-        failAll(config, `${why} didn't start: the Storybook pass ran out of its ${passMs / 1000} s`);
+        failAll(config, didNotStart);
         continue;
       }
       const limit = Math.min(runMs, left);
