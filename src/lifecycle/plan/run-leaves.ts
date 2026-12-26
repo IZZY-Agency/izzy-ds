@@ -112,7 +112,7 @@ export const unknownRunLine = (index: number, reached: RunReached): string =>
 /**
  * What a rolled-back apply says of step `index`'s command, as one sentence, or null when nothing it is known to leave is on
  * disk. `restores` says whether the rollback answers for a path itself (it restored or listed it); `lockfileBack` whether the
- * lockfile is as it was before the apply; `again` is the install as the reader runs it.
+ * lockfile is as it was before the apply; `install` says how the reader runs the install again.
  */
 export async function runLeftLine(
   root: string,
@@ -120,7 +120,7 @@ export async function runLeftLine(
   argv: readonly string[],
   reached: RunReached,
   at: RunAt,
-  opts: { restores: (rel: string) => boolean; lockfileBack: boolean; again: string },
+  opts: { restores: (rel: string) => boolean; lockfileBack: boolean; install: string },
 ): Promise<string | null> {
   const did = `step ${index + 1} ${REACHED[reached]}`;
   const leaves = leavesOf(argv, at);
@@ -147,7 +147,7 @@ export async function runLeftLine(
   }
   const said = `${wrote} in ${paths.join(', ')}`;
   if (leaves.form === 'install') {
-    return withHint(said, `${opts.lockfileBack ? 'the lockfile is restored, and ' : ''}${paths.join(' and ')} may no longer match ${opts.lockfileBack ? 'it' : 'the lockfile'}: run ${opts.again} again`);
+    return withHint(said, `${opts.lockfileBack ? 'the lockfile is restored, and ' : ''}${paths.join(' and ')} may no longer match ${opts.lockfileBack ? 'it' : 'the lockfile'}: ${opts.install}`);
   }
   // never "restore the file": it can hold changes of the team's that git has no copy of
   return withHint(said, 'look at each one (git status --ignored shows what is new or changed) and undo only what the command changed: your own changes may be in the same file; delete a file only if this run made it');

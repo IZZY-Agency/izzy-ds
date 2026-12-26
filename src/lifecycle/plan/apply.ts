@@ -2929,6 +2929,17 @@ async function installIn(root: string, plan: Plan, step: Extract<ApplyStep, { ki
   const folder = path.join(realRoot, ...(plan.packageDir ?? '.').split('/'));
   return [install[0]!, dirFlag, shellWord(folder), ...install.slice(1)].join(' ');
 }
+// Issue #139: the same as an instruction. Corepack picks pnpm or Yarn from the folder the shell is in, before the manager reads
+// `--dir` or `--cwd` (prepareRun starts them in the package for that reason), so theirs says to change into the package first.
+async function installAgain(root: string, plan: Plan, step: Extract<ApplyStep, { kind: 'run' }>, again: string): Promise<string> {
+  const shell = shellFolder.getStore();
+  const realRoot = await realpath(root).catch(() => path.resolve(root));
+  const atRoot = shell === undefined || (await realpath(shell).catch(() => path.resolve(shell))) === realRoot;
+  const pm = plan.packageManager;
+  const dir = plan.packageDir ?? '.';
+  if (pm === null || pm === 'npm' || (atRoot && dir === '.')) return `run ${await installIn(root, plan, step)}${again}`;
+  return `change into ${shellWord(atRoot ? dir : path.join(realRoot, ...dir.split('/')))} and run ${PM_COMMANDS[pm].install.join(' ')} there`;
+}
 function unfinishedRemove(journal: Journal | null): JournalEntry | null {
   const last = journal?.entries.at(-1);
   return journal != null && journal.pending === null && last?.command === 'remove' ? last : null;
@@ -4240,7 +4251,7 @@ async function sayLeft(root: string, record: PendingRecord, reached: ReadonlyMap
     const line = await runLeftLine(root, index, step.command, how, { packageManager: plan.packageManager, packageDir: plan.packageDir, ...(lockfile === undefined ? {} : { lockfile }) }, {
       restores: (rel) => Object.hasOwn(record.backups, rel),
       lockfileBack: lockfile !== undefined && !kept.some((k) => k.path === lockfile),
-      again: await installIn(root, plan, step),
+      install: await installAgain(root, plan, step, ' again'),
     });
     if (line !== null) say(line);
   }

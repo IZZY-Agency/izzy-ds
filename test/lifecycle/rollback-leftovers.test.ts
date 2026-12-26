@@ -7,10 +7,11 @@ import { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, readFileSync,
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { applyCommand } from '../../src/cli/commands/apply.js';
-import { ApplyError, adoptPending, applyPlan, applyStepAt, beginTransaction, rollbackPending } from '../../src/lifecycle/plan/apply.js';
+import { ApplyError, adoptPending, applyPlan, applyStepAt, beginTransaction, printingFrom, rollbackPending } from '../../src/lifecycle/plan/apply.js';
 import { PLAN_NOTE_MAX } from '../../src/lifecycle/plan/plan-file.js';
 import type { ApplyStep, Plan } from '../../src/lifecycle/plan/types.js';
-import { createRunner, type CommandRunner, type ResolvedCommand, type SplitRunner } from '../../src/lifecycle/plan/run.js';
+import { PM_COMMANDS, createRunner, type CommandRunner, type ResolvedCommand, type SplitRunner } from '../../src/lifecycle/plan/run.js';
+import { shellWord } from '../../src/lifecycle/shell.js';
 import { pendingRecordPath } from '../../src/lifecycle/user-dir.js';
 import { fakeIO, writeRepoFile } from '../support/repo.js';
 import { applyOpts, draft, dropFixture, fakeRunner, makeFixture, planned, releaseStops, selfReadsAsDead, stopAt, type Fixture } from './helpers/apply-fixture.js';
@@ -238,6 +239,40 @@ describe("what the commands left, after the apply's own rollback (issue #139)", 
     expect(left).toEqual([
       "step 2 ran npm install, and the rollback doesn't undo what it wrote in node_modules/; the lockfile is restored, and node_modules/ may no longer match it: run npm install again",
     ]);
+  });
+
+  // Corepack picks pnpm or Yarn from the shell's folder before it reads --dir or --cwd, so the way out starts in the package's
+  const pin = (dir: string, pm: 'npm' | 'pnpm' | 'yarn-classic') =>
+    put(`${dir}/package.json`, JSON.stringify({ name: 'test-input', version: '0.0.0', ...(pm === 'npm' ? {} : { packageManager: pm === 'pnpm' ? 'pnpm@12.30.1' : 'yarn@1.22.22' }) }));
+  const nested = (pm: 'npm' | 'pnpm' | 'yarn-classic', dir: string) => {
+    const { install, dirFlag } = PM_COMMANDS[pm];
+    pin(dir, pm);
+    return planned(f, draft('init', [edit, run(install[0]!, dirFlag, dir, ...install.slice(1)), IMPECCABLE], { packageManager: pm, packageDir: dir }));
+  };
+  const installer = (dir: string) =>
+    fakeRunner((argv) => {
+      if (argv[0] === 'npx') return 1;
+      put(`${dir}/node_modules/x.json`);
+      return 0;
+    });
+  it.each([
+    ['npm', 'apps/web', 'run npm --prefix apps/web install again'],
+    ['pnpm', 'apps/web', 'change into apps/web and run pnpm install there'],
+    ['yarn-classic', 'apps/web', 'change into apps/web and run yarn install there'],
+  ] as const)("a nested package's install under %s: the way out runs it where the apply did", async (pm, dir, way) => {
+    const { left } = await failed(await nested(pm, dir), installer(dir));
+    expect(left).toEqual([expect.stringContaining(`${dir}/node_modules/ may no longer match it: ${way}`)]);
+  });
+
+  it('pnpm, read in a shell of another folder: the whole path, quoted for a shell', async () => {
+    const plan = await nested('pnpm', 'apps/web');
+    const { left } = await printingFrom(f.home, () => failed(plan, installer('apps/web')));
+    expect(left).toEqual([expect.stringContaining(`: change into ${shellWord(path.join(realpathSync.native(f.root), 'apps/web'))} and run pnpm install there`)]);
+    pin('.', 'pnpm');
+    rmSync(path.join(f.root, 'package-lock.json')); // one lockfile at the root
+    const root = await planned(f, draft('init', [edit, run('pnpm', 'install'), IMPECCABLE], { packageManager: 'pnpm' }));
+    const atRoot = await printingFrom(f.home, () => failed(root, installer('.')));
+    expect(atRoot.left).toEqual([expect.stringContaining(`: change into ${shellWord(realpathSync.native(f.root))} and run pnpm install there`)]);
   });
 
   it.skipIf(process.platform === 'win32')("a `*` in an Xcode project's own name is that character, not a pattern", async () => {
