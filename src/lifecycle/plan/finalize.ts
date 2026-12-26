@@ -21,7 +21,7 @@ import { KIT_THROUGH_LINK_WHY, assertAllowed, assertPlanAllowed, isIzzyOnlyHookH
 import { directoryInTheWay, isDirectoryRead, isProjectEditPath, stepPath } from './paths.js';
 import { planBodySchema, planDigest, planShapeProblem, storedPlan } from './plan-file.js';
 import { PlatformPatchError, mergePlatformPatch } from './platform-patch.js';
-import { recordNote, spelledOnDisk } from './recorded.js';
+import { recordNote, spelledOnDisk, withPlace } from './recorded.js';
 import { assertRunAllowed } from './run.js';
 import { PlanError, type ApplyStep, type Conflict, type Plan, type PlanDraft } from './types.js';
 import { consumerCopies } from '../consumer-copies.js';
@@ -533,6 +533,10 @@ async function buildPlan(
     for (const step of kept) if (step.kind === 'run') assertRunAllowed(step.command, compat, draft.packageManager ?? null, packageDir, command);
   }
   await assertPlanAllowed(root, command, kept, journal, agentLinks);
+  // issue #224: the place of each path that runs through a linked folder is part of the plan
+  const steps: ApplyStep[] = [];
+  const realRoot = await resolveInside(root, '.');
+  for (const step of kept) steps.push(await withPlace(root, step, realRoot));
 
   const base = new Map<string, string | null>();
   for (const step of kept) {
@@ -550,7 +554,7 @@ async function buildPlan(
     createdAt: draft.createdAt,
     packageManager: draft.packageManager ?? null,
     packageDir,
-    steps: kept,
+    steps,
     conflicts: allConflicts,
     hooks,
     notes: [...(draft.notes ?? []), ...recordNotes],

@@ -61,6 +61,7 @@ const BARE_SKIPS: Record<string, number> = {
   'test/lifecycle/apply-round4.test.ts': 1,
   'test/lifecycle/codex2-c-twin.test.ts': 1,
   'test/lifecycle/finalize.test.ts': 1,
+  'test/lifecycle/moved-link-rollback.test.ts': 2,
 };
 
 // Every other file under test/ that names the platform, and why none of its tests is one only a Mac runs. A gate can hide

@@ -480,16 +480,18 @@ describe.skipIf(process.platform === 'win32')('the kill sweep', () => {
   for (const recover of ['rollback', 'apply'] as const) {
     it(`a rollback that keeps what it can't safely undo, killed at any point, then ${recover === 'rollback' ? '--rollback' : 'apply'}: the same kept list, nothing through the link`, async () => {
       const mine = own;
+      // the list says where the team's link leads (issue #224), by its real path: each fixture's own root
+      const rootless = (s: Scenario, x: string) => x.replaceAll(realpathSync.native(s.f.root), '<root>');
       // the reference: the same rollback, never stopped
       const ref = await keptScenario(mine);
-      const expected = messageOf(await rollbackPending(ref.f.root, ref.f.env).catch((e: unknown) => e));
+      const expected = rootless(ref, messageOf(await rollbackPending(ref.f.root, ref.f.env).catch((e: unknown) => e)));
       const list = expected.replace(/^the rollback finished, but /, '');
-      const finalTree = sameState(ref, await readTree(ref.f.root));
+      const finalTree = rootless(ref, JSON.stringify(sameState(ref, await readTree(ref.f.root))));
       const kept = stagingDir(ref.plan.digest);
-      const note = readFileSync(path.join(ref.f.root, kept, '.izzy-ds/kept.txt'), 'utf8');
+      const note = rootless(ref, readFileSync(path.join(ref.f.root, kept, '.izzy-ds/kept.txt'), 'utf8'));
       await drop(mine, ref.f);
       expect(expected).toMatch(/^the rollback finished, but izzy-ds kept what it couldn't safely undo: /);
-      for (const p of ['docs/new/a.md: ', 'docs/x.md: ', 'docs/lnk: ', 'newdir: ']) expect(list).toContain(p);
+      for (const p of ['docs/new/a.md: ', 'docs/x.md: ', 'docs/lnk/c.md: ', 'docs/lnk: ', 'newdir: ']) expect(list).toContain(p);
       const r = await sweep(
         mine,
         `the keeping rollback, then ${recover}`,
@@ -502,9 +504,9 @@ describe.skipIf(process.platform === 'win32')('the kill sweep', () => {
           if (recover === 'apply') {
             const r = await applyPlan(s.f.root, applyOpts(s.f, s.plan)).catch((e: unknown) => e);
             if (!(r instanceof Error)) failures.push(`${point}: the apply reported ${messageOf(r)}`);
-            said.push(messageOf(r));
+            said.push(rootless(s, messageOf(r)));
           }
-          said.push(messageOf(await rollbackPending(s.f.root, s.f.env).catch((e: unknown) => e)));
+          said.push(rootless(s, messageOf(await rollbackPending(s.f.root, s.f.env).catch((e: unknown) => e))));
           if (over) {
             if (said.some((m) => m.includes(list))) failures.push(`${point}: reported a list once the rollback was over`);
             if (said[said.length - 1] !== 'finished []') failures.push(`${point}: --rollback said ${said[said.length - 1]}`);
@@ -513,8 +515,8 @@ describe.skipIf(process.platform === 'win32')('the kill sweep', () => {
           }
           if (existsSync(path.join(s.f.root, 'docs/lnk-real/c.md'))) failures.push(`${point}: written through the team's link`);
           const tree = await readTree(s.f.root);
-          if (JSON.stringify(sameState(s, tree)) !== JSON.stringify(finalTree)) failures.push(`${point}: the tree isn't the rolled-back one`);
-          if (readFileSync(path.join(s.f.root, kept, '.izzy-ds/kept.txt'), 'utf8') !== note) failures.push(`${point}: kept.txt isn't the full list`);
+          if (rootless(s, JSON.stringify(sameState(s, tree))) !== finalTree) failures.push(`${point}: the tree isn't the rolled-back one`);
+          if (rootless(s, readFileSync(path.join(s.f.root, kept, '.izzy-ds/kept.txt'), 'utf8')) !== note) failures.push(`${point}: kept.txt isn't the full list`);
           for (const d of await debris(s, kept)) failures.push(`${point}: left ${d}`);
           return failures;
         },

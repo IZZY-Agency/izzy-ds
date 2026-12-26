@@ -12,6 +12,7 @@ import { PLAN_DIFF_PATH, PLAN_PATH, type ApplyStep, type Plan } from '../../src/
 import { applyLockPath, checkUserStateFile, ensureUserStateDir, pendingRecordPath, userStateDir } from '../../src/lifecycle/user-dir.js';
 import { writeRepoFile } from '../support/repo.js';
 import { applyOpts, draft, dropFixture, fakeRunner, makeFixture, planned, selfReadsAsDead, type Fixture } from './helpers/apply-fixture.js';
+import { toUndo } from './helpers/rollback-rule.js';
 import { WITHOUT_MANIFEST, cliAt } from './helpers/printed.js';
 import { limit } from '../helpers/limits.js';
 
@@ -134,7 +135,9 @@ describe.skipIf(process.platform === 'win32')('row 1: after a stop, --rollback f
     if (action === 'case-renamed') return finished(plan, both((name) => `it now resolves to .claude/skills/IZZY-DS/${name}, not to the folder it was in when the apply began`), true);
     if (action === 'linked') {
       const target = realpathSync.native(at('.claude/skills/real'));
-      return finished(plan, both((name) => `it now resolves to .claude/skills/real/${name}, not to the folder it was in when the apply began (through the symlink ${D}, which leads to ${target})`), true);
+      // issue #224: a link is on the path now, so neither file is looked at, and each is kept, new.md after one step too
+      const why = (name: string) => `it now resolves to .claude/skills/real/${name}, not to the folder it was in when the apply began (through the symlink ${D}, which leads to ${target})`;
+      return finished(plan, [kept(`${D}/new.md`, why('new.md')) + toUndo(`${D}/new.md`), kept(`${D}/old.md`, why('old.md'), copy) + toUndo(`${D}/old.md`, copy)], true);
     }
     // remade: Linux may give the new folder the old inode (the documented limit, row 2): then it is taken for the old one
     if (fx.reused) return `finished ${JSON.stringify([...(n === 2 ? [`${D}/new.md`] : []), `${D}/old.md`])}`;
@@ -168,6 +171,16 @@ describe.skipIf(process.platform === 'win32')('row 1: after a stop, --rollback f
         const r = await outcome(applyPlan(f.root, applyOpts(f, plan, { consented: true })));
         const gone = action === 'renamed' || action === 'removed' || (action === 'case-renamed' && !fx.folds);
         // with n = 2, new.md is already where its path leads (through the case fold, the link or the copy): nothing to write
+        // issue #224: a link where the plan saw a plain folder leads to another place than the plan was made for, whatever is
+        // there: the resume is stale before any step, and --rollback finishes
+        if (action === 'linked') {
+          expect(r).toMatchObject({ name: 'PlanError', code: 'stale' });
+          expect(message(r)).toBe(`${D}/old.md leads to .claude/skills/real/old.md now, through a linked folder the plan doesn't name; run ${cliAt(f.root)} apply --rollback, then plan again`);
+          expect(message(await outcome(rollbackPending(f.root, f.env)))).toBe(p2Rollback(plan, action, n, fx));
+          expect(await pending()).toBeNull();
+          checkTeam(action, n, fx);
+          return;
+        }
         const refuses = gone || (n === 1 && !(action === 'remade' && fx.reused));
         if (!refuses) {
           expect(r).toMatchObject({ status: 'applied' });
@@ -176,17 +189,12 @@ describe.skipIf(process.platform === 'win32')('row 1: after a stop, --rollback f
           return;
         }
         const rest = 'the rollback is not finished: it restored nothing but couldn\'t restore';
-        const target = action === 'linked' ? realpathSync.native(at('.claude/skills/real')) : '';
         const expected = gone
           ? `step 2 failed: its folder ${D} is gone; izzy-ds writes nothing into it; ${rest} ${D}/old.md: its folder ${D} is gone; run ${cliAt(f.root)} apply --rollback`
           : action === 'case-renamed'
             ? `step 2 failed: its folder ${D} isn't the one that was there when the apply began; izzy-ds writes nothing into it; ${rest} ${D}/old.md: ` +
               `it now resolves to .claude/skills/IZZY-DS/old.md, not to the folder it was in when the apply began; run ${cliAt(f.root)} apply --rollback`
-            : action === 'linked'
-              ? `step 2 failed: update may not create ${D}/new.md: a symlinked folder leads this kit file elsewhere; izzy-ds writes kit files only where no link ` +
-                `redirects them (rule kit-through-link); ${rest} ${D}/old.md: it now resolves to .claude/skills/real/old.md, not to the folder it was in when the ` +
-                `apply began (through the symlink ${D}, which leads to ${target}); run ${cliAt(f.root)} apply --rollback`
-              : `step 2 failed: its folder ${D} isn't the one that was there when the apply began; izzy-ds writes nothing into it; ${rest} ${D}/old.md: its folder ${D} ` +
+            : `step 2 failed: its folder ${D} isn't the one that was there when the apply began; izzy-ds writes nothing into it; ${rest} ${D}/old.md: its folder ${D} ` +
                 `isn't the one that was there when the apply began; run ${cliAt(f.root)} apply --rollback`;
         expect(message(r)).toBe(expected);
         // the way out it names
@@ -819,7 +827,7 @@ describe.skipIf(process.platform === 'win32')('row 1: each refusal left after a 
     const copy = backupPath(plan.digest, 'docs/x.md');
     expect(message(await outcome(applyPlan(f.root, applyOpts(f, plan))))).toBe(
       'the last apply of this plan failed and its rollback was interrupted; izzy-ds finished the rollback (nothing needed restoring). Nothing was applied: fix what ' +
-        `made it fail, then apply again. izzy-ds kept what it couldn't safely undo: ${kept('docs/x.md', why, copy)}. Delete ${stagingDir(plan.digest)} once you no longer need it.`,
+        `made it fail, then apply again. izzy-ds kept what it couldn't safely undo: ${kept('docs/x.md', why, copy)}${toUndo('docs/x.md', copy)}. Delete ${stagingDir(plan.digest)} once you no longer need it.`,
     );
     expect(read('docs-team/x.md')).toBe('x2\n');
     expect(read(copy)).toBe('x\n');
@@ -846,7 +854,7 @@ describe.skipIf(process.platform === 'win32')('row 1: each refusal left after a 
     expect(message(await outcome(rollbackPending(f.root, f.env)))).toBe(
       finished(
         plan,
-        [kept('docs/x.md', `it now resolves to docs-team/x.md, not to the folder it was in when the apply began (through the symlink docs, which leads to ${realpathSync.native(at('docs-team'))})`, copy)],
+        [kept('docs/x.md', `it now resolves to docs-team/x.md, not to the folder it was in when the apply began (through the symlink docs, which leads to ${realpathSync.native(at('docs-team'))})`, copy) + toUndo('docs/x.md', copy)],
         true,
       ),
     );

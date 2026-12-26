@@ -230,8 +230,14 @@ describe.skipIf(process.platform === 'win32')('row 6: the guards row 1 added wit
       if (as === 'folder') await rename(at('teamdocs'), at('docs'));
       else symlinkSync('teamdocs', at('docs'));
       const err = await applyPlan(f.root, applyOpts(f, plan)).catch((e: unknown) => e);
-      expect(err).toBeInstanceOf(ApplyError);
-      expect((err as Error).message.startsWith("step 1 failed: its folder docs isn't the one that was there when the apply began; izzy-ds writes nothing into it;")).toBe(true);
+      if (as === 'folder') {
+        expect(err).toBeInstanceOf(ApplyError);
+        expect((err as Error).message.startsWith("step 1 failed: its folder docs isn't the one that was there when the apply began; izzy-ds writes nothing into it;")).toBe(true);
+      } else {
+        // issue #224: the plan was made with no link on the path, so the resume is stale before any step
+        expect(err).toMatchObject({ name: 'PlanError', code: 'stale' });
+        expect((err as Error).message).toContain('docs/a.md leads to teamdocs/a.md now, through a linked folder');
+      }
       expect(readdirSync(at(as === 'folder' ? 'docs' : 'teamdocs'))).toEqual(['team.md']);
     });
   }

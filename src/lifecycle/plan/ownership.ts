@@ -413,9 +413,10 @@ export async function realRepoPath(root: string, p: string): Promise<string> {
   return dir === realRoot ? p.slice(slash + 1) : `${toRepoPath(realRoot, dir)}/${p.slice(slash + 1)}`;
 }
 
-// True when a directory on `p`'s path (not its leaf) is a symlink.
-async function symlinkOnPath(root: string, p: string): Promise<boolean> {
-  let dir = await resolveInside(root, '.');
+// True when a directory on `p`'s path (not its leaf) is a symlink. `realRoot`: the root's real path, for a caller that asks
+// for many paths and resolved it once.
+export async function symlinkOnPath(root: string, p: string, realRoot?: string): Promise<boolean> {
+  let dir = realRoot ?? (await resolveInside(root, '.'));
   for (const segment of p.split('/').slice(0, -1)) {
     dir = path.join(dir, segment);
     try {
@@ -426,6 +427,24 @@ async function symlinkOnPath(root: string, p: string): Promise<boolean> {
     }
   }
   return false;
+}
+
+/** The first link on `p`'s folder path that can't be resolved (its target is missing, or it is part of a loop), or null. */
+export async function unresolvedLink(root: string, p: string): Promise<string | null> {
+  const realRoot = await resolveInside(root, '.');
+  const segments = p.split('/').slice(0, -1);
+  for (let i = 1; i <= segments.length; i++) {
+    const abs = path.join(realRoot, ...segments.slice(0, i));
+    const st = await lstat(abs).catch(() => null);
+    if (st === null) return null;
+    if (!st.isSymbolicLink()) continue;
+    const leads = await realpath(abs).then(
+      () => true,
+      (e: unknown) => !isMissing(e) && codeOf(e) !== 'ELOOP',
+    );
+    if (!leads) return segments.slice(0, i).join('/');
+  }
+  return null;
 }
 
 export const KIT_THROUGH_LINK_WHY = 'a symlinked folder leads this kit file elsewhere; izzy-ds writes kit files only where no link redirects them';

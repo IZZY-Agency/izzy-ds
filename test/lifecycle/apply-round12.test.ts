@@ -9,6 +9,7 @@ import type { ApplyStep, Plan } from '../../src/lifecycle/plan/types.js';
 import { checkUserStateFile, ensureUserStateDir, pendingRecordPath, userStateDir } from '../../src/lifecycle/user-dir.js';
 import { writeRepoFile } from '../support/repo.js';
 import { applyOpts, draft, dropFixture, fakeRunner, makeFixture, planned, selfReadsAsDead, stopAt, type Fixture } from './helpers/apply-fixture.js';
+import { toUndo } from './helpers/rollback-rule.js';
 import { cliAt } from './helpers/printed.js';
 
 // Task 3, round 12 (task-3-round12.md), the round-11 re-reviewer's findings (r11-review/findings.md in the ledger). Every
@@ -46,6 +47,9 @@ const records = () => (existsSync(pendingRecordPath(f.env)) ? (JSON.parse(readFi
 const keptAll = (items: string[]) => `the rollback finished, but izzy-ds kept what it couldn't safely undo: ${items.join('. ')}.`;
 const keptEdits = (items: string[]) => `the rollback finished, but izzy-ds kept files that changed since the apply stopped: ${items.join('. ')}.`;
 const left = (p: string, why: string) => `${p}: ${why}; izzy-ds left it as it is`;
+// Issue #224: docs/new/a.md with a link in place of the folder the apply made: not looked at, and kept.
+const linked = () =>
+  left('docs/new/a.md', `it now resolves to docs/new-real/a.md, not to the folder it was in when the apply began (through the symlink docs/new, which leads to ${realpathSync.native(at('docs/new-real'))})`) + toUndo('docs/new/a.md');
 const GONE = 'its copy from before the apply is gone';
 const CHANGED = 'its copy from before the apply changed';
 const teamEdit = (p: string, note: string) => `${p}: changed since the apply stopped; izzy-ds kept your version. ${note[0]!.toUpperCase()}${note.slice(1)}`;
@@ -170,7 +174,7 @@ describe.skipIf(process.platform === 'win32')('row 3: a record-only rollback mar
     return plan;
   }
   const recordLock = (op: string, a: readonly string[]) => op === 'mkdir' && (a[0] ?? '').includes(`${path.sep}pending.json.lock.tmp-`);
-  const listed = (plan: Plan) => keptAll([left('docs/new', "it isn't the folder the apply created")]);
+  const listed = (plan: Plan) => keptAll([linked(), left('docs/new', "it isn't the folder the apply created")]);
 
   // the record-only rollback's first and second record writes: before the first (b4ee9f6: after its restores; now before
   // anything), and before the second (now after its restores, the record marked rolling back). Each record write makes its
@@ -215,7 +219,7 @@ describe.skipIf(process.platform === 'win32')('row 3: a record marked rolling ba
     symlinkSync('new-real', at('docs/new'));
     expect((await stopAt(scope(), { n: 1, after: true }, () => rollbackPending(f.root, f.env), recordSaved)).stopped).toBe(true);
     rmSync(at('.izzy-ds/staging'), { recursive: true });
-    expect(message(await outcome(rollbackPending(f.root, f.env)))).toBe(keptAll([left('docs/x.md', GONE), left('docs/new', "it isn't the folder the apply created")]));
+    expect(message(await outcome(rollbackPending(f.root, f.env)))).toBe(keptAll([linked(), left('docs/x.md', GONE), left('docs/new', "it isn't the folder the apply created")]));
     expect(read('docs/x.md')).toBe('x2\n');
     expect(records()).toEqual({});
   });

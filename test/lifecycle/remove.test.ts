@@ -950,6 +950,53 @@ describe('review 1: a journaled path that now goes through a link', { timeout: S
     expect(exists(r.root, 'tools/claude/settings.json')).toBe(false);
     expect(exists(r.root, 'tools/claude/skills/izzy-ds/SKILL.md')).toBe(false);
   });
+
+  // issue #224: the plans of init and remove hold the place `.claude` led to, whatever the bytes in another folder are
+  describe('the agent-folder link moved after planning', () => {
+    const SKILL = 'skills/izzy-ds/SKILL.md';
+    const linkTo = (r: Repo, x: string) => {
+      const at = path.join(r.root, '.claude');
+      if (exists(r.root, '.claude')) fs.unlinkSync(at);
+      // a junction on Windows, which needs no privilege; its target is absolute
+      fs.symlinkSync(path.join(r.root, 'tools', x), at, process.platform === 'win32' ? 'junction' : 'dir');
+    };
+    const linked = async () => {
+      const r = await fixtureRepo();
+      for (const x of ['claude-a', 'claude-b']) fs.mkdirSync(path.join(r.root, 'tools', x), { recursive: true }); // test inputs
+      linkTo(r, 'claude-a');
+      return r;
+    };
+    const wire = (r: Repo) => planWire(r.root, 'init', { createdAt: PLANNED, agents: ['claude-code'] }, { adapters: [], env: r.env });
+    const refused = async (r: Repo, plan: Plan) => {
+      const e: unknown = await applyPlan(r.root, { confirmedDigest: plan.digest, consented: true, env: r.env, today: () => DATE, runner: fakeRunner().runner }).catch((x: unknown) => x);
+      expect(e).toMatchObject({ name: 'PlanError', code: 'stale' });
+      for (const x of ['a', 'b']) expect((e as Error).message).toContain(`tools/claude-${x}/`);
+    };
+
+    it('init: stale, and the other folder gets nothing', async () => {
+      const r = await linked();
+      const plan = await wire(r);
+      expect(plan.steps).toContainEqual(expect.objectContaining({ kind: 'create', real: `tools/claude-a/${SKILL}` }));
+      await recordPlan(r.root, plan, r.env);
+      await writePlan(r.root, plan, r.env);
+      linkTo(r, 'claude-b');
+      await refused(r, plan);
+      expect(fs.readdirSync(path.join(r.root, 'tools/claude-b'))).toEqual([]);
+    });
+
+    it('remove: stale, and neither folder loses a file', async () => {
+      const r = await linked();
+      await applyWritten(r, await wire(r));
+      fs.cpSync(path.join(r.root, 'tools/claude-a'), path.join(r.root, 'tools/claude-b'), { recursive: true });
+      const plan = await writtenRemoval(r);
+      expect(plan.steps).toContainEqual(expect.objectContaining({ kind: 'delete', real: `tools/claude-a/${SKILL}` }));
+      await recordPlan(r.root, plan, r.env);
+      linkTo(r, 'claude-b');
+      const was = await treeDigest(path.join(r.root, 'tools'));
+      await refused(r, plan);
+      expect(await treeDigest(path.join(r.root, 'tools'))).toBe(was);
+    });
+  });
 });
 
 // Review 2 of PR #66

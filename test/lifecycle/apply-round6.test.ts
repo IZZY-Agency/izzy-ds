@@ -38,6 +38,12 @@ async function putBack(rel: string, aside: string, team: string, as: 'folder' | 
 const REFUSED_CREATED = (rel: string) => `its folder ${rel} isn't the one the apply created; izzy-ds writes nothing into it`;
 const REFUSED_BEGUN = (rel: string) => `its folder ${rel} isn't the one that was there when the apply began; izzy-ds writes nothing into it`;
 
+// issue #224: the plan was made with no link on the path, so a link there now makes the resume stale before any step
+function expectStale(err: unknown, p: string, now: string): void {
+  expect(err).toMatchObject({ name: 'PlanError', code: 'stale' });
+  expect((err as Error).message).toContain(`${p} leads to ${now} now, through a linked folder`);
+}
+
 describe.skipIf(process.platform === 'win32')('row 1: a step never writes into a recorded folder that is no longer the one recorded', () => {
   for (const as of ['folder', 'link'] as const) {
     it(`${as === 'folder' ? 'A' : 'B'}: a resume, the folder the apply made swapped for the team's ${as}`, async () => {
@@ -47,8 +53,11 @@ describe.skipIf(process.platform === 'win32')('row 1: a step never writes into a
       await applyStepAt(f.root, plan, 0, applyOpts(f, plan)); // killed once newdir/a.md was written
       await swap('newdir', 'aside', 'teamdir', as);
       const err = await applyPlan(f.root, applyOpts(f, plan)).catch((e: unknown) => e);
-      expect(err).toBeInstanceOf(ApplyError);
-      expect((err as Error).message.startsWith(`step 1 failed: ${REFUSED_CREATED('newdir')}; the rollback is not finished: `)).toBe(true);
+      if (as === 'link') expectStale(err, 'newdir/a.md', 'teamdir/a.md');
+      else {
+        expect(err).toBeInstanceOf(ApplyError);
+        expect((err as Error).message.startsWith(`step 1 failed: ${REFUSED_CREATED('newdir')}; the rollback is not finished: `)).toBe(true);
+      }
       expect(readdirSync(at(as === 'folder' ? 'newdir' : 'teamdir'))).toEqual(['team.md']); // nothing written into the team's folder
       await putBack('newdir', 'aside', 'teamdir', as);
       expect(await rollbackPending(f.root, f.env)).toEqual(['newdir/a.md']);
@@ -65,9 +74,12 @@ describe.skipIf(process.platform === 'win32')('row 1: a step never writes into a
       await beginTransaction(f.root, plan, f.env); // killed before its first step: docs is recorded as it was
       await swap('docs', 'docs-aside', 'teamdocs', as);
       const err = await applyPlan(f.root, applyOpts(f, plan)).catch((e: unknown) => e);
-      expect(err).toBeInstanceOf(ApplyError);
-      // round 9, row 2: no step wrote anything, so the rollback has nothing to undo through the swapped docs, and finishes
-      expect((err as Error).message).toBe(`step 1 failed: ${REFUSED_BEGUN('docs')}; the plan was rolled back (nothing needed restoring)`);
+      if (as === 'link') expectStale(err, 'docs/new/a.md', 'teamdocs/new/a.md');
+      else {
+        expect(err).toBeInstanceOf(ApplyError);
+        // round 9, row 2: no step wrote anything, so the rollback has nothing to undo through the swapped docs, and finishes
+        expect((err as Error).message).toBe(`step 1 failed: ${REFUSED_BEGUN('docs')}; the plan was rolled back (nothing needed restoring)`);
+      }
       expect(readdirSync(at(as === 'folder' ? 'docs' : 'teamdocs'))).toEqual(['team.md']);
       await putBack('docs', 'docs-aside', 'teamdocs', as);
       expect(await rollbackPending(f.root, f.env)).toEqual([]);
