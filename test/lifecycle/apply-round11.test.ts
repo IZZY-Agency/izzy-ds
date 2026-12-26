@@ -12,6 +12,7 @@ import type { ApplyStep, Plan } from '../../src/lifecycle/plan/types.js';
 import { pendingRecordPath } from '../../src/lifecycle/user-dir.js';
 import { writeRepoFile } from '../support/repo.js';
 import { applyOpts, draft, dropFixture, fakeRunner, makeFixture, planned, selfReadsAsDead, stopAt, type Fixture } from './helpers/apply-fixture.js';
+import { toUndo } from './helpers/rollback-rule.js';
 import { cliAt } from './helpers/printed.js';
 
 // Task 3, round 11 (task-3-round11.md), the round-10 re-reviewer's repros (r10-review/repros.md in the ledger). Every repo,
@@ -53,6 +54,9 @@ const badCopy = (copy: string, p: string) => `${copy} doesn't hold the copy izzy
 const kept = (p: string, why: string, copy: string | null = null) => `${p}: ${why}; izzy-ds left it as it is${copy === null ? '' : `. The version from before the apply is ${copy}`}`;
 const finished = (plan: Plan, items: string[], copies: boolean) =>
   `the rollback finished, but izzy-ds kept what it couldn't safely undo: ${items.join('. ')}${copies ? `. Delete ${stagingDir(plan.digest)} once you no longer need it.` : '.'}`;
+// Issue #224: docs/new/a.md with a link in place of the folder the apply made: not looked at, and kept.
+const linked = () =>
+  kept('docs/new/a.md', `it now resolves to docs/new-real/a.md, not to the folder it was in when the apply began (through the symlink docs/new, which leads to ${realpathSync.native(at('docs/new-real'))})`) + toUndo('docs/new/a.md');
 // The refusal of an apply while a stopped rollback's clean-up is unfinished (row 3).
 const unfinished = (plan: Plan) => `the rollback of the apply ${plan.digest} stopped before it finished; run ${cliAt(f.root)} apply --rollback`;
 
@@ -302,7 +306,7 @@ describe.skipIf(process.platform === 'win32')('row 3: a rollback stopped in its 
     expect((await stopAt(scope(), { n: 2, after: true }, () => rollbackPending(f.root, f.env), journalSaved)).stopped).toBe(true);
     expect(message(await outcome(applyPlan(f.root, applyOpts(f, plan))))).toBe(unfinished(plan));
     expect(existsSync(at('docs/new-real/a.md'))).toBe(false);
-    expect(message(await outcome(rollbackPending(f.root, f.env)))).toBe(finished(plan, [kept('docs/new', "it isn't the folder the apply created")], false));
+    expect(message(await outcome(rollbackPending(f.root, f.env)))).toBe(finished(plan, [linked(), kept('docs/new', "it isn't the folder the apply created")], false));
     expect(existsSync(at('docs/new-real/a.md'))).toBe(false);
     expect(read('docs/x.md')).toBe('x\n');
     expect(await pending()).toBeNull();
@@ -321,7 +325,7 @@ describe.skipIf(process.platform === 'win32')('row 3: a rollback stopped in its 
     const drop = (op: string, a: readonly string[]) => op === 'unlink' && (a[0] ?? '').endsWith(`${path.sep}pending.json`);
     expect((await stopAt(scope(), { n: 1, after: false }, () => rollbackPending(f.root, f.env), drop)).stopped).toBe(true);
     expect(existsSync(at(stagingDir(plan.digest)))).toBe(false);
-    expect(message(await outcome(rollbackPending(f.root, f.env)))).toBe(finished(plan, [kept('docs/new', "it isn't the folder the apply created")], false));
+    expect(message(await outcome(rollbackPending(f.root, f.env)))).toBe(finished(plan, [linked(), kept('docs/new', "it isn't the folder the apply created")], false));
     expect(records()).toEqual({});
   });
 

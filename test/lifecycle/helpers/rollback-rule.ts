@@ -1,0 +1,99 @@
+// Test helper (issue #224): the rule of a rollback, asserted after every rollback of a plan whose path runs, or ran, through
+// a linked folder. A path is put back in its recorded place or kept and listed, nothing else in the repository changes, and
+// the rollback is over in one run.
+import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
+import path from 'node:path';
+import { expect } from 'vitest';
+import { loadJournal } from '../../../src/lifecycle/plan/journal.js';
+import { backupPath, stagingDir } from '../../../src/lifecycle/plan/paths.js';
+import type { Plan } from '../../../src/lifecycle/plan/types.js';
+import { applyLockPath, pendingRecordPath } from '../../../src/lifecycle/user-dir.js';
+import type { Fixture } from './apply-fixture.js';
+
+export interface PlannedPath {
+  path: string;
+  /** Where it led when the apply began: a repo path with no link on it. */
+  place: string;
+  /** What it held then (null: no file). */
+  begin: string | null;
+  /** The test took its staged copy away: the list says so instead. */
+  copyGone?: true;
+  /** A copy of the steps that names no place: the list can't name it either. */
+  placeUnknown?: true;
+}
+export interface RolledBack {
+  /** What the rollback resolved to, or what it threw. */
+  said: unknown;
+  /** The paths it kept and listed. */
+  kept: string[];
+}
+
+/** What a kept path's line ends with when a link is, or was, on its path: `place`, where its file was, and its copy. */
+export const toUndo = (place: string, copy: string | null = null): string =>
+  `. To undo it in the folder the apply worked in, ${copy === null ? `delete ${place}, if the apply created it` : `copy ${copy} over ${place}`}`;
+
+/** The text of the regular file at `rel`, reached through no link; null when there is none, undefined when a link is on the way. */
+function plainRead(root: string, rel: string): string | null | undefined {
+  let abs = root;
+  for (const segment of rel.split('/')) {
+    abs = path.join(abs, segment);
+    const st = lstatSync(abs, { throwIfNoEntry: false });
+    if (st === undefined) return null;
+    if (st.isSymbolicLink()) return undefined;
+  }
+  return lstatSync(abs).isFile() ? readFileSync(abs, 'utf8') : undefined;
+}
+
+/** Every folder and file of the repository but izzy-ds's own state, no link followed; a link is named, not where it leads. */
+function everything(root: string, dir = ''): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const e of readdirSync(path.join(root, dir), { withFileTypes: true })) {
+    const rel = dir === '' ? e.name : `${dir}/${e.name}`;
+    if (rel === '.izzy-ds' || rel === '.git') continue;
+    if (e.isDirectory()) {
+      out.set(rel, '<folder>');
+      for (const [k, v] of everything(root, rel)) out.set(k, v);
+    } else out.set(rel, e.isSymbolicLink() ? '<link>' : `file: ${readFileSync(path.join(root, rel), 'utf8')}`);
+  }
+  return out;
+}
+
+/** Runs `rollback` and asserts the three checks. `made`: the folders the apply made, which the rollback may remove. */
+export async function rollsBackByTheRule(f: Fixture, plan: Plan, paths: readonly PlannedPath[], rollback: () => Promise<unknown>, made: readonly string[] = []): Promise<RolledBack> {
+  const places = new Set([...paths.map((p) => p.place), ...made]);
+  const others = () => Object.fromEntries([...everything(f.root)].filter(([rel]) => !places.has(rel)));
+  const before = others();
+  const said = await rollback().then((r) => r, (e: unknown) => e);
+  const message = said instanceof Error ? said.message : '';
+
+  // (i) nothing outside the recorded places changed
+  expect(others()).toEqual(before);
+
+  // (ii) each path is as it was in its recorded place, or listed with its copy
+  const kept: string[] = [];
+  let copies = 0;
+  for (const p of paths) {
+    const listed = message.includes(`${p.path}: `);
+    if (listed) kept.push(p.path);
+    else expect({ path: p.path, holds: plainRead(f.root, p.place) }).toEqual({ path: p.path, holds: p.begin });
+    if (!listed) continue;
+    if (!p.placeUnknown) expect(message).toContain(p.place);
+    if (p.begin === null) {
+      if (!p.placeUnknown) expect(message).toContain(toUndo(p.place));
+      continue;
+    }
+    if (p.copyGone) continue;
+    copies++;
+    const copy = backupPath(plan.digest, p.path);
+    expect(message).toContain(p.placeUnknown ? copy : toUndo(p.place, copy));
+    expect({ copy, holds: plainRead(f.root, copy) }).toEqual({ copy, holds: p.begin });
+  }
+
+  // (iii) it is over: nothing pending, no lock, and the copies stay exactly when a listed path has one
+  expect((await loadJournal(f.root)).pending).toBeNull();
+  const record = pendingRecordPath(f.env);
+  if (existsSync(record)) expect(readFileSync(record, 'utf8')).not.toContain(plan.digest);
+  expect(existsSync(applyLockPath(realpathSync.native(f.root), f.env))).toBe(false);
+  expect(existsSync(path.join(f.root, ...stagingDir(plan.digest).split('/')))).toBe(copies > 0);
+  return { said, kept };
+}

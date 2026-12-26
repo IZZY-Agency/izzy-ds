@@ -12,6 +12,7 @@ import { PLAN_DIFF_PATH, PLAN_PATH, type ApplyStep, type Plan } from '../../src/
 import { applyLockPath, checkUserStateFile, ensureUserStateDir, pendingRecordPath, userStateDir } from '../../src/lifecycle/user-dir.js';
 import { writeRepoFile } from '../support/repo.js';
 import { applyOpts, draft, dropFixture, fakeRunner, makeFixture, planned, selfReadsAsDead, type Fixture } from './helpers/apply-fixture.js';
+import { toUndo } from './helpers/rollback-rule.js';
 import { cliAt } from './helpers/printed.js';
 import { limit } from '../helpers/limits.js';
 
@@ -134,7 +135,9 @@ describe.skipIf(process.platform === 'win32')('row 1: after a stop, --rollback f
     if (action === 'case-renamed') return finished(plan, both((name) => `it now resolves to .claude/skills/IZZY-DS/${name}, not to the folder it was in when the apply began`), true);
     if (action === 'linked') {
       const target = realpathSync.native(at('.claude/skills/real'));
-      return finished(plan, both((name) => `it now resolves to .claude/skills/real/${name}, not to the folder it was in when the apply began (through the symlink ${D}, which leads to ${target})`), true);
+      // issue #224: a link is on the path now, so neither file is looked at, and each is kept, new.md after one step too
+      const why = (name: string) => `it now resolves to .claude/skills/real/${name}, not to the folder it was in when the apply began (through the symlink ${D}, which leads to ${target})`;
+      return finished(plan, [kept(`${D}/new.md`, why('new.md')) + toUndo(`${D}/new.md`), kept(`${D}/old.md`, why('old.md'), copy) + toUndo(`${D}/old.md`, copy)], true);
     }
     // remade: Linux may give the new folder the old inode (the documented limit, row 2): then it is taken for the old one
     if (fx.reused) return `finished ${JSON.stringify([...(n === 2 ? [`${D}/new.md`] : []), `${D}/old.md`])}`;
@@ -824,7 +827,7 @@ describe.skipIf(process.platform === 'win32')('row 1: each refusal left after a 
     const copy = backupPath(plan.digest, 'docs/x.md');
     expect(message(await outcome(applyPlan(f.root, applyOpts(f, plan))))).toBe(
       'the last apply of this plan failed and its rollback was interrupted; izzy-ds finished the rollback (nothing needed restoring). Nothing was applied: fix what ' +
-        `made it fail, then apply again. izzy-ds kept what it couldn't safely undo: ${kept('docs/x.md', why, copy)}. Delete ${stagingDir(plan.digest)} once you no longer need it.`,
+        `made it fail, then apply again. izzy-ds kept what it couldn't safely undo: ${kept('docs/x.md', why, copy)}${toUndo('docs/x.md', copy)}. Delete ${stagingDir(plan.digest)} once you no longer need it.`,
     );
     expect(read('docs-team/x.md')).toBe('x2\n');
     expect(read(copy)).toBe('x\n');
@@ -851,7 +854,7 @@ describe.skipIf(process.platform === 'win32')('row 1: each refusal left after a 
     expect(message(await outcome(rollbackPending(f.root, f.env)))).toBe(
       finished(
         plan,
-        [kept('docs/x.md', `it now resolves to docs-team/x.md, not to the folder it was in when the apply began (through the symlink docs, which leads to ${realpathSync.native(at('docs-team'))})`, copy)],
+        [kept('docs/x.md', `it now resolves to docs-team/x.md, not to the folder it was in when the apply began (through the symlink docs, which leads to ${realpathSync.native(at('docs-team'))})`, copy) + toUndo('docs/x.md', copy)],
         true,
       ),
     );

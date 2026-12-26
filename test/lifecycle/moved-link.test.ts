@@ -18,6 +18,7 @@ import type { ApplyStep, Plan } from '../../src/lifecycle/plan/types.js';
 import { hookConfigStep } from '../../src/lifecycle/wire/hooks.js';
 import { writeRepoFile } from '../support/repo.js';
 import { TODAY, applyOpts, draft, dropFixture, fakeRunner, makeFixture, planned, releaseStops, selfReadsAsDead, stopAt, type Fixture } from './helpers/apply-fixture.js';
+import { rollsBackByTheRule } from './helpers/rollback-rule.js';
 
 const SKILL = '.claude/skills/izzy-ds/SKILL.md';
 const OLD = 'skill 1\n';
@@ -107,6 +108,8 @@ describe.each(CASES)('$name through a link that is moved', ({ link, file, before
     const names = args.map((x) => x.split(/[\\/]/).at(-1));
     return after === null ? op === 'unlink' && names[0] === path.basename(file) && !args[0]!.includes('staging') : op === 'rename' && names[0] === tempNameFor(p.digest, 'file', target);
   };
+  const rolledBack = (plan: Plan = p, run: () => Promise<unknown> = () => rollbackPending(f.root, f.env)) =>
+    rollsBackByTheRule(f, plan, [{ path: target, place: a, begin: before }], run, before === null ? ['tools/copy-a/skills', 'tools/copy-a/skills/izzy-ds'] : []);
   const stopped = async (when: { after: boolean }) => {
     const r = await stopAt(scope(), { n: 1, after: when.after }, () => applyPlan(f.root, applyOpts(f, p)), change);
     expect(r.stopped).toBe(true);
@@ -144,74 +147,71 @@ describe.each(CASES)('$name through a link that is moved', ({ link, file, before
     expect(e).toMatchObject({ name: 'PlanError', code: 'stale' });
     namesBoth(e);
     expect([read(a), read(b)]).toEqual([before, before]);
-    await rollbackPending(f.root, f.env);
+    const { said, kept } = await rolledBack();
+    expect(kept).toEqual([target]);
+    namesBoth(said);
     expect([read(a), read(b)]).toEqual([before, before]);
-    expect((await loadJournal(f.root)).pending).toBeNull();
   });
 
-  it('after the write of a stopped apply: the resume is stale, and the rollback names both places and leaves the other copy', async () => {
+  it('after the write of a stopped apply: the resume is stale, and the rollback finishes, keeps the path and names both places', async () => {
     await stopped({ after: true });
     move();
     const e = await caught(applyPlan(f.root, applyOpts(f, p)));
     expect(e).toMatchObject({ name: 'PlanError', code: 'stale' });
     namesBoth(e);
     expect([read(a), read(b)]).toEqual([after, before]);
-    const refused = await caught(rollbackPending(f.root, f.env));
-    namesBoth(refused);
-    expect((refused as Error).message).toContain(`point the link back, so that ${target} leads to ${a} again`);
-    expect((refused as Error).message).toContain(before === null ? `or delete ${a}` : `or copy ${backupPath(p.digest, target)} over ${a}`);
+    const { said, kept } = await rolledBack();
+    expect(kept).toEqual([target]);
+    namesBoth(said);
+    expect((said as Error).message).toContain('the rollback finished');
     expect([read(a), read(b)]).toEqual([after, before]);
   });
 
   describe.each([
     ['as planned', before],
     ['other bytes', OTHER],
-  ])('after a rollback that waits for the team, the other copy holding %s', (_, there) => {
+  ])('after the write of a stopped apply, the other copy holding %s', (_, there) => {
     beforeEach(async () => {
       await stopped({ after: true });
       if (there !== before) await writeRepoFile(f.root, b, there!);
       move();
-      await caught(rollbackPending(f.root, f.env));
-      expect([read(a), read(b)]).toEqual([after, there]);
-      expect((await loadJournal(f.root)).pending).not.toBeNull();
     });
-    const finished = async () => {
-      expect([read(a), read(b)]).toEqual([before, there]);
-      expect((await loadJournal(f.root)).pending).toBeNull();
-      expect(existsSync(at(`.izzy-ds/staging`))).toBe(false);
-    };
 
-    it('the link pointed back: --rollback restores the first place and finishes', async () => {
+    it('the link pointed back before the rollback: it restores the first place', async () => {
       moveBack();
-      await rollbackPending(f.root, f.env);
-      await finished();
+      const { said, kept } = await rolledBack();
+      expect([said, kept]).toEqual([[target], []]);
+      expect([read(a), read(b)]).toEqual([before, there]);
     });
 
-    it('the first place put right by hand: --rollback finishes', async () => {
+    it('the rollback keeps the path; the first place put right as it says, there is nothing more to do', async () => {
+      expect((await rolledBack()).kept).toEqual([target]);
+      expect([read(a), read(b)]).toEqual([after, there]);
       if (before === null) rmSync(at(a));
       else {
         mkdirSync(path.dirname(at(a)), { recursive: true });
         copyFileSync(at(backupPath(p.digest, target)), at(a));
       }
-      await rollbackPending(f.root, f.env);
-      await finished();
+      expect(await caught(rollbackPending(f.root, f.env))).toEqual([]);
+      expect([read(a), read(b)]).toEqual([before, there]);
     });
+  });
 
-    it('apply says the same, and changes nothing', async () => {
-      const e = await caught(applyPlan(f.root, applyOpts(f, p)));
-      namesBoth(e);
-      expect((e as Error).message).toContain('point the link back');
-      expect([read(a), read(b)]).toEqual([after, there]);
-    });
+  it('the rollback of a failed apply left unfinished: the next apply finishes it, and says the same', async () => {
+    await caught(applyPlan(f.root, applyOpts(f, p, { today: () => (move(), TODAY) })));
+    expect((await loadJournal(f.root)).pending).not.toBeNull();
+    const { said, kept } = await rolledBack(p, () => applyPlan(f.root, applyOpts(f, p)));
+    expect(kept).toEqual([target]);
+    namesBoth(said);
+    expect([read(a), read(b)]).toEqual([after, before]);
   });
 
   it('after the write of a stopped apply, the first place changed by the team since: the rollback leaves it, says so and finishes', async () => {
     await stopped({ after: true });
     await writeRepoFile(f.root, a, 'the team changed it\n');
     move();
-    namesBoth(await caught(rollbackPending(f.root, f.env)));
+    namesBoth((await rolledBack()).said);
     expect([read(a), read(b)]).toEqual(['the team changed it\n', before]);
-    expect((await loadJournal(f.root)).pending).toBeNull();
   });
 
   it('between the write and the journal: the apply fails, naming both places, and never touches the other copy', async () => {
@@ -231,16 +231,16 @@ describe.each(CASES)('$name through a link that is moved', ({ link, file, before
   it.each([
     ['as planned', before],
     ['other bytes', OTHER],
-  ])('while a command of the apply runs, before the write, the other copy holding %s: neither copy changes, and nothing is left to do', async (_, there) => {
+  ])('while a command of the apply runs, before the write, the other copy holding %s: neither copy changes, and --rollback finishes', async (_, there) => {
     if (there !== before) await writeRepoFile(f.root, b, there!);
     const install: ApplyStep = { kind: 'run', command: ['npm', 'install'], description: 'install' };
     const q = await planned(f, draft('update', [install, step], { packageManager: 'npm' }));
     const e = await caught(applyPlan(f.root, applyOpts(f, q, { runner: fakeRunner(() => (move(), 0)).runner })));
     expect(e).toBeInstanceOf(ApplyError);
     namesBoth(e);
-    expect((e as Error).message).not.toContain('not finished');
     expect([read(a), read(b)]).toEqual([before, there]);
-    expect((await loadJournal(f.root)).pending).toBeNull();
+    expect((await rolledBack(q)).kept).toEqual([target]);
+    expect([read(a), read(b)]).toEqual([before, there]);
   });
 
   it('the first folder itself made a link to the other: stale, before the apply and while it runs', async () => {
@@ -283,20 +283,20 @@ describe.each(CASES)('$name through a link that is moved', ({ link, file, before
     await stopped({ after: true });
     renameSync(at('tools/copy-a'), at('tools/copy-c'));
     move();
-    namesBoth(await caught(rollbackPending(f.root, f.env)));
+    const { said, kept } = await rolledBack();
+    expect(kept).toEqual([target]);
+    namesBoth(said);
     expect([read(`tools/copy-c/${file}`), read(b)]).toEqual([after, before]);
-    expect((await loadJournal(f.root)).pending).toBeNull();
   });
 
-  it('before the step of a stopped apply began, with the first folder renamed: the rollback has nothing to say', async () => {
+  it('before the step of a stopped apply began, with the first folder renamed: the path is kept, and neither folder changes', async () => {
     // right after the transaction began: the checkpoint names a step before its write, so a later stop can't show it never wrote
     const r = await stopAt(scope(), { n: 1, after: true }, () => applyPlan(f.root, applyOpts(f, p)), (op, args) => op === 'rename' && args.at(-1)!.endsWith(path.basename(JOURNAL_PATH)));
     expect(r.stopped).toBe(true);
     renameSync(at('tools/copy-a'), at('tools/copy-c'));
     move();
-    await rollbackPending(f.root, f.env);
+    expect((await rolledBack()).kept).toEqual([target]);
     expect([read(`tools/copy-c/${file}`), read(b)]).toEqual([before, before]);
-    expect((await loadJournal(f.root)).pending).toBeNull();
   });
 
   // the hook of stopAt sees every disk call: here it only moves the link at one of them, and stops nothing
@@ -318,7 +318,7 @@ describe.each(CASES)('$name through a link that is moved', ({ link, file, before
   it('between the last read and the write: nothing is written', async () => {
     await applyMoving((op, args) => op === 'rename' && args.at(-1)!.endsWith('progress.json')); // the step's own checkpoint
     expect([read(a), read(b)]).toEqual([before, before]);
-    expect((await loadJournal(f.root)).pending).toBeNull();
+    expect((await rolledBack()).kept).toEqual([target]);
   });
 
   it('after the last check, while the write runs: the other copy is never the one changed', async () => {
