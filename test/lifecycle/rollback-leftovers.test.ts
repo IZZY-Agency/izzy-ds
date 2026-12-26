@@ -110,11 +110,11 @@ const LEAD = "the apply was stopped, and izzy-ds doesn't know how far it got"; /
 const CMD = 'npx impeccable@4.7.0 install -y --providers=claude,codex --scope=project';
 const HOOK_FILES = '.claude/settings.local.json and .codex/hooks.json';
 const PLACES = '.claude/skills/impeccable/, .claude/agents/impeccable-*.md, .agents/skills/impeccable/';
-const REGISTERED = `; impeccable's hooks are registered in ${HOOK_FILES}, and your agent tools go on running them`;
+const registered = (files: string) => `; impeccable's hooks are registered in ${files}; take them out if you don't want your agent tools to run them`;
 const NO_UNINSTALL = "; impeccable has no uninstall command: if you don't want it here, ";
 const LOOK = "look in those places, remove what its installer added and keep your team's own agents and files";
-const WROTE = `${PLACES}${REGISTERED}`;
-const WAY = `${NO_UNINSTALL}${LOOK}, and take only impeccable's hooks out of ${HOOK_FILES}`;
+const WROTE = PLACES;
+const WAY = `${NO_UNINSTALL}${LOOK}${registered(HOOK_FILES)}`;
 const GIT_WAY =
   '; look at each one (git status --ignored shows what is new or changed) and undo only what the command changed: your own changes may be in the same file; delete a file only if this run made it';
 const SWIFT_LEFT = '.izzy-ds/ios/tools/.build/, .izzy-ds/ios/tools/Package.resolved';
@@ -165,7 +165,7 @@ describe("what the commands left, after the apply's own rollback (issue #139)", 
       return argv[0] === 'npx' ? 0 : 1;
     });
     const { left } = await failed(await web(), r);
-    expect(left).toEqual([expect.stringContaining(`${NO_UNINSTALL}${LOOK}, and take only impeccable's hooks out of .claude/settings.local.json`)]);
+    expect(left).toEqual([expect.stringContaining(`${NO_UNINSTALL}${LOOK}${registered('.claude/settings.local.json')}`)]);
     expect(left[0]).not.toContain('delete');
   });
 
@@ -176,7 +176,7 @@ describe("what the commands left, after the apply's own rollback (issue #139)", 
     });
     const { left } = await failed(await web(), r);
     expect(left).toEqual([
-      `step 2 ran ${CMD}, and the rollback doesn't undo what it wrote; impeccable's hooks are registered in .claude/settings.local.json, and your agent tools go on running them${NO_UNINSTALL}take only impeccable's hooks out of .claude/settings.local.json`,
+      `step 2 ran ${CMD}, and the rollback doesn't undo what it wrote${registered('.claude/settings.local.json')}`,
     ]);
   });
 
@@ -211,6 +211,7 @@ describe("what the commands left, after the apply's own rollback (issue #139)", 
   it.each([
     ['a permission that names its skill', JSON.stringify({ permissions: { allow: ['Bash(.claude/skills/impeccable/scripts/impeccable:*)'] } })],
     ["the team's own hook that names its skill", hooked('Stop', { command: 'ls .claude/skills/impeccable/' })],
+    ['a handler of another type', hooked('Stop', { type: 'prompt', command: CLAUDE_COMMAND })],
     ["its command under an event its installer doesn't use", hooked('Notification', { command: CLAUDE_COMMAND })],
   ])('settings that only mention impeccable (%s) are not said to run its hooks', async (_name, settings) => {
     put('.claude/settings.local.json', settings);
@@ -223,7 +224,7 @@ describe("what the commands left, after the apply's own rollback (issue #139)", 
     const cursor = '[ ! -f ".cursor/skills/impeccable/scripts/impeccable" ] || ".cursor/skills/impeccable/scripts/impeccable" hook-before-edit';
     put('.cursor/hooks.json', JSON.stringify({ version: 1, hooks: { postToolUse: [{ command: cursor, matcher: '^Write$', timeout: 5 }] } }));
     const { left } = await failed(await web([edit, all]), runner('npx'));
-    expect(left).toEqual([expect.stringContaining("impeccable's hooks are registered in .codex/hooks.json and .cursor/hooks.json, and")]);
+    expect(left).toEqual([expect.stringContaining(registered('.codex/hooks.json and .cursor/hooks.json'))]);
   });
 
   const CLAUDE_FILE = '.claude/settings.local.json';
@@ -232,6 +233,9 @@ describe("what the commands left, after the apply's own rollback (issue #139)", 
     ['is no settings object', () => put(CLAUDE_FILE, '[]')],
     ['holds hooks in another shape', () => put(CLAUDE_FILE, '{ "hooks": [] }')],
     ["holds an event's hooks in another shape", () => put(CLAUDE_FILE, '{ "hooks": { "Stop": {} } }')],
+    ['holds a hook group in another shape', () => put(CLAUDE_FILE, '{ "hooks": { "Stop": ["x"] } }')],
+    ["holds a group's list in another shape", () => put(CLAUDE_FILE, JSON.stringify({ hooks: { Stop: [{ hooks: { command: CLAUDE_COMMAND } }] } }))],
+    ['holds a handler in another shape', () => put(CLAUDE_FILE, JSON.stringify({ hooks: { Stop: [{ hooks: [CLAUDE_COMMAND] }] } }))],
     ['is over 1 MiB', () => put(CLAUDE_FILE, CLAUDE_HOOKED + ' '.repeat(1024 * 1024))],
     ['is a folder', () => mkdirSync(path.join(f.root, CLAUDE_FILE), { recursive: true })],
     ...(process.platform === 'win32'
@@ -252,7 +256,7 @@ describe("what the commands left, after the apply's own rollback (issue #139)", 
     });
     const { left } = await failed(await web(), r);
     expect(left).toEqual([
-      `step 2 ran ${CMD}, and the rollback doesn't undo what it wrote in ${PLACES}; impeccable's hooks are registered in ${CLAUDE_FILE}, and your agent tools go on running them; izzy-ds couldn't check .codex/hooks.json for impeccable's hooks, so look at it too${NO_UNINSTALL}${LOOK}, and take only impeccable's hooks out of ${CLAUDE_FILE}`,
+      `step 2 ran ${CMD}, and the rollback doesn't undo what it wrote in ${PLACES}${NO_UNINSTALL}${LOOK}${registered(CLAUDE_FILE)}; izzy-ds couldn't check .codex/hooks.json for impeccable's hooks, so look at it too`,
     ]);
   });
 

@@ -143,18 +143,17 @@ export async function runLeftLine(
   const wrote = `${did} ${leaves.shown}, and the rollback doesn't undo what it ${reached === 'ran' ? 'wrote' : 'may have written'}`;
   if (leaves.form === 'impeccable') {
     // the places hold the team's own files too (an agent named impeccable-reviewer.md), so nothing here says to delete one
-    const files = hooks.join(' and ');
     const said = [
       `${wrote}${paths.length === 0 ? '' : ` in ${paths.join(', ')}`}`,
       ...(inPart.length === 0 ? [] : [`izzy-ds couldn't check ${inPart.join(' and ')} whole, because ${inPart.length === 1 ? 'it holds' : 'they hold'} too many files`]),
-      ...(hooks.length === 0 ? [] : [`impeccable's hooks are registered in ${files}, and your agent tools go on running them`]),
+    ].join('; ');
+    // the hooks: that they are registered, which the file says, and nothing of whether a tool runs them
+    const hint = [
+      ...(paths.length === 0 ? [] : ["impeccable has no uninstall command: if you don't want it here, look in those places, remove what its installer added and keep your team's own agents and files"]),
+      ...(hooks.length === 0 ? [] : [`impeccable's hooks are registered in ${hooks.join(' and ')}; take them out if you don't want your agent tools to run them`]),
       ...(unchecked.length === 0 ? [] : [`izzy-ds couldn't check ${unchecked.join(' and ')} for impeccable's hooks, so look at ${unchecked.length === 1 ? 'it' : 'them'} too`]),
     ].join('; ');
-    const undo = [
-      ...(paths.length === 0 ? [] : ["look in those places, remove what its installer added and keep your team's own agents and files"]),
-      ...(hooks.length === 0 ? [] : [`take only impeccable's hooks out of ${files}`]),
-    ];
-    return withHint(said, undo.length === 0 ? '' : `impeccable has no uninstall command: if you don't want it here, ${undo.join(', and ')}`);
+    return withHint(said, hint);
   }
   const more = leaves.more !== true ? '' : paths.length === 0 ? ': the build may have written its outputs' : ', and the build may have written its other outputs too';
   const said = `${wrote}${paths.length === 0 ? '' : ` in ${paths.join(', ')}`}${more}`;

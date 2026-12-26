@@ -103,7 +103,8 @@ export function handlersOf(doc: unknown, event?: string): Record<string, unknown
 const CODEX_WINDOWS_COMMAND = 'cmd /c if exist ".agents\\skills\\impeccable\\scripts\\impeccable.cmd" ".agents\\skills\\impeccable\\scripts\\impeccable.cmd" hook';
 /**
  * Whether the hook file `file`, holding `text`, registers a handler impeccable's installer wrote, under the event it writes it
- * to (issue #139); null when `text` isn't a hook file's (no JSON object, or `hooks` or a list it looks in of another shape).
+ * to (issue #139); null when `text` isn't a hook file's (no JSON object, or another shape anywhere on the way to
+ * the handlers of those events).
  */
 export function registersImpeccable(file: string, text: string): boolean | null {
   let doc: unknown;
@@ -112,14 +113,24 @@ export function registersImpeccable(file: string, text: string): boolean | null 
   } catch {
     return null;
   }
-  const isObject = (v: unknown) => typeof v === 'object' && v !== null && !Array.isArray(v);
+  const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
   if (!isObject(doc)) return null;
-  const hooks = (doc as Record<string, unknown>)['hooks'];
+  const hooks = doc['hooks'];
   if (hooks === undefined) return false;
   if (!isObject(hooks)) return null;
   const listings = Object.values(IMPECCABLE_RELEASES).flatMap((r) => Object.values(r.hooks).flat()).filter((l) => l.file === file);
-  if (listings.some((l) => Object.hasOwn(hooks as object, l.event) && !Array.isArray((hooks as Record<string, unknown>)[l.event]))) return null;
-  return listings.some((l) => handlersOf(doc, l.event).some((h) => h['command'] === l.command || (l.command === CODEX_COMMAND && h['commandWindows'] === CODEX_WINDOWS_COMMAND)));
+  for (const { event } of listings) {
+    const groups = Object.hasOwn(hooks, event) ? hooks[event] : [];
+    if (!Array.isArray(groups)) return null;
+    for (const g of groups as unknown[]) {
+      if (!isObject(g) || (g['hooks'] !== undefined && !(Array.isArray(g['hooks']) && g['hooks'].every(isObject)))) return null;
+    }
+  }
+  // Cursor's handlers name no type
+  const runs = (h: Record<string, unknown>) => h['type'] === undefined || h['type'] === 'command';
+  return listings.some((l) =>
+    handlersOf(doc, l.event).some((h) => runs(h) && (h['command'] === l.command || (l.command === CODEX_COMMAND && h['commandWindows'] === CODEX_WINDOWS_COMMAND))),
+  );
 }
 const MAX_FRONTMATTER = 16 * 1024;
 
