@@ -344,9 +344,12 @@ export async function draftedState(root: string): Promise<{ journal: string | nu
   };
   return { journal: await digest(JOURNAL_PATH), manifest: await digest(MANIFEST_PATH) };
 }
-/** The state files that moved since `plan` was drafted (R02); none for a plan without `drafted`. */
-export async function draftedMoved(root: string, plan: Plan): Promise<string[]> {
+/**
+ * The state files that moved since `plan` was drafted (R02); none for a plan without `drafted`. `journal`: the digest of the
+ * journal the caller has read and will write over (issue #234); without it, the one on disk now.
+ */
+export async function draftedMoved(root: string, plan: Plan, journal?: string | null): Promise<string[]> {
   if (plan.drafted === undefined) return [];
-  const now = await draftedState(root);
+  const now = { ...(await draftedState(root)), ...(journal === undefined ? {} : { journal }) };
   return [...(now.journal === plan.drafted.journal ? [] : [JOURNAL_PATH]), ...(now.manifest === plan.drafted.manifest ? [] : [MANIFEST_PATH])];
 }

@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { applyCommand, type ConfirmDeps } from '../../src/cli/commands/apply.js';
+import { initCommand } from '../../src/cli/commands/init.js';
 import { NOT_BUILT } from '../../src/cli/commands/not-built.js';
 import { removeCommand } from '../../src/cli/commands/remove.js';
 import { buildProgram } from '../../src/cli/program.js';
@@ -21,7 +22,7 @@ import { blockKey, MANIFEST_PATH, loadManifest, saveManifest } from '../../src/l
 import { asFound, blockDigest, findBlock, upsertBlock } from '../../src/lifecycle/plan/blocks.js';
 import { recordPlan } from '../../src/lifecycle/plan/consent.js';
 import { renderPlanDiff } from '../../src/lifecycle/plan/diff.js';
-import { JOURNAL_PATH, loadJournal, saveJournal } from '../../src/lifecycle/plan/journal.js';
+import { JOURNAL_PATH, loadJournal } from '../../src/lifecycle/plan/journal.js';
 import { planDigest, readPlan, writePlan } from '../../src/lifecycle/plan/plan-file.js';
 import { PM_COMMANDS } from '../../src/lifecycle/plan/run.js';
 import { PLAN_DIFF_PATH, PLAN_PATH, PlanError, type Plan } from '../../src/lifecycle/plan/types.js';
@@ -39,6 +40,7 @@ import { lifecycleStub } from './helpers/adapter-stub.js';
 import { fakeRunner, releaseStops, selfReadsAsDead, stopAt } from './helpers/apply-fixture.js';
 import { readTree, readTreeAndFolders } from './helpers/tree.js';
 import { limit } from '../helpers/limits.js';
+import { saveJournal } from './helpers/journal.js';
 
 const DATE = '2026-12-05'; // test input
 const PLANNED = `${DATE}T09:00:00.000Z`; // test input: a planning run's time
@@ -731,6 +733,56 @@ describe('review 1: finishing a remove needs its record', { timeout: SLOW }, () 
     }
     expect(exists(r.root, JOURNAL_PATH)).toBe(false);
     await expect(assertMayPlan(r.root, r.env)).resolves.toBeUndefined();
+  });
+
+  // issue #234, review 1, finding 17: each way the message gives is followed through the CLI to its end
+  it.skipIf(process.platform === 'win32').each([
+    ['before the manifest is deleted', 'finish the removal'],
+    ['before the manifest is deleted', 'set izzy-ds up again'],
+    ['after the manifest is deleted', 'finish the removal'],
+    ['after the manifest is deleted', 'set izzy-ds up again'],
+  ])("a remove stopped %s, another entry merged into its journal: --rollback's way to %s works", async (when, way) => {
+    const r = await fixtureRepo();
+    await initialised(r);
+    const plan = await writtenRemoval(r);
+    await recordPlan(r.root, plan, r.env);
+    const merge = () => {
+      const now = JSON.parse(read(r.root, JOURNAL_PATH)) as { entries: { id: string }[] };
+      write(r.root, JOURNAL_PATH, JSON.stringify({ ...now, entries: [{ ...now.entries.at(-1)!, id: `sha256:${'a'.repeat(64)}`, command: 'update', phase: 'update' }, ...now.entries] })); // test input: a teammate's entry
+    };
+    const undo = selfReadsAsDead();
+    const io = fakeIO(r.root, r.env);
+    try {
+      const stop = await stopAt(
+        [fs.realpathSync.native(path.join(r.root, '.izzy-ds'))],
+        { n: 1, after: when !== 'before the manifest is deleted' },
+        () => applyPlan(r.root, { confirmedDigest: plan.digest, consented: true, env: r.env, today: () => DATE, runner: fakeRunner().runner }),
+        (op, args) => op === 'unlink' && args[0]!.endsWith('manifest.json') && !args[0]!.includes('staging'),
+      );
+      expect(stop.stopped).toBe(true);
+      merge();
+      expect(await applyCommand({ rollback: true }, io, { confirm: noTTY, runner: fakeRunner().runner })).not.toBe(0);
+    } finally {
+      undo();
+    }
+    const said = io.stderr.join('') + io.stdout.join('');
+    const real = fs.realpathSync.native(r.root);
+    const files = [JOURNAL_PATH, ...(when === 'before the manifest is deleted' ? [MANIFEST_PATH] : [])].map((p) => path.join(real, p));
+    expect(said).toContain(`To finish the removal, delete ${files.map(shellWord).join(' and ')} yourself; to set izzy-ds up again, do that first, then run `);
+    expect(said).not.toContain('git ');
+    for (const p of files) fs.rmSync(p);
+    for (const p of [JOURNAL_PATH, MANIFEST_PATH, PLAN_PATH, PLAN_DIFF_PATH, '.izzy-ds/staging']) expect(exists(r.root, p), p).toBe(false);
+    expect(read(r.root, 'package.json')).toBe(PKG);
+    await expect(assertMayPlan(r.root, r.env)).resolves.toBeUndefined();
+    if (way === 'finish the removal') return;
+    expect(said).toMatch(/then run \S.* init$/m);
+    const again = fakeIO(r.root, r.env);
+    expect(await initCommand({ agents: 'claude-code' }, again, { adapters: [] }), again.stderr.join('')).toBe(0);
+    const planned = await readPlan(r.root);
+    expect(await applyCommand({ yes: true, plan: planned.digest }, fakeIO(r.root, r.env), { confirm: noTTY, runner: fakeRunner().runner })).toBe(0);
+    expect(exists(r.root, MANIFEST_PATH)).toBe(true);
+    expect(exists(r.root, '.claude/skills/izzy-ds/SKILL.md')).toBe(true);
+    expect((await loadJournal(r.root)).entries.map((e) => e.command)).toEqual(['init']);
   });
 
   it.skipIf(process.platform === 'win32')('R01: stopped after both deletes, before the record is dropped: the next apply drops it', async () => {

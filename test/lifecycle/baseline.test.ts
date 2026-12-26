@@ -20,7 +20,6 @@ import { baselineSnapshot, planAdoptBaseline } from '../../src/lifecycle/adopt/b
 import { planLevelChange, untrack } from '../../src/lifecycle/adopt/levels.js';
 import { readiness, renderedBlockers } from '../../src/lifecycle/doctor.js';
 import { kitVersion } from '../../src/lifecycle/package.js';
-import { saveJournal } from '../../src/lifecycle/plan/journal.js';
 import { saveManifest } from '../../src/lifecycle/plan/manifest.js';
 import { readPlan, writePlan } from '../../src/lifecycle/plan/plan-file.js';
 import { PLAN_DIFF_PATH, PLAN_PATH, type Plan } from '../../src/lifecycle/plan/types.js';
@@ -33,6 +32,7 @@ import { iosAdapter } from '../../src/adapters/ios/index.js';
 import { iosInstallSteps } from '../../src/adapters/ios/install/steps.js';
 import { deps as iosDeps, fakePkg, tools } from '../adapters/ios/source/support.js';
 import { limit } from '../helpers/limits.js';
+import { saveJournal } from './helpers/journal.js';
 
 const DATE = '2026-10-26'; // fakeIO's today()
 const NOW = `${DATE}T09:00:00.000Z`; // test input: a planning run's time

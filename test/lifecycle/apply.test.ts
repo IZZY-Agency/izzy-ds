@@ -12,7 +12,7 @@ import { ApplyError, STAGING_DIR, applyPlan, applyStepAt, beginTransaction, roll
 import { blockDigest, upsertBlock } from '../../src/lifecycle/plan/blocks.js';
 import { recordPlan } from '../../src/lifecycle/plan/consent.js';
 import { finalizePlan } from '../../src/lifecycle/plan/finalize.js';
-import { JOURNAL_PATH, loadJournal, saveJournal } from '../../src/lifecycle/plan/journal.js';
+import { JOURNAL_PATH, loadJournal } from '../../src/lifecycle/plan/journal.js';
 import { blockKey, loadManifest, saveManifest } from '../../src/lifecycle/plan/manifest.js';
 import { stagingDir } from '../../src/lifecycle/plan/paths.js';
 import { planDigest, writePlan } from '../../src/lifecycle/plan/plan-file.js';
@@ -29,6 +29,7 @@ import { withLockfile, withPlannedReads } from './helpers/apply-fixture.js';
 import { printedWord } from '../../src/lifecycle/shell.js';
 import { cliAt } from './helpers/printed.js';
 import { limit } from '../helpers/limits.js';
+import { saveJournal } from './helpers/journal.js';
 
 // Every repo, file, plan, journal, config and command below is a test input. Every test keeps the per-user records
 // (plan record, pending record) under its own XDG_CONFIG_HOME, never the real profile.
@@ -441,7 +442,13 @@ describe('applyPlan', () => {
     const journal = await loadJournal(root);
     const other = 'sha256:' + 'e'.repeat(64); // test input: an id this machine never started
     await saveJournal(root, { ...journal, pending: { ...journal.pending!, id: other, backups: {} } });
-    await expect(rollbackPending(root, env)).rejects.toMatchObject({ code: 'pending' });
+    const theirs = await readFile(path.join(root, '.izzy-ds/journal.json'), 'utf8');
+    // issue #234: this user's own is finished from its record; that journal is left as it is, and then refused as before
+    await expect(applyPlan(root, opts(first))).rejects.toMatchObject({ code: 'pending', message: expect.stringContaining(`the apply ${first.digest} stopped before it finished`) });
+    await expect(rollbackPending(root, env)).rejects.toMatchObject({ name: 'ApplyError', message: expect.stringContaining('.izzy-ds/journal.json: it changed since the apply began') });
+    expect(await readFile(path.join(root, '.izzy-ds/journal.json'), 'utf8')).toBe(theirs);
+    await expect(rollbackPending(root, env)).rejects.toMatchObject({ code: 'pending', message: expect.stringContaining(other) });
+    expect(await readFile(path.join(root, '.izzy-ds/journal.json'), 'utf8')).toBe(theirs);
   });
 
   // Round 12, row 2: a resume from a copy that isn't what izzy-ds staged still refuses; a rollback after the stop never

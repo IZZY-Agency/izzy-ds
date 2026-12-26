@@ -251,8 +251,8 @@ describe.skipIf(process.platform === 'win32')('row 8 (N-3): a kept list names on
     const plan = await planned(f, draft('init', [editX, editY]));
     await stoppedAfter(plan, 2);
     writeFileSync(at('docs/x.md'), 'x2\nthe team adds a line\n');
-    // stopped right after it recorded the kept list (the record's first write), before kept.txt
-    expect((await stopAt(scope(), { n: 1, after: true }, () => rollbackPending(f.root, f.env), recordSaved)).stopped).toBe(true);
+    // stopped right after it recorded the kept list (the record's second write: the mark is its first, issue #234), before kept.txt
+    expect((await stopAt(scope(), { n: 2, after: true }, () => rollbackPending(f.root, f.env), recordSaved)).stopped).toBe(true);
     rmSync(at('.izzy-ds/staging'), { recursive: true });
     expect(message(await outcome(rollbackPending(f.root, f.env)))).toBe(keptEdits([teamEdit('docs/x.md', GONE)]));
     expect(existsSync(at('.izzy-ds/staging'))).toBe(false);

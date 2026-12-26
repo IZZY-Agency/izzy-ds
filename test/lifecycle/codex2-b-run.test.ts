@@ -9,7 +9,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { applyPlan, applyStepAt, beginTransaction } from '../../src/lifecycle/plan/apply.js';
-import { loadJournal, saveJournal } from '../../src/lifecycle/plan/journal.js';
+import { loadJournal } from '../../src/lifecycle/plan/journal.js';
 import { kitVersion } from '../../src/lifecycle/package.js';
 import { assertNoCommittedNodeModules, createRunner, type CommandRunner } from '../../src/lifecycle/plan/run.js';
 import type { ApplyStep } from '../../src/lifecycle/plan/types.js';
@@ -18,6 +18,7 @@ import { writeRepoFile } from '../support/repo.js';
 import { FIXTURE_LOCKFILE, applyOpts, draft, dropFixture, makeFixture, planned, selfReadsAsDead, type Fixture } from './helpers/apply-fixture.js';
 import { cliAt } from './helpers/printed.js';
 import { limit } from '../helpers/limits.js';
+import { saveJournal } from './helpers/journal.js';
 
 let f: Fixture;
 let undo: () => void;

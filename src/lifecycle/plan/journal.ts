@@ -3,7 +3,7 @@
 // interrupted apply resumes or rolls back (Task 3).
 import path from 'node:path';
 import { z } from 'zod';
-import { isRepoPath, readTextSafe, writeFileSafe } from '../../core/safe-fs.js';
+import { isRepoPath, readBytesSafe, sha256, writeFileSafe } from '../../core/safe-fs.js';
 import { jsonValueProblem, prettyJson } from '../json.js';
 import { DIGEST_PATTERN, JOURNAL_PATH, backupPath, assertStateDirNotFile, directoryInTheWay, fileInTheWay, isDirectoryRead, isProjectEditPath, isStatePath } from './paths.js';
 import { reversalSchema } from './plan-file.js';
@@ -134,15 +134,30 @@ function validate(json: unknown): Journal {
   return parsed.data as Journal;
 }
 
+/**
+ * The journal as this process last read or wrote it (issue #234): `digest` is of the file's bytes, null when there was none.
+ * Every write of the journal happens only while the file still holds it (apply.ts, writeJournal). `tried`: the digest of a
+ * write that got as far as its rename; if it then failed, the file holds one or the other.
+ */
+export interface JournalOnDisk {
+  journal: Journal;
+  digest: string | null;
+  tried?: string;
+}
+
 /** The journal, or `{ version: 1, entries: [], pending: null }` when absent; anything malformed, or a directory in its place, is PlanError('invalid'). */
 export async function loadJournal(root: string): Promise<Journal> {
-  let text: string;
+  return (await readJournal(root)).journal;
+}
+/** loadJournal's journal with the digest of the very bytes it was parsed from. */
+export async function readJournal(root: string): Promise<JournalOnDisk> {
+  let data: Uint8Array;
   try {
-    text = await readTextSafe(root, JOURNAL_PATH);
+    data = await readBytesSafe(root, JOURNAL_PATH);
   } catch (e) {
     if (codeOf(e) === 'ENOENT') {
       await assertStateDirNotFile(root); // Windows: a file at .izzy-ds reads as ENOENT, not ENOTDIR
-      return { version: 1, entries: [], pending: null };
+      return { journal: { version: 1, entries: [], pending: null }, digest: null };
     }
     if (isDirectoryRead(e)) throw directoryInTheWay(JOURNAL_PATH);
     // a file at .izzy-ds, where the folder should be
@@ -151,11 +166,11 @@ export async function loadJournal(root: string): Promise<Journal> {
   }
   let json: unknown;
   try {
-    json = JSON.parse(text);
+    json = JSON.parse(Buffer.from(data.buffer, data.byteOffset, data.byteLength).toString('utf8'));
   } catch (e) {
     throw new PlanError('invalid', `${JOURNAL_PATH} is not valid JSON: ${(e as Error).message}`);
   }
-  return validate(json);
+  return { journal: validate(json), digest: sha256(data) };
 }
 
 /**
@@ -166,7 +181,7 @@ export async function loadJournal(root: string): Promise<Journal> {
 /** The journal's bytes as saveJournal writes them (a remove's record binds the digest of the journal it commits: review 1, R01). */
 export const journalText = (j: Journal): string => prettyJson(validate(j));
 
-/** `beforeRename`: what must still hold when the journal takes its place (writeFileSafe; issue #223). */
-export async function saveJournal(root: string, j: Journal, temp?: string, mode?: number, beforeRename?: () => Promise<void>): Promise<void> {
-  await writeFileSafe(root, JOURNAL_PATH, journalText(j), { ...(temp === undefined ? {} : { temp }), ...(mode === undefined ? {} : { mode }), ...(beforeRename === undefined ? {} : { beforeRename }) });
+/** `beforeRename`, never left out: what must still hold when the journal takes its place (writeFileSafe; issues #223 and #234). */
+export async function saveJournal(root: string, j: Journal, beforeRename: () => Promise<void>, temp?: string, mode?: number): Promise<void> {
+  await writeFileSafe(root, JOURNAL_PATH, journalText(j), { ...(temp === undefined ? {} : { temp }), ...(mode === undefined ? {} : { mode }), beforeRename });
 }

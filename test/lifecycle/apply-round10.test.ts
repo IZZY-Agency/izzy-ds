@@ -737,12 +737,12 @@ describe.skipIf(process.platform === 'win32')('row 1: each refusal left after a 
     await follow([{ message, fix: () => rmSync(lock, { recursive: true }) }], ['docs/x.md']);
   });
 
-  it('after the restores: the per-user record lock is a link; delete it, and the next --rollback finishes', async () => {
+  it('before the restores: the per-user record lock is a link; delete it, and the next --rollback finishes', async () => {
     await base();
     const lock = `${pendingRecordPath(f.env)}.lock`;
     symlinkSync(f.home, lock);
-    // the restores are done and pending is cleared before the record is dropped under its lock
-    await follow([{ message: `${lock} is a symbolic link; delete it and re-run`, fix: () => rmSync(lock) }], []);
+    // issue #234: the record is marked rolling back before anything is restored, so the lock is met first, and nothing is half done
+    await follow([{ message: `${lock} is a symbolic link; delete it and re-run`, fix: () => rmSync(lock) }], ['docs/x.md']);
     expect(existsSync(pendingRecordPath(f.env))).toBe(false);
   });
 
@@ -768,7 +768,7 @@ describe.skipIf(process.platform === 'win32')('row 1: each refusal left after a 
         `another izzy-ds run is writing pending.json (pid ${process.ppid}, started 2026-10-30T09:00:00.000Z); wait for it to finish, or, if no izzy-ds run is going, delete ${lock} and re-run`,
     ],
   ] as const) {
-    it(`after the restores: the per-user record lock ${what}; delete it, and the next --rollback finishes`, async () => {
+    it(`before the restores: the per-user record lock ${what}; delete it, and the next --rollback finishes`, async () => {
       await base();
       const lock = `${pendingRecordPath(f.env)}.lock`;
       plant(lock);
@@ -776,7 +776,7 @@ describe.skipIf(process.platform === 'win32')('row 1: each refusal left after a 
         rmSync(lock, { recursive: true });
         rmSync(`${lock}.takeover`, { recursive: true, force: true });
       };
-      await follow([{ message: why(lock), fix }], []);
+      await follow([{ message: why(lock), fix }], ['docs/x.md']);
       expect(existsSync(pendingRecordPath(f.env))).toBe(false);
     }, limit(20_000)); // a live holder of a record lock is waited for 10 s
   }

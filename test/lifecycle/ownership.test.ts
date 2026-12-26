@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { CONFIG_PATH } from '../../src/core/config.js';
 import { UnsafePathError, readTextSafe, sha256, writeFileSafe } from '../../src/core/safe-fs.js';
 import { prettyJson, readJsonSource } from '../../src/lifecycle/json.js';
-import { JOURNAL_PATH, backupPath, loadJournal, saveJournal, stagingDir, type Journal, type JournalEntry } from '../../src/lifecycle/plan/journal.js';
+import { JOURNAL_PATH, backupPath, loadJournal, stagingDir, type Journal, type JournalEntry } from '../../src/lifecycle/plan/journal.js';
 import { fold, isAgentConfigName, isKitAuthoredPath, isProjectEditPath } from '../../src/lifecycle/plan/paths.js';
 import { MANIFEST_PATH, blockKey, loadManifest, saveManifest, type KitManifest } from '../../src/lifecycle/plan/manifest.js';
 import {
@@ -32,6 +32,7 @@ import { makeRepo, removeRepo, writeRepoFile } from '../support/repo.js';
 import { onMac, skipOrFail } from '../helpers/mac-only.js';
 import { tempDir } from '../helpers/temp.js';
 import { limit } from '../helpers/limits.js';
+import { saveJournal } from './helpers/journal.js';
 
 // Every config, journal, manifest, path and hook entry below is a test input.
 const COMMANDS: LifecycleCommand[] = ['init', 'adopt', 'sync', 'update', 'migrate', 'remove'];
