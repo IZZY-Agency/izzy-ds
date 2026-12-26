@@ -14,7 +14,7 @@ import path from 'node:path';
 import { mkdirSafe } from '../../core/safe-fs.js';
 import { ADDITIONAL_OUTPUT, adbCommand, collectEmulatorResults, type EmulatorRead } from './emulator.js';
 import type { ProcessResult, Runner } from './exec.js';
-import { BUDGET_NOTE, ReadBudget, type ReadLimits, readRunFolder, resultFile, screenshotFile } from './render-results.js';
+import { BUDGET_NOTE, ReadBudget, type ReadLimits, readRunFolder, resultFile, screenshotSize } from './render-results.js';
 
 /** Where androidx's test storage service writes on the device; the plugin above pulls the same folder. It empties it only before a run. */
 export const DEVICE_OUTPUT = '/sdcard/googletest/test_outputfiles';
@@ -52,7 +52,7 @@ export interface EmulatorRunPlace {
 
 export interface EmulatorRun {
   read: EmulatorRead; // the copy to judge: Gradle's, or the second one alone
-  budget: ReadBudget; // the one `read` was read with: a second copy has its own, as it takes the place of the first
+  budget: ReadBudget; // the one `read` was read with: a second copy has its own (CopyBudget)
   /** Why no plan was read, or null when one was: the run then has no answer for any unit. */
   noPlan: string | null;
   /** For each planned unit that has no result, or not the picture its result names: why (unitKey → a sentence). */
@@ -74,7 +74,7 @@ type State = 'valid' | 'refused' | 'missing';
 interface Items {
   plan: State;
   results: Map<string, State>;
-  pictures: Map<string, State>;
+  pictures: Map<string, number>; // its size, 0 for none: what is in it is read once, by the check, in the copy that is judged
 }
 
 const ownFile = (key: string) => resultFile(...(JSON.parse(key) as [string, string, string]));
@@ -98,19 +98,16 @@ async function itemsOf(root: string, read: EmulatorRead, planned: ReadonlySet<st
     }
     out.results.set(key, state);
   }
-  const look = new ReadBudget(); // a look at what is there: the check itself reads them with the run's budget
-  for (const [key, picture] of pictures) {
-    out.pictures.set(key, read.folder !== null && (await screenshotFile(root, read.folder, picture, look)).ok ? 'valid' : 'missing');
-  }
+  for (const [key, picture] of pictures) out.pictures.set(key, read.folder === null ? 0 : await screenshotSize(root, read.folder, picture));
   return out;
 }
 
 const picturesOf = (...reads: EmulatorRead[]) =>
   new Map(reads.flatMap((read) => [...read.results].flatMap(([key, r]) => (r.screenshot === null ? [] : [[key, r.screenshot.path] as const]))));
-const notValid = (of: Map<string, State>) => [...of].filter(([, state]) => state !== 'valid').map(([key]) => key);
-const isWhole = (items: Items) => items.plan === 'valid' && notValid(items.results).length === 0 && notValid(items.pictures).length === 0;
+const noPicture = (items: Items) => [...items.pictures].filter(([, size]) => size === 0).map(([key]) => key);
+const isWhole = (items: Items) => items.plan === 'valid' && [...items.results.values()].every((state) => state === 'valid') && noPicture(items).length === 0;
 
-/** What `one` holds valid and `other` does not. */
+/** What `one` holds valid and `other` does not; a picture that is shorter in `other` was cut short there. */
 interface Lead {
   plan: boolean;
   results: string[];
@@ -118,8 +115,8 @@ interface Lead {
 }
 const leadOf = (one: Items, other: Items): Lead => ({
   plan: one.plan === 'valid' && other.plan !== 'valid',
-  results: notValid(other.results).filter((key) => one.results.get(key) === 'valid'),
-  pictures: notValid(other.pictures).filter((key) => one.pictures.get(key) === 'valid'),
+  results: [...one.results].filter(([key, state]) => state === 'valid' && other.results.get(key) !== 'valid').map(([key]) => key),
+  pictures: [...one.pictures].filter(([key, size]) => size > (other.pictures.get(key) ?? 0)).map(([key]) => key),
 });
 const nothing = (lead: Lead) => !lead.plan && lead.results.length === 0 && lead.pictures.length === 0;
 const count = (n: number, what: string) => `${n} ${what}${n === 1 ? '' : 's'}`;
@@ -213,7 +210,11 @@ class RecoveryTime {
   }
 }
 
-/** The budget of a second copy. Its reads end with the recovery's time; once the copy is judged, only by the caps. */
+/**
+ * The budget of a second copy: a cap of its own, as large as that of the run, since a cap bounds one read of a run's folder
+ * and a run of the largest size must be able to come back. So a recovered run reads up to twice the cap. Its reads end with
+ * the recovery's time; once the copy is judged, only by the cap.
+ */
 class CopyBudget extends ReadBudget {
   private time: RecoveryTime | null;
   constructor(limits: ReadLimits, time: RecoveryTime) {
@@ -311,7 +312,7 @@ function whyNone(items: Items, hasResult: (key: string) => Has, hasPicture: (key
   return new Map([
     ...inState(items.results, 'missing').map((key) => [key, why('its result', 'the device holds no result for it, and no copy brought one', hasResult(key))] as const),
     ...inState(items.results, 'refused').map((key) => [key, 'the emulator run planned it, but its result is there and cannot be read (android:rendered:emulator names the file)'] as const),
-    ...notValid(items.pictures).map((key) => [key, why('the picture its result names', 'the device does not hold the picture its result names', hasPicture(key))] as const),
+    ...noPicture(items).map((key) => [key, why('the picture its result names', 'the device does not hold the picture its result names', hasPicture(key))] as const),
   ]);
 }
 
@@ -322,7 +323,7 @@ function countsOf(items: Items): string {
   if (refused > 0) parts.push(`${refused} ${refused === 1 ? 'is there and cannot be read or is refused' : 'are there and cannot be read or are refused'}`);
   if (missing > 0) parts.push(`${missing} ${missing === 1 ? 'is' : 'are'} missing`);
   const results = parts.length < 3 ? parts.join(' and ') : `${parts.slice(0, -1).join(', ')}, and ${parts.at(-1)}`;
-  const pictures = notValid(items.pictures).length;
+  const pictures = noPicture(items).length;
   return `of ${items.results.size} planned results ${results}`
     + (pictures === 0 ? '' : pictures === 1 ? '; 1 picture that a result names is missing' : `; ${pictures} pictures that results name are missing`)
     + (items.plan === 'valid' ? '' : '; a file of the plan cannot be read');
@@ -355,6 +356,7 @@ export async function readEmulatorRun(
 ): Promise<EmulatorRun> {
   const { root, buildDir, variant, runId } = place;
   const { serial } = device;
+  const noted = budget.noted();
   const first = await collectEmulatorResults(root, buildDir, variant, runId, budget);
   const whole: EmulatorRun = { read: first, budget, noPlan: null, lost: new Map(), summary: null, note: null };
   if (first.cut || first.olderKit || (first.folder === null && first.problems.length > 0)) return whole;
@@ -379,13 +381,14 @@ export async function readEmulatorRun(
       return { taken: { read, budget: own, back, items: now } };
     }
     const why = nothing(gone) ? `the copy from ${serial} holds no more than Gradle's` : `the copy from ${serial} lacked ${inWords(gone)} that Gradle's copy holds`;
-    return { why, onDevice: { kind: 'held', plan: now.plan !== 'missing', result: (key) => now.results.get(key) !== 'missing', picture: (key) => now.pictures.get(key) === 'valid' } };
+    return { why, onDevice: { kind: 'held', plan: now.plan !== 'missing', result: (key) => now.results.get(key) !== 'missing', picture: (key) => now.pictures.get(key) !== 0 } };
   });
   const reached = `${buildDir}/${ADDITIONAL_OUTPUT}/${variant}AndroidTest/connected`;
   const again = `Run the check again; if it comes back, look at the connection to ${serial}`;
 
   if (second.kind === 'copied') {
     const { read, budget: own, back, items } = second.taken;
+    budget.forgetNotesSince(noted); // the problems of Gradle's copy are nobody's now
     const lost = inWords(back, read.planned!.size); // only what this copy brought back is known to have been lost on the way
     const lacking = isWhole(items) ? '' : ` That copy is not whole either: ${countsOf(items)}.`;
     const note = `Gradle's copy from the device lost ${lost} of the emulator run, though Gradle succeeded; izzy-ds copied the run's folder again from ${serial}${second.tries > 1 ? ` (try ${second.tries})` : ''} and judged that copy.${lacking} The connection to the emulator most likely dropped: if this comes back, look at it before it fails a run`;
@@ -404,7 +407,7 @@ export async function readEmulatorRun(
   const hasPicture = (key: string) => ask((on) => on.picture(key, first.results.get(key)!.screenshot!.path));
   const missing = inState(firstItems.results, 'missing');
   const refused = inState(firstItems.results, 'refused');
-  const pictures = notValid(firstItems.pictures);
+  const pictures = noPicture(firstItems);
   const said = onDevice.kind === 'held'
     ? [heldOf(serial, missing, 'missing result', hasResult, true), heldOf(serial, refused, 'result', hasResult, false, ' that cannot be read or is refused'), heldOf(serial, pictures, 'missing picture', hasPicture, true)].filter(Boolean).join(' ')
     : `As for the device, ${device_}.`;

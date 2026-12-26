@@ -385,6 +385,64 @@ describe('readEmulatorRun: a copy from the device that is not whole (#258)', () 
     expect(got.summary).toMatch(/no time was left \(0 s for all of it\)/);
   });
 
+  // review 1 of #259, finding 10
+  describe('what it reads', () => {
+    const pictured = (host: Buffer | null, device: Buffer) => {
+      const s = scene({ host: ALL, device: ALL, plan: 'of the results' });
+      for (const [dir, bytes] of [[s.host, host], [path.join(s.onDevice, RUN), device]] as const) {
+        withPicture(dir, GAP[0]!);
+        mkdirSync(path.join(dir, 'screenshots'));
+        if (bytes !== null) writeFileSync(path.join(dir, 'screenshots/a.png'), bytes);
+      }
+      return s;
+    };
+    const PNG = readFileSync(path.resolve(REAL, '../example/capture.png'));
+
+    it('only looks whether a picture is there and not empty: what is in it is for the check of the copy that is judged', async () => {
+      const text = pictured(Buffer.from('no picture\n'), PNG); // test input
+      const got = await text.read();
+      expect(text.calls).toEqual([]);
+      expect(got).toMatchObject({ summary: null, note: null });
+      const empty = await pictured(Buffer.alloc(0), PNG).read();
+      expect(empty.note).toMatch(/lost 1 picture/);
+    });
+
+    it('does not judge a second copy whose picture is shorter than the one Gradle brought', async () => {
+      const s = pictured(PNG, PNG.subarray(0, 40));
+      rmSync(path.join(s.host, GAP[1]!));
+      const got = await s.read();
+      expect(got.read.folder).toBe(path.relative(s.root, s.host));
+      expect(got.summary).toMatch(/lacked 1 picture that Gradle's copy holds/);
+    });
+
+    it('does not fail a recovered run for the problems of the copy that is not judged', async () => {
+      const s = scene({ host: ALL, device: ALL, plan: 'of the results' });
+      for (const f of GAP) writeFileSync(path.join(s.host, f), '{'); // 4 problems, where 2 are kept
+      const budget = new ReadBudget({ ...RUN_LIMITS, diagnostics: 2 });
+      budget.note(); // one of the JVM's run, which was read before
+      const got = await s.read(FAST, budget);
+      expect(got.note).toMatch(/lost 4 of 10 results/);
+      expect(budget.exceeded()).toBeNull();
+      expect(got.budget.exceeded()).toBeNull();
+      expect([budget.note(), budget.note()]).toEqual([true, false]); // that one still counts
+    });
+
+    it('keeps them when Gradle\'s copy is judged', async () => {
+      const s = scene({ host: ALL, device: null, plan: 'of the results' });
+      for (const f of GAP) writeFileSync(path.join(s.host, f), '{');
+      const budget = new ReadBudget({ ...RUN_LIMITS, diagnostics: 2 });
+      expect((await s.read(FAST, budget)).note).toBeNull();
+      expect(budget.exceeded()).toMatch(/more than 2 problems/);
+    });
+
+    it('reads each copy under a cap of its own, of the same size', async () => {
+      const s = scene({ host: but(GAP[0]!), device: ALL, plan: 'of the results' });
+      const entries = 12; // the plan, the folder of the results and the 10 of them: all of one copy, and not two
+      const got = await s.read(FAST, new ReadBudget({ ...RUN_LIMITS, entries }));
+      expect(got.note).toMatch(/lost 1 of 10 results/);
+    });
+  });
+
   // review 1 of #259, finding 9
   describe('its time', () => {
     let now: number; // test input: the monotonic clock, moved on by what a step is said to take

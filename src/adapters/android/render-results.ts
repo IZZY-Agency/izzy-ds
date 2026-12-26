@@ -75,6 +75,15 @@ export class ReadBudget {
     if (this.notes > this.limits.diagnostics) this.dropped += 1;
     return this.notes <= this.limits.diagnostics;
   }
+  /** How many problem texts there were so far: a point to go back to. */
+  noted(): number {
+    return this.notes;
+  }
+  /** Forgets the problem texts since `noted`: those of a copy that another one takes the place of. What was read stays spent. */
+  forgetNotesSince(noted: number): void {
+    this.notes = noted;
+    this.dropped = Math.max(0, noted - this.limits.diagnostics);
+  }
   /** Which caps were passed, as the run's error text; null when none was. */
   exceeded(): string | null {
     const out: string[] = [];
@@ -688,8 +697,21 @@ export async function screenshotFile(root: string, dir: string, reported: string
   }
 }
 
-async function checkScreenshot(root: string, dir: string, reported: string, budget: ReadBudget): Promise<Checked> {
-  const top = await resolveInside(root, dir);
+/** The size of the file a result's screenshot path names, read by nobody: 0 where there is none inside the run folder. */
+export async function screenshotSize(root: string, dir: string, reported: string): Promise<number> {
+  try {
+    const top = await resolveInside(root, dir);
+    const place = await screenshotPlace(top, dir, reported);
+    if (!place.ok) return 0;
+    const st = await stat(path.join(top, place.file));
+    return st.isFile() ? st.size : 0;
+  } catch {
+    return 0;
+  }
+}
+
+/** Where a screenshot path leads: a .png inside the run folder, or why not. */
+async function screenshotPlace(top: string, dir: string, reported: string): Promise<Checked> {
   const abs = reportedToAbsolute(reported, top);
   if (abs.kind === 'unresolvable') return { ok: false, detail: `the screenshot path ${abs.detail}` };
   const found = await resolveToolPath(top, abs.path);
@@ -697,6 +719,12 @@ async function checkScreenshot(root: string, dir: string, reported: string, budg
   if (found.kind === 'missing') return { ok: false, detail: `the screenshot ${JSON.stringify(reported)} is missing` };
   if (found.kind === 'unresolvable') return { ok: false, detail: `the screenshot ${JSON.stringify(reported)} can't be resolved: ${found.detail}` };
   if (!/\.png$/i.test(found.file)) return { ok: false, detail: `the screenshot ${JSON.stringify(reported)} is not a .png file` };
+  return { ok: true, file: found.file };
+}
+
+async function checkScreenshot(root: string, dir: string, reported: string, budget: ReadBudget): Promise<Checked> {
+  const found = await screenshotPlace(await resolveInside(root, dir), dir, reported);
+  if (!found.ok) return found;
   const cap = Math.min(MAX_PNG, budget.allowance());
   const overBudget = { ok: false as const, detail: `the screenshot ${JSON.stringify(reported)} was not read: the run's read budget is spent` };
   if (cap === 0) {
