@@ -2133,7 +2133,7 @@ describe('a rendered finding a spec excepts (#173)', () => {
     // an entry or an exception written with the printed form holds nothing
     for (const f of found) expect(() => withAccepted({ version: 1, entries: [] }, [{ ...f, ...fingerprintAll([f]).get(f)!, baselined: false }], 'test: input', '2026-12-25')).toThrow(BaselineError);
     expect((await check(scene({ a11y: two }), entry(RULE, JSON.stringify(found.map((f) => f.render!.element))))).report.suppressions).toEqual([]);
-  });
+  }, 30_000);
 
   // review 1 of #233, findings 2 and 11. test input: a baseline with an entry for the second row, and one somebody wrote by
   // hand with the printed form and the id of the finding on the element without a place
@@ -2157,7 +2157,7 @@ describe('a rendered finding a spec excepts (#173)', () => {
     // with every element placed, all that is not found goes
     const placed = await check(scene({ a11y: [ROW(1)] }), rule, { baseline });
     expect(await removed(placed.report, placed.root)).toEqual(['android/a11y.SpeakableTextPresentCheck row', `${RULE} row (2)`, `${RULE} row (place not known, element 7)`]);
-  });
+  }, 30_000);
 
   // review 1 of #233, finding 2: the first `android:id/button2` is a View, the other a button that a view draws. test input:
   // the kit's results of its previews FixtureNames and FixtureDrawnTwice

@@ -34,23 +34,24 @@ describe.runIf(process.env['IZZY_DS_ANDROID_EMULATOR'] === '1')('the kit emulato
 
   beforeAll(async () => {
     const p = '-Pandroid.testInstrumentationRunnerArguments.';
+    // By package, the kit's and this repository's below it: AGP 9.4.1 hands the runner an argument only up to its first comma,
+    // so of a list of classes the first alone would run, and nothing would say so
     await runWithin(path.join(EXAMPLE, 'android/gradlew'), [
       '-p', path.join(EXAMPLE, 'android'), '--no-daemon', '--console=plain', '--init-script', path.join(import.meta.dirname, 'device-tests.init.gradle'), ':app:connectedDebugAndroidTest',
-      `${p}class=agency.izzy.ds.kit.IzzyDsGalleryA11yTest,agency.izzy.ds.kit.repo.WindowTouchesTest,agency.izzy.ds.kit.repo.ElementOrderDeviceTest`, `${p}izzyds.tier=nightly`, `${p}izzyds.components=Button:Card:ServicesList`, `${p}izzyds.run=${run}`,
+      `${p}package=agency.izzy.ds.kit`, `${p}notClass=agency.izzy.ds.kit.IzzyDsEmulatorCapabilityTest`, `${p}izzyds.tier=nightly`, `${p}izzyds.components=Button:Card:ServicesList`, `${p}izzyds.run=${run}`,
     ], { cwd: REPO, timeoutMs: 14 * 60_000, afterTimeout: () => stopOnDevice([APP, `${APP}.test`]) });
     read = await collectEmulatorResults(EXAMPLE, 'android/app/build', 'debug', run, new ReadBudget());
     results = [...read.results.values()];
   }, 15 * 60_000);
 
-  // A class the runner does not find, or one that is skipped, fails no Gradle run: the device tests' own report has to say
-  // that each ran (review 1 of #233, finding 13)
+  // A class that was not asked for fails no Gradle run: the device tests' own report has to say that each ran (review 1 of #233, finding 13)
   it("ran this repository's own device tests, none of them skipped", () => {
     const reports = globSync('android/app/build/outputs/androidTest-results/connected/**/TEST-*.xml', { cwd: EXAMPLE }).map((f) => path.join(EXAMPLE, f)).filter((f) => statSync(f).mtimeMs >= started);
     expect(reports).toHaveLength(1);
     const cases = [...readFileSync(reports[0]!, 'utf8').matchAll(/<testcase\b([^>]*?)(\/>|>([\s\S]*?)<\/testcase>)/g)].map((m) => ({ of: /\bclassname="([^"]*)"/.exec(m[1]!)?.[1], ran: !/<(?:skipped|failure|error)\b/.test(m[3] ?? '') }));
     for (const name of ['ElementOrderDeviceTest', 'WindowTouchesTest']) {
       const own = cases.filter((c) => c.of === `agency.izzy.ds.kit.repo.${name}`);
-      expect(own.length, name).toBeGreaterThan(0);
+      expect(own.length, `${name} beside ${JSON.stringify([...new Set(cases.map((c) => c.of))])}`).toBeGreaterThan(0);
       expect(own.every((c) => c.ran), name).toBe(true);
     }
   });
