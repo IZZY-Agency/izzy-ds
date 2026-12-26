@@ -10,12 +10,6 @@ const SLOW = 'IZZY_DS_SLOW_TESTS'; // asked for by a file's name (vitest.config.
 
 const NO_JOB: { variable: string; needs: string; files: string[] }[] = [
   {
-    variable: 'IZZY_SUDO_TEST_USER', needs: 'a Linux container run as root, with a second account that may use sudo',
-    files: ['test/lifecycle/apply-sudo.test.ts', 'test/lifecycle/codex-a-checkout-claim.test.ts', 'test/lifecycle/codex-b-ownstate.test.ts'],
-  },
-  { variable: 'LOWER_ROOT', needs: 'a repository in the lower layer of an overlayfs mount', files: ['test/lifecycle/apply-round8.test.ts'] },
-  { variable: 'LOWER_ROOT2', needs: 'a second one', files: ['test/lifecycle/apply-round8.test.ts'] },
-  {
     variable: 'IZZY_SITE', needs: "a checkout of the izzy.agency site; without it the example's texts are held to committed hashes",
     files: [
       'test/adapters/web/scan.test.ts', 'test/examples/copy-proof.test.ts', 'test/examples/ios-copy.test.ts', 'test/examples/izzy-android-strings.test.ts',
@@ -24,7 +18,10 @@ const NO_JOB: { variable: string; needs: string; files: string[] }[] = [
   },
 ];
 // Set in ci.yml or nightly.yml, for the files that read them.
-const IN_CI = ['IZZY_DS_ANDROID_E2E', 'IZZY_DS_ANDROID_EMULATOR', 'IZZY_DS_ANDROID_INTEGRATION', 'IZZY_DS_INSTALLED_PACKAGE', 'IZZY_KILL_SWEEP'];
+const IN_CI = [
+  'IZZY_DS_ANDROID_E2E', 'IZZY_DS_ANDROID_EMULATOR', 'IZZY_DS_ANDROID_INTEGRATION', 'IZZY_DS_INSTALLED_PACKAGE', 'IZZY_KILL_SWEEP', 'IZZY_SUDO_TEST_USER',
+  'LOWER_ROOT', 'LOWER_ROOT2',
+];
 // Every other variable the tests read by name, and why none of them hides a test.
 const NO_GATE: Record<string, string[]> = {
   'held by mac-tests.test.ts': ['IZZY_DS_IOS_E2E', 'IZZY_DS_IOS_CHECKER', 'IZZY_DS_REQUIRE_MAC_TESTS'],

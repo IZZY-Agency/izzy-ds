@@ -5,7 +5,7 @@ import { parse } from 'yaml';
 import { describe, expect, it } from 'vitest';
 
 interface Step { id?: string; uses?: string; run?: string; if?: string; env?: Record<string, string>; with?: Record<string, unknown>; 'timeout-minutes'?: number; 'continue-on-error'?: unknown }
-interface Job { 'runs-on': string; needs?: string[]; if?: string; permissions?: unknown; concurrency?: unknown; strategy?: { 'fail-fast'?: boolean; matrix: { file: string[] } }; 'timeout-minutes': number; steps: Step[] }
+interface Job { 'runs-on': string; container?: { image: string; options: string }; needs?: string[]; if?: string; permissions?: unknown; concurrency?: unknown; strategy?: { 'fail-fast'?: boolean; matrix: { file: string[] } }; 'timeout-minutes': number; steps: Step[] }
 const raw = readFileSync('.github/workflows/nightly.yml', 'utf8');
 const nightly = parse(raw) as { on: Record<string, unknown>; permissions: unknown; jobs: Record<string, Job> };
 const { report, ...tests } = nightly.jobs as { report: Job } & Record<string, Job>;
@@ -43,6 +43,17 @@ describe('nightly.yml', () => {
       for (const s of job.steps) expect(s['continue-on-error']).toBeUndefined();
       expect(job.steps[sent]!.with).toMatchObject({ path: 'nightly/', 'if-no-files-found': 'error', overwrite: true });
     }
+  });
+
+  it('runs the tests that need root in a container of the repository\'s Node, made ready before anything else runs there', () => {
+    const { container, steps } = tests['root-tests']!;
+    expect(container!.image).toMatch(new RegExp(`^node:${readFileSync('.nvmrc', 'utf8').trim()}-bookworm-slim@sha256:[0-9a-f]{64}$`));
+    // for the overlayfs mount of the set-up, and the bind mount of a test
+    expect(container!.options).toBe('--cap-add SYS_ADMIN --security-opt apparmor=unconfined');
+    expect(steps.find((s) => s.run !== undefined)!.run).toBe('sh scripts/nightly-root-container.sh');
+    // GitHub sets HOME to a folder of the runner's account, where izzy-ds rightly keeps nothing for root
+    expect(steps.find((s) => s.id === 'tests')!.run).toMatch(/^HOME=\/root /);
+    for (const [name, job] of Object.entries(tests)) if (name !== 'root-tests') expect(job.container).toBeUndefined();
   });
 
   it('reports after every job, red ones included, on every file they run', () => {
