@@ -570,16 +570,16 @@ async function foldersLeft(root: string, record: PendingRecord, kept: readonly K
     list(rel, place, why);
     unseen.push(spot);
   };
-  for (const p of new Set([...Object.keys(record.places ?? {}), ...Object.keys(record.backups)])) {
+  const writes = [...new Set([...Object.keys(record.places ?? {}), ...Object.keys(record.backups)])].filter((p) => mayWrite(record, p));
+  const madeFor = (rel: string) => writes.some((p) => p.startsWith(`${rel}/`)); // a folder only a read-only input needs is never made
+  for (const p of writes) {
     const temp = tempFileAt(record, p);
     const linked = linkedPlace(record, p) !== undefined;
     const now = await look(temp);
-    if (now !== null && 'unread' in now) {
-      // the apply writes no read-only input: there is no temporary file for one the restore passed over
-      if (linked || record.reads?.includes(p) !== true || kept.some((k) => k.path === p)) cannotLook(temp, temp, temp, `a temporary file of the apply may be there, and izzy-ds can't look (${now.unread}); delete it if it is`);
-    } else if (linked && now?.st.isFile()) list(temp, temp, "it is a temporary file of the apply, and it couldn't be removed; delete it");
+    if (now !== null && 'unread' in now) cannotLook(temp, temp, temp, `a temporary file of the apply may be there, and izzy-ds can't look (${now.unread}); delete it if it is`);
+    else if (linked && now?.st.isFile()) list(temp, temp, "it is a temporary file of the apply, and it couldn't be removed; delete it");
   }
-  for (const rel of new Set([...places.keys(), ...(record.folders ?? [])])) {
+  for (const rel of [...new Set([...places.keys(), ...(record.folders ?? [])])].filter(madeFor)) {
     const linked = places.has(rel);
     const temp = within(parentOf(places.get(rel) ?? rel), tempNameFor(record.id, 'dir', rel));
     const now = await look(temp);
@@ -600,7 +600,7 @@ async function foldersLeft(root: string, record: PendingRecord, kept: readonly K
         ? `the apply made it in ${spot}`
         : own !== undefined
           ? `the apply was putting it in ${spot} when it stopped, and its temporary name was ${tempNameFor(record.id, 'dir', rel)}`
-          : record.adopted === true
+          : record.adopted === true && madeFor(rel)
             ? `the plan needed it in ${spot}, and izzy-ds has no record of making it`
             : null;
     if (place !== undefined && known !== null && (await behindLink(place))) {
@@ -2227,6 +2227,11 @@ const parentOf = (rel: string): string => (rel.includes('/') ? rel.slice(0, rel.
 const within = (dir: string, name: string): string => (dir === '.' ? name : `${dir}/${name}`);
 // Where the apply's temporary file for `p` is: beside `p`'s file, in its place when a link was on its path (issue #232).
 const tempFileAt = (record: PendingRecord, p: string): string => within(parentOf(linkedPlace(record, p) ?? p), tempNameFor(record.id, 'file', p));
+// Whether izzy-ds may have written `p`, and so may have left its temporary file, or that of a folder made for it: a step left it
+// in another state than it began in (a file step's planned one, or what a command did, which the rollback writes back). Not one
+// the plan only read or recorded. A record from before byStep doesn't tell.
+const mayWrite = (record: PendingRecord, p: string): boolean =>
+  record.byStep === undefined || (Object.hasOwn(record.byStep, p) && record.byStep[p]!.some(([, d]) => d !== record.base[p]));
 // Where each folder the plan needed below a link was to be made (issue #224), by its spelled path: below any link.
 function folderPlaces(record: PendingRecord): Map<string, string> {
   const places = new Map<string, string>();

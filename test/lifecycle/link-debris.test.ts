@@ -829,6 +829,23 @@ describe.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('with 
     expect(await shut('locked')).toEqual(['docs/a.md']);
   });
 
+  it.each([
+    ['', () => rollbackPending(f.root, f.env), 'locked'],
+    [', below a link', () => rollbackPending(f.root, f.env), '.claude'],
+    [', with --adopt', () => (rmSync(pendingRecordPath(f.env)), adoptPending(f.root, f.env)), 'locked'],
+  ])('one the plan read and found absent, its folder too%s: no step could make a temporary file or folder there, and none is named', async (_, run, dir) => {
+    mkdirSync(at('locked'));
+    if (dir === '.claude') {
+      rmdirSync(at('.claude'));
+      linkTo('locked');
+    }
+    const p = await planned(f, draft('update', [OTHER], { reads: [`${dir}/gone/read.md`] }));
+    await stopped(p, (op, args) => op === 'rename' && path.basename(args[1]!) === 'a.md', true);
+    const said = await shut('locked', 0o000, run);
+    expect(said instanceof Error ? said.message : '').not.toMatch(/temporary|the plan needed it/);
+    expect(existsSync(at('docs'))).toBe(false);
+  });
+
   it('the same, changed by a command of the plan: the rollback writes it back, so its temporary file may be there', async () => {
     await writeRepoFile(f.root, 'locked/read.md', TEAM);
     const p = await planned(f, draft('update', [INSTALL, OTHER], { reads: ['package-lock.json', 'locked/read.md'], packageManager: 'npm' }));
