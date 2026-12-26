@@ -3,17 +3,19 @@
 // Android tooling and exactly one emulator (ANDROID_SERIAL names it), so it runs only with IZZY_DS_ANDROID_EMULATOR=1.
 // The same run has device-tests/WindowTouchesTest.kt: which windows take the touches of the screen under them (#215),
 // and device-tests/ElementOrderDeviceTest.kt: which live node each element is, and their order (#214).
-import { existsSync, globSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { existsSync, globSync, readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { ATF_NOT_RUN_TABLE_VERSION, contrastOnInactive, notRunAtScrollableEdge, notRunDoesNotApply, notRunNotAvailable } from '../../../src/adapters/android/atf-not-run.js';
 import { readEmulatorRun, type EmulatorRun } from '../../../src/adapters/android/copy-again.js';
-import { adbCommand, chooseEmulator, type EmulatorRead } from '../../../src/adapters/android/emulator.js';
+import { ADDITIONAL_OUTPUT, adbCommand, chooseEmulator, type EmulatorRead } from '../../../src/adapters/android/emulator.js';
 import { runProcess } from '../../../src/adapters/android/exec.js';
 import { moduleRecordSchema, ReadBudget, type RenderUnitResult } from '../../../src/adapters/android/render-results.js';
 import { copyPlaces } from '../../helpers/copy-places.js';
 import { keepOutput } from '../../helpers/device-log.js';
 import { connectedFailure, deviceClasses } from '../../helpers/device-report.js';
+import { copiesLostFilesAgain } from '../../helpers/lost-copies.js';
 import { keepRemoteSettingsOut } from '../../helpers/remote-settings.js';
 import { runWithin } from '../../helpers/run-within.js';
 import { stopOnDevice } from '../../helpers/stop-on-device.js';
@@ -34,7 +36,7 @@ const STATES = [...['Button', 'Card'].flatMap((name) => {
 const localeOf = (key: string) => MATRIX.configs.find((c) => c.key === key)!.config.locale;
 
 describe.runIf(process.env['IZZY_DS_ANDROID_EMULATOR'] === '1')('the kit emulator test on the Compose example', () => {
-  const run = 'emulator-contract';
+  const run = `emulator-contract-${randomUUID().slice(0, 8)}`; // of this invocation alone: no file of an earlier one can stand for it
   let out: string;
   let read: EmulatorRead;
   let results: RenderUnitResult[] = [];
@@ -118,35 +120,10 @@ describe.runIf(process.env['IZZY_DS_ANDROID_EMULATOR'] === '1')('the kit emulato
   });
 
   // Issue #258: Gradle's copy can lose files and still succeed. The loss itself cannot be brought about here, so files of
-  // Gradle's copy of this run are taken away: a block of names, as the real loss was, and one cut short; then everything
+  // Gradle's copy of this run are taken away
   it('copies the files that Gradle\'s copy lacks from the device again, byte for byte', async () => {
-    const names = globSync('**/*.json', { cwd: path.join(EXAMPLE, read.folder!) }).sort();
-    const whole = new Map(names.map((name) => [name, readFileSync(path.join(EXAMPLE, read.folder!, name))]));
-    const planned = read.planned!.size;
-    expect(names).toHaveLength(planned + 1); // the plan, and a result for each unit
-    const [gradles] = globSync(`android/app/build/outputs/connected_android_test_additional_output/debugAndroidTest/connected/*/izzy-ds/${run}`, { cwd: EXAMPLE });
-    expect(gradles, "Gradle's own copy of this run").toBeDefined();
-    const host = path.join(EXAMPLE, gradles!);
-    const same = (got: EmulatorRun) => {
-      expect(got).toMatchObject({ noPlan: null, summary: null });
-      expect(got.lost.size).toBe(0);
-      expect(got.read.folder).toContain('/from-device-');
-      expect(globSync('**/*.json', { cwd: path.join(EXAMPLE, got.read.folder!) }).sort()).toEqual(names);
-      for (const [name, bytes] of whole) expect(readFileSync(path.join(EXAMPLE, got.read.folder!, name)).equals(bytes), name).toBe(true);
-    };
-    const results_ = names.filter((name) => name.startsWith('results'));
-    for (const name of results_.slice(8, 82)) rmSync(path.join(host, name), { force: true });
-    writeFileSync(path.join(host, results_[0]!), whole.get(results_[0]!)!.subarray(0, 1_000));
-    const lost = results_.filter((name) => !existsSync(path.join(host, name))).length + 1; // 74 and the one cut short, unless Gradle lost more itself
-    expect(lost).toBeGreaterThanOrEqual(75);
-    const block = await collect();
-    same(block);
-    expect(block.note).toContain(`lost ${lost} of ${planned} results`);
-    rmSync(host, { recursive: true });
-    const all = await collect();
-    same(all);
-    expect(all.note).toContain("lost the run's plan");
-    process.stdout.write(`izzy-ds copied again: ${block.note}\n`);
+    const connected = `android/app/build/${ADDITIONAL_OUTPUT}/debugAndroidTest/connected`;
+    process.stdout.write(`izzy-ds copied again: ${await copiesLostFilesAgain({ root: EXAMPLE, connected, run, read, collect })}\n`);
   }, 60_000);
 
   it('every NOT_RUN does not apply, is what Compose text never gives ATF or is of an element the edge cuts, and nothing is found but the inactive labels\' contrast', () => {
