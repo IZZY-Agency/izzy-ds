@@ -577,6 +577,50 @@ describe('the run record names existing folders of the repository, resolved as r
     return readModuleRecord(root, 'run', 'r1', ':app');
   };
 
+  // issue #178. test inputs: the forms the kit writes, none (a kit from before), and what it never writes
+  it('says which ATF the run resolved; a record of a kit from before has none, and any other form is refused', async () => {
+    const { root } = repo();
+    const read = (atf: unknown) => {
+      put(root, 'run/module.json', { version: 1, run: 'r1', module: ':app', projectDir: path.join(root, 'app'), buildDir: path.join(root, 'app/build'), ...(atf === undefined ? {} : { atf }) });
+      return readModuleRecord(root, 'run', 'r1', ':app');
+    };
+    const folders = { ok: true, projectDir: 'app', buildDir: 'app/build' };
+    for (const atf of [{ version: '4.1.1', requestedBy: ['project :app'] }, { version: '4.1.2', requestedBy: [] }, { version: null, requestedBy: [] }]) expect(await read(atf)).toEqual({ ...folders, atf });
+    expect(await read(undefined)).toEqual({ ...folders, atf: null });
+    for (const bad of [null, '4.1.1', {}, { version: '4.1.1' }, { version: '', requestedBy: [] }, { version: null, requestedBy: ['project :app'] }, { version: '4.1.1', requestedBy: [''] }, { version: '4.1.1', requestedBy: [], more: 1 }]) {
+      expect(await read(bad), JSON.stringify(bad)).toMatchObject({ ok: false, missing: false, detail: expect.stringMatching(/not an izzy-ds run record of version 1/) });
+    }
+  });
+
+  // The refusal prints what the record says (#178): no file path may come that way. test inputs: the example's two
+  // requesters, projects as Gradle names them (an included build's) and a suffixed version. A space is refused but in a
+  // project's name: Gradle 9.7.1 takes `:my lib`, and IzzyDsModesTest gets that very requester from it
+  it('takes a version, and a requester as coordinates or a Gradle project path, never a file path', async () => {
+    const { root } = repo();
+    const read = (version: string, requester: string) => {
+      put(root, 'run/module.json', { version: 1, run: 'r1', module: ':app', projectDir: path.join(root, 'app'), buildDir: path.join(root, 'app/build'), atf: { version, requestedBy: [requester] } });
+      return readModuleRecord(root, 'run', 'r1', ':app');
+    };
+    const example = 'androidx.compose.ui:ui-test-junit4-accessibility-android:1.12.1';
+    // Gradle and Maven take other punctuation in a version than these two know of: a legitimate build is never refused for it
+    for (const requester of [example, 'project :app', 'project :', 'project :included:lib', 'project :my lib', 'com.google.guava:guava:31.0.1-android', 'com.example:lib:1.2.0~rc1', 'com.example:lib:1.0(2)!final']) {
+      expect(await read('4.1.2-test-input', requester), requester).toMatchObject({ ok: true, atf: { version: '4.1.2-test-input', requestedBy: [requester] } });
+    }
+    expect(await read('4.1.2~rc1', example)).toMatchObject({ ok: true, atf: { version: '4.1.2~rc1' } });
+    const malformed = { ok: false, missing: false, detail: expect.stringMatching(/not an izzy-ds run record of version 1/) };
+    for (const version of ['', '/tmp/atf.aar', 'C:\\libs\\atf.aar', '..\\atf.aar', 'libs/atf.aar', '4.1.1 beta', '4.1.1\n', ' 4.1.1', 'a:4.1.1', '4.1.1\u0007', '4.1.1\u00a0', '4.1.1\u2028', '4.1.1\u2029']) {
+      expect(await read(version, example), JSON.stringify(version)).toMatchObject(malformed);
+    }
+    for (const requester of [
+      '', '/tmp/lib.jar', 'C:\\libs\\lib.jar', 'libs/lib.jar', 'file:/tmp/lib.jar', 'com.example:lib', 'com.example:lib:/tmp/lib.jar',
+      'com.example:my lib:1.0', 'com.example:lib:1.0 ', 'project /tmp/app', 'project C:\\app', 'project app', 'project :a/b', 'project :a\\b',
+      'project ::a', 'project :a:', 'project :a\nb', 'project :app /tmp', example + '\n', 'project :a\u2028b', 'project :a\u2029b',
+      'com.example:lib:1.0\u2028', 'com.example:lib:1.0\u2029',
+    ]) {
+      expect(await read('4.1.1', requester), JSON.stringify(requester)).toMatchObject(malformed);
+    }
+  });
+
   it('a file or a missing folder is not a folder of the module', async () => {
     const { root } = repo();
     put(root, 'app/file', 'x');
@@ -595,6 +639,6 @@ describe('the run record names existing folders of the repository, resolved as r
     mkdirSync(path.join(root, 'mobile/dir'), { recursive: true });
     mkdirSync(path.join(root, 'mobile/app'), { recursive: true });
     symlinkSync(path.join(root, 'mobile/dir'), path.join(root, 'in'));
-    expect(await record(root, `${root}/in/../app`, path.join(root, 'app/build'))).toEqual({ ok: true, projectDir: 'mobile/app', buildDir: 'app/build' });
+    expect(await record(root, `${root}/in/../app`, path.join(root, 'app/build'))).toEqual({ ok: true, projectDir: 'mobile/app', buildDir: 'app/build', atf: null });
   });
 });

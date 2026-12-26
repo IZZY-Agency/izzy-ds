@@ -314,10 +314,14 @@ class IzzyDsInstallShapeTest : KitFixtureTest() {
         assertTrue(second.output, second.output.contains("Reusing configuration cache."))
 
         val out = File(root, "out")
-        gradle(":app:testDebugUnitTest", "--tests", SEEN_TEST, "-Pizzyds.run=r1", "-Pizzyds.out=${out.absolutePath}")
+        val args = arrayOf(
+            ":app:testDebugUnitTest", "--tests", SEEN_TEST, "-Pizzyds.run=r1", "-Pizzyds.out=${out.absolutePath}",
+            "-Pizzyds.record=:app:izzyDsRunRecordDebugUnitTest",
+        )
+        gradle(*args)
         assertEquals("r1", seen(File(project, "app"))["izzyds.run"])
         assertTrue(File(out, "r1/module.json").readText().contains("\"module\":\":app\""))
-        val again = gradle(":app:testDebugUnitTest", "--tests", SEEN_TEST, "-Pizzyds.run=r1", "-Pizzyds.out=${out.absolutePath}")
+        val again = gradle(*args)
         assertTrue(again.output, again.output.contains("Reusing configuration cache."))
 
         // a Lint audit's build service and the action it adds to AGP's report task, stored and reused

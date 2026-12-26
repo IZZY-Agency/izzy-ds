@@ -6,13 +6,14 @@
 import { existsSync, globSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { contrastOnInactive, notRunAtScrollableEdge, notRunDoesNotApply, notRunNotAvailable } from '../../../src/adapters/android/atf-not-run.js';
+import { ATF_NOT_RUN_TABLE_VERSION, contrastOnInactive, notRunAtScrollableEdge, notRunDoesNotApply, notRunNotAvailable } from '../../../src/adapters/android/atf-not-run.js';
 import { adbCommand, collectEmulatorResults, type EmulatorRead } from '../../../src/adapters/android/emulator.js';
 import { runProcess } from '../../../src/adapters/android/exec.js';
-import { ReadBudget, type RenderUnitResult } from '../../../src/adapters/android/render-results.js';
+import { moduleRecordSchema, ReadBudget, type RenderUnitResult } from '../../../src/adapters/android/render-results.js';
 import { connectedFailure, deviceClasses } from '../../helpers/device-report.js';
 import { runWithin } from '../../helpers/run-within.js';
 import { stopOnDevice } from '../../helpers/stop-on-device.js';
+import { tempDir } from '../../helpers/temp.js';
 
 const REPO = path.join(import.meta.dirname, '../../..');
 const EXAMPLE = path.join(REPO, 'examples/izzy');
@@ -30,6 +31,7 @@ const localeOf = (key: string) => MATRIX.configs.find((c) => c.key === key)!.con
 
 describe.runIf(process.env['IZZY_DS_ANDROID_EMULATOR'] === '1')('the kit emulator test on the Compose example', () => {
   const run = 'emulator-contract';
+  let out: string;
   let read: EmulatorRead;
   let results: RenderUnitResult[] = [];
   // Gradle's own output folder of its reports: emptied before the run, so what is in it after is of this run, whatever a clock says
@@ -45,6 +47,7 @@ describe.runIf(process.env['IZZY_DS_ANDROID_EMULATOR'] === '1')('the kit emulato
   };
 
   beforeAll(async () => {
+    out = tempDir('izzy-ds-emulator-');
     rmSync(reports, { recursive: true, force: true });
     expect(existsSync(reports)).toBe(false);
     const p = '-Pandroid.testInstrumentationRunnerArguments.';
@@ -53,10 +56,21 @@ describe.runIf(process.env['IZZY_DS_ANDROID_EMULATOR'] === '1')('the kit emulato
     await runWithin(path.join(EXAMPLE, 'android/gradlew'), [
       '-p', path.join(EXAMPLE, 'android'), '--no-daemon', '--console=plain', '--init-script', path.join(import.meta.dirname, 'device-tests.init.gradle'), ':app:connectedDebugAndroidTest',
       `${p}package=agency.izzy.ds.kit`, `${p}notClass=agency.izzy.ds.kit.IzzyDsEmulatorCapabilityTest`, `${p}izzyds.tier=nightly`, `${p}izzyds.components=Button:Card:ServicesList`, `${p}izzyds.run=${run}`,
+      `-Pizzyds.run=${run}`, `-Pizzyds.out=${out}`, '-Pizzyds.record=:app:izzyDsRunRecordDebugAndroidTest', // as izzy-ds itself asks: the run's record
     ], { cwd: REPO, timeoutMs: 14 * 60_000, afterTimeout: () => stopOnDevice([APP, `${APP}.test`]), onFailure: async (r) => connectedFailure(reports, `${r.stdout}\n${r.stderr}`, await deviceLog()) });
     read = await collectEmulatorResults(EXAMPLE, 'android/app/build', 'debug', run, new ReadBudget());
     results = [...read.results.values()];
   }, 15 * 60_000);
+
+  // issue #178: the androidTest's own classpath, where Compose's test library asks for ATF beside the kit
+  it('wrote which ATF the device tests ran with, and who asked for it', () => {
+    const record = moduleRecordSchema.parse(JSON.parse(readFileSync(path.join(out, run, 'module.json'), 'utf8')));
+    console.log(`izzy-ds run record atf ${JSON.stringify(record.atf)}`); // in the job's log on a green run too
+    // the version the example's Compose BOM gives; written apart, as this file asks for no download and so is no part of the key
+    // of the job's download cache (android-ci.test.ts)
+    const compose = ['androidx.compose.ui:ui-test-junit4-accessibility-android', '1.12.1'].join(':');
+    expect(record.atf).toEqual({ version: ATF_NOT_RUN_TABLE_VERSION, requestedBy: [compose, 'project :app'] });
+  });
 
   // A class that was not asked for fails no Gradle run: the device tests' own report has to say that each ran (review 1 of #233, finding 13)
   it("ran this repository's own device tests, none of them skipped", () => {

@@ -17,6 +17,13 @@ import org.gradle.api.Action
 import org.gradle.api.DefaultTask
 import org.gradle.api.GradleException
 import org.gradle.api.Project
+import org.gradle.api.artifacts.Configuration
+import org.gradle.api.artifacts.component.ComponentIdentifier
+import org.gradle.api.artifacts.component.ModuleComponentIdentifier
+import org.gradle.api.artifacts.component.ModuleComponentSelector
+import org.gradle.api.artifacts.component.ProjectComponentIdentifier
+import org.gradle.api.artifacts.result.ResolvedComponentResult
+import org.gradle.api.artifacts.result.ResolvedDependencyResult
 import org.gradle.api.artifacts.result.UnresolvedDependencyResult
 import org.gradle.api.file.RegularFileProperty
 import org.gradle.api.provider.ListProperty
@@ -24,6 +31,7 @@ import org.gradle.api.provider.Property
 import org.gradle.api.tasks.Input
 import org.gradle.api.tasks.InputFile
 import org.gradle.api.tasks.Internal
+import org.gradle.api.tasks.Optional
 import org.gradle.api.tasks.PathSensitive
 import org.gradle.api.tasks.PathSensitivity
 import org.gradle.api.tasks.TaskAction
@@ -34,9 +42,10 @@ import org.gradle.work.DisableCachingByDefault
 /**
  * The izzy-ds run properties of this invocation, read and checked once when the plugin is applied (P13).
  * [jvmRun] is `-Pizzyds.run`, [emulatorRun] is `-Pandroid.testInstrumentationRunnerArguments.izzyds.run`, and [out] is
- * `-Pizzyds.out`, the folder that holds each run's folder.
+ * `-Pizzyds.out`, the folder that holds each run's folder. [recordTask] is `-Pizzyds.record`, the path of the one record
+ * task this invocation is for (`:app:izzyDsRunRecordDebugUnitTest`): izzy-ds names the engine and variant it asked for.
  */
-internal class RunProperties(val jvmRun: String?, val emulatorRun: String?, val out: File?) {
+internal class RunProperties(val jvmRun: String?, val emulatorRun: String?, val out: File?, val recordTask: String?) {
     val run: String? get() = jvmRun ?: emulatorRun
 
     companion object {
@@ -58,7 +67,7 @@ internal class RunProperties(val jvmRun: String?, val emulatorRun: String?, val 
             val out = project.providers.gradleProperty("izzyds.out").orNull?.let { value ->
                 File(value).also { if (!it.isAbsolute) throw GradleException("izzyds.out must be an absolute path; got ${toJson(value)}.") }
             }
-            return RunProperties(jvm, emulator, out)
+            return RunProperties(jvm, emulator, out, project.providers.gradleProperty("izzyds.record").orNull)
         }
     }
 }
@@ -100,7 +109,6 @@ internal fun configureJvmRun(project: Project, ext: IzzyDsExtension, kit: KitPro
     components.beforeVariants(components.selector().withBuildType("debug")) { builder ->
         (builder as? HasHostTestsBuilder)?.hostTests?.get(HostTestBuilder.UNIT_TEST_TYPE)?.includeAndroidResources = true
     }
-    val record = runRecord(project, runs)
     val sources = File(kit.kitDir, "sources")
     components.onVariants(components.selector().all()) { variant ->
         val name = variant.name.replaceFirstChar { it.uppercase() }
@@ -120,6 +128,7 @@ internal fun configureJvmRun(project: Project, ext: IzzyDsExtension, kit: KitPro
             (s.kotlin ?: s.java).addDir(File(sources, "shared/kotlin"))
             (s.kotlin ?: s.java).addDir(File(sources, "test/kotlin"))
         }
+        val record = runRecord(project, runs, "${name}UnitTest", unitTest.runtimeConfiguration)
         unitTest.configureTestTask { test ->
             for (key in RunProperties.JVM_RUN_PROPERTIES) {
                 val value = project.providers.gradleProperty(key).orNull ?: continue
@@ -199,7 +208,6 @@ internal fun configureEmulatorRun(project: Project, ext: IzzyDsExtension, kit: K
     // Unversioned: the app's Compose BOM decides it. Task 24's emulator gallery test runs on the kit's own activity.
     deps.add("debugImplementation", "androidx.compose.ui:ui-test-manifest")
 
-    val record = runRecord(project, runs)
     val sources = File(kit.kitDir, "sources")
     components.onVariants(components.selector().withBuildType("debug")) { variant ->
         val androidTest = (variant as? HasAndroidTest)?.androidTest ?: return@onVariants
@@ -226,31 +234,71 @@ internal fun configureEmulatorRun(project: Project, ext: IzzyDsExtension, kit: K
                 }
             }
         }
+        val name = variant.name.replaceFirstChar { it.uppercase() }
+        val record = runRecord(project, runs, "${name}AndroidTest", androidTest.runtimeConfiguration)
         if (record != null) {
-            val name = variant.name.replaceFirstChar { it.uppercase() }
             project.tasks.matching { it.name == "connected${name}AndroidTest" }.configureEach { dependsOn(record) }
         }
     }
 }
 
-// The run record task, registered once per module when the invocation is a run with izzyds.out.
-private fun runRecord(project: Project, runs: RunProperties): TaskProvider<IzzyDsRunRecordTask>? {
+// The run record task of one test component, registered when the invocation is a run with izzyds.out that names it. Every
+// component's record is the same file and an invocation can run others' tests too (a finalizer, a convention), so only the
+// named one exists; what it says is of that engine's own [classpath].
+private fun runRecord(project: Project, runs: RunProperties, component: String, classpath: Configuration): TaskProvider<IzzyDsRunRecordTask>? {
     val out = runs.out ?: return null
     val run = runs.run ?: return null
-    if ("izzyDsRunRecord" in project.tasks.names) return project.tasks.named("izzyDsRunRecord", IzzyDsRunRecordTask::class.java)
-    return project.tasks.register("izzyDsRunRecord", IzzyDsRunRecordTask::class.java) {
-        description = "Writes <izzyds.out>/<izzyds.run>/module.json: where this module and its build folder are."
+    val task = "izzyDsRunRecord$component"
+    if (runs.recordTask != "${project.path.trimEnd(':')}:$task") return null
+    // Lazy: the task reads it when it runs, so nothing is resolved while Gradle configures the build, and the tests use the
+    // same resolution.
+    val atf = classpath.incoming.resolutionResult.rootComponent.map { resolvedAtf(it) }
+    return project.tasks.register(task, IzzyDsRunRecordTask::class.java) {
+        description = "Writes <izzyds.out>/<izzyds.run>/module.json: where this module and its build folder are, and the ATF the run uses."
         this.run.set(run)
         modulePath.set(project.path)
         projectDirPath.set(project.projectDir.canonicalPath)
         buildDirPath.set(project.layout.buildDirectory.map { it.asFile.canonicalPath })
+        atfVersion.set(atf.map { it.version })
+        atfRequestedBy.set(atf.map { it.requestedBy })
         record.set(File(out, "$run/module.json").absolutePath)
     }
 }
 
 /**
- * `izzyDsRunRecord`: writes `<izzyds.out>/<izzyds.run>/module.json`, so izzy-ds never guesses where a module and its
- * build folder are. It runs before the tests of a run; never up to date (izzy-ds deletes the record between runs).
+ * The version of Google's Accessibility Test Framework (ATF) that a classpath resolved to, null when it has none, and who
+ * asked for that very version: a library's coordinates or a project's path, never a file. Nobody did where a rule of the
+ * build set the version (a forced one, say).
+ */
+internal class ResolvedAtf(val version: String?, val requestedBy: List<String>)
+
+internal fun resolvedAtf(root: ResolvedComponentResult): ResolvedAtf {
+    val seen = hashSetOf(root)
+    val queue = ArrayDeque(listOf(root))
+    while (queue.isNotEmpty()) {
+        val component = queue.removeFirst()
+        val module = component.moduleVersion
+        if (module != null && "${module.group}:${module.name}" == ATF_MODULE) {
+            val by = component.dependents.filter { (it.requested as? ModuleComponentSelector)?.version == module.version }
+            return ResolvedAtf(module.version, by.mapNotNull { nameOf(it.from.id) }.distinct().sorted())
+        }
+        for (d in component.dependencies) if (d is ResolvedDependencyResult && seen.add(d.selected)) queue.add(d.selected)
+    }
+    return ResolvedAtf(null, listOf())
+}
+
+private fun nameOf(id: ComponentIdentifier): String? = when (id) {
+    is ModuleComponentIdentifier -> "${id.group}:${id.module}:${id.version}"
+    is ProjectComponentIdentifier -> "project ${id.buildTreePath}"
+    else -> null
+}
+
+private const val ATF_MODULE = "com.google.android.apps.common.testing.accessibility.framework:accessibility-test-framework"
+
+/**
+ * `izzyDsRunRecord<test component>`: writes `<izzyds.out>/<izzyds.run>/module.json`, so izzy-ds never guesses where a module
+ * and its build folder are, nor which ATF gave the results (Gradle takes the highest version anything asks for). It runs
+ * before the tests of a run; never up to date (izzy-ds deletes the record between runs).
  */
 @DisableCachingByDefault(because = "A small record izzy-ds deletes and requires again after every run.")
 abstract class IzzyDsRunRecordTask : DefaultTask() {
@@ -258,6 +306,8 @@ abstract class IzzyDsRunRecordTask : DefaultTask() {
     @get:Input abstract val modulePath: Property<String>
     @get:Input abstract val projectDirPath: Property<String>
     @get:Input abstract val buildDirPath: Property<String>
+    @get:Input @get:Optional abstract val atfVersion: Property<String>
+    @get:Input abstract val atfRequestedBy: ListProperty<String>
 
     @get:Internal abstract val record: Property<String>
 
@@ -273,6 +323,7 @@ abstract class IzzyDsRunRecordTask : DefaultTask() {
             linkedMapOf(
                 "version" to 1, "run" to run.get(), "module" to modulePath.get(), "projectDir" to projectDirPath.get(),
                 "buildDir" to buildDirPath.get(),
+                "atf" to linkedMapOf("version" to atfVersion.orNull, "requestedBy" to atfRequestedBy.get()),
             ),
         )
         file.writeText("$json\n")

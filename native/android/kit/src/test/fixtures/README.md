@@ -15,6 +15,11 @@ These folders are test inputs, not real projects. Each test copies the fixture i
   IzzyDsGeneratedLintTest runs a team's own Lint with compose-lint-checks over it (issue #164).
 - `minimal-app` is an app as izzy-ds's install leaves it: the plugin applied, `izzyDs { }` set, the debug manifest's
   gallery activity and an empty `AppGallery`.
+- `atf-repository/` is no folder here: IzzyDsModesTest makes it at run time, beside its copy of `minimal-app`, for the tests of
+  the ATF version a run record names (issue #178). It holds the real ATF 4.1.1 (the AAR the kit's catalog names, from
+  Gradle's cache) under the version `4.1.2-test-input`, and a library `test.input:atf-user` that asks for it. Only the
+  label is not real: no ATF newer than 4.1.1 exists (Google Maven's list ends there, 2026-12-26). When one does, these
+  tests should use it.
 - The fixtures apply AGP, Kotlin and the detekt Gradle plugins without a version: the kit's build puts them on
   TestKit's plugin classpath, so they share one class loader with the kit (a versioned `plugins { }` entry would load
   a second copy that can't see AGP's classes).
