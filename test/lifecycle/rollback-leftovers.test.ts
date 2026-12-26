@@ -147,6 +147,17 @@ describe("what the commands left, after the apply's own rollback (issue #139)", 
     ]);
   });
 
+  it('a command that exited with 0 ran, though what izzy-ds does after it failed', async () => {
+    const r = fakeRunner(() => {
+      put('.claude/skills/impeccable/SKILL.md');
+      put('.izzy-ds/manifest.json', '{'); // read right after the command
+      return 0;
+    });
+    const { message, left } = await failed(await web([edit, IMPECCABLE]), r);
+    expect(message).toMatch(/^step 2 failed: .*manifest\.json.*the plan was rolled back/s);
+    expect(left).toEqual([expect.stringMatching(/^step 2 ran npx .* what it wrote in \.claude\/skills\/impeccable\/;/)]);
+  });
+
   it("the team's own agent with impeccable's prefix: its line never says to delete a folder or a pattern", async () => {
     put('.claude/agents/impeccable-reviewer.md', "the team's own agent\n");
     const r = fakeRunner((argv) => {

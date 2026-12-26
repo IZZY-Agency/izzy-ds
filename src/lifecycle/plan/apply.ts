@@ -4593,9 +4593,11 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
   if (resuming) await removeDebris(root, record, false); // the temp files a killed run left
   const done = new Set(checkpoint ?? (await doneSteps(root, plan, journal.pending!, env)));
   const previouslyDone = done.size;
-  const resumedAt = resuming ? plan.steps.findIndex((_, i) => !done.has(i)) : -1; // issue #139: the stopped run may have begun it
+  // issue #139: how far each command got, said more surely as this run learns it and never less: what the resume took as done
+  // ran, and the step it resumed at may have; then what this run's own child did
+  const howFar = new Map<number, RunReached>([...done].map((i) => [i, 'ran']));
+  if (resuming) howFar.set(plan.steps.findIndex((_, i) => !done.has(i)), 'maybe');
   const ran: string[][] = [];
-  const unstarted = new Set<number>(); // issue #139: of `launched`, those no child was started for
   const launched = new Set<number>(); // Z13: the run steps this process launched (every check before the start passed)
   let index: number | null = null;
   const final = new Map<string, Bytes | null>();
@@ -4638,8 +4640,9 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
         };
         try {
           await launch.start(); // re-run on resume: only idempotent installs are allowed
+          howFar.set(i, 'ran'); // at its exit with 0, whatever fails after it
         } catch (e) {
-          if (e instanceof NotStarted) unstarted.add(i);
+          if (!(e instanceof NotStarted)) howFar.set(i, 'began');
           const failed = record;
           record = await known(failed)
             .then((changes) => recordRunResults(root, failed, env, changes, i))
@@ -4742,13 +4745,11 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
       throw new ApplyError(`${failed} failed: ${why}; rolling back failed too: ${messageOf(again)}; run ${cli()} apply --rollback`, { stepIndex: index, restored: [], ran });
     }
     if (outcome.left.length > 0) throw new ApplyError(`${failed} failed: ${why}; the rollback is not finished: ${leftMessage(outcome)}`, { stepIndex: index, restored: outcome.restored, ran });
-    // issue #139: what the rollback doesn't undo, said only here: rollBack returned, so its clean-up is done too. Every command
-    // that ended, in this run or, as the resume took it, before it; the one this run started; and the one it resumed at, which
-    // the stopped run may have begun
+    // issue #139: what the rollback doesn't undo, said only here: rollBack returned, so its clean-up is done too
     const commands = plan.steps.flatMap((st, i): [number, RunReached][] => {
-      if (st.kind !== 'run' || (plan.command === 'remove' && formOf(st.command) === 'install')) return []; // a remove's install: `reinstall` below
-      const how = done.has(i) ? 'ran' : launched.has(i) && !unstarted.has(i) ? 'began' : i === resumedAt ? 'maybe' : undefined;
-      return how === undefined ? [] : [[i, how]];
+      const how = howFar.get(i);
+      if (st.kind !== 'run' || how === undefined || (plan.command === 'remove' && formOf(st.command) === 'install')) return []; // a remove's install: `reinstall` below
+      return [[i, how]];
     });
     await sayLeft(root, record, commands, () => Promise.resolve(plan), outcome.kept);
     const what = outcome.restored.length === 0 ? 'nothing needed restoring' : `restored ${outcome.restored.join(', ')}`;
