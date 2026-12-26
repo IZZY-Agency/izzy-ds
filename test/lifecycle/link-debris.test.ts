@@ -181,16 +181,23 @@ describe('the link moved after the stop, to a folder that holds the same names',
     const OPS = ['open', 'opendir', 'readFile', 'readdir', 'rm', 'rmdir', 'unlink', 'rename', 'mkdir', 'chmod', 'writeFile', 'lstat', 'stat', 'realpath', 'readlink', 'access'];
     const real = OPS.map((op) => [op, fsp[op]!] as const);
     const touched: string[] = [];
-    const reaches = (p: string) => {
-      try {
-        return path.relative(realpathSync.native(at(B)), path.join(realpathSync.native(path.dirname(p)), path.basename(p)));
-      } catch {
-        return '..';
-      }
+    // these work on the entry itself; every other call follows a link at the end of its path
+    const ITSELF = ['lstat', 'readlink', 'rm', 'rmdir', 'unlink', 'rename', 'mkdir'];
+    const reaches = (op: string, p: string) => {
+      const real = (q: string) => {
+        try {
+          return realpathSync.native(q);
+        } catch {
+          return null;
+        }
+      };
+      const dir = real(path.dirname(p));
+      const end = (ITSELF.includes(op) ? null : real(p)) ?? (dir === null ? null : path.join(dir, path.basename(p)));
+      return end === null ? '..' : path.relative(realpathSync.native(at(B)), end) || '.';
     };
     for (const [op, call] of real) {
       fsp[op] = (...args) => {
-        for (const a of args) if (typeof a === 'string' && path.isAbsolute(a) && !reaches(a).startsWith('..')) touched.push(`${op} ${reaches(a)}`);
+        for (const a of args) if (typeof a === 'string' && path.isAbsolute(a) && !reaches(op, a).startsWith('..')) touched.push(`${op} ${reaches(op, a)}`);
         return call(...args);
       };
     }
@@ -203,10 +210,10 @@ describe('the link moved after the stop, to a folder that holds the same names',
     }
     return touched;
   };
-  // What the rollback looks at in copy-b: only where the path leads now, to see that the link moved. The code from before issue
-  // #232's fix (1bc5bcf6) makes these three
-  // and one more, a realpath of skills (its rollback was run in this case, and its lookups were listed)
-  const LOOKUPS = ['lstat skills', 'lstat skills/izzy-ds', 'realpath skills/izzy-ds'];
+  // Every look the rollback takes at copy-b (`.`: the folder itself), repeats included: only where the path leads now, to see
+  // that the link moved. All are among the nine the code from before issue #232's fix (1bc5bcf6) makes: its rollback was run
+  // in this case, and its lookups were listed
+  const LOOKUPS = ['lstat skills', 'lstat skills/izzy-ds', 'lstat skills/izzy-ds', 'realpath .', 'realpath skills/izzy-ds'];
   /** copy-b: the folders, a file at the same path, and files under the very temporary names of the apply (test input). */
   const moved = async (p: Plan) => {
     for (const rel of ['skills/izzy-ds/SKILL.md', `skills/izzy-ds/${path.basename(temp(p))}`]) await writeRepoFile(f.root, `${B}/${rel}`, NEW);
@@ -214,13 +221,25 @@ describe('the link moved after the stop, to a folder that holds the same names',
     return tree(B);
   };
 
+  it('the probe sees a call that follows the link itself, and every repeat of one', async () => {
+    linkTo(B);
+    const link = at('.claude');
+    const touched = await touchedInB(async () => {
+      for (const call of [promises.stat, promises.realpath, promises.readdir, promises.stat]) await call(link);
+      await (await promises.opendir(link)).close();
+      await promises.lstat(link); // the link's own entry, not where it leads
+      await promises.readlink(link);
+    });
+    expect(touched).toEqual(['stat .', 'realpath .', 'readdir .', 'stat .', 'opendir .']);
+  });
+
   it('before the write: the leftovers go from the first folder, and nothing in the other is read or changed', async () => {
     const p = await killed();
     const before = await moved(p);
     let r: Awaited<ReturnType<typeof rolledBack>> | undefined;
     // the rule's own reads are node:fs's, so only the rollback's are seen here
     const touched = await touchedInB(async () => (r = await rolledBack(p)));
-    expect([...new Set(touched)].sort()).toEqual(LOOKUPS);
+    expect(touched.sort()).toEqual(LOOKUPS);
     expect(r!.kept).toEqual([SKILL]);
     expect(entries(r!.said)).toEqual([SKILL]);
     expect(tree(A)).toEqual({});
