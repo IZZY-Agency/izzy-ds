@@ -2218,15 +2218,21 @@ describe('a rendered finding a spec excepts (#173)', () => {
     expect(await removed(placed.report, placed.root)).toEqual(['android/a11y.SpeakableTextPresentCheck row', `${RULE} row (2)`, `${RULE} row (place not known, element 7)`]);
   }, 30_000);
 
-  // Issue #235. test input: one element as the JVM's kit printed it before, by its class, and by its tag as it does now
+  // Issue #235. test inputs: one element's real results by the kit before it and by the kit of today, and the baseline izzy-ds
+  // wrote then (test/fixtures/android/rendered/names)
   it('a baseline entry that has the class of an element with a tag holds nothing any more: its finding is new, and --update-baseline removes the entry', async () => {
-    const rule = entry(RULE, '[nothing]');
-    const old = (await check(scene({ a11y: [NAMELESS] }), rule)).report.findings;
-    const baseline = withAccepted({ version: 1, entries: [] }, old, 'test: input', '2026-12-26');
-    const { report, root } = await check(scene({ a11y: [TAGGED('row')] }), rule, { baseline });
-    expect(report.findings.map((f) => [f.render?.element, f.baselined])).toEqual([['row', false]]);
+    const saved = <T>(name: string): T => JSON.parse(readFileSync(`test/fixtures/android/rendered/names/${name}.json`, 'utf8')) as T;
+    const baseline = saved<Baseline>('baseline');
+    const elements = (entries: Baseline['entries']) => entries.map((e) => (e.identity.kind === 'rendered' ? [e.identity.rule, e.identity.element] : []));
+    const old = [[RULE, 'class:android.view.View#5'], ['android/a11y.DuplicateSpeakableTextCheck', 'class:android.view.View#5']];
+    expect(elements(baseline.entries)).toEqual(old);
+    const { report, root } = await check(scene({ a11y: saved<AtfResult[]>('after') }), entry(RULE, '[nothing]'), { baseline });
+    expect(report.findings.map((f) => [f.rule, f.render?.element, f.baselined])).toEqual(expect.arrayContaining([[RULE, 'alone', false]]));
+    expect(report.findings.filter((f) => f.baselined || f.render?.element !== 'alone')).toEqual([]);
     expect(report.evaluation.exitCode).toBe(1);
-    expect((await updateBaseline(root, report)).map((e) => (e.identity.kind === 'rendered' ? e.identity.element : ''))).toEqual(['class:android.view.View#7']);
+    expect(elements(await updateBaseline(root, report))).toEqual(old);
+    // and the results of the kit before it are not judged beside that baseline: they ask for an update
+    expect((await check(scene({ a11y: saved<AtfResult[]>('before') }), entry(RULE, '[nothing]'), { baseline })).text).toMatch(/older than this izzy-ds; run .* update/);
   });
 
   // review 1 of #233, finding 2: the first `android:id/button2` is a View, the other a button that a view draws. test input:
