@@ -1964,14 +1964,14 @@ export async function plannedContents(root: string, steps: readonly ApplyStep[])
 ```
 
 - **`planWire`** covers spec §9.1 step 2. It calls `detectPackageManager(root, packageDir)`, which sets `plan.packageManager` and `plan.packageDir` (its errors become `PlanError('invalid')` and return code 2), then plans these steps in order:
-  1. `impeccableInstall`
-  2. `skillSteps`
-  3. `agentsSteps`
-  4. `gitignoreStep`
-  5. `devDependencyStep(<packageDir>/package.json text, kitVersion(deps.pkgRoot), packageDir)`. When it returns a `Conflict`, that goes into `plan.conflicts` and step 6 is still planned.
-  6. `installStep(pm, packageDir)`
+  1. `skillSteps`
+  2. `agentsSteps`
+  3. `gitignoreStep`
+  4. `devDependencyStep(<packageDir>/package.json text, kitVersion(deps.pkgRoot), packageDir)`. When it returns a `Conflict`, that goes into `plan.conflicts` and step 5 is still planned.
+  5. `installStep(pm, packageDir)`
+  6. `impeccableInstall`
 
-  Its `hooks` are impeccable's listings. Agents default to those detected, or `['claude-code','codex']` when none is found. Its `next` lines are printed after the plan is applied, when its own steps 5–6 have installed izzy-ds at that version, so they name `<cli>` = `localCli(packageDir)`:
+  Its `hooks` are impeccable's listings. Agents default to those detected, or `['claude-code','codex']` when none is found. Its `next` lines are printed after the plan is applied, when its own steps 4–5 have installed izzy-ds at that version, so they name `<cli>` = `localCli(packageDir)`:
   - `Run /impeccable init to write PRODUCT.md (platforms, locales, accessibility level). Skip this in a consumer repository: PRODUCT.md comes from its home.`
   - `Set up the brand: keep an existing tokens/ source, or write .izzy-ds/adoption/proposal.json and run <cli> init --page for the developer to approve.`
   - `Then run <cli> init --scaffold --agents <agents> --role <home|consumer|both> --locales <locale,locale> --source-locale <locale> --a11y <AA|AAA>, with the locales, the source locale and the accessibility level PRODUCT.md records, and the role: home for the repository that holds the design system, consumer for one that uses a home's (it adds --home <url>#<ref>), both for one that is both (see the izzy-ds skill's init playbook).` When `packageDir` isn't `.`, the line reads `<cli> init --scaffold --package-dir <dir> --agents …`, and an explicit `--platforms` follows `--agents`. The required flags and their placeholders come from `SCAFFOLD_REQUIRED` (`src/lifecycle/scaffold-flags.ts`), the list `init --scaffold` checks, so the line never hides a required flag (guide finding 2).
@@ -2063,11 +2063,11 @@ izzy-ds settings, generated from `.izzy-ds/config.json` (change them there):
 - Pre-existing `izzy-ds` markers around team text in root `AGENTS.md` (a test input): the `init` plan's AGENTS.md step is marked `needs-confirmation`; `initCommand`/`applyCommand` with `fakeIO` and a stub `ConfirmDeps` without a TTY return 2 with `izzy-ds init would replace edited text in AGENTS.md; review the diff and re-run with --yes` and leave the file unchanged; `--yes`, or the TTY answer `init`, applies it. A fresh AGENTS.md block (no markers before) applies with no prompt.
 All use `lifecycleStub`, a fake `GitRunner`, `fakeIO`, and Plan 1's `copyFixture('basic')` where a token source is needed. Before each `planSetup` test on the fixture, the test deletes the fixture's `.izzy-ds/config.json` and writes a `PRODUCT.md` (a test input), so the config `create` isn't a conflict and the PRODUCT.md rule passes.
 - `planWire`:
-  - its steps are in the order above, and the first is the exact impeccable `run`
+  - its steps are in the order above, and the last is the exact impeccable `run`
   - `hooks` has 5 entries for claude and codex, and `next` has the three lines, naming `./node_modules/.bin/izzy-ds init --page` and `./node_modules/.bin/izzy-ds init --scaffold`
   - a `package.json` with `izzy-ds` under `dependencies` puts the devDependency `Conflict` in `plan.conflicts`, and the install step is still planned
-  - with `pnpm-lock.yaml` and a `packageManager` field, the last step is `['pnpm','install']`
-  - with `--package-dir web` and only `web/package-lock.json`, the devDependency step is on `web/package.json`, the last step is `['npm','--prefix','web','install']`, and `plan.packageDir` is `'web'`
+  - with `pnpm-lock.yaml` and a `packageManager` field, the step before it is `['pnpm','install']`
+  - with `--package-dir web` and only `web/package-lock.json`, the devDependency step is on `web/package.json`, the install step is `['npm','--prefix','web','install']`, and `plan.packageDir` is `'web'`
   - a repo with no lockfile returns 2, with the no-lockfile message
 - Printed commands (Global Constraints). `initCommand` in a repo without `node_modules/izzy-ds` prints `npx --prefix=/ izzy-ds@<kitVersion()> --root <the real root> apply --plan <digest>`. With `node_modules/izzy-ds/package.json` at `kitVersion()` it prints `./node_modules/.bin/izzy-ds apply --plan <digest>`, and with `--package-dir web` and `web/node_modules/izzy-ds/package.json` at `kitVersion()` it prints `web/node_modules/.bin/izzy-ds apply --plan <digest>` (Codex re-check R4-1: the apply names the plan whose diff was read, and refuses any other). No stdout, stderr, `next` or `notes` line in any test of this file matches `/npx izzy-ds(?!@\d)/`.
 - `planSetup` in a `both` repo without `PRODUCT.md` throws `PlanError('invalid')` with `run /impeccable init first`.
@@ -2211,6 +2211,7 @@ git commit -m "feat(lifecycle): izzy-ds adopt phases and recorded level changes"
   - When `checkImpeccableRecord` reports drift or unrecorded for a chosen agent, add the impeccable `run` and its listings (the pin is the installer's version, not the bundle's: the bundle on disk is compared with what the manifest recorded).
   - Re-plan the izzy-ds devDependency: `devDependencyStep(<packageDir>/package.json text, kitVersion(pkgRoot), config.packageDir)`. In a repo pinned to an older izzy-ds this sets `devDependencies["izzy-ds"]` to the exact running version (spec §9.5: kit files and dependencies follow the installed version). A `Conflict` goes into `plan.conflicts`.
   - When `<packageDir>/package.json` changes, add `installStep(pm, config.packageDir)` for the package manager `detectPackageManager(root, config.packageDir)` finds. `update`'s dependency edits are the `package.json` integrates, and the lockfile changes only through that package-manager install, never by hand.
+  - The package manager's install comes before the impeccable `run`, as in the wire plan (issue #139).
   - An unchanged repo gets a plan with no steps and the note `up to date`.
   - **Protected kit blocks** (Task 2, round 7: derive, don't trust). The draft carries `kitBlocks` for every `PROTECTED_KIT_BLOCKS` pair it rewrites: the installed version's text for that block. The kit can only regenerate its current text (`agentsBlock(pkgRoot)`, `@AGENTS.md`, `codeownersSteps`' block), so that is what it passes, and a kit upgrade always confirms a changed block, which is accepted.
     - A block whose content equals it is replaced without asking.

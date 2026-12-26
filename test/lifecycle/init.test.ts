@@ -57,6 +57,7 @@ import { fakeIO } from '../support/repo.js';
 import { testConfig } from '../support/fixtures.js';
 import { lifecycleStub } from './helpers/adapter-stub.js';
 import { fakeRunner } from './helpers/apply-fixture.js';
+import { createRunner, type CommandRunner } from '../../src/lifecycle/plan/run.js';
 import { CMD_SHIM } from './helpers/install-kit.js';
 import { printedWord } from '../../src/lifecycle/shell.js';
 import { homeLayout } from '../../src/core/layout.js';
@@ -148,16 +149,16 @@ describe('the unversioned-npx guard', () => {
 });
 
 describe('planWire', { timeout: SLOW }, () => {
-  it('plans the skill, the AGENTS.md block, .gitignore, the dev dependency, impeccable and the install, in that order', async () => {
+  it('plans the skill, the AGENTS.md block, .gitignore, the dev dependency, the install and impeccable, in that order', async () => {
     const r = repo();
     const plan = await wire(r, { agents: ['claude-code', 'codex'] });
     const impeccable = impeccableInstall(await loadCompat(), ['claude-code', 'codex']);
-    expect(plan.steps.at(-2)).toEqual(impeccable.step); // after every file step: it makes the agent folders (cut A run)
+    expect(plan.steps.at(-1)).toEqual(impeccable.step); // after every file step: it makes the agent folders (cut A run); and after the install (issue #139)
     expect(plan.phase).toBe('wire');
     const kinds = plan.steps.map((s) => (s.kind === 'create' ? `create:${s.path.split('/').slice(0, 3).join('/')}` : stepPaths({ ...plan, steps: [s] })[0]));
     const firstAgents = kinds.indexOf('AGENTS.md');
     expect(kinds.slice(0, firstAgents).every((k) => k.startsWith('create:.claude/skills/izzy-ds') || k.startsWith('create:.agents/skills/izzy-ds'))).toBe(true);
-    expect(kinds.slice(firstAgents)).toEqual(['AGENTS.md', 'CLAUDE.md', '.gitignore', 'package.json', `run:${impeccable.step.command.join(' ')}`, 'run:npm install']);
+    expect(kinds.slice(firstAgents)).toEqual(['AGENTS.md', 'CLAUDE.md', '.gitignore', 'package.json', 'run:npm install', `run:${impeccable.step.command.join(' ')}`]);
     const dep = plan.steps.find((s) => s.kind === 'integrate' && s.path === 'package.json');
     expect(dep?.kind === 'integrate' && JSON.parse(dep.after).devDependencies).toEqual({ 'izzy-ds': VERSION });
     expect(plan.packageManager).toBe('npm');
@@ -177,16 +178,16 @@ describe('planWire', { timeout: SLOW }, () => {
 
   it('defaults to the detected agents, or claude-code and codex when none is found', async () => {
     const none = await wire(repo());
-    expect(none.steps.at(-2)).toEqual(impeccableInstall(await loadCompat(), ['claude-code', 'codex']).step);
+    expect(none.steps.at(-1)).toEqual(impeccableInstall(await loadCompat(), ['claude-code', 'codex']).step);
     const cursor = await wire(repo({ '.cursor/rules.md': '# rules (test input)\n' }));
-    expect(cursor.steps.at(-2)).toEqual(impeccableInstall(await loadCompat(), ['cursor']).step);
+    expect(cursor.steps.at(-1)).toEqual(impeccableInstall(await loadCompat(), ['cursor']).step);
   });
 
   it('puts the devDependency Conflict in plan.conflicts and still plans the install', async () => {
     const pkg = JSON.stringify({ name: 'web-app', dependencies: { 'izzy-ds': '0.0.1' } }, null, 2) + '\n';
     const plan = await wire(repo({ 'package.json': pkg }));
     expect(plan.conflicts).toEqual([expect.objectContaining({ path: 'package.json', reason: expect.stringContaining('izzy-ds is under dependencies') })]);
-    expect(plan.steps.at(-1)).toEqual(expect.objectContaining({ kind: 'run', command: ['npm', 'install'] }));
+    expect(plan.steps.at(-2)).toEqual(expect.objectContaining({ kind: 'run', command: ['npm', 'install'] }));
   });
 
   // PR #21 review, area 4: a plan apply will refuse is not a success, as sync's exit code already says
@@ -204,7 +205,7 @@ describe('planWire', { timeout: SLOW }, () => {
     const r = repo({ 'package.json': pkg, 'pnpm-lock.yaml': "lockfileVersion: '9.0'\n" });
     fs.rmSync(path.join(r.root, 'package-lock.json'));
     const plan = await wire(r);
-    expect(plan.steps.at(-1)).toEqual(expect.objectContaining({ kind: 'run', command: ['pnpm', 'install'] }));
+    expect(plan.steps.at(-2)).toEqual(expect.objectContaining({ kind: 'run', command: ['pnpm', 'install'] }));
     expect(plan.packageManager).toBe('pnpm');
   });
 
@@ -214,7 +215,7 @@ describe('planWire', { timeout: SLOW }, () => {
     fs.rmSync(path.join(r.root, 'package-lock.json'));
     const plan = await wire(r, { packageDir: 'web' });
     expect(plan.steps.find((s) => s.kind === 'integrate')).toEqual(expect.objectContaining({ path: 'web/package.json' }));
-    expect(plan.steps.at(-1)).toEqual(expect.objectContaining({ kind: 'run', command: ['npm', '--prefix', 'web', 'install'] }));
+    expect(plan.steps.at(-2)).toEqual(expect.objectContaining({ kind: 'run', command: ['npm', '--prefix', 'web', 'install'] }));
     expect(plan.packageDir).toBe('web');
     expect(plan.next[2]).toBe("Then run web/node_modules/.bin/izzy-ds init --scaffold --package-dir web --agents claude-code,codex --role <home|consumer|both> --locales <locale,locale> --source-locale <locale> --a11y <AA|AAA>, with the locales, the source locale and the accessibility level PRODUCT.md records, and the role: home for the repository that holds the design system, consumer for one that uses a home's (it adds --home <url>#<ref>), both for one that is both (see the izzy-ds skill's init playbook).");
   });
@@ -236,8 +237,8 @@ describe('planWire', { timeout: SLOW }, () => {
     const runner = fakeRunner();
     const opts = { confirmedDigest: plan.digest, consented: true, env: r.env, today: () => DATE, runner: runner.runner };
     expect((await applyPlan(r.root, opts)).status).toBe('applied');
-    const impeccable = plan.steps.at(-2)!;
-    expect(runner.calls).toEqual([impeccable.kind === 'run' ? impeccable.command : [], ['npm', 'install']]);
+    const impeccable = plan.steps.at(-1)!;
+    expect(runner.calls).toEqual([['npm', 'install'], impeccable.kind === 'run' ? impeccable.command : []]);
     await writePlan(r.root, plan);
     expect((await applyPlan(r.root, opts)).status).toBe('already-applied');
   });
@@ -258,6 +259,32 @@ describe('planWire', { timeout: SLOW }, () => {
     const opts = { confirmedDigest: plan.digest, consented: true, env: r.env, today: () => DATE, runner: runner.runner };
     expect((await applyPlan(r.root, opts)).status).toBe('applied');
     expect(exists(r.root, '.claude/skills/izzy-ds/SKILL.md')).toBe(true);
+  });
+
+  // Issue #139: the install runs before impeccable's installer, whose files no journal holds. The npm here is the real one,
+  // and it really fails: the project's own .npmrc keeps it offline over an empty cache, so it can't fetch izzy-ds. Only
+  // impeccable's installer is stood in for (it writes a skill file, as the real one does), should the apply reach it.
+  it("a package manager's install that fails leaves nothing of impeccable: its installer has not run", async () => {
+    vi.stubEnv('npm_config_cache', tempDir('izzy-ds-npm-cache-')); // over .npmrc's: npx and npm run export their own
+    const r = repo({ '.npmrc': 'offline=true\n' });
+    const plan = await wire(r, { agents: ['claude-code'] });
+    await recordPlan(r.root, plan, r.env);
+    await writePlan(r.root, plan);
+    const real = createRunner();
+    const calls: string[] = [];
+    const runner: CommandRunner = async (argv, o) => {
+      calls.push(argv[0]!);
+      if (argv[0] !== 'npx') return real(argv, o);
+      write(r.root, '.claude/skills/impeccable/SKILL.md', '# impeccable (test input)\n');
+      return { code: 0, stderr: '' };
+    };
+    const left: string[] = [];
+    const applying = applyPlan(r.root, { confirmedDigest: plan.digest, consented: true, env: r.env, today: () => DATE, runner, left: (s) => void left.push(s) });
+    await expect(applying).rejects.toThrow(/npm install exited with code 1[\s\S]*the plan was rolled back/);
+    expect(left.filter((l) => l.includes('impeccable'))).toEqual([]);
+    expect(exists(r.root, '.claude')).toBe(false);
+    expect(calls).toEqual(['npm']);
+    expect(read(r.root, 'package.json')).toBe(PKG);
   });
 });
 
@@ -1098,9 +1125,9 @@ describe('proposePlatformConfig under a package folder', () => {
 
 describe('what the run steps write', { timeout: SLOW }, () => {
   it('the install step names the lockfile it rewrites', async () => {
-    expect((await wire(repo())).steps.at(-1)).toEqual(expect.objectContaining({ kind: 'run', description: expect.stringContaining('package-lock.json') }));
+    expect((await wire(repo())).steps.at(-2)).toEqual(expect.objectContaining({ kind: 'run', description: expect.stringContaining('package-lock.json') }));
     const w = repo({ 'web/package.json': PKG, 'web/package-lock.json': LOCK });
-    expect((await wire(w, { packageDir: 'web' })).steps.at(-1)).toEqual(expect.objectContaining({ description: expect.stringContaining('web/package-lock.json') }));
+    expect((await wire(w, { packageDir: 'web' })).steps.at(-2)).toEqual(expect.objectContaining({ description: expect.stringContaining('web/package-lock.json') }));
   });
 
   it('the build step names every path the generators write, and the CODEOWNERS file the planned owners turn on', async () => {
@@ -1275,7 +1302,7 @@ describe('a wire re-run on a wired repository', { timeout: SLOW }, () => {
     await installImpeccable(r);
     expect(runs(await wire(r, { agents: ['claude-code'] }))).toEqual(['run:npm install']);
     // a newly chosen agent whose impeccable skill isn't there still gets the impeccable install
-    expect(runs(await wire(r, { agents: ['claude-code', 'codex'] }))[0]).toMatch(/^run:npx impeccable@/);
+    expect(runs(await wire(r, { agents: ['claude-code', 'codex'] })).at(-1)).toMatch(/^run:npx impeccable@/);
 
     installKit(r.root);
     expect(await wire(r, { agents: ['claude-code'] })).toEqual(expect.objectContaining({ steps: [], conflicts: [] }));
@@ -1332,7 +1359,7 @@ describe('a wire re-run on a wired repository', { timeout: SLOW }, () => {
     await installImpeccable(r);
     write(r.root, '.agents/skills/impeccable/SKILL.md', '---\nname: impeccable\nmetadata:\n  version: 4.11.1\n---\n');
     const plan = await wire(r, { agents: ['claude-code', 'codex'] });
-    expect(stepPaths(plan).filter((p) => p.startsWith('run:'))).toEqual(['run:npx impeccable@4.7.0 install -y --providers=claude,codex --scope=project', 'run:npm install']);
+    expect(stepPaths(plan).filter((p) => p.startsWith('run:'))).toEqual(['run:npm install', 'run:npx impeccable@4.7.0 install -y --providers=claude,codex --scope=project']);
   });
 
   // PR #21 review, area 2 P2: a plan's digest is its planning run's (the full time, io.now()), and a journal entry
