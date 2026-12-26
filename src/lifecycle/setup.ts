@@ -8,7 +8,8 @@ import { BuildError } from '../build/build-error.js';
 import { generators } from '../build/generators.js';
 import { withHint } from '../check/hints.js';
 import { assertPlainPath, generateAll, isPackageFile, kitEvidence, loadOnDiskRegistry, madeByKit, notMadeByKit, registryAsWritten, runsFor } from '../build/run-build.js';
-import { expandRepoGlobs } from '../core/glob.js';
+import { gapRemedy } from '../check/gaps.js';
+import { gapProblem, walkRepo } from '../core/glob.js';
 import { OUTPUT_DIR, homeLayout } from '../core/layout.js';
 import { byCodePoint } from '../core/order.js';
 import { loadRegistry, REGISTRY_PATH, RegistryError, type Registry } from '../core/registry.js';
@@ -424,7 +425,14 @@ async function plannedSourceDescription(
   if (!(await plain(known, 'write'))) return named;
   if (!nameableWrites(known.filter((p) => !p.startsWith(`${OUTPUT_DIR}/`)), conflicts, writesOut)) return named;
   // T4-10: the package's own files are never build destinations (generateAll refuses them), so they aren't asked about
-  const inDist = (await expandRepoGlobs(root, [`${OUTPUT_DIR}/**`])).filter((rel) => !isPackageFile(config, rel));
+  const { files: dist, gaps } = await walkRepo(root, [`${OUTPUT_DIR}/**`]);
+  // a name no path can hold is no conflict: the build never writes one (issue #121)
+  const unread = gaps.filter((g) => g.why === 'unreadable');
+  for (const g of unread) {
+    conflicts.push({ path: g.path, reason: withHint(`${gapProblem(g)}, so izzy-ds can't tell whether it made the files in it`, `${gapRemedy(g)}, then plan the setup again`) });
+  }
+  if (unread.length > 0) return named;
+  const inDist = dist.filter((rel) => !isPackageFile(config, rel));
   if (!(await madeByKitAll(root, inDist.map((rel) => ({ rel })), registry, conflicts))) return named;
   const paths = `${named}; it writes ${known.join(', ')}, and the files in ${OUTPUT_DIR}/ the planned token source decides`;
   if (deletable.length === 0 || !(await plain(deletable, 'remove'))) return paths;

@@ -1,13 +1,16 @@
 // Proposed platform globs for a new config (Plan 3 Task 12), from what exists on disk. Plans 4–6 own these globs and
 // may correct them through their installers' set-platform-config patches. A glob is proposed only when it matches a
-// file now, by the same expansion the check uses later (expandRepoGlobs), and every glob here passes Plan 0's config
+// file now, by the same walk the check uses later (walkRepo), and every glob here passes Plan 0's config
 // validation (no '.' or '..' segment, no absolute alternative), so the config it goes into always parses.
 import { lstat } from 'node:fs/promises';
 import path from 'node:path';
 import type { PlatformConfig } from '../core/config.js';
-import { expandRepoGlobs } from '../core/glob.js';
+import { gapRemedy } from '../check/gaps.js';
+import { withHint } from '../check/hints.js';
+import { gapProblem, walkRepo } from '../core/glob.js';
 import { OUTPUT_DIR } from '../core/layout.js';
 import type { Level, Platform } from '../core/types.js';
+import { PlanError } from './plan/types.js';
 
 type GlobField = 'source' | 'components' | 'galleries' | 'translations';
 
@@ -30,9 +33,18 @@ const WEB_GALLERIES = ['src/**/<component>.stories.{ts,tsx,js,jsx}', `${STORYBOO
 
 const isDirectory = (abs: string) => lstat(abs).then((s) => s.isDirectory(), () => false);
 
-async function matching(root: string, globs: readonly string[]): Promise<string[]> {
+// The globs that match a file now. One that matches none and could match where the walk could not look refuses the plan: left
+// out of the config, no check would ever speak of that folder (issue #121). One that matches goes in, and the check says it.
+async function matching(root: string, globs: readonly string[], key: string): Promise<string[]> {
   const out: string[] = [];
-  for (const g of globs) if ((await expandRepoGlobs(root, [g])).length > 0) out.push(g);
+  for (const g of globs) {
+    const { files, gaps } = await walkRepo(root, [g]);
+    if (files.length > 0) out.push(g);
+    else if (gaps.length > 0) {
+      const why = `so izzy-ds can't tell whether the default glob ${g} of ${key} belongs in the config`;
+      throw new PlanError('invalid', gaps.map((gap) => withHint(`${gapProblem(gap)}, ${why}`, `${gapRemedy(gap)}, then plan the setup again`)).join('\n'));
+    }
+  }
   return out;
 }
 
@@ -48,10 +60,10 @@ export async function proposePlatformConfig(root: string, p: Platform, level: Le
   return {
     level,
     gaps: [],
-    source: await matching(root, c.source),
+    source: await matching(root, c.source, `platforms.${p}.source`),
     generated: [`${OUTPUT_DIR}/**`],
-    components: await matching(root, c.components),
+    components: await matching(root, c.components, `platforms.${p}.components`),
     galleries,
-    translations: await matching(root, c.translations),
+    translations: await matching(root, c.translations, `platforms.${p}.translations`),
   };
 }
