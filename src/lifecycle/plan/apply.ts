@@ -586,7 +586,7 @@ async function foldersLeft(root: string, record: PendingRecord, kept: readonly K
     // one marked placed has its own name, so nothing is left under the temporary one
     const placed = record.segments !== undefined && Object.hasOwn(record.segments, rel) && record.segments[rel]!.placed === true;
     if (now !== null && 'unread' in now) {
-      if (!placed) cannotLook(temp, temp, temp, `a temporary folder of the apply may be there, and izzy-ds can't look (${now.unread}); delete it if it is`);
+      if (!placed) cannotLook(temp, temp, temp, `a temporary folder of the apply may be there, and izzy-ds can't look (${now.unread}); look into it once you can, and delete it once it is empty`);
     } else if (linked && now?.st.isDirectory()) list(temp, temp, "it is a temporary folder of the apply, and it couldn't be removed; delete it once it is empty");
   }
   for (const rel of record.folders ?? []) {

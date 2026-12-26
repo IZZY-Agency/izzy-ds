@@ -107,6 +107,7 @@ const entries = (said: unknown): string[] => {
 const LEFT = '; izzy-ds left it as it is';
 const NOT_LOOKED = `; a link is on that path now, so izzy-ds didn't look there: check where the folder went before you delete anything${LEFT}`;
 const NOT_SEEN = `; izzy-ds can't look there (EACCES), so it doesn't know whether what is there is the folder the apply made: check that before you delete anything${LEFT}`;
+const CHECK = 'look into it once you can, and delete it once it is empty';
 const toUndo = (dir: string) => `. To undo it in the folder the apply worked in, delete ${dir}, if the apply created it`;
 const holds = (rel: string) => `.claude/${rel}: the apply made it in ${A}/${rel}, and it isn't empty; delete it once it is${LEFT}`;
 
@@ -514,7 +515,7 @@ describe('a leftover that is named', () => {
         const p = await planned(f, draft('update', [CREATE]));
         await stopped(p, makingFolder, true, 2);
         const { said } = await rolledBack(p, () => shut());
-        const maybe = (what: string, rel: string) => `${rel}: a temporary ${what} of the apply may be there, and izzy-ds can't look (EACCES); delete it if it is${LEFT}`;
+        const maybe = (what: 'file' | 'folder', rel: string) => `${rel}: a temporary ${what} of the apply may be there, and izzy-ds can't look (EACCES); ${what === 'file' ? 'delete it if it is' : CHECK}${LEFT}`;
         expect(entries(said)).toEqual([
           SKILL,
           maybe('file', temp(p)),
@@ -745,7 +746,7 @@ describe.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('with 
   const DIR = '.claude/skills';
   const OTHER: ApplyStep = { kind: 'create', path: 'docs/a.md', contents: NEW, owner: 'kit' };
   const tempAt = (p: Plan) => `${DIR}/izzy-ds/${path.basename(temp(p))}`;
-  const maybe = (what: string, rel: string) => `${rel}: a temporary ${what} of the apply may be there, and izzy-ds can't look (EACCES); delete it if it is${LEFT}`;
+  const maybe = (what: 'file' | 'folder', rel: string) => `${rel}: a temporary ${what} of the apply may be there, and izzy-ds can't look (EACCES); ${what === 'file' ? 'delete it if it is' : CHECK}${LEFT}`;
   const unseen = (rel: string) => `${rel}: the apply made it in ${rel}${NOT_SEEN}`;
   const shutIn = (rel: string) => `${rel}: the apply made it in ${rel}, and it can't be read (EACCES); look into it, and delete it if it is empty${LEFT}`;
   const full = (rel: string) => `${rel}: the apply made it in ${rel}, and it isn't empty; delete it once it is${LEFT}`;
