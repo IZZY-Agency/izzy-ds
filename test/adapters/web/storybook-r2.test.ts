@@ -4,7 +4,7 @@
 import { chmodSync, existsSync, mkdirSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import {
   failedStories, projectA11yTags, runStorybookA11y, storyA11yOverrides, storyFile, storyIndex, storyUnits,
   uncheckedTags, UNANALYSABLE, type StoryIndexEntry, type StoryRuns,
@@ -331,6 +331,33 @@ describe('runStorybookA11y with a fake vitest', () => {
     limit.reach();
     expect((await settled(pass)).get(idOf(LIGHT))).toMatchObject({ error: `Storybook's Vitest run (${idOf(LIGHT).split('@')[1]}) didn't finish in 3600.011 s; a process it started may still be running (the run's output was still open after the run was stopped): look for one that a setup file or a plugin starts, and end it` });
   }, STUCK_TEST_MS);
+
+  describe('the pass\'s deadline (review 1 of #279, ruling 4)', () => {
+    const clocks = (wall: () => number, steady: () => number) => {
+      const real = { wall: Date.now.bind(Date), steady: performance.now.bind(performance) };
+      const spies = [vi.spyOn(Date, 'now').mockImplementation(() => real.wall() + wall()), vi.spyOn(performance, 'now').mockImplementation(() => real.steady() + steady())];
+      onTestFinished(() => spies.forEach((s) => s.mockRestore()));
+    };
+    const started = (ctx: { root: string }) => existsSync(path.join(ctx.root, 'started'));
+
+    it('starts no run when writing its files has used the time up', async () => {
+      const ctx = project({ exit: 0, report: passedReport });
+      const written = () => existsSync(path.join(ctx.root, '.izzy-ds/cache/web')) && readdirSync(path.join(ctx.root, '.izzy-ds/cache/web'), { recursive: true }).some((f) => String(f).endsWith('.config.mjs'));
+      const late = () => (written() ? 120_000 : 0); // a slow disk: two minutes pass while the config is written
+      clocks(late, late);
+      const r = await settled(runStorybookA11y(ctx, [LIGHT], entries, { limits: { runMs: 60_000, passMs: 60_000 } }));
+      expect(r.get(idOf(LIGHT))).toMatchObject({ error: expect.stringMatching(/didn't start: the Storybook pass ran out of its 60 s/) });
+      expect(started(ctx)).toBe(false);
+    });
+
+    it('is not moved by a change of the system clock', async () => {
+      const ctx = project({ exit: 0, report: passedReport });
+      let day = 0;
+      clocks(() => day++ * 86_400_000, () => 0); // the clock is set a day on between any two looks at it
+      const r = await settled(runStorybookA11y(ctx, [LIGHT], entries));
+      expect(r.get(idOf(LIGHT))).toEqual({ findings: [] });
+    });
+  });
 
   it('notes the AAA tags the preview leaves out (finding 6)', async () => {
     const ctx = project({ exit: 0, report: passedReport });

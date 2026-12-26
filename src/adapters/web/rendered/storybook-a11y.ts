@@ -854,7 +854,7 @@ export async function runStorybookA11y(
   const gallery = ctx.options.rendered?.gallery;
   if (gallery === undefined || gallery.kind !== 'storybook') throw new Error('the Storybook accessibility run needs a storybook gallery');
   const { runMs, passMs } = opts.limits ?? { runMs: RUN_TIMEOUT_MS, passMs: PASS_TIMEOUT_MS };
-  const deadline = Date.now() + passMs;
+  const deadline = performance.now() + passMs; // by a clock that nobody sets
   const dir = await resolveInside(ctx.root, ctx.config.packageDir);
   const configDir = await resolveInside(dir, gallery.configDir);
   const index = storyIndex(JSON.parse(await readTextSafe(dir, `${gallery.staticDir}/index.json`)) as unknown);
@@ -905,17 +905,18 @@ export async function runStorybookA11y(
     for (const config of configs) {
       const key = configKey(config);
       const why = `Storybook's Vitest run (${renderedUnitId('web', 'x', 'y', config).slice('web:rendered:x/y@'.length)})`;
-      const left = deadline - Date.now();
-      if (left <= 0) {
-        failAll(config, `${why} didn't start: the Storybook pass ran out of its ${passMs / 1000} s`);
-        continue;
-      }
       const configFile = `${folder}/vitest.${key}.config.mjs`;
       const reportFile = `${folder}/vitest.${key}.json`;
       await writeFileSafe(ctx.root, configFile, storybookVitestConfig({
         root: dir, configDir, project: `izzy-ds-${key}`, config, viewport: viewportFor(config), modules,
         ...(viteConfigPath === undefined ? {} : { viteConfig: viteConfigPath }),
       }));
+      // looked at right before the start: writing the config took time too
+      const left = deadline - performance.now();
+      if (left <= 0) {
+        failAll(config, `${why} didn't start: the Storybook pass ran out of its ${passMs / 1000} s`);
+        continue;
+      }
       const limit = Math.min(runMs, left);
       const ran = await spawnRunner(
         [process.execPath, vitest, 'run', '--config', path.join(ctx.root, configFile), '--reporter=json', `--outputFile=${path.join(ctx.root, reportFile)}`],
