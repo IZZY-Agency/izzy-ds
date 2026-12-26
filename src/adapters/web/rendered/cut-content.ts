@@ -58,7 +58,7 @@ export function readPageContent(answer: unknown): PageContent {
 }
 
 /**
- * Judges each text, each field and each control without text (an icon button) of the page, a control by its box: `cut`
+ * Judges each text, each field and each control that draws no text (an icon button) of the page, a control by its box: `cut`
  * when a box that hides its overflow, or a side of the page no scrolling passes, takes some of it away; else `whole`. Left
  * out, as hidden on purpose: what isn't rendered or visible, what is fully transparent (`opacity: 0`, a closed overlay),
  * `inert` and `aria-hidden="true"` subtrees, and what sits in a box of at most 1 px (visually hidden text, a collapsed
@@ -91,12 +91,13 @@ export function contentAt(chrome: string | null = null): PageContent {
   const pageStyle = fromBody ? getComputedStyle(document.body) : htmlStyle;
   const idOf = (el: Element) => el.id || ['data-testid', 'data-test-id', 'data-test'].map((a) => el.getAttribute(a)).find((v) => v) || '';
   const kindOf = (el: Element) => clean(el.getAttribute('role')) || (el instanceof HTMLInputElement ? `input:${el.type}` : el.localName);
-  // the accessible name of a control without text of its own, from the usual places
+  // the accessible name of a control that draws no text, from the usual places
   const nameOf = (el: Element): string => {
     const labels = 'labels' in el ? Array.from((el as HTMLInputElement).labels ?? []) : [];
     const from = [
       ...clean(el.getAttribute('aria-labelledby')).split(' ').map((id) => document.getElementById(id)?.textContent), el.getAttribute('aria-label'),
-      ...labels.map((l) => l.textContent), ...Array.from(el.querySelectorAll('img[alt], [aria-label]')).map((i) => i.getAttribute('alt') ?? i.getAttribute('aria-label')),
+      ...labels.map((l) => l.textContent), ...Array.from(el.querySelectorAll('img[alt], [aria-label], svg > title')).map((i) => i.getAttribute('alt') ?? i.getAttribute('aria-label') ?? i.textContent),
+      el.matches(FIELD) ? null : el.textContent, // a visually hidden text
       el.getAttribute('placeholder'), el.getAttribute('title'),
     ];
     return from.map(clean).find((s) => s !== '') ?? '';
@@ -203,36 +204,41 @@ export function contentAt(chrome: string | null = null): PageContent {
 
   const out: PageContent = { scrolls: [], cut: [], whole: [], unjudged: { shadow: 0, shape: 0, frame: 0 }, complete: document.body.getElementsByTagName('*').length <= MOST };
   if (!out.complete) return out;
-  const add = (el: Element, box: Box, tall: number, what: Omit<ContentItem, 'id'>, whole = false) => {
+  // false when it is hidden on purpose
+  const add = (el: Element, box: Box, tall: number, what: Omit<ContentItem, 'id'>, whole = false): boolean => {
     const v = judge(el, box, tall, whole);
     const item = { ...what, id: idOf(el).slice(0, 200), kind: what.kind.slice(0, 200), name: what.name.slice(0, 200) };
     if (v === 'whole') out.whole.push(item);
     else if (v !== 'hidden') out.cut.push({ ...item, element: pathOf(culprit(el, v)), by: Math.round(v.by), gone: v.gone });
+    return v !== 'hidden';
   };
-  const visit = (el: Element): void => {
-    if (el.matches(SKIPPED) || (chrome !== null && el.matches(chrome))) return;
+  // whether the element draws a text of its own or inside it, one that isn't hidden on purpose
+  const visit = (el: Element): boolean => {
+    if (el.matches(SKIPPED) || (chrome !== null && el.matches(chrome))) return false;
     const style = getComputedStyle(el);
     // an element with `display: contents` has no box, so checkVisibility calls it hidden; what it holds is drawn
-    if (style.display !== 'contents' && !el.checkVisibility({ opacityProperty: true })) return;
+    if (style.display !== 'contents' && !el.checkVisibility({ opacityProperty: true })) return false;
     if (el.shadowRoot !== null) out.unjudged.shadow += 1;
     const visible = style.visibility === 'visible';
     if (visible && el.matches(FRAME)) {
       const b = el.getBoundingClientRect();
       if (b.width > 1 && b.height > 1) out.unjudged.frame += 1;
-      return; // what it holds is its fallback, not shown
+      return false; // what it holds is its fallback, not shown
     }
-    const field = el.matches(FIELD);
-    if (visible && (field || (el.matches(CONTROL) && clean(el.textContent) === ''))) {
+    let drawsText = false;
+    Array.from(el.childNodes).forEach((child, i) => {
+      if (child.nodeType === Node.ELEMENT_NODE) drawsText = visit(child as Element) || drawsText;
+      else if (visible && child.nodeType === Node.TEXT_NODE && clean(child.textContent) !== '') {
+        const box = drawnBox(child);
+        if (box !== null) drawsText = add(el, box, parseFloat(style.fontSize) / 4, { kind: el.localName, name: clean(child.textContent), place: `${pathOf(el)}#${i}` }) || drawsText;
+      }
+    });
+    // a control whose label is drawn is judged by that label; an icon's title or a visually hidden label is none
+    if (visible && (el.matches(FIELD) || (el.matches(CONTROL) && !drawsText))) {
       const b = el.getBoundingClientRect();
       if (b.width > 0 && b.height > 0) add(el, b, SLACK, { kind: kindOf(el), name: nameOf(el), place: pathOf(el) }, true);
     }
-    Array.from(el.childNodes).forEach((child, i) => {
-      if (child.nodeType === Node.ELEMENT_NODE) visit(child as Element);
-      else if (visible && child.nodeType === Node.TEXT_NODE && clean(child.textContent) !== '') {
-        const box = drawnBox(child);
-        if (box !== null) add(el, box, parseFloat(style.fontSize) / 4, { kind: el.localName, name: clean(child.textContent), place: `${pathOf(el)}#${i}` });
-      }
-    });
+    return drawsText;
   };
   visit(document.body);
   out.unjudged.shape = shaped.size;

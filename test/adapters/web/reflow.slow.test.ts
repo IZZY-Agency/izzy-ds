@@ -50,6 +50,10 @@ beforeAll(async () => {
   // the Navigation that is cut off, its links marked as no part of the page
   variant('Navigation', 'no-wrap-wrapper-hidden', 'inert', '<nav ', '<nav inert ');
   variant('Navigation', 'no-wrap-wrapper-hidden', 'aria-hidden', '<nav ', '<nav aria-hidden="true" ');
+  // the logo that is cut off, with a label that isn't drawn: a visually hidden text, the title of its picture, and a glyph
+  // that assistive technology skips
+  const label = { hidden: '<span style="position:absolute;inline-size:1px;block-size:1px;overflow:hidden">Test input</span>', title: '<svg style="position:absolute" width="9" height="9"><title>Test input</title></svg>', glyph: '<span aria-hidden="true" style="position:absolute">+</span>' };
+  for (const [kind, markup] of Object.entries(label)) variant('Navigation', 'logo-cut', `logo-cut-${kind}`, '<img ', `${markup}<img `);
   // a renderer that throws and leaves an empty page: at every width, and only at the wide one
   const broken = "document.body.replaceChildren(); throw new Error('test input: the renderer failed');";
   variant('Card', 'default', 'broken', '</body>', `<script>${broken}</script></body>`);
@@ -146,8 +150,8 @@ describe.concurrent('the reflow check on the example', () => {
     expect((await reflowAt('Navigation', 'scroll-region-end')).reflow).toEqual([{ element: `${HEADER} > nav:nth-of-type(1) > ul:nth-of-type(1)`, by: near(460, 12), why: 'cut', text: 'CAPABILITIES' }]);
   });
 
-  it('fails a control without text, by its accessible name', async () => {
-    expect((await reflowAt('Navigation', 'logo-cut')).reflow).toEqual([{ element: `${HEADER} > a:nth-of-type(1)`, by: near(103), why: 'cut', text: 'izzy.agency home' }]);
+  it.each(['logo-cut', 'logo-cut-hidden', 'logo-cut-title', 'logo-cut-glyph'])('fails a control that draws no text to read, by its accessible name: %s', async (state) => {
+    expect((await reflowAt('Navigation', state)).reflow).toEqual([{ element: `${HEADER} > a:nth-of-type(1)`, by: near(103), why: 'cut', text: 'izzy.agency home' }]);
   });
 
   it.each([
@@ -285,6 +289,14 @@ describe.concurrent('contentAt', () => {
       ['a', 'p', 'Test input'], ['', 'b', 'x'], ['b', 'p', 'y'], ['', 'input:search', 'Find'], ['', 'label', 'Mail'], ['', 'input:text', 'Mail'],
       ['', 'button', 'Close'], ['', 'button', 'More'],
     ]);
+  });
+
+  it('names a control by a label that is not drawn, and judges one that draws its label by that label alone', async () => {
+    const button = (inner: string) => `<button style="display:block;margin-left:300px;width:90px;height:20px;padding:0;border:0;text-align:left">${inner}</button>`;
+    const hidden = '<span style="position:absolute;width:1px;height:1px;overflow:hidden">Menu</span>';
+    const c = await at(`<style>body{overflow-x:hidden}</style>${button('<svg width="9" height="9"><title>Close</title></svg>')}${button(hidden)}${button('x')}${button(`${hidden}x`)}`);
+    expect(c.cut.map((i) => [i.kind, i.name, i.by])).toEqual([['button', 'Close', 70], ['button', 'Menu', 70]]);
+    expect(c.whole.map((i) => [i.kind, i.name])).toEqual([['button', 'x'], ['button', 'x']]);
   });
 
   it('judges a form control by its box, whatever text it holds', async () => {
