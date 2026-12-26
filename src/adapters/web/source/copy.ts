@@ -219,7 +219,7 @@ export const catalogFindings = findingsOf;
  * in scope under a scoped run.
  */
 export async function copyUnits(ctx: AdapterContext<WebOptions>): Promise<CheckUnitResult[]> {
-  const scoped = ctx.scope.all ? null : new Set(ctx.scope.files);
+  const scoped = ctx.scope.all ? null : new Set([...ctx.scope.files, ...(ctx.rejected ?? [])]);
   const inScope = (file: string) => scoped === null || scoped.has(file);
   const units: CheckUnitResult[] = [];
   const catalogs = await catalogFiles(ctx);

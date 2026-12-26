@@ -197,7 +197,7 @@ export async function checkRun(opts: RunCheckOptions, extras: RunCheckExtras = {
   if (has('spec') || has('source') || has('rendered')) {
     cli = await cliCommand(root, config.packageDir);
     const prepared = prepareAdapters({
-      root, cli, config, registry, specs, tier, scope, adapters: deps.adapters ?? registeredAdapters, platforms: opts.platforms, host, run,
+      root, cli, config, registry, specs, tier, scope, rejected: opts.rejected, adapters: deps.adapters ?? registeredAdapters, platforms: opts.platforms, host, run,
       readOnly: noBuilds,
     });
     ready = prepared.ready;
@@ -208,9 +208,10 @@ export async function checkRun(opts: RunCheckOptions, extras: RunCheckExtras = {
     const pc = config.platforms[pa.platform];
     return [...(pc?.source ?? []), ...(pa.adapter.sourceReadsTranslations === true ? (pc?.translations ?? []) : [])];
   };
+  const editsSource = (pa: PreparedAdapter, files: readonly string[]) => files.some((f) => matchesAny(f, sourceGlobs(pa)));
   const runsStage = (pa: PreparedAdapter, stage: AdapterStage): boolean => {
     if (!has(stage)) return false;
-    if (stage === 'source' && tier === 'edit' && !scope.all) return scope.files.some((f) => matchesAny(f, sourceGlobs(pa)));
+    if (stage === 'source' && tier === 'edit' && !scope.all) return editsSource(pa, [...scope.files, ...(opts.rejected ?? [])]);
     return true;
   };
   const toRun: { pa: PreparedAdapter; stages: AdapterStage[] }[] = [];
@@ -281,7 +282,11 @@ export async function checkRun(opts: RunCheckOptions, extras: RunCheckExtras = {
 
   // 6. Source (the edit scope, or everything), on-host platforms that passed compat.
   for (const { pa, stages: st } of passed) {
-    if (st.includes('source')) results.push(...(await runStage(pa, 'source', tier === 'edit' ? scope : { all: true })));
+    if (!st.includes('source')) continue;
+    // selected only by a changed name no path can hold: the adapter says whether it would check that file, and nothing is
+    // an answer (issue #121)
+    const mayBeEmpty = tier === 'edit' && !scope.all && !editsSource(pa, scope.files);
+    results.push(...(await runStage(pa, 'source', tier === 'edit' ? scope : { all: true }, mayBeEmpty)));
   }
   // 7. Rendered, on the same platforms: the components the graph selects, with cached results reused (rendered.ts).
   // Without a graph nothing is selected or cached: everything renders. Only a resolved platform uses the cache, and
@@ -395,11 +400,11 @@ const notBuiltUnit = (p: Platform, cli: string): CheckUnitResult => ({
   detail: `the rendered checks build the project, which writes into it, and this run writes nothing there; run ${cli} check`,
 });
 
-async function runStage(pa: PreparedAdapter, stage: AdapterStage, scope: CheckScope): Promise<CheckUnitResult[]> {
+async function runStage(pa: PreparedAdapter, stage: AdapterStage, scope: CheckScope, mayBeEmpty = false): Promise<CheckUnitResult[]> {
   const p = pa.platform;
   try {
     const units = [...(await pa.adapter.run({ ...pa.ctx, scope }, stage))];
-    if (units.length > 0) return units;
+    if (units.length > 0 || mayBeEmpty) return units;
     return [{ unit: `${p}:${stage}:none`, scope: p, stage, outcome: 'not-run', findings: [], detail: 'adapter returned no results' }];
   } catch (err) {
     return [errorUnit(`${p}:${stage}`, p, stage, messageOf(err))];

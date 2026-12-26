@@ -12,7 +12,7 @@ import { ConfigError, FILE_FIELD, loadConfig } from '../../core/config.js';
 import { printedCli, printedTexts } from '../../lifecycle/package.js';
 import { isCI } from '../../core/env.js';
 import { isRepoPath } from '../../core/safe-fs.js';
-import type { CheckScope, RunCheckOptions } from '../../core/seams.js';
+import type { RunCheckOptions } from '../../core/seams.js';
 import type { Platform, Stage, Tier } from '../../core/types.js';
 import { exitCodeTwo, processIO, type CommandIO } from '../command-io.js';
 
@@ -92,15 +92,20 @@ function validate(opts: CheckCliOptions, env: NodeJS.ProcessEnv): Validated {
   return out;
 }
 
-// A changed path git lists that can't be stored in the report is skipped with one line, and the run goes on.
-async function scopeOf(opts: CheckCliOptions, io: CommandIO, root: string): Promise<CheckScope> {
-  const onSkip = (p: string) => io.err(`skipping ${escapeControls(JSON.stringify(p))}: not a repo-relative POSIX path\n`);
+// A changed path git lists that can't be stored in the report is skipped with one line, and the run goes on. It is kept in
+// `rejected`: a source stage that would check that file says so (issue #121).
+async function scopeOf(opts: CheckCliOptions, io: CommandIO, root: string): Promise<Pick<RunCheckOptions, 'scope' | 'rejected'>> {
+  const rejected: string[] = [];
+  const onSkip = (p: string) => {
+    rejected.push(p);
+    io.err(`skipping ${escapeControls(JSON.stringify(p))}: not a repo-relative POSIX path\n`);
+  };
   let files: string[];
   if (opts.files !== undefined) files = [...new Set(opts.files)];
   else if (opts.changed) files = await changedInWorkingTree(root, onSkip);
   else if (opts.base !== undefined) files = await changedSince(root, opts.base, onSkip);
-  else return { all: true };
-  return { all: false, files, components: [] };
+  else return { scope: { all: true } };
+  return { scope: { all: false, files, components: [] }, ...(rejected.length > 0 ? { rejected } : {}) };
 }
 
 // One line, whatever the message holds, with every terminal control in it escaped: error messages carry repo text
@@ -134,8 +139,7 @@ export async function checkCommand(opts: CheckCliOptions, io: CommandIO, extras:
       io.out(line(`baseline: accepted ${shortId(entry.id)} ${entry.identity.rule}${note === undefined ? '' : `; ${note}`}`));
       return 0;
     }
-    const scope = await scopeOf(opts, io, root);
-    const runOpts: RunCheckOptions = { root, tier, scope };
+    const runOpts: RunCheckOptions = { root, tier, ...(await scopeOf(opts, io, root)) };
     if (stages !== undefined) runOpts.stages = stages;
     if (platforms !== undefined) runOpts.platforms = platforms;
     // io.env everywhere: runCheck's CI detection reads the same environment as --changed's.

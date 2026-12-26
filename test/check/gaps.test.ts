@@ -65,4 +65,7 @@ it('gapsInScope: every gap for the whole scope; for files, only a gap one of the
   // a file the walk would not take is none of its scope
   expect(gapsInScope(gaps, files('src/locked/notes.md'), (f) => f.endsWith('.css'))).toEqual([]);
   expect(gapsInScope(gaps, { all: true }, () => false)).toEqual(gaps);
+  // a changed path the scope can't hold is judged as any other (review 2 of #255, finding 1)
+  expect(gapsInScope(gaps, files(), all, ['src/b\u0001.css', 'src/locked/c\u0001.css'])).toEqual([gaps[0], gaps[2]]);
+  expect(gapsInScope(gaps, files(), (f) => !f.includes('b\u0001'), ['src/b\u0001.css'])).toEqual([]);
 });

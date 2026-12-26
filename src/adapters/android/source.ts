@@ -169,7 +169,7 @@ async function sourceFiles(ctx: AdapterContext<AndroidOptions>): Promise<{ files
   const { files: whole, gaps } = await walkRepo(ctx.root, globs, notChecked(ctx), { keep });
   if (ctx.scope.all) return { files: whole, gaps };
   const scoped = new Set(ctx.scope.files);
-  return { files: whole.filter((f) => scoped.has(f)), gaps: gapsInScope(gaps, ctx.scope, (f) => takesFile(f, globs, notChecked(ctx), keep)) };
+  return { files: whole.filter((f) => scoped.has(f)), gaps: gapsInScope(gaps, ctx.scope, (f) => takesFile(f, globs, notChecked(ctx), keep), ctx.rejected) };
 }
 
 type Java = { bin: string; home: string } | { problem: string };

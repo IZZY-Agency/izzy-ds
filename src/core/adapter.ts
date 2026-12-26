@@ -14,6 +14,8 @@ export interface AdapterContext<O> {
   specs: Spec[];
   tier: Tier;
   scope: CheckScope;
+  // RunCheckOptions.rejected: changed paths `scope` can't hold. A scoped source stage answers for them as for its files
+  rejected?: readonly string[];
   // the check run this context belongs to (checkRun's own object): what one run verifies once is keyed on it, and a
   // context without it shares nothing (review codex-1 F01)
   run?: object;

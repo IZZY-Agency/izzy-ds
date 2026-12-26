@@ -106,7 +106,7 @@ export async function runSource(ctx: AdapterContext<WebOptions>): Promise<CheckU
   // miss (an entry outside them, a `#` import) join the run (re-review 1)
   const tw = await prepareTailwind(ctx, { project, whole: scoped.whole, texts, parses, entry: scoped.tailwindEntry });
   const { whole, scope: sourceScope } = await withResolvedStylesheets(ctx, { project, whole: scoped.whole, scope: scoped.scope, texts, parses }, tw.added);
-  const files = narrow(whole, ctx.scope);
+  const files = narrow(whole, ctx);
   const scope = tw.build === undefined ? sourceScope : { ...sourceScope, ...mergedFacts(tw.build, sourceScope) };
   const stylelint = await stylelintUnits(ctx, project, files, whole, scope, tailwind, texts);
   // the run's feeds with the compiled entries' facts merged in, so a template definition one compiled alias away is judged

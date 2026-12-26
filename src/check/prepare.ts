@@ -50,6 +50,7 @@ export function prepareAdapters(input: {
   specs: Spec[];
   tier: Tier;
   scope: CheckScope;
+  rejected?: readonly string[]; // changed paths the scope can't hold (AdapterContext.rejected)
   adapters: readonly Adapter[];
   platforms?: readonly Platform[];
   host?: NodeJS.Platform;
@@ -95,6 +96,7 @@ export function prepareAdapters(input: {
         specs: input.specs,
         tier: input.tier,
         scope: input.scope,
+        ...(input.rejected !== undefined ? { rejected: input.rejected } : {}),
         ...(input.run !== undefined ? { run: input.run } : {}),
         ...(input.readOnly === true ? { readOnly: true } : {}),
       },

@@ -55,7 +55,7 @@ const isGenerated = (generated: GeneratedFiles, file: string) => generated.files
  * the kit's own web CSS), intersected with `scope.files` when the scope isn't the whole set.
  */
 export async function sourceFiles(ctx: AdapterContext<WebOptions>): Promise<SourceFiles> {
-  return narrow(await wholeSourceFiles(ctx), ctx.scope);
+  return narrow(await wholeSourceFiles(ctx), ctx);
 }
 
 /** The whole source set, whatever the context's scope: one walk of the source globs. */
@@ -69,12 +69,12 @@ export async function wholeSourceFiles(ctx: AdapterContext<WebOptions>): Promise
   return { ...kindsOf(files), gaps, takes: (file) => takesFile(file, globs, generated.globs, keep) };
 }
 
-/** A source set intersected with `scope.files` (unchanged for the whole scope), with the gaps those files lie in. */
-export function narrow({ takes, ...files }: WholeSource, scope: AdapterContext<WebOptions>['scope']): SourceFiles {
+/** A source set intersected with `scope.files` (unchanged for the whole scope), with the gaps those files, or the run's rejected paths, lie in. */
+export function narrow({ takes, ...files }: WholeSource, { scope, rejected }: Pick<AdapterContext<WebOptions>, 'scope' | 'rejected'>): SourceFiles {
   if (scope.all) return files;
   const scoped = new Set(scope.files);
   const keep = (file: string) => scoped.has(file);
-  return { css: files.css.filter(keep), markup: files.markup.filter(keep), scripts: files.scripts.filter(keep), unsupported: files.unsupported.filter(keep), gaps: gapsInScope(files.gaps, scope, takes) };
+  return { css: files.css.filter(keep), markup: files.markup.filter(keep), scripts: files.scripts.filter(keep), unsupported: files.unsupported.filter(keep), gaps: gapsInScope(files.gaps, scope, takes, rejected) };
 }
 
 /**

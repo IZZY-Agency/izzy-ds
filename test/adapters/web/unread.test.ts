@@ -3,14 +3,17 @@
 // token documents are the test/fixtures/tokens/basic test inputs (prefix fx); the web files below are test inputs too.
 import { chmodSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { runBuild } from '../../../src/build/run-build.js';
 import type { CheckReport } from '../../../src/check/report.js';
 import { runCheck } from '../../../src/check/run.js';
+import { checkCommand } from '../../../src/cli/commands/check.js';
 import { loadConfig } from '../../../src/core/config.js';
 import { packageRoot } from '../../../src/core/package-root.js';
 import type { RunCheckOptions } from '../../../src/core/seams.js';
 import { copyFixture } from '../../helpers/tokens-fixture.js';
+import { initRepo, isolateGit } from '../../support/git.js';
+import { fakeIO } from '../../support/repo.js';
 
 const modesHold = process.platform !== 'win32' && process.getuid?.() !== 0; // chmod 000 keeps a non-root user out
 let root: string;
@@ -196,3 +199,40 @@ describe.skipIf(process.platform === 'win32')('a source name no repo path can ho
     }
   }, 120_000);
 });
+
+// Review 2 of #255, finding 1: git lists a changed file whose name the scope can't hold, so the scope leaves it out. The
+// last test of the file: it makes the project a git repository.
+it.skipIf(process.platform === 'win32')('check --tier edit --changed: a changed file whose name no path can hold is an error where the source stage would check it, and nothing where it would not', async () => {
+  isolateGit();
+  try {
+    configure({ source: ['src/**'], generated: ['src/gen/**'] });
+    write('src/gone\\too.css', '.gone {}\n');
+    initRepo(root);
+    const run = async (...files: string[]) => {
+      for (const f of files) write(f, '/* Test input */\n.b {\n  color: #ff0000;\n}\n');
+      try {
+        const io = fakeIO(root, { CI: 'false' });
+        const code = await checkCommand({ tier: 'edit', changed: true, stage: ['source'], platform: ['web'], json: true }, io, { readOnly: true });
+        const report = JSON.parse(io.stdout.join('')) as CheckReport;
+        expect(io.stderr).toEqual(files.map((f) => `skipping ${JSON.stringify(f)}: not a repo-relative POSIX path\n`));
+        expect(report.scope).toEqual({ all: false, files: [], components: [] });
+        return { code, bad: report.results.filter((r) => r.outcome !== 'pass').map((r) => [r.unit, r.outcome]) };
+      } finally {
+        for (const f of files) rmSync(path.join(root, f));
+      }
+    };
+    const error = (name: string) => [`web:source:unread:${JSON.stringify(name)}`, 'error'];
+    expect(await run('src/we\\ird.css')).toEqual({ code: 2, bad: [error('src/we\\ird.css')] });
+    // a file under the source globs that no check of the stage reads, one the config excludes, one outside the globs
+    for (const f of ['src/no\\tes.md', 'src/gen/we\\ird.css', 'docs/we\\ird.css']) expect(await run(f), f).toEqual({ code: 0, bad: [] });
+    // each file for itself: the one that counts is named, the other is not
+    expect(await run('src/no\\tes.md', 'src/we\\ird.css')).toEqual({ code: 2, bad: [error('src/we\\ird.css')] });
+    // one that is gone leaves nothing to check
+    rmSync(path.join(root, 'src/gone\\too.css'));
+    const io = fakeIO(root, { CI: 'false' });
+    expect(await checkCommand({ tier: 'edit', changed: true, platform: ['web'] }, io, { readOnly: true }), io.stdout.join('')).toBe(0);
+    expect(io.stderr.join('')).toBe('skipping "src/gone\\\\too.css": not a repo-relative POSIX path\n');
+  } finally {
+    vi.unstubAllEnvs();
+  }
+}, 120_000);

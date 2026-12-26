@@ -1159,6 +1159,21 @@ describe('runAndroidSource: copy tells in string resources', () => {
     }
   });
 
+  // review 2 of #255, finding 1: the scope can't hold these names, so the run hands them over beside it (AdapterContext.rejected)
+  it.skipIf(process.platform === 'win32')('at edit, a changed file whose name no path can hold is an error where the source or the copy rules would read it', async () => {
+    strings();
+    const names = { kt: 'app/src/main/kotlin/demo/o\\dd.kt', md: 'app/src/main/kotlin/demo/o\\dd.md', xml: `${RES}/values-fr/strings_o\\dd.xml`, pseudo: `${RES}/values-en-rXA/strings_o\\dd.xml` };
+    for (const f of Object.values(names)) write(f, KT);
+    roles();
+    const cfg = copyCfg();
+    const edit = async (...rejected: string[]) =>
+      (await runAndroidSource({ ...ctx({ cfg, tier: 'edit', scope: { all: false, files: [], components: [] } }), rejected }, deps(fake().run))).map((u) => [u.unit, u.outcome]);
+    expect(await edit()).toEqual([]);
+    expect(await edit(names.kt)).toEqual([[`android:source:unread:${JSON.stringify(names.kt)}`, 'error']]);
+    expect(await edit(names.xml)).toEqual([[`android:source:copy:unread:${JSON.stringify(names.xml)}`, 'error']]);
+    expect(await edit(names.md, names.pseudo)).toEqual([]);
+  });
+
   // review 1 of #255, finding 7: nothing in a pseudo-locale folder is read, so nothing in it can be missed
   it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('a pseudo-locale folder gives no gap, for a name in it or when it cannot be listed', async () => {
     strings();

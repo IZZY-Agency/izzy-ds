@@ -51,10 +51,11 @@ export const gapUnits = (gaps: readonly RepoGap[], { prefix, scope, stage, globs
 
 /**
  * The gaps a scoped run answers for: those a file of the scope lies in (or is), of the files `takes` says the walk takes
- * (takesFile). The whole scope answers for every gap.
+ * (takesFile). `rejected` are the run's changed paths the scope can't hold (AdapterContext.rejected), judged the same way.
+ * The whole scope answers for every gap.
  */
-export function gapsInScope(gaps: readonly RepoGap[], scope: CheckScope, takes: (file: string) => boolean): RepoGap[] {
+export function gapsInScope(gaps: readonly RepoGap[], scope: CheckScope, takes: (file: string) => boolean, rejected: readonly string[] = []): RepoGap[] {
   if (scope.all) return [...gaps];
-  const files = scope.files.filter(takes);
+  const files = [...scope.files, ...rejected].filter(takes);
   return gaps.filter((g) => g.path === '.' ? files.length > 0 : files.some((f) => f === g.path || f.startsWith(`${g.path}/`)));
 }

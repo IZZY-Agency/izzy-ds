@@ -10,8 +10,9 @@
 import { XMLValidator } from 'fast-xml-parser';
 import path from 'node:path';
 import { COPY_RULE, copyTellMessage, copyTells } from '../../check/copy-tells.js';
+import { gapsInScope } from '../../check/gaps.js';
 import type { AdapterContext } from '../../core/adapter.js';
-import { walkRepo, type RepoGap } from '../../core/glob.js';
+import { takesFile, walkRepo, type RepoGap } from '../../core/glob.js';
 import { isRepoPath, readTextSafe } from '../../core/safe-fs.js';
 import type { CheckUnitResult, Finding } from '../../core/types.js';
 import { lineAt, lineStartsOf } from './kotlin-text.js';
@@ -114,12 +115,14 @@ const isPseudo = (dir: string) => PSEUDO.has(localeOf(dir) ?? '');
 export async function copyUnits(ctx: AdapterContext<AndroidOptions>): Promise<{ units: CheckUnitResult[]; gaps: RepoGap[] }> {
   const globs = ctx.config.platforms.android?.translations ?? [];
   if (globs.length === 0) return { units: [], gaps: [] };
-  // a scoped run walks nothing: a file of its scope that can't be read is that file's own error below
   const keep = (f: string) => !isPseudo(path.posix.dirname(f));
-  const { files, gaps } = ctx.scope.all ? await walkRepo(ctx.root, globs, [], { keep, rejectsIn: isPseudo }) : {
-    files: ctx.scope.files.filter((f) => isRepoPath(f) && keep(f) && globs.some((g) => path.posix.matchesGlob(f, g))),
-    gaps: [],
-  };
+  const takes = (f: string) => takesFile(f, globs, [], keep);
+  // a scoped run walks only for a changed name no path can hold: a file of its scope that can't be read is that file's own
+  // error below
+  const odd = ctx.scope.all ? [] : (ctx.rejected ?? []).filter(takes);
+  const { files: found, gaps: met } = ctx.scope.all || odd.length > 0 ? await walkRepo(ctx.root, globs, [], { keep, rejectsIn: isPseudo }) : { files: [], gaps: [] };
+  const files = ctx.scope.all ? found : ctx.scope.files.filter((f) => isRepoPath(f) && takes(f));
+  const gaps = ctx.scope.all ? met : gapsInScope(met, { all: false, files: odd, components: [] }, takes);
   const configured = [ctx.config.sourceLocale, ...ctx.config.locales];
   const units: CheckUnitResult[] = [];
   for (const file of files) {
