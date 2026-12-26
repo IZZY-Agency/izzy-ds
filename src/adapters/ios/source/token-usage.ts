@@ -33,7 +33,7 @@ export async function iosTokenUsage(ctx: AdapterContext<IosOptions>, files: stri
   const set = new Set(all);
   // a usage list judges nothing: the source stage names each folder, and the caller learns which of its files lie in one
   for (const f of new Set(files)) {
-    if (!set.has(f) && gapsInScope(ctx.root, gaps, { all: false, files: [f], components: [] }, takes).length > 0) onUnread?.(f);
+    if (gapsInScope(ctx.root, gaps, { all: false, files: [f], components: [] }, takes).length > 0) onUnread?.(f);
   }
   const inScope = [...new Set(files)].filter((f) => set.has(f)).sort();
   if (inScope.length === 0) return {};
