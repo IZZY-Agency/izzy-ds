@@ -217,6 +217,20 @@ describe('per-platform token allowlist', () => {
     expect(unitOf(units, 'android:spec:Button').findings.map((f) => f.rule)).toEqual(['android/spec-token-stale']);
   });
 
+  it.skipIf(!asUser)("a folder that only another platform's walk could not list says nothing of this one's", async () => {
+    const file = 'shared/Locked/Button.swift';
+    const platform = { ...IOS, components: [], galleries: [] };
+    const { units } = await run({
+      files: [file],
+      specs: [testSpec({ name: 'Button', platforms: ['ios'], tokens: { ios: ['radius.control'] }, implementations: { ios: file } })],
+      adapters: [stubAdapter('ios', { dependencies: null, tokenUsage: {} }), stubAdapter('android', { dependencies: null })],
+      config: testConfig({ platforms: { ios: platform, android: { ...platform, source: ['shared/**/*.kt'] } }, outputs: ['ios', 'android'] }),
+      selection: { platforms: ['ios', 'android'], host: 'darwin' },
+      unlisted: ['shared/Locked'],
+    });
+    expect(unitOf(units, 'ios:spec:Button').findings.map((f) => f.rule)).toEqual(['ios/spec-token-stale']);
+  });
+
   it('a file with no usage and no folder that could not be listed: its tokens are stale', async () => {
     const { units } = await run({ specs: [button(['space.inline.md'])], adapters: [web({ tokenUsage: {} })] });
     expect(unitOf(units, 'web:spec:Button').findings.map((f) => f.rule)).toEqual(['web/spec-token-stale']);

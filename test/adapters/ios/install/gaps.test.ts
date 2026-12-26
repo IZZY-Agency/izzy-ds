@@ -85,7 +85,7 @@ describe.skipIf(!asUser)("the next lines: the search for the project and the cou
 
   it('is a next line; with nothing to set in the config the step carries the lines alone, and none when nothing is missed', async () => {
     const full = await withLocked(['.'], [], async (root) => configStep(await iosInstallSteps(ictx(root), d()))[0]!.patch);
-    const ios = platform({ ...(full as Partial<PlatformConfig>), source: ['App*/**/*.swift', 'FixtureApp/**/*.swift'], translations: ['Strings/**/*.xcstrings'] });
+    const ios = platform({ ...(full as Partial<PlatformConfig>), source: ['App*/**/*.swift', 'FixtureApp/**/*.swift'], translations: ['Strings/**/*.xcstrings', 'AppCode/**/*.xcstrings'] }); // both walks reach AppCode
     const run = (locked: string[]) => withLocked(['.'], locked, async (root) => configStep(await iosInstallSteps(ictx(root, ios), d())));
     expect(await run([])).toEqual([]);
     expect(await run(['AppPods/Pods', LOCKED])).toEqual([]);

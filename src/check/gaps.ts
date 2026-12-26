@@ -78,7 +78,8 @@ const nfc = (p: string) => p.normalize('NFC');
 
 /**
  * Whether `named`, another spelling of the gap's path, is the gap's own entry to the file system: macOS finds a name by
- * either Unicode form, and most Linux ones keep the two apart, as two entries. Where it can't be told, it is.
+ * either Unicode form, and most Linux ones keep the two apart, as two entries. Where neither can be looked at any more it
+ * can't be told, and the gap counts.
  */
 function sameEntry(root: string, gap: RepoGap, named: string): boolean {
   const entry = (rel: string): string => {
@@ -86,11 +87,10 @@ function sameEntry(root: string, gap: RepoGap, named: string): boolean {
       const { dev, ino } = lstatSync(path.join(root, ...rel.split('/')), { bigint: true });
       return `${dev}:${ino}`;
     } catch (err) {
-      return (err as NodeJS.ErrnoException).code === 'ENOENT' ? 'none' : 'unknown';
+      return String((err as NodeJS.ErrnoException).code);
     }
   };
-  const [own, other] = [entry(gap.path), entry(named)];
-  return own === other || own === 'none' || own === 'unknown' || other === 'unknown';
+  return entry(gap.path) === entry(named);
 }
 
 /**
