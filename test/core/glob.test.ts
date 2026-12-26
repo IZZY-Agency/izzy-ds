@@ -1,4 +1,5 @@
 // File names and contents in this suite are test inputs. /etc/hosts is read only by name, never opened.
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
@@ -396,6 +397,19 @@ describe('walkRepo: gaps', () => {
     expect(await at({ 'src/x': 0o644 }, ['src/*.ts', 'src/x/*.ts'])).toEqual([]); // no glob reaches a folder inside it
     expect(gapProblem(noEntry('src/x'))).toBe("src/x can't be entered (EACCES)");
     expect(gapProblem(noEntry('.'))).toBe("the project's root folder can't be entered (EACCES)");
+  });
+
+  // review 1 of #260: an access list can keep the walk from a folder's listing and from its own data, with the one around it open
+  it.skipIf(process.platform !== 'darwin' || !asUser)('names the folder itself when its own access list refuses even a look at it', async () => {
+    files(['src/a.ts', 'src/private/b.ts']);
+    const dir = path.join(root, 'src/private');
+    execFileSync('/bin/chmod', ['+a', 'everyone deny list,search,readattr', dir]);
+    try {
+      expect(() => fs.lstatSync(dir)).toThrow(/EACCES/);
+      expect((await walkRepo(root, ['src/**/*.ts'])).gaps).toEqual([{ path: 'src/private', kind: 'folder', why: 'unreadable', code: 'EACCES' }]);
+    } finally {
+      execFileSync('/bin/chmod', ['-N', dir]);
+    }
   });
 
   it('walkRepoWhole: the files when there is no gap', async () => {

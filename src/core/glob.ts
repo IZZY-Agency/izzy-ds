@@ -93,12 +93,14 @@ export interface WalkOptions {
 const isFinderIcon = async (root: string, rel: string): Promise<boolean> =>
   path.posix.basename(rel) === 'Icon\r' && (await fsp.lstat(path.join(root, ...rel.split('/'))).then((s) => s.isFile() && s.size === 0, () => false));
 
-// The folder around `rel` ('' for the root) when its own mode keeps the walk out of `rel`, or null. The walk listed that
-// folder, so it could enter every folder above it.
+// The folder around `rel` ('' for the root) when that one can't be entered, or null. The walk listed it, so it could enter
+// every folder above it. It is asked for itself (`<folder>/.`), never judged by a look at `rel`, which the access list of
+// `rel` can refuse too.
 async function closedAround(root: string, rel: string): Promise<string | null> {
   if (rel === '') return null;
-  const code = await fsp.lstat(path.join(root, ...rel.split('/'))).then(() => null, codeOf);
-  return code === 'EACCES' || code === 'EPERM' ? rel.split('/').slice(0, -1).join('/') : null;
+  const around = rel.split('/').slice(0, -1).join('/');
+  const code = await fsp.lstat(`${path.join(root, ...around.split('/'))}${path.sep}.`).then(() => null, codeOf);
+  return code === 'EACCES' || code === 'EPERM' ? around : null;
 }
 
 const quoted = (p: string) => JSON.stringify(p).replaceAll('\u007f', '\\u007f');
