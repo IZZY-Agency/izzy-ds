@@ -1,10 +1,11 @@
 // Test-only: real processes that keep a runner's output open (held-output-child.mjs), and the runner's limit in the test's
 // hand, so that a slow start of a process never uses up the time a test is about.
+import type { ChildProcess } from 'node:child_process';
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { expect, onTestFinished, vi } from 'vitest';
 import { limit } from './limits.js';
-import { gone } from './processes.js';
+import { commandLine, gone } from './processes.js';
 import { tempDir } from './temp.js';
 
 export const HELD_OUTPUT_CHILD = path.join(import.meta.dirname, 'held-output-child.mjs');
@@ -16,6 +17,8 @@ const until = async (ok: () => boolean, ms: number): Promise<boolean> => {
   for (const end = performance.now() + ms; performance.now() < end && !ok(); ) await new Promise((r) => setTimeout(r, 25));
   return ok();
 };
+/** How long a process has to end by itself once the lifeline has gone (it looks every 100 ms), before it is killed. */
+const LIFELINE_MS = limit(2_000);
 export const allGone = (pids: number[]): Promise<boolean> => until(() => pids.every(gone), STUCK_MS);
 
 export interface Holders {
@@ -32,9 +35,11 @@ export interface HeldOutput {
 
 /**
  * A folder for such processes. Their end is registered here, before any of them is started: without the lifeline each ends
- * by itself, known or not; those known are killed too, and seen gone before the folder is removed.
+ * by itself, known or not. `children` (startedChildren, read at the end) are this process's own: one that runs is killed
+ * through its handle. The helper is known by its id only, which may be another process's once it has gone: it is killed
+ * only when that id still runs a command line with this folder in it. Both are seen gone before the folder is removed.
  */
-export function heldOutput(): HeldOutput {
+export function heldOutput(children: readonly ChildProcess[]): HeldOutput {
   const folder = tempDir('izzy-ds-held-');
   const lifeline = path.join(folder, 'lifeline');
   const file = path.join(folder, 'ready.json');
@@ -49,15 +54,18 @@ export function heldOutput(): HeldOutput {
     expect(existsSync(folder), 'the folder was removed before its processes were ended').toBe(true);
     look();
     rmSync(lifeline, { force: true });
-    const pids = known === null ? [] : [known.leader, known.helper];
-    for (const pid of pids) {
-      try {
-        process.kill(pid, 'SIGKILL');
-      } catch {
-        // gone
-      }
+    const running = () => children.filter((c) => c.pid !== undefined && c.exitCode === null && c.signalCode === null);
+    for (const child of running()) child.kill('SIGKILL');
+    expect(await until(() => running().length === 0, STUCK_MS), 'a child of this test is still running').toBe(true);
+    if (known === null || await until(() => gone(known!.helper), LIFELINE_MS)) return;
+    const { helper } = known;
+    if (!commandLine(helper).includes(folder)) return; // its id is another process's now
+    try {
+      process.kill(helper, 'SIGKILL');
+    } catch {
+      // gone
     }
-    expect(await allGone(pids), 'a process of this test is still running').toBe(true);
+    expect(await allGone([helper]), 'a helper of this test is still running').toBe(true);
   }, STUCK_TEST_MS);
   return {
     folder,

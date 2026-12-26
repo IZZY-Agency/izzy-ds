@@ -7,17 +7,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { SETTLE_MARGIN_MS, spawnRunner } from '../../src/adapters/web/rendered/spawn-runner.js';
 import { allGone, heldOutput, limitInHand, settled, STUCK_TEST_MS } from '../helpers/held-output.js';
 import { gone } from '../helpers/processes.js';
+import { startedChildren as children } from '../helpers/started-children.js';
 
-// each child the runner starts, so that a test can deny its kill and see what the runner left on it
-const children = vi.hoisted(() => [] as ChildProcess[]);
-vi.mock('node:child_process', async (original) => {
-  const real = await original<typeof import('node:child_process')>();
-  return { ...real, spawn: ((...args: Parameters<typeof real.spawn>) => {
-    const child = real.spawn(...args);
-    children.push(child);
-    return child;
-  }) as typeof real.spawn };
-});
+// each child the runner starts, so that a test can deny its kill and see what the runner left on it, and the teardown end it
+vi.mock('node:child_process', async (real) => (await import('../helpers/started-children.js')).recording(await real()));
 beforeEach(() => {
   children.length = 0;
 });
@@ -29,7 +22,7 @@ describe('spawnRunner at its limit (issue #107)', () => {
   // POSIX: the helper leads a group of its own, so the group's end does not reach it. Windows: its parent has gone, so the
   // tree's end does not find it. Either way it lives on with the pipes, and only the bounded wait can settle the run.
   it('once the child has exited the pipes get a bounded wait: its own exit code, no timeout, and that the output was held', async () => {
-    const held = heldOutput();
+    const held = heldOutput(children);
     const limit = limitInHand();
     const run = start(held.leader({ ownGroup: true, exits: 3 }), limit.ms); // the limit is never reached
     const { helper } = await held.ready();
@@ -38,14 +31,14 @@ describe('spawnRunner at its limit (issue #107)', () => {
   }, STUCK_TEST_MS);
 
   it('so does a run without a limit, as Playwright\'s', async () => {
-    const held = heldOutput();
+    const held = heldOutput(children);
     const run = start(held.leader({ ownGroup: true, exits: 0 }));
     await held.ready();
     expect(await settled(run)).toMatchObject({ code: 0, timedOut: false, outputHeld: true });
   }, STUCK_TEST_MS);
 
   it.skipIf(process.platform === 'win32')('a timeout whose helper left the group says that the output was held', async () => {
-    const held = heldOutput();
+    const held = heldOutput(children);
     const limit = limitInHand();
     const run = start(held.leader({ ownGroup: true }), limit.ms);
     const { leader, helper } = await held.ready();
@@ -56,7 +49,7 @@ describe('spawnRunner at its limit (issue #107)', () => {
 
   // Windows: taskkill /T ends the child and its helper together. POSIX: the signal to the group does.
   it('ends the child and the helper in its tree', async () => {
-    const held = heldOutput();
+    const held = heldOutput(children);
     const limit = limitInHand();
     const run = start(held.leader({ ownGroup: false }), limit.ms);
     const { leader, helper } = await held.ready();
@@ -71,7 +64,7 @@ describe('spawnRunner at its limit (issue #107)', () => {
   }, STUCK_TEST_MS);
 
   it.skipIf(process.platform === 'win32')('ends a child that ignores SIGTERM, once the grace period is over', async () => {
-    const held = heldOutput();
+    const held = heldOutput(children);
     const limit = limitInHand();
     const run = start(held.leader({ ownGroup: true, deaf: true }), limit.ms);
     const { leader } = await held.ready();
@@ -108,7 +101,7 @@ describe('spawnRunner: an error of a child that runs (review 1 of #279, ruling 2
   const NOTHING = { open: 0, data: 0, close: 0, error: 1 }; // the guard keeps its one listener for errors
 
   it('goes through the bounded end, and is kept for the caller', async () => {
-    const held = heldOutput();
+    const held = heldOutput(children);
     const run = start(held.leader({ ownGroup: false, exitsWellOnTerm: true })); // a run that was ended has no code of its own
     const { leader, helper } = await held.ready();
     children[0]!.emit('error', new Error('test input: the child had an error'));
@@ -118,7 +111,7 @@ describe('spawnRunner: an error of a child that runs (review 1 of #279, ruling 2
   }, STUCK_TEST_MS);
 
   it.skipIf(process.platform === 'win32')('a kill that is denied does not settle a timeout before its bounded end, nor leave its streams', async () => {
-    const held = heldOutput();
+    const held = heldOutput(children);
     const limit = limitInHand();
     const run = start(held.leader({ ownGroup: false }), limit.ms);
     await held.ready();
@@ -130,7 +123,7 @@ describe('spawnRunner: an error of a child that runs (review 1 of #279, ruling 2
       if (pid === -child.pid!) throw denied;
       return real(pid, signal);
     });
-    child.kill = () => child.emit('error', denied);
+    const own = vi.spyOn(child, 'kill').mockImplementation(() => child.emit('error', denied));
     try {
       const at = performance.now();
       limit.reach();
@@ -141,6 +134,7 @@ describe('spawnRunner: an error of a child that runs (review 1 of #279, ruling 2
       expect((child as unknown as { _handle: { hasRef: () => boolean } })._handle.hasRef()).toBe(false);
     } finally {
       kill.mockRestore();
+      own.mockRestore();
     }
   }, STUCK_TEST_MS);
 

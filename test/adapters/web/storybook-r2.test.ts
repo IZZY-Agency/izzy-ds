@@ -19,7 +19,10 @@ import type { RenderConfig } from '../../../src/core/types.js';
 import { renderedUnitId } from '../../../src/check/units.js';
 import type { ThemesManifest } from '../../../src/adapters/web/tokens/output.js';
 import { HELD_OUTPUT_CHILD, heldOutput, limitInHand, settled, STUCK_TEST_MS, type HeldOutput } from '../../helpers/held-output.js';
+import { startedChildren } from '../../helpers/started-children.js';
 import { tempDir } from '../../helpers/temp.js';
+
+vi.mock('node:child_process', async (real) => (await import('../../helpers/started-children.js')).recording(await real()));
 
 const LIGHT: RenderConfig = { brand: 'fx', appearance: 'light', direction: 'ltr', textSize: 'default', locale: 'en' };
 const DARK: RenderConfig = { ...LIGHT, appearance: 'dark' };
@@ -301,20 +304,20 @@ describe('runStorybookA11y with a fake vitest', () => {
   const holderIn = (held: HeldOutput) => ({ module: pathToFileURL(HELD_OUTPUT_CHILD).href, folder: held.folder });
 
   it('a run that ended well is read though a helper keeps its output open (review 1 of #279, ruling 5)', async () => {
-    const held = heldOutput();
+    const held = heldOutput(startedChildren);
     const r = await settled(runStorybookA11y(project({ exit: 0, report: passedReport, holder: holderIn(held) }), [LIGHT], entries));
     expect(r.get(idOf(LIGHT))).toEqual({ findings: [] });
   }, STUCK_TEST_MS);
 
   it('a run that ended badly says so, and that a process it started may still be running (ruling 1)', async () => {
-    const r = await settled(runStorybookA11y(project({ exit: 3, holder: holderIn(heldOutput()) }), [LIGHT], entries));
+    const r = await settled(runStorybookA11y(project({ exit: 3, holder: holderIn(heldOutput(startedChildren)) }), [LIGHT], entries));
     expect(r.get(idOf(LIGHT))).toMatchObject({ error: expect.stringMatching(/ exited with 3; a process it started may still be running \(the run's output was still open after the run had ended\): look for one that/) });
     const quiet = await runStorybookA11y(project({ exit: 3 }), [LIGHT], entries);
     expect(quiet.get(idOf(LIGHT))).toMatchObject({ error: expect.stringMatching(/ exited with 3$/) });
   }, STUCK_TEST_MS);
 
   it('never reads the report a writer of an earlier pass writes late, and leaves no folder of a pass behind (ruling 3)', async () => {
-    const holder = holderIn(heldOutput());
+    const holder = holderIn(heldOutput(startedChildren));
     const ctx = project({ exit: 0, report: passedReport, holder, late: 'starts' });
     expect((await settled(runStorybookA11y(ctx, [LIGHT], entries))).get(idOf(LIGHT))).toEqual({ findings: [] });
     project({ exit: 0, holder, late: 'writes' }, ctx.root); // this pass's Vitest writes no report of its own
@@ -324,7 +327,7 @@ describe('runStorybookA11y with a fake vitest', () => {
   }, STUCK_TEST_MS);
 
   it('a helper that keeps the output open does not keep the pass waiting past its limit (issue #107)', async () => {
-    const held = heldOutput();
+    const held = heldOutput(startedChildren);
     const limit = limitInHand();
     const pass = runStorybookA11y(project({ exit: 0, sleepMs: 60_000, holder: holderIn(held) }), [LIGHT], entries, { limits: { runMs: limit.ms, passMs: 2 * limit.ms } });
     await held.ready();

@@ -3,6 +3,7 @@
 //   node held-output-child.mjs leader <folder> <how, as JSON>
 //   node held-output-child.mjs helper <folder>
 //   node held-output-child.mjs late-writer <folder> <file> <text>
+//   node held-output-child.mjs stubborn <folder>   the exception: it does not look at the lifeline, and ends after a minute
 import { spawn } from 'node:child_process';
 import { existsSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
@@ -48,6 +49,7 @@ if (process.argv[1] === SELF) {
   const [role, folder, json] = process.argv.slice(2);
   if (role === 'helper') stay(folder);
   else if (role === 'late-writer') lateWriter(...process.argv.slice(3));
+  else if (role === 'stubborn') setTimeout(() => {}, 60_000);
   else {
     const how = JSON.parse(json);
     if (how.deaf) process.on('SIGTERM', () => {});
