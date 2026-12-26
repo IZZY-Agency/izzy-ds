@@ -7,8 +7,6 @@ on:
   schedule:
     - cron: '41 0 * * *'
   workflow_dispatch:
-  push: # TEMPORARY, for the proof on this branch
-    branches: [ci/nightly-kill-sweep]
 
 permissions:
   contents: read
@@ -23,6 +21,9 @@ jobs:
       matrix:
         file:
           - test/lifecycle/journal-changed.test.ts
+          - test/lifecycle/kill-sweep.test.ts
+          - test/lifecycle/manifest-changed.test.ts
+          - test/lifecycle/record-digest.test.ts
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -84,4 +85,7 @@ jobs:
           # every file the jobs above test: one that hands on no result is reported as well
           FILES: |
             test/lifecycle/journal-changed.test.ts
+            test/lifecycle/kill-sweep.test.ts
+            test/lifecycle/manifest-changed.test.ts
+            test/lifecycle/record-digest.test.ts
         run: node scripts/nightly-issues.mjs nightly
