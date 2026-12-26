@@ -1037,6 +1037,8 @@ describe('runIosRendered', () => {
 
   // the states declared in what the walk did not give can't be known, so an answer about the gallery is an error that says so
   const incomplete = (what: string) => `the gallery may be incomplete: izzy-ds could not read ${what} as Swift source (see the source stage's units), so states declared there are not rendered`;
+  // the folder and what to do are in the words themselves: a run of the rendered stage alone has no source stage to look at
+  const lockedText = (dir: string) => `${dir} can't be listed (EACCES), so what it holds was not checked; make the folder readable (run chmod u+rx ${dir} from the repository root) or narrow platforms.ios.source, then check again`;
   const galleryUnit = (r: CheckUnitResult[]) => r.filter((u) => u.unit === 'ios:rendered:gallery').map((u) => [u.outcome, u.detail]);
 
   it('a linked source: the gallery may be incomplete, naming the link', async () => {
@@ -1053,8 +1055,25 @@ describe('runIosRendered', () => {
     chmodSync(path.join(t.root, 'ios/Locked'), 0o000);
     try {
       const r = await t.run();
-      expect(galleryUnit(r)).toEqual([['error', `the gallery may be incomplete: izzy-ds could not read ios/App/Linked.swift as Swift source, "ios/App/o\\\\dd.swift" has a backslash in its name, ios/Locked can't be listed (EACCES) (see the source stage's units), so states declared there are not rendered`]]);
+      expect(galleryUnit(r)).toEqual([['error', [incomplete('ios/App/Linked.swift'),
+        '"ios/App/o\\\\dd.swift" has a backslash in its name, so izzy-ds can\'t check it; rename it, then check again', lockedText('ios/Locked')].join('; ')]]);
       expect(r.some((u) => u.outcome === 'pass')).toBe(true);
+    } finally {
+      chmodSync(path.join(t.root, 'ios/Locked'), 0o755);
+    }
+  });
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('the checker fails after the walk: its error, and the gallery error beside it', async () => {
+    const t = await setup();
+    const { exec } = t.deps;
+    t.deps.exec = async (file, args, opts) => (file.endsWith('izzy-ds-swift-check') ? { ...done(2), stderr: 'test input: refused' } : exec(file, args, opts));
+    mkdirSync(path.join(t.root, 'ios/Locked'));
+    const units = async () => (await t.run()).map((u) => [u.unit, u.outcome, u.detail]);
+    const failed = ['ios:rendered:checker', 'error', expect.stringContaining('test input: refused')];
+    expect(await units()).toEqual([failed]);
+    chmodSync(path.join(t.root, 'ios/Locked'), 0o000);
+    try {
+      expect(await units()).toEqual([['ios:rendered:gallery', 'error', `the gallery may be incomplete: ${lockedText('ios/Locked')}`], failed]);
     } finally {
       chmodSync(path.join(t.root, 'ios/Locked'), 0o755);
     }
@@ -1065,7 +1084,7 @@ describe('runIosRendered', () => {
     chmodSync(path.join(t.root, 'ios'), 0o000);
     try {
       const r = await t.run();
-      expect(galleryUnit(r)[0]).toEqual(['error', "the gallery may be incomplete: ios can't be listed (EACCES) (see the source stage's units), so states declared there are not rendered"]);
+      expect(galleryUnit(r)[0]).toEqual(['error', `the gallery may be incomplete: ${lockedText('ios')}`]);
       expect(kinds(t.calls)).toEqual([]);
     } finally {
       chmodSync(path.join(t.root, 'ios'), 0o755);
