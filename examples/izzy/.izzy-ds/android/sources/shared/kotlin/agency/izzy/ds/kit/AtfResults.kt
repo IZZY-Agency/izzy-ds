@@ -14,7 +14,12 @@ import java.util.Locale
  * `isAgainstScrollableEdge` of the element (a scrollable container's edge may cut it), [elementFullSize] the element's
  * uncut size when exactly one Compose node matches it ([ComposeNodes.fullSize]), [message] ATF's English message, and
  * [elementName] the name of the element's own and how many elements have it ([ElementNames]), `null` when it has none, and
- * [elementPlace] which of the elements of its window printed by its resource name it is ([elementPlace]). [elementText] is
+ * [elementKind] what [element] is, one of [ElementKind],
+ * [elementWindow] the unit's window it is in, from 1, [elementPlace] which of the elements of that window with its resource
+ * name it is and [elementUnplaced] why that is not known ([ElementPlace]; both `null` for one printed by its class, whose
+ * number is its own, in a tree that can be told). [elementId] is ATF's number of the element within its window, `null` where
+ * there is none: izzy-ds prints it for an element that has no place, and knows no element by it. An element is told apart by
+ * these, not by what [element] looks like: a tag can hold any text (issue #214). [elementText] is
  * the element's text on a result of the text contrast check alone, `null` when it has none: izzy-ds looks for it among the
  * texts the kit measured ([TextContrast.elements]). [elementTextCount] is how many elements of the windows ATF judged say
  * that text, counted when it has judged them all ([ElementNames.settled]); `null` when it could not read every window.
@@ -39,23 +44,28 @@ data class AtfResult(
     val elementText: String? = null,
     val elementTextCount: Int? = null,
     val elementTextDigest: String? = null,
+    val elementWindow: Int = 1,
+    val elementUnplaced: String? = null,
+    val elementId: Int? = null,
+    val elementKind: String = ElementKind.NONE,
 )
+
+/**
+ * What a result's [AtfResult.element] is: [NAME], the element's resource name, which an app gave; [CLASS], the class and number
+ * izzy-ds writes for an element without one, with a test tag or not; [NONE], no element. izzy-ds asks this and never the
+ * text, as a name can look like the other two.
+ */
+object ElementKind {
+    const val NAME = "name"
+    const val CLASS = "class"
+    const val NONE = "none"
+}
 
 /**
  * The element's resource name when it has one, else `class:<className>#<index>`. [index] is ATF's id of the element
  * within its window ([ViewHierarchyElement.getId]), so two unnamed elements of one class stay apart.
  */
-fun elementId(e: ViewHierarchyElement, index: Int): String = e.resourceName ?: "class:${e.className}#$index"
-
-/**
- * For an element [elementId] prints by its resource name, which of the elements of its window with that name it is, from 1,
- * in the tree's own order: all of them, whatever ATF found on them, so that the number izzy-ds prints beside a shared name
- * stays with its element when another one stops failing. `null` for one printed by its class and place, which is its own.
- */
-fun elementPlace(e: ViewHierarchyElement): Int? {
-    val resource: String = e.resourceName ?: return null
-    return 1 + e.window.allViews.count { it.resourceName == resource && it.id < e.id }
-}
+fun elementId(e: ViewHierarchyElement, index: Int): String = resourceOf(e) ?: "class:${e.className}#$index"
 
 /**
  * The ATF checks a run over a screen evaluates, by class name, sorted: those of the LATEST preset, which
@@ -79,13 +89,14 @@ fun notEnabledInHierarchy(e: ViewHierarchyElement?): Boolean =
     generateSequence(e) { it.parentView }.any { !it.isEnabled }
 
 /**
- * This result as an [AtfResult], with its element's full size from [nodes] and its name from [names]; a result ATF ties to no element (a check that
+ * This result as an [AtfResult], with its element's full size from [nodes] and its name and place from [names] and [live]; a result ATF ties to no element (a check that
  * did not run) names `none`.
  */
-fun AccessibilityViewCheckResult.toAtfResult(nodes: ComposeNodes?, names: ElementNames?): AtfResult {
+fun AccessibilityViewCheckResult.toAtfResult(nodes: ComposeNodes?, names: ElementNames?, live: LiveTree?): AtfResult {
     // Typed explicitly: ATF annotates the getter with checker-qual's @Nullable, which is not on an app's classpath.
     val e: ViewHierarchyElement? = element
     val check: String = accessibilityHierarchyCheck.simpleName
+    val place = if (e == null || live == null) null else live.placeOf(e)
     val text: CharSequence? = if (check == "TextContrastCheck") e?.text else null
     return AtfResult(
         check = check,
@@ -96,8 +107,11 @@ fun AccessibilityViewCheckResult.toAtfResult(nodes: ComposeNodes?, names: Elemen
         elementAgainstScrollableEdge = e?.isAgainstScrollableEdge ?: false,
         elementFullSize = if (e == null) null else nodes?.fullSize(e),
         message = getMessage(Locale.ENGLISH).toString(),
-        elementName = if (e == null) null else names?.of(e),
-        elementPlace = if (e == null) null else elementPlace(e),
+        elementName = if (e == null || live == null) null else names?.of(e, live),
+        elementPlace = place?.place,
+        elementUnplaced = place?.unplaced,
+        elementId = e?.id,
+        elementKind = if (e == null) ElementKind.NONE else if (resourceOf(e) != null) ElementKind.NAME else ElementKind.CLASS,
         elementText = text?.toString()?.takeIf { it.isNotBlank() }?.let(::cutText),
         elementTextDigest = text?.toString()?.let(::digestOfCut),
     )

@@ -353,3 +353,15 @@ export function markdownText(s: string): string {
   const visible = s.replace(INVISIBLE_TEXT, (c) => `\\u{${c.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')}}`);
   return markdownInline(visible).replace(/[:@]/g, '\\$&').replace(/(www)\./gi, '$1\\.');
 }
+
+// Every control character (C0 and C1, newline, CR, tab and DEL included), every bidi control (embeddings, overrides,
+// isolates, LRM, RLM and the Arabic letter mark), and the line and paragraph separators.
+const TERMINAL_CONTROL = /[\p{Cc}\p{Bidi_Control}\u2028\u2029]/gu;
+
+/**
+ * Text from the repo or an adapter, made safe to print: every terminal control is written as `\u{XXXX}` (upper-case
+ * hex), so a field can neither break its line, reorder the text around it, nor send the terminal an escape sequence.
+ */
+export function escapeControls(s: string): string {
+  return s.replace(TERMINAL_CONTROL, (c) => `\\u{${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}}`);
+}

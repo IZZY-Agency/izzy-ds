@@ -17,6 +17,7 @@
 // A third rule (judgedAtEdge and notRunAtScrollableEdge, below) holds only on an element a scrollable edge cuts: there ATF
 // cannot know the target's size, or finds no text on the strip to judge. The unit's detail names each such element.
 
+import { printedElement } from './element-names.js';
 import type { AtfResult } from './render-results.js';
 
 /**
@@ -169,7 +170,7 @@ const isEstimate = (a: AtfResult): boolean => a.type === 'WARNING' && a.check ==
  * there the estimate decides nothing; anywhere else it is the only judge, and `a11yFailOn` decides on it.
  */
 export function estimateAdvice(estimates: ReadonlySet<AtfResult>): string | null {
-  const at = [...new Set([...estimates].map((a) => a.element))];
+  const at = [...new Set([...estimates].map(printedElement))];
   if (at.length === 0) return null;
   const more = at.length > MAX_NAMED ? ` and ${at.length - MAX_NAMED} more` : '';
   return `ATF's estimate finds too low a contrast at ${at.slice(0, MAX_NAMED).join(', ')}${more}, which decides nothing: the contrast unit measured ${at.length === 1 ? 'that text' : 'those texts'}`;
@@ -177,7 +178,7 @@ export function estimateAdvice(estimates: ReadonlySet<AtfResult>): string | null
 
 /** What a unit says of [estimates] of a text the contrast unit read in no element (`otherTextEstimates`), or null without one. */
 export function otherTextAdvice(estimates: ReadonlySet<AtfResult>): string | null {
-  const at = [...new Set([...estimates].map((a) => a.element))];
+  const at = [...new Set([...estimates].map(printedElement))];
   if (at.length === 0) return null;
   const more = at.length > MAX_NAMED ? ` and ${at.length - MAX_NAMED} more` : '';
   return `ATF's estimate at ${at.slice(0, MAX_NAMED).join(', ')}${more} is about ${at.length === 1 ? 'a text' : 'texts'} the contrast unit found in no element, so what that unit says is not about ${at.length === 1 ? 'it' : 'them'}`;
@@ -229,7 +230,7 @@ export const notRunAtScrollableEdge = (a: AtfResult): boolean =>
 const edgeNotes = (results: readonly AtfResult[]): string[] => {
   const setAside = results.filter(notRunAtScrollableEdge);
   return ([['target size', targetAtEdge], ['text contrast', contrastAtEdge]] as const).flatMap(([what, is]) => {
-    const elements = new Set(setAside.filter(is).map((a) => `${a.element} (its full size is ${a.elementFullSize!.width}×${a.elementFullSize!.height} dp)`));
+    const elements = new Set(setAside.filter(is).map((a) => `${printedElement(a)} (its full size is ${a.elementFullSize!.width}×${a.elementFullSize!.height} dp)`));
     return elements.size === 0 ? [] : [`${what} not judged in this configuration: cut by a scrollable edge at ${[...elements].join(', ')}`];
   });
 };

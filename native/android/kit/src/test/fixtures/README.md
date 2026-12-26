@@ -32,6 +32,8 @@ classpath itself.
 
 `gallery-units/` (test inputs): more previews, laid over the gallery fixture by the tests of the kit's preview tester
 (IzzyDsGalleryTest), each file for one behaviour. They are apart from `gallery/` because its own tests count its previews.
+`element-order/` (test input): one screen and the order and places of its elements, which the kit's JVM test (`gallery-units/`,
+ElementOrderTest) and the repository's device test (`test/integration/android/device-tests`) hold both engines to.
 `gallery-name-case/` (test inputs): previews whose names differ only in case, which stop every run of an app that has them.
 `gallery-locales/` (test inputs): the generator's own render matrix and `DsMatrix.kt` for a locale in every form an Android
 qualifier has, laid over the gallery fixture's `tokens/` (IzzyDsGalleryTest). Not kept by hand: the test and the command that

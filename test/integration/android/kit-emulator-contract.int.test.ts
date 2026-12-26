@@ -1,13 +1,15 @@
 // The kit's emulator accessibility test against the format izzy-ds reads and its judge (Plan 6 Task 24): a real connected
 // run of the Compose example on a booted API 35 emulator, collected and read by the stage's own code. It needs the
 // Android tooling and exactly one emulator (ANDROID_SERIAL names it), so it runs only with IZZY_DS_ANDROID_EMULATOR=1.
-// The same run has device-tests/WindowTouchesTest.kt: which windows take the touches of the screen under them (#215).
-import { readFileSync } from 'node:fs';
+// The same run has device-tests/WindowTouchesTest.kt: which windows take the touches of the screen under them (#215),
+// and device-tests/ElementOrderDeviceTest.kt: which live node each element is, and their order (#214).
+import { existsSync, globSync, readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { contrastOnInactive, notRunAtScrollableEdge, notRunDoesNotApply, notRunNotAvailable } from '../../../src/adapters/android/atf-not-run.js';
 import { collectEmulatorResults, type EmulatorRead } from '../../../src/adapters/android/emulator.js';
 import { ReadBudget, type RenderUnitResult } from '../../../src/adapters/android/render-results.js';
+import { deviceClasses } from '../../helpers/device-report.js';
 import { runWithin } from '../../helpers/run-within.js';
 import { stopOnDevice } from '../../helpers/stop-on-device.js';
 
@@ -29,16 +31,37 @@ describe.runIf(process.env['IZZY_DS_ANDROID_EMULATOR'] === '1')('the kit emulato
   const run = 'emulator-contract';
   let read: EmulatorRead;
   let results: RenderUnitResult[] = [];
+  // Gradle's own output folder of its reports: emptied before the run, so what is in it after is of this run, whatever a clock says
+  const reports = path.join(EXAMPLE, 'android/app/build/outputs/androidTest-results/connected');
 
   beforeAll(async () => {
+    rmSync(reports, { recursive: true, force: true });
+    expect(existsSync(reports)).toBe(false);
     const p = '-Pandroid.testInstrumentationRunnerArguments.';
+    // By package, the kit's and this repository's below it: AGP 9.4.1 hands the runner an argument only up to its first comma,
+    // so of a list of classes the first alone would run, and nothing would say so
     await runWithin(path.join(EXAMPLE, 'android/gradlew'), [
       '-p', path.join(EXAMPLE, 'android'), '--no-daemon', '--console=plain', '--init-script', path.join(import.meta.dirname, 'device-tests.init.gradle'), ':app:connectedDebugAndroidTest',
-      `${p}class=agency.izzy.ds.kit.IzzyDsGalleryA11yTest,agency.izzy.ds.kit.repo.WindowTouchesTest`, `${p}izzyds.tier=nightly`, `${p}izzyds.components=Button:Card:ServicesList`, `${p}izzyds.run=${run}`,
+      `${p}package=agency.izzy.ds.kit`, `${p}notClass=agency.izzy.ds.kit.IzzyDsEmulatorCapabilityTest`, `${p}izzyds.tier=nightly`, `${p}izzyds.components=Button:Card:ServicesList`, `${p}izzyds.run=${run}`,
     ], { cwd: REPO, timeoutMs: 14 * 60_000, afterTimeout: () => stopOnDevice([APP, `${APP}.test`]) });
     read = await collectEmulatorResults(EXAMPLE, 'android/app/build', 'debug', run, new ReadBudget());
     results = [...read.results.values()];
   }, 15 * 60_000);
+
+  // A class that was not asked for fails no Gradle run: the device tests' own report has to say that each ran (review 1 of #233, finding 13)
+  it("ran this repository's own device tests, none of them skipped", () => {
+    const files = globSync('**/TEST-*.xml', { cwd: reports });
+    expect(files).toHaveLength(1);
+    const classes = deviceClasses(readFileSync(path.join(reports, files[0]!), 'utf8'));
+    // in the job's log on a green run too: which classes ran, and how many of their tests
+    const ran = classes.map((c) => `${c.name}: ${c.passed} of ${c.tests} passed`);
+    console.log(`izzy-ds device report\n${ran.join('\n')}`);
+    for (const name of ['IzzyDsGalleryA11yTest', 'repo.ElementOrderDeviceTest', 'repo.WindowTouchesTest']) {
+      const own = classes.find((c) => c.name === `agency.izzy.ds.kit.${name}`);
+      expect(own, `${name}, where the report has ${ran.join('; ')}`).toBeDefined();
+      expect(own!.passed, name).toBe(own!.tests);
+    }
+  });
 
   it('plans and answers every gallery state in every nightly configuration, with no file the reader refuses', () => {
     const keys = MATRIX.configs.filter((c) => c.tiers.includes('nightly')).map((c) => c.key);
@@ -79,6 +102,20 @@ describe.runIf(process.env['IZZY_DS_ANDROID_EMULATOR'] === '1')('the kit emulato
   const places = results.filter((x) => x.component === 'ServicesList').flatMap((x) => (x.a11y ?? []).filter((a) => a.element === 'services.card').map((a) => a.elementPlace!));
   expect(places.length).toBeGreaterThan(0);
   expect(places.filter((p) => !(Number.isInteger(p) && p >= 1 && p <= cards))).toEqual([]);
+  });
+
+  // Issue #214: which live node an element is, by the identity of its accessibility node. A tagged element that is no live
+  // node counts beside the nodes with its tag, and its place is then not known (LiveTree.kt)
+  it('places every element among those of its name, in the order of the tree, and tells the one window it is in', () => {
+    const all = results.flatMap((x) => (x.a11y ?? []).map((a) => ({ unit: `${x.component}/${x.state}@${x.matrixKey}`, a })));
+    expect(all.filter(({ a }) => a.elementUnplaced !== null || a.elementWindow !== 1).map(({ unit, a }) => `${unit}: ${a.element} ${a.elementUnplaced}`)).toEqual([]);
+    for (const x of results.filter((r) => r.component === 'ServicesList')) {
+      const cards = (x.a11y ?? []).filter((a) => a.check === 'TouchTargetSizeCheck' && a.element === 'services.card').map((a) => a.elementPlace);
+      expect(cards, x.matrixKey).toEqual([...new Set(cards)].sort((a, b) => a! - b!));
+    }
+    // for CI's log: the numbers of the elements without a name, which are the framework's own, on this engine
+    const nameless = [...new Set(all.filter(({ a }) => a.elementKind === 'class').map(({ unit, a }) => `${unit.split('@')[0]} ${a.element}`))].sort();
+    process.stdout.write(`elements printed by class: ${JSON.stringify(nameless)}\n`);
   });
 
   // The text by which an estimate of ATF is matched with the kit's measurement (text-contrast.ts, measuredEstimates; #167)

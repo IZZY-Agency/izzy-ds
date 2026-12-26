@@ -9,7 +9,7 @@ import type { RenderedException, Spec } from '../../src/core/seams.js';
 import type { CheckUnitResult, Finding, RenderConfig, Tier } from '../../src/core/types.js';
 import { iosAdapter } from '../../src/adapters/ios/index.js';
 import { reportToResults } from '../../src/adapters/ios/rendered/report.js';
-import { acceptFinding } from '../../src/check/baseline-ops.js';
+import { acceptFinding, updateBaseline } from '../../src/check/baseline-ops.js';
 import { saveBaseline, withAccepted } from '../../src/check/baseline.js';
 import { CACHE_DIR } from '../../src/check/cache.js';
 import { formatHuman } from '../../src/check/format.js';
@@ -153,6 +153,34 @@ describe('in the check', () => {
     expect(text).toMatch(new RegExp(`^FAIL .*\\(no baseline entry can hold this finding: ${WHY}\\)`, 'm'));
     // the entry with its id does not make it "already in the baseline"
     await expect(acceptFinding(root, report.findings[0]!.id, 'IZZY: test input', '2026-12-25', async () => 'izzy-ds')).rejects.toThrow(WHY);
+  });
+
+  // review 1 of #233, finding 11: the entry's element may be the very one the kit could not place in this run. test input
+  it('--update-baseline keeps the entries of a rule and configuration where the element of a finding is not known, and removes the others', async () => {
+    const at = (element: string, state: string, over: Partial<Finding> = {}): Finding => ({ ...finding(element, NONE, state), ...over });
+    const lost = (state: string): Finding => ({ ...finding('row', NONE, state), render: { ...finding('row', NONE, state).render!, unplaced: 'test input: not known' } });
+    const other = 'ios/a11y-hit-region';
+    const accepted = [at('row (2)', 'default'), at('row (2)', 'hover'), at('row (2)', 'default', { rule: other })];
+    const { report: first, root } = await check("['nothing']", accepted);
+    const baseline = withAccepted({ version: 1, entries: [] }, first.findings, 'IZZY: test input', '2026-12-25');
+    const removed = async (...found: Finding[]) => {
+      await saveBaseline(root, baseline);
+      const { report } = await check("['nothing']", found, 'pr', { root });
+      return (await updateBaseline(root, report)).map((e) => (e.identity.kind === 'rendered' ? `${e.identity.rule} ${e.identity.state}` : '')).sort();
+    };
+    expect(await removed(at('row', 'default'))).toEqual([`${RULE} default`, `${RULE} hover`, `${other} default`]);
+    expect(await removed(lost('default'))).toEqual([`${RULE} hover`, `${other} default`]);
+    // as the iOS adapter gives them: one whose place the kit could not tell, and one without a name in a tree nobody could read
+    const unit = { id: 'ios:rendered:Button/default@izzy,light,ltr,default,en', component: 'Button', state: 'default', config: LIGHT };
+    for (const over of [{ element: 'row', treeUnread: undefined }, { element: '', treeUnread: true as const }]) {
+      const issue = { rule: RULE, message: 'Contrast failed', identifier: '', identifierCount: 0, lookalikeCount: 0, elementNumber: 0, ...over };
+      const audits = ['contrast', 'element-detection', 'hit-region', 'sufficient-element-description', 'dynamic-type', 'text-clipped', 'trait'];
+      const results = reportToResults([unit], { version: 1, units: [{ id: unit.id, status: 'ran', audits, issues: [issue], snapshot: 'compared', launches: 1, notes: [] }] }, null,
+        { compare: true, record: 'never', xcode: '27.0', simulator: { device: 'iPhone 17', runtime: 'iOS 27.0' }, cli: 'npx izzy-ds@0.0.0' });
+      const found = results.flatMap((x) => x.findings);
+      expect(found.map((f) => typeof f.render?.unplaced)).toEqual(['string']);
+      expect(await removed(...found)).toEqual([`${RULE} hover`, `${other} default`]);
+    }
   });
 
   it('a nightly run says the same in the unmatched finding, instead of asking to remove the exception', async () => {

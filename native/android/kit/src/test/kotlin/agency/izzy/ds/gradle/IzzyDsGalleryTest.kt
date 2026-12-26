@@ -156,6 +156,7 @@ class IzzyDsGalleryTest : KitFixtureTest() {
         File(fixtures, "gallery/app").copyRecursively(app, overwrite = true)
         File(fixtures, "gallery/tokens").copyRecursively(File(app, "../tokens"), overwrite = true)
         File(fixtures, "gallery-units/app").copyRecursively(app, overwrite = true)
+        File(fixtures, "element-order").copyRecursively(File(app, "src/test/kotlin"))
         return app
     }
 
@@ -352,7 +353,8 @@ class IzzyDsGalleryTest : KitFixtureTest() {
      */
     @Test
     fun aFindingSaysItsElementsOwnNameAndHowManyElementsHaveIt() {
-        val text = compare(unitsApp("gallery-names"), "n1", "-Pizzyds.components=fixture-names").getValue("fixture-names/default/izzy.light.ltr.default.en")
+        val app = unitsApp("gallery-names")
+        val text = compare(app, "n1", "-Pizzyds.components=fixture-names").getValue("fixture-names/default/izzy.light.ltr.default.en")
         assertTrue(text, "\"a11yCompleted\":true" in text && "\"error\":null" in text)
         val small = objects(parsed(text)["a11y"]).filter { it["check"] == "TouchTargetSizeCheck" && it["type"] == "ERROR" }
         val names = small.map { a ->
@@ -360,15 +362,52 @@ class IzzyDsGalleryTest : KitFixtureTest() {
             a.getValue("elementPlace")?.let { "$name at $it" } ?: name
         }
         println("izzy-ds names: $names")
+        val order = File(app, "build/test-results/testDebugUnitTest/TEST-agency.izzy.ds.fixture.ElementOrderTest.xml").readText()
+        assertTrue(order.take(400), "tests=\"4\"" in order && "failures=\"0\"" in order && "errors=\"0\"" in order && "skipped=\"0\"" in order)
         val expected = listOf(
             "alone 1", "in-both-windows 2", "in-both-windows 2", "in-the-dialog 1", "none", "one-off-the-screen 2",
             "android:id/button1 1 at 1",
-            "android:id/button2 2 at 1", "android:id/button2 2 at 2", // the drawn button is counted too
+            "android:id/button2 2", "android:id/button2 2 at 1", // the drawn button is counted too, and no tree of views places it
             "twice 3 at 2", "twice 3 at 3", // the large one fails nothing and keeps its place
             "${"n".repeat(201)} 1 at 1", // a name over the limit is cut to one character more
         )
         assertEquals(text, expected.sorted(), names.sorted())
     }
+
+    /**
+     * Which element a finding is on, where several have its name or one is named like a name izzy-ds makes (issue #214): the
+     * window, the place among the elements of the window with that name that are there, judged or not, and their number.
+     */
+    @Test
+    fun aFindingSaysWhichOfTheElementsOfItsNameItIsOn() {
+        val results = compare(unitsApp("gallery-shared-names"), "s1", "-Pizzyds.components=fixture-shared-names")
+        fun small(state: String): List<String> {
+            val text = results.getValue("fixture-shared-names/$state/izzy.light.ltr.default.en")
+            assertTrue(text, "\"a11yCompleted\":true" in text && "\"error\":null" in text)
+            return objects(parsed(text)["a11y"]).filter { it["check"] == "TouchTargetSizeCheck" && it["type"] == "ERROR" }.map { a ->
+                val count = (a["elementName"] as Map<*, *>?)?.get("count")
+                "${a["elementKind"]} ${"${a["element"]}".replace(Regex("#\\d+$"), "")} in ${a["elementWindow"]} at ${a["elementPlace"]} of $count ${a["elementUnplaced"] ?: "placed"}"
+            }.sorted()
+        }
+        val states = listOf("scrolled-out", "hidden-view", "drawn-twice", "window-prefix", "numbering", "restless", "restless-words", "unread-again", "window-opened", "empty-tag")
+        val expected = mapOf(
+            "scrolled-out" to listOf("name row in 1 at 2 of 2 placed"),
+            "hidden-view" to listOf("name android:id/button3 in 1 at null of 2 virtual"),
+            "drawn-twice" to List(2) { "name android:id/button3 in 1 at null of 2 virtual" },
+            "window-prefix" to listOf("name row in 2 at 1 of 1 placed", "name window 2: row in 1 at 1 of 1 placed"),
+            "numbering" to listOf("name row in 1 at 1 of 2 placed", "name row in 1 at 2 of 2 placed"),
+            "restless" to listOf("name row in 1 at null of 1 tree-changed"),
+            "restless-words" to listOf("class class:test.Part in 1 at null of null element-changed", "name row in 1 at 1 of 1 placed"),
+            "unread-again" to listOf("name row in 1 at null of 1 tree-unread"), // and the finding is there
+            "window-opened" to listOf("name row in 1 at null of 1 windows-changed"),
+            "empty-tag" to listOf("class class:android.view.View in 1 at null of null placed"),
+        )
+        assertEquals(expected.toString(), states.associateWith(::small).toString())
+    }
+
+    /** Each error of a result: its check, its element's whole name but for the number behind a class, and that one's window. */
+    private fun errorsAndWindows(result: String): List<String> = objects(parsed(result)["a11y"]).filter { it["type"] == "ERROR" }
+        .map { "${it["check"]} at ${"${it["element"]}".replace(Regex("#\\d+$"), "")} in ${it["elementWindow"]}" }
 
     /**
      * Roborazzi's picture shows every window a preview opens, so the accessibility run covers them too: the dialog and
@@ -381,10 +420,9 @@ class IzzyDsGalleryTest : KitFixtureTest() {
         val results = compare(app, "w1", "-Pizzyds.components=fixture-dialog,fixture-popup")
         for ((component, window) in listOf("fixture-dialog" to "in the dialog", "fixture-popup" to "in the popup")) {
             val text = results.getValue("$component/default/izzy.light.ltr.default.en")
-            val errors = Regex("\"check\":\"(\\w+)\",\"type\":\"ERROR\",\"id\":\\d+,\"element\":\"([^\"]+)\"").findAll(text).map { it.groupValues.drop(1) }.toList()
+            val errors = errorsAndWindows(text)
             println("izzy-ds $component ($window): $errors")
-            assertEquals("$component: $text", listOf("TouchTargetSizeCheck"), errors.map { it[0] })
-            assertTrue("$errors", errors.single()[1].startsWith("window 2: "))
+            assertEquals("$component: $text", listOf("TouchTargetSizeCheck at class:android.view.View in 2"), errors)
             assertTrue(text, "\"a11yCompleted\":true" in text && "\"error\":null" in text)
         }
     }
@@ -398,10 +436,9 @@ class IzzyDsGalleryTest : KitFixtureTest() {
         val app = unitsApp("gallery-unreadable-window")
         val text = compare(app, "u1", "-Pizzyds.components=fixture-unreadable-dialog")
             .getValue("fixture-unreadable-dialog/default/izzy.light.ltr.default.en")
-        val errors = Regex("\"check\":\"(\\w+)\",\"type\":\"ERROR\",\"id\":\\d+,\"element\":\"([^\"]+)\"").findAll(text).map { it.groupValues.drop(1) }.toList()
+        val errors = errorsAndWindows(text)
         println("izzy-ds unreadable dialog: $errors")
-        assertEquals(text, listOf("TouchTargetSizeCheck", "TouchTargetSizeCheck"), errors.map { it[0] })
-        assertEquals("$errors", listOf(false, true), errors.map { it[1].startsWith("window 3: ") })
+        assertEquals(text, listOf("TouchTargetSizeCheck at class:android.view.View in 1", "TouchTargetSizeCheck at class:android.view.View in 3"), errors)
         assertTrue(text, "\"check\":\"WindowNotRead\",\"type\":\"NOT_RUN\",\"id\":0,\"element\":\"window 2\"" in text)
         assertTrue(text, "java.lang.IllegalStateException: the dialog cannot be read" in text)
         assertTrue(text, "\"a11yCompleted\":false" in text && "\"error\":null" in text && "\"type\":\"added\"" in text)
