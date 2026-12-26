@@ -1,10 +1,11 @@
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { COPY_AGAIN, DEVICE_OUTPUT, readEmulatorRun, type CopyLimits } from '../../../src/adapters/android/copy-again.js';
 import { ADDITIONAL_OUTPUT } from '../../../src/adapters/android/emulator.js';
 import type { ProcessResult, Runner } from '../../../src/adapters/android/exec.js';
 import { ReadBudget, resultFile, RUN_LIMITS } from '../../../src/adapters/android/render-results.js';
+import { deviceShell } from '../../helpers/device-shell.js';
 import { tempDir } from '../../helpers/temp.js';
 
 // real files of a real run (issue #258): its plan of 224 units and 10 of its results; see the README there
@@ -31,9 +32,10 @@ const PLAN_OF_RESULTS = (() => {
  * A project whose build holds `host` of the real run's files as Gradle's copy, and an adb whose device is a folder with
  * `device` of them. `pulls` gives what each pull does before it works: a result it ends with, having copied nothing.
  */
-function scene(how: { host: string[] | null; device: string[] | null; pulls?: ProcessResult[]; wait?: ProcessResult; list?: ProcessResult; plan?: 'of the results' }) {
+function scene(how: { host: string[] | null; device: string[] | null; pulls?: ProcessResult[]; wait?: ProcessResult | (() => ProcessResult); list?: ProcessResult; plan?: 'of the results' }) {
   const root = tempDir('izzy-ds-copy-');
-  const onDevice = tempDir('izzy-ds-device-');
+  const sdcard = tempDir('izzy-ds-device-');
+  const onDevice = path.join(sdcard, 'googletest/test_outputfiles');
   const lay = (dir: string, files: string[]) => {
     mkdirSync(path.join(dir, 'results'), { recursive: true });
     for (const f of files) cpSync(path.join(REAL, f), path.join(dir, f));
@@ -57,7 +59,7 @@ function scene(how: { host: string[] | null; device: string[] | null; pulls?: Pr
   const run: Runner = async (cmd, args, opts) => {
     calls.push({ args, timeoutMs: opts.timeoutMs });
     expect([cmd, args[0], args[1]]).toEqual(['adb', '-s', SERIAL]);
-    if (args[2] === 'wait-for-device') return how.wait ?? ok();
+    if (args[2] === 'wait-for-device') return (typeof how.wait === 'function' ? how.wait() : how.wait) ?? ok();
     if (args[2] === 'pull') {
       const next = pulls.shift();
       pulled += 1;
@@ -70,13 +72,12 @@ function scene(how: { host: string[] | null; device: string[] | null; pulls?: Pr
     }
     if (args[2] === 'shell') {
       if (how.list !== undefined) return how.list;
-      const dir = local(/\[ -d (\S+) \]/.exec(args[3]!)![1]!);
-      return ok(existsSync(dir) ? `${[...readdirSync(dir), ...readdirSync(path.join(dir, 'results'))].join('\n')}\nizzy-ds:held\n` : 'izzy-ds:absent\n');
+      return deviceShell(args[3]!, sdcard);
     }
     throw new Error(`unexpected call ${args.join(' ')}`);
   };
   const read = (limits = FAST, budget = new ReadBudget()) => readEmulatorRun({ run, env: {}, cwd: root, serial: SERIAL }, { root, buildDir: 'app/build', variant: 'debug', runId: RUN, into: INTO }, budget, limits);
-  return { root, host, onDevice: deviceRuns, calls, read, afterPull: (n: number, then: () => void) => after.set(n, then), asked: () => calls.map((c) => c.args[2]) };
+  return { root, host, sdcard, onDevice: deviceRuns, calls, read, afterPull: (n: number, then: () => void) => after.set(n, then), asked: () => calls.map((c) => c.args[2]) };
 }
 
 const ALL = [PLAN, ...NAMES.map((n) => `results/${n}`)];
@@ -160,7 +161,7 @@ describe('readEmulatorRun: a copy from the device that is not whole (#258)', () 
     const got = await s.read();
     expect(s.asked()).toEqual(['wait-for-device']);
     expect(got.summary).toMatch(/emulator-5554 did not come back within 60 s/);
-    expect(got.summary).toMatch(/could not be asked whether it still holds them/);
+    expect(got.summary).toMatch(/what emulator-5554 holds of the run is not known/);
   });
 
   it('a result the device does not hold either is not called lost in the copy', async () => {
@@ -218,15 +219,52 @@ describe('readEmulatorRun: a copy from the device that is not whole (#258)', () 
     expect(await both.read()).toMatchObject({ read: { problems: [] }, summary: null });
   });
 
-  it('without a plan anywhere the test did not run; without an answer it says both', async () => {
+  // review 1 of #259, finding 7
+  const GONE = [failed(OFFLINE), failed(OFFLINE), failed(OFFLINE)];
+  it('without a plan it says what is missing and what the device holds, and never whether the tests ran', async () => {
     const absent = await scene({ host: null, device: null }).read();
-    expect(absent.noPlan).toMatch(/the connected test did not run for this run id/);
-    expect(absent.noPlan).toMatch(/the device holds no folder of this run either/);
-    const s = scene({ host: null, device: ALL, pulls: [failed(OFFLINE), failed(OFFLINE), failed(OFFLINE)], list: failed(OFFLINE) });
-    const unknown = await s.read();
-    expect(unknown.noPlan).toMatch(/lost in Gradle's copy from the device, or the connected test did not run/);
-    expect(unknown.noPlan).toContain(OFFLINE);
-    expect(unknown.noPlan).not.toMatch(/update the kit \(izzy-ds adopt proposes it\) and run the check again$/);
+    expect(absent.noPlan).toMatch(/emulator-5554 holds no folder of this run/);
+    expect(absent.noPlan).toMatch(/failed to stat remote object/); // adb's own words stay
+    const unasked = await scene({ host: null, device: ALL, pulls: GONE, list: failed('adb: device offline') }).read();
+    expect(unasked.noPlan).toContain(OFFLINE);
+    expect(unasked.noPlan).toMatch(/what emulator-5554 holds of the run is not known: adb: device offline/);
+    const held = await scene({ host: null, device: ALL, pulls: GONE }).read();
+    expect(held.noPlan).toMatch(/emulator-5554 holds the run's folder, with its plan/);
+    const noPlan = await scene({ host: but(PLAN), device: but(PLAN) }).read();
+    expect(noPlan.noPlan).toMatch(/emulator-5554 holds the run's folder, without a plan/);
+    for (const { noPlan: said } of [absent, unasked, held, noPlan]) {
+      expect(said).toMatch(/whether the connected test ran for this run id is not known/);
+      expect(said).not.toMatch(/the (connected )?tests? did not run/);
+    }
+  });
+
+  it.each<[string, (sdcard: string) => string]>([
+    ["the run's folder cannot be listed", (sdcard) => path.join(sdcard, 'googletest/test_outputfiles/izzy-ds', RUN)],
+    ['a folder in it cannot be listed', (sdcard) => path.join(sdcard, 'googletest/test_outputfiles/izzy-ds', RUN, 'results')],
+    ['a folder above it cannot be entered', (sdcard) => path.join(sdcard, 'googletest/test_outputfiles')],
+  ])('where %s, the device is not said to lack anything', async (_why, folder) => {
+    const s = scene({ host: but(...GAP), device: ALL, pulls: GONE });
+    chmodSync(folder(s.sdcard), 0o000);
+    const got = await s.read();
+    chmodSync(folder(s.sdcard), 0o755);
+    expect(got.summary).toMatch(/what emulator-5554 holds of the run could not be read: .+/);
+    expect(got.summary).not.toMatch(/holds no|still holds|could not be asked/);
+    expect(got.summary).toContain(OFFLINE);
+  });
+
+  it('a file in the place of the run\'s folder is not an absent folder', async () => {
+    const s = scene({ host: but(...GAP), device: null, pulls: GONE });
+    writeFileSync(path.join(s.onDevice, RUN), '');
+    expect((await s.read()).summary).toMatch(/what emulator-5554 holds of the run could not be read: .+/);
+  });
+
+  it('keeps what adb said, also of a wait that did not end and of the try before it, and not without end', async () => {
+    const waits = [ok(), { code: null, stdout: '', stderr: 'error: protocol fault', timedOut: true }]; // test inputs
+    const got = await scene({ host: but(...GAP), device: ALL, pulls: GONE, wait: () => waits.shift()! }).read();
+    expect(got.summary).toMatch(/did not come back within 60 s: error: protocol fault/);
+    expect(got.summary).toContain(OFFLINE);
+    const long = await scene({ host: but(...GAP), device: ALL, pulls: [1, 2, 3].map(() => failed('x'.repeat(100_000))) }).read();
+    expect(long.summary!.length).toBeLessThan(3_000);
   });
 
   it('never reads another run: not its folder on the device, not its file inside this one', async () => {

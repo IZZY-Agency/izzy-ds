@@ -130,9 +130,15 @@ const inWords = (lead: Lead): string => {
 };
 
 const seconds = (ms: number) => `${Math.round(ms / 1000)} s`;
-/** The last lines of what adb said, or how it ended. */
-const adbSaid = (r: ProcessResult, limitMs: number) =>
-  r.timedOut ? `adb did not end within ${seconds(limitMs)}` : (r.stderr.trim() || r.stdout.trim()).split(/\r?\n/).slice(-3).join('\n') || `adb exited with ${r.code ?? 'no code'}`;
+const SAID = 500;
+/** The last lines of what a program said, never more than SAID characters. */
+const lastWords = (text: string) => text.trim().split(/\r?\n/).slice(-3).join('\n').slice(-SAID);
+/** What adb said and, where that is not all, how it ended. */
+const adbSaid = (r: ProcessResult, limitMs: number) => {
+  const words = lastWords(r.stderr.trim() === '' ? r.stdout : r.stderr);
+  if (r.timedOut) return `adb did not end within ${seconds(limitMs)}${words === '' ? '' : `: ${words}`}`;
+  return words === '' ? `adb exited with ${r.code ?? 'no code'}` : words;
+};
 
 /** A copy that is judged instead of Gradle's: what it brought back, and the units it has no whole answer for either. */
 interface Taken {
@@ -142,11 +148,46 @@ interface Taken {
   lacks: string[];
 }
 /** What a copy that was pulled is good for: it is taken, or why not, and what it says of what the device holds. */
-type Judged = { taken: Taken } | { why: string; holds: (key: string) => boolean };
-type Second =
-  | { kind: 'copied'; taken: Taken; tries: number }
-  | { kind: 'absent' } // the device answered: it holds no folder of this run
-  | { kind: 'failed'; why: string; holds: ((key: string) => boolean) | null }; // whether the device holds the unit's result; null: it could not be asked
+type Judged = { taken: Taken } | { why: string; onDevice: OnDevice };
+type Second = { kind: 'copied'; taken: Taken; tries: number } | { kind: 'failed'; why: string; onDevice: OnDevice };
+
+/** What is known of the run's folder on the device. Only its own answer makes it `absent`. */
+type OnDevice =
+  | { kind: 'held'; plan: boolean; holds: (key: string) => boolean } // whether it has a plan, and the unit's result
+  | { kind: 'absent' }
+  | { kind: 'unreadable'; said: string } // something is in its place, or above it, that the device's shell cannot read
+  | { kind: 'unknown'; said: string }; // the device gave no answer
+const inWordsOf = (serial: string, on: OnDevice): string => {
+  if (on.kind === 'held') return `${serial} holds the run's folder, ${on.plan ? 'with its' : 'without a'} plan`;
+  if (on.kind === 'absent') return `${serial} holds no folder of this run`;
+  return on.kind === 'unreadable' ? `what ${serial} holds of the run could not be read: ${on.said}` : `what ${serial} holds of the run is not known: ${on.said}`;
+};
+
+/**
+ * The line that asks the device's shell what it holds of the run. It ends with one word of ours, as an adb that could not
+ * reach the device exits with 1 too. A folder is absent only where the one above it can be entered and does not have it.
+ * Each file is given with its path from the run's folder (`./results/…`), so that none can be taken for the word.
+ */
+export const lookLine = (runId: string): string =>
+  `d=/sdcard; for n in ${[...DEVICE_OUTPUT.split('/').slice(2), 'izzy-ds', runId].join(' ')}; do `
+  + 'if [ ! -d "$d" ] || [ ! -x "$d" ]; then echo "$d cannot be entered" >&2; echo izzy-ds:unreadable; exit 0; fi; '
+  + 'if [ ! -e "$d/$n" ] && [ ! -L "$d/$n" ]; then echo izzy-ds:absent; exit 0; fi; d="$d/$n"; done; '
+  + 'if cd "$d" && find . -type f; then echo izzy-ds:held; else echo izzy-ds:unreadable; fi';
+
+function lookedAt(r: ProcessResult, said: string): OnDevice {
+  const lines = r.code === 0 ? r.stdout.trim().split(/\r?\n/) : [];
+  const files = new Set(lines.map((line) => line.replace(/^\.\//, '')));
+  switch (lines.at(-1)) {
+    case 'izzy-ds:held':
+      return { kind: 'held', plan: [...files].some((f) => /^planned-[^/]*\.json$/.test(f)), holds: (key) => files.has(ownFile(key)) };
+    case 'izzy-ds:absent':
+      return { kind: 'absent' };
+    case 'izzy-ds:unreadable':
+      return { kind: 'unreadable', said: lastWords(r.stderr) || 'its shell did not say why' };
+    default:
+      return { kind: 'unknown', said };
+  }
+}
 
 /**
  * Copies the run's whole folder from the device into a fresh folder below `into`, until `judge` takes a copy or the
@@ -164,7 +205,12 @@ async function pullAgain(device: DeviceAccess, place: EmulatorRunPlace, limits: 
   };
   const remote = `${DEVICE_OUTPUT}/izzy-ds/${runId}`; // a run id holds only letters, digits and '-' (RUN_ID)
   let why = '';
-  let holds: ((key: string) => boolean) | null = null;
+  let onDevice: OnDevice = { kind: 'unknown', said: 'it was not asked' };
+  /** An answer stays when a later question gets none. */
+  const learn = (now: OnDevice): OnDevice => {
+    if (now.kind !== 'unknown' || onDevice.kind === 'unknown') onDevice = now;
+    return onDevice;
+  };
   let tried = 0;
   while (tried < limits.tries) {
     if (tried > 0) await new Promise((done) => setTimeout(done, Math.min(limits.pauseMs, left())));
@@ -174,8 +220,9 @@ async function pullAgain(device: DeviceAccess, place: EmulatorRunPlace, limits: 
     }
     const back = await adb(['wait-for-device'], limits.waitMs);
     if (back.code !== 0) {
-      why = back.timedOut ? `${serial} did not come back within ${seconds(back.timeoutMs)}` : `${serial} could not be waited for: ${back.said}`;
-      holds = null;
+      const words = lastWords(back.stderr);
+      const now = back.timedOut ? `${serial} did not come back within ${seconds(back.timeoutMs)}${words === '' ? '' : `: ${words}`}` : `${serial} could not be waited for: ${back.said}`;
+      why = [why, now].filter(Boolean).join('; then ');
       break;
     }
     tried += 1;
@@ -192,17 +239,15 @@ async function pullAgain(device: DeviceAccess, place: EmulatorRunPlace, limits: 
       const got = await judge(`${fresh}/${runId}`);
       if ('taken' in got) return { kind: 'copied', taken: got.taken, tries: tried };
       why = `${tries}${got.why}`;
-      holds = got.holds;
+      learn(got.onDevice);
       continue; // the device may have dropped and come back in the middle of it: the next copy may hold more
     }
     why = `${tries}${pulled.said}`;
-    // the device's own answer, in words of ours: an adb that could not reach it also exits with 1
-    const looked = left() === 0 ? null : await adb(['shell', `if [ -d ${remote} ]; then ls ${remote} ${remote}/results; echo izzy-ds:held; else echo izzy-ds:absent; fi`], limits.listMs);
-    const lines = looked?.code === 0 ? looked.stdout.split(/\r?\n/).map((l) => l.trim()) : [];
-    if (lines.includes('izzy-ds:absent')) return { kind: 'absent' };
-    holds = lines.includes('izzy-ds:held') ? (key) => lines.includes(path.posix.basename(ownFile(key))) : null;
+    if (left() === 0) continue; // the loop says so
+    const looked = await adb(['shell', lookLine(runId)], limits.listMs);
+    if (learn(lookedAt(looked, looked.said)).kind === 'absent') break; // there is nothing to copy
   }
-  return { kind: 'failed', why, holds };
+  return { kind: 'failed', why, onDevice };
 }
 
 /**
@@ -241,12 +286,9 @@ export async function readEmulatorRun(
       return { taken: { read, budget: own, back, lacks: [...new Set([...notValid(now.results), ...notValid(now.pictures)])] } };
     }
     const why = nothing(gone) ? `the copy from ${serial} holds no more than Gradle's` : `the copy from ${serial} lacked ${inWords(gone)} that Gradle's copy holds`;
-    return { why, holds: (key) => now.results.get(key) === 'valid' && now.pictures.get(key) !== 'missing' };
+    return { why, onDevice: { kind: 'held', plan: now.plan !== 'missing', holds: (key) => now.results.get(key) === 'valid' && now.pictures.get(key) !== 'missing' } };
   });
   const reached = `${buildDir}/${ADDITIONAL_OUTPUT}/${variant}AndroidTest/connected`;
-  const updateKit = 'update the kit (izzy-ds adopt proposes it) and run the check again';
-  const didNotRun = (device_: string) =>
-    `the connected test did not run for this run id: Gradle succeeded, but no <device>/izzy-ds/${runId}/planned-*.json reached ${reached}, and ${device_}; ${updateKit}`;
   const again = `Run the check again; if it comes back, look at the connection to ${serial}`;
 
   const missing = [...new Set([...notValid(firstItems.results), ...notValid(firstItems.pictures)])];
@@ -258,26 +300,17 @@ export async function readEmulatorRun(
     return { read, budget: own, noPlan: null, lost: new Map(lacks.map((key) => [key, noResult])), summary: null, note };
   }
 
-  const holdsNone = `${serial} holds no folder of this run`;
+  const { onDevice, why } = second;
+  const device_ = inWordsOf(serial, onDevice);
   if (first.planned === null) {
-    if (second.kind === 'absent') return { ...whole, noPlan: didNotRun('the device holds no folder of this run either') };
-    const held = second.holds === null ? `${serial} could not be asked whether it still holds the run's folder` : `${serial} still holds the run's folder`;
-    return { ...whole, noPlan: `the emulator run's results were lost in Gradle's copy from the device, or the connected test did not run for this run id: Gradle succeeded, but no <device>/izzy-ds/${runId}/planned-*.json reached ${reached}. Copying it again from ${serial} failed: ${second.why}. ${held}. ${again}` };
+    return { ...whole, noPlan: `no plan of this run can be read: Gradle succeeded, but no <device>/izzy-ds/${runId}/planned-*.json that izzy-ds can read reached ${reached}. Copying the run's folder again from ${serial} did not help: ${why}. As for the device, ${device_}. So whether the connected test ran for this run id is not known. ${again}; if ${serial} holds no plan each time, update the kit (izzy-ds adopt proposes it)` };
   }
   const { size } = first.planned;
   const n = missing.length;
-  let held: string;
-  if (second.kind === 'absent') held = holdsNone;
-  else if (second.holds === null) held = `${serial} could not be asked whether it still holds them`;
-  else {
-    const { holds } = second;
-    const kept = missing.filter(holds).length;
-    held = `${serial} still holds ${kept} of the ${n}`;
-  }
-  const why = second.kind === 'absent' ? 'there is nothing to copy' : second.why;
+  const held = onDevice.kind === 'held' ? `${serial} still holds ${missing.filter(onDevice.holds).length} of the ${n}` : `As for the device, ${device_}`;
   return {
     ...whole,
-    lost: new Map(missing.map((key) => [key, second.kind === 'absent' || second.holds?.(key) === false ? noResult : `the emulator run planned it, but its result, or the picture it names, was lost in the copy from the device, not in the audit (android:rendered:emulator says how many were, and why)`])),
+    lost: new Map(missing.map((key) => [key, onDevice.kind === 'absent' || (onDevice.kind === 'held' && !onDevice.holds(key)) ? noResult : `the emulator run planned it, but its result, or the picture it names, was lost in the copy from the device, not in the audit (android:rendered:emulator says how many were, and why)`])),
     summary: `Gradle's copy from the device brought ${size - n} of ${size} results of the emulator run and lost ${n}, though Gradle succeeded: the copy failed, not the audits. Copying them again from ${serial} failed: ${why}. ${held}. ${again}`,
   };
 }

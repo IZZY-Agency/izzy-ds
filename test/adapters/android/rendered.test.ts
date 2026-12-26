@@ -13,7 +13,7 @@ import { formatHuman } from '../../../src/check/format.js';
 import { runCheck } from '../../../src/check/run.js';
 import { renderedUnitId } from '../../../src/check/units.js';
 import { androidAdapter } from '../../../src/adapters/android/index.js';
-import { COPY_AGAIN } from '../../../src/adapters/android/copy-again.js';
+import { COPY_AGAIN, lookLine } from '../../../src/adapters/android/copy-again.js';
 import { ADDITIONAL_OUTPUT } from '../../../src/adapters/android/emulator.js';
 import type { ProcessResult, Runner } from '../../../src/adapters/android/exec.js';
 import { androidOptionsSchema, androidOutputOptionsSchema, type AndroidOptions } from '../../../src/adapters/android/options.js';
@@ -22,6 +22,7 @@ import { BUDGET_UNIT, EMULATOR_UNIT, JVM_UNIT, MATRIX_UNIT, PUBLISHED_DIR, RENDE
 import { buildRenderMatrix, type MatrixConfig, type RenderMatrix } from '../../../src/adapters/android/tokens/matrix.js';
 import { SOURCE_ONLY_STAGES } from '../../../src/adapters/android/workflow.js';
 import { kitVersion } from '../../../src/lifecycle/package.js';
+import { deviceShell } from '../../helpers/device-shell.js';
 import { tempDir } from '../../helpers/temp.js';
 import { testRegistry } from '../../support/fixtures.js';
 import { makeRepo } from '../../support/repo.js';
@@ -128,7 +129,12 @@ function fakeRunner(root: string, s: Scenario) {
       cpSync(onDevice, path.join(args[4]!, path.posix.basename(args[3]!)), { recursive: true });
       return ok();
     }
-    if (args[2] === 'shell' && args[3]!.startsWith('if [ -d')) return onDevice === null ? ok('izzy-ds:absent\n') : ok(`${readdirSync(path.join(onDevice, 'results')).join('\n')}\nizzy-ds:held\n`);
+    if (args[2] === 'shell' && args[3] === lookLine('r1')) {
+      const sdcard = tempDir('izzy-android-sdcard-');
+      mkdirSync(path.join(sdcard, 'googletest/test_outputfiles/izzy-ds'), { recursive: true });
+      if (onDevice !== null) symlinkSync(onDevice, path.join(sdcard, 'googletest/test_outputfiles/izzy-ds/r1'));
+      return deviceShell(args[3], sdcard);
+    }
     if (args[0] === 'devices') return { ...ok(s.devices ?? 'List of devices attached\nemulator-5554\tdevice\n\n'), stderr: s.devicesStderr ?? '' }; // adb's short listing format
     if (args.includes('getprop')) return ok('35\n');
     const runId = arg(args, '-Pizzyds.run') ?? arg(args, '-Pandroid.testInstrumentationRunnerArguments.izzyds.run')!;
@@ -2508,7 +2514,7 @@ describe('a rendered finding a spec excepts (#173)', () => {
 
   it("a run that failed says its own failure, not the ATF's version", async () => {
     const { before } = await check(scene(undefined, { emuRecord: { atf: LIBRARY }, emu: undefined }));
-    expect(before.get(UNIT)!.detail).toMatch(/the connected test did not run for this run id/);
+    expect(before.get(UNIT)!.detail).toMatch(/no plan of this run can be read: .*holds no folder of this run.*whether the connected test ran for this run id is not known/s);
     const local = await check({ jvm: { units, skipPlanned: true }, record: { atf: LIBRARY } }, undefined, { env: LOCAL });
     expect([...local.before.values()].map((u) => u.detail).join('\n')).toMatch(/the test task did not run for this run id/);
     expect([...local.before.values()].map((u) => u.detail).join('\n')).not.toContain(OTHER);

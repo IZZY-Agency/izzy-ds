@@ -8,7 +8,7 @@ import { existsSync, globSync, readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { ATF_NOT_RUN_TABLE_VERSION, contrastOnInactive, notRunAtScrollableEdge, notRunDoesNotApply, notRunNotAvailable } from '../../../src/adapters/android/atf-not-run.js';
-import { readEmulatorRun, type EmulatorRun } from '../../../src/adapters/android/copy-again.js';
+import { lookLine, readEmulatorRun, type EmulatorRun } from '../../../src/adapters/android/copy-again.js';
 import { ADDITIONAL_OUTPUT, adbCommand, chooseEmulator, type EmulatorRead } from '../../../src/adapters/android/emulator.js';
 import { runProcess } from '../../../src/adapters/android/exec.js';
 import { moduleRecordSchema, ReadBudget, type RenderUnitResult } from '../../../src/adapters/android/render-results.js';
@@ -126,6 +126,18 @@ describe.runIf(process.env['IZZY_DS_ANDROID_EMULATOR'] === '1')('the kit emulato
     const connected = `android/app/build/${ADDITIONAL_OUTPUT}/debugAndroidTest/connected`;
     process.stdout.write(`izzy-ds copied again: ${await copiesLostFilesAgain({ root: EXAMPLE, connected, run, read, collect })}\n`);
   }, LOST_COPIES_MS);
+
+  // the line that asks the device what it holds, which is run only once a copy failed: in the device's own shell
+  it('is told by the device which files of the run it holds, and that it holds none of another run', async () => {
+    const device = process.env['ANDROID_SERIAL'] ? ['-s', process.env['ANDROID_SERIAL']] : [];
+    const look = (id: string) => runProcess(adbCommand(process.env), [...device, 'shell', lookLine(id)], { cwd: REPO, timeoutMs: CHOOSE_MS });
+    const held = await look(run);
+    const lines = held.stdout.trim().split(/\r?\n/);
+    expect({ code: held.code, last: lines.at(-1), stderr: held.stderr }).toEqual({ code: 0, last: 'izzy-ds:held', stderr: '' });
+    expect(lines.slice(0, -1).sort()).toEqual(globSync('**/*.json', { cwd: path.join(EXAMPLE, read.folder!) }).map((name) => `./${name}`).sort());
+    const other = await look(`${run}-other`);
+    expect({ code: other.code, said: other.stdout.trim(), stderr: other.stderr }).toEqual({ code: 0, said: 'izzy-ds:absent', stderr: '' });
+  }, 2 * CHOOSE_MS + 5_000);
 
   it('every NOT_RUN does not apply, is what Compose text never gives ATF or is of an element the edge cuts, and nothing is found but the inactive labels\' contrast', () => {
     const at = (x: RenderUnitResult, a: { check: string; id: number }) => `${x.component}/${x.state}@${x.matrixKey}: ${a.check} ${a.id}`;
