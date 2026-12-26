@@ -189,7 +189,7 @@ describe.skipIf(!posix)("row 2 (E1/V3a): this user's record of another transacti
     await nothingPending();
   });
 
-  it("V3: D's staging folder, there with its copy, is kept (never deleted, never swept) and listed", async () => {
+  it("V3: D's staging folder, there with its copy, is kept (never deleted, never swept) and listed", SPAWNS, async () => {
     const plan = await stoppedTwoSteps();
     const dhex = 'd'.repeat(64);
     const other = `sha256:${dhex}`;
@@ -199,13 +199,29 @@ describe.skipIf(!posix)("row 2 (E1/V3a): this user's record of another transacti
     writeFileSync(file, readFileSync(file, 'utf8').split(plan.digest).join(other), { mode: 0o600 });
     // issue #234: this user's own (D's record) is ended first, and the journal's transaction left to a second command
     const journal = read('.izzy-ds/journal.json');
-    const notes: string[] = [];
-    const said = message(await outcome(adoptPending(f.root, f.env, { note: (n) => notes.push(n) })));
-    expect(said).toContain("the rollback finished, but izzy-ds kept what it couldn't safely undo");
-    expect(notes.join('\n')).toContain(stagingDir(other)); // named: it isn't the folder D's record made
-    expect(notes.join('\n')).toContain(plan.digest); // still pending, with its way out
-    expect([read('.izzy-ds/journal.json'), read(`.izzy-ds/staging/${dhex}/docs/y.md`), existsSync(pendingRecordPath(f.env)) && readFileSync(pendingRecordPath(f.env), 'utf8').includes(other)]).toEqual([journal, "D's copy\n", false]);
-    expect([...(await adoptPending(f.root, f.env))].sort()).toEqual(['docs/new/a.md', 'docs/x.md']);
+    const one = await followWays(f.root, 'izzy-ds apply --rollback --adopt', { env: f.env, max: 1 });
+    expect(one.hops, transcript(one)).toHaveLength(1);
+    const way = `${cliAt(f.root)} apply --rollback --adopt`;
+    // review 2, finding 9: the whole message: D's folder named (it isn't the one D's record made), the journal's transaction
+    // still pending with its way out, and what was kept
+    expect(last(one)).toBe(
+      [
+        `izzy-ds apply: ${stagingDir(other)} holds copies from an apply that no record of this user's claims; if no izzy-ds run (here, in a container or on another machine) has it pending, run ${way}`,
+        `izzy-ds apply: ${JOURNAL_PATH} records an apply in progress (${plan.digest}) that uid ${process.getuid!()} began, with its record in ${realpathSync(path.dirname(file))}, which no longer holds it; ` +
+          'izzy-ds finishes a transaction only as the uid that began it, from that record, so nothing was changed: if izzy-ds ran in a container or on another machine, finish it there; ' +
+          `if that run, container or machine is gone for good, run ${way}`,
+        "izzy-ds apply: the rollback finished, but izzy-ds kept what it couldn't safely undo: docs/new/a.md: izzy-ds can't tell whether the apply wrote it or someone else did (the checkpoint of the " +
+          'steps it began is gone with its staging folder, or another uid could have written it); izzy-ds left it as it is. ' +
+          "docs/x.md: the staging folder isn't the one this apply made for its copies, so izzy-ds read nothing from it; izzy-ds left it as it is. " +
+          `${JOURNAL_PATH}: it changed since the apply began, by something else (a merge or a checkout, for example); izzy-ds kept it, and took out only this apply's own pending mark, if it was there.`,
+      ].join('\n'),
+    );
+    expect([read('.izzy-ds/journal.json'), read(`.izzy-ds/staging/${dhex}/docs/y.md`), existsSync(file) && readFileSync(file, 'utf8').includes(other)]).toEqual([journal, "D's copy\n", false]);
+    const t = await follow(/in progress .* run (\S.* apply --rollback --adopt)$/m.exec(last(one))![1]); // as printed for the journal's
+    expect(t.end, transcript(t)).toBe('finished');
+    expect(t.hops, transcript(t)).toHaveLength(2); // the journal's is rolled back; the same command again lists D's folder, and keeps it
+    expect(t.hops[0]!.out).toContain('izzy-ds apply --rollback: restored 2 files');
+    expect(last(t)).toContain(KEEPS);
     expect([read('docs/x.md'), read('docs/new/a.md'), read(`.izzy-ds/staging/${dhex}/docs/y.md`)]).toEqual(['x\n', null, "D's copy\n"]);
     // a later apply, and its sweep, leave it
     const later = await planned(f, draft('init', [{ kind: 'create', path: 'docs/z.md', contents: 'z\n', owner: 'project' }], { phase: 'z' }));
