@@ -1035,6 +1035,43 @@ describe('runIosRendered', () => {
     expect(renderedIds(r)).toEqual(PLANNED);
   });
 
+  // the states declared in what the walk did not give can't be known, so an answer about the gallery is an error that says so
+  const incomplete = (what: string) => `the gallery may be incomplete: izzy-ds could not read ${what} as Swift source (see the source stage's units), so states declared there are not rendered`;
+  const galleryUnit = (r: CheckUnitResult[]) => r.filter((u) => u.unit === 'ios:rendered:gallery').map((u) => [u.outcome, u.detail]);
+
+  it('a linked source: the gallery may be incomplete, naming the link', async () => {
+    const t = await setup();
+    symlinkSync('Gallery.swift', path.join(t.root, 'ios/App/Linked.swift'));
+    expect(galleryUnit(await t.run())).toEqual([['error', incomplete('ios/App/Linked.swift')]]);
+  });
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('a folder that cannot be listed and a name no path can hold: named in the same error, beside the states that ran', async () => {
+    const t = await setup();
+    mkdirSync(path.join(t.root, 'ios/Locked'));
+    writeFileSync(path.join(t.root, 'ios/App/o\\dd.swift'), '// test input\n');
+    symlinkSync('Gallery.swift', path.join(t.root, 'ios/App/Linked.swift'));
+    chmodSync(path.join(t.root, 'ios/Locked'), 0o000);
+    try {
+      const r = await t.run();
+      expect(galleryUnit(r)).toEqual([['error', `the gallery may be incomplete: izzy-ds could not read ios/App/Linked.swift as Swift source, "ios/App/o\\\\dd.swift" has a backslash in its name, ios/Locked can't be listed (EACCES) (see the source stage's units), so states declared there are not rendered`]]);
+      expect(r.some((u) => u.outcome === 'pass')).toBe(true);
+    } finally {
+      chmodSync(path.join(t.root, 'ios/Locked'), 0o755);
+    }
+  });
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('no file left to read: the error stands, and the checker is not asked', async () => {
+    const t = await setup();
+    chmodSync(path.join(t.root, 'ios'), 0o000);
+    try {
+      const r = await t.run();
+      expect(galleryUnit(r)[0]).toEqual(['error', "the gallery may be incomplete: ios can't be listed (EACCES) (see the source stage's units), so states declared there are not rendered"]);
+      expect(kinds(t.calls)).toEqual([]);
+    } finally {
+      chmodSync(path.join(t.root, 'ios'), 0o755);
+    }
+  });
+
   it('no gallery entries: one not-run ios:rendered:gallery', async () => {
     const t = await setup({ gallery: [] });
     expect(await t.run()).toEqual([{ unit: 'ios:rendered:gallery', scope: 'ios', stage: 'rendered', outcome: 'not-run', findings: [], detail: 'no state gallery; see spec §6.3' }]);

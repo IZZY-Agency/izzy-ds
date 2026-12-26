@@ -15,6 +15,7 @@ import { hostname } from 'node:os';
 import path from 'node:path';
 import { renderedUnitId } from '../../../check/units.js';
 import type { AdapterContext } from '../../../core/adapter.js';
+import { gapProblem } from '../../../core/glob.js';
 import {
   mkdirSafe, readBytesCapped, readTextSafe, removeFileSafe, removeTreeSafe, resolveInside, sha256, writeFileSafe,
 } from '../../../core/safe-fs.js';
@@ -215,7 +216,9 @@ async function galleryOf(ctx: AdapterContext<IosOptions>, deps: IosDeps): Promis
   const files = await iosSourceFiles({ ...ctx, scope: { all: true } });
   const inputs = await readySwiftFiles(ctx.root, files.all);
   const unread = [...files.links, ...inputs.refused.keys()];
-  const errors = unread.length === 0 ? [] : [renderedError(UNIT.gallery, `the gallery may be incomplete: izzy-ds could not read ${unread.join(', ')} as Swift source (see the source stage's units), so states declared there are not rendered`)];
+  // a gap of the walk (issue #121) is told as the source stage tells it, on one line with the files
+  const why = [...(unread.length === 0 ? [] : [`izzy-ds could not read ${unread.join(', ')} as Swift source`]), ...files.gaps.map(gapProblem)];
+  const errors = why.length === 0 ? [] : [renderedError(UNIT.gallery, `the gallery may be incomplete: ${why.join(', ')} (see the source stage's units), so states declared there are not rendered`)];
   if (files.all.length === 0) return { entries: [], errors };
   await verifyChecker(deps);
   const res = await runChecker(ctx, { inScope: [], all: files.all.filter((f) => !inputs.refused.has(f)) }, deps);
@@ -258,7 +261,8 @@ async function stage(ctx: AdapterContext<IosOptions>, deps: IosDeps, keptPicture
   const brand = await resolveIosBrand(root, ctx.config, options);
   const meta = await readIosMeta(root, ctx.config, brand);
   const gallery = await galleryOf(ctx, deps);
-  if (gallery.entries.length === 0) return [...gallery.errors, notRun(UNIT.gallery, 'no state gallery; see spec §6.3')];
+  // one answer for the unit: where files could not be read, whether there is a gallery is not known
+  if (gallery.entries.length === 0) return gallery.errors.length > 0 ? gallery.errors : [notRun(UNIT.gallery, 'no state gallery; see spec §6.3')];
 
   // ---- plan: once the gallery and the matrix are known, the planned units exist and each gets an answer ----
   const { usable, errors: nameErrors } = usableEntries(gallery.entries);
