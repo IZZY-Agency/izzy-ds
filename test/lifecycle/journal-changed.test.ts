@@ -223,11 +223,12 @@ describe('a journal changed while an apply runs', { timeout: SLOW }, () => {
     nothingLeft();
   });
 
-  it('a file left too: the message names both, and --rollback finishes', async () => {
+  it.each(['no longer names the apply', 'still names it'])('a file left too, and the journal %s: the message names both, nothing resumes, and the rollback finishes', async (what) => {
     const plan = await make(create, install);
+    const names = what === 'still names it';
     let theirs = '';
     const { runner } = fakeRunner(() => {
-      theirs = checkOut();
+      theirs = names ? mergeIn() : checkOut();
       rmSync(at(KIT));
       symlinkSync('elsewhere', at(KIT)); // the path itself is a link now: nothing is put back through it
       return 1;
@@ -237,9 +238,14 @@ describe('a journal changed while an apply runs', { timeout: SLOW }, () => {
     expect(said).toContain(`${KIT}: `);
     expect(said).toContain(`${JOURNAL_PATH}: it changed while izzy-ds was applying the plan, ${BY}; izzy-ds left it as it is; run ${cliAt(f.root)} apply --rollback`);
     expect(text(JOURNAL_PATH)).toBe(theirs);
-    const after = message(await caught(rollback()));
-    expect(after).toContain(KEPT);
-    expect(text(JOURNAL_PATH)).toBe(theirs);
+    const again = fakeRunner(() => 0);
+    if (names) expect(message(await caught(applyPlan(f.root, applyOpts(f, plan, { runner: again.runner }))))).toContain('its rollback was interrupted; izzy-ds finished the rollback');
+    else {
+      expect(message(await caught(rollback()))).toContain(KEPT);
+      expect(text(JOURNAL_PATH)).toBe(theirs);
+    }
+    expect(again.calls).toEqual([]);
+    expect(now()).toEqual({ version: 1, entries: [entry()], pending: null });
     expect(recordLeft()).toBeUndefined();
   });
 
@@ -536,8 +542,12 @@ describe('a journal changed after a remove was applied', { timeout: SLOW }, () =
     }
     expect([text(JOURNAL_PATH), text(MANIFEST_PATH)]).toEqual([theirs, manifest]);
     expect(text(backupPath(plan.digest, KIT))).toBe('old\n');
+    // the manifest changed with it: still the journal's refusal, since --rollback then finishes in one run
+    const both = `${manifest!}\n`;
+    writeFileSync(at(MANIFEST_PATH), both);
+    if (way === 'an entry before it') expect(message(await caught(finishStoppedRemove(f.root, { env: f.env })))).toBe(REFUSED(plan.digest));
     expect(message(await caught(rollback()))).toBe(ENDED(plan.digest, [JOURNAL_PATH, MANIFEST_PATH]));
-    expect([text(JOURNAL_PATH), text(MANIFEST_PATH), text(KIT)]).toEqual([theirs, manifest, null]);
+    expect([text(JOURNAL_PATH), text(MANIFEST_PATH), text(KIT)]).toEqual([theirs, both, null]);
     nothingLeft();
   });
 
