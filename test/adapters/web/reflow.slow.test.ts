@@ -143,6 +143,7 @@ describe('the reflow check on the example', () => {
     ['Navigation', 'off-screen-link'], ['Navigation', 'closed-drawer'], ['Navigation', 'carousel'], // hidden at every width
     ['Navigation', 'narrow-label'], // hidden visually on purpose
     ['Navigation', 'narrow-invisible'], ['Navigation', 'inert'], ['Navigation', 'aria-hidden'], // taken out of the page
+    ['Card', 'scaled'], // whole, at half its size
     ['Card', 'closed-overlay'], // transparent
     ['Navigation', 'placed-outside'], // the box that hides its overflow doesn't contain them
   ])('passes %s with %s', async (component, state) => {
@@ -175,7 +176,23 @@ describe('contentAt', () => {
   it('names what makes the page scroll, not what a region or a fixed element holds', async () => {
     const wide = '<div style="width:900px;height:9px"></div>';
     const c = await at(`<div style="overflow-x:auto">${wide}</div><div style="overflow:hidden">${wide}</div><div style="position:fixed;width:900px;height:9px"></div><section style="width:400px;height:9px"></section>`);
-    expect(c.scrolls).toEqual({ by: 80, elements: [{ element: 'body > section:nth-of-type(1)', by: 80 }] });
+    expect(c.scrolls).toEqual([{ element: 'body > section:nth-of-type(1)', by: 80 }]);
+  });
+
+  it('names each element past the edge from one pixel on, whatever else goes farther', async () => {
+    const box = (width: number, inner = '') => `<div style="width:${width}px;height:9px">${inner}</div>`;
+    const div = 'body > div:nth-of-type';
+    expect((await at(box(320))).scrolls).toEqual([]);
+    expect((await at(box(320.25))).scrolls).toEqual([]);
+    expect((await at(box(321))).scrolls).toEqual([{ element: `${div}(1)`, by: 1 }]);
+    expect((await at(box(321) + box(400))).scrolls).toEqual([{ element: `${div}(1)`, by: 1 }, { element: `${div}(2)`, by: 80 }]);
+    expect((await at(box(325, box(325) + box(400)))).scrolls).toEqual([{ element: `${div}(1)`, by: 5 }, { element: `${div}(1) > div:nth-of-type(2)`, by: 80 }]);
+    expect((await at(`<p style="margin:0;width:300px;font:16px/1 monospace">${'x'.repeat(60)}</p>`)).scrolls).toEqual([{ element: 'body > p:nth-of-type(1)', by: near(256, 20) }]);
+  });
+
+  it('keeps an overflow that no element accounts for as a finding of the page itself', async () => {
+    const c = await at('<style>section::before{content:"";position:absolute;width:600px;height:9px}</style><section style="width:400px;height:9px"></section>');
+    expect(c.scrolls).toEqual([{ element: 'body > section:nth-of-type(1)', by: 80 }, { element: 'html', by: 280 }]);
   });
 
   it('tells what an item is by its id or test id, its element or role, and its text or accessible name', async () => {

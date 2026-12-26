@@ -31,11 +31,7 @@ function wholeAt(wide: PageContent, item: ContentItem): boolean | null {
  * link, a closed drawer, the next slide). `wide` may be null only when `narrow` cuts nothing.
  */
 export function reflowFaults(narrow: PageContent, wide: PageContent | null): ReflowFault[] {
-  const faults = new Map<string, ReflowFault>();
-  if (narrow.scrolls !== null) {
-    const { by, elements } = narrow.scrolls;
-    for (const e of elements.length > 0 ? elements : [{ element: 'html', by }]) faults.set(e.element, { ...e, why: 'scrolls' });
-  }
+  const faults = new Map<string, ReflowFault>(narrow.scrolls.map((s) => [s.element, { ...s, why: 'scrolls' }]));
   for (const c of narrow.cut) {
     if (wide === null) throw new Error('reflowFaults needs the wide measurement when the narrow one has cut content');
     const had = faults.get(c.element);

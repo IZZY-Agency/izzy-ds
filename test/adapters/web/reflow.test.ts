@@ -25,16 +25,15 @@ describe('defaultLooks', () => {
   });
 });
 
-const content = (c: Partial<PageContent>): PageContent => ({ scrolls: null, cut: [], whole: [], unread: 0, ...c });
+const content = (c: Partial<PageContent>): PageContent => ({ scrolls: [], cut: [], whole: [], unread: 0, ...c });
 const item = (name: string, more: Partial<ContentItem> = {}): ContentItem => ({ id: '', kind: 'a', name, place: name, ...more });
 const cut = (name: string, element: string, by: number, more: Partial<ContentItem> = {}) => ({ ...item(name, more), element, by });
 
 describe('reflowFaults', () => {
-  it('takes every element that makes the page scroll, or the page itself when no element shows it', () => {
-    expect(reflowFaults(content({ scrolls: { by: 9, elements: [{ element: 'x', by: 9 }, { element: 'y', by: 3 }] } }), null)).toEqual([
-      { element: 'x', by: 9, why: 'scrolls' }, { element: 'y', by: 3, why: 'scrolls' },
+  it('takes every element that makes the page scroll', () => {
+    expect(reflowFaults(content({ scrolls: [{ element: 'x', by: 9 }, { element: 'html', by: 30 }] }), null)).toEqual([
+      { element: 'x', by: 9, why: 'scrolls' }, { element: 'html', by: 30, why: 'scrolls' },
     ]);
-    expect(reflowFaults(content({ scrolls: { by: 7, elements: [] } }), null)).toEqual([{ element: 'html', by: 7, why: 'scrolls' }]);
   });
 
   it('takes what is cut at the narrow width only where the wide one shows it whole, once per element with the largest loss', () => {
@@ -44,7 +43,7 @@ describe('reflowFaults', () => {
   });
 
   it('names an element once when it both makes the page scroll and is cut', () => {
-    const narrow = content({ scrolls: { by: 9, elements: [{ element: 'x', by: 9 }] }, cut: [cut('k', 'x', 20)] });
+    const narrow = content({ scrolls: [{ element: 'x', by: 9 }], cut: [cut('k', 'x', 20)] });
     expect(reflowFaults(narrow, content({ whole: [item('k')] }))).toEqual([{ element: 'x', by: 9, why: 'scrolls' }]);
   });
 

@@ -16,8 +16,11 @@ export interface CutItem extends ContentItem {
   by: number; // CSS px, rounded
 }
 export interface PageContent {
-  /** The page can be scrolled sideways: by how much, and each outermost element past its right edge. */
-  scrolls: { by: number; elements: { element: string; by: number }[] } | null;
+  /**
+   * What makes the page scroll sideways, and by how many CSS px (rounded): each outermost element past its right edge, an
+   * element inside it only when it goes farther, and `html` for what is left when no element goes as far as the page.
+   */
+  scrolls: { element: string; by: number }[];
   cut: CutItem[];
   whole: ContentItem[]; // what is entirely in view, or can be scrolled into it
   unread: number; // elements with an open shadow root, whose content isn't looked at
@@ -30,12 +33,14 @@ export interface PageContent {
  * 1 px (visually hidden text, a collapsed panel). A region that scrolls counts by its own box, since its content can be
  * scrolled into it. `chrome` selects a gallery's own markup, left out too (Storybook's `.sb-wrapper` panels).
  *
- * A text counts as cut from 1 px sideways, and from a quarter of its font size up or down: a line's box is taller than
- * its letters.
+ * One tolerance for every edge, the page's scrolling included: a loss counts when it is more than half a pixel, as the
+ * browser rounds what a page scrolls. Up and down a text counts from a quarter of its font size: a line's box is taller
+ * than its letters.
  */
 export function contentAt(chrome: string | null = null): PageContent {
   interface Box { left: number; top: number; right: number; bottom: number }
   type Side = keyof Box;
+  const SLACK = 0.5;
   const SKIPPED = 'script, style, template, noscript, [inert], [aria-hidden="true" i]';
   const CONTROL = 'a[href], button, input, select, textarea, summary, [role="button"], [tabindex]';
   const html = document.documentElement;
@@ -68,19 +73,34 @@ export function contentAt(chrome: string | null = null): PageContent {
     }
     return ['body', ...parts].join(' > ');
   };
+  // the padding box, where an element clips, in the coordinates it is drawn in: a transform scales its borders too. Scroll
+  // bars take no place: Playwright starts headless Chromium with --hide-scrollbars
   const clipBox = (el: Element): Box => {
     const b = el.getBoundingClientRect();
-    if (!(el instanceof HTMLElement)) return b;
-    const left = b.left + el.clientLeft;
-    const top = b.top + el.clientTop;
-    // the borders and scroll bars on the far sides
-    return { left, top, right: b.right - (el.offsetWidth - el.clientLeft - el.clientWidth), bottom: b.bottom - (el.offsetHeight - el.clientTop - el.clientHeight) };
+    if (!(el instanceof HTMLElement) || el.offsetWidth === 0 || el.offsetHeight === 0) return b;
+    const style = getComputedStyle(el);
+    const [x, y] = [b.width / el.offsetWidth, b.height / el.offsetHeight];
+    return {
+      left: b.left + parseFloat(style.borderLeftWidth) * x, top: b.top + parseFloat(style.borderTopWidth) * y,
+      right: b.right - parseFloat(style.borderRightWidth) * x, bottom: b.bottom - parseFloat(style.borderBottomWidth) * y,
+    };
   };
   const clips = (el: Element, display: string) => !(el === document.body && fromBody) && display !== 'inline' && display !== 'contents';
   const past = (box: Box, edge: Box): { side: Side; by: number }[] => [
     { side: 'left', by: edge.left - box.left }, { side: 'right', by: box.right - edge.right },
     { side: 'top', by: edge.top - box.top }, { side: 'bottom', by: box.bottom - edge.bottom },
   ];
+
+  // the box of a text's lines; null when it draws none
+  const drawnBox = (text: Node): Box | null => {
+    const range = document.createRange();
+    range.selectNodeContents(text);
+    const lines = Array.from(range.getClientRects()).filter((r) => r.width > 0 && r.height > 0);
+    return lines.length === 0 ? null : {
+      left: Math.min(...lines.map((r) => r.left)), top: Math.min(...lines.map((r) => r.top)),
+      right: Math.max(...lines.map((r) => r.right)), bottom: Math.max(...lines.map((r) => r.bottom)),
+    };
+  };
 
   type Verdict = 'hidden' | 'whole' | { by: number; side: Side; edge: Box; hider: Element | null };
   // Walks from `start` through the boxes that can clip it: an absolutely placed element is clipped by its containing block
@@ -90,7 +110,7 @@ export function contentAt(chrome: string | null = null): PageContent {
     let found: Exclude<Verdict, string> | null = null;
     const lose = (edge: Box, hider: Element | null) => {
       for (const { side, by } of past(box, edge)) {
-        if (by > (side === 'left' || side === 'right' ? 1 : tall) && (found === null || (found.hider === hider && by > found.by))) found = { by, side, edge, hider };
+        if (by > (side === 'left' || side === 'right' ? SLACK : tall) && (found === null || (found.hider === hider && by > found.by))) found = { by, side, edge, hider };
       }
     };
     let fixed = false;
@@ -121,12 +141,12 @@ export function contentAt(chrome: string | null = null): PageContent {
   const culprit = (start: Element, v: Exclude<Verdict, string>): Element => {
     let out = start;
     for (let el: Element | null = start; el !== null && el !== v.hider && el !== html; el = el.parentElement) {
-      if (past(el.getBoundingClientRect(), v.edge).some((p) => p.side === v.side && p.by > 1)) out = el;
+      if (past(el.getBoundingClientRect(), v.edge).some((p) => p.side === v.side && p.by > SLACK)) out = el;
     }
     return out;
   };
 
-  const out: PageContent = { scrolls: null, cut: [], whole: [], unread: 0 };
+  const out: PageContent = { scrolls: [], cut: [], whole: [], unread: 0 };
   const add = (el: Element, box: Box, tall: number, what: Omit<ContentItem, 'id'>) => {
     const v = judge(el, box, tall);
     const item = { id: idOf(el), ...what, name: what.name.slice(0, 200) };
@@ -142,37 +162,35 @@ export function contentAt(chrome: string | null = null): PageContent {
     const visible = style.visibility === 'visible';
     if (visible && el.matches(CONTROL) && clean(el.textContent) === '') {
       const b = el.getBoundingClientRect();
-      if (b.width > 0 && b.height > 0) add(el, b, 1, { kind: kindOf(el), name: nameOf(el), place: pathOf(el) });
+      if (b.width > 0 && b.height > 0) add(el, b, SLACK, { kind: kindOf(el), name: nameOf(el), place: pathOf(el) });
     }
     Array.from(el.childNodes).forEach((child, i) => {
       if (child.nodeType === Node.ELEMENT_NODE) visit(child as Element);
       else if (visible && child.nodeType === Node.TEXT_NODE && clean(child.textContent) !== '') {
-        const range = document.createRange();
-        range.selectNodeContents(child);
-        const lines = Array.from(range.getClientRects()).filter((r) => r.width > 0 && r.height > 0);
-        if (lines.length === 0) return;
-        const box = {
-          left: Math.min(...lines.map((r) => r.left)), top: Math.min(...lines.map((r) => r.top)),
-          right: Math.max(...lines.map((r) => r.right)), bottom: Math.max(...lines.map((r) => r.bottom)),
-        };
-        add(el, box, parseFloat(style.fontSize) / 4, { kind: el.localName, name: clean(child.textContent), place: `${pathOf(el)}#${i}` });
+        const box = drawnBox(child);
+        if (box !== null) add(el, box, parseFloat(style.fontSize) / 4, { kind: el.localName, name: clean(child.textContent), place: `${pathOf(el)}#${i}` });
       }
     });
   };
   visit(document.body);
 
   const by = html.scrollWidth - page.width;
-  if (by > 0 && !hides(pageStyle.overflowX)) {
-    const elements: { element: string; by: number }[] = [];
-    const widest = (el: Element): void => {
+  if (by > SLACK && !hides(pageStyle.overflowX)) {
+    let farthest = 0;
+    // `beyond`: how far the elements around this one already go
+    const widest = (el: Element, beyond: number): void => {
       const style = getComputedStyle(el);
       if (style.display === 'none' || style.position === 'fixed') return; // a fixed element never makes the page scroll
-      const b = el.getBoundingClientRect();
-      if (b.width > 0 && b.right > page.width + 1) elements.push({ element: pathOf(el), by: Math.round(b.right - page.width) });
-      else if (!clips(el, style.display) || style.overflowX === 'visible') Array.from(el.children).forEach(widest);
+      const open = !clips(el, style.display) || style.overflowX === 'visible';
+      const texts = open ? Array.from(el.childNodes).filter((n) => n.nodeType === Node.TEXT_NODE).map(drawnBox) : [];
+      const own = Math.max(...[el.getBoundingClientRect(), ...texts].map((b) => (b === null || b.right === b.left ? 0 : b.right - page.width)));
+      const further = own > beyond + SLACK;
+      if (further) out.scrolls.push({ element: pathOf(el), by: Math.round(own) });
+      farthest = Math.max(farthest, own);
+      if (open) for (const child of el.children) widest(child, further ? own : beyond);
     };
-    widest(document.body);
-    out.scrolls = { by, elements };
+    widest(document.body, 0);
+    if (by - farthest > SLACK) out.scrolls.push({ element: 'html', by });
   }
   return out;
 }
