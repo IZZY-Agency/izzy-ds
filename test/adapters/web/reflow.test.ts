@@ -74,11 +74,35 @@ describe('reflowFaults', () => {
       expect(why({}, { whole: [item('More', { place: 'li 1' })] })).toEqual(['cut']);
       expect(why({}, { cut: [cut('More', 'x', 9, { place: 'li 1' })] })).toEqual([]);
     });
-    it('is the one with its id when texts are alike, or when its text differs', () => {
+    it('is the one with its id, first and alone, whatever another one says', () => {
       const [a, b] = [item('More', { id: 'a', place: 'li 1' }), cut('More', 'x', 9, { id: 'b', place: 'li 2' })];
       expect(why({ id: 'a' }, { whole: [a], cut: [b] })).toEqual(['cut']);
       expect(why({ id: 'b', place: 'li 1' }, { whole: [a], cut: [b] })).toEqual([]);
-      expect(why({ id: 'a', name: 'Menu' }, { whole: [a], cut: [b] })).toEqual(['cut']);
+      // "Menu" at 320 px is "All products" at 1280 px, where another link says "Menu"
+      const [products, menu] = [{ id: 'products', name: 'All products' }, { id: '', name: 'Menu', place: 'li 2' }];
+      expect(why({ ...products, name: 'Menu' }, { whole: [item('', products)], cut: [cut('', 'x', 9, menu)] })).toEqual(['cut']);
+      expect(why({ ...products, name: 'Menu' }, { whole: [item('', menu)], cut: [cut('', 'x', 9, products)] })).toEqual([]);
+      // the element with the id may be another one there
+      expect(why({ id: 'a', kind: 'h4' }, { whole: [a] })).toEqual(['cut']);
+    });
+    it('is never one without its id; an id that several elements have, at either width, leaves it to the text', () => {
+      expect(why({ id: 'a' }, { whole: [item('More', { id: 'b' })] })).toEqual(['unmatched']);
+      expect(why({}, { whole: [item('More', { id: 'b' })] })).toEqual(['cut']);
+      expect(why({ id: 'a' }, { whole: [item('More')] })).toEqual(['unmatched']);
+      const row = [item('More', { id: 'row', place: 'li 1' }), item('Less', { id: 'row', place: 'li 3' })];
+      expect(why({ id: 'row' }, { whole: row.slice(0, 1), cut: [cut('Less', 'x', 9, { id: 'row', place: 'li 2' })] })).toEqual(['cut']);
+      const rows = content({ cut: [cut('More', 'x', 9, { id: 'row', place: 'li 1' }), cut('Less', 'y', 9, { id: 'row', place: 'li 2' })] });
+      expect(reflowFaults(rows, content({ whole: [item('Less', { id: 'row' })], cut: [cut('More', 'x', 9)] })).map((f) => [f.element, f.why])).toEqual([['y', 'cut']]);
+    });
+    it('is, among those with its text, rather one that has the same shared id, or none as it has', () => {
+      const wide = { whole: [item('More', { id: 'row', place: 'li 5' }), item('Less', { id: 'row', place: 'li 6' })], cut: [cut('More', 'x', 9, { place: 'li 1' })] };
+      expect(why({ id: 'row' }, wide)).toEqual(['cut']);
+      expect(why({}, wide)).toEqual([]);
+    });
+    it('is, in an element with an id that holds several texts, the one with its text, or else in its place', () => {
+      const of = (name: string, place: string) => item(name, { id: 'a', place });
+      expect(why({ id: 'a', place: 'p#0' }, { whole: [of('More', 'p#2')], cut: [cut('Less', 'x', 9, { id: 'a', place: 'p#0' })] })).toEqual(['cut']);
+      expect(why({ id: 'a', place: 'p#2' }, { whole: [of('Even more', 'p#2')], cut: [cut('Less', 'x', 9, { id: 'a', place: 'p#0' })] })).toEqual(['cut']);
     });
     it('is, among equals that differ, the one in its place; without one the item has nothing to compare it with', () => {
       const wide = { whole: [item('More', { place: 'li 1' })], cut: [cut('More', 'x', 9, { place: 'li 2' })] };

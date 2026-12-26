@@ -62,6 +62,8 @@ beforeAll(async () => {
   const narrowOnly = (js: string) => `<script>if (innerWidth < 640) { ${js} }</script></body>`;
   variant('Navigation', 'no-wrap-links', 'extra-item', '</body>', narrowOnly("const ul = document.querySelector('.links'); ul.prepend(ul.firstElementChild.cloneNode(true));"));
   variant('Card', 'ellipsis', 'other-title', '</body>', narrowOnly("const h = document.querySelector('.title'); const p = document.createElement('h4'); for (const a of h.attributes) p.setAttribute(a.name, a.value); p.append(...h.childNodes); h.replaceWith(p);"));
+  // the last link has an id and another text at a narrow width, which at the wide one is that of a link off the page's edge
+  variant('Navigation', 'no-wrap-links', 'renamed-link', '</body>', "<script>const a = document.querySelector('.links li:last-child a'); a.id = 'test-input'; if (innerWidth < 640) a.textContent = 'MENU'; else document.body.insertAdjacentHTML('beforeend', '<a href=\"#\" style=\"position:absolute;left:-999px\">MENU</a>');</script></body>");
   // a script that moves the Card: for a moment after the page has loaded, and without end
   const moving = (step: string) => `<script>let n = 0; const card = document.querySelector('.card'); document.body.style.overflowX = 'hidden'; const go = () => { ${step} n += 1; }; go(); const timer = setInterval(go, 40);</script></body>`;
   variant('Card', 'default', 'script-slides-in', '</body>', moving("card.style.translate = `${Math.max(0, 400 - n * 40)}px`; if (n === 10) clearInterval(timer);"));
@@ -133,6 +135,13 @@ describe.concurrent('the reflow check on the example', () => {
       expect(faults.map((f) => [f.element.slice(-'li:nth-of-type(n)'.length), f.why, f.text, f.by])).toEqual(
         ['CASE STUDIES', 'PRODUCTS', 'BLOG', 'ABOUT'].map((text, i) => [`li:nth-of-type(${first + i})`, 'cut', text, near(by[i]!)]));
     }
+  });
+
+  it('finds a link by its id when its text differs, and another link there has that text', async () => {
+    const faults = (await reflowAt('Navigation', 'renamed-link')).reflow!;
+    expect(faults.map((f) => [f.element.slice(-'li:nth-of-type(n)'.length), f.why, f.text])).toEqual([
+      ['li:nth-of-type(2)', 'cut', 'CASE STUDIES'], ['li:nth-of-type(3)', 'cut', 'PRODUCTS'], ['li:nth-of-type(4)', 'cut', 'BLOG'], ['li:nth-of-type(5)', 'cut', 'MENU'],
+    ]);
   });
 
   it('fails a text that is cut off at 320 px and has nothing to compare it with at 1280 px, in words of its own', async () => {
