@@ -16,7 +16,7 @@ import { androidAdapter } from '../../../src/adapters/android/index.js';
 import { ADDITIONAL_OUTPUT } from '../../../src/adapters/android/emulator.js';
 import type { ProcessResult, Runner } from '../../../src/adapters/android/exec.js';
 import { androidOptionsSchema, androidOutputOptionsSchema, type AndroidOptions } from '../../../src/adapters/android/options.js';
-import { RUN_ID, RUN_LIMITS, resultFile, type AtfResult, type MeasuredText, type RenderUnitResult, type TextContrast } from '../../../src/adapters/android/render-results.js';
+import { RUN_ID, RUN_LIMITS, resultFile, type AtfResult, type MeasuredText, type RenderUnitResult, type RunAtf, type TextContrast } from '../../../src/adapters/android/render-results.js';
 import { BUDGET_UNIT, EMULATOR_UNIT, JVM_UNIT, MATRIX_UNIT, PUBLISHED_DIR, RENDERED_CACHE, RUN_FOLDER_UNIT, newRunId, runAndroidRendered } from '../../../src/adapters/android/rendered.js';
 import { buildRenderMatrix, type MatrixConfig, type RenderMatrix } from '../../../src/adapters/android/tokens/matrix.js';
 import { SOURCE_ONLY_STAGES } from '../../../src/adapters/android/workflow.js';
@@ -45,6 +45,9 @@ function selected(m: RenderMatrix, tier: Tier, brands = m.brands): MatrixConfig[
 const cfg = (m: RenderMatrix, key: string) => m.configs.find((c) => c.key === key)!;
 
 interface Unit { component: string; state: string; key: string; over?: Partial<RenderUnitResult> }
+interface RunRecord { module?: string; projectDir?: string; buildDir?: string; atf?: RunAtf | null }
+// what the kit writes for an app that brings no ATF of its own (IzzyDsModesTest holds the kit to these)
+const ATF: RunAtf = { version: '4.1.1', requestedBy: ['project :app'] };
 interface Scenario {
   jvm?: { units: Unit[]; gallery?: [string, string][]; planned?: Unit[]; skipPlanned?: boolean; extra?: (dir: string, run: string) => void };
   jvmExit?: number | null;
@@ -53,8 +56,9 @@ interface Scenario {
   emuExtra?: (dir: string, run: string) => void;
   onConnected?: (runDir: string) => void; // runs during the connected invocation, also one that then fails
   // the kit's run record (module.json) each run writes; null: not written. Folders are relative to the project root.
-  record?: { module?: string; projectDir?: string; buildDir?: string } | null;
-  emuRecord?: { module?: string; projectDir?: string; buildDir?: string } | null;
+  // `atf`: the ATF the run resolved, the table's unless said; null: a kit from before #178, whose record has no such key.
+  record?: RunRecord | null;
+  emuRecord?: RunRecord | null;
   emuExit?: number;
   emuTimedOut?: boolean;
   emuEnds?: { code: number | null; timedOut: boolean }; // how the connected run ends after it wrote everything
@@ -120,6 +124,7 @@ function fakeRunner(root: string, s: Scenario) {
       const dir = path.join(arg(args, '-Pizzyds.out')!, runId);
       const rec = (r: Scenario['record']) => r === null ? undefined : writeJson(path.join(dir, 'module.json'), {
         version: 1, run: runId, module: r?.module ?? ':app', projectDir: path.join(root, r?.projectDir ?? 'app'), buildDir: path.join(root, r?.buildDir ?? 'app/build'),
+        ...(r?.atf === null ? {} : { atf: r?.atf ?? ATF }),
       });
       rec(s.record);
       mkdirSync(path.join(root, s.record?.buildDir ?? 'app/build'), { recursive: true }); // a build has made its folder
@@ -132,7 +137,12 @@ function fakeRunner(root: string, s: Scenario) {
       if (s.emuExit !== undefined || s.emuTimedOut) return { code: s.emuExit ?? null, stdout: 'tests failed', stderr: '', timedOut: s.emuTimedOut ?? false };
       const record = s.emuRecord === undefined ? s.record : s.emuRecord;
       const out = path.join(arg(args, '-Pizzyds.out')!, runId);
-      if (record !== null) writeJson(path.join(out, 'module.json'), { version: 1, run: runId, module: record?.module ?? ':app', projectDir: path.join(root, record?.projectDir ?? 'app'), buildDir: path.join(root, record?.buildDir ?? 'app/build') });
+      if (record !== null) {
+        writeJson(path.join(out, 'module.json'), {
+          version: 1, run: runId, module: record?.module ?? ':app', projectDir: path.join(root, record?.projectDir ?? 'app'), buildDir: path.join(root, record?.buildDir ?? 'app/build'),
+          ...(record?.atf === null ? {} : { atf: record?.atf ?? ATF }),
+        });
+      }
       const emuDir = path.join(root, record?.buildDir ?? 'app/build', ADDITIONAL_OUTPUT, 'debugAndroidTest/connected/emulator-5554/izzy-ds', runId);
       if (s.emu !== undefined) writeRun(root, emuDir, runId, 'emulator', s.emu.units, s.emu.planned);
       s.emuExtra?.(emuDir, runId);
@@ -271,6 +281,14 @@ describe('runAndroidRendered: the kit test sources it renders with (Tasks 22 and
 });
 
 describe('runAndroidRendered', () => {
+  // the kit's own test of a project with flavours shows that each of these tasks writes its own variant's run record (#178)
+  it("a project with flavours: each engine is asked for the variant's own task", async () => {
+    const root = project();
+    const f = fakeRunner(root, { jvm: { units: fullUnits('pr'), gallery: galleryOf() }, emu: { units: fullUnits('pr') } });
+    await runAndroidRendered(ctx(root, { options: { variant: 'paidDebug' } }), { run: f.run, env: CI, runId: 'r1' });
+    expect(f.calls.flatMap((c) => c.args.filter((a) => a.startsWith(':')))).toEqual([':app:compareRoborazziPaidDebug', ':app:connectedPaidDebugAndroidTest']);
+  });
+
   it('edit tier returns [] and runs nothing', async () => {
     const root = project();
     const f = fakeRunner(root, {});
@@ -2270,6 +2288,8 @@ describe('a rendered finding a spec excepts (#173)', () => {
     }
   });
 
+  const OLDER_KIT = `the installed kit does not say all that this izzy-ds needs to judge its results: the kit in this project is older than this izzy-ds; run npx izzy-ds@${kitVersion()} update, then check again`;
+
   // review 1 of #233, findings 4 and 5: an older kit's counts let an exception for a hidden view cover a part another view
   // draws, and its names collided. test input: results without the four keys, in one unit or in the other engine's run
   it('results of an older kit are not judged at all: the run says once to update the kit', async () => {
@@ -2283,7 +2303,7 @@ describe('a rendered finding a spec excepts (#173)', () => {
     for (const s of [scene({ a11y: twins }), scene({ a11y: [drawn, SMALL] }), inJvm]) {
       const { before, report, text } = await check(s, entry(RULE, '[android:id/button3]'));
       expect([...before.values()]).toEqual([expect.objectContaining({
-        unit: JVM_UNIT, outcome: 'error', findings: [], detail: expect.stringMatching(/^the installed kit does not say which element .*: the kit in this project is older than this izzy-ds; run .* update, then check again$/),
+        unit: JVM_UNIT, outcome: 'error', findings: [], detail: OLDER_KIT,
       })]);
       expect(report.suppressions).toEqual([]);
       expect(report.findings.filter((f) => f.rule === RULE)).toEqual([]);
@@ -2299,15 +2319,81 @@ describe('a rendered finding a spec excepts (#173)', () => {
   }, 30_000);
 
   // review 2 of #233, finding 3. test input: an entry of the core's whose finding is gone, in a run where core's check completed
-  it('with results of an older kit --update-baseline removes nothing, in no scope', async () => {
+  it('with results of an older kit, or of another ATF, --update-baseline removes nothing, in no scope', async () => {
     const { elementKind: _k, elementWindow: _w, elementUnplaced: _u, elementId: _i, ...old } = SMALL;
     const gone = { rule: 'core/test-input', scope: 'core' as const, stage: 'source' as const, file: 'a.css', symbol: 'a', snippet: 'a', message: 'test input' };
     const baseline = withAccepted({ version: 1, entries: [] }, [{ ...gone, ...fingerprintAll([gone]).get(gone)!, baselined: false }], 'test: input', '2026-12-25');
-    const prune = async (a11y: AtfResult[]) => {
-      const { report, root } = await check(scene({ a11y }), entry(RULE, '[nothing]'), { baseline });
+    const prune = async (a11y: AtfResult[], emuRecord: RunRecord = {}) => {
+      const { report, root } = await check(scene({ a11y }, { emuRecord }), entry(RULE, '[nothing]'), { baseline });
       return (await updateBaseline(root, { ...report, complete: ['core:source'] })).length;
     };
-    expect([await prune([]), await prune([old as AtfResult])]).toEqual([1, 0]);
+    expect([await prune([]), await prune([old as AtfResult]), await prune([], { atf: LIBRARY }), await prune([], { atf: null })]).toEqual([1, 0, 0, 0]);
+  });
+
+  // Issue #178: the judge reads ATF's results by a table made from one version. test inputs: the kit's records of a run whose
+  // classpath resolved another, as IzzyDsModesTest gets them from Gradle; no ATF newer than 4.1.1 exists
+  const OTHER = '4.1.2-test-input';
+  const refusal = (engine: string, asked: string) =>
+    `the ${engine} run used version ${OTHER} of Google's Accessibility Test Framework (ATF), ${asked}. izzy-ds reads ATF's results by a table made from version 4.1.1, so it judges nothing of this run. ` +
+    `Where this project's own build asks for ${OTHER}, let it ask for 4.1.1. Where a library does, izzy-ds does not judge that version yet: say so at https://github.com/IZZY-Agency/izzy-ds/issues`;
+  const LIBRARY: RunAtf = { version: OTHER, requestedBy: ['test.input:atf-user:1.0'] };
+
+  it("results of another ATF than the table's are not judged at all: the run says once which it was, who asked for it and what to do", async () => {
+    const inCi = scene(undefined, { emuRecord: { atf: LIBRARY } });
+    const local = scene(undefined, { jvm: { units: having({ a11y: [SMALL] }), gallery: galleryOf() }, record: { atf: LIBRARY } });
+    for (const [s, env, unit, engine] of [[inCi, CI, EMULATOR_UNIT, 'emulator'], [local, LOCAL, JVM_UNIT, 'JVM']] as const) {
+      const { before, report, text } = await check(s, entry(RULE, 'all'), { env });
+      expect([...before.values()]).toEqual([expect.objectContaining({ unit, outcome: 'error', findings: [], detail: refusal(engine, 'asked for by test.input:atf-user:1.0') })]);
+      expect([...before.values()][0]!.requires).toBeUndefined(); // no "run it in CI": it blocks here too
+      expect([report.suppressions, report.findings.filter((f) => f.rule === RULE)]).toEqual([[], []]);
+      expect(text.split(OTHER)).toHaveLength(3); // said once: the version that ran, and the advice
+      for (const policy of [{ level: 'strict' }, { level: 'observe' }, { level: 'baseline', gaps: [{ unit, reason: 'test input: known' }] }]) {
+        expect([policy.level, (await check(s, entry(RULE, 'all'), { env, policy })).report.evaluation.exitCode]).toEqual([policy.level, 2]);
+      }
+    }
+  }, 30_000);
+
+  it('names each that asked for the version, or says that none did', async () => {
+    const said = async (atf: RunAtf) => [...(await check(scene(undefined, { emuRecord: { atf } }))).before.values()].map((u) => u.detail);
+    const names = ['com.example:a:1', 'com.example:b:2', 'com.example:c:3', 'com.example:d:4', 'project :app'];
+    expect(await said({ version: OTHER, requestedBy: ['project :app'] })).toEqual([refusal('emulator', 'asked for by project :app')]);
+    expect(await said({ version: OTHER, requestedBy: names.slice(0, 3) })).toEqual([refusal('emulator', 'asked for by com.example:a:1, com.example:b:2, com.example:c:3')]);
+    expect(await said({ version: OTHER, requestedBy: names })).toEqual([refusal('emulator', 'asked for by com.example:a:1, com.example:b:2, com.example:c:3 and 2 more')]);
+    expect(await said({ version: OTHER, requestedBy: [] })).toEqual([refusal('emulator', 'which no dependency asks for by that number, so a version range or a rule of the build sets it')]);
+    // a character that does not print, or turns the line around, is written out
+    expect(await said({ version: `${OTHER}\u202E`, requestedBy: ['com.example:a\n:1'] })).toEqual([
+      refusal('emulator', 'asked for by com.example:a\\u{000A}:1').replaceAll(OTHER, `${OTHER}\\u{202E}`),
+    ]);
+    expect(await said({ version: null, requestedBy: [] })).toEqual([
+      "the emulator run does not say which version of Google's Accessibility Test Framework (ATF) it used: Gradle found no com.google.android.apps.common.testing.accessibility.framework:accessibility-test-framework on its classpath. " +
+      "izzy-ds reads ATF's results by a table made from version 4.1.1, so it judges nothing of this run. If this project's build excludes or replaces that library, take that out",
+    ]);
+  });
+
+  it("an older ATF is refused as a newer one is, and the table's own changes nothing", async () => {
+    const [plain, same, older] = await Promise.all([undefined, { atf: ATF }, { atf: { ...ATF, version: '4.1.0' } }].map((emuRecord) => check(scene(undefined, emuRecord === undefined ? {} : { emuRecord }))));
+    expect([...same!.before]).toEqual([...plain!.before]);
+    expect(plain!.before.get(UNIT)!.outcome).toBe('fail');
+    expect([...older!.before.values()].map((u) => [u.unit, u.outcome])).toEqual([[EMULATOR_UNIT, 'error']]);
+  });
+
+  it("in CI only the emulator's ATF is judged, so the JVM's own is not refused", async () => {
+    const { before } = await check(scene(undefined, { record: { atf: LIBRARY }, emuRecord: {} }));
+    expect(before.get(UNIT)).toMatchObject({ outcome: 'fail', findings: [{ rule: RULE }] });
+  });
+
+  it('a run record without the ATF is one of an older kit, on either engine', async () => {
+    for (const s of [scene(undefined, { record: { atf: null }, emuRecord: {} }), scene(undefined, { emuRecord: { atf: null } })]) {
+      expect([...(await check(s)).before.values()]).toEqual([expect.objectContaining({ unit: JVM_UNIT, outcome: 'error', findings: [], detail: OLDER_KIT })]);
+    }
+  });
+
+  it("a run that failed says its own failure, not the ATF's version", async () => {
+    const { before } = await check(scene(undefined, { emuRecord: { atf: LIBRARY }, emu: undefined }));
+    expect(before.get(UNIT)!.detail).toMatch(/the connected test did not run for this run id/);
+    const local = await check({ jvm: { units, skipPlanned: true }, record: { atf: LIBRARY } }, undefined, { env: LOCAL });
+    expect([...local.before.values()].map((u) => u.detail).join('\n')).toMatch(/the test task did not run for this run id/);
+    expect([...local.before.values()].map((u) => u.detail).join('\n')).not.toContain(OTHER);
   });
 
   it('does not follow a name to another element: a shared name, or one printed by place, covers nothing', async () => {

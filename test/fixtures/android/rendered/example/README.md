@@ -81,7 +81,7 @@ Written by the kit's plugin, from a task that runs before the tests in both run 
 `<izzyds.out>/<izzyds.run>/module.json` (the stage passes `-Pizzyds.out` and `-Pizzyds.run` to the emulator run as
 well):
 
-    { "version": 1, "run": "<izzyds.run>", "module": ":feature:app", "projectDir": "/abs/mobile/app", "buildDir": "/abs/mobile/app/out" }
+    { "version": 1, "run": "<izzyds.run>", "module": ":feature:app", "projectDir": "/abs/mobile/app", "buildDir": "/abs/mobile/app/out", "atf": { "version": "4.1.1", "requestedBy": ["project :feature:app"] } }
 
 `module` must be the Gradle path asked for; `projectDir` (`Project.projectDir`) and `buildDir`
 (`Project.layout.buildDirectory`) are absolute and must resolve, as written, to existing folders inside the repository. The stage never
@@ -90,6 +90,15 @@ folder. Roborazzi's relative paths resolve against `projectDir`; the emulator ou
 removes the JVM run's record before the emulator run and requires a new one after it. A run without the record (failed
 or completed) is an error saying the module may not apply `agency.izzy.ds.android`, or the installed kit is older than
 the CLI. Unknown keys are refused.
+
+`atf` is the version of Google's Accessibility Test Framework on the classpath of the run's own tests, as Gradle resolved
+it (the highest version anything asks for), and who asked for that very version: a library's `group:name:version` or
+`project <path>`, sorted, never a file. `requestedBy` is empty where a version range or a rule of the
+build set the version; `version` is
+null, with an empty `requestedBy`, where there is no ATF. In CI the emulator run's version is judged, elsewhere the JVM
+run's: any other than the one the judge's table is read from is an error of the run, and nothing of it is judged. A record
+without `atf` is one of an older kit, the error a result without the element's keys is. The task is one for each variant
+and engine (`izzyDsRunRecord<Variant>UnitTest`, `izzyDsRunRecord<Variant>AndroidTest`), as each has its own classpath.
 
 ## Result file (`RenderUnitResult`)
 

@@ -4,9 +4,9 @@
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { contrastOnInactive, notRunDoesNotApply, notRunNotAvailable } from '../../../src/adapters/android/atf-not-run.js';
+import { ATF_NOT_RUN_TABLE_VERSION, contrastOnInactive, notRunDoesNotApply, notRunNotAvailable } from '../../../src/adapters/android/atf-not-run.js';
 import {
-  galleryListSchema, plannedRunSchema, renderUnitResultSchema, resultFile, type RenderUnitResult,
+  galleryListSchema, moduleRecordSchema, plannedRunSchema, renderUnitResultSchema, resultFile, type RenderUnitResult,
 } from '../../../src/adapters/android/render-results.js';
 import { runWithin } from '../../helpers/run-within.js';
 import { tempDir } from '../../helpers/temp.js';
@@ -36,6 +36,9 @@ describe.runIf(process.env['IZZY_DS_ANDROID_INTEGRATION'] === '1')('the kit prev
       '-Pizzyds.tier=pr', '-Pizzyds.components=Button', `-Pizzyds.run=${run}`, '-Pizzyds.a11y=jvm', `-Pizzyds.out=${out}`,
     ], { cwd: REPO, timeoutMs: 14 * 60_000 });
     const dir = path.join(out, run);
+
+    // issue #178: which ATF Gradle resolved for these tests and who asked for it, as coordinates and project paths
+    expect(moduleRecordSchema.parse(readJson(path.join(dir, 'module.json'))).atf).toEqual({ version: ATF_NOT_RUN_TABLE_VERSION, requestedBy: ['project :app'] });
 
     const top = readdirSync(dir);
     const plans = top.filter((f) => /^planned-.*\.json$/.test(f));

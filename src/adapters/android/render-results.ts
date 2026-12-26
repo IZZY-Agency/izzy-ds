@@ -561,12 +561,19 @@ export async function readRunFolder(
 
 /** The kit's run record, written at the top of the run folder by a task that runs before the tests, in both run modes. */
 export const MODULE_RECORD = 'module.json';
+/**
+ * The ATF on the classpath of the run's tests, as Gradle resolved it (the highest version anything asks for), and who asked
+ * for that very version: a library's coordinates or `project <path>`, none where a version range or a rule of the build set it. `version` is
+ * null where Gradle found no ATF.
+ */
+export type RunAtf = { version: string | null; requestedBy: string[] };
 export interface ModuleRecord {
   version: 1;
   run: string;
   module: string; // the Gradle project path, as -P/the task path names it (":app")
   projectDir: string; // absolute: Project.projectDir
   buildDir: string; // absolute: Project.layout.buildDirectory
+  atf?: RunAtf; // absent from a kit older than #178
 }
 export const moduleRecordSchema = z.strictObject({
   version: z.literal(1),
@@ -574,9 +581,14 @@ export const moduleRecordSchema = z.strictObject({
   module: text,
   projectDir: text,
   buildDir: text,
+  atf: z.union([
+    z.strictObject({ version: text, requestedBy: z.array(text) }),
+    z.strictObject({ version: z.null(), requestedBy: z.array(text).max(0) }),
+  ]).optional(),
 }) satisfies z.ZodType<ModuleRecord>;
 
-export type RecordRead = { ok: true; projectDir: string; buildDir: string } | { ok: false; missing: boolean; detail: string };
+/** `atf` is null for the record of an older kit, which does not say it. */
+export type RecordRead = { ok: true; projectDir: string; buildDir: string; atf: RunAtf | null } | { ok: false; missing: boolean; detail: string };
 
 // An absolute folder the kit reported, as the repo-relative POSIX path of where it really is: resolved as reported (the
 // system follows a link before a ".." after it, which normalising the text first would not), an existing folder, below
@@ -620,7 +632,7 @@ export async function readModuleRecord(root: string, dir: string, runId: string,
   const buildDir = await repoFolder(root, r.buildDir);
   if (projectDir === null) return { ok: false, missing: false, detail: `${rel}: the module folder ${JSON.stringify(r.projectDir)} is not a folder inside the repository` };
   if (buildDir === null) return { ok: false, missing: false, detail: `${rel}: the build folder ${JSON.stringify(r.buildDir)} is not a folder inside the repository` };
-  return { ok: true, projectDir, buildDir };
+  return { ok: true, projectDir, buildDir, atf: r.atf ?? null };
 }
 
 export type Checked = { ok: true; file: string } | { ok: false; detail: string; missing?: true };

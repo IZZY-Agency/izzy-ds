@@ -17,7 +17,7 @@ import type { CheckUnitResult, Finding, RenderConfig, Tier } from '../../core/ty
 import { renderedUnitId } from '../../check/units.js';
 import { withHint } from '../../check/hints.js';
 import { SPEC_NAME } from '../../spec/parse.js';
-import { contrastOnInactive, estimateAdvice, judgedAtEdge, judgeNotes, notRunAtScrollableEdge, notRunDoesNotApply, notRunNotAvailable, otherTextAdvice } from './atf-not-run.js';
+import { atfRefusal, contrastOnInactive, estimateAdvice, judgedAtEdge, judgeNotes, notRunAtScrollableEdge, notRunDoesNotApply, notRunNotAvailable, otherTextAdvice } from './atf-not-run.js';
 import { ADDITIONAL_OUTPUT, chooseEmulator, collectEmulatorResults, type EmulatorChoice, type EmulatorRead } from './emulator.js';
 import type { ProcessResult, Runner } from './exec.js';
 import { elementKey, elementName, printedElement, unknownAdvice, unplacedWhy } from './element-names.js';
@@ -32,6 +32,7 @@ import {
   type ReadLimits,
   readModuleRecord,
   type RecordRead,
+  type RunAtf,
   type Checked,
   emptyRead,
   entryKey,
@@ -547,6 +548,7 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
 
     let emuFailure: string | null = null;
     let emuStarted = false;
+    let emuAtf: RunAtf | null | undefined; // of the emulator run's own record; undefined: none was believed
     let emu: EmulatorRead = { ...emptyRead(), folder: null };
     if (inCi && choice?.kind === 'device' && jvmFailure === null && record.ok) {
       const jvmRecord = record;
@@ -583,6 +585,7 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
         else if (again.projectDir !== jvmRecord.projectDir || again.buildDir !== jvmRecord.buildDir) {
           emuFailure = `the two runs of ${options.module} named different folders (${jvmRecord.projectDir}, ${jvmRecord.buildDir} then ${again.projectDir}, ${again.buildDir}); run the check again`;
         } else {
+          emuAtf = again.atf;
           emu = await collectEmulatorResults(root, again.buildDir, options.variant, runId, budget);
           const out = `${again.buildDir}/${ADDITIONAL_OUTPUT}/${options.variant}AndroidTest/connected`;
           if (emu.folder === null && emu.problems.length > 0) emuFailure = emu.problems.join('; ');
@@ -835,9 +838,16 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
 
     // Nothing an older kit says of an element can be relied on (olderResult), so none of it is judged. It is an error of the run
     // and not a unit that was not verified: no policy or gap may excuse it, and a run with it shows no baseline entry fixed
-    if (jvm.olderKit || emu.olderKit) {
-      return [errorUnit(JVM_UNIT, `the installed kit does not say which element of the screen each result is on: the kit in this project is older than this izzy-ds; run ${cli} update, then check again`)];
+    if (jvm.olderKit || emu.olderKit || (record.ok && record.atf === null) || emuAtf === null) {
+      return [errorUnit(JVM_UNIT, `the installed kit does not say all that this izzy-ds needs to judge its results: the kit in this project is older than this izzy-ds; run ${cli} update, then check again`)];
     }
+    // Nor can results of another ATF than the judge's table was read from: the same kind of error. In CI the emulator alone gives
+    // ATF's results, elsewhere the JVM. A run that failed has its own failure to say
+    const judged = inCi
+      ? { unit: EMULATOR_UNIT, engine: 'emulator' as const, atf: emuFailure === null ? emuAtf : undefined }
+      : { unit: JVM_UNIT, engine: 'JVM' as const, atf: jvmFailure === null && record.ok ? record.atf : undefined };
+    const refused = judged.atf ? atfRefusal(judged.engine, judged.atf) : null;
+    if (refused !== null) return [errorUnit(judged.unit, refused)];
     const out: CheckUnitResult[] = [];
     for (const e of expected.values()) for (const check of CHECKS) out.push(await answer(e, check));
     out.push(...extraUnits.values());

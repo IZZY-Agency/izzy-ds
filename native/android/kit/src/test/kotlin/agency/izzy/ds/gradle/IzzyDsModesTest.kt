@@ -262,7 +262,7 @@ class IzzyDsModesTest : KitFixtureTest() {
         build(project, *args)
         val record = File(out, "r1/module.json")
         val expected = "{\"version\":1,\"run\":\"r1\",\"module\":\":feature:app\",\"projectDir\":${toJson(moduleDir.canonicalPath)}," +
-            "\"buildDir\":${toJson(File(root, "moved-build").canonicalPath)}}"
+            "\"buildDir\":${toJson(File(root, "moved-build").canonicalPath)},${atf("4.1.1", "project :feature:app")}}"
         assertEquals(expected, record.readText().trim())
         record.delete()
         val again = build(project, *args)
@@ -273,10 +273,149 @@ class IzzyDsModesTest : KitFixtureTest() {
         val dry = build(project, ":feature:app:connectedDebugAndroidTest", "--dry-run", "$EMULATOR_RUN=e1", "-Pizzyds.out=${out.absolutePath}").output
         // the dry run lists the tasks in execution order
         val order = dry.lines().filter { it.endsWith(" SKIPPED") }.map { it.removeSuffix(" SKIPPED") }
-        assertTrue(dry, ":feature:app:izzyDsRunRecord" in order && ":feature:app:connectedDebugAndroidTest" in order)
-        assertTrue(dry, order.indexOf(":feature:app:izzyDsRunRecord") < order.indexOf(":feature:app:connectedDebugAndroidTest"))
+        assertTrue(dry, ":feature:app:izzyDsRunRecordDebugAndroidTest" in order && ":feature:app:connectedDebugAndroidTest" in order)
+        assertTrue(dry, order.indexOf(":feature:app:izzyDsRunRecordDebugAndroidTest") < order.indexOf(":feature:app:connectedDebugAndroidTest"))
         val without = build(project, test, "--tests", SEEN_TEST, "-Pizzyds.run=r2")
-        assertNull(without.output, without.task(":feature:app:izzyDsRunRecord"))
+        assertNull(without.output, without.task(":feature:app:izzyDsRunRecordDebugUnitTest"))
         assertFalse(File(out, "r2/module.json").exists())
+    }
+
+    // Issue #178: Gradle takes the highest ATF anything asks for, and the judge reads ATF's results by one version's table.
+    @Test
+    fun theRunRecordSaysWhichAtfTheRunResolvedAndWhoAskedForIt() {
+        val app = fixture("minimal-app", "atf-version") {
+            it + """
+
+                // test input: who brings an ATF of another version, by -PfixtureAtf
+                dependencies {
+                    when (providers.gradleProperty("fixtureAtf").orNull) {
+                        "library" -> { testImplementation("test.input:atf-user:1.0"); androidTestImplementation("test.input:atf-user:1.0") }
+                        "project" -> { testImplementation("$ATF:$OTHER_ATF"); androidTestImplementation("$ATF:$OTHER_ATF") }
+                        "project, the table's" -> { testImplementation("$ATF:4.1.1"); androidTestImplementation("$ATF:4.1.1") }
+                    }
+                }
+                configurations.matching { it.name.endsWith("DebugUnitTestRuntimeClasspath", ignoreCase = true) }.configureEach {
+                    when (providers.gradleProperty("fixtureAtf").orNull) {
+                        "forced" -> resolutionStrategy.force("$ATF:$OTHER_ATF")
+                        "none" -> exclude(mapOf("group" to "${ATF.substringBefore(':')}"))
+                    }
+                }
+            """.trimIndent()
+        }
+        otherAtf(app)
+        val out = File(app, "../out").canonicalFile
+        fun record(task: String, atf: String?, vararg run: String): String {
+            build(app, task, *run, "-Pizzyds.out=${out.path}", *(if (atf == null) arrayOf() else arrayOf("-PfixtureAtf=$atf")))
+            return File(out, "a1/module.json").readText().trim().substringAfter(",\"buildDir\":").substringAfter(",").removeSuffix("}")
+        }
+        val jvm = "-Pizzyds.run=a1"
+        // a run whose tests run with the newer one, not only the record's task
+        build(app, ":testDebugUnitTest", "--tests", SEEN_TEST, jvm, "-Pizzyds.out=${out.path}", "-PfixtureAtf=library")
+        assertTrue(File(out, "a1/module.json").readText(), File(out, "a1/module.json").readText().trim().endsWith(",${atf(OTHER_ATF, "test.input:atf-user:1.0")}}"))
+
+        val unit = ":izzyDsRunRecordDebugUnitTest"
+        assertEquals(atf("4.1.1", "project :"), record(unit, null, jvm))
+        // the way out the judge's message offers: the project asks for the table's version, and that is what runs
+        assertEquals(atf(OTHER_ATF, "project :"), record(unit, "project", jvm))
+        assertEquals(atf("4.1.1", "project :"), record(unit, "project, the table's", jvm))
+        assertEquals(atf(OTHER_ATF), record(unit, "forced", jvm))
+        assertEquals(atf(null), record(unit, "none", jvm))
+
+        // the emulator run passes both run properties, and its record is of the androidTest's own classpath
+        val device = ":izzyDsRunRecordDebugAndroidTest"
+        val compose = "androidx.compose.ui:ui-test-junit4-accessibility-android:1.12.1"
+        assertEquals(atf("4.1.1", compose, "project :"), record(device, "none", jvm, "$EMULATOR_RUN=a1"))
+        assertEquals(atf(OTHER_ATF, "test.input:atf-user:1.0"), record(device, "library", jvm, "$EMULATOR_RUN=a1"))
+    }
+
+    @Test
+    fun theRunRecordOfAProjectWithFlavoursIsOfTheVariantThatRuns() {
+        val app = fixture("minimal-app", "atf-flavours") {
+            it + """
+
+                // test input: two flavours, of which one brings another ATF
+                android {
+                    flavorDimensions += "tier"
+                    productFlavors { create("free") { dimension = "tier" }; create("paid") { dimension = "tier" } }
+                }
+                dependencies {
+                    "testPaidImplementation"("test.input:atf-user:1.0")
+                    "androidTestPaidImplementation"("test.input:atf-user:1.0")
+                }
+            """.trimIndent()
+        }
+        otherAtf(app)
+        val out = File(app, "../out").canonicalFile
+        val other = atf(OTHER_ATF, "test.input:atf-user:1.0")
+        fun record() = File(out, "f1/module.json").readText().trim()
+        for ((variant, expected) in listOf("Free" to atf("4.1.1", "project :"), "Paid" to other)) {
+            val run = build(app, ":test${variant}DebugUnitTest", "--tests", SEEN_TEST, "-Pizzyds.run=f1", "-Pizzyds.out=${out.path}")
+            assertEquals(listOf(":izzyDsRunRecord${variant}DebugUnitTest"), run.tasks.map { it.path }.filter { "RunRecord" in it })
+            assertTrue(record(), record().endsWith(",$expected}"))
+        }
+        // as the adapter asks for each engine: the variant's own record, before its tests
+        for ((task, record) in listOf(":compareRoborazziFreeDebug" to ":izzyDsRunRecordFreeDebugUnitTest", ":connectedPaidDebugAndroidTest" to ":izzyDsRunRecordPaidDebugAndroidTest")) {
+            val dry = build(app, task, "--dry-run", "-Pizzyds.run=f1", "$EMULATOR_RUN=f1", "-Pizzyds.out=${out.path}").output
+            val order = dry.lines().filter { it.endsWith(" SKIPPED") }.map { it.removeSuffix(" SKIPPED") }
+            assertEquals(dry, listOf(record), order.filter { "RunRecord" in it })
+            assertTrue(dry, order.indexOf(record) < order.indexOf(if ("compare" in task) ":testFreeDebugUnitTest" else task))
+        }
+        build(app, ":izzyDsRunRecordPaidDebugAndroidTest", "-Pizzyds.run=f1", "$EMULATOR_RUN=f1", "-Pizzyds.out=${out.path}")
+        assertTrue(record(), record().endsWith(",$other}"))
+    }
+
+    /** The record's `atf` member. */
+    private fun atf(version: String?, vararg requestedBy: String) =
+        "\"atf\":{\"version\":${toJson(version)},\"requestedBy\":${toJson(requestedBy.toList())}}"
+
+    /**
+     * Test input: a Maven repository beside [app] with the kit catalog's own ATF under the label [OTHER_ATF], and a library
+     * that asks for it. No ATF newer than 4.1.1 exists (README.md of the fixtures), so only the label is not real. The
+     * repository alone is asked for these two, so nothing is looked for in the network.
+     */
+    private fun otherAtf(app: File) {
+        val settings = File(app, "settings.gradle.kts")
+        val management = "dependencyResolutionManagement {\n    repositories {\n"
+        check(management in settings.readText())
+        settings.writeText(settings.readText().replace(management, management + """
+            |        exclusiveContent {
+            |            forRepository { maven(url = uri("../atf-repository")) }
+            |            filter { includeGroup("test.input"); includeVersion("${ATF.replace(":", "\", \"")}", "$OTHER_ATF") }
+            |        }
+            |""".trimMargin()))
+        File(app, "build.gradle.kts").appendText("\n" + """
+            // test input: the real ATF's file, for the repository of the test
+            tasks.register<Copy>("izzyFixtureAtf") {
+                from(configurations.detachedConfiguration(dependencies.create("$ATF:4.1.1@aar")).apply { isTransitive = false })
+                into(layout.projectDirectory.dir("../atf-file"))
+            }
+        """.trimIndent())
+        build(app, ":izzyFixtureAtf")
+        fun module(coordinates: String, packaging: String, vararg dependencies: String): File {
+            fun tags(c: String) = c.split(":").let { (g, m, v) -> "<groupId>$g</groupId><artifactId>$m</artifactId><version>$v</version>" }
+            val (group, name, version) = coordinates.split(":")
+            val dir = File(app, "../atf-repository/${group.replace('.', '/')}/$name/$version").also { it.mkdirs() }
+            File(dir, "$name-$version.pom").writeText(
+                "<project xmlns=\"http://maven.apache.org/POM/4.0.0\"><modelVersion>4.0.0</modelVersion>${tags(coordinates)}<packaging>$packaging</packaging>" +
+                    "<dependencies>${dependencies.joinToString("") { "<dependency>${tags(it)}<scope>runtime</scope></dependency>" }}</dependencies></project>",
+            )
+            return File(dir, "$name-$version.$packaging")
+        }
+        File(app, "../atf-file/${ATF.substringAfter(':')}-4.1.1.aar").copyTo(module("$ATF:$OTHER_ATF", "aar", *ATF_DEPENDENCIES))
+        module("test.input:atf-user:1.0", "pom", "$ATF:$OTHER_ATF")
+    }
+
+    private companion object {
+        const val ATF = "com.google.android.apps.common.testing.accessibility.framework:accessibility-test-framework"
+        const val OTHER_ATF = "4.1.2-test-input"
+
+        /** What the POM of ATF 4.1.1 depends on, as it says it. */
+        val ATF_DEPENDENCIES = arrayOf(
+            "androidx.core:core:1.8.0", "androidx.test.services:storage:1.4.1", "androidx.test.espresso:espresso-core:3.4.0",
+            "androidx.test:runner:1.4.0", "androidx.test:rules:1.4.0", "com.google.android.material:material:1.2.0-rc01",
+            "com.google.errorprone:error_prone_annotations:2.14.0", "com.google.guava:guava:31.0.1-android",
+            "com.google.protobuf:protobuf-javalite:3.19.1", "org.checkerframework:checker-qual:3.22.1", "org.hamcrest:hamcrest-core:1.3",
+            "org.hamcrest:hamcrest-library:1.3", "org.jsoup:jsoup:1.15.1",
+        )
     }
 }

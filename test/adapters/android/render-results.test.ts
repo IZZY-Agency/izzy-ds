@@ -577,6 +577,21 @@ describe('the run record names existing folders of the repository, resolved as r
     return readModuleRecord(root, 'run', 'r1', ':app');
   };
 
+  // issue #178. test inputs: the forms the kit writes, none (a kit from before), and what it never writes
+  it('says which ATF the run resolved; a record of a kit from before has none, and any other form is refused', async () => {
+    const { root } = repo();
+    const read = (atf: unknown) => {
+      put(root, 'run/module.json', { version: 1, run: 'r1', module: ':app', projectDir: path.join(root, 'app'), buildDir: path.join(root, 'app/build'), ...(atf === undefined ? {} : { atf }) });
+      return readModuleRecord(root, 'run', 'r1', ':app');
+    };
+    const folders = { ok: true, projectDir: 'app', buildDir: 'app/build' };
+    for (const atf of [{ version: '4.1.1', requestedBy: ['project :app'] }, { version: '4.1.2', requestedBy: [] }, { version: null, requestedBy: [] }]) expect(await read(atf)).toEqual({ ...folders, atf });
+    expect(await read(undefined)).toEqual({ ...folders, atf: null });
+    for (const bad of [null, '4.1.1', {}, { version: '4.1.1' }, { version: '', requestedBy: [] }, { version: null, requestedBy: ['project :app'] }, { version: '4.1.1', requestedBy: [''] }, { version: '4.1.1', requestedBy: [], more: 1 }]) {
+      expect(await read(bad), JSON.stringify(bad)).toMatchObject({ ok: false, missing: false, detail: expect.stringMatching(/not an izzy-ds run record of version 1/) });
+    }
+  });
+
   it('a file or a missing folder is not a folder of the module', async () => {
     const { root } = repo();
     put(root, 'app/file', 'x');
@@ -595,6 +610,6 @@ describe('the run record names existing folders of the repository, resolved as r
     mkdirSync(path.join(root, 'mobile/dir'), { recursive: true });
     mkdirSync(path.join(root, 'mobile/app'), { recursive: true });
     symlinkSync(path.join(root, 'mobile/dir'), path.join(root, 'in'));
-    expect(await record(root, `${root}/in/../app`, path.join(root, 'app/build'))).toEqual({ ok: true, projectDir: 'mobile/app', buildDir: 'app/build' });
+    expect(await record(root, `${root}/in/../app`, path.join(root, 'app/build'))).toEqual({ ok: true, projectDir: 'mobile/app', buildDir: 'app/build', atf: null });
   });
 });
