@@ -307,7 +307,7 @@ describe('walkRepo: gaps', () => {
     });
   });
 
-  it("takes the Finder's own icon file for no gap: a person can't rename it, and no project owns it", async () => {
+  it.skipIf(noSymlinks)("takes the Finder's own icon file for no gap: a person can't rename it, and no project owns it", async () => {
     files(['Icon\r', 'src/a.css', 'src/Icon\r', 'src/myIcon\r', 'src/b/Icon\r']);
     expect(await walkRepo(root, ['**'])).toEqual({ files: ['src/a.css'], links: [], gaps: [{ path: 'src/myIcon\r', kind: 'file', why: 'name' }] });
   });
