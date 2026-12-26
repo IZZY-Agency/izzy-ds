@@ -70,8 +70,8 @@ beforeAll(async () => {
   variant('Card', 'default', 'script-moves-on', '</body>', moving("card.style.translate = `${200 + (n * 7) % 300}px`;"));
   // a value that changes on a timer: in the Card whose title is cut off at 320 px, at both widths
   variant('Card', 'ellipsis', 'clock', '</body>', "<script>let n = 100; setInterval(() => { document.querySelector('.num').textContent = String(n = n === 999 ? 100 : n + 1); }, 20);</script></body>");
-  // the Card that moves without end at the wide width alone
-  variant('Card', 'ellipsis', 'script-moves-on-wide', '</body>', "<script>let n = 0; document.body.style.overflowX = 'hidden'; if (innerWidth > 640) setInterval(() => { document.querySelector('.card').style.translate = `${1000 + (n++ * 7) % 300}px`; }, 40);</script></body>");
+  // the Card whose title gets another place without end, whole all the time, at the wide width alone
+  variant('Card', 'ellipsis', 'script-moves-on-wide', '</body>', "<script>if (innerWidth > 640) setInterval(() => document.querySelector('.card').prepend(document.createElement('h2')), 40);</script></body>");
   // a page that embeds another one
   variant('Card', 'default', 'framed', '</article>', '</article><iframe src="../default/" title="Test input" style="inline-size:100%"></iframe>');
   // a page that changes what the measurement uses, and one too large to measure
@@ -138,7 +138,7 @@ describe.concurrent('the reflow check on the example', () => {
     for (const [state, first, by] of [['no-wrap-links', 2, [10, 107, 168, 237]], ['extra-item', 3, [112, 208, 269, 338]]] as const) {
       const faults = (await reflowAt('Navigation', state)).reflow!;
       expect(faults.map((f) => [f.element.slice(-'li:nth-of-type(n)'.length), f.why, f.text, f.by])).toEqual(
-        ['CASE STUDIES', 'PRODUCTS', 'BLOG', 'ABOUT'].map((text, i) => [`li:nth-of-type(${first + i})`, 'cut', text, near(by[i]!)]));
+        ['CASE STUDIES', 'PRODUCTS', 'BLOG', 'ABOUT'].map((text, i) => [`li:nth-of-type(${first + i})`, 'cut', text, near(by[i]!, 6 + 3 * i)])); // each text before it adds its own difference
     }
   });
 
@@ -281,12 +281,12 @@ describe.concurrent('contentAt', () => {
     expect(await gone(box('', link('left:320px') + link('left:-40px')) + '<style>body{overflow-x:hidden}</style>')).toEqual([true, true]);
     expect(await gone(box('overflow:hidden', link('top:30px') + link('top:40px')))).toEqual([false, true]);
     // each box leaves a part, the two together nothing
-    expect(await gone(box('overflow:hidden;width:100px;margin-left:300px', box('overflow:hidden;width:60px;left:-40px', link('left:0'))) + '<style>body{overflow-x:hidden}</style>')).toEqual([true]);
+    expect(await gone(box('overflow:hidden;width:100px;margin-left:300px', box('overflow:hidden;width:60px;left:-60px', link('left:40px'))) + '<style>body{overflow-x:hidden}</style>')).toEqual([true]);
     // a region that scrolls can show what it holds, but nothing when it is out of view itself
     const region = (left: number) => box(`overflow-x:auto;width:100px;left:${left}px`, link('left:150px')) + '<style>body{overflow-x:hidden}</style>';
     expect([await gone(region(0)), await gone(region(290)), await gone(region(320))]).toEqual([[], [false], [true]]);
     // a line's box is taller than its letters: what is left of it here shows none
-    expect(await gone('<div style="height:20px;overflow:hidden"><p style="margin:17px 0 0">Test input</p></div>')).toEqual([true]);
+    expect(await gone('<div style="height:20px;overflow:hidden"><p style="margin:19px 0 0">Test input</p></div>')).toEqual([true]);
   });
 
   it('stops at each of its bounds, says which, and answers nothing else', async () => {
@@ -311,7 +311,8 @@ describe.concurrent('contentAt', () => {
     expect((await at(box(321))).scrolls).toEqual([{ element: `${div}(1)`, by: 1 }]);
     expect((await at(box(321) + box(400))).scrolls).toEqual([{ element: `${div}(1)`, by: 1 }, { element: `${div}(2)`, by: 80 }]);
     expect((await at(box(325, box(325) + box(400)))).scrolls).toEqual([{ element: `${div}(1)`, by: 5 }, { element: `${div}(1) > div:nth-of-type(2)`, by: 80 }]);
-    expect((await at(`<p style="margin:0;width:300px;font:16px/1 monospace">${'x'.repeat(60)}</p>`)).scrolls).toEqual([{ element: 'body > p:nth-of-type(1)', by: near(256, 20) }]);
+    // a text wider than its element, its width almost all letter spacing, which no font changes
+    expect((await at(`<p style="margin:0;width:300px;font:1px/1 monospace;letter-spacing:9px">${'x'.repeat(60)}</p>`)).scrolls).toEqual([{ element: 'body > p:nth-of-type(1)', by: near(253, 8) }]);
   });
 
   it('keeps an overflow that no element accounts for as a finding of the page itself', async () => {
@@ -357,6 +358,15 @@ describe.concurrent('contentAt', () => {
     expect(await above('flex-direction:column-reverse')).toEqual([]);
     expect(await above('justify-content:flex-end')).toEqual(['Test']);
     expect(await above('flex-direction:column-reverse;justify-content:flex-end')).toEqual(['Test']);
+  });
+
+  it('takes what a region scrolls up and down as in view, inside a box that hides its overflow too', async () => {
+    const c = await at('<div style="overflow:hidden;height:50px"><div style="overflow-y:auto;height:50px"><p style="margin:100px 0 0">Test input</p></div></div>');
+    expect([c.cut, c.whole.length]).toEqual([[], 1]);
+  });
+
+  it('is an error when the page breaks what it uses, not an empty measurement', async () => {
+    await expect(at('<p>Test input</p><script>document.createRange = () => { throw new Error("test input: no range"); };</script>')).rejects.toThrow(/test input: no range/);
   });
 
   it("leaves out a gallery's own markup", async () => {

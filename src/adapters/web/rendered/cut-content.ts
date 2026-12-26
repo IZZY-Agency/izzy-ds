@@ -111,8 +111,8 @@ export function contentAt(chrome: string | null = null): PageContent {
     const labels = 'labels' in el ? Array.from((el as HTMLInputElement).labels ?? []) : [];
     const from = [
       ...clean(el.getAttribute('aria-labelledby')).split(' ').map((id) => document.getElementById(id)?.textContent), el.getAttribute('aria-label'),
-      ...labels.map((l) => l.textContent), ...Array.from(el.querySelectorAll('img[alt], [aria-label], svg > title')).map((i) => i.getAttribute('alt') ?? i.getAttribute('aria-label') ?? i.textContent),
-      el.matches(FIELD) ? null : el.textContent, // a visually hidden text
+      ...labels.map((l) => l.textContent), ...Array.from(el.querySelectorAll('img[alt], [aria-label]')).map((i) => i.getAttribute('alt') ?? i.getAttribute('aria-label')),
+      el.matches(FIELD) ? null : el.textContent, // a visually hidden text, an icon's <title>
       el.getAttribute('placeholder'), el.getAttribute('title'),
     ];
     return from.map(clean).find((s) => s !== '') ?? '';

@@ -93,6 +93,7 @@ describe('reflowFaults', () => {
       expect(why({ id: 'a' }, { whole: [item('More')] })).toEqual(['unmatched']);
       const row = [item('More', { id: 'row', place: 'li 1' }), item('Less', { id: 'row', place: 'li 3' })];
       expect(why({ id: 'row' }, { whole: row.slice(0, 1), cut: [cut('Less', 'x', 9, { id: 'row', place: 'li 2' })] })).toEqual(['cut']);
+      expect(why({ id: 'row', name: 'New' }, { whole: [...row, item('Next', { id: 'row', place: 'li 4' })] })).toEqual(['unmatched']);
       const rows = content({ cut: [cut('More', 'x', 9, { id: 'row', place: 'li 1' }), cut('Less', 'y', 9, { id: 'row', place: 'li 2' })] });
       expect(reflowFaults(rows, content({ whole: [item('Less', { id: 'row' })], cut: [cut('More', 'x', 9)] })).map((f) => [f.element, f.why])).toEqual([['y', 'cut']]);
     });
