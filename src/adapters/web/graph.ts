@@ -7,7 +7,7 @@ import path from 'node:path';
 import { parseSync } from 'oxc-parser';
 import { ResolverFactory } from 'oxc-resolver';
 import type { AdapterContext } from '../../core/adapter.js';
-import { walkRepo } from '../../core/glob.js';
+import { walkRepo, type RepoGap } from '../../core/glob.js';
 import { readTextSafe, resolveInside, toRepoPath } from '../../core/safe-fs.js';
 import type { WebOptions } from './options.js';
 import { classifyProject, readWebProject, type WebProject } from './project.js';
@@ -635,16 +635,16 @@ class ParserFailure {
  * A file's direct edges. `unresolved`: it has an edge that can't be followed (a computed import, an alias, a file it
  * can't parse); `edges` then holds the ones it could follow, for the walk that names files only (review round 1, Z08).
  */
-interface Direct { edges: string[]; unresolved: boolean }
+interface Direct { edges: string[]; unresolved: boolean; gaps: RepoGap[] } // gaps: what an import.meta.glob's walk could not look at
 
 async function directEdges(g: Graph, fileRel: string): Promise<Direct> {
   const ext = extOf(fileRel);
-  if (!(ext in SCRIPT_LANG) && !MARKUP_EXT.has(ext) && !CSS_EXT.has(ext) && ext !== '.mdx') return { edges: [], unresolved: false };
+  if (!(ext in SCRIPT_LANG) && !MARKUP_EXT.has(ext) && !CSS_EXT.has(ext) && ext !== '.mdx') return { edges: [], unresolved: false, gaps: [] };
   let text: string;
   try {
     text = await readTextSafe(g.root, fileRel);
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { edges: [], unresolved: false }; // gone: it imports nothing
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { edges: [], unresolved: false, gaps: [] }; // gone: it imports nothing
     throw err;
   }
   let scanned: Scan;
@@ -655,6 +655,7 @@ async function directEdges(g: Graph, fileRel: string): Promise<Direct> {
   }
   const { imports, entries, links, scriptSrcs } = scanned;
   let unresolved = imports.unknownDynamic;
+  const unread: RepoGap[] = [];
   const fileAbs = path.join(g.root, ...fileRel.split('/'));
   const edges = new Set<string>();
   const add = (e: Edge) => {
@@ -683,12 +684,13 @@ async function directEdges(g: Graph, fileRel: string): Promise<Direct> {
         const { files, gaps } = await walkRepo(g.root, positives, negatives);
         for (const m of files) edges.add(m);
         if (gaps.length > 0) unresolved = true; // what the bundler would find there is unknown (issue #121)
+        unread.push(...gaps);
       } catch {
         unresolved = true; // a pattern the contained walk refuses is an unknown edge
       }
     }
   }
-  return { edges: [...edges], unresolved };
+  return { edges: [...edges], unresolved, gaps: unread };
 }
 
 async function projectOf(ctx: AdapterContext<WebOptions>): Promise<WebProject> {
@@ -724,7 +726,7 @@ function readerFailure(thrown: ReadonlyMap<string, unknown>): unknown {
 }
 
 export async function webDependencies(
-  ctx: AdapterContext<WebOptions>, files: string[], onUnresolved?: (file: string) => void,
+  ctx: AdapterContext<WebOptions>, files: string[], onUnresolved?: (file: string) => void, onGap?: (gap: RepoGap) => void,
 ): Promise<Record<string, string[]> | null> {
   const g = new Graph(ctx.root, await projectOf(ctx), ctx.config.packageDir);
   // Review round 1, Z05 and Z06: every direct read is memoized, a reader that throws included, so a file is read once.
@@ -750,7 +752,7 @@ export async function webDependencies(
       const cur = queue.pop()!;
       const d = await edgesOf(cur);
       if ('thrown' in d) { thrown.set(cur, d.thrown); break; }
-      if (d.unresolved) { unknown.add(cur); break; }
+      if (d.unresolved) { unknown.add(cur); break; } // the walk below gets to it again, and tells its gaps
       for (const n of d.edges) {
         if (n !== file && !seen.has(n)) {
           seen.add(n);
@@ -772,6 +774,7 @@ export async function webDependencies(
     const d = await edgesOf(cur);
     if ('thrown' in d) { thrown.set(cur, d.thrown); continue; }
     if (d.unresolved) unknown.add(cur);
+    for (const gap of d.gaps) onGap?.(gap);
     for (const n of d.edges) if (!visited.has(n)) queue.push(n);
   }
   if (onUnresolved !== undefined) for (const file of [...unknown].sort(byCodePoint)) onUnresolved(file);

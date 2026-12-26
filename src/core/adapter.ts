@@ -1,3 +1,4 @@
+import type { RepoGap } from './glob.js';
 import type { ZodType } from 'zod';
 import type { Config } from './config.js';
 import type { Registry } from './registry.js';
@@ -46,7 +47,8 @@ export interface Adapter<O = unknown> {
   tokenUsage(ctx: AdapterContext<O>, files: string[]): Promise<Record<string, string[]>>; // file -> registry token names referenced
   // file -> import closure; null = can't resolve (spec §7.1). Before a null, `onUnresolved` is told each file whose
   // imports couldn't be followed (repo paths), so that a refusal can name them; an adapter that can't say tells none.
-  dependencies(ctx: AdapterContext<O>, files: string[], onUnresolved?: (file: string) => void): Promise<Record<string, string[]> | null>;
+  // `onGap` is told what a walk of the adapter's own (an import glob's) could not look at.
+  dependencies(ctx: AdapterContext<O>, files: string[], onUnresolved?: (file: string) => void, onGap?: (gap: RepoGap) => void): Promise<Record<string, string[]> | null>;
   scan(root: string): Promise<ScanSection>; // read-only, for `adopt`
   // what the project's own files lack for this platform's generated code or checks to work, for `doctor` (its `platforms`
   // area). It only reads files: it starts no process, runs no build and writes nothing. A `problem` is what those files

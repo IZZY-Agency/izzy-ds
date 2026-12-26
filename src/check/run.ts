@@ -244,7 +244,7 @@ export async function checkRun(opts: RunCheckOptions, extras: RunCheckExtras = {
   if (has('spec') || has('rendered')) {
     try {
       graph = await getGraph({ root, config, specs, prepared: ready });
-      results.push(...graph.errors.filter(isSelected));
+      results.push(...[...graph.errors, ...graph.gaps.map((g) => g.unit)].filter(isSelected));
       unresolved = graph.unresolved;
     } catch (err) {
       results.push(errorUnit('core:graph', 'core', 'spec', messageOf(err)));
