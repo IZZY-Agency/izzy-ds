@@ -109,7 +109,10 @@ export function manifestText(m: KitManifest): string {
   return prettyJson(validate(m));
 }
 
-/** Writes the manifest; `temp` is the temp name the apply derives for it (round 8, row 6: swept by that name, never a pattern). */
-export async function saveManifest(root: string, m: KitManifest, temp?: string): Promise<void> {
-  await writeFileSafe(root, MANIFEST_PATH, manifestText(m), temp === undefined ? {} : { temp });
+/**
+ * Writes the manifest; `temp` is the temp name the apply derives for it (round 8, row 6: swept by that name, never a pattern),
+ * and `beforeRename` its check of the manifest it is about to replace (writeFileSafe).
+ */
+export async function saveManifest(root: string, m: KitManifest, temp?: string, beforeRename?: () => Promise<void>): Promise<void> {
+  await writeFileSafe(root, MANIFEST_PATH, manifestText(m), { ...(temp === undefined ? {} : { temp }), ...(beforeRename === undefined ? {} : { beforeRename }) });
 }
