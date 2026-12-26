@@ -2368,10 +2368,8 @@ describe('a rendered finding a spec excepts (#173)', () => {
     expect(await said({ version: OTHER, requestedBy: names.slice(0, 3) })).toEqual([refusal('emulator', 'asked for by com.example:a:1, com.example:b:2, com.example:c:3')]);
     expect(await said({ version: OTHER, requestedBy: names })).toEqual([refusal('emulator', 'asked for by com.example:a:1, com.example:b:2, com.example:c:3 and 2 more')]);
     expect(await said({ version: OTHER, requestedBy: [] })).toEqual([refusal('emulator', 'which no dependency asks for by that number, so a version range or a rule of the build sets it')]);
-    // a character that does not print, or turns the line around, is written out
-    expect(await said({ version: `${OTHER}\u202E`, requestedBy: ['com.example:a\n:1'] })).toEqual([
-      refusal('emulator', 'asked for by com.example:a\\u{000A}:1').replaceAll(OTHER, `${OTHER}\\u{202E}`),
-    ]);
+    // a project's name may hold a character that turns the line around: it is written out
+    expect(await said({ version: OTHER, requestedBy: ['project :a\u202E'] })).toEqual([refusal('emulator', 'asked for by project :a\\u{202E}')]);
     expect(await said({ version: null, requestedBy: [] })).toEqual([
       "the emulator run does not say which version of Google's Accessibility Test Framework (ATF) it used: Gradle found no com.google.android.apps.common.testing.accessibility.framework:accessibility-test-framework on its classpath. " +
       "izzy-ds reads ATF's results by a table made from version 4.1.1, so it judges nothing of this run. If this project's build excludes or replaces that library, take that out",

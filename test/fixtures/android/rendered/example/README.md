@@ -79,7 +79,9 @@ names that differ only in case, rendered by this run or not, stops with a messag
 
 Written by the kit's plugin, from a task that runs before the tests in both run modes, at
 `<izzyds.out>/<izzyds.run>/module.json` (the stage passes `-Pizzyds.out` and `-Pizzyds.run` to the emulator run as
-well):
+well). Every variant and engine writes that one file, so the stage names the one record task of each invocation with
+`-Pizzyds.record=<module>:izzyDsRunRecord<Variant>UnitTest` (or `…AndroidTest`) and no other writes one, whatever else the
+invocation runs; a name of no task of the module leaves no record:
 
     { "version": 1, "run": "<izzyds.run>", "module": ":feature:app", "projectDir": "/abs/mobile/app", "buildDir": "/abs/mobile/app/out", "atf": { "version": "4.1.1", "requestedBy": ["project :feature:app"] } }
 
@@ -97,8 +99,8 @@ it (the highest version anything asks for), and who asked for that very version:
 build set the version; `version` is
 null, with an empty `requestedBy`, where there is no ATF. In CI the emulator run's version is judged, elsewhere the JVM
 run's: any other than the one the judge's table is read from is an error of the run, and nothing of it is judged. A record
-without `atf` is one of an older kit, the error a result without the element's keys is. The task is one for each variant
-and engine (`izzyDsRunRecord<Variant>UnitTest`, `izzyDsRunRecord<Variant>AndroidTest`), as each has its own classpath.
+without `atf` is one of an older kit, the error a result without the element's keys is. A record with any other shape of
+`version` or `requestedBy` is refused, so that the message can print no file's path.
 
 ## Result file (`RenderUnitResult`)
 

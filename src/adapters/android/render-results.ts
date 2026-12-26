@@ -575,6 +575,14 @@ export interface ModuleRecord {
   buildDir: string; // absolute: Project.layout.buildDirectory
   atf?: RunAtf; // absent from a kit older than #178
 }
+// The refusal prints the version and who asked for it, so neither may be a file's path (#178): a version, Maven
+// coordinates, or a Gradle project path. A project's name may hold a space (Gradle 9.7.1 takes it), a path's part never
+// a separator.
+const atfVersion = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.+-]*$/);
+const atfRequester = z.union([
+  z.string().regex(/^[A-Za-z0-9_.-]+:[A-Za-z0-9_.-]+:[A-Za-z0-9][A-Za-z0-9_.+-]*$/),
+  z.string().regex(/^project (?::|(?::[^:/\\<>"?*|\p{Cc}]+)+)$/u),
+]);
 export const moduleRecordSchema = z.strictObject({
   version: z.literal(1),
   run: runSchema,
@@ -582,8 +590,8 @@ export const moduleRecordSchema = z.strictObject({
   projectDir: text,
   buildDir: text,
   atf: z.union([
-    z.strictObject({ version: text, requestedBy: z.array(text) }),
-    z.strictObject({ version: z.null(), requestedBy: z.array(text).max(0) }),
+    z.strictObject({ version: atfVersion, requestedBy: z.array(atfRequester) }),
+    z.strictObject({ version: z.null(), requestedBy: z.array(atfRequester).max(0) }),
   ]).optional(),
 }) satisfies z.ZodType<ModuleRecord>;
 

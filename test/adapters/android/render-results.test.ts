@@ -592,6 +592,31 @@ describe('the run record names existing folders of the repository, resolved as r
     }
   });
 
+  // The refusal prints what the record says (#178): no file path may come that way. test inputs: the example's two
+  // requesters, projects as Gradle names them (an included build's; a space is legal in a name) and a suffixed version
+  it('takes a version, and a requester as coordinates or a Gradle project path, never a file path', async () => {
+    const { root } = repo();
+    const read = (version: string, requester: string) => {
+      put(root, 'run/module.json', { version: 1, run: 'r1', module: ':app', projectDir: path.join(root, 'app'), buildDir: path.join(root, 'app/build'), atf: { version, requestedBy: [requester] } });
+      return readModuleRecord(root, 'run', 'r1', ':app');
+    };
+    const example = 'androidx.compose.ui:ui-test-junit4-accessibility-android:1.12.1';
+    for (const requester of [example, 'project :app', 'project :', 'project :included:lib', 'project :my lib', 'com.google.guava:guava:31.0.1-android']) {
+      expect(await read('4.1.2-test-input', requester), requester).toMatchObject({ ok: true, atf: { version: '4.1.2-test-input', requestedBy: [requester] } });
+    }
+    const malformed = { ok: false, missing: false, detail: expect.stringMatching(/not an izzy-ds run record of version 1/) };
+    for (const version of ['', '/tmp/atf.aar', 'C:\\libs\\atf.aar', '..\\atf.aar', 'libs/atf.aar', '4.1.1 beta', '4.1.1\n', ' 4.1.1']) {
+      expect(await read(version, example), JSON.stringify(version)).toMatchObject(malformed);
+    }
+    for (const requester of [
+      '', '/tmp/lib.jar', 'C:\\libs\\lib.jar', 'libs/lib.jar', 'file:/tmp/lib.jar', 'com.example:lib', 'com.example:lib:/tmp/lib.jar',
+      'com.example:my lib:1.0', 'com.example:lib:1.0 ', 'project /tmp/app', 'project C:\\app', 'project app', 'project :a/b', 'project :a\\b',
+      'project ::a', 'project :a:', 'project :a\nb', 'project :app /tmp', example + '\n',
+    ]) {
+      expect(await read('4.1.1', requester), JSON.stringify(requester)).toMatchObject(malformed);
+    }
+  });
+
   it('a file or a missing folder is not a folder of the module', async () => {
     const { root } = repo();
     put(root, 'app/file', 'x');

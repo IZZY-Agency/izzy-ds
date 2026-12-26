@@ -43,7 +43,7 @@ export function atfRefusal(engine: 'JVM' | 'emulator', atf: RunAtf): string | nu
     return `the ${engine} run does not say which version of ${framework} it used: Gradle found no ${ATF_MODULE} on its classpath. ${judged} ` +
       `If this project's build excludes or replaces that library, take that out`;
   }
-  const version = escapeControls(atf.version);
+  const { version } = atf; // the record's reader takes a version's characters only (render-results.ts)
   const more = atf.requestedBy.length - NAMED;
   const asked = atf.requestedBy.length === 0
     ? 'which no dependency asks for by that number, so a version range or a rule of the build sets it'
