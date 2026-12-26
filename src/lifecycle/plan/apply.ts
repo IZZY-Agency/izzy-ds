@@ -1096,7 +1096,8 @@ async function pendingHere(root: string, env: NodeJS.ProcessEnv, planning = fals
   const applied = (id: string) => journal?.entries.some((e) => e.id === id) === true;
   // round 14, row 5: this run's own record outranks any owner.json: the transaction it holds is this run's (Codex A2-5:
   // unless the record itself says it finished, as the journal lists)
-  if (record !== null && !(journal != null && completedIn(record, journal)) && !(await removalLeft(root, record))) return { mine: record.id, held: 'record', marked: isMarked(record) };
+  // issue #234: nor does that entry count while the record is marked rolling back: --rollback finishes that rollback first
+  if (record !== null && (isMarked(record) || !(journal != null && completedIn(record, journal))) && !(await removalLeft(root, record))) return { mine: record.id, held: 'record', marked: isMarked(record) };
   if (record !== null && journal !== null && completedIn(record, journal) && removalJournalMoved(record, await stateDigest(root, JOURNAL_PATH))) return { mine: record.id, held: 'removal' };
   if (me === null) return null;
   const realRoot = await realpath(root).catch(() => null);
@@ -2835,6 +2836,8 @@ async function removeManifestChanged(root: string, id: string): Promise<PlanErro
 async function finishRemove(root: string, entry: JournalEntry, env: NodeJS.ProcessEnv, claimed: PendingRecord | null, stopped = true): Promise<void> {
   const mine = await removalRecord(entry, () => ownRecord(root, env));
   if (mine === null) throw await removeUnproven(root, entry.id);
+  // issue #234: its rollback began (over another journal) and stopped: the copies it restores from are never swept here
+  if (isMarked(mine)) throw rollbackUnfinished(mine.id);
   if (removalJournalMoved(mine, await stateDigest(root, JOURNAL_PATH))) throw await removeJournalChanged(root, entry.id); // issue #234
   // issue #223: the manifest goes first, asked once more inside its delete, and the copies are swept only after it: a
   // refusal leaves them

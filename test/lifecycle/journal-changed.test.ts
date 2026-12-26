@@ -707,6 +707,25 @@ describe('a journal changed after a remove was applied', { timeout: SLOW }, () =
     expect(JSON.parse(text(MANIFEST_PATH)!)).toMatchObject({ files: { [KIT]: { digest: sha256('old\n') } } });
   });
 
+  // review 2, finding 3
+  it('its rollback stopped part way, then the very journal the remove committed: the rollback is finished, never the remove', async () => {
+    const { plan, run } = await stopped();
+    const committed = text(JOURNAL_PATH)!;
+    const manifest = text(MANIFEST_PATH);
+    checkOut();
+    expect((await stopAt(scope(), { n: 1, after: true }, rollback, (op, a) => op === 'rename' && a.at(-1)!.endsWith(path.join('izzy-ds', 'SKILL.md')) && !a.at(-1)!.includes('staging'))).stopped).toBe(true);
+    expect(recordLeft()).toMatchObject({ rollingBack: true });
+    writeFileSync(at(JOURNAL_PATH), committed);
+    const unfinished = `the rollback of the apply ${plan.digest} stopped before it finished; run ${cliAt(f.root)} apply --rollback`;
+    for (const go of [() => finishStoppedRemove(f.root, { env: f.env }), run, () => assertMayPlan(f.root, f.env)]) {
+      expect(message(await caught(go()))).toBe(unfinished);
+      expect([text(JOURNAL_PATH), text(MANIFEST_PATH), text(KIT), text(backupPath(plan.digest, KIT))]).toEqual([committed, manifest, 'old\n', 'old\n']);
+    }
+    expect(message(await pendingRefusal(f.root, f.env, cliAt(f.root)))).toBe(unfinished);
+    await keepsAndNames(committed);
+    expect(JSON.parse(text(MANIFEST_PATH)!)).toMatchObject({ files: { [KIT]: { digest: sha256('old\n') } } });
+  });
+
   it("changed right before the manifest's delete is checked: neither is deleted, and the copies are there", async () => {
     const { plan, run } = await start();
     let theirs = '';
