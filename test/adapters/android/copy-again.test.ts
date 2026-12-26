@@ -474,6 +474,18 @@ describe('readEmulatorRun: a copy from the device that is not whole (#258)', () 
     });
   });
 
+  // review 2 of #259, finding 3: the size of a plan that nobody read was asked for
+  it('takes no copy without a plan, whatever else it brings', async () => {
+    const s = scene({ host: but(PLAN), device: but(PLAN) });
+    for (const dir of [s.host, path.join(s.onDevice, RUN)]) withPicture(dir, GAP[0]!);
+    mkdirSync(path.join(s.onDevice, RUN, 'screenshots'));
+    cpSync(path.resolve(REAL, '../example/capture.png'), path.join(s.onDevice, RUN, 'screenshots/a.png'));
+    const got = await s.read();
+    expect(got.read.folder).toBe(path.relative(s.root, s.host));
+    expect(got.noPlan).toMatch(/no plan of this run can be read/);
+    expect(got.note).toBeNull();
+  });
+
   // review 1 of #259, finding 9
   describe('its time', () => {
     let now: number; // test input: the monotonic clock, moved on by what a step is said to take

@@ -86,7 +86,7 @@ async function itemsOf(root: string, read: EmulatorRead, planned: ReadonlySet<st
   // the reader's words on a file begin with its path in the run's folder
   const about = (file: string, texts: readonly string[] = []) => texts.some((t) => t.startsWith(`${file}: `));
   const refusedPlan = read.problems.some((t) => /^planned-[^/]*\.json: /.test(t));
-  const wholePlan = read.planned !== null && [...planned].every((key) => read.planned!.has(key));
+  const wholePlan = read.planned !== null && [...planned].every((key) => read.planned?.has(key));
   const out: Items = { plan: wholePlan && !refusedPlan ? 'valid' : read.planned !== null || refusedPlan ? 'refused' : 'missing', results: new Map(), pictures: new Map() };
   for (const key of planned) {
     let state: State = 'valid';
@@ -142,6 +142,7 @@ const adbSaid = (r: ProcessResult, limitMs: number) => {
 /** A copy that is judged instead of Gradle's: what it brought back, and the units it has no whole answer for either. */
 interface Taken {
   read: EmulatorRead;
+  planned: ReadonlySet<string>; // its plan: a copy without one is never judged instead of Gradle's
   budget: ReadBudget;
   back: Lead;
   items: Items;
@@ -382,20 +383,20 @@ export async function readEmulatorRun(
     const pictures = picturesOf(first, read);
     const [before, now] = [await itemsOf(root, first, all, pictures), await itemsOf(root, read, all, pictures)];
     const [gone, back] = [leadOf(before, now), leadOf(now, before)];
-    if (nothing(gone) && !nothing(back)) {
+    if (read.planned !== null && nothing(gone) && !nothing(back)) {
       own.judged();
-      return { taken: { read, budget: own, back, items: now } };
+      return { taken: { read, planned: read.planned, budget: own, back, items: now } };
     }
-    const why = nothing(gone) ? `the copy from ${serial} holds no more than Gradle's` : `the copy from ${serial} lacked ${inWords(gone)} that Gradle's copy holds`;
+    const why = read.planned === null ? `the copy from ${serial} holds no plan that can be read` : nothing(gone) ? `the copy from ${serial} holds no more than Gradle's` : `the copy from ${serial} lacked ${inWords(gone)} that Gradle's copy holds`;
     return { why, onDevice: { kind: 'held', plan: now.plan !== 'missing', result: (key) => now.results.get(key) !== 'missing', picture: (key) => now.pictures.get(key) !== 0 } };
   });
   const reached = `${buildDir}/${ADDITIONAL_OUTPUT}/${variant}AndroidTest/connected`;
   const again = `Run the check again; if it comes back, look at the connection to ${serial}`;
 
   if (second.kind === 'copied') {
-    const { read, budget: own, back, items } = second.taken;
+    const { read, planned: itsPlan, budget: own, back, items } = second.taken;
     budget.forgetNotesSince(noted); // the problems of Gradle's copy are nobody's now
-    const lost = inWords(back, read.planned!.size); // only what this copy brought back is known to have been lost on the way
+    const lost = inWords(back, itsPlan.size); // only what this copy brought back is known to have been lost on the way
     const lacking = isWhole(items) ? '' : ` That copy is not whole either: ${countsOf(items)}.`;
     const note = `Gradle's copy from the device lost ${lost} of the emulator run, though Gradle succeeded; izzy-ds copied the run's folder again from ${serial}${second.tries > 1 ? ` (try ${second.tries})` : ''} and judged that copy.${lacking} The connection to the emulator most likely dropped: if this comes back, look at it before it fails a run`;
     return { read, budget: own, noPlan: null, lost: whyNone(items, () => 'no', () => 'no'), summary: null, note };
