@@ -57,11 +57,12 @@ export function readPageContent(answer: unknown): PageContent {
 }
 
 /**
- * Judges each text, each field and each control without text (an icon button) of the page, a control by its box: `cut` when a box that hides its
- * overflow, or a side of the page no scrolling passes, takes some of it away; else `whole`. Left out, as hidden on
- * purpose: what isn't rendered or visible, what is fully transparent (`opacity: 0`, a closed overlay), `inert` and `aria-hidden="true"` subtrees, and what sits in a box of at most
- * 1 px (visually hidden text, a collapsed panel). A region that scrolls counts by its own box, since its content can be
- * scrolled into it. `chrome` selects a gallery's own markup, left out too (Storybook's `.sb-wrapper` panels).
+ * Judges each text, each field and each control without text (an icon button) of the page, a control by its box: `cut`
+ * when a box that hides its overflow, or a side of the page no scrolling passes, takes some of it away; else `whole`. Left
+ * out, as hidden on purpose: what isn't rendered or visible, what is fully transparent (`opacity: 0`, a closed overlay),
+ * `inert` and `aria-hidden="true"` subtrees, and what sits in a box of at most 1 px (visually hidden text, a collapsed
+ * panel). A region that scrolls counts by its own box, since its content can be scrolled into it. `chrome` selects a
+ * gallery's own markup, left out too (Storybook's `.sb-wrapper` panels).
  *
  * One tolerance for every edge, the page's scrolling included: a loss counts when it is more than half a pixel, as the
  * browser rounds what a page scrolls. Up and down a text counts from a quarter of its font size: a line's box is taller
@@ -80,6 +81,8 @@ export function contentAt(chrome: string | null = null): PageContent {
   const page = { width: html.clientWidth };
   const hides = (overflow: string) => overflow === 'hidden' || overflow === 'clip';
   const scrolls = (overflow: string) => overflow === 'auto' || overflow === 'scroll';
+  // paint containment clips both axes, whatever the overflow
+  const paints = (style: CSSStyleDeclaration) => /paint|strict|content/.test(style.contain);
   const clean = (s: string | null | undefined) => (s ?? '').replace(/\s+/g, ' ').trim();
   // the page takes its overflow from <html>, or from <body> when <html> sets none (CSS Overflow, viewport propagation)
   const htmlStyle = getComputedStyle(html);
@@ -153,7 +156,7 @@ export function contentAt(chrome: string | null = null): PageContent {
     for (let el: Element | null = start; el !== null && el !== html; ) {
       const style = getComputedStyle(el);
       if (style.clipPath !== 'none' || style.maskImage !== 'none') shapes.push(el);
-      const painted = /paint|strict|content/.test(style.contain); // paint containment clips both axes
+      const painted = paints(style);
       if (clips(el, style.display) && (painted || style.overflowX !== 'visible' || style.overflowY !== 'visible')) {
         const own = clipBox(el);
         if ((hides(style.overflowX) && own.right - own.left <= 1) || (hides(style.overflowY) && own.bottom - own.top <= 1)) return 'hidden';
@@ -218,7 +221,6 @@ export function contentAt(chrome: string | null = null): PageContent {
       const b = el.getBoundingClientRect();
       if (b.width > 0 && b.height > 0) add(el, b, SLACK, { kind: kindOf(el), name: nameOf(el), place: pathOf(el) }, true);
     }
-    if (field) return;
     Array.from(el.childNodes).forEach((child, i) => {
       if (child.nodeType === Node.ELEMENT_NODE) visit(child as Element);
       else if (visible && child.nodeType === Node.TEXT_NODE && clean(child.textContent) !== '') {
@@ -237,7 +239,7 @@ export function contentAt(chrome: string | null = null): PageContent {
     const widest = (el: Element, beyond: number): void => {
       const style = getComputedStyle(el);
       if (style.display === 'none' || style.position === 'fixed') return; // a fixed element never makes the page scroll
-      const open = !clips(el, style.display) || style.overflowX === 'visible';
+      const open = !clips(el, style.display) || (style.overflowX === 'visible' && !paints(style));
       const texts = open ? Array.from(el.childNodes).filter((n) => n.nodeType === Node.TEXT_NODE).map(drawnBox) : [];
       const own = Math.max(...[el.getBoundingClientRect(), ...texts].map((b) => (b === null || b.right === b.left ? 0 : b.right - page.width)));
       const further = own > beyond + SLACK;

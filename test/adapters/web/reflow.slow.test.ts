@@ -225,8 +225,18 @@ describe.concurrent('contentAt', () => {
 
   it('names what makes the page scroll, not what a region or a fixed element holds', async () => {
     const wide = '<div style="width:900px;height:9px"></div>';
-    const c = await at(`<div style="overflow-x:auto">${wide}</div><div style="overflow:hidden">${wide}</div><div style="position:fixed;width:900px;height:9px"></div><section style="width:400px;height:9px"></section>`);
+    const c = await at(`<div style="overflow-x:auto;white-space:nowrap">${wide}Test input text wider than the page it is on, in a region that scrolls</div><div style="contain:paint">${wide}</div><div style="overflow:hidden">${wide}</div><div style="position:fixed;width:900px;height:9px"></div><section style="width:400px;height:9px"></section>`);
     expect(c.scrolls).toEqual([{ element: 'body > section:nth-of-type(1)', by: 80 }]);
+  });
+
+  it('clips inside the border, not under it', async () => {
+    const c = await at('<div style="overflow:hidden;border-left:20px solid"><button aria-label="Test input" style="display:block;margin-left:-10px;border:0;width:90px;height:9px"></button></div>');
+    expect(c.cut.map((i) => i.by)).toEqual([10]);
+  });
+
+  it('walks no page above its bound', async () => {
+    const c = await at(`<p>Test input</p>${'<i></i>'.repeat(20_000)}`);
+    expect([c.complete, c.whole, c.cut]).toEqual([false, [], []]);
   });
 
   it('names each element past the edge from one pixel on, whatever else goes farther', async () => {
