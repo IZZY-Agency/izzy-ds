@@ -107,20 +107,24 @@ function findingsOf(file: string, locale: string, src: string): Finding[] {
   return findings;
 }
 
+// The locale of a resource folder, and whether it is a pseudo-locale's, whose files are never read (see the header).
+const localeOf = (dir: string) => folderLocale(path.posix.basename(dir));
+const isPseudo = (dir: string) => PSEUDO.has(localeOf(dir) ?? '');
+
 /** The copy units of the files in scope (see the header). */
 export async function copyUnits(ctx: AdapterContext<AndroidOptions>): Promise<CheckUnitResult[]> {
   const globs = ctx.config.platforms.android?.translations ?? [];
   if (globs.length === 0) return [];
   // a scoped run walks nothing: a file of its scope that can't be read is that file's own error below
-  const { files, gaps } = ctx.scope.all ? await walkRepo(ctx.root, globs) : {
-    files: ctx.scope.files.filter((f) => isRepoPath(f) && globs.some((g) => path.posix.matchesGlob(f, g))),
+  const keep = (f: string) => !isPseudo(path.posix.dirname(f));
+  const { files, gaps } = ctx.scope.all ? await walkRepo(ctx.root, globs, [], { keep, rejectsIn: isPseudo }) : {
+    files: ctx.scope.files.filter((f) => isRepoPath(f) && keep(f) && globs.some((g) => path.posix.matchesGlob(f, g))),
     gaps: [],
   };
   const configured = [ctx.config.sourceLocale, ...ctx.config.locales];
   const units = gapUnits(gaps, { prefix: 'android:source:copy', scope: 'android', stage: 'source', globs: 'platforms.android.translations' });
   for (const file of files) {
-    const named = folderLocale(path.posix.basename(path.posix.dirname(file)));
-    if (named !== null && PSEUDO.has(named)) continue;
+    const named = localeOf(path.posix.dirname(file));
     const locale = named === null ? ctx.config.sourceLocale : (configured.find((l) => canonicalLocale(l) === named) ?? named);
     const unit = `android:source:copy:${file}`;
     const error = (detail: string): CheckUnitResult => ({ unit, scope: 'android', stage: 'source', outcome: 'error', findings: [], detail });

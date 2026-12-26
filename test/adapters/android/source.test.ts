@@ -1138,6 +1138,24 @@ describe('runAndroidSource: copy tells in string resources', () => {
     }
   });
 
+  // review 1 of #255, finding 7: nothing in a pseudo-locale folder is read, so nothing in it can be missed
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('a pseudo-locale folder gives no gap, for a name in it or when it cannot be listed', async () => {
+    strings();
+    write(`${RES}/values-en-rXA/odd\u0001.xml`, '<resources/>');
+    chmodSync(path.join(root, RES, 'values-ar-rXB'), 0o000);
+    try {
+      const unread = async (translations: string[]) => {
+        const cfg = copyCfg();
+        cfg.platforms.android!.translations = translations;
+        return (await runAndroidSource(ctx({ cfg }), deps(fake().run))).map((u) => u.unit).filter((u) => u.startsWith('android:source:copy:unread:'));
+      };
+      expect(await unread([`${RES}/values*/*.xml`])).toEqual([]);
+      expect(await unread([`${RES}/**/*.xml`])).toEqual([`android:source:copy:unread:${RES}/values-ar-rXB`]); // a folder below it may be no pseudo-locale
+    } finally {
+      chmodSync(path.join(root, RES, 'values-ar-rXB'), 0o755);
+    }
+  });
+
   it('R14: at edit, a scope holding only a strings.xml checks its copy and starts no tool', async () => {
     strings();
     const run = fake();

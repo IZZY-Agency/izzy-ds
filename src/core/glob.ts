@@ -82,6 +82,8 @@ export interface WalkOptions {
   // The caller's own filter of the matched files: it decides a `name` gap too, so a file the caller never asks for (a
   // note under `src/**`) is no gap of its walk.
   keep?: (file: string) => boolean;
+  // With `keep`: true when it rejects every file right in this folder, so a folder no glob reaches deeper in is no gap.
+  rejectsIn?: (dir: string) => boolean;
 }
 
 // The file the macOS Finder puts in a folder with an icon of its own: the system's, never a project's, so no gap. It holds
@@ -112,14 +114,12 @@ export class WalkGapError extends Error {
 // `{`, `(` and `[` each closed in `seg`: a group that spans a `/` leaves its segments unbalanced.
 const balanced = (seg: string) => ['{}', '()', '[]'].every(([open, close]) => seg.split(open!).length === seg.split(close!).length);
 
-/**
- * True when a file somewhere below the folder `dir` ('' for the root) could match `glob`, by its segments: `**` spans
- * folders whose name has no leading dot, as matchesGlob reads it. A glob whose segments can't be told apart (a `\`, a
- * group across `/`, a brace holding `**`) could match anywhere.
- */
-export function reachesBelow(dir: string, glob: string): boolean {
-  const g = glob.split('/');
-  if (glob.includes('\\') || g.some((s) => !balanced(s) || (s !== '**' && s.includes('**') && /[{(]/.test(s)))) return true;
+// The segments of `glob` that could match right below the folder `dir`, by index; null when its segments can't be told
+// apart (a `\`, a group across `/`, a brace holding `**`). `**` spans folders whose name has no leading dot, as
+// matchesGlob reads it.
+function segmentsBelow(dir: string, g: readonly string[]): number[] | null {
+  const glob = g.join('/');
+  if (glob.includes('\\') || g.some((s) => !balanced(s) || (s !== '**' && s.includes('**') && /[{(]/.test(s)))) return null;
   const d = dir === '' ? [] : dir.split('/');
   // the glob positions reachable after each folder: a set, so many `**` cost no more than segments times positions
   let at = new Set([0]);
@@ -138,7 +138,23 @@ export function reachesBelow(dir: string, glob: string): boolean {
     }
     at = skipStars(next);
   }
-  return [...at].some((j) => j < g.length);
+  return [...at].filter((j) => j < g.length);
+}
+
+/**
+ * True when a file somewhere below the folder `dir` ('' for the root) could match `glob`. A glob whose segments can't be
+ * told apart could match anywhere.
+ */
+export function reachesBelow(dir: string, glob: string): boolean {
+  const at = segmentsBelow(dir, glob.split('/'));
+  return at === null || at.length > 0;
+}
+
+// True when `glob` could match a file in a folder below `dir`, not only one right in it.
+function reachesDeeper(dir: string, glob: string): boolean {
+  const g = glob.split('/');
+  const at = segmentsBelow(dir, g);
+  return at === null || at.some((j) => j < g.length - 1 || g[j] === '**');
 }
 
 const under = (rel: string, dir: string) => dir === '' || rel === dir || rel.startsWith(`${dir}/`);
@@ -293,7 +309,7 @@ async function walk(
     gaps.set(at, { path: at, kind: at === rel ? 'file' : 'folder', why: 'name' });
   }
   for (const [rel, code] of unlisted) {
-    if (!couldReach(rel, contained, exclude)) continue;
+    if (!couldReach(rel, contained, exclude) || (options.rejectsIn?.(rel) && !contained.some((g) => reachesDeeper(rel, g)))) continue;
     if (rel !== '' && !isRepoPath(rel)) {
       const at = oddPart(rel); // renamed first, then read
       gaps.set(at, { path: at, kind: 'folder', why: 'name' });
