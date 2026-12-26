@@ -90,7 +90,7 @@ export async function generateAll(root: string, config: Config, gens: readonly G
   for (const g of gens) if (runsFor(g, config.role)) await g.preflight?.(root, config);
   for (const g of gens) {
     if (!runsFor(g, config.role)) continue;
-    for (const f of await g.generate(root, config)) {
+    for (const f of await g.generate(root, config, { preflighted: true })) {
       const rel = f.path;
       const where = { generator: g.name, path: String(rel) };
       if (!isRepoPath(rel))

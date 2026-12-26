@@ -275,9 +275,10 @@ export const homeArtifactGenerator: Generator = {
   async preflight(root: string): Promise<void> {
     await specFiles(root);
   },
-  async generate(root: string, config: Config): Promise<GeneratedFile[]> {
+  async generate(root: string, config: Config, ran = { preflighted: false }): Promise<GeneratedFile[]> {
     // `build` never reaches a consumer (roles defaults to ['home']); a defensive guard.
     if (config.role === 'consumer') return [];
+    if (!ran.preflighted) await specFiles(root);
     // Loaded here, not at the top: build/run-build.ts imports the generator registry, which imports this module.
     const [{ generateAll, registryAsWritten }, { generators }] = await Promise.all([import('../../build/run-build.js'), import('../../build/generators.js')]);
 

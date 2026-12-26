@@ -271,6 +271,15 @@ describe('homeArtifactGenerator', () => {
     });
 
     // issue #121: a release that leaves a spec out in silence is not the design system it says it is
+    it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('refuses a specs folder that cannot be listed when the generator is run alone', async () => {
+      fs.chmodSync(path.join(root, 'specs/components'), 0o000);
+      try {
+        await refused('specs/components', /^specs\/components can't be listed \(EACCES\), and a home artifact carries every spec; make the folder readable .*, then build again$/);
+      } finally {
+        fs.chmodSync(path.join(root, 'specs/components'), 0o755);
+      }
+    });
+
     // through the public build, whose first generator (the spec index) reads the specs before the artifact's does (review 1 of #260)
     it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('refuses a build whose specs folder cannot be listed or entered, saying what to do', async () => {
       for (const [mode, what] of [[0o000, 'listed'], [0o600, 'entered']] as const) {

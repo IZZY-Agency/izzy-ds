@@ -155,7 +155,8 @@ export interface Generator {
   // what has to hold of the files on disk before any generator reads them: run for every generator first (generateAll), so its
   // refusal, which says what to do, comes before another one's raw error for the same files (issue #121)
   preflight?(root: string, config: Config): Promise<void>;
-  generate(root: string, config: Config): Promise<GeneratedFile[]>;
+  // `preflighted`: the caller ran every preflight already; a generator with one, called without it, runs its own
+  generate(root: string, config: Config, ran?: { preflighted: boolean }): Promise<GeneratedFile[]>;
 }
 
 // Which files and components a check run covers (adapter.ts imports it from here)
