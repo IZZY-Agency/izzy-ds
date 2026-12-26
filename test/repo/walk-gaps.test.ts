@@ -7,14 +7,12 @@ import { describe, expect, it } from 'vitest';
 import { packageRoot } from '../../src/core/package-root.js';
 
 const NOT_MOVED = [
-  'src/adapters/android/kit-catalog.ts',
   'src/adapters/ios/catalog/gate.ts',
   'src/adapters/ios/install/steps.ts',
   'src/adapters/ios/scan.ts',
   'src/adapters/ios/source/files.ts',
   'src/adapters/web/install.ts',
   'src/lifecycle/defaults.ts',
-  'src/lifecycle/home/artifact.ts',
   'src/lifecycle/setup.ts',
 ];
 

@@ -1,10 +1,12 @@
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { kitFiles, renderKitCatalog } from '../../src/adapters/android/kit-catalog.js';
 import { loadCompat } from '../../src/core/compat.js';
 import { writeFileSafe } from '../../src/core/safe-fs.js';
+import { tempDir } from '../helpers/temp.js';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const KIT = 'native/android/kit';
@@ -69,5 +71,20 @@ describe('the Android kit catalog', () => {
       const text = readFileSync(`${ROOT}${KIT}/${f}`, 'utf8');
       expect(text, f).not.toMatch(/\/Users\/|\/home\/[a-z]|[A-Z]:\\\\|\/private\/tmp|\.gradle\/caches/);
     }
+  });
+
+  // issue #121: a kit read in part is a broken installation, not a smaller kit
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('a kit folder that cannot be listed is an error that names it', async () => {
+    const kit = tempDir('izzy-ds-kit-files-');
+    mkdirSync(path.join(kit, 'src/locked'), { recursive: true });
+    for (const f of ['src/a.kt', 'src/locked/b.kt']) writeFileSync(path.join(kit, f), '// test input\n');
+    writeFileSync(path.join(kit, 'kit-files.json'), '["src/**/*.kt"]');
+    chmodSync(path.join(kit, 'src/locked'), 0o000);
+    try {
+      await expect(kitFiles(kit)).rejects.toThrow(`the Android kit in ${kit} can't be read whole: src/locked can't be listed (EACCES)`);
+    } finally {
+      chmodSync(path.join(kit, 'src/locked'), 0o755);
+    }
+    expect(await kitFiles(kit)).toEqual(['src/a.kt', 'src/locked/b.kt']);
   });
 });

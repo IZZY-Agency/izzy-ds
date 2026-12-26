@@ -269,6 +269,26 @@ describe('homeArtifactGenerator', () => {
       await refused('specs/linked.md', /symlink/);
     });
 
+    // issue #121: a release that leaves a spec out in silence is not the design system it says it is
+    it.skipIf(process.getuid?.() === 0)('refuses a specs folder that cannot be listed or entered', async () => {
+      for (const [mode, why] of [[0o000, /can't be listed \(EACCES\), and a home artifact carries every spec; make the folder readable \(run chmod u\+rx specs\/components .*, then build again$/], [0o600, /can't be (?:listed|entered) \(EACCES\)/]] as const) {
+        fs.mkdirSync(path.join(root, 'specs/components/more'), { recursive: true });
+        fs.chmodSync(path.join(root, 'specs/components'), mode);
+        try {
+          await refused('specs/components', why);
+        } finally {
+          fs.chmodSync(path.join(root, 'specs/components'), 0o755);
+        }
+      }
+    });
+
+    it('refuses a spec whose name no path can hold, never leaving it silently out', async () => {
+      fs.writeFileSync(path.join(root, 'specs/components/o\\dd.md'), '# spec (test input)\n');
+      const err = await homeArtifactGenerator.generate(root, config).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(ArtifactError);
+      expect((err as ArtifactError).message).toBe('"specs/components/o\\\\dd.md" has a backslash in its name, and a home artifact carries every spec; rename it, then build again');
+    });
+
     it('refuses a symlinked specs folder', async () => {
       fs.renameSync(path.join(root, 'specs'), path.join(root, 'real-specs'));
       fs.symlinkSync('real-specs', path.join(root, 'specs'));
