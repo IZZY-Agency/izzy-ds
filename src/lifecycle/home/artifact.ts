@@ -13,7 +13,7 @@ import { loadCompat } from '../../core/compat.js';
 import { HOME_DIR, OUTPUT_DIR, homeLayout } from '../../core/layout.js';
 import { gapRemedy } from '../../check/gaps.js';
 import { withHint } from '../../check/hints.js';
-import { gapProblem, walkRepoWhole, WalkGapError } from '../../core/glob.js';
+import { gapProblem, takesFile, walkRepoWhole, WalkGapError } from '../../core/glob.js';
 import { isRepoPath, readBytesCapped, readBytesSafe, readTextCapped, sha256 } from '../../core/safe-fs.js';
 import type { CoreCheck, GeneratedFile, Generator } from '../../core/seams.js';
 import type { CheckUnitResult } from '../../core/types.js';
@@ -221,10 +221,12 @@ async function readInput(root: string, rel: string): Promise<Uint8Array> {
   return read.bytes;
 }
 
+const SPEC_GLOBS = ['specs/**/*.md'];
+
 // Every spec, or a refusal that names what could not be looked at: a release never leaves one out in silence (issue #121).
 async function specFiles(root: string): Promise<string[]> {
   try {
-    return (await walkRepoWhole(root, ['specs/**/*.md'])).files;
+    return (await walkRepoWhole(root, SPEC_GLOBS)).files;
   } catch (err) {
     if (!(err instanceof WalkGapError)) throw err;
     const told = err.gaps.map((g) => withHint(`${gapProblem(g)}, and a home artifact carries every spec`, `${gapRemedy(g)}, then build again`));
@@ -233,15 +235,21 @@ async function specFiles(root: string): Promise<string[]> {
 }
 
 // The walk leaves a symlink out without a word: refuse every link and every non-regular entry below `specs/`.
-async function assertPlainSpecs(root: string, rel = 'specs'): Promise<void> {
+// Answers the specs it saw: the files specFiles' glob takes, but in a `node_modules`, which no walk enters.
+async function assertPlainSpecs(root: string, rel = 'specs'): Promise<string[]> {
   const seen = await inspect(root, rel, 'dir');
-  if (seen.kind === 'missing') return;
+  if (seen.kind === 'missing') return [];
   if (seen.kind !== 'plain') throw refusedInput(seen);
+  const specs: string[] = [];
   for (const d of await readdir(path.join(root, rel), { withFileTypes: true })) {
     const child = `${rel}/${d.name}`;
-    if (d.isDirectory()) await assertPlainSpecs(root, child);
-    else if (!d.isFile()) throw refusedInput({ kind: d.isSymbolicLink() ? 'link' : 'other', at: child });
+    if (d.isDirectory()) {
+      const below = await assertPlainSpecs(root, child);
+      if (d.name !== 'node_modules') for (const spec of below) specs.push(spec);
+    } else if (!d.isFile()) throw refusedInput({ kind: d.isSymbolicLink() ? 'link' : 'other', at: child });
+    else if (takesFile(child, SPEC_GLOBS)) specs.push(child);
   }
+  return specs;
 }
 
 // The `files` of a committed `tokens-dist/artifact.json`, or null when there is none to read. Issue #25 (U3-6): read on its
@@ -332,8 +340,13 @@ export const homeArtifactGenerator: Generator = {
 
     // The inputs only disk holds: the canonical token sources, every spec and PRODUCT.md. A generated file wins. Each is a
     // regular, non-executable file at a plain path (readInput).
-    await assertPlainSpecs(root);
-    const specs = await specFiles(root); // the list: only now, so a spec that check saw is in it
+    const checked = await assertPlainSpecs(root);
+    const specs = await specFiles(root); // the list: only now, so a spec that check saw is in it, or the build is refused
+    const listed = new Set(specs);
+    const gone = checked.find((rel) => !listed.has(rel));
+    if (gone !== undefined) {
+      throw new ArtifactError(gone, withHint(`${gone} went away while the build read the specs, and a home artifact carries every spec`, 'build again when nothing else changes the files'));
+    }
     const product = homeLayout({ role: 'home' }).product;
     for (const rel of [...(await loadTokenSource(root)).files, ...specs]) {
       if (!hashes.has(rel)) take(rel, await readInput(root, rel), 'generator "home-artifact" (a source file)');
