@@ -95,6 +95,9 @@ export async function applyCommand(opts: ApplyCliOptions, io: CommandIO, deps: A
 async function applyBody(opts: ApplyCliOptions, io: CommandIO, deps: ApplyDeps): Promise<0 | 1 | 2> {
   // what a run says besides its result (Task 3, round 14, row 4: a staging folder no record of this user's claims)
   const note = (s: string) => io.out(line(`izzy-ds apply: ${s}`));
+  // issue #139: what a finished rollback doesn't undo, printed after its outcome and on the same stream
+  const lines: string[] = [];
+  const left = (s: string) => void lines.push(line(`izzy-ds apply: ${s}`));
   try {
     if (opts.adopt && !opts.rollback) {
       io.err(line('izzy-ds apply: --adopt goes only with --rollback (apply --rollback --adopt)'));
@@ -113,9 +116,10 @@ async function applyBody(opts: ApplyCliOptions, io: CommandIO, deps: ApplyDeps):
     const root = await applyRoot(io);
     const pkg = deps.pkgRoot === undefined ? {} : { pkgRoot: deps.pkgRoot }; // the printed commands' version (tests)
     if (opts.rollback) {
-      const restored = opts.adopt ? await adoptPending(root, io.env, { note, ...pkg }) : await rollbackPending(root, io.env, { note, ...pkg });
+      const restored = opts.adopt ? await adoptPending(root, io.env, { note, left, ...pkg }) : await rollbackPending(root, io.env, { note, left, ...pkg });
       io.out(line(`izzy-ds apply --rollback: restored ${plural(restored.length, 'file')}`));
       for (const p of restored) io.out(line(`  ${p}`));
+      for (const s of lines) io.out(s);
       return 0;
     }
 
@@ -188,6 +192,7 @@ async function applyBody(opts: ApplyCliOptions, io: CommandIO, deps: ApplyDeps):
       ...(deps.pkgRoot ? { pkgRoot: deps.pkgRoot } : {}),
       ...review,
       note,
+      left,
     };
     const result = await applyPlan(root, applyOpts);
     if (result.status === 'nothing-to-apply') io.out(line('izzy-ds apply: nothing to apply'));
@@ -213,6 +218,7 @@ async function applyBody(opts: ApplyCliOptions, io: CommandIO, deps: ApplyDeps):
   } catch (e) {
     if (e instanceof ApplyError) {
       io.err(line(`izzy-ds apply: ${e.message}`));
+      for (const s of lines) io.err(s);
       return 2;
     }
     if (e instanceof PlanError || e instanceof OwnershipError || e instanceof UnsafePathError || e instanceof ConfigError || e instanceof GitError) {

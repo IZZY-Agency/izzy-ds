@@ -76,6 +76,62 @@ export const IMPECCABLE_SKILL_FILES: Record<AgentId, string> = {
   codex: '.agents/skills/impeccable/SKILL.md',
   cursor: '.cursor/skills/impeccable/SKILL.md',
 };
+// Issue #139: the rest of what `npx impeccable@4.7.0 install` wrote for each agent besides the hooks IMPECCABLE_RELEASES
+// lists (a real install for each provider, 2026-12-26): the skill's folder, and its agents beside the team's own (none for
+// codex). `*` stands for the part of a file's name that differs.
+export const IMPECCABLE_LEAVES: Record<AgentId, string[]> = {
+  'claude-code': ['.claude/skills/impeccable/', '.claude/agents/impeccable-*.md'],
+  codex: ['.agents/skills/impeccable/'],
+  cursor: ['.cursor/skills/impeccable/', '.cursor/agents/impeccable-*.md'],
+};
+const objectOf = (v: unknown): Record<string, unknown> => (typeof v === 'object' && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
+// Every handler under a hook file's `hooks.<event>`: a group's `hooks` entries, or a bare handler.
+export function handlersOf(doc: unknown, event?: string): Record<string, unknown>[] {
+  const out: Record<string, unknown>[] = [];
+  for (const [e, list] of Object.entries(objectOf(objectOf(doc)['hooks']))) {
+    if (event !== undefined && e !== event) continue;
+    for (const entry of Array.isArray(list) ? (list as unknown[]) : []) {
+      const group = objectOf(entry);
+      out.push(group);
+      if (Array.isArray(group['hooks'])) out.push(...(group['hooks'] as unknown[]).map(objectOf));
+    }
+  }
+  return out;
+}
+
+// The Windows twin of CODEX_COMMAND, as the same install wrote it (2026-12-26)
+const CODEX_WINDOWS_COMMAND = 'cmd /c if exist ".agents\\skills\\impeccable\\scripts\\impeccable.cmd" ".agents\\skills\\impeccable\\scripts\\impeccable.cmd" hook';
+/**
+ * Whether the hook file `file`, holding `text`, registers a handler impeccable's installer wrote, under the event it writes it
+ * to (issue #139); null when `text` isn't a hook file's (no JSON object, or another shape anywhere on the way to
+ * the handlers of those events).
+ */
+export function registersImpeccable(file: string, text: string): boolean | null {
+  let doc: unknown;
+  try {
+    doc = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+  if (!isObject(doc)) return null;
+  const hooks = doc['hooks'];
+  if (hooks === undefined) return false;
+  if (!isObject(hooks)) return null;
+  const listings = Object.values(IMPECCABLE_RELEASES).flatMap((r) => Object.values(r.hooks).flat()).filter((l) => l.file === file);
+  for (const { event } of listings) {
+    const groups = Object.hasOwn(hooks, event) ? hooks[event] : [];
+    if (!Array.isArray(groups)) return null;
+    for (const g of groups as unknown[]) {
+      if (!isObject(g) || (g['hooks'] !== undefined && !(Array.isArray(g['hooks']) && g['hooks'].every(isObject)))) return null;
+    }
+  }
+  // Cursor's handlers name no type
+  const runs = (h: Record<string, unknown>) => h['type'] === undefined || h['type'] === 'command';
+  return listings.some((l) =>
+    handlersOf(doc, l.event).some((h) => runs(h) && (h['command'] === l.command || (l.command === CODEX_COMMAND && h['commandWindows'] === CODEX_WINDOWS_COMMAND))),
+  );
+}
 const MAX_FRONTMATTER = 16 * 1024;
 
 // The frontmatter's version: the text must open with `---` and hold a closing `---` line ended by a line break, or
@@ -125,10 +181,12 @@ export async function readBundleVersion(root: string, agent: AgentId): Promise<s
 const PROVIDER_AGENT: Record<string, AgentId> = { claude: 'claude-code', codex: 'codex', cursor: 'cursor' };
 const AGENT_ORDER: AgentId[] = ['claude-code', 'codex', 'cursor'];
 
-/** The installer pin and agents of an impeccable install run step's command, or null for any other command. */
-function installOf(command: readonly string[]): { installer: string; agents: AgentId[] } | null {
+/** The installer pin and agents of an impeccable install run step's command, or null for any other command. `npx --prefix=/`, the
+ * form that never runs the project's own copy, is read as `npx` is (issue #139). */
+export function installOf(argv: readonly string[]): { installer: string; agents: AgentId[] } | null {
+  const command = argv[1] === '--prefix=/' ? [argv[0], ...argv.slice(2)] : argv;
   if (command[0] !== 'npx' || !command[1]?.startsWith('impeccable@') || command[2] !== 'install') return null;
-  const flag = command.find((a) => a.startsWith('--providers='));
+  const flag = argv.find((a) => a.startsWith('--providers='));
   const agents = (flag === undefined ? [] : flag.slice('--providers='.length).split(',')).flatMap((p) => (Object.hasOwn(PROVIDER_AGENT, p) ? [PROVIDER_AGENT[p]!] : []));
   return { installer: command[1].slice('impeccable@'.length), agents };
 }
