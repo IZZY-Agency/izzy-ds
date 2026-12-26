@@ -47,6 +47,12 @@ it('gapUnits: one error unit per gap, an odd name quoted in the id', () => {
   ]);
 });
 
+// review 2 of #255, finding 6: a folder whose own name holds the quotes is not the name gap spelled between them
+it('gapUnits: two paths never share an id', () => {
+  const units = gapUnits([odd('c:dir', 'folder'), folder('"c:dir"')], { prefix: 'web:spec:coverage', scope: 'web', stage: 'spec' });
+  expect(units.map((u) => u.unit)).toEqual(['web:spec:coverage:unread:"c:dir"', 'web:spec:coverage:unread:"\\"c:dir\\""']);
+});
+
 it('gapsInScope: every gap for the whole scope; for files, only a gap one of them lies in', () => {
   const gaps = [folder('src/locked'), folder('src/lock'), odd('src/b\u0001.css')];
   const files = (...f: string[]) => ({ all: false as const, files: f, components: [] });

@@ -2,6 +2,7 @@
 // and this module holds the one place where a gap becomes a unit and its words, so another answer is a change here.
 // A check never passes what it could not look at: each gap is an `error` unit, `<prefix>:unread:<path>`.
 import { gapProblem, type RepoGap } from '../core/glob.js';
+import { isRepoPath } from '../core/safe-fs.js';
 import type { CheckScope } from '../core/seams.js';
 import type { CheckUnitResult, Platform, Stage } from '../core/types.js';
 import { shellWord } from '../lifecycle/shell.js';
@@ -35,8 +36,12 @@ export interface GapPlace {
   globs?: string;
 }
 
-/** The id of a gap's unit. A path no terminal could show is quoted in it, as in the message. */
-export const gapUnitId = (prefix: string, gap: RepoGap): string => `${prefix}:unread:${gap.why === 'name' ? JSON.stringify(gap.path) : gap.path}`;
+/**
+ * The id of a gap's unit. One rule for every path, whatever the gap is, so two paths never share an id: one that no
+ * repo path can hold, or that holds a `"` itself, is quoted, as in the message; any other is written as it is.
+ */
+export const gapUnitId = (prefix: string, { path }: RepoGap): string =>
+  `${prefix}:unread:${path === '.' || (isRepoPath(path) && !path.includes('"')) ? path : JSON.stringify(path)}`;
 
 /** One `error` unit per gap. */
 export const gapUnits = (gaps: readonly RepoGap[], { prefix, scope, stage, globs }: GapPlace): CheckUnitResult[] =>
