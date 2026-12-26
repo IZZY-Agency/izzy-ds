@@ -33,7 +33,13 @@ const put = (rel: string, data = 'test input\n') => {
 };
 const scope = () => [f.root, f.home].flatMap((d) => [d, realpathSync.native(d)]);
 const has = (rel: string) => existsSync(path.join(f.root, rel));
-const HOOKED = JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: 'command', command: '".agents/skills/impeccable/scripts/impeccable" hook' }] }] } });
+// the Stop entries of the hook files `npx impeccable@4.7.0 install` wrote on 2026-12-26
+const CLAUDE_COMMAND = '[ ! -f "${CLAUDE_PROJECT_DIR}/.claude/skills/impeccable/scripts/impeccable" ] || "${CLAUDE_PROJECT_DIR}/.claude/skills/impeccable/scripts/impeccable" hook';
+const CODEX_COMMAND = '[ ! -f ".agents/skills/impeccable/scripts/impeccable" ] || ".agents/skills/impeccable/scripts/impeccable" hook';
+const CODEX_WINDOWS = 'cmd /c if exist ".agents\\skills\\impeccable\\scripts\\impeccable.cmd" ".agents\\skills\\impeccable\\scripts\\impeccable.cmd" hook';
+const hooked = (event: string, handler: object) => JSON.stringify({ hooks: { [event]: [{ hooks: [{ type: 'command', timeout: 30, statusMessage: 'Design deep pass', ...handler }] }] } });
+const CLAUDE_HOOKED = hooked('Stop', { command: CLAUDE_COMMAND });
+const CODEX_HOOKED = hooked('Stop', { command: CODEX_COMMAND, commandWindows: CODEX_WINDOWS });
 const edit: ApplyStep = { kind: 'integrate', path: 'docs/x.md', before: 'x\n', after: 'x2\n', description: 'edit' };
 const run = (...command: string[]): ApplyStep => ({ kind: 'run', command, description: command.join(' ') });
 const IMPECCABLE = run('npx', 'impeccable@4.7.0', 'install', '-y', '--providers=claude,codex', '--scope=project');
@@ -48,8 +54,8 @@ const WRITES: Record<string, () => void> = {
     put('.claude/skills/impeccable/SKILL.md');
     put('.claude/agents/impeccable-documenter.md');
     put('.agents/skills/impeccable/SKILL.md');
-    put('.claude/settings.local.json', HOOKED);
-    put('.codex/hooks.json', HOOKED);
+    put('.claude/settings.local.json', CLAUDE_HOOKED);
+    put('.codex/hooks.json', CODEX_HOOKED);
   },
   npm: () => put('node_modules/.package-lock.json'),
   swift: () => {
@@ -132,7 +138,7 @@ describe("what the commands left, after the apply's own rollback (issue #139)", 
   it("the team's own agent with impeccable's prefix: its line never says to delete a folder or a pattern", async () => {
     put('.claude/agents/impeccable-reviewer.md', "the team's own agent\n");
     const r = fakeRunner((argv) => {
-      if (argv[0] === 'npx') put('.claude/settings.local.json', HOOKED);
+      if (argv[0] === 'npx') put('.claude/settings.local.json', CLAUDE_HOOKED);
       return argv[0] === 'npx' ? 0 : 1;
     });
     const { left } = await failed(await web(), r);
@@ -142,7 +148,7 @@ describe("what the commands left, after the apply's own rollback (issue #139)", 
 
   it('only the hooks are on disk: the line names no other place', async () => {
     const r = fakeRunner((argv) => {
-      if (argv[0] === 'npx') put('.claude/settings.local.json', HOOKED);
+      if (argv[0] === 'npx') put('.claude/settings.local.json', CLAUDE_HOOKED);
       return argv[0] === 'npx' ? 0 : 1;
     });
     const { left } = await failed(await web(), r);
@@ -177,6 +183,54 @@ describe("what the commands left, after the apply's own rollback (issue #139)", 
     put('.claude/settings.local.json', '{ "permissions": {} }\n');
     const { left } = await failed(await web([edit, IMPECCABLE]), runner('npx'));
     expect(left).toEqual([]);
+  });
+
+  it.each([
+    ['a permission that names its skill', JSON.stringify({ permissions: { allow: ['Bash(.claude/skills/impeccable/scripts/impeccable:*)'] } })],
+    ["the team's own hook that names its skill", hooked('Stop', { command: 'ls .claude/skills/impeccable/' })],
+    ["its command under an event its installer doesn't use", hooked('Notification', { command: CLAUDE_COMMAND })],
+  ])('settings that only mention impeccable (%s) are not said to run its hooks', async (_name, settings) => {
+    put('.claude/settings.local.json', settings);
+    expect((await failed(await web([edit, IMPECCABLE]), runner('npx'))).left).toEqual([]);
+  });
+
+  it("Codex's hook for Windows counts, and so does Cursor's entry with no group", async () => {
+    const all = run('npx', 'impeccable@4.7.0', 'install', '-y', '--providers=codex,cursor', '--scope=project');
+    put('.codex/hooks.json', hooked('Stop', { command: 'echo changed by the team', commandWindows: CODEX_WINDOWS }));
+    const cursor = '[ ! -f ".cursor/skills/impeccable/scripts/impeccable" ] || ".cursor/skills/impeccable/scripts/impeccable" hook-before-edit';
+    put('.cursor/hooks.json', JSON.stringify({ version: 1, hooks: { postToolUse: [{ command: cursor, matcher: '^Write$', timeout: 5 }] } }));
+    const { left } = await failed(await web([edit, all]), runner('npx'));
+    expect(left).toEqual([expect.stringContaining("impeccable's hooks are registered in .codex/hooks.json and .cursor/hooks.json, and")]);
+  });
+
+  const CLAUDE_FILE = '.claude/settings.local.json';
+  it.each<[string, () => void]>([
+    ['is not JSON', () => put(CLAUDE_FILE, `${CLAUDE_HOOKED},`)],
+    ['is no settings object', () => put(CLAUDE_FILE, '[]')],
+    ['holds hooks in another shape', () => put(CLAUDE_FILE, '{ "hooks": [] }')],
+    ["holds an event's hooks in another shape", () => put(CLAUDE_FILE, '{ "hooks": { "Stop": {} } }')],
+    ['is over 1 MiB', () => put(CLAUDE_FILE, CLAUDE_HOOKED + ' '.repeat(1024 * 1024))],
+    ['is a folder', () => mkdirSync(path.join(f.root, CLAUDE_FILE), { recursive: true })],
+    ...(process.platform === 'win32'
+      ? []
+      : ([['is a link', () => (put('docs/settings.json', CLAUDE_HOOKED), mkdirSync(path.join(f.root, '.claude')), symlinkSync('../docs/settings.json', path.join(f.root, CLAUDE_FILE)))]] as [string, () => void][])),
+  ])('a hook file that %s: the line says it could not be checked, and claims no hook', async (_name, spoil) => {
+    spoil();
+    const { left } = await failed(await web([edit, IMPECCABLE]), runner('npx'));
+    expect(left).toEqual([`step 2 began ${CMD}, and the rollback doesn't undo what it may have written; izzy-ds couldn't check ${CLAUDE_FILE} for impeccable's hooks, so look at it too`]);
+  });
+
+  it('one hook file read and one not: both are named, each for what is known', async () => {
+    const r = fakeRunner((argv) => {
+      if (argv[0] !== 'npx') return 1;
+      WRITES.npx!();
+      put('.codex/hooks.json', '{');
+      return 0;
+    });
+    const { left } = await failed(await web(), r);
+    expect(left).toEqual([
+      `step 2 ran ${CMD}, and the rollback doesn't undo what it wrote in ${PLACES}; impeccable's hooks are registered in ${CLAUDE_FILE}, and your agent tools go on running them; izzy-ds couldn't check .codex/hooks.json for impeccable's hooks, so look at it too${NO_UNINSTALL}${LOOK}, and take only impeccable's hooks out of ${CLAUDE_FILE}`,
+    ]);
   });
 
   it("the package manager's install: the lockfile is restored, node_modules may not match it", async () => {

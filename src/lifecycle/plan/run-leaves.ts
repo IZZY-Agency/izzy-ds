@@ -6,10 +6,10 @@ import { lstat, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { withHint } from '../../check/hints.js';
 import { OUTPUT_DIR } from '../../core/layout.js';
-import { readTextSafe, resolveInside } from '../../core/safe-fs.js';
+import { readTextCappedNoLink, resolveInside } from '../../core/safe-fs.js';
 import type { PackageManager } from '../../core/seams.js';
 import { isMissing } from '../errno.js';
-import { IMPECCABLE_LEAVES, IMPECCABLE_RELEASES, holdsImpeccableHook, installOf } from '../impeccable.js';
+import { IMPECCABLE_LEAVES, IMPECCABLE_RELEASES, installOf, registersImpeccable } from '../impeccable.js';
 import { escapeControls } from './diff.js';
 import { ONLY_WRITE, onlyDeletePaths, type RunForm } from './run.js';
 import { PLAN_PATH } from './types.js';
@@ -24,7 +24,7 @@ export interface RunLeaves {
   form: RunForm;
   shown: string; // the command as a line names it
   paths: string[]; // a folder ends in '/'; a `*` in a last segment stands for any text
-  hooks: string[]; // files a team shares with the command: named only while they hold a hook it wrote
+  hooks: string[]; // files a team shares with the command: named while they register a hook it wrote, or can't be checked
 }
 
 /** The form of a planned command by its shape alone, or null. Both forms of impeccable's: with `--prefix=/` and without. */
@@ -84,7 +84,17 @@ async function isThere(root: string, rel: string): Promise<boolean> {
     return !isMissing(e);
   }
 }
-const hookThere = (root: string, rel: string): Promise<boolean> => readTextSafe(root, rel).then(holdsImpeccableHook, (e: unknown) => !isMissing(e));
+const HOOK_FILE_MAX = 1024 * 1024;
+// Whether a hook file registers impeccable's hooks: read bounded and through no link, and 'unknown' when that can't say
+async function hooksIn(root: string, rel: string): Promise<'registered' | 'none' | 'unknown'> {
+  try {
+    const { text, tooLarge } = await readTextCappedNoLink(root, rel, HOOK_FILE_MAX);
+    const found = tooLarge ? null : registersImpeccable(rel, text);
+    return found === null ? 'unknown' : found ? 'registered' : 'none';
+  } catch (e) {
+    return isMissing(e) ? 'none' : 'unknown';
+  }
+}
 async function onDisk(paths: readonly string[], there: (rel: string) => Promise<boolean>): Promise<string[]> {
   const found = await Promise.all(paths.map(there));
   return paths.filter((_, i) => found[i]);
@@ -117,18 +127,23 @@ export async function runLeftLine(
   if (leaves === null) return withHint(`${did} ${escapeControls(argv.join(' '))}, and izzy-ds doesn't know what it left`, LOOK);
   const own = (rel: string) => !opts.restores(rel);
   const paths = (await onDisk(leaves.paths.filter(own), (p) => isThere(root, p))).map(escapeControls);
-  const hooks = await onDisk(leaves.hooks.filter(own), (p) => hookThere(root, p));
-  if (paths.length === 0 && hooks.length === 0) return null;
+  const states = await Promise.all(leaves.hooks.filter(own).map(async (rel) => ({ rel, is: await hooksIn(root, rel) })));
+  const [hooks, unchecked] = (['registered', 'unknown'] as const).map((is) => states.filter((s) => s.is === is).map((s) => s.rel)) as [string[], string[]];
+  if (paths.length === 0 && hooks.length === 0 && unchecked.length === 0) return null;
   const wrote = `${did} ${leaves.shown}, and the rollback doesn't undo what it ${reached === 'ran' ? 'wrote' : 'may have written'}`;
   if (leaves.form === 'impeccable') {
     // the places hold the team's own files too (an agent named impeccable-reviewer.md), so nothing here says to delete one
     const files = hooks.join(' and ');
-    const said = `${wrote}${paths.length === 0 ? '' : ` in ${paths.join(', ')}`}${hooks.length === 0 ? '' : `; impeccable's hooks are registered in ${files}, and your agent tools go on running them`}`;
+    const said = [
+      `${wrote}${paths.length === 0 ? '' : ` in ${paths.join(', ')}`}`,
+      ...(hooks.length === 0 ? [] : [`impeccable's hooks are registered in ${files}, and your agent tools go on running them`]),
+      ...(unchecked.length === 0 ? [] : [`izzy-ds couldn't check ${unchecked.join(' and ')} for impeccable's hooks, so look at ${unchecked.length === 1 ? 'it' : 'them'} too`]),
+    ].join('; ');
     const undo = [
       ...(paths.length === 0 ? [] : ["look in those places, remove what its installer added and keep your team's own agents and files"]),
       ...(hooks.length === 0 ? [] : [`take only impeccable's hooks out of ${files}`]),
     ];
-    return withHint(said, `impeccable has no uninstall command: if you don't want it here, ${undo.join(', and ')}`);
+    return withHint(said, undo.length === 0 ? '' : `impeccable has no uninstall command: if you don't want it here, ${undo.join(', and ')}`);
   }
   const said = `${wrote} in ${paths.join(', ')}`;
   if (leaves.form === 'install') {

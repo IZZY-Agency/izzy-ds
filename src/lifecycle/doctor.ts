@@ -24,7 +24,7 @@ import { requiredStandardTokens } from '../core/standard-tokens.js';
 import type { CheckUnitResult, Evaluation, Finding, Gap, Level, Platform, Scope, ScopePolicy, Stage } from '../core/types.js';
 import { isMissing, pathExists, readTextOptional } from './errno.js';
 import { listHomeTagCommits, type GitRunner } from './home/git.js';
-import { checkImpeccableRecord, IMPECCABLE_RELEASES, impeccableInstall } from './impeccable.js';
+import { checkImpeccableRecord, handlersOf, IMPECCABLE_RELEASES, impeccableInstall } from './impeccable.js';
 import { cliCommand, kitVersion } from './package.js';
 import { kitVersionVerdict } from './kit-version.js';
 import { findBlock } from './plan/blocks.js';
@@ -331,21 +331,6 @@ function updateAdvice(manifest: KitManifest | null, manifestProblem: string | nu
   if (verdict.kind === 'same' || verdict.kind === 'older') return { runs: true, text: `run ${cli} update` };
   if (verdict.kind === 'newer') return not(`update needs izzy-ds ${manifest.kit} or newer; install it in this project first`);
   return not(`update can't run until ${MANIFEST_PATH} records the exact izzy-ds version that set up this repo: restore it from version control`);
-}
-
-const objectOf = (v: unknown): Record<string, unknown> => (typeof v === 'object' && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
-// Every handler under a hook file's `hooks.<event>`: a group's `hooks` entries, or a bare handler.
-function handlersOf(doc: unknown, event?: string): Record<string, unknown>[] {
-  const out: Record<string, unknown>[] = [];
-  for (const [e, list] of Object.entries(objectOf(objectOf(doc)['hooks']))) {
-    if (event !== undefined && e !== event) continue;
-    for (const entry of Array.isArray(list) ? (list as unknown[]) : []) {
-      const group = objectOf(entry);
-      out.push(group);
-      if (Array.isArray(group['hooks'])) out.push(...(group['hooks'] as unknown[]).map(objectOf));
-    }
-  }
-  return out;
 }
 
 async function readJson(root: string, rel: string): Promise<{ doc: unknown } | { missing: true } | { problem: string }> {

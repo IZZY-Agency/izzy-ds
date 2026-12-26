@@ -84,8 +84,43 @@ export const IMPECCABLE_LEAVES: Record<AgentId, string[]> = {
   codex: ['.agents/skills/impeccable/'],
   cursor: ['.cursor/skills/impeccable/', '.cursor/agents/impeccable-*.md'],
 };
-/** Whether a hook file's text holds a hook impeccable wrote: each of its commands names a file of its skill's folder. */
-export const holdsImpeccableHook = (text: string): boolean => /skills[\\/]+impeccable[\\/]/.test(text);
+const objectOf = (v: unknown): Record<string, unknown> => (typeof v === 'object' && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
+// Every handler under a hook file's `hooks.<event>`: a group's `hooks` entries, or a bare handler.
+export function handlersOf(doc: unknown, event?: string): Record<string, unknown>[] {
+  const out: Record<string, unknown>[] = [];
+  for (const [e, list] of Object.entries(objectOf(objectOf(doc)['hooks']))) {
+    if (event !== undefined && e !== event) continue;
+    for (const entry of Array.isArray(list) ? (list as unknown[]) : []) {
+      const group = objectOf(entry);
+      out.push(group);
+      if (Array.isArray(group['hooks'])) out.push(...(group['hooks'] as unknown[]).map(objectOf));
+    }
+  }
+  return out;
+}
+
+// The Windows twin of CODEX_COMMAND, as the same install wrote it (2026-12-26)
+const CODEX_WINDOWS_COMMAND = 'cmd /c if exist ".agents\\skills\\impeccable\\scripts\\impeccable.cmd" ".agents\\skills\\impeccable\\scripts\\impeccable.cmd" hook';
+/**
+ * Whether the hook file `file`, holding `text`, registers a handler impeccable's installer wrote, under the event it writes it
+ * to (issue #139); null when `text` isn't a hook file's (no JSON object, or `hooks` or a list it looks in of another shape).
+ */
+export function registersImpeccable(file: string, text: string): boolean | null {
+  let doc: unknown;
+  try {
+    doc = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  const isObject = (v: unknown) => typeof v === 'object' && v !== null && !Array.isArray(v);
+  if (!isObject(doc)) return null;
+  const hooks = (doc as Record<string, unknown>)['hooks'];
+  if (hooks === undefined) return false;
+  if (!isObject(hooks)) return null;
+  const listings = Object.values(IMPECCABLE_RELEASES).flatMap((r) => Object.values(r.hooks).flat()).filter((l) => l.file === file);
+  if (listings.some((l) => Object.hasOwn(hooks as object, l.event) && !Array.isArray((hooks as Record<string, unknown>)[l.event]))) return null;
+  return listings.some((l) => handlersOf(doc, l.event).some((h) => h['command'] === l.command || (l.command === CODEX_COMMAND && h['commandWindows'] === CODEX_WINDOWS_COMMAND)));
+}
 const MAX_FRONTMATTER = 16 * 1024;
 
 // The frontmatter's version: the text must open with `---` and hold a closing `---` line ended by a line break, or
