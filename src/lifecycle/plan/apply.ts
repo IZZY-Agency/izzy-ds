@@ -42,7 +42,7 @@ import { z } from 'zod';
 import { adapters } from '../../adapters/index.js';
 import { loadCompat, type Compat } from '../../core/compat.js';
 import { CONFIG_PATH, ConfigError, parseConfig } from '../../core/config.js';
-import { UnsafePathError, isRepoPath, mkdirSafe, type FolderIdentity, readBytesSafe, readTextSafe, removeFileSafe, resolveInside, sha256, toRepoPath, writeFileSafe } from '../../core/safe-fs.js';
+import { UnsafePathError, isRepoPath, mkdirSafe, type FolderIdentity, readBytesSafe, readTextCappedNoLink, readTextSafe, removeFileSafe, resolveInside, sha256, toRepoPath, writeFileSafe } from '../../core/safe-fs.js';
 import { canonicalJson } from '../../check/digest.js';
 import { withHint } from '../../check/hints.js';
 import { jsonValueProblem, prettyJson } from '../json.js';
@@ -1791,14 +1791,16 @@ async function readCheckpoint(root: string, id: string, steps: number, env: Node
   const writing = own.writing !== null && own.writing >= done ? own.writing : staged.writing !== null && staged.writing >= done ? staged.writing : null;
   return { done, writing, skipped: [...new Set([...own.skipped, ...staged.skipped])] };
 }
-async function readStagedCheckpoint(root: string, id: string, steps: number): Promise<Checkpoint | null> {
+// `max`: read no more than that, and through no link (a note's read, issue #139).
+async function readStagedCheckpoint(root: string, id: string, steps: number, max?: number): Promise<Checkpoint | null> {
   try {
     await assertStagingReal(root, id);
     if ((await stagingUnsafe(root, id)) !== null) return null;
     const st = await lstat(path.join(await resolveInside(root, '.'), ...progressFile(id).split('/')));
     const uid = process.getuid?.();
     if (!st.isFile() || (process.platform !== 'win32' && uid !== undefined && uid !== 0 && st.uid !== uid)) return null;
-    return checkpointOf(JSON.parse(await readTextSafe(root, progressFile(id))), id, steps);
+    const { text, tooLarge } = max === undefined ? { text: await readTextSafe(root, progressFile(id)), tooLarge: false } : await readTextCappedNoLink(root, progressFile(id), max);
+    return tooLarge ? null : checkpointOf(JSON.parse(text), id, steps);
   } catch {
     return null;
   }
@@ -4199,6 +4201,7 @@ export function reservedClaim(root: string, env: NodeJS.ProcessEnv, finishing: '
 // A rollback restores the plan's own paths and deletes nothing a command wrote elsewhere: once it has finished, it says so,
 // one line for each run step that ended or may have begun (run-leaves.ts).
 
+const PROGRESS_NOTE_MAX = 1024 * 1024;
 // The run steps a stopped apply reached, by the evidence it left; read before the rollback, whose clean-up removes that.
 // Nothing is saved before a command starts, so the step after the last one done may have begun. A rollback already under
 // way may have swept the checkpoint, or the whole staging folder: then no run step can be ruled out.
@@ -4206,8 +4209,9 @@ async function reachedBeforeStop(root: string, record: PendingRecord, pending: P
   const runs = record.runs ?? [];
   if (runs.length === 0) return new Map();
   const mine = pending?.id === record.id;
-  const staged = await readStagedCheckpoint(root, record.id, Number.MAX_SAFE_INTEGER);
-  const lost = staged === null && (isMarked(record) || (mine && !(await stagingExists(root, record.id))));
+  const held = await stagingHeld(root, record); // S2-1: nothing is read from another folder put at its name
+  const staged = held === 'held' ? await readStagedCheckpoint(root, record.id, Number.MAX_SAFE_INTEGER, PROGRESS_NOTE_MAX) : null;
+  const lost = staged === null && (isMarked(record) || (mine && held !== 'held'));
   const begun = !lost && staged === null && !mine ? -1 : (staged?.done ?? 0); // -1: stopped before its transaction began
   return new Map(runs.flatMap((i): [number, RunReached][] => (i < begun ? [[i, 'ran']] : lost || i === begun ? [[i, 'maybe']] : [])));
 }

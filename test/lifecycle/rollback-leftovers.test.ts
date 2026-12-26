@@ -3,7 +3,7 @@
 // reached or that left nothing izzy-ds can see. The commands are the ones izzy-ds plans; the runner here stands in for them
 // and writes at the paths the real ones wrote on 2026-12-26 (impeccable 4.7.0's install, SwiftPM's resolve, izzy-ds build).
 // Every repo, plan and file content is a test input. The stop of the iOS plan is covered at this level only.
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { applyCommand } from '../../src/cli/commands/apply.js';
@@ -276,6 +276,18 @@ describe('what the commands left, after apply --rollback', () => {
     });
     expect(swapped).toBe(true);
     expect(left).toEqual([GENERAL]);
+  });
+
+  it("a folder put in the staging folder's place is never believed: no run step is ruled out, none is said to have run", async () => {
+    await killed(await web(), 2, runner('npm')); // the checkpoint says step 2 ended
+    put('node_modules/x.json');
+    const staging = path.join(f.root, '.izzy-ds/staging');
+    const [own] = readdirSync(staging);
+    renameSync(path.join(staging, own!), path.join(f.root, 'moved-aside'));
+    cpSync(path.join(f.root, 'moved-aside'), path.join(staging, own!), { recursive: true }); // the same files, another folder
+    const left: string[] = [];
+    await expect(rollbackPending(f.root, f.env, { left: (s) => void left.push(s) })).rejects.toThrow('the rollback finished, but');
+    expect(left).toEqual([expect.stringMatching(/^step 2 may have run npx /), expect.stringMatching(/^step 3 may have run npm install, /)]);
   });
 
   it("another plan's plan.json is never read for this apply's commands", async () => {
