@@ -856,7 +856,8 @@ describe('a file the apply created that is not there, the link where it was (iss
     expect((await rolledBack(again)).kept).toEqual([SKILL]);
   });
 
-  it("the team's own change in the file, its folder moved away right after the rollback opened it: listed once", async () => {
+  // Windows moves no folder that holds an open file
+  it.skipIf(process.platform === 'win32')("the team's own change in the file, its folder moved away right after the rollback opened it: listed once", async () => {
     await written();
     writeFileSync(at(FILE), TEAM);
     expect(messageOf(await movedAt('open', () => caught(rollbackPending(f.root, f.env)), true)).split(`${SKILL}: `)).toHaveLength(2);
@@ -936,7 +937,7 @@ describe('a file the apply created that is not there, the link where it was (iss
       }
     }
     expect(points).toBeGreaterThan(4);
-  });
+  }, 60_000); // a whole apply and two rollbacks a point: under 3 s alone, over 5 on a busy machine
 
   it("the file's folder moved by the apply's command, its own rollback killed before it removed the folder above, and the first put back: the next rollback deletes the file", async () => {
     const p = await planned(f, draft('update', [CREATE, INSTALL], { packageManager: 'npm' }));
