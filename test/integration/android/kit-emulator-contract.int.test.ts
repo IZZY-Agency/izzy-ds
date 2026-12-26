@@ -12,6 +12,7 @@ import { runProcess } from '../../../src/adapters/android/exec.js';
 import { moduleRecordSchema, ReadBudget, type RenderUnitResult } from '../../../src/adapters/android/render-results.js';
 import { keepOutput } from '../../helpers/device-log.js';
 import { connectedFailure, deviceClasses } from '../../helpers/device-report.js';
+import { keepRemoteSettingsOut } from '../../helpers/remote-settings.js';
 import { runWithin } from '../../helpers/run-within.js';
 import { stopOnDevice } from '../../helpers/stop-on-device.js';
 import { tempDir } from '../../helpers/temp.js';
@@ -52,6 +53,7 @@ describe.runIf(process.env['IZZY_DS_ANDROID_EMULATOR'] === '1')('the kit emulato
     expect(existsSync(reports)).toBe(false);
     // a buffer of the device's log that is full loses its beginning: room for the whole run
     await runProcess(adbCommand(process.env), logcat('-b', 'main,system,crash,events', '-G', '16M'), { cwd: REPO, timeoutMs: 15_000 });
+    await keepRemoteSettingsOut(); // or the launcher may start again between two tests, and hide every app (issue #244)
     const p = '-Pandroid.testInstrumentationRunnerArguments.';
     // By package, the kit's and this repository's below it: AGP 9.4.1 hands the runner an argument only up to its first comma,
     // so of a list of classes the first alone would run, and nothing would say so
