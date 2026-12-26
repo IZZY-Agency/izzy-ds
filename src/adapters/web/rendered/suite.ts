@@ -18,7 +18,7 @@ import { decoratorRegistration } from '../storybook-registration.js';
 import type { RenderConfig } from '../../../core/types.js';
 import { collectTexts } from './collect-text.js';
 import { contentAt, type PageContent } from './cut-content.js';
-import { loopingAnimations } from './looping-animations.js';
+import { loopingAnimations, settle } from './looping-animations.js';
 import { REFLOW_VIEWPORTS, viewportFor } from './matrix.js';
 import { PLAN_ENV, STORYBOOK_CHROME, resultFile, screenshotsComparable, UPDATE_ENV, type RenderPlan, type RenderUnit, type UnitOutcome } from './plan-file.js';
 import { reflowFaults } from './reflow.js';
@@ -166,12 +166,31 @@ async function visit<T>(browser: Browser, unit: RenderUnit, vp: ReturnType<typeo
   }
 }
 
+export const SETTLE_MS = 3000; // a layout still moving then is an error
+const SAMPLE_MS = 100; // between two measurements
+
+/**
+ * What `contentAt` gives twice in a row, SAMPLE_MS apart, with every animation at its end: how `toHaveScreenshot` waits
+ * for a page (animations disabled, two screenshots alike). Throws when a script still moves the layout after SETTLE_MS.
+ */
+async function settledContent(page: Page, chrome: string | null): Promise<PageContent> {
+  let last = '';
+  for (const end = Date.now() + SETTLE_MS; ; await page.waitForTimeout(SAMPLE_MS)) {
+    await page.evaluate(settle);
+    const content = await page.evaluate(contentAt, chrome);
+    const now = JSON.stringify(content);
+    if (now === last) return content;
+    if (Date.now() > end) throw new Error(`the layout did not settle: two measurements ${SAMPLE_MS} ms apart still differ after ${SETTLE_MS / 1000} s, so nothing was checked`);
+    last = now;
+  }
+}
+
 // The reflow check's unit: the page at 320 px, and once more at 1280 px only when something is cut off at 320. A page that
 // threw may not have rendered, and an empty page has nothing to cut and nothing to compare with: the unit is an error.
 async function reflow(browser: Browser, unit: RenderUnit): Promise<UnitOutcome> {
   const at = (vp: ReturnType<typeof viewportFor>): Promise<PageContent> =>
     visit(browser, unit, vp, async (page, thrown) => {
-      const content = await page.evaluate(contentAt, unit.gallery === 'storybook' ? STORYBOOK_CHROME : null);
+      const content = await settledContent(page, unit.gallery === 'storybook' ? STORYBOOK_CHROME : null);
       if (thrown.length > 0) throw new Error(`the page threw an error, so nothing was checked: ${thrown[0]}`);
       return content;
     });

@@ -58,6 +58,10 @@ beforeAll(async () => {
   const narrowOnly = (js: string) => `<script>if (innerWidth < 640) { ${js} }</script></body>`;
   variant('Navigation', 'no-wrap-links', 'extra-item', '</body>', narrowOnly("const ul = document.querySelector('.links'); ul.prepend(ul.firstElementChild.cloneNode(true));"));
   variant('Card', 'ellipsis', 'other-title', '</body>', narrowOnly("const h = document.querySelector('.title'); const p = document.createElement('h4'); for (const a of h.attributes) p.setAttribute(a.name, a.value); p.append(...h.childNodes); h.replaceWith(p);"));
+  // a script that moves the Card: for a moment after the page has loaded, and without end
+  const moving = (step: string) => `<script>let n = 0; const card = document.querySelector('.card'); document.body.style.overflowX = 'hidden'; const go = () => { ${step} n += 1; }; go(); const timer = setInterval(go, 40);</script></body>`;
+  variant('Card', 'default', 'script-slides-in', '</body>', moving("card.style.translate = `${Math.max(0, 400 - n * 40)}px`; if (n === 10) clearInterval(timer);"));
+  variant('Card', 'default', 'script-moves-on', '</body>', moving("card.style.translate = `${200 + (n * 7) % 300}px`;"));
   server = await serveStatic(site);
   browser = await chromium.launch();
 });
@@ -79,7 +83,7 @@ const near = (px: number, give = 6): number => expect.closeTo(px, -Math.log10(2 
 const HEADER = 'body > div:nth-of-type(1) > header:nth-of-type(1)';
 const CARD = 'body > div:nth-of-type(1) > article:nth-of-type(1)';
 
-describe('the reflow check on the example', () => {
+describe.concurrent('the reflow check on the example', () => {
   it('passes every state of every component as it is', async () => {
     expect(states.length).toBe(15);
     const faults = await Promise.all(states.map(async (s) => [s, (await reflowAt(s.component, s.state))] as const));
@@ -143,6 +147,7 @@ describe('the reflow check on the example', () => {
     ['Navigation', 'off-screen-link'], ['Navigation', 'closed-drawer'], ['Navigation', 'carousel'], // hidden at every width
     ['Navigation', 'narrow-label'], // hidden visually on purpose
     ['Navigation', 'narrow-invisible'], ['Navigation', 'inert'], ['Navigation', 'aria-hidden'], // taken out of the page
+    ['Card', 'slides-in'], ['Card', 'script-slides-in'], // measured when they have come to rest
     ['Card', 'scaled'], // whole, at half its size
     ['Card', 'closed-overlay'], // transparent
     ['Navigation', 'placed-outside'], // the box that hides its overflow doesn't contain them
@@ -152,7 +157,7 @@ describe('the reflow check on the example', () => {
   });
 });
 
-describe('a page the reflow check cannot judge is an error, never a pass', () => {
+describe.concurrent('a page the reflow check cannot judge is an error, never a pass', () => {
   it.each(['broken', 'broken-wide'])('its script threw: %s', async (state) => {
     const o = await reflowAt('Card', state);
     expect(o.reflow).toBeUndefined();
@@ -160,7 +165,15 @@ describe('a page the reflow check cannot judge is an error, never a pass', () =>
   });
 });
 
-describe('contentAt', () => {
+describe.concurrent('a page whose layout does not settle', () => {
+  it('is an error, never a verdict', async () => {
+    const o = await reflowAt('Card', 'script-moves-on');
+    expect(o.reflow).toBeUndefined();
+    expect(o.error).toMatch(/^the layout did not settle: /);
+  });
+});
+
+describe.concurrent('contentAt', () => {
   // Test inputs: minimal pages, 320 px wide, for what the example has no component for.
   const at = async (body: string, chrome: string | null = null) => {
     const page = await browser.newPage({ viewport: { width: 320, height: 256 } });
