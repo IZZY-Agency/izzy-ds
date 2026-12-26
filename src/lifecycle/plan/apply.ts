@@ -3728,7 +3728,7 @@ function finishedMeanwhile(ids: readonly string[]): string[] {
 }
 // Round 17, row 5: staging's copy of the steps that --adopt may take over for the journal's `pending` transaction `id`: in a
 // folder no other uid could have written, izzy-ds's own (readSteps), and tied to the journal (its backups exactly the
-// journal's `pending.backups`); otherwise why not, as the listing says it.
+// journal's `pending.backups`, its start time `pending`'s); otherwise why not, as the listing says it.
 async function tiedSteps(root: string, id: string): Promise<{ record: PendingRecord } | { why: string }> {
   const pending = (await loadJournal(root).catch(() => null))?.pending ?? null;
   if (pending === null || pending.id !== id) return { why: STAGING_ONLY };
@@ -3736,7 +3736,8 @@ async function tiedSteps(root: string, id: string): Promise<{ record: PendingRec
   if (unsafe !== null) return { why: `in a folder another uid could have written (${unsafe})` };
   const record = await readSteps(root, id);
   if (record === null) return { why: NO_STEPS };
-  if (prettyJson(record.backups) !== prettyJson(pending.backups)) return { why: "whose record of its steps doesn't match the journal's" };
+  // issue #234: the same attempt too: a plan applied twice has one id and one folder for its copies, and its time tells them apart
+  if (record.startedAt !== pending.startedAt || prettyJson(record.backups) !== prettyJson(pending.backups)) return { why: "whose record of its steps doesn't match the journal's" };
   return { record };
 }
 const NO_STEPS = 'but no record of its steps';

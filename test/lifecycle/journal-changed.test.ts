@@ -699,6 +699,25 @@ describe('whose transaction, and what was done of it, with a changed journal', {
     await keepsAndNames(theirs);
   });
 
+  // review 2, finding 5
+  it.each([['another attempt', '2026-10-30T08:00:00.000Z'], ['the same one', undefined]])("--adopt, this user's record lost, its staged copies beside a pending of %s: restored from only when that attempt made them", async (_whose, startedAt) => {
+    const plan = await make(create);
+    await killed(plan);
+    rmSync(pendingRecordPath(f.env));
+    const pending = now().pending!;
+    checkOut({ pending: { ...pending, startedAt: startedAt ?? pending.startedAt } });
+    const said = message(await caught(adoptPending(f.root, f.env)));
+    expect([text(KIT), text(backupPath(plan.digest, KIT))]).toEqual(startedAt === undefined ? ['old\n', null] : ['new\n', 'old\n']);
+    if (startedAt !== undefined) {
+      expect(said).toBe(
+        `.izzy-ds/staging/${plan.digest.slice('sha256:'.length)} holds copies from an apply (${plan.digest}) whose record of its steps doesn't match the journal's, so izzy-ds can't tell these files ` +
+          `from team edits, and restored nothing: ${backupPath(plan.digest, KIT)} is ${KIT}'s version from before the apply; izzy-ds keeps this folder, never deletes it, and no longer counts it as pending`,
+      );
+    }
+    expect(now()).toEqual({ version: 1, entries: [entry()], pending: null });
+    expect(recordLeft()).toBeUndefined();
+  });
+
   // finding 18
   it('a rollback stopped right before it ended `pending`, its list saved, then another journal: kept, and named', async () => {
     await writeRepoFile(f.root, JOURNAL_PATH, JSON.stringify({ version: 1, entries: [entry(OWN)], pending: null }));
