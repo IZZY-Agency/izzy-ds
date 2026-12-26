@@ -4,7 +4,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { isCI } from '../../src/core/env.js';
-import { couldReach, expandRepoGlobs, gapProblem, reachesBelow, takesFile, walkRepo, walkRepoWhole, WalkGapError } from '../../src/core/glob.js';
+import { couldReach, expandRepoGlobs, gapProblem, reachesBelow, takesFile, walkRepo, walkRepoWhole, WalkGapError, type RepoGap } from '../../src/core/glob.js';
 import { logCost, measured } from '../helpers/cpu.js';
 import { tempDir } from '../helpers/temp.js';
 
@@ -374,6 +374,28 @@ describe('walkRepo: gaps', () => {
     await locked(['src/a\\b/locked'], async () => {
       expect((await walkRepo(root, ['src/**/*.css'])).gaps).toEqual([{ path: 'src/a\\b', kind: 'folder', why: 'name' }]);
     });
+  });
+
+  // the folder inside can't be made readable before the one around it, so that one is the gap
+  it.skipIf(!asUser)('names the outermost folder that can be listed and not entered, once, for every folder inside it', async () => {
+    files(['src/a.ts', 'src/x/y/b.ts', 'src/x/z/c.ts', 'src/x/z/deep/d.ts']);
+    const noEntry = (dir: string): RepoGap => ({ path: dir, kind: 'folder', why: 'unreadable', code: 'EACCES', listed: true });
+    const at = async (modes: Record<string, number>, globs: string[]) => {
+      for (const [d, mode] of Object.entries(modes)) fs.chmodSync(path.join(root, d), mode);
+      try {
+        return (await walkRepo(root, globs)).gaps;
+      } finally {
+        for (const d of Object.keys(modes).reverse()) fs.chmodSync(path.join(root, d), 0o755);
+      }
+    };
+    expect(await at({ 'src/x': 0o644 }, ['src/**/*.ts'])).toEqual([noEntry('src/x')]);
+    expect(await at({ 'src/x': 0o644 }, ['src/x/y/*.ts'])).toEqual([noEntry('src/x')]); // a glob's own start is inside it
+    expect(await at({ 'src/x/z': 0o644, 'src/x': 0o644 }, ['src/**/*.ts'])).toEqual([noEntry('src/x')]);
+    expect(await at({ 'src/x/z': 0o644 }, ['src/**/*.ts'])).toEqual([noEntry('src/x/z')]);
+    expect(await at({ '.': 0o644 }, ['src/**/*.ts'])).toEqual([noEntry('.')]);
+    expect(await at({ 'src/x': 0o644 }, ['src/*.ts', 'src/x/*.ts'])).toEqual([]); // no glob reaches a folder inside it
+    expect(gapProblem(noEntry('src/x'))).toBe("src/x can't be entered (EACCES)");
+    expect(gapProblem(noEntry('.'))).toBe("the project's root folder can't be entered (EACCES)");
   });
 
   it('walkRepoWhole: the files when there is no gap', async () => {

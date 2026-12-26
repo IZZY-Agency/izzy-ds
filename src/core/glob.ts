@@ -57,7 +57,8 @@ function suffixesOf(glob: string): string[] {
 
 /**
  * What a walk could not look at (issue #121), below or on the way to where one of its globs could match:
- * - `unreadable`: a folder that can't be listed (`code`: EACCES or EPERM), a glob's start folder included;
+ * - `unreadable`: a folder that can't be listed (`code`: EACCES or EPERM), a glob's start folder included; with `listed`,
+ *   the outermost folder that can be listed and not entered (mode 644), whose own mode keeps the walk out of those in it;
  * - `name`: a file, or the topmost folder on its way, whose name `isRepoPath` rejects (a control character, a backslash,
  *   a Windows drive prefix), so no tool can be given the path and no result can store it.
  * `path` is repo-relative, '.' for the root. The walk only says it; what it means is each caller's decision.
@@ -67,6 +68,7 @@ export interface RepoGap {
   kind: 'folder' | 'file';
   why: 'unreadable' | 'name';
   code?: string;
+  listed?: true;
 }
 
 export interface RepoWalk {
@@ -91,11 +93,21 @@ export interface WalkOptions {
 const isFinderIcon = async (root: string, rel: string): Promise<boolean> =>
   path.posix.basename(rel) === 'Icon\r' && (await fsp.lstat(path.join(root, ...rel.split('/'))).then((s) => s.isFile() && s.size === 0, () => false));
 
+// The outermost folder on the way to `rel` ('' for the root) that can't be entered, though the walk could list it, or null.
+async function closedAbove(root: string, rel: string): Promise<string | null> {
+  const segs = rel === '' ? [] : rel.split('/');
+  for (let i = 0; i < segs.length; i++) {
+    const code = await fsp.lstat(path.join(root, ...segs.slice(0, i + 1))).then(() => null, codeOf);
+    if (code === 'EACCES' || code === 'EPERM') return segs.slice(0, i).join('/');
+  }
+  return null;
+}
+
 const quoted = (p: string) => JSON.stringify(p).replaceAll('\u007f', '\\u007f');
 
 /** What is wrong at a gap, without what follows from it or what to do: `src/a can't be listed (EACCES)`. */
 export function gapProblem(gap: RepoGap): string {
-  if (gap.why === 'unreadable') return `${gap.path === '.' ? "the project's root folder" : gap.path} can't be listed (${gap.code})`;
+  if (gap.why === 'unreadable') return `${gap.path === '.' ? "the project's root folder" : gap.path} can't be ${gap.listed ? 'entered' : 'listed'} (${gap.code})`;
   if (/[\u0000-\u001f\u007f]/.test(gap.path)) return `${quoted(gap.path)} has a control character in its name`;
   if (gap.path.includes('\\')) return `${quoted(gap.path)} has a backslash in its name`;
   return `${quoted(gap.path)} has a name that starts like a Windows drive`;
@@ -186,7 +198,8 @@ export function takesFile(file: string, globs: readonly string[], exclude: reado
  * directory, dot entries included (`dist/**` also removes `dist/.cache/x`, which matchesGlob alone would keep):
  * excluding a folder means the folder. `node_modules` and the root's `.git` are always left out. A directory that is
  * gone is skipped. One that can't be read (EACCES, EPERM), a glob's start directory too, is a gap when one of the globs
- * could match below it (couldReach); so is a matching name that is no repo path.
+ * could match below it (couldReach); where a folder around it can't be entered, the outermost such folder is the gap. So is a
+ * matching name that is no repo path.
  */
 export async function walkRepo(root: string, globs: readonly string[], exclude: readonly string[] = [], options: WalkOptions = {}): Promise<RepoWalk> {
   return walk(root, globs, exclude, options);
@@ -314,7 +327,10 @@ async function walk(
   }
   for (const [rel, code] of unlisted) {
     if (!couldReach(rel, contained, exclude) || (options.rejectsIn?.(rel) && !contained.some((g) => reachesDeeper(rel, g)))) continue;
-    if (rel !== '' && !isRepoPath(rel)) {
+    const closed = await closedAbove(root, rel);
+    if (closed !== null && (closed === '' || isRepoPath(closed))) {
+      gaps.set(closed, { path: closed === '' ? '.' : closed, kind: 'folder', why: 'unreadable', code, listed: true });
+    } else if (rel !== '' && !isRepoPath(rel)) {
       const at = oddPart(rel); // renamed first, then read
       gaps.set(at, { path: at, kind: 'folder', why: 'name' });
     } else gaps.set(rel, { path: rel === '' ? '.' : rel, kind: 'folder', why: 'unreadable', code });
