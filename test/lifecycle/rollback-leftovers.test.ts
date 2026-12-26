@@ -294,6 +294,12 @@ describe("what the commands left, after the apply's own rollback (issue #139)", 
     expect(left).toEqual([expect.stringContaining(`wrote in ${resolved('My*App.xcodeproj')}; look at each one`)]);
   });
 
+  it("a build whose command doesn't say what it writes: its output folder, and that there may be more", async () => {
+    const partWay = fakeRunner(() => (put('tokens-dist/registry.json'), 1));
+    const { left } = await failed(await planned(f, draft('migrate', [run('izzy-ds', 'build')])), partWay);
+    expect(left).toEqual([`step 1 began izzy-ds build, and the rollback doesn't undo what it may have written in tokens-dist/, and the build may have written its other outputs too${GIT_WAY}`]);
+  });
+
   it('a path the rollback restores is not named as left', async () => {
     put('.github/CODEOWNERS', '* @octo-org/team\n'); // the team's own, there before and restored
     const block: ApplyStep = { kind: 'managed-block', path: '.github/CODEOWNERS', marker: 'izzy-ds', block: '/tokens/ @octo-org/design\n' };

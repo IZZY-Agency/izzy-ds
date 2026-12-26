@@ -24,6 +24,7 @@ export interface RunLeaves {
   form: RunForm;
   shown: string; // the command as a line names it
   paths: string[]; // a folder ends in '/'; in impeccable's, a `*` in a last segment stands for any text
+  more?: true; // the command writes other files too, and doesn't say which
   hooks: string[]; // files a team shares with the command: named while they register a hook it wrote, or can't be checked
 }
 
@@ -41,20 +42,20 @@ const below = (dir: string, rel: string) => (dir === '.' ? rel : `${dir}/${rel}`
 // What Yarn's own installs leave beside node_modules (its Plug'n'Play files and install state), seen in a real install
 const YARN_BERRY = ['.pnp.cjs', '.pnp.loader.mjs', '.yarn/unplugged/', '.yarn/install-state.gz'];
 
-type Entry = (argv: readonly string[], at: RunAt) => Pick<RunLeaves, 'paths'> & Partial<Pick<RunLeaves, 'shown' | 'hooks'>>;
+type Entry = (argv: readonly string[], at: RunAt) => Pick<RunLeaves, 'paths'> & Partial<Pick<RunLeaves, 'shown' | 'hooks' | 'more'>>;
 const TABLE: Record<RunForm, Entry> = {
   // the lockfile is one of the plan's own paths, so the rollback restores it
   install: (_argv, { packageManager, packageDir, lockfile }) => {
     const dirs = [...new Set([...(lockfile === undefined ? [] : [path.posix.dirname(lockfile)]), packageDir])];
     return { paths: dirs.flatMap((d) => ['node_modules/', ...(packageManager === 'yarn-berry' ? YARN_BERRY : [])].map((p) => below(d, p))) };
   },
-  // `--only-write=` names every file outside the output folder the build may write; a build without it (migrate's) writes
-  // the spec index, DESIGN.md and its sidecar there
-  build: (argv, { packageDir }) => {
+  // `--only-write=` names every file outside the output folder the build may write; a build without it doesn't say, so its
+  // line says there may be more and lists no guess
+  build: (argv) => {
     const only = argv.find((a) => a.startsWith(ONLY_WRITE));
     return {
       shown: argv.slice(0, 2).join(' '), // without its arguments, which can name hundreds of paths
-      paths: [`${OUTPUT_DIR}/`, ...(only === undefined ? ['specs/index.md', below(packageDir, 'DESIGN.md'), '.impeccable/design.json'] : onlyDeletePaths(only.slice(ONLY_WRITE.length)))],
+      ...(only === undefined ? { paths: [`${OUTPUT_DIR}/`], more: true } : { paths: [`${OUTPUT_DIR}/`, ...onlyDeletePaths(only.slice(ONLY_WRITE.length))] }),
     };
   },
   'tools-fetch': () => ({ paths: [] }), // nothing in the project: the tools go in the per-user izzy-ds cache
@@ -145,7 +146,7 @@ export async function runLeftLine(
     ];
     return withHint(said, undo.length === 0 ? '' : `impeccable has no uninstall command: if you don't want it here, ${undo.join(', and ')}`);
   }
-  const said = `${wrote} in ${paths.join(', ')}`;
+  const said = `${wrote} in ${paths.join(', ')}${leaves.more === true ? ', and the build may have written its other outputs too' : ''}`;
   if (leaves.form === 'install') {
     return withHint(said, `${opts.lockfileBack ? 'the lockfile is restored, and ' : ''}${paths.join(' and ')} may no longer match ${opts.lockfileBack ? 'it' : 'the lockfile'}: ${opts.install}`);
   }

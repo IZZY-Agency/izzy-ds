@@ -14,7 +14,7 @@ beforeAll(async () => {
 // Every form the run allowlist takes, each with commands of that form (test inputs). The type makes a new form fail here
 // until it has an example, and in run-leaves.ts until it has an entry.
 const IMPECCABLE = ['install', '-y', '--providers=claude,codex', '--scope=project'];
-const EXAMPLES: Record<RunForm, { argv: string[]; pm?: PackageManager; dir?: string; paths: string[] }[]> = {
+const EXAMPLES: Record<RunForm, { argv: string[]; pm?: PackageManager; dir?: string; paths: string[]; more?: true }[]> = {
   install: [
     { argv: ['npm', 'install'], pm: 'npm', paths: ['node_modules/'] },
     { argv: ['npm', '--prefix', 'web', 'install'], pm: 'npm', dir: 'web', paths: ['web/node_modules/'] },
@@ -23,9 +23,9 @@ const EXAMPLES: Record<RunForm, { argv: string[]; pm?: PackageManager; dir?: str
     { argv: ['yarn', 'install'], pm: 'yarn-berry', paths: ['node_modules/', '.pnp.cjs', '.pnp.loader.mjs', '.yarn/unplugged/', '.yarn/install-state.gz'] },
   ],
   build: [
-    { argv: ['izzy-ds', 'build'], paths: ['tokens-dist/', 'specs/index.md', 'DESIGN.md', '.impeccable/design.json'] },
-    { argv: ['izzy-ds', 'build'], dir: 'web', paths: ['tokens-dist/', 'specs/index.md', 'web/DESIGN.md', '.impeccable/design.json'] },
-    { argv: ['izzy-ds', 'build', '--only-delete=tokens-dist/a.css'], paths: ['tokens-dist/', 'specs/index.md', 'DESIGN.md', '.impeccable/design.json'] },
+    { argv: ['izzy-ds', 'build'], paths: ['tokens-dist/'], more: true },
+    { argv: ['izzy-ds', 'build'], dir: 'web', paths: ['tokens-dist/'], more: true },
+    { argv: ['izzy-ds', 'build', '--only-delete=tokens-dist/a.css'], paths: ['tokens-dist/'], more: true },
     { argv: ['izzy-ds', 'build', '--only-delete=', '--only-write='], paths: ['tokens-dist/'] },
     { argv: ['izzy-ds', 'build', '--only-delete=', '--only-write=specs/index.md,.github/CODEOWNERS'], paths: ['tokens-dist/', 'specs/index.md', '.github/CODEOWNERS'] },
   ],
@@ -55,6 +55,7 @@ describe('what each command leaves (issue #139)', () => {
         expect(runFormOf(e.argv, compat, e.pm ?? null, e.dir ?? '.'), said).toBe(form);
         expect(formOf(e.argv), said).toBe(form);
         expect(leavesOf(e.argv, at(e))?.paths, said).toEqual(e.paths);
+        expect(leavesOf(e.argv, at(e))?.more, said).toBe(e.more);
       }
     }
   });
