@@ -1,4 +1,4 @@
-import { cpSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { COPY_AGAIN, readEmulatorRun } from '../../src/adapters/android/copy-again.js';
@@ -16,7 +16,7 @@ const CONNECTED = `app/build/${ADDITIONAL_OUTPUT}/debugAndroidTest/connected`;
 const ok: ProcessResult = { code: 0, stdout: '', stderr: '', timedOut: false };
 
 /** A build whose copy of the run lost what `lose` takes, before the contract test reads it, and a device that holds it whole. */
-async function contract(lose: (host: string) => void): Promise<string> {
+async function contract(lose: (host: string) => void, meanwhile: (host: string) => void = () => undefined): Promise<string> {
   const root = tempDir('izzy-ds-contract-');
   const device = path.join(tempDir('izzy-ds-device-'), RUN);
   cpSync(REAL, device, { recursive: true });
@@ -36,7 +36,12 @@ async function contract(lose: (host: string) => void): Promise<string> {
   const place = copyPlaces(root, 'app/build');
   const collect = () => readEmulatorRun({ run, env: {}, cwd: root, serial: 'emulator-5554' }, { root, buildDir: 'app/build', variant: 'debug', runId: RUN, into: place(), intact: async () => true }, new ReadBudget(), { ...COPY_AGAIN, pauseMs: 0 });
   const { read } = await collect();
-  return copiesLostFilesAgain({ root, connected: CONNECTED, run: RUN, read, collect });
+  let collected = 0;
+  return copiesLostFilesAgain({ root, connected: CONNECTED, run: RUN, read, collect: async () => {
+    const got = await collect();
+    if ((collected += 1) === 1) meanwhile(host);
+    return got;
+  } });
 }
 
 // review 1 of #259, finding 4: when Gradle's copy loses files by itself, the setup copies them again, and these steps failed
@@ -49,6 +54,38 @@ describe('copiesLostFilesAgain: the steps of the contract test on a device (#258
     ['every result', (host) => rmSync(path.join(host, 'results'), { recursive: true })],
   ])("passes where Gradle's copy lost %s by itself", async (_what, lose) => {
     expect(await contract(lose)).toMatch(/lost 3 of 10 results/);
+  });
+});
+
+// review 2 of #259, finding 4: the steps wrote and removed below a link
+describe('copiesLostFilesAgain keeps to folders it has looked at', () => {
+  it.each<[string, (host: string) => string]>([
+    ["the device's folder", (host) => path.dirname(path.dirname(host))],
+    ['the folder of the copies', (host) => path.dirname(path.dirname(path.dirname(host)))],
+    ["the run's folder", (host) => host],
+  ])('refuses where %s is a link, and touches nothing behind it', async (_what, linked) => {
+    const elsewhere = tempDir('izzy-ds-elsewhere-');
+    const behind = path.join(elsewhere, 'theirs');
+    let was: string[] = [];
+    await expect(contract((host) => {
+      const link = linked(host);
+      cpSync(link, behind, { recursive: true });
+      rmSync(link, { recursive: true });
+      symlinkSync(behind, link);
+      was = readdirSync(behind, { recursive: true }).map(String).sort();
+    })).rejects.toThrow(/is a link/);
+    expect(readdirSync(behind, { recursive: true }).map(String).sort()).toEqual(was);
+  });
+
+  it("removes no other folder that took the place of the run's", async () => {
+    let theirs = '';
+    await expect(contract(() => undefined, (host) => {
+      renameSync(host, `${host}-moved`);
+      mkdirSync(host);
+      theirs = path.join(host, 'theirs.txt');
+      writeFileSync(theirs, 'a file of somebody else');
+    })).rejects.toThrow(/is not the folder these steps made/);
+    expect(existsSync(theirs)).toBe(true);
   });
 });
 

@@ -1,6 +1,6 @@
 // The steps by which the contract test on a device shows that lost files are copied again (issue #258). Apart, so that they
 // can be tried without a device on what Gradle's copy may lose by itself in the real run (lost-copies.test.ts).
-import { globSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { globSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { expect } from 'vitest';
 import { COPY_AGAIN, type EmulatorRun } from '../../src/adapters/android/copy-again.js';
@@ -12,6 +12,25 @@ export const CHOOSE_MS = 15_000;
 export const COLLECT_MS = 2 * CHOOSE_MS + COPY_AGAIN.totalMs;
 /** The most copiesLostFilesAgain takes: it collects twice, and compares some hundred files each time. */
 export const LOST_COPIES_MS = 2 * COLLECT_MS + 30_000;
+
+/** Which folder is at `rel`, by its device and inode; null for nothing. A link, or a file, is refused: it is never followed. */
+function folder(root: string, rel: string): string | null {
+  const st = lstatSync(path.join(root, rel), { throwIfNoEntry: false });
+  if (st === undefined) return null;
+  if (!st.isDirectory()) throw new Error(`${rel} is ${st.isSymbolicLink() ? 'a link' : 'no folder'}: nothing is written or removed below it`);
+  return `${st.dev}:${st.ino}`;
+}
+
+/** Looks at each folder on the way to `rel`, from the root down; with `make`, makes those that are missing. */
+function walked(root: string, rel: string, make = false): void {
+  const parts = rel.split('/');
+  for (let i = 1; i <= parts.length; i += 1) {
+    const at = parts.slice(0, i).join('/');
+    if (folder(root, at) !== null) continue;
+    if (!make) return;
+    mkdirSync(path.join(root, at));
+  }
+}
 
 export interface LostCopies {
   root: string;
@@ -38,11 +57,25 @@ export async function copiesLostFilesAgain({ root, connected, run, read, collect
     for (const [name, bytes] of whole) expect(readFileSync(path.join(root, folder, name)).equals(bytes), name).toBe(true);
   };
 
-  // this run's own folder: its id is of this run alone
-  const gradles = globSync(`${connected}/*/izzy-ds/${run}`, { cwd: root })[0] ?? `${connected}/device/izzy-ds/${run}`;
+  // this run's own folder: its id is of this run alone. Gradle's copy may lack it, and the device's folder too
+  walked(root, connected);
+  const devices = folder(root, connected) === null ? [] : readdirSync(path.join(root, connected), { withFileTypes: true }).filter((d) => !d.isFile()).map((d) => d.name).sort();
+  const device = devices.find((name) => folder(root, `${connected}/${name}`) !== null && folder(root, `${connected}/${name}/izzy-ds`) !== null && folder(root, `${connected}/${name}/izzy-ds/${run}`) !== null);
+  const gradles = `${connected}/${device ?? devices[0] ?? 'device'}/izzy-ds/${run}`;
   const host = path.join(root, gradles);
+  let own = folder(root, gradles); // the folder that may be removed
+  const removeOwn = () => {
+    walked(root, gradles);
+    const now = folder(root, gradles);
+    if (now !== own) throw new Error(`${gradles} is not the folder these steps made or found: it stays`);
+    if (now !== null) rmSync(host, { recursive: true });
+    own = null;
+  };
   const layWhole = () => {
-    rmSync(host, { recursive: true, force: true });
+    removeOwn();
+    walked(root, path.posix.dirname(gradles), true);
+    mkdirSync(host);
+    own = folder(root, gradles);
     for (const [name, bytes] of whole) {
       mkdirSync(path.dirname(path.join(host, name)), { recursive: true });
       writeFileSync(path.join(host, name), bytes);
@@ -67,7 +100,7 @@ export async function copiesLostFilesAgain({ root, connected, run, read, collect
   expect(note).toContain(`lost ${block.length + 1} of ${planned} results`);
 
   layWhole();
-  rmSync(host, { recursive: true });
+  removeOwn();
   expect(await collected()).toContain("lost the plan");
   return note!;
 }
