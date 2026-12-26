@@ -30,7 +30,8 @@ beforeEach(async () => {
   root = await copyFixture('basic');
   fs.cpSync(path.resolve('test/fixtures/specs'), path.join(root, 'specs'), { recursive: true });
   fs.writeFileSync(path.join(root, 'PRODUCT.md'), '# Product (test input)\n');
-  // a file the walk never enters is no spec, so the list may lack it
+  // neither a file that is no Markdown nor one in a folder the walk never enters is a spec, so the list may lack them
+  fs.writeFileSync(path.join(root, 'specs/notes.txt'), 'test input\n');
   fs.mkdirSync(path.join(root, 'specs/node_modules'));
   fs.writeFileSync(path.join(root, 'specs/node_modules/readme.md'), '# test input\n');
   during.walks = 0;

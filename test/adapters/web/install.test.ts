@@ -109,6 +109,16 @@ describe('webInstallSteps on the Astro fixture', () => {
     }
   });
 
+  // issue #31: the plan's own files are linted too
+  it('pins the tool of a kind of file that only the plan creates', async () => {
+    const root = fixture('web-install-astro');
+    const pinned = async (plannedFiles: Map<string, string>) =>
+      JSON.stringify(await webInstallSteps({ ...ctxOf(root, configFor('.', { source: ['src/**'] })), plannedFiles })).includes('postcss-less');
+    expect(await pinned(new Map())).toBe(false);
+    expect(await pinned(new Map([['lib/a.less', '/* test input */\n']]))).toBe(false); // outside the source globs
+    expect(await pinned(new Map([['src/a.less', '/* test input */\n']]))).toBe(true);
+  });
+
   // issue #121
   it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('says that a tool may not be pinned for what it could not look at under the source globs', async () => {
     const root = tempDir('izzy-web-install-gaps-');
