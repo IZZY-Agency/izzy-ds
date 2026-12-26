@@ -577,7 +577,9 @@ async function foldersLeft(root: string, record: PendingRecord, kept: readonly K
       const made =
         own === undefined
           ? `the plan needed it in ${place}, and izzy-ds has no record of making it`
-          : own.placed === true ? `the apply made it in ${place}` : `the apply was putting it in ${place} when it stopped, and its temporary name was ${tempNameFor(record.id, 'dir', rel)}`;
+          : own.placed === true
+            ? `the apply made it in ${place}`
+            : `the apply was putting it in ${place} when it stopped, and its temporary name was ${tempNameFor(record.id, 'dir', rel)}`;
       list(rel, undefined, `${made}; a link is on that path now, so izzy-ds didn't look there: check where the folder went before you delete anything`);
       continue;
     }
@@ -611,8 +613,8 @@ async function foldersLeft(root: string, record: PendingRecord, kept: readonly K
     else if (st.isSymbolicLink()) list(rel, place, `it ${UNRECORDED}; it is a link`, where);
     else {
       const entries = await entriesOf();
-      const held = typeof entries === 'string' ? `; it can't be read (${entries})` : !st.isDirectory() || entries.length > 0 ? '; it holds files izzy-ds never wrote' : '';
-      list(rel, place, `it ${UNRECORDED}${held}`, where);
+      const held = typeof entries === 'string' ? `it can't be read (${entries})` : !st.isDirectory() || entries.length > 0 ? 'it holds files izzy-ds never wrote' : null;
+      list(rel, place, held === null ? `it ${UNRECORDED}` : `it ${UNRECORDED}; ${held}`, where);
     }
   }
   return out;
