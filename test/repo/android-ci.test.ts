@@ -11,8 +11,10 @@ import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
+import { androidOptionsSchema } from '../../src/adapters/android/options.js';
 import { ANDROID_ACTION_PINS, KVM_STEP } from '../../src/adapters/android/workflow.js';
 import { ACTION_PINS } from '../../src/lifecycle/ci/pins.js';
+import { CHOOSE_MS, COLLECT_MS, LOST_COPIES_MS } from '../helpers/lost-copies.js';
 import { tempDir } from '../helpers/temp.js';
 
 interface Step { id?: string; name?: string; uses?: string; run?: string; if?: unknown; with?: Record<string, unknown>; env?: Record<string, unknown> }
@@ -320,14 +322,77 @@ describe('a failed download is tried again by Gradle itself', () => {
   });
 });
 
+// Issue #261: a limit is there to end a hang, not to judge a runner's speed. Three green codes were cut on main on 2026-12-26
+// by limits of 1.5 x the slowest of three runs. The factor is above the slowest step of those runs, 3.97 x its median.
+describe("the Android jobs' time limits", () => {
+  const FACTOR = 4;
+  const limitOf = (seconds: number) => Math.ceil((FACTOR * seconds) / 60);
+  /** The median green run on main, 2026-12-24 to 2026-12-26, in seconds, and as the comment above the job writes it. */
+  const USUAL = [
+    { id: 'android-kit', seconds: 26 * 60 + 31, said: '26m31s' },
+    { id: 'android-native', seconds: 14 * 60 + 17, said: '14m17s' },
+    { id: 'android-example', seconds: 21 * 60 + 16, said: '21m16s' },
+  ];
+  const text = readFileSync('.github/workflows/ci.yml', 'utf8');
+  const EXAMPLE_OPTIONS = (JSON.parse(readFileSync('examples/izzy/.izzy-ds/config.json', 'utf8')) as { platforms: { android: { options: unknown } } }).platforms.android.options;
+
+  it.each(USUAL)('$id: four times its median run, and the comment above it says so', ({ id, seconds, said }) => {
+    expect(job(ci, id)['timeout-minutes']).toBe(limitOf(seconds));
+    const above = /(?:^ {2}#.*\n)+$/m.exec(text.slice(0, text.indexOf(`\n  ${id}:\n`) + 1))![0].replace(/\n {2}# /g, ' ');
+    expect(above).toContain(`timeout-minutes: ceil(${FACTOR} x the median`);
+    expect(above).toContain(said);
+  });
+
+  it('no step of these jobs has a limit of its own', () => {
+    for (const { id } of USUAL) for (const step of job(ci, id).steps ?? []) expect(step).not.toHaveProperty('timeout-minutes');
+  });
+
+  // the one command in them whose own limit was under three times its usual time: 434 s, the median of 15 green runs
+  it('the emulator contract test gives its Gradle command the same factor', () => {
+    const limit = /^const GRADLE_MS = (\d+) \* 60_000;/m.exec(readFileSync('test/integration/android/kit-emulator-contract.int.test.ts', 'utf8'));
+    expect(Number(limit?.[1])).toBe(limitOf(434));
+  });
+
+  /** The time limits that a test file gives its commands, and its tests unless `commands`, in minutes. */
+  const limitsIn = (file: string, known: Record<string, number> = {}, commands = false): number[] => {
+    const source = readFileSync(file, 'utf8');
+    const names = { ...known };
+    const value = (expr: string): number => expr.trim().split(' + ').reduce((sum, term) => sum + term.split(' * ').reduce((product, f) => {
+      const n = /^\d/.test(f) ? Number(f.replaceAll('_', '')) : names[f];
+      if (n === undefined) throw new Error(`${file}: no value for ${f} in the limit ${expr}`);
+      return product * n;
+    }, 1), 0);
+    for (const m of source.matchAll(/^const ([A-Z_]+_MS) = ([\w *+]+);/gm)) names[m[1]!] = value(m[2]!);
+    const found = [...source.matchAll(/\btimeout(?:Ms)?: ([\dA-Z][\w *+]*)/g), ...(commands ? [] : source.matchAll(/^ *\}, ([\dA-Z][\w *+]*)\);/gm))];
+    return found.map((m) => value(m[1]!) / 60_000);
+  };
+  /** The emulator action's emulator-boot-timeout, in seconds there and 600 by default (its action.yml at v2.38.0). */
+  const bootMinutes = () => Number((job(ci, 'android-example').steps ?? []).find((s) => s.uses === ANDROID_ACTION_PINS.emulatorRunner.uses)!.with!['emulator-boot-timeout'] ?? 600) / 60;
+  const E2E = 'test/scripts/build-native-android.e2e.test.ts';
+  const EMULATOR = 'test/integration/android/kit-emulator-contract.int.test.ts';
+  const REAL = ['test/adapters/android/detekt.real.test.ts', 'test/adapters/android/source.real.test.ts'];
+
+  // One command that hangs in a run of the usual speed is ended by its own limit, which names it, and not by the job's, which
+  // names nothing. (All of them hanging one after another would take hours: no limit of the job is above their sum.)
+  it.each([
+    // the e2e test waits for its builds synchronously, so only their own limit can end one, never the test's
+    { id: 'android-native', limits: () => [...limitsIn(E2E, {}, true), ...[...SLOW_SUITES, ...REAL, ...tracked.filter((f) => /^test\/integration\/android\/.*\.test\.ts$/.test(f) && f !== EMULATOR)].flatMap((f) => limitsIn(f))] },
+    // the example's config leaves gradleMinutes to its default; the last is the emulator action's own wait for the boot
+    { id: 'android-example', limits: () => [...limitsIn(EMULATOR, { CHOOSE_MS, COLLECT_MS, LOST_COPIES_MS }), androidOptionsSchema.parse(EXAMPLE_OPTIONS).timeouts.gradleMinutes, bootMinutes()] },
+  ])("$id: any one command's own limit ends it before the job's does", ({ id, limits }) => {
+    const all = limits();
+    expect(all.length).toBeGreaterThan(3);
+    expect(USUAL.find((u) => u.id === id)!.seconds / 60 + Math.max(...all)).toBeLessThan(job(ci, id)['timeout-minutes']!);
+  });
+});
+
 // Issue #193: the kit's own tests took two thirds of android-native. They build the kit from this checkout and read nothing
 // of the payload, so they have a job of their own that needs no Node, no izzy-ds and no other job.
 describe("ci.yml's android-kit job", () => {
   const kit = job(ci, 'android-kit');
 
-  it('runs on Linux with the measured limit, waiting for no job', () => {
+  it('runs on Linux, waiting for no job', () => {
     expect(kit['runs-on']).toBe('ubuntu-24.04');
-    expect(kit['timeout-minutes']).toBe(38);
     expect(kit).not.toHaveProperty('needs');
   });
 
@@ -389,9 +454,8 @@ describe("ci.yml's android-kit job", () => {
 describe("ci.yml's android-native job", () => {
   const native = job(ci, 'android-native');
 
-  it('runs on Linux with the measured limit', () => {
+  it('runs on Linux', () => {
     expect(native['runs-on']).toBe('ubuntu-24.04');
-    expect(native['timeout-minutes']).toBe(26);
   });
 
   it('sets up the pinned JDK, a validated Gradle wrapper, Gradle and Node, before any command', () => {
@@ -445,9 +509,8 @@ describe("ci.yml's android-example job", () => {
   const upload = (j: Job) => (j.steps ?? []).find((s) => s.uses === ACTION_PINS.uploadArtifact.uses);
   const report = steps.filter((s) => s.uses === ACTION_PINS.uploadArtifact.uses)[1];
 
-  it('runs on Linux with the measured limit', () => {
+  it('runs on Linux', () => {
     expect(example['runs-on']).toBe('ubuntu-24.04');
-    expect(example['timeout-minutes']).toBe(38);
   });
 
   it("sets up what the installed workflow sets up, by the same pins, before any command", () => {
