@@ -135,7 +135,8 @@ describe.runIf(process.env['IZZY_DS_ANDROID_EMULATOR'] === '1')('the kit emulato
     const held = await look(run);
     const lines = held.stdout.trim().split(/\r?\n/);
     expect({ code: held.code, last: lines.at(-1), stderr: held.stderr }).toEqual({ code: 0, last: 'izzy-ds:held', stderr: '' });
-    expect(lines.slice(0, -1).sort()).toEqual(globSync('**/*.json', { cwd: path.join(EXAMPLE, read.folder!) }).map((name) => `./${name}`).sort());
+    expect(lines.at(-2)).toBe('izzy-ds:empty'); // after it the files with nothing in them: none
+    expect(lines.slice(0, -2).sort()).toEqual(globSync('**/*.json', { cwd: path.join(EXAMPLE, read.folder!) }).map((name) => `./${name}`).sort());
     const other = await look(`${run}-other`);
     expect({ code: other.code, said: other.stdout.trim(), stderr: other.stderr }).toEqual({ code: 0, said: 'izzy-ds:absent', stderr: '' });
   }, 2 * CHOOSE_MS + 5_000);

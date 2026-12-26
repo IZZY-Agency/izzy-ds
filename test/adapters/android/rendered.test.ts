@@ -2128,8 +2128,8 @@ describe('a rendered finding a spec excepts (#173)', () => {
   it('results that cannot be copied again are a lost copy, said once with the counts, and never an audit that wrote nothing', async () => {
     const { report, before, text } = await check({ ...clean(), pull: DROPPED }, [], { deps: { copyAgain: { ...COPY_AGAIN, pauseMs: 0 } } });
     expect(report.evaluation.exitCode).toBe(2);
-    expect(before.get(UNIT)).toMatchObject({ outcome: 'error', detail: expect.stringContaining(`was lost in the copy from the device, not in the audit (${EMULATOR_UNIT} says how many`) });
-    expect(before.get(EMULATOR_UNIT)!.detail).toMatch(new RegExp(`of ${units.length} planned results 0 can be read and ${units.length} are missing.*device offline.*Of ${units.length} missing results emulator-5554 holds ${units.length}, which were lost in the copy`, 's'));
+    expect(before.get(UNIT)).toMatchObject({ outcome: 'error', detail: expect.stringContaining(`its result did not reach the host; the device has a file of that name, so why is not known (${EMULATOR_UNIT} has the counts`) });
+    expect(before.get(EMULATOR_UNIT)!.detail).toMatch(new RegExp(`of ${units.length} planned results 0 can be read and ${units.length} are missing.*device offline.*Of ${units.length} missing results emulator-5554 has a file of that name for ${units.length} `, 's'));
     expect(text.match(/device offline/g)).toHaveLength(1);
     expect(text).not.toMatch(/wrote no result/);
   });

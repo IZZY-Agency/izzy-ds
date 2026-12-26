@@ -176,9 +176,11 @@ describe('readEmulatorRun: a copy from the device that is not whole (#258)', () 
     // 224 planned: 6 results arrived, and of the 218 others this device holds the 4 of the gap (the fixture has 10 results)
     expect(got.summary).toContain('of 224 planned results 6 can be read and 218 are missing');
     expect(got.summary).toContain(OFFLINE);
-    expect(got.summary).toContain('Of 218 missing results emulator-5554 holds 4, which were lost in the copy, not in the audits, and does not hold 214');
+    expect(got.summary).toContain('Of 218 missing results emulator-5554 has a file of that name for 4 (why they did not arrive is not known) and none for 214.');
     const lost = [...got.lost.values()];
-    expect(lost.filter((why) => /lost in the copy from the device, not in the audit/.test(why))).toHaveLength(4);
+    // a name in a listing: nobody has read that file, so nothing says that the copy lost it (review 2 of #259, finding 8)
+    expect(lost.filter((why) => /its result did not reach the host; the device has a file of that name, so why is not known/.test(why))).toHaveLength(4);
+    expect(`${got.summary}${lost.join('')}`).not.toMatch(/lost in the copy/);
     expect(lost.filter((why) => /the device holds no result for it/.test(why))).toHaveLength(214);
   });
 
@@ -214,6 +216,9 @@ describe('readEmulatorRun: a copy from the device that is not whole (#258)', () 
     expect(got.read.problems).toEqual([]);
     expect(got.note).toBeNull();
     expect(got.summary).toMatch(/lacked 1 result that Gradle's copy holds/);
+    // the reader accepted those 4 in a copy that was not judged: these were lost on the way
+    expect(got.summary).toContain('Of 218 missing results emulator-5554 has a usable one for 4, lost in the copy and not in the audits, and none for 214.');
+    expect([...got.lost.values()].filter((why) => /its result was lost in the copy from the device, not in the audit/.test(why))).toHaveLength(4);
   });
 
   it('takes a later try that holds all and more', async () => {
@@ -257,25 +262,25 @@ describe('readEmulatorRun: a copy from the device that is not whole (#258)', () 
     const { summary, lost, read } = await s.read();
     expect(read.results.size).toBe(5);
     expect(summary).toContain('of 224 planned results 5 can be read, 1 is there and cannot be read or is refused, and 218 are missing; 1 picture that a result names is missing');
-    expect(summary).toContain('Of 218 missing results emulator-5554 holds 4, which were lost in the copy');
-    expect(summary).toContain('Of 1 result that cannot be read or is refused emulator-5554 holds 1.');
-    expect(summary).toContain('Of 1 missing picture emulator-5554 holds none'); // its result is there: that says nothing of the picture
+    expect(summary).toContain('Of 218 missing results emulator-5554 has a file of that name for 4 (');
+    expect(summary).toContain('Of 1 result that cannot be read or is refused emulator-5554 has a file of that name for 1.');
+    expect(summary).toContain('Of 1 missing picture emulator-5554 has none.'); // its result is there: that says nothing of the picture
     const why = (name: string) => [...lost].find(([key]) => resultFile(...(JSON.parse(key) as [string, string, string])) === name)?.[1];
     expect(why(cut)).toMatch(/its result is there and cannot be read/);
     expect(why(pictured)).toMatch(/the device does not hold the picture its result names/);
-    expect(why(GAP[0]!)).toMatch(/lost in the copy from the device, not in the audit/);
+    expect(why(GAP[0]!)).toMatch(/the device has a file of that name/);
     expect(lost.size).toBe(220);
   });
 
-  it('calls a missing picture lost in the copy when the device holds it, and nothing when the device gave no answer', async () => {
+  it('says an empty file on the device is empty, and nothing of it when the device gave no answer', async () => {
     const s = scene({ host: ALL, device: ALL, plan: 'of the results', pulls: [failed(OFFLINE), failed(OFFLINE), failed(OFFLINE)] });
     for (const dir of [s.host, path.join(s.onDevice, RUN)]) withPicture(dir, GAP[0]!);
     mkdirSync(path.join(s.onDevice, RUN, 'screenshots'));
     writeFileSync(path.join(s.onDevice, RUN, 'screenshots/a.png'), '');
     const got = await s.read();
     expect(got.summary).toContain('of 10 planned results 10 can be read; 1 picture that a result names is missing');
-    expect(got.summary).toContain('Of 1 missing picture emulator-5554 holds 1, which was lost in the copy, not in the audits');
-    expect([...got.lost.values()]).toEqual([expect.stringMatching(/the picture its result names was lost in the copy/)]);
+    expect(got.summary).toContain('Of 1 missing picture emulator-5554 has an empty file for 1.');
+    expect([...got.lost.values()]).toEqual([expect.stringMatching(/the device has only an empty file for the picture its result names/)]);
 
     const unasked = await scene({ host: but(...GAP), device: ALL, pulls: [failed(OFFLINE), failed(OFFLINE), failed(OFFLINE)], list: [failed(OFFLINE)] }).read();
     expect(unasked.summary).not.toMatch(/lost in the copy/);
@@ -328,7 +333,7 @@ describe('readEmulatorRun: a copy from the device that is not whole (#258)', () 
     expect(got.summary).toContain(OFFLINE);
     // an answer of the device stays when a later question gets none
     const later = await scene({ host: but(...GAP), device: ALL, pulls: GONE, list: ['the device', failed(OFFLINE)] }).read();
-    expect(later.summary).toContain('Of 218 missing results emulator-5554 holds 4');
+    expect(later.summary).toContain('Of 218 missing results emulator-5554 has a file of that name for 4');
     const long = await scene({ host: but(...GAP), device: ALL, pulls: [1, 2, 3].map(() => failed('x'.repeat(100_000))) }).read();
     expect(long.summary!.length).toBeLessThan(3_000);
   });
