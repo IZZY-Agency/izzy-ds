@@ -17,7 +17,7 @@ import { appearanceAttributes } from '../tokens/appearance.js';
 import { decoratorRegistration } from '../storybook-registration.js';
 import type { RenderConfig } from '../../../core/types.js';
 import { collectTexts } from './collect-text.js';
-import { contentAt, type PageContent } from './cut-content.js';
+import { contentAt, readPageContent, type PageContent } from './cut-content.js';
 import { loopingAnimations, settle } from './looping-animations.js';
 import { REFLOW_VIEWPORTS, viewportFor } from './matrix.js';
 import { PLAN_ENV, STORYBOOK_CHROME, resultFile, screenshotsComparable, UPDATE_ENV, type RenderPlan, type RenderUnit, type UnitOutcome } from './plan-file.js';
@@ -177,7 +177,7 @@ async function settledContent(page: Page, chrome: string | null): Promise<PageCo
   let last = '';
   for (const end = Date.now() + SETTLE_MS; ; await page.waitForTimeout(SAMPLE_MS)) {
     await page.evaluate(settle);
-    const content = await page.evaluate(contentAt, chrome);
+    const content = readPageContent(await page.evaluate(contentAt, chrome));
     const now = JSON.stringify(content);
     if (now === last) return content;
     if (Date.now() > end) throw new Error(`the layout did not settle: two measurements ${SAMPLE_MS} ms apart still differ after ${SETTLE_MS / 1000} s, so nothing was checked`);

@@ -3,7 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Config } from '../../../src/core/config.js';
 import { renderedUnitId } from '../../../src/check/units.js';
-import type { ContentItem, PageContent } from '../../../src/adapters/web/rendered/cut-content.js';
+import { readPageContent, type ContentItem, type PageContent } from '../../../src/adapters/web/rendered/cut-content.js';
 import { defaultLooks } from '../../../src/adapters/web/rendered/matrix.js';
 import type { RenderUnit } from '../../../src/adapters/web/rendered/plan-file.js';
 import { reflowFaults } from '../../../src/adapters/web/rendered/reflow.js';
@@ -25,9 +25,30 @@ describe('defaultLooks', () => {
   });
 });
 
-const content = (c: Partial<PageContent>): PageContent => ({ scrolls: [], cut: [], whole: [], unread: 0, ...c });
+const content = (c: Partial<PageContent>): PageContent => ({ scrolls: [], cut: [], whole: [], unread: 0, complete: true, ...c });
 const item = (name: string, more: Partial<ContentItem> = {}): ContentItem => ({ id: '', kind: 'a', name, place: name, ...more });
 const cut = (name: string, element: string, by: number, more: Partial<ContentItem> = {}) => ({ ...item(name, more), element, by });
+
+describe('readPageContent', () => {
+  it('takes a measurement as it is', () => {
+    const c = content({ scrolls: [{ element: 'x', by: 1 }], cut: [cut('k', 'x', 9)], whole: [item('k')] });
+    expect(readPageContent(c)).toEqual(c);
+  });
+
+  it.each([
+    ['no object', 'x'], ['a missing list', { ...content({}), cut: undefined }], ['a list that is none', { ...content({}), whole: {} }],
+    ['a number that is none', { ...content({}), cut: [cut('k', 'x', NaN)] }], ['an endless one', { ...content({}), scrolls: [{ element: 'x', by: Infinity }] }],
+    ['a name that is no text', { ...content({}), whole: [{ ...item('k'), name: 5 }] }], ['a name too long', { ...content({}), whole: [item('k'.repeat(201))] }],
+    ['a path too long', { ...content({}), cut: [cut('k', 'x'.repeat(10_001), 9)] }],
+    ['too many items', { ...content({}), whole: Array.from({ length: 40_001 }, () => item('k')) }],
+  ])('refuses %s', (_, answer) => {
+    expect(() => readPageContent(answer)).toThrow(/^the page's answer to the reflow measurement can't be read, so nothing was checked: /);
+  });
+
+  it('refuses a measurement that stopped before the end of the page', () => {
+    expect(() => readPageContent(content({ complete: false }))).toThrow('the page has more than 20000 elements, more than the reflow check measures');
+  });
+});
 
 describe('reflowFaults', () => {
   it('takes every element that makes the page scroll', () => {

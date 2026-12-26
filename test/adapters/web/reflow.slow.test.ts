@@ -62,6 +62,9 @@ beforeAll(async () => {
   const moving = (step: string) => `<script>let n = 0; const card = document.querySelector('.card'); document.body.style.overflowX = 'hidden'; const go = () => { ${step} n += 1; }; go(); const timer = setInterval(go, 40);</script></body>`;
   variant('Card', 'default', 'script-slides-in', '</body>', moving("card.style.translate = `${Math.max(0, 400 - n * 40)}px`; if (n === 10) clearInterval(timer);"));
   variant('Card', 'default', 'script-moves-on', '</body>', moving("card.style.translate = `${200 + (n * 7) % 300}px`;"));
+  // a page that changes what the measurement uses, and one too large to measure
+  variant('Card', 'ellipsis', 'odd-numbers', '</body>', '<script>Math.round = () => NaN;</script></body>');
+  variant('Card', 'default', 'huge', '</body>', "<script>for (let i = 0; i < 20001; i += 1) document.body.append(document.createElement('i'));</script></body>");
   server = await serveStatic(site);
   browser = await chromium.launch();
 });
@@ -162,6 +165,16 @@ describe.concurrent('a page the reflow check cannot judge is an error, never a p
     const o = await reflowAt('Card', state);
     expect(o.reflow).toBeUndefined();
     expect(o.error).toMatch(/^the page threw an error, so nothing was checked: test input: the renderer failed/);
+  });
+});
+
+describe.concurrent('what the page answers', () => {
+  it.each([
+    ['odd-numbers', /^the page's answer to the reflow measurement can't be read, so nothing was checked: cut\.0\.by: /],
+    ['huge', /^the page has more than 20000 elements, more than the reflow check measures$/],
+  ])('is an error when it is no measurement: %s', async (state, error) => {
+    const o = await reflowAt('Card', state);
+    expect([o.reflow, o.error]).toEqual([undefined, expect.stringMatching(error)]);
   });
 });
 

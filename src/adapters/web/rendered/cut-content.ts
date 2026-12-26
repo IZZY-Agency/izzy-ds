@@ -1,7 +1,8 @@
 // What of a rendered page a reader can't get into view: the measurement behind the reflow check (WCAG 1.4.10, issue
 // #125). It runs in the page through `page.evaluate(contentAt, chrome)`, which sends the function's source text, so
 // contentAt uses nothing from outside its own body: no import, no helper of this module. It only measures; what fails is
-// reflowFaults' decision (reflow.ts).
+// reflowFaults' decision (reflow.ts). The page may answer anything: readPageContent checks what came back.
+import { z } from 'zod';
 
 /** One text or control: what tells it apart at another width, where the page may order or render it differently. */
 export interface ContentItem {
@@ -24,6 +25,29 @@ export interface PageContent {
   cut: CutItem[];
   whole: ContentItem[]; // what is entirely in view, or can be scrolled into it
   unread: number; // elements with an open shadow root, whose content isn't looked at
+  complete: boolean; // false: the page has more elements than contentAt walks, and the rest is empty
+}
+
+const text = (most: number) => z.string().max(most);
+const px = z.number().finite();
+const ITEM = { id: text(200), kind: text(200), name: text(200), place: text(10_000) };
+const CONTENT = z.strictObject({
+  scrolls: z.array(z.strictObject({ element: text(10_000), by: px })).max(40_000),
+  cut: z.array(z.strictObject({ ...ITEM, element: text(10_000), by: px })).max(40_000),
+  whole: z.array(z.strictObject(ITEM)).max(40_000),
+  unread: px,
+  complete: z.boolean(),
+}) satisfies z.ZodType<PageContent>;
+
+/** What `contentAt` answered, checked before anything is decided on it; throws when it is no whole measurement. */
+export function readPageContent(answer: unknown): PageContent {
+  const read = CONTENT.safeParse(answer);
+  if (!read.success) {
+    const { path, message } = read.error.issues[0]!;
+    throw new Error(`the page's answer to the reflow measurement can't be read, so nothing was checked: ${path.join('.')}: ${message}`);
+  }
+  if (!read.data.complete) throw new Error('the page has more than 20000 elements, more than the reflow check measures');
+  return read.data;
 }
 
 /**
@@ -41,6 +65,7 @@ export function contentAt(chrome: string | null = null): PageContent {
   interface Box { left: number; top: number; right: number; bottom: number }
   type Side = keyof Box;
   const SLACK = 0.5;
+  const MOST = 20_000; // elements walked; readPageContent's message names it
   const SKIPPED = 'script, style, template, noscript, [inert], [aria-hidden="true" i]';
   const CONTROL = 'a[href], button, input, select, textarea, summary, [role="button"], [tabindex]';
   const html = document.documentElement;
@@ -146,10 +171,11 @@ export function contentAt(chrome: string | null = null): PageContent {
     return out;
   };
 
-  const out: PageContent = { scrolls: [], cut: [], whole: [], unread: 0 };
+  const out: PageContent = { scrolls: [], cut: [], whole: [], unread: 0, complete: document.body.getElementsByTagName('*').length <= MOST };
+  if (!out.complete) return out;
   const add = (el: Element, box: Box, tall: number, what: Omit<ContentItem, 'id'>) => {
     const v = judge(el, box, tall);
-    const item = { id: idOf(el), ...what, name: what.name.slice(0, 200) };
+    const item = { ...what, id: idOf(el).slice(0, 200), kind: what.kind.slice(0, 200), name: what.name.slice(0, 200) };
     if (v === 'whole') out.whole.push(item);
     else if (v !== 'hidden') out.cut.push({ ...item, element: pathOf(culprit(el, v)), by: Math.round(v.by) });
   };
