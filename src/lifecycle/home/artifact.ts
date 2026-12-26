@@ -5,6 +5,7 @@
 //
 // Data only: a path must be repo-relative POSIX with a data extension and no dot segment (but the sidecar), so a pull
 // request can't make a home whose artifact carries a script, a hook or a hidden file into a consumer.
+import { createHash } from 'node:crypto';
 import { lstat, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
@@ -22,6 +23,7 @@ import { loadTokenSource } from '../../tokens/resolve.js';
 import { jsonValueProblem, prettyJson, readJsonSource } from '../json.js';
 import { consumerCopies } from '../consumer-copies.js';
 import { cliCommand, kitVersion } from '../package.js';
+import { printedWord } from '../shell.js';
 import { codeOf, isMissing } from '../errno.js';
 import { byCodePoint } from '../../core/order.js';
 import { fold } from '../../check/files.js';
@@ -278,6 +280,7 @@ export const homeArtifactGenerator: Generator = {
     const sizes = new Map<string, number>();
     const names = new Set<string>();
     const expandedIds = new Set<string>();
+    const inputs = new Map<string, BlobIds>(); // the files only disk holds, which the build never writes (issue #262)
     const take = (rel: string, bytes: string | Uint8Array, who: string) => {
       if (!isDataFilePath(rel)) {
         throw new ArtifactError(rel, `${who} produced ${JSON.stringify(rel)}, which a home artifact can't hold: only data files (${ALLOWED_EXTENSIONS.join(' ')}) at plain paths`);
@@ -318,12 +321,13 @@ export const homeArtifactGenerator: Generator = {
     await assertPlainSpecs(root);
     const specs = await expandRepoGlobs(root, ['specs/**/*.md']);
     const product = homeLayout({ role: 'home' }).product;
-    for (const rel of [...(await loadTokenSource(root)).files, ...specs]) {
-      if (!hashes.has(rel)) take(rel, await readInput(root, rel), 'generator "home-artifact" (a source file)');
-    }
-    if (!hashes.has(product) && (await inspect(root, product, 'file')).kind !== 'missing') {
-      take(product, await readInput(root, product), 'generator "home-artifact" (a source file)');
-    }
+    const takeInput = async (rel: string) => {
+      const bytes = await readInput(root, rel);
+      take(rel, bytes, 'generator "home-artifact" (a source file)');
+      inputs.set(rel, blobIds(bytes));
+    };
+    for (const rel of [...(await loadTokenSource(root)).files, ...specs]) if (!hashes.has(rel)) await takeInput(rel);
+    if (!hashes.has(product) && (await inspect(root, product, 'file')).kind !== 'missing') await takeInput(product);
 
     // every consumer's disk must hold the tree (R4-9): the rule parseArtifact applies to what it reads
     const tree = artifactTreeProblem(hashes.keys());
@@ -354,6 +358,7 @@ export const homeArtifactGenerator: Generator = {
     // itself (the one sync parses), passes the one check that git commits the bytes the working tree holds.
     if (EXPANDED_ID.test(contents)) expandedIds.add(ARTIFACT_PATH);
     await assertNoCommitConversion(root, [...hashes.keys(), ARTIFACT_PATH], expandedIds);
+    await assertIndexHoldsInputs(root, inputs); // after it: with no conversion left, git stores the bytes as they are
     // the fetch's other caps (A4-11): the files listed, and every mirrored byte with tokens-dist/artifact.json's own
     if (Object.keys(files).length > MAX_HOME_FILES) {
       throw new ArtifactError(ARTIFACT_PATH, `${ARTIFACT_PATH} would list ${Object.keys(files).length} files; a consumer installs at most ${MAX_HOME_FILES}`);
@@ -386,19 +391,10 @@ const EXPANDED_ID = /\$Id:[^$\n]*\$/;
 async function assertNoCommitConversion(root: string, rels: readonly string[], expandedIds: ReadonlySet<string>): Promise<void> {
   if (rels.length === 0) return;
   const input = new TextEncoder().encode(rels.map((r) => `${r}\0`).join(''));
-  let run: { code: number; stdout: Uint8Array; stderr: string };
-  try {
-    run = await remoteGit(['check-attr', '-z', '--stdin', ...CONVERTING_ATTRIBUTES], { cwd: root, input });
-  } catch (err) {
-    throw new ArtifactError(ARTIFACT_PATH, `git can't say which attributes the home's files have (${err instanceof Error ? err.message : String(err)}); build again once git runs`);
-  }
-  if (run.code !== 0) {
-    if (/not a git repository/i.test(run.stderr)) return;
-    const line = run.stderr.split('\n').find((l) => l.trim() !== '') ?? `exit ${run.code}`;
-    throw new ArtifactError(ARTIFACT_PATH, `git check-attr failed (${line.trim()}), so izzy-ds can't tell whether git commits the bytes it hashes; build again once it runs`);
-  }
+  const listed = await askGit(root, 'check-attr', ['-z', '--stdin', ...CONVERTING_ATTRIBUTES], "which attributes the home's files have", input);
+  if (listed === null) return;
   // -z output: <path> NUL <attribute> NUL <value> NUL, for each path and attribute asked
-  const fields = Buffer.from(run.stdout).toString('utf8').split('\0');
+  const fields = listed.split('\0');
   const found: { rel: string; attr: string; value: string }[] = [];
   for (let i = 0; i + 2 < fields.length; i += 3) {
     const [rel, attr, value] = [fields[i]!, fields[i + 1]!, fields[i + 2]!];
@@ -412,7 +408,90 @@ async function assertNoCommitConversion(root: string, rels: readonly string[], e
   const spelled = value === 'set' ? attr : `${attr}=${value}`;
   throw new ArtifactError(
     rel,
-    `${rel} has the git attribute ${spelled}, so git commits other bytes than the working tree holds and every consumer would refuse the release; give it "-${attr}" in .gitattributes (or remove the line that sets it), check the file out again, then build`,
+    `${rel} has the git attribute ${spelled}, so git commits other bytes than the working tree holds and every consumer would refuse the release; give it "-${attr}" in .gitattributes (or remove the line that sets it), run git add --renormalize -- ${printedWord(rel)}, then build`,
+  );
+}
+
+// What git prints for one question about the home's files (paths are literal, never patterns), or null outside a git
+// repository; any other failure refuses the build.
+async function askGit(root: string, command: string, args: readonly string[], what: string, input?: Uint8Array): Promise<string | null> {
+  let run: { code: number; stdout: Uint8Array; stderr: string };
+  try {
+    run = await remoteGit(['--literal-pathspecs', command, ...args], { cwd: root, ...(input === undefined ? {} : { input }) });
+  } catch (err) {
+    throw new ArtifactError(ARTIFACT_PATH, `git can't say ${what} (${err instanceof Error ? err.message : String(err)}); build again once git runs`);
+  }
+  if (run.code !== 0) {
+    if (/not a git repository/i.test(run.stderr)) return null;
+    const line = run.stderr.split('\n').find((l) => l.trim() !== '') ?? `exit ${run.code}`;
+    throw new ArtifactError(ARTIFACT_PATH, `git ${command} failed (${line.trim()}), so izzy-ds can't tell whether git commits the bytes it hashes; build again once it runs`);
+  }
+  return Buffer.from(run.stdout).toString('utf8');
+}
+
+// The names git gives a file's bytes stored as they are, in a repository of either object format.
+interface BlobIds {
+  sha1: string;
+  sha256: string;
+}
+function blobIds(bytes: Uint8Array): BlobIds {
+  const id = (algorithm: 'sha1' | 'sha256') => createHash(algorithm).update(`blob ${bytes.byteLength}\0`).update(bytes).digest('hex');
+  return { sha1: id('sha1'), sha256: id('sha256') };
+}
+
+// The most bytes of paths one git call is given: Windows takes a command line of at most 32,767 characters.
+const MAX_PATHSPEC_BYTES = 24_000;
+/** `rels` in as few calls' worth as `max` bytes a call allows, each path counted with its separator; none is left out. */
+export function pathspecBatches(rels: readonly string[], max: number = MAX_PATHSPEC_BYTES): string[][] {
+  const out: string[][] = [];
+  let size = 0;
+  for (const rel of rels) {
+    const bytes = Buffer.byteLength(rel, 'utf8') + 1;
+    if (out.length === 0 || size + bytes > max) {
+      out.push([]);
+      size = 0;
+    }
+    out.at(-1)!.push(rel);
+    size += bytes;
+  }
+  return out;
+}
+
+/**
+ * Refuses (ArtifactError, naming every such file) a home whose git index holds other bytes for an input than the build
+ * hashed while git takes the file for unchanged (issue #262). `git add` compares a file's size and times with its index
+ * entry, not its attributes, so a file committed under `ident` or a filter that .gitattributes has dropped since (or one
+ * marked assume-unchanged or skip-worktree and then edited) keeps its old blob in the next commit, which every consumer
+ * refuses. Not refused: a file git sees as changed (the next `git add` reads it), an untracked one, a home in no git
+ * repository. `inputs` holds only what the build reads and never writes: a generated file is a new file after each
+ * build, so git reads it again. Call it after assertNoCommitConversion and `take`'s CR rule: what git would store is then
+ * the bytes as they are. diff-files is asked only about the inputs that differ, none of which has a filter, so no filter
+ * runs.
+ */
+async function assertIndexHoldsInputs(root: string, inputs: ReadonlyMap<string, BlobIds>): Promise<void> {
+  if (inputs.size === 0) return;
+  const tops = [...new Set([...inputs.keys()].map((rel) => rel.split('/')[0]!))];
+  const index = await askGit(root, 'ls-files', ['-z', '-t', '--stage', '--', ...tops], "which bytes its index holds for the home's files");
+  if (index === null) return;
+  const stale = new Map<string, boolean>(); // path -> whether git skips it in the work tree (tag S)
+  for (const record of index.split('\0')) {
+    // <tag> SP <mode> SP <object> SP <stage> TAB <path>
+    const tab = record.indexOf('\t');
+    if (tab === -1) continue;
+    const [tag, , object] = record.slice(0, tab).split(' ');
+    const ids = inputs.get(record.slice(tab + 1));
+    if (ids !== undefined && object !== (object!.length === ids.sha256.length ? ids.sha256 : ids.sha1)) stale.set(record.slice(tab + 1), tag === 'S');
+  }
+  for (const batch of pathspecBatches([...stale.keys()])) {
+    const changed = await askGit(root, 'diff-files', ['-z', '--name-only', '--relative', '--', ...batch], "which of the home's files it sees as changed");
+    for (const rel of changed?.split('\0') ?? []) stale.delete(rel);
+  }
+  if (stale.size === 0) return;
+  const rels = [...stale.keys()].sort(byCodePoint);
+  const sparse = [...stale.values()].includes(true) ? '--sparse ' : ''; // without it git add leaves a skipped file out
+  throw new ArtifactError(
+    rels[0]!,
+    `${rels.join(', ')}: git's index holds other bytes than the working tree and git sees no change, so git add and git commit keep the old bytes and every consumer would refuse the release; run git add --renormalize ${sparse}-- ${rels.map((rel) => printedWord(rel)).join(' ')}, then build`,
   );
 }
 
