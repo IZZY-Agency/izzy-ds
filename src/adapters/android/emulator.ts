@@ -86,7 +86,7 @@ const BOOT = 'boot the API 35 emulator before izzy-ds check runs (in GitHub Acti
 export async function chooseEmulator(run: Runner, env: NodeJS.ProcessEnv, cwd: string, timeoutMs: number = ADB_TIMEOUT_MS): Promise<EmulatorChoice> {
   const adb = adbCommand(env);
   const listed = await run(adb, ['devices'], { cwd, timeoutMs, env });
-  const serverStarted = SERVER_STARTED.test(listed.stderr) ? startedNote(adb) : null;
+  const serverStarted = !listed.cut.includes('stderr') && SERVER_STARTED.test(listed.stderr) ? startedNote(adb) : null;
   const none = (detail: string): EmulatorChoice => ({ kind: 'none', detail, serverStarted });
   if (listed.code !== 0) {
     return { kind: 'none', serverStarted, detail: `${adb} devices failed (${listed.timedOut ? 'timed out' : `exit ${listed.code ?? 'none'}`}): ${tail(listed.stderr || listed.stdout)}; install the Android SDK platform-tools and set ANDROID_HOME` };

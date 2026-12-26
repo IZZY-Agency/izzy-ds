@@ -102,6 +102,12 @@ describe('adb', () => {
     expect(await chooseEmulator(cutAt('devices', 'stderr'), {}, '.', 1000)).toMatchObject({ kind: 'device' });
   });
 
+  it('a stderr that was cut does not say that adb started its server (review 1 of #279, ruling 10)', async () => {
+    const real = fakeAdb(stdout('devices-emulator.stdout'), {}, 'half a line\n* daemon started successfully\n').run;
+    const cut: Runner = async (...a) => ({ ...(await real(...a)), cut: ['stderr'] });
+    expect(await chooseEmulator(cut, {}, '.', 1000)).toEqual({ kind: 'device', serial: 'emulator-5554', serverStarted: null });
+  });
+
   it('adb failing is none, with its output', async () => {
     const run: Runner = async () => ({ code: null, stdout: '', stderr: 'spawn adb ENOENT', timedOut: false, cut: [] });
     expect(await chooseEmulator(run, {}, '.', 1000)).toMatchObject({ kind: 'none', detail: expect.stringMatching(/ENOENT/) });
