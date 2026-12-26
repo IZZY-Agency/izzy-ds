@@ -433,7 +433,7 @@ describe('getGraph', () => {
     const error = (p: Platform, dir: string) => [`${p}:dependencies:unread:${dir}`, p, 'spec', 'error'];
     // the source and the gallery globs both reach it: one error, both keys
     expect(await gapsWith('src/components')).toEqual({
-      errors: [error('web', 'src/components')], keys: ['platforms.web.galleries and platforms.web.source'], unresolved: ['web'],
+      errors: [error('web', 'src/components')], keys: ['platforms.web.components and platforms.web.galleries and platforms.web.source'], unresolved: ['web'],
     });
     expect(await gapsWith('src/locales')).toEqual({ errors: [error('web', 'src/locales')], keys: ['platforms.web.source and platforms.web.translations'], unresolved: ['web'] });
     expect(await gapsWith('public/fonts')).toEqual({ errors: [error('web', 'public/fonts')], keys: [undefined], unresolved: ['web'] });

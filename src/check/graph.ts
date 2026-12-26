@@ -27,7 +27,7 @@ import { isRepoPath, sha256 } from '../core/safe-fs.js';
 import type { Spec } from '../core/seams.js';
 import type { CheckUnitResult, Platform, Tier } from '../core/types.js';
 import { canonicalJson, type Digester } from './digest.js';
-import { filesInDir, galleryGlobs, matchesAny } from './files.js';
+import { componentExcludes, filesInDir, galleryGlobs, matchesAny } from './files.js';
 import { gapUnits } from './gaps.js';
 import { couldReach, walkRepo, type RepoGap } from '../core/glob.js';
 import { builtPlatforms, PLATFORM_ORDER, type PreparedAdapter } from './prepare.js';
@@ -327,7 +327,11 @@ async function buildGraph({ root, config, specs, prepared }: { root: string; con
     for (const gap of closure.gaps ?? []) addGap(p, gap, false);
     const gaps = [...(unread.get(p)?.values() ?? [])].sort((a, b) => (a.gap.path < b.gap.path ? -1 : 1));
     // on every platform, prepared here or not: an attestation covers them all (runCheck leaves out what it wasn't asked)
+    const pc = config.platforms[p]!;
     for (const { gap, keys, walked: met } of gaps) {
+      // the coverage walk of the spec stage meets it too: said here, once, with its key (src/spec/integrity.ts)
+      const covers = gap.kind === 'file' ? matchesAny(gap.path, pc.components) && !matchesAny(gap.path, componentExcludes(pc)) : couldReach(gap.path === '.' ? '' : gap.path, pc.components, componentExcludes(pc));
+      if (met && covers) keys.add(`platforms.${p}.components`);
       const [unit] = gapUnits([gap], { prefix: `${p}:dependencies`, scope: p, stage: 'spec', ...(keys.size > 0 ? { globs: [...keys].sort().join(' and ') } : {}) });
       graphGaps.push({ platform: p, gap, unit: unit!, walked: met });
     }

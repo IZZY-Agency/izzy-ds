@@ -124,12 +124,34 @@ describe.skipIf(!modesHold)('a source folder that cannot be listed', () => {
     expect(errors(await locked(['src/locked'], () => edit('src/locked/bad.css'))).map(([u]) => u)).toEqual(['web:source:unread:src/locked']);
   }, 120_000);
 
-  it('of the components globs is an error of the spec stage, which found every readable component with a spec', async () => {
-    const r = await locked(['src/components/locked'], () => check({ stages: ['spec'] }));
-    expect(errors(r).filter(([u]) => u!.includes(':coverage'))).toEqual([
-      ['web:spec:coverage:unread:src/components/locked', unlisted('src/components/locked', 'platforms.web.components')],
-    ]);
-    expect(r.evaluation.exitCode).toBe(2);
+  // once in the stage (review 1 of #255, finding 14): the dependency graph says it when an input could be there too
+  it('of the components globs is one error of the spec stage, which found every readable component with a spec', async () => {
+    const unread = (r: CheckReport) => errors(r).filter(([u]) => u!.includes(':unread:'));
+    const both = await locked(['src/components/locked'], () => check({ stages: ['spec'] }));
+    expect(unread(both)).toEqual([['web:dependencies:unread:src/components/locked', unlisted('src/components/locked', 'platforms.web.components and platforms.web.source')]]);
+    expect(both.evaluation.exitCode).toBe(2);
+    configure({ source: ['src/*.css'] });
+    try {
+      const alone = await locked(['src/components/locked'], () => check({ stages: ['spec'] }));
+      expect(unread(alone)).toEqual([['web:spec:coverage:unread:src/components/locked', unlisted('src/components/locked', 'platforms.web.components')]]);
+    } finally {
+      configure({ source: ['src/**/*.css'] });
+    }
+  }, 120_000);
+
+  // review 1 of #255, finding 4: only the import reaches the folder, and the check exited 0
+  it('that only an import.meta.glob reaches is an error of the spec stage', async () => {
+    configure({ source: ['src/**/*.css', 'app/**/*.ts'] });
+    write('app/entry.ts', "export const plugins = import.meta.glob('../plugins/**/*.ts');\n"); // test input
+    write('plugins/locked/p.ts', 'export {};\n');
+    try {
+      const r = await locked(['plugins/locked'], () => check({ stages: ['spec'] }));
+      expect(errors(r).map(([u]) => u)).toContain('web:dependencies:unread:plugins/locked');
+      expect(r.evaluation.exitCode).toBe(2);
+    } finally {
+      for (const d of ['app', 'plugins']) rmSync(path.join(root, d), { recursive: true });
+      configure({ source: ['src/**/*.css'] });
+    }
   }, 120_000);
 });
 

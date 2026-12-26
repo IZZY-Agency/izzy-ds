@@ -5,7 +5,7 @@ import { stat } from 'node:fs/promises';
 import { adapters } from '../adapters/index.js';
 import type { Adapter } from '../core/adapter.js';
 import { CLOSURE_PLATFORMS, getGraph, type DependencyGraph } from '../check/graph.js';
-import { galleryGlobs } from '../check/files.js';
+import { componentExcludes } from '../check/files.js';
 import { gapUnits } from '../check/gaps.js';
 import { walkRepo } from '../core/glob.js';
 import { offHostUnit, prepareAdapters, selectionOf } from '../check/prepare.js';
@@ -247,11 +247,11 @@ export function createSpecIntegrityCheck(deps: SpecCheckDeps): CoreCheck {
           const impl = s.implementations[p];
           if (impl !== undefined) covered.add(impl);
         }
-        const { files, gaps } = await walkRepo(root, platformConfig.components, [
-          ...platformConfig.generated, ...galleryGlobs(platformConfig.galleries, '*'), ...galleryGlobs(platformConfig.galleries, null),
-        ]);
+        const { files, gaps } = await walkRepo(root, platformConfig.components, componentExcludes(platformConfig));
+        // the graph, in this same stage, names each gap its own walks met, with the components globs where they reach it too
+        const said = new Set(graph?.gaps.filter((g) => g.platform === p && g.walked).map((g) => g.gap.path));
         units.push(
-          ...gapUnits(gaps, { prefix: `${p}:spec:coverage`, scope: p, stage: 'spec', globs: `platforms.${p}.components` }),
+          ...gapUnits(gaps.filter((g) => !said.has(g.path)), { prefix: `${p}:spec:coverage`, scope: p, stage: 'spec', globs: `platforms.${p}.components` }),
           unit(
             `${p}:spec:coverage`,
             p,

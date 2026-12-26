@@ -112,3 +112,7 @@ export function galleryGlobs(globs: string[], component: string | null): string[
   if (component === null) return globs.filter((g) => !g.includes(COMPONENT_PLACEHOLDER));
   return globs.filter((g) => g.includes(COMPONENT_PLACEHOLDER)).map((g) => g.split(COMPONENT_PLACEHOLDER).join(component));
 }
+
+/** What the coverage of `platforms.<p>.components` leaves out: generated files, and the gallery files. */
+export const componentExcludes = (p: { generated: string[]; galleries: string[] }): string[] =>
+  [...p.generated, ...galleryGlobs(p.galleries, '*'), ...galleryGlobs(p.galleries, null)];
