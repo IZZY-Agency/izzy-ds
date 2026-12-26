@@ -21,7 +21,7 @@ import { contentAt, readPageContent, type PageContent } from './cut-content.js';
 import { loopingAnimations, settle } from './looping-animations.js';
 import { REFLOW_VIEWPORTS, viewportFor } from './matrix.js';
 import { PLAN_ENV, STORYBOOK_CHROME, resultFile, screenshotsComparable, UPDATE_ENV, type RenderPlan, type RenderUnit, type UnitOutcome } from './plan-file.js';
-import { parkedCount, reflowFaults, unjudgedNote } from './reflow.js';
+import { firstMove, parkedCount, reflowFaults, unjudgedNote } from './reflow.js';
 
 // the ANSI colour codes Playwright's expect messages carry
 const ANSI = /\u001b\[[0-9;]*m/g;
@@ -170,18 +170,21 @@ export const SETTLE_MS = 3000; // a layout still moving then is an error
 const SAMPLE_MS = 100; // between two measurements
 
 /**
- * What `contentAt` gives twice in a row, SAMPLE_MS apart, with every animation at its end: how `toHaveScreenshot` waits
- * for a page (animations disabled, two screenshots alike). Throws when a script still moves the layout after SETTLE_MS.
+ * What `contentAt` gives when two measurements in a row, SAMPLE_MS apart and with every animation at its end, agree on all
+ * that counts (firstMove): how `toHaveScreenshot` waits for a page (animations disabled, two screenshots alike). Throws
+ * when a script still moves the layout after SETTLE_MS.
  */
-async function settledContent(page: Page, chrome: string | null): Promise<PageContent> {
-  let last = '';
+async function settledContent(page: Page, chrome: string | null, width: number): Promise<PageContent> {
+  let last: PageContent | null = null;
   for (const end = Date.now() + SETTLE_MS; ; await page.waitForTimeout(SAMPLE_MS)) {
     await page.evaluate(settle);
     const content = readPageContent(await page.evaluate(contentAt, chrome));
-    const now = JSON.stringify(content);
-    if (now === last) return content;
-    if (Date.now() > end) throw new Error(`the layout did not settle: two measurements ${SAMPLE_MS} ms apart still differ after ${SETTLE_MS / 1000} s, so nothing was checked`);
-    last = now;
+    const moved = last === null ? '' : firstMove(last, content, width === REFLOW_VIEWPORTS.wide.width);
+    if (moved === null) return content;
+    if (last !== null && Date.now() > end) {
+      throw new Error(`the layout did not settle at ${width} px: two measurements ${SAMPLE_MS} ms apart still differ after ${SETTLE_MS / 1000} s, so nothing was checked; the first difference is ${moved}`);
+    }
+    last = content;
   }
 }
 
@@ -194,7 +197,7 @@ async function reflow(browser: Browser, unit: RenderUnit): Promise<UnitOutcome> 
       if (await page.evaluate(() => [document.documentElement, document.body].some((el) => getComputedStyle(el).direction === 'rtl'))) {
         throw new Error('the page runs right to left by its CSS (direction: rtl on <html> or <body>), not left to right as its dir attribute says, so nothing was checked; set the direction with the dir attribute');
       }
-      const content = await settledContent(page, unit.gallery === 'storybook' ? STORYBOOK_CHROME : null);
+      const content = await settledContent(page, unit.gallery === 'storybook' ? STORYBOOK_CHROME : null, vp.width);
       if (thrown.length > 0) throw new Error(`the page threw an error, so nothing was checked: ${thrown[0]}`);
       return content;
     });

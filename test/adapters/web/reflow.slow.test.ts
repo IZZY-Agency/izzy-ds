@@ -68,6 +68,10 @@ beforeAll(async () => {
   const moving = (step: string) => `<script>let n = 0; const card = document.querySelector('.card'); document.body.style.overflowX = 'hidden'; const go = () => { ${step} n += 1; }; go(); const timer = setInterval(go, 40);</script></body>`;
   variant('Card', 'default', 'script-slides-in', '</body>', moving("card.style.translate = `${Math.max(0, 400 - n * 40)}px`; if (n === 10) clearInterval(timer);"));
   variant('Card', 'default', 'script-moves-on', '</body>', moving("card.style.translate = `${200 + (n * 7) % 300}px`;"));
+  // a value that changes on a timer: in the Card whose title is cut off at 320 px, at both widths
+  variant('Card', 'ellipsis', 'clock', '</body>', "<script>let n = 100; setInterval(() => { document.querySelector('.num').textContent = String(n = n === 999 ? 100 : n + 1); }, 20);</script></body>");
+  // the Card that moves without end at the wide width alone
+  variant('Card', 'ellipsis', 'script-moves-on-wide', '</body>', "<script>let n = 0; document.body.style.overflowX = 'hidden'; if (innerWidth > 640) setInterval(() => { document.querySelector('.card').style.translate = `${1000 + (n++ * 7) % 300}px`; }, 40);</script></body>");
   // a page that embeds another one
   variant('Card', 'default', 'framed', '</article>', '</article><iframe src="../default/" title="Test input" style="inline-size:100%"></iframe>');
   // a page that changes what the measurement uses, and one too large to measure
@@ -216,10 +220,14 @@ describe.concurrent('what the page answers', () => {
 });
 
 describe.concurrent('a page whose layout does not settle', () => {
-  it('is an error, never a verdict', async () => {
-    const o = await reflowAt('Card', 'script-moves-on');
+  it.each([['script-moves-on', '320'], ['script-moves-on-wide', '1280']])('is an error that says at which width and what moved, never a verdict: %s', async (state, width) => {
+    const o = await reflowAt('Card', state);
     expect(o.reflow).toBeUndefined();
-    expect(o.error).toMatch(/^the layout did not settle: /);
+    expect(o.error).toMatch(new RegExp(`^the layout did not settle at ${width} px: two measurements 100 ms apart still differ after 3 s, so nothing was checked; the first difference is ".+" \\(body > .+#0\\): .+, then .+$`));
+  });
+  it('is not one where a text changes and nothing is lost by it', async () => {
+    const o = await reflowAt('Card', 'clock');
+    expect([o.error, o.reflow]).toEqual([undefined, [{ element: `${CARD} > h2:nth-of-type(1)`, by: near(44), why: 'cut', text: 'Corporate AI Training' }]]);
   });
 });
 

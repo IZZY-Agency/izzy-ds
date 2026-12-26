@@ -6,7 +6,7 @@ import { renderedUnitId } from '../../../src/check/units.js';
 import { readPageContent, type ContentItem, type PageContent } from '../../../src/adapters/web/rendered/cut-content.js';
 import { defaultLooks } from '../../../src/adapters/web/rendered/matrix.js';
 import type { RenderUnit } from '../../../src/adapters/web/rendered/plan-file.js';
-import { parkedCount, reflowFaults, unjudgedNote } from '../../../src/adapters/web/rendered/reflow.js';
+import { firstMove, parkedCount, reflowFaults, unjudgedNote } from '../../../src/adapters/web/rendered/reflow.js';
 import { impeccableUnits, unitResults } from '../../../src/adapters/web/rendered/run-rendered.js';
 import type { ThemesManifest } from '../../../src/adapters/web/tokens/output.js';
 
@@ -130,6 +130,34 @@ describe('reflowFaults', () => {
 
   it('refuses to judge a cut without the wide measurement', () => {
     expect(() => reflowFaults(content({ cut: [cut('k', 'x', 9)] }), null)).toThrow(/wide/);
+  });
+});
+
+describe('firstMove', () => {
+  const at = (c: Partial<PageContent>, d: Partial<PageContent>, wide = false) => firstMove(content(c), content(d), wide);
+  const k = (by: number, more: object = {}) => ({ ...cut('k', 'x', by, { place: 'p#0' }), ...more });
+
+  it('is null for what changes no verdict: a text in its place, a loss within a pixel, what is whole at the narrow width', () => {
+    expect(at({ cut: [k(9)], whole: [item('10:01', { place: 'b#0' })] }, { cut: [k(10, { name: 'l' })], whole: [item('10:02', { place: 'b#0' }), item('new')] })).toBeNull();
+    expect(at({ whole: [item('10:01', { place: 'b#0' })] }, { whole: [item('10:02', { place: 'b#0' })] }, true)).toBeNull();
+    expect(at({ scrolls: [{ element: 'x', by: 9 }] }, { scrolls: [{ element: 'x', by: 8 }] })).toBeNull();
+    expect(at({ unjudged: { shadow: 0, shape: 0, frame: 1 } }, {})).toBeNull();
+  });
+
+  it.each([
+    [{ scrolls: [{ element: 'x', by: 9 }] }, { scrolls: [{ element: 'x', by: 11 }] }, 'x: 9 px past the edge of the page, then 11 px past the edge of the page'],
+    [{}, { scrolls: [{ element: 'html', by: 9 }] }, 'html: not past the edge of the page, then 9 px past the edge of the page'],
+    [{ cut: [k(9)] }, { cut: [k(11)] }, '"k" (p#0): cut off by 9 px, then cut off by 11 px'],
+    [{ cut: [k(9)] }, { cut: [k(9, { gone: true })] }, '"k" (p#0): cut off by 9 px, then wholly out of view by 9 px'],
+    [{ cut: [k(9, { name: '' })] }, {}, 'a control (p#0): cut off by 9 px, then not cut off'],
+  ])('names the first that moved at the narrow width', (a, b, says) => {
+    expect(at(a, b)).toBe(says);
+  });
+
+  it('names at the wide width what is no longer whole too', () => {
+    const whole = [item('k', { place: 'p#0' })];
+    expect(at({ whole }, { cut: [k(9)] }, true)).toBe('"k" (p#0): entirely in view, then cut off by 9 px');
+    expect(at({ whole }, {}, true)).toBe('"k" (p#0): entirely in view, then not there');
   });
 });
 

@@ -75,6 +75,34 @@ export function parkedCount(narrow: PageContent, wide: PageContent | null): numb
   return new Set(narrow.cut.filter((c) => c.gone && wholeAt(c) === null).map(elementOf)).size;
 }
 
+/**
+ * The first thing that differs between two measurements of a page and can change what is decided on them, in words; null
+ * when there is none, and the page is at rest. What makes the page scroll, and what is cut off and by how much, give or
+ * take the pixel that rounding moves; on the wide page also what is whole. Items are told by their place, so a text that
+ * changes in place (a clock) moves nothing.
+ */
+export function firstMove(before: PageContent, after: PageContent, wide: boolean): string | null {
+  type Fact = { who: string; is: string; by: number };
+  const who = (i: ContentItem) => `${i.name === '' ? 'a control' : JSON.stringify(i.name.slice(0, 80))} (${i.place})`;
+  const facts = (c: PageContent) => new Map<string, Fact>([
+    ...c.scrolls.map((s): [string, Fact] => [`page ${s.element}`, { who: s.element, is: 'past the edge of the page', by: s.by }]),
+    ...c.cut.map((i): [string, Fact] => [i.place, { who: who(i), is: i.gone ? 'wholly out of view' : 'cut off', by: i.by }]),
+    ...(wide ? c.whole : []).map((i): [string, Fact] => [i.place, { who: who(i), is: 'entirely in view', by: 0 }]),
+  ]);
+  const [a, b] = [facts(before), facts(after)];
+  for (const key of new Set([...a.keys(), ...b.keys()])) {
+    const [x, y] = [a.get(key), b.get(key)];
+    if (x !== undefined && y !== undefined && x.is === y.is && Math.abs(x.by - y.by) <= 1) continue;
+    const page = key.startsWith('page ');
+    const say = (f: Fact | undefined) => {
+      if (f === undefined) return page ? 'not past the edge of the page' : wide ? 'not there' : 'not cut off';
+      return page ? `${f.by} px ${f.is}` : f.by === 0 ? f.is : `${f.is} by ${f.by} px`;
+    };
+    return `${(x ?? y)!.who}: ${say(x)}, then ${say(y)}`;
+  }
+  return null;
+}
+
 const KINDS: Record<keyof Unjudged, string> = { shadow: 'content in a shadow root', shape: 'content under a clip-path or a mask', frame: 'content in a frame' };
 
 /** What the check couldn't look at on this page, in one sentence for the unit's detail; null when there is none. */
