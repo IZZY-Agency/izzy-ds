@@ -22,6 +22,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.ui.Modifier
@@ -87,16 +88,7 @@ class ElementOrderTest {
         activity.setContent { Box(Modifier.testTag("tagged").size(30.dp).clickable {}) }
         shadowOf(Looper.getMainLooper()).idle()
         val window = activity.window.decorView
-        val composition = viewsOf(window).single { it is ViewRootForTest }
-        val usual = composition.accessibilityDelegate
-        composition.accessibilityDelegate = object : View.AccessibilityDelegate() {
-            override fun getAccessibilityNodeProvider(host: View): AccessibilityNodeProvider {
-                val nodes = usual.getAccessibilityNodeProvider(host)!!
-                return object : AccessibilityNodeProvider() {
-                    override fun createAccessibilityNodeInfo(virtualViewId: Int): AccessibilityNodeInfo? = nodes.createAccessibilityNodeInfo(virtualViewId)
-                }
-            }
-        }
+        withoutTagRequests(window)
         val prior = Build.FINGERPRINT
         ShadowBuild.setFingerprint("roborazzi") // as [runJvmAtf]
         try {
@@ -107,6 +99,62 @@ class ElementOrderTest {
         }
         val tagged = runJvmAtf(window).filter { it.elementName != null && !it.element.startsWith("android:id/") }.map { listOf(it.element, it.elementKind, it.elementPlace, it.elementName) }.distinct()
         assertEquals("[[tagged, name, 1, ElementName(name=tagged, count=1)]]", tagged.toString())
+    }
+
+    /**
+     * Two controls that nothing the kit compares tells apart, as the framework got the tag of neither: what is left is the order
+     * the composition gives them in, the same at both reads, so each goes by its own tag. Which is which is told here by one being
+     * checkable, which the kit doesn't compare.
+     */
+    @Test
+    fun twoElementsAlikeInAllThatIsComparedGoByTheirOrder() {
+        val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup().get()
+        activity.setContent {
+            Column {
+                Box(Modifier.testTag("plain").size(30.dp).clickable {})
+                Box(Modifier.testTag("checkable").size(30.dp).clickable {})
+            }
+        }
+        shadowOf(Looper.getMainLooper()).idle()
+        val window = activity.window.decorView
+        val nodes = viewsOf(window).filterIsInstance<ViewRootForTest>().flatMap { nodesOf(it.semanticsOwner.unmergedRootSemanticsNode) }
+        val ids = nodes.filter { SemanticsProperties.TestTag in it.config }.associate { it.id to it.config[SemanticsProperties.TestTag] }
+        withoutTagRequests(window) { id ->
+            if (id in ids) setBoundsInScreen(Rect(0, 0, 60, 60))
+            if (ids[id] == "checkable") isCheckable = true
+        }
+        val prior = Build.FINGERPRINT
+        ShadowBuild.setFingerprint("roborazzi") // as [runJvmAtf]
+        try {
+            val live = LiveTree(window)
+            val two = AccessibilityHierarchyAndroid.newBuilder(window).build().activeWindow.allViews.filter { it.isClickable }
+            val compared = two.map { e ->
+                val texts: List<CharSequence?> = listOf(e.className, e.accessibilityClassName, e.resourceName, e.testTag, e.text, e.contentDescription, e.stateDescription, e.hintText)
+                val b = e.boundsInScreen
+                texts.map { it?.toString() } + listOf(b.left, b.top, b.right, b.bottom, e.isEnabled, e.isClickable, e.isLongClickable)
+            }
+            assertEquals("two, alike in all that is compared: $compared", 2 to 1, compared.size to compared.distinct().size)
+            assertEquals("the framework has no tag", null, compared.first()[3])
+            val named = two.map { e -> listOf(if (e.isCheckable == true) "checkable" else "plain", live.nameOf(e), live.placeOf(e)?.place, live.match(e).unknown) }
+            assertEquals("[[plain, plain, 1, null], [checkable, checkable, 1, null]]", named.toString())
+        } finally {
+            ShadowBuild.setFingerprint(prior)
+        }
+    }
+
+    /** Has the composition in [window] answer no request for a tag, and describe each node, by its number, with [change]. */
+    private fun withoutTagRequests(window: View, change: AccessibilityNodeInfo.(Int) -> Unit = {}) {
+        val composition = viewsOf(window).single { it is ViewRootForTest }
+        val usual = composition.accessibilityDelegate
+        composition.accessibilityDelegate = object : View.AccessibilityDelegate() {
+            override fun getAccessibilityNodeProvider(host: View): AccessibilityNodeProvider {
+                val nodes = usual.getAccessibilityNodeProvider(host)!!
+                return object : AccessibilityNodeProvider() {
+                    override fun createAccessibilityNodeInfo(virtualViewId: Int): AccessibilityNodeInfo? =
+                        nodes.createAccessibilityNodeInfo(virtualViewId)?.also { it.change(virtualViewId) }
+                }
+            }
+        }
     }
 
     /** What tells one element from another: one that has any of it otherwise when it is read again is not known, and the others are. */

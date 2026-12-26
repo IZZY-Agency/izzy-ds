@@ -162,7 +162,7 @@ class LiveTree(view: View) {
 
         /**
          * Whether [judged], of a tree of the same shape, is the element here at its place, by all that tells one from another. Two
-         * that are equal in all of it nobody can tell apart, ATF itself included.
+         * that are equal in all of it, ATF's tag included, are told apart by that place alone: the order they were read in.
          */
         fun isAlike(judged: ViewHierarchyElement): Boolean = byId[judged.id]?.let { fields(it) == fields(judged) } ?: false
 

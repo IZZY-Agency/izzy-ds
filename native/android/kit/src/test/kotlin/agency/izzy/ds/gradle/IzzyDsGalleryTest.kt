@@ -367,7 +367,7 @@ class IzzyDsGalleryTest : KitFixtureTest() {
         }
         println("izzy-ds names: $names")
         val order = File(app, "build/test-results/testDebugUnitTest/TEST-agency.izzy.ds.fixture.ElementOrderTest.xml").readText()
-        assertTrue(order.take(400), "tests=\"5\"" in order && "failures=\"0\"" in order && "errors=\"0\"" in order && "skipped=\"0\"" in order)
+        assertTrue(order.take(400), "tests=\"6\"" in order && "failures=\"0\"" in order && "errors=\"0\"" in order && "skipped=\"0\"" in order)
         val expected = listOf(
             "alone 1 at 1", "in-both-windows 2 at 1", "in-both-windows 2 at 1", "in-the-dialog 1 at 1", "none", "one-off-the-screen 2 at 1",
             "android:id/button1 1 at 1",
