@@ -4,6 +4,7 @@ import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { runIosSource } from '../../../../src/adapters/ios/source/run-source.js';
+import { formsAreOne } from '../../../support/unicode.js';
 import { ctx, deps, repo, tools } from './support.js';
 
 const SWIFT = '// test input\nlet a = 1\n';
@@ -62,14 +63,16 @@ describe.skipIf(!asUser)('a folder that cannot be listed', () => {
     expect((await run(['ios/App/A.swift', 'ios/Gen/B.swift'], ['ios/Gen'], { generated: ['ios/Gen/**'] })).units).toEqual([['ios:source:ios/App/A.swift', 'pass']]);
   });
 
-  it('at edit, is an error only for a changed file the stage would read there, in either Unicode form', async () => {
+  it('at edit, is an error only for a changed file the stage would read there, in either Unicode form where the volume takes both for one name', async () => {
     const [onDisk, named] = ['ios/E\u0301cran', 'ios/\u00c9cran'];
     const files = ['ios/App/A.swift', `${onDisk}/B.swift`];
     const edit = async (...changed: string[]) => (await run(files, [onDisk], { tier: 'edit', translations: [...CATALOGS, 'ios/*/.izzy-ds/*'], scope: scope(...changed) })).units;
-    for (const dir of [onDisk, named]) expect(await edit(`${dir}/B.swift`)).toEqual([[`ios:source:unread:${onDisk}`, 'error']]);
-    expect(await edit(`${named}/B.xcstrings`)).toEqual([[`ios:source:copy:unread:${onDisk}`, 'error']]);
+    for (const dir of formsAreOne() ? [onDisk, named] : [onDisk]) {
+      expect(await edit(`${dir}/B.swift`)).toEqual([[`ios:source:unread:${onDisk}`, 'error']]);
+      expect(await edit(`${dir}/B.xcstrings`)).toEqual([[`ios:source:copy:unread:${onDisk}`, 'error']]);
+    }
     expect(await edit('ios/App/A.swift')).toEqual([['ios:source:ios/App/A.swift', 'pass']]);
-    expect(await edit(`${named}/B.md`, `${named}/Pods/B.swift`, `${named}/node_modules/B.swift`, `${named}/.izzy-ds/B.xcstrings`, `${named}/node_modules/B.xcstrings`)).toEqual([]);
+    expect(await edit(...[onDisk, named].flatMap((dir) => ['B.md', 'Pods/B.swift', 'node_modules/B.swift', '.izzy-ds/B.xcstrings', 'node_modules/B.xcstrings'].map((f) => `${dir}/${f}`)))).toEqual([]);
   });
 });
 

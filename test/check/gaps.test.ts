@@ -1,7 +1,11 @@
 // The words and units of a walk's gaps (issue #121). Paths below are test inputs.
+import { writeFileSync } from 'node:fs';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { gapMessage, gapsInScope, gapUnits } from '../../src/check/gaps.js';
 import type { RepoGap } from '../../src/core/glob.js';
+import { makeRepo, removeRepo } from '../support/repo.js';
+import { formsAreOne } from '../support/unicode.js';
 
 const folder = (path: string, code = 'EACCES'): RepoGap => ({ path, kind: 'folder', why: 'unreadable', code });
 const odd = (path: string, kind: 'file' | 'folder' = 'file'): RepoGap => ({ path, kind, why: 'name' });
@@ -63,30 +67,54 @@ it('gapsInScope: every gap for the whole scope; for files, only a gap one of the
   const gaps = [folder('src/locked'), folder('src/lock'), odd('src/b\u0001.css')];
   const files = (...f: string[]) => ({ all: false as const, files: f, components: [] });
   const all = () => true;
-  expect(gapsInScope(gaps, { all: true }, all)).toEqual(gaps);
-  expect(gapsInScope(gaps, files('src/a.css', 'src/locked/deep/b.css'), all)).toEqual([gaps[0]]);
-  expect(gapsInScope(gaps, files('src/a.css'), all)).toEqual([]);
-  expect(gapsInScope([folder('.')], files('src/a.css'), all)).toEqual([folder('.')]);
-  expect(gapsInScope([folder('.')], files(), all)).toEqual([]);
-  expect(gapsInScope([folder('.')], files('notes.md'), (f) => f.endsWith('.css'))).toEqual([]);
+  expect(gapsInScope('.', gaps, { all: true }, all)).toEqual(gaps);
+  expect(gapsInScope('.', gaps, files('src/a.css', 'src/locked/deep/b.css'), all)).toEqual([gaps[0]]);
+  expect(gapsInScope('.', gaps, files('src/a.css'), all)).toEqual([]);
+  expect(gapsInScope('.', [folder('.')], files('src/a.css'), all)).toEqual([folder('.')]);
+  expect(gapsInScope('.', [folder('.')], files(), all)).toEqual([]);
+  expect(gapsInScope('.', [folder('.')], files('notes.md'), (f) => f.endsWith('.css'))).toEqual([]);
   // a file the walk would not take is none of its scope
-  expect(gapsInScope(gaps, files('src/locked/notes.md'), (f) => f.endsWith('.css'))).toEqual([]);
-  expect(gapsInScope(gaps, { all: true }, () => false)).toEqual(gaps);
+  expect(gapsInScope('.', gaps, files('src/locked/notes.md'), (f) => f.endsWith('.css'))).toEqual([]);
+  expect(gapsInScope('.', gaps, { all: true }, () => false)).toEqual(gaps);
   // a changed path the scope can't hold is judged as any other (review 2 of #255, finding 1)
-  expect(gapsInScope(gaps, files(), all, ['src/b\u0001.css', 'src/locked/c\u0001.css'])).toEqual([gaps[0], gaps[2]]);
-  expect(gapsInScope(gaps, files(), (f) => !f.includes('b\u0001'), ['src/b\u0001.css'])).toEqual([]);
+  expect(gapsInScope('.', gaps, files(), all, ['src/b\u0001.css', 'src/locked/c\u0001.css'])).toEqual([gaps[0], gaps[2]]);
+  expect(gapsInScope('.', gaps, files(), (f) => !f.includes('b\u0001'), ['src/b\u0001.css'])).toEqual([]);
 });
 
-// issue #121: macOS may list a name in another Unicode form than git gives it, and both are one file there
-it('gapsInScope: a path in either Unicode form is the same path', () => {
-  const [composed, split] = ['src/\u00c9cran', 'src/E\u0301cran'];
-  const scope = (...files: string[]) => ({ all: false as const, files, components: [] });
+// issue #121: macOS may list a name in another Unicode form than git gives it, and both are one entry there. Real entries,
+// as gapsInScope asks the file system whether two spellings are one
+const scope = (...files: string[]) => ({ all: false as const, files, components: [] });
+const [composed, split] = ['src/\u00c9cran', 'src/E\u0301cran'];
+it('gapsInScope: a path in the other Unicode form is the same path where the file system finds the entry by it', async () => {
+  const counted = formsAreOne() ? 1 : 0;
   for (const [onDisk, named] of [[composed, split], [split, composed]] as const) {
-    expect(gapsInScope([folder(onDisk)], scope(`${named}/A.swift`), () => true)).toEqual([folder(onDisk)]);
-    expect(gapsInScope([odd(`${onDisk}\u0001.css`)], scope(), () => true, [`${named}\u0001.css`])).toHaveLength(1);
-    expect(gapsInScope([folder(onDisk)], scope(`${named}s/A.swift`), () => true)).toEqual([]);
+    const root = await makeRepo({ [`${onDisk}/A.swift`]: '// test input\n' });
+    const met = (file: string, takes: (f: string) => boolean = () => true) => gapsInScope(root, [folder(onDisk)], scope(file), takes);
+    expect(met(`${onDisk}/A.swift`)).toEqual([folder(onDisk)]);
+    expect(met(`${named}/A.swift`)).toHaveLength(counted);
+    expect(met(`${named}s/A.swift`)).toEqual([]);
     // the globs may hold the folder in either form
-    for (const g of [onDisk, named]) expect(gapsInScope([folder(onDisk)], scope(`${named}/A.swift`), (f) => f.startsWith(`${g}/`))).toHaveLength(1);
-    expect(gapsInScope([folder(onDisk)], scope(`${named}/A.md`), (f) => f.endsWith('.swift'))).toEqual([]);
+    for (const g of [onDisk, named]) expect(met(`${named}/A.swift`, (f) => f.startsWith(`${g}/`))).toHaveLength(counted);
+    expect(met(`${named}/A.md`, (f) => f.endsWith('.swift'))).toEqual([]);
+    await removeRepo(root);
+    // the folder is gone since the walk: which entry the name was can't be told, so the gap counts
+    expect(met(`${named}/A.swift`)).toHaveLength(1);
   }
+});
+
+it.skipIf(process.platform === 'win32')('gapsInScope: a name no path can hold, too', async () => {
+  const root = await makeRepo({ 'src/a.css': '' });
+  writeFileSync(path.join(root, `${split}\u0001.css`), '');
+  expect(gapsInScope(root, [odd(`${split}\u0001.css`)], scope(), () => true, [`${composed}\u0001.css`])).toHaveLength(formsAreOne() ? 1 : 0);
+  await removeRepo(root);
+});
+
+// review 1 of #273, finding 2: ext4 holds both as two folders, and a gap in one says nothing of the other
+it.skipIf(formsAreOne())('gapsInScope: two folders whose names differ only by Unicode form are two', async () => {
+  const root = await makeRepo({ [`${composed}/A.swift`]: '// test input\n', [`${split}/A.swift`]: '// test input\n' });
+  for (const [onDisk, other] of [[composed, split], [split, composed]] as const) {
+    expect(gapsInScope(root, [folder(onDisk)], scope(`${other}/A.swift`), () => true)).toEqual([]);
+    expect(gapsInScope(root, [folder(onDisk)], scope(`${onDisk}/A.swift`), () => true)).toEqual([folder(onDisk)]);
+  }
+  await removeRepo(root);
 });

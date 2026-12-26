@@ -222,7 +222,7 @@ export function createSpecIntegrityCheck(deps: SpecCheckDeps): CoreCheck {
             // known, so nothing of its spec is stale. The graph's unit names the folder (issue #121).
             const unread = (graph?.gaps ?? []).filter((g) => g.platform === p).map((g) => g.gap);
             const unseen = (file: string): boolean =>
-              usage !== null && !Object.hasOwn(usage, file) && gapsInScope(unread, { all: false, files: [file], components: [] }, () => true).length > 0;
+              usage !== null && !Object.hasOwn(usage, file) && gapsInScope(root, unread, { all: false, files: [file], components: [] }, () => true).length > 0;
             if (usage) {
               for (const e of perSpec) {
                 const owned = ownedOf.get(e.spec.name);

@@ -1,6 +1,8 @@
 // What a check says of a gap of its walk (issue #121): the walker (src/core/glob.ts) answers what it could not look at,
 // and this module holds the one place where a gap becomes a unit and its words, so another answer is a change here.
 // A check never passes what it could not look at: each gap is an `error` unit, `<prefix>:unread:<path>`.
+import { lstatSync } from 'node:fs';
+import path from 'node:path';
 import { gapProblem, type RepoGap } from '../core/glob.js';
 import { isRepoPath } from '../core/safe-fs.js';
 import type { CheckScope } from '../core/seams.js';
@@ -75,19 +77,39 @@ export function unreadUnits(platform: 'ios' | 'android', source: readonly RepoGa
 const nfc = (p: string) => p.normalize('NFC');
 
 /**
+ * Whether `named`, another spelling of the gap's path, is the gap's own entry to the file system: macOS finds a name by
+ * either Unicode form, and most Linux ones keep the two apart, as two entries. Where it can't be told, it is.
+ */
+function sameEntry(root: string, gap: RepoGap, named: string): boolean {
+  const entry = (rel: string): string => {
+    try {
+      const { dev, ino } = lstatSync(path.join(root, ...rel.split('/')), { bigint: true });
+      return `${dev}:${ino}`;
+    } catch (err) {
+      return (err as NodeJS.ErrnoException).code === 'ENOENT' ? 'none' : 'unknown';
+    }
+  };
+  const [own, other] = [entry(gap.path), entry(named)];
+  return own === other || own === 'none' || own === 'unknown' || other === 'unknown';
+}
+
+/**
  * The gaps a scoped run answers for: those a file of the scope lies in (or is), of the files `takes` says the walk takes
  * (takesFile). `rejected` are the run's changed paths the scope can't hold (AdapterContext.rejected), judged the same way.
  * The whole scope answers for every gap.
- * Paths are compared in NFC: a file system may list a name in another Unicode form than git gives it (macOS finds the file
- * by either), and `takes` is asked for both spellings of the way to the file, as the globs may hold either.
+ * A path is compared as it is written, then in NFC: a file system may list a name in another Unicode form than git gives
+ * it. The other form counts only where it names the same entry (sameEntry), and `takes` is then asked for both spellings
+ * of the way to the file, as the globs may hold either.
  */
-export function gapsInScope(gaps: readonly RepoGap[], scope: CheckScope, takes: (file: string) => boolean, rejected: readonly string[] = []): RepoGap[] {
+export function gapsInScope(root: string, gaps: readonly RepoGap[], scope: CheckScope, takes: (file: string) => boolean, rejected: readonly string[] = []): RepoGap[] {
   if (scope.all) return [...gaps];
   const files = [...scope.files, ...rejected];
-  return gaps.filter((g) => files.some((f) => {
-    if (g.path === '.') return takes(f);
-    if (nfc(f) !== nfc(g.path) && !nfc(f).startsWith(`${nfc(g.path)}/`)) return false;
-    const asListed = [g.path, ...f.split('/').slice(g.path.split('/').length)].join('/');
-    return takes(f) || takes(asListed);
+  return gaps.filter((g) => g.path === '.' ? files.some(takes) : files.some((f) => {
+    const depth = g.path.split('/').length;
+    const segs = f.split('/');
+    const named = segs.slice(0, depth).join('/');
+    if (named === g.path) return takes(f);
+    if (nfc(named) !== nfc(g.path)) return false;
+    return (takes(f) || takes([g.path, ...segs.slice(depth)].join('/'))) && sameEntry(root, g, named);
   }));
 }

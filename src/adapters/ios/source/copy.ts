@@ -115,5 +115,5 @@ export async function iosCopyUnits(ctx: AdapterContext<IosOptions>): Promise<{ u
       units.push({ unit: copyUnit(rel), scope: 'ios', stage: 'source', outcome: 'error', findings: [], detail });
     }
   }
-  return { units, gaps: gapsInScope(gaps, ctx.scope, (f) => takesFile(f, translations, [], isCatalog), ctx.rejected) };
+  return { units, gaps: gapsInScope(ctx.root, gaps, ctx.scope, (f) => takesFile(f, translations, [], isCatalog), ctx.rejected) };
 }

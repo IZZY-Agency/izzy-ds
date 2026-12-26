@@ -27,6 +27,7 @@ import type { CheckScope, } from '../../../src/core/seams.js';
 import type { CheckUnitResult, Tier } from '../../../src/core/types.js';
 import { tempDir } from '../../helpers/temp.js';
 import { androidConfig, fixtureRoles } from './fixtures.js';
+import { formsAreOne } from '../../support/unicode.js';
 
 let root: string;
 let cache: string;
@@ -1160,7 +1161,7 @@ describe('runAndroidSource: copy tells in string resources', () => {
   });
 
   // issue #121: macOS may list a folder in another Unicode form than git names a changed file in
-  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('at edit, a changed file in a folder that cannot be listed is an error in either Unicode form of its name', async () => {
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('at edit, a changed file in a folder that cannot be listed is an error, in either Unicode form of its name where the volume takes both for one', async () => {
     const [onDisk, named] = ['app/src/main/kotlin/E\u0301cran', 'app/src/main/kotlin/\u00c9cran'];
     write(`${onDisk}/A.kt`, KT);
     roles();
@@ -1170,7 +1171,7 @@ describe('runAndroidSource: copy tells in string resources', () => {
     try {
       const edit = async (file: string) =>
         (await runAndroidSource(ctx({ cfg, tier: 'edit', scope: { all: false, files: [file], components: [] } }), deps(fake().run))).map((u) => [u.unit, u.outcome]);
-      for (const dir of [onDisk, named]) expect(await edit(`${dir}/A.kt`)).toEqual([[`android:source:unread:${onDisk}`, 'error']]);
+      for (const dir of formsAreOne() ? [onDisk, named] : [onDisk]) expect(await edit(`${dir}/A.kt`)).toEqual([[`android:source:unread:${onDisk}`, 'error']]);
       expect(await edit(`${named}/A.md`)).toEqual([]);
     } finally {
       chmodSync(path.join(root, onDisk), 0o755);

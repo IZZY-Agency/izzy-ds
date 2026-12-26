@@ -64,6 +64,6 @@ export async function iosSourceFiles(ctx: AdapterContext<IosOptions>): Promise<I
     const matches = source.some((g) => path.posix.matchesGlob(name, g)) && !generated.some((g) => path.posix.matchesGlob(name, g));
     if (isRepoPath(name) && isSource(name) && matches && !known.has(pathKey(name)) && (await throughLink(ctx.root, name))) links.add(name);
   }
-  const met = gapsInScope(gaps, ctx.scope, (f) => takesFile(f, source, generated, isSource), ctx.rejected);
+  const met = gapsInScope(ctx.root, gaps, ctx.scope, (f) => takesFile(f, source, generated, isSource), ctx.rejected);
   return { all, inScope, links: [...links].sort(), gaps: met };
 }
