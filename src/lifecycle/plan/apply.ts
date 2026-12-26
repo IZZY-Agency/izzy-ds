@@ -370,7 +370,7 @@ const BACKUPS_DIFFER = "the pending transaction's backups aren't the ones izzy-d
 async function recordMatching(root: string, pending: PendingTransaction, env: NodeJS.ProcessEnv): Promise<PendingRecord | 'mismatch'> {
   const dir = await ensureUserStateDir(env);
   const record = (await readRecords(dir, env)).get(await realpath(root));
-  if (record === undefined || record.id !== pending.id) throw recordLost(pending);
+  if (record === undefined || !isOwnPending(pending, record)) throw recordLost(pending);
   return prettyJson(record.backups) === prettyJson(pending.backups) ? record : 'mismatch';
 }
 
@@ -1086,7 +1086,7 @@ async function pendingHere(root: string, env: NodeJS.ProcessEnv, planning = fals
       const owner = ownerFromPending(pending);
       // round 18 (finding 1): a record this run wrote as `listed` for another uid's transaction (a listing that stopped before
       // it ended the journal's pending) never makes that transaction this run's: its refusal stays the other uid's
-      const holds = record?.id === pending.id && (record.listed === undefined || pending.uid === me.uid);
+      const holds = record !== null && isOwnPending(pending, record) && (record.listed === undefined || pending.uid === me.uid);
       const decision = await ownerOf(root, owner, me, pending.id, holds, env, own.error);
       const mine = decision.kind === 'me' ? null : await unnamed(root, record, journal!);
       if (decision.kind !== 'me') return { other: await refusalOf(root, { journal: true }, pending.id, owner, decision, me, env), decision, id: pending.id, owner, subject: 'journal', ...(mine === null ? {} : { own: mine }) };
@@ -1138,9 +1138,14 @@ async function beginning(realRoot: string, id: string): Promise<boolean> {
 // and kept because its steps couldn't be tied to the journal's `pending`. --rollback finishes it; no apply starts over it.
 const isMarked = (r: PendingRecord) => r.kept !== undefined || r.rollingBack === true || r.listed !== undefined;
 
+// Issue #234: whether the journal's `pending` is the very transaction `record` holds. A plan can be applied twice (a retry, or a
+// shared plan a teammate applies), under one id: the time it began tells them apart. The backups are recordMatching's to compare.
+const isOwnPending = (pending: PendingTransaction | null | undefined, record: PendingRecord): pending is PendingTransaction =>
+  pending != null && pending.id === record.id && pending.startedAt === record.startedAt;
+
 // Issue #234: `record` while it holds an unfinished transaction that isn't the one `journal` names as pending; else null.
 async function unnamed(root: string, record: PendingRecord | null, journal: Journal): Promise<PendingRecord | null> {
-  if (record === null || journal.pending === null || journal.pending.id === record.id) return null;
+  if (record === null || journal.pending === null || isOwnPending(journal.pending, record)) return null;
   return completedIn(record, journal) || (await removalLeft(root, record)) ? null : record;
 }
 
@@ -1878,7 +1883,7 @@ async function endPending(root: string, record: PendingRecord, was: JournalOnDis
   let changed = false;
   for (let n = 1; ; n++) {
     const { journal } = disk;
-    if (journal.pending?.id !== record.id) {
+    if (!isOwnPending(journal.pending, record)) {
       // one that holds nothing, where there was none, is no team's journal: left there, and not worth a word
       const empty = record.journal === null && journal.pending === null && journal.entries.length === 0;
       const moved = record.journal === undefined ? changed : disk.digest !== record.journal && !empty;
@@ -2211,7 +2216,7 @@ const UNVERIFIED = "izzy-ds can't tell whether the apply wrote it or someone els
 // no file step counts: a file holding a step's planned bytes is kept and named (UNVERIFIED), never deleted or restored
 // over, since it may be the team's. A run step's recorded states count whatever the checkpoint (ownStates).
 async function evidenceOf(root: string, record: PendingRecord, journal: Journal | null, env: NodeJS.ProcessEnv): Promise<Evidence> {
-  const done = new Set(journal?.pending?.id === record.id ? journal.pending.done : []);
+  const done = new Set(isOwnPending(journal?.pending, record) ? journal!.pending!.done : []);
   const untrusted: Evidence = { wrote: (i) => done.has(i), trusted: false };
   const counted = (cp: Checkpoint): Evidence => {
     const skipped = new Set(cp.skipped);
@@ -2462,7 +2467,7 @@ async function rollBack(root: string, record: PendingRecord, was: JournalOnDisk,
   // every copy is looked at first (round 12, row 2: none is refused over; restore decides each path from its file)
   const copies = await rollbackCopies(root, record);
   const manifest = await rollbackManifest(root, record);
-  const marked = (j: Journal) => j.pending?.id === record.id && j.pending.rollingBack === true;
+  const marked = (j: Journal) => isOwnPending(j.pending, record) && j.pending.rollingBack === true;
   let edit: PendingEdit = { disk: was, changed: false };
   // issue #234: this user's record first, whatever the journal says: a checkout can bring back a journal that names the apply
   // without the mark, or none, and no apply may then resume, or start, over a rollback under way (round 12, row 3)
