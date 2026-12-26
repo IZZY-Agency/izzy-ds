@@ -400,12 +400,12 @@ describe('what the commands left, after apply --rollback', () => {
     expect((await failed(plan, runner('npx'))).left).toEqual([expect.stringMatching(/^step 2 began npx /)]);
   });
 
-  it("a lockfile the rollback kept as the team's is not called restored", async () => {
+  it("a lockfile the rollback kept as the team's: look at it first, and no bare install command", async () => {
     await killed(await web([edit, NPM]), 1);
     put('package-lock.json', '{ "lockfileVersion": 3, "team": true }\n');
     const left: string[] = [];
     await expect(rollbackPending(f.root, f.env, { left: (s) => void left.push(s) })).rejects.toThrow('package-lock.json');
-    expect(left).toEqual([LEAD, "step 2 may have run npm install, and the rollback doesn't undo what it may have written in node_modules/; node_modules/ may no longer match the lockfile: run npm install again"]);
+    expect(left).toEqual([LEAD, "step 2 may have run npm install, and the rollback doesn't undo what it may have written in node_modules/; your lockfile was kept as you changed it, and node_modules/ may not match it: look at it against package.json before you install again"]);
   });
 
   it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)("a folder that can't be looked at counts as holding what the command writes there", async () => {

@@ -119,8 +119,8 @@ export const unknownRunLine = (index: number, reached: RunReached, why?: 'no pla
 
 /**
  * What a rolled-back apply says of step `index`'s command, as one sentence, or null when nothing it is known to leave is on
- * disk. `restores` says whether the rollback answers for a path itself (it restored or listed it); `lockfileBack` whether the
- * lockfile is as it was before the apply; `install` says how the reader runs the install again.
+ * disk. `restores` says whether the rollback answers for a path itself (it restored or listed it); `lockfile` whether it
+ * put the lockfile back, or kept and listed the team's changed one; `install` says how the reader runs the install again.
  */
 export async function runLeftLine(
   root: string,
@@ -128,7 +128,7 @@ export async function runLeftLine(
   argv: readonly string[],
   reached: RunReached,
   at: RunAt,
-  opts: { restores: (rel: string) => boolean; lockfileBack: boolean; install: string },
+  opts: { restores: (rel: string) => boolean; lockfile?: 'restored' | 'kept'; install: string },
 ): Promise<string | null> {
   const did = `step ${index + 1} ${REACHED[reached]}`;
   const leaves = leavesOf(argv, at);
@@ -158,7 +158,10 @@ export async function runLeftLine(
   }
   const said = `${wrote} in ${paths.join(', ')}${leaves.more === true ? ', and the build may have written its other outputs too' : ''}`;
   if (leaves.form === 'install') {
-    return withHint(said, `${opts.lockfileBack ? 'the lockfile is restored, and ' : ''}${paths.join(' and ')} may no longer match ${opts.lockfileBack ? 'it' : 'the lockfile'}: ${opts.install}`);
+    const made = paths.join(' and ');
+    // an install now could rewrite the lockfile the rollback just kept for them
+    if (opts.lockfile === 'kept') return withHint(said, `your lockfile was kept as you changed it, and ${made} may not match it: look at it against package.json before you install again`);
+    return withHint(said, opts.lockfile === 'restored' ? `the lockfile is restored, and ${made} may no longer match it: ${opts.install}` : `${made} may no longer match the lockfile: ${opts.install}`);
   }
   // never "restore the file": it can hold changes of the team's that git has no copy of
   return withHint(said, 'look at each one (git status --ignored shows what is new or changed) and undo only what the command changed: your own changes may be in the same file; delete a file only if this run made it');

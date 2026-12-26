@@ -4227,7 +4227,7 @@ async function leftLines(root: string, record: PendingRecord, reached: readonly 
     const lockfile = lockfileOf(plan);
     const line = await runLeftLine(root, index, step.command, how, { packageManager: plan.packageManager, packageDir: plan.packageDir, ...(lockfile === undefined ? {} : { lockfile }) }, {
       restores: (rel) => Object.hasOwn(record.backups, rel),
-      lockfileBack: lockfile !== undefined && !kept.some((k) => k.path === lockfile),
+      ...(lockfile === undefined ? {} : { lockfile: kept.some((k) => k.path === lockfile) ? 'kept' : 'restored' }),
       install: await installAgain(root, plan, step, ' again'),
     });
     if (line !== null) lines.push(line);
