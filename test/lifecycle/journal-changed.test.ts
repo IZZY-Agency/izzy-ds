@@ -2,13 +2,13 @@
 // never overwritten: the apply ends and says so, and `apply --rollback` finishes from this user's record, keeps the journal
 // and names it. What the transaction counts as its own is the journal it read, and each one it wrote.
 // Repos, kit texts and journal entries are test inputs.
-import { existsSync, promises, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, promises, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { sha256 } from '../../src/core/safe-fs.js';
 import { ApplyError, adoptPending, applyPlan, assertMayPlan, finishStoppedRemove, pendingRefusal, rollbackPending, tempNameFor } from '../../src/lifecycle/plan/apply.js';
-import { JOURNAL_PATH, journalText, loadJournal, type Journal } from '../../src/lifecycle/plan/journal.js';
+import { JOURNAL_PATH, journalText, loadJournal, saveJournal, type Journal } from '../../src/lifecycle/plan/journal.js';
 import { draftedState } from '../../src/lifecycle/plan/plan-file.js';
 import { MANIFEST_PATH, saveManifest } from '../../src/lifecycle/plan/manifest.js';
 import { backupPath } from '../../src/lifecycle/plan/paths.js';
@@ -67,7 +67,9 @@ const entry = (id = THEIRS) => ({ id, command: 'update', phase: 'update', applie
 /** What a checkout does to the journal: the team's, with no pending apply in it. Its layout isn't izzy-ds's, so its bytes tell. */
 function checkOut(j: Partial<Json> = {}): string {
   const bytes = JSON.stringify({ version: 1, entries: [entry()], pending: null, ...j }, null, 1);
-  writeFileSync(at(JOURNAL_PATH), bytes);
+  // another file renamed into its place, as git writes one: a new inode, never the old file rewritten
+  writeFileSync(at('.checked-out'), bytes);
+  renameSync(at('.checked-out'), at(JOURNAL_PATH));
   return bytes;
 }
 /** The same where the working copy's pending apply survived (a stash and a pop around a pull). */
@@ -853,7 +855,14 @@ describe('a journal changed after a remove was applied', { timeout: SLOW }, () =
   });
 });
 
-// Every disk call of an apply with a command step (stopAt, the kill sweep's instrument), every 9th by default and all of them
+it('the journal is never saved without its comparison: its type asks for one', () => {
+  // @ts-expect-error a save with no comparison (held by tsc, not by a run)
+  const save = () => saveJournal(f.root, { version: 1, entries: [], pending: null });
+  expect(save).toBeTypeOf('function');
+});
+
+// Every call that stopAt hooks (the kill sweep's instrument: what the safe-fs layer opens, renames, deletes, makes or chmods; not its
+// reads of what a path is, nor what goes through a file once open) of an apply with a command step, every 9th by default and all of them
 // with IZZY_KILL_SWEEP=1, the calls on the journal itself at any stride: the comparisons are there. Skipped on Windows, as the
 // kill sweep is. The one thing left open is asserted as such: a journal put there right before the rename that replaces it.
 const STRIDE = process.env.IZZY_KILL_SWEEP === '1' ? 1 : 9;
@@ -865,7 +874,15 @@ describe.skipIf(process.platform === 'win32')('at every disk call of an apply wi
     return make(create, install);
   };
   const apply = (plan: Plan, code: number) => applyPlan(f.root, applyOpts(f, plan, { runner: fakeRunner(() => code).runner }));
+  // a call as every replay makes it: its operation and its path in the fixture, random names and digests out of it
+  const named = (op: string, a: readonly string[]) => {
+    let p = a.at(-1)!;
+    if (op === 'open') p = a[0]!;
+    for (const [dir, name] of [[realpathSync.native(f.root), 'ROOT'], [f.root, 'ROOT'], [realpathSync.native(f.home), 'HOME'], [f.home, 'HOME']] as const) if (p.startsWith(dir)) p = `${name}${p.slice(dir.length)}`;
+    return `${op} ${p.replace(/[0-9a-f]{8,}(-[0-9a-f]+)*|\d{3,}/g, '#')}`;
+  };
   const counted = async (code: number) => {
+    const calls: string[] = [];
     const plan = await fresh();
     const names = [path.basename(JOURNAL_PATH), tempNameFor(plan.digest, 'file', JOURNAL_PATH)];
     const own = new Set<number>();
@@ -873,27 +890,30 @@ describe.skipIf(process.platform === 'win32')('at every disk call of an apply wi
     let ops = 0;
     await stopAt(scope(), null, () => caught(apply(plan, code)), (op, a) => {
       ops += 1;
+      calls.push(named(op, a));
       const to = a.at(-1)!;
       if (names.includes(path.basename(op === 'open' ? a[0]! : to)) && !to.includes('staging')) own.add(ops);
       if ((op === 'rename' || op === 'unlink') && path.basename(to) === names[0]) replaced.add(ops);
       return false;
     });
     expect(replaced.size).toBe(code === 0 ? 2 : 3);
-    return { ops, own, replaced };
+    return { ops, own, replaced, calls };
   };
 
   it.each([
     ['succeeds', 0],
     ['fails', 1],
   ] as const)('a journal checked out right before the call, the command %s: never overwritten, but in the instant before a rename', { timeout: LIMIT }, async (_, code) => {
-    const { ops, own, replaced } = await counted(code);
+    const { ops, own, replaced, calls } = await counted(code);
     const ended = { pending: 0, begun: 0, applied: 0, open: 0 };
     for (let n = 1; n <= ops; n++) {
       if (n % STRIDE !== 0 && !own.has(n)) continue;
       const plan = await fresh();
       const point = `checked out before call ${n} of ${ops}`;
       let theirs = '';
-      const result = await acting(() => apply(plan, code), () => true, () => void (theirs = checkOut()), n);
+      let met = '';
+      const result = await acting(() => apply(plan, code), (op, a) => ((met = met === '' || theirs === '' ? named(op, a) : met), true), () => void (theirs = checkOut()), n);
+      expect(met, point).toBe(calls[n - 1]);
       if (replaced.has(n)) {
         ended.open += 1;
         expect(text(JOURNAL_PATH), point).not.toBe(theirs);
@@ -923,15 +943,27 @@ describe.skipIf(process.platform === 'win32')('at every disk call of an apply wi
   });
 
   it('killed before or after the call, the journal checked out, applied again, rolled back: it is there whatever was applied', { timeout: LIMIT }, async () => {
-    const { ops, own } = await counted(0);
+    const { ops, own, calls } = await counted(0);
     let points = 0;
-    let named = 0;
+    const missed: string[] = [];
+    let saidSo = 0;
     for (let n = 1; n <= ops; n++) {
       for (const after of [false, true]) {
         if ((2 * n + (after ? 1 : 0)) % STRIDE !== 0 && !own.has(n)) continue;
         const plan = await fresh();
         const point = `${after ? 'after' : 'before'} call ${n} of ${ops}`;
-        if (!(await stopAt(scope(), { n, after }, () => apply(plan, 0))).stopped) continue;
+        let n2 = 0;
+        let met = '';
+        const { stopped } = await stopAt(scope(), { n, after }, () => apply(plan, 0), (op, a) => {
+          if (++n2 === n) met = named(op, a);
+          return true;
+        });
+        expect(met, point).toBe(calls[n - 1]);
+        // a call that fails has no moment after it: any other point that isn't reached fails the sweep
+        if (!stopped) {
+          missed.push(`${after ? 'after' : 'before'} ${met}`);
+          continue;
+        }
         points += 1;
         const theirs = checkOut();
         const unfinished = recordLeft() !== undefined;
@@ -942,13 +974,14 @@ describe.skipIf(process.platform === 'win32')('at every disk call of an apply wi
         }
         const said = message(await caught(rollback()));
         if (unfinished) expect(text(JOURNAL_PATH), point).toBe(theirs);
-        if (said.includes(KEPT)) named += 1;
+        if (said.includes(KEPT)) saidSo += 1;
         expect(now().entries, point).toContainEqual(entry());
         expect(now().pending, point).toBeNull();
         nothingLeft(point);
       }
     }
-    console.info(`killed, then the journal checked out: ${ops} calls, ${points} kill points, ${named} named by --rollback`);
-    expect(named).toBeGreaterThan(5);
+    console.info(`killed, then the journal checked out: ${ops} calls, ${points} kill points, ${saidSo} named by --rollback`);
+    expect(saidSo).toBeGreaterThan(5);
+    expect(missed).toEqual([]);
   });
 });

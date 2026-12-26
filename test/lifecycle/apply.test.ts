@@ -12,7 +12,7 @@ import { ApplyError, STAGING_DIR, applyPlan, applyStepAt, beginTransaction, roll
 import { blockDigest, upsertBlock } from '../../src/lifecycle/plan/blocks.js';
 import { recordPlan } from '../../src/lifecycle/plan/consent.js';
 import { finalizePlan } from '../../src/lifecycle/plan/finalize.js';
-import { JOURNAL_PATH, loadJournal, saveJournal } from '../../src/lifecycle/plan/journal.js';
+import { JOURNAL_PATH, loadJournal } from '../../src/lifecycle/plan/journal.js';
 import { blockKey, loadManifest, saveManifest } from '../../src/lifecycle/plan/manifest.js';
 import { stagingDir } from '../../src/lifecycle/plan/paths.js';
 import { planDigest, writePlan } from '../../src/lifecycle/plan/plan-file.js';
@@ -29,6 +29,7 @@ import { withLockfile, withPlannedReads } from './helpers/apply-fixture.js';
 import { printedWord } from '../../src/lifecycle/shell.js';
 import { cliAt } from './helpers/printed.js';
 import { limit } from '../helpers/limits.js';
+import { saveJournal } from './helpers/journal.js';
 
 // Every repo, file, plan, journal, config and command below is a test input. Every test keeps the per-user records
 // (plan record, pending record) under its own XDG_CONFIG_HOME, never the real profile.

@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { sha256 } from '../../src/core/safe-fs.js';
 import { adoptPending, applyPlan, applyStepAt, assertMayPlan, beginTransaction, rollbackPending, tempNameFor } from '../../src/lifecycle/plan/apply.js';
-import { JOURNAL_PATH, loadJournal, saveJournal } from '../../src/lifecycle/plan/journal.js';
+import { JOURNAL_PATH, loadJournal } from '../../src/lifecycle/plan/journal.js';
 import { backupPath, stagingDir } from '../../src/lifecycle/plan/paths.js';
 import type { ApplyStep, Plan } from '../../src/lifecycle/plan/types.js';
 import { applyLockPath, pendingRecordPath, userStateDir } from '../../src/lifecycle/user-dir.js';
@@ -15,6 +15,7 @@ import { applyOpts, draft, dropFixture, fakeRunner, makeFixture, planned, selfRe
 import { followWays, locksOfStoppedRun, transcript, type Followed } from './helpers/follow.js';
 import { cliAt } from './helpers/printed.js';
 import { limit } from '../helpers/limits.js';
+import { saveJournal } from './helpers/journal.js';
 
 // Task 3, round 17 (task-3-round17.md), the round-16 re-review's findings (r16-review/findings.md in the ledger): rows 1 to 10,
 // and the invariant behind rows 1 and 2, every way out izzy-ds prints is one that can finish, for the user who reads it. The
@@ -153,10 +154,18 @@ describe.skipIf(!posix)("row 2 (E1/V3a): this user's record of another transacti
     const file = pendingRecordPath(f.env);
     const other = `sha256:${'d'.repeat(64)}`;
     writeFileSync(file, readFileSync(file, 'utf8').split(plan.digest).join(other), { mode: 0o600 });
-    const t = await follow();
-    finished(t, 2);
-    // issue #234: this user's own is finished first (here a record with no staging folder: nothing to do), so nothing is
-    // displaced; then the journal's is taken over
+    // issue #234: this user's own is finished first (here a record with no staging folder: nothing to do), and the journal's
+    // transaction left byte for byte; then a second command, the way out the first one names, takes it over
+    const journal = read(JOURNAL_PATH);
+    const one = await followWays(f.root, 'izzy-ds apply --rollback', { env: f.env, max: 1 });
+    expect(one.hops, transcript(one)).toHaveLength(1);
+    expect([read(JOURNAL_PATH), existsSync(file) && readFileSync(file, 'utf8').includes(other)], transcript(one)).toEqual([journal, false]);
+    expect(last(one)).not.toContain('restored 2 files');
+    const way = /run (\S.* apply --rollback --adopt)/.exec(last(one))?.[1];
+    expect(way, transcript(one)).toBeDefined();
+    const t = await follow(way);
+    expect(t.end, transcript(t)).toBe('finished');
+    expect(t.hops, transcript(t)).toHaveLength(1);
     expect(last(t)).toContain('izzy-ds apply --rollback: restored 2 files');
     expect(last(t)).not.toContain('izzy-ds kept');
     expect([read('docs/x.md'), read('docs/new/a.md')]).toEqual(['x\n', null]);

@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { applyCommand } from '../../src/cli/commands/apply.js';
 import { adoptPending, applyPlan, applyStepAt, beginTransaction, rollbackPending } from '../../src/lifecycle/plan/apply.js';
 import { applyConfirmation } from '../../src/lifecycle/plan/consent.js';
-import { JOURNAL_PATH, loadJournal, saveJournal } from '../../src/lifecycle/plan/journal.js';
+import { JOURNAL_PATH, loadJournal } from '../../src/lifecycle/plan/journal.js';
 import { backupPath, stagingDir } from '../../src/lifecycle/plan/paths.js';
 import type { ApplyStep, Plan } from '../../src/lifecycle/plan/types.js';
 import { assertStateHomeYours, ensureUserStateDir, userStateDir } from '../../src/lifecycle/user-dir.js';
@@ -13,6 +13,7 @@ import { fakeIO, writeRepoFile } from '../support/repo.js';
 import { applyOpts, draft, dropFixture, makeFixture, planned, selfReadsAsDead, stopAt, type Fixture } from './helpers/apply-fixture.js';
 import { cliAt, pinned } from './helpers/printed.js';
 import { onMac } from '../helpers/mac-only.js';
+import { saveJournal } from './helpers/journal.js';
 
 // Task 3, round 14 (task-3-round14.md), the round-13 re-reviewer's findings (r13-review/findings.md in the ledger). Every
 // repo, folder, plan, record and file below is a test input. As in round 13, "another run" here is the same uid with

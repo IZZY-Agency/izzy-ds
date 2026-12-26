@@ -12,12 +12,12 @@ import { rm } from 'node:fs/promises';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { assertOwnState, rollbackPending } from '../../src/lifecycle/plan/apply.js';
-import { saveJournal } from '../../src/lifecycle/plan/journal.js';
 import { PlanError } from '../../src/lifecycle/plan/types.js';
 import { userStateDir } from '../../src/lifecycle/user-dir.js';
 import { tempDir } from '../helpers/temp.js';
 import { canRun } from '../helpers/mac-only.js';
 import { dropFixture, makeFixture, type Fixture } from './helpers/apply-fixture.js';
+import { saveJournal } from './helpers/journal.js';
 
 let f: Fixture;
 let reopen: (() => void)[] = [];

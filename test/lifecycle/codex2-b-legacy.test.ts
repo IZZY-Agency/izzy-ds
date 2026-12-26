@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { sha256 } from '../../src/core/safe-fs.js';
 import { kitVersion } from '../../src/lifecycle/package.js';
 import { type ApplyError, applyPlan, applyStepAt, beginTransaction, rollbackPending } from '../../src/lifecycle/plan/apply.js';
-import { loadJournal, saveJournal } from '../../src/lifecycle/plan/journal.js';
+import { loadJournal } from '../../src/lifecycle/plan/journal.js';
 import { JOURNAL_PATH, stagingDir } from '../../src/lifecycle/plan/paths.js';
 import type { ApplyStep, Plan } from '../../src/lifecycle/plan/types.js';
 import { pendingRecordPath } from '../../src/lifecycle/user-dir.js';
@@ -17,6 +17,7 @@ import { writeRepoFile } from '../support/repo.js';
 import { applyOpts, draft, dropFixture, makeFixture, planned, selfReadsAsDead, type Fixture } from './helpers/apply-fixture.js';
 import { cliAt } from './helpers/printed.js';
 import { limit } from '../helpers/limits.js';
+import { saveJournal } from './helpers/journal.js';
 
 let f: Fixture;
 let undo: () => void;

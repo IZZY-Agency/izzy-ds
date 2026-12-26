@@ -1843,11 +1843,12 @@ async function stateModes(root: string, rel: string): Promise<void> {
 async function writeJournal(root: string, journal: Journal, id: string, was: JournalOnDisk, first?: () => Promise<void>): Promise<JournalOnDisk> {
   const digest = sha256(journalText(journal));
   await journalAFile(root); // before the write, which has its own refusal for a link
-  await saveJournal(root, journal, tempNameFor(id, 'file', JOURNAL_PATH), process.platform === 'win32' ? undefined : 0o644, async () => {
+  const compared = async () => {
     await first?.();
     await journalStill(root, was)();
     was.tried = digest;
-  });
+  };
+  await saveJournal(root, journal, compared, tempNameFor(id, 'file', JOURNAL_PATH), process.platform === 'win32' ? undefined : 0o644);
   await stateModes(root, JOURNAL_PATH);
   await ownLikeFolder(root, JOURNAL_PATH);
   return { journal, digest };
@@ -2176,7 +2177,7 @@ const NOT_LISTED = "staging's copy of the steps lists no state the apply left it
 // Codex A2-4: why a path the apply never wrote, changed while it ran, is left as it is.
 const NEVER_WROTE = 'it changed while izzy-ds was applying the plan, and izzy-ds never wrote it, so the change is not the apply\'s: izzy-ds left it as it is';
 // Issue #234: the same once the journal is known to have changed too: whether the apply wrote the path is then no evidence.
-const REPLACED_SINCE = `it changed while izzy-ds was applying the plan, as ${JOURNAL_PATH} did, and izzy-ds can't tell that the apply left it so: izzy-ds left it as it is`;
+const REPLACED_SINCE = `it doesn't hold what this apply wrote, and ${JOURNAL_PATH} was replaced while the plan was applied (a checkout or a merge), so it may be a teammate's: izzy-ds left it as it is`;
 const SOMETHING_ELSE = 'by something else (a merge or a checkout, for example)';
 const MANIFEST_UNLISTED = 'the record of this apply, from an older izzy-ds, lists no state the apply left it in';
 const MANIFEST_MOVED = `it changed while izzy-ds was rolling the apply back, ${SOMETHING_ELSE}`;

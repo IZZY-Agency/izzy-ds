@@ -10,12 +10,13 @@ import { kitVersion } from '../../src/lifecycle/package.js';
 import { applyPlan, applyStepAt, beginTransaction, rollbackPending } from '../../src/lifecycle/plan/apply.js';
 import { recordPlan } from '../../src/lifecycle/plan/consent.js';
 import { finalizePlan } from '../../src/lifecycle/plan/finalize.js';
-import { loadJournal, saveJournal } from '../../src/lifecycle/plan/journal.js';
+import { loadJournal } from '../../src/lifecycle/plan/journal.js';
 import { stagingDir } from '../../src/lifecycle/plan/paths.js';
 import { writePlan } from '../../src/lifecycle/plan/plan-file.js';
 import type { Plan, PlanDraft } from '../../src/lifecycle/plan/types.js';
 import { makeRepo, removeRepo, writeRepoFile } from '../support/repo.js';
 import { tempDir } from '../helpers/temp.js';
+import { saveJournal } from './helpers/journal.js';
 
 const TODAY = '2026-11-27';
 let root = '';

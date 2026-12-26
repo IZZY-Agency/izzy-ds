@@ -22,7 +22,7 @@ import { blockKey, MANIFEST_PATH, loadManifest, saveManifest } from '../../src/l
 import { asFound, blockDigest, findBlock, upsertBlock } from '../../src/lifecycle/plan/blocks.js';
 import { recordPlan } from '../../src/lifecycle/plan/consent.js';
 import { renderPlanDiff } from '../../src/lifecycle/plan/diff.js';
-import { JOURNAL_PATH, loadJournal, saveJournal } from '../../src/lifecycle/plan/journal.js';
+import { JOURNAL_PATH, loadJournal } from '../../src/lifecycle/plan/journal.js';
 import { planDigest, readPlan, writePlan } from '../../src/lifecycle/plan/plan-file.js';
 import { PM_COMMANDS } from '../../src/lifecycle/plan/run.js';
 import { PLAN_DIFF_PATH, PLAN_PATH, PlanError, type Plan } from '../../src/lifecycle/plan/types.js';
@@ -40,6 +40,7 @@ import { lifecycleStub } from './helpers/adapter-stub.js';
 import { fakeRunner, releaseStops, selfReadsAsDead, stopAt } from './helpers/apply-fixture.js';
 import { readTree, readTreeAndFolders } from './helpers/tree.js';
 import { limit } from '../helpers/limits.js';
+import { saveJournal } from './helpers/journal.js';
 
 const DATE = '2026-12-05'; // test input
 const PLANNED = `${DATE}T09:00:00.000Z`; // test input: a planning run's time
