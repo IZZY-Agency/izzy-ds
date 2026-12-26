@@ -12,7 +12,8 @@ beforeAll(async () => {
 });
 
 // Every form the run allowlist takes, each with commands of that form (test inputs). The type makes a new form fail here
-// until it has an example, and in run-leaves.ts until it has an entry.
+// until it has an example, and in run-leaves.ts until it has an entry. What this doesn't catch: new arguments accepted under a
+// form that is here already (a new flag of `izzy-ds build`, say). Whoever adds those to run.ts adds an example of them here.
 const IMPECCABLE = ['install', '-y', '--providers=claude,codex', '--scope=project'];
 const EXAMPLES: Record<RunForm, { argv: string[]; pm?: PackageManager; dir?: string; paths: string[]; more?: true }[]> = {
   install: [
@@ -20,6 +21,8 @@ const EXAMPLES: Record<RunForm, { argv: string[]; pm?: PackageManager; dir?: str
     { argv: ['npm', '--prefix', 'web', 'install'], pm: 'npm', dir: 'web', paths: ['web/node_modules/'] },
     { argv: ['pnpm', '--dir', 'web', 'install'], pm: 'pnpm', dir: 'web', paths: ['web/node_modules/'] },
     { argv: ['yarn', 'install'], pm: 'yarn-classic', paths: ['node_modules/'] },
+    { argv: ['yarn', '--cwd', 'web', 'install'], pm: 'yarn-classic', dir: 'web', paths: ['web/node_modules/'] },
+    { argv: ['yarn', '--cwd', 'web', 'install'], pm: 'yarn-berry', dir: 'web', paths: ['web/node_modules/', 'web/.pnp.cjs', 'web/.pnp.loader.mjs', 'web/.yarn/unplugged/', 'web/.yarn/install-state.gz'] },
     { argv: ['yarn', 'install'], pm: 'yarn-berry', paths: ['node_modules/', '.pnp.cjs', '.pnp.loader.mjs', '.yarn/unplugged/', '.yarn/install-state.gz'] },
   ],
   build: [
@@ -31,6 +34,7 @@ const EXAMPLES: Record<RunForm, { argv: string[]; pm?: PackageManager; dir?: str
   ],
   'tools-fetch': [
     { argv: ['izzy-ds', 'tools', 'fetch', 'android'], paths: [] }, // it writes in the per-user cache, nothing in the project
+    { argv: ['izzy-ds', 'tools', 'fetch', 'android', '--all'], paths: [] },
     { argv: ['izzy-ds', 'tools', 'fetch', 'android', '--root', '.', '--all'], paths: [] },
   ],
   'swift-resolve': [{ argv: ['swift', 'package', '--package-path', '.izzy-ds/ios/tools', 'resolve'], paths: ['.izzy-ds/ios/tools/.build/', '.izzy-ds/ios/tools/Package.resolved'] }],
