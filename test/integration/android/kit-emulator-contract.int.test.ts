@@ -3,13 +3,14 @@
 // Android tooling and exactly one emulator (ANDROID_SERIAL names it), so it runs only with IZZY_DS_ANDROID_EMULATOR=1.
 // The same run has device-tests/WindowTouchesTest.kt: which windows take the touches of the screen under them (#215),
 // and device-tests/ElementOrderDeviceTest.kt: which live node each element is, and their order (#214).
-import { existsSync, globSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, globSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { contrastOnInactive, notRunAtScrollableEdge, notRunDoesNotApply, notRunNotAvailable } from '../../../src/adapters/android/atf-not-run.js';
-import { collectEmulatorResults, type EmulatorRead } from '../../../src/adapters/android/emulator.js';
+import { adbCommand, collectEmulatorResults, type EmulatorRead } from '../../../src/adapters/android/emulator.js';
+import { runProcess } from '../../../src/adapters/android/exec.js';
 import { ReadBudget, type RenderUnitResult } from '../../../src/adapters/android/render-results.js';
-import { deviceClasses } from '../../helpers/device-report.js';
+import { connectedFailure, deviceClasses } from '../../helpers/device-report.js';
 import { runWithin } from '../../helpers/run-within.js';
 import { stopOnDevice } from '../../helpers/stop-on-device.js';
 
@@ -34,6 +35,15 @@ describe.runIf(process.env['IZZY_DS_ANDROID_EMULATOR'] === '1')('the kit emulato
   // Gradle's own output folder of its reports: emptied before the run, so what is in it after is of this run, whatever a clock says
   const reports = path.join(EXAMPLE, 'android/app/build/outputs/androidTest-results/connected');
 
+  /** The device's log, also kept beside the reports, which CI uploads when the run fails; nothing when no device answers. */
+  const deviceLog = async (): Promise<string> => {
+    const serial = process.env['ANDROID_SERIAL'];
+    const { stdout } = await runProcess(adbCommand(process.env), [...(serial ? ['-s', serial] : []), 'logcat', '-d'], { cwd: REPO, timeoutMs: 15_000 });
+    mkdirSync(reports, { recursive: true });
+    writeFileSync(path.join(reports, 'logcat.txt'), stdout);
+    return stdout;
+  };
+
   beforeAll(async () => {
     rmSync(reports, { recursive: true, force: true });
     expect(existsSync(reports)).toBe(false);
@@ -43,7 +53,7 @@ describe.runIf(process.env['IZZY_DS_ANDROID_EMULATOR'] === '1')('the kit emulato
     await runWithin(path.join(EXAMPLE, 'android/gradlew'), [
       '-p', path.join(EXAMPLE, 'android'), '--no-daemon', '--console=plain', '--init-script', path.join(import.meta.dirname, 'device-tests.init.gradle'), ':app:connectedDebugAndroidTest',
       `${p}package=agency.izzy.ds.kit`, `${p}notClass=agency.izzy.ds.kit.IzzyDsEmulatorCapabilityTest`, `${p}izzyds.tier=nightly`, `${p}izzyds.components=Button:Card:ServicesList`, `${p}izzyds.run=${run}`,
-    ], { cwd: REPO, timeoutMs: 14 * 60_000, afterTimeout: () => stopOnDevice([APP, `${APP}.test`]) });
+    ], { cwd: REPO, timeoutMs: 14 * 60_000, afterTimeout: () => stopOnDevice([APP, `${APP}.test`]), onFailure: async (r) => connectedFailure(reports, `${r.stdout}\n${r.stderr}`, await deviceLog()) });
     read = await collectEmulatorResults(EXAMPLE, 'android/app/build', 'debug', run, new ReadBudget());
     results = [...read.results.values()];
   }, 15 * 60_000);

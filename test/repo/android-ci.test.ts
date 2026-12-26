@@ -443,6 +443,7 @@ describe("ci.yml's android-example job", () => {
   const installed = (parse(readFileSync('examples/izzy/.github/workflows/izzy-ds-android.yml', 'utf8')) as { jobs: Record<string, Job> }).jobs.android!;
   const emulator = (j: Job) => (j.steps ?? []).find((s) => s.uses === ANDROID_ACTION_PINS.emulatorRunner.uses);
   const upload = (j: Job) => (j.steps ?? []).find((s) => s.uses === ACTION_PINS.uploadArtifact.uses);
+  const report = steps.filter((s) => s.uses === ACTION_PINS.uploadArtifact.uses)[1];
 
   it('runs on Linux with the measured limit', () => {
     expect(example['runs-on']).toBe('ubuntu-24.04');
@@ -451,7 +452,8 @@ describe("ci.yml's android-example job", () => {
 
   it("sets up what the installed workflow sets up, by the same pins, before any command", () => {
     // but for the cache: this repository's own, not the one of the installed workflow's setup-gradle
-    expect(uses(example).filter((u) => !OURS.includes(u))).toEqual(uses(installed).filter((u) => u !== ANDROID_ACTION_PINS.cache.uses));
+    // and the upload of the contract test's own report, which no team has
+    expect(uses({ steps: steps.filter((s) => s !== report) }).filter((u) => !OURS.includes(u))).toEqual(uses(installed).filter((u) => u !== ANDROID_ACTION_PINS.cache.uses));
     // the installed one's cache step and this repository's restore and save are one action repository, at one commit
     expect(uses(installed)).toContain(ANDROID_ACTION_PINS.cache.uses);
     for (const ours of [RESTORE, SAVE]) expect(ours.split('@')[1]).toBe(ANDROID_ACTION_PINS.cache.uses.split('@')[1]);
@@ -490,7 +492,7 @@ describe("ci.yml's android-example job", () => {
       line.replace(tier, '--tier nightly'),
     ]);
     expect(step?.id).toBe('check');
-    expect(steps.at(-4)).toBe(step);
+    expect(steps.at(-5)).toBe(step);
   });
 
   it("uploads what the installed workflow uploads, from the example's folder", () => {
@@ -501,14 +503,27 @@ describe("ci.yml's android-example job", () => {
     expect(String(ours).trim().split('\n')).toEqual(paths);
     expect(rest).toEqual(theirRest);
     expect(upload(example)?.if).toBe(theirs.if);
-    expect(steps.at(-3)).toBe(upload(example));
+    expect(steps.at(-4)).toBe(upload(example));
   });
 
-  it('has no condition but the upload\'s and the save\'s, and nothing that may fail', () => {
+  // issue #237: the contract test's connected run failed before the installed check ran, and its report stayed on the runner
+  it("keeps the connected run's report and results whenever the emulator step fails, one artifact per attempt", () => {
+    expect(steps.at(-3)).toBe(report);
+    expect(report?.if).toBe("failure() && steps.check.outcome == 'failure'");
+    const { path: kept, ...rest } = report?.with ?? {};
+    expect(String(kept).trim().split('\n')).toEqual([
+      'examples/izzy/android/app/build/reports/androidTests/connected/',
+      'examples/izzy/android/app/build/outputs/androidTest-results/connected/',
+      'examples/izzy/android/app/build/outputs/connected_android_test_additional_output/',
+    ]);
+    expect(rest).toEqual({ name: 'izzy-ds-android-device-report-${{ github.run_attempt }}', 'include-hidden-files': true });
+  });
+
+  it('has no condition but the uploads\' and the save\'s, and nothing that may fail', () => {
     expect(example.steps).toBeDefined();
     expect(example).not.toHaveProperty('if');
     for (const s of [example, ...steps]) expect(s).not.toHaveProperty('continue-on-error');
-    for (const s of steps.filter((s) => s !== upload(example) && s.uses !== SAVE)) expect(s).not.toHaveProperty('if');
+    for (const s of steps.filter((s) => s !== upload(example) && s !== report && s.uses !== SAVE)) expect(s).not.toHaveProperty('if');
   });
 });
 
