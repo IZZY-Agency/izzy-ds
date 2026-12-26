@@ -1,4 +1,5 @@
-// Test-only: whether a process a test started (or a stub started for it) is gone.
+// Test-only: whether a process a test started (or a stub started for it) is gone, and whether an id is still that process's.
+import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 
 // A killed process whose parent is gone is reparented to PID 1; in a container whose PID 1 doesn't reap (CI's
@@ -25,4 +26,20 @@ export function gone(pid: number): boolean {
     return (e as NodeJS.ErrnoException).code === 'ESRCH';
   }
   return zombieOrReaped(pid);
+}
+
+/**
+ * The command line `pid` runs now, or '' when there is no such process or it can't be told. The id of a process that has
+ * gone may be another's: a test looks here for something only its own process was given before it kills by id.
+ */
+export function commandLine(pid: number): string {
+  try {
+    if (process.platform === 'linux') return readFileSync(`/proc/${pid}/cmdline`, 'utf8').replaceAll('\0', ' ');
+    const [cmd, args] = process.platform === 'win32'
+      ? ['powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `(Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}').CommandLine`]] as const
+      : ['ps', ['-ww', '-o', 'command=', '-p', String(pid)]] as const;
+    return execFileSync(cmd, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, timeout: 20_000 });
+  } catch {
+    return '';
+  }
 }

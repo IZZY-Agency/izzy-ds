@@ -6,15 +6,14 @@
 // runs `playwright test` with the kit's config and spec, and maps each unit's outcome to CheckUnitResults: the component
 // unit (axe, pseudo-locale, motion, impeccable) and its '#screenshot' unit; routes split the same way. Forced colours are
 // not judged: axe reads the author's colours, not what is painted under forced colours (PR #60). The server stops in a `finally`.
-import { randomBytes } from 'node:crypto';
 import { readdir } from 'node:fs/promises';
-import { hostname } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { AdapterContext } from '../../../core/adapter.js';
 import { readBytesSafe, readTextSafe, removeTreeSafe, resolveInside, sha256, writeFileSafe } from '../../../core/safe-fs.js';
 import type { Spec } from '../../../core/seams.js';
 import type { CheckUnitResult, Finding, Gap, RenderConfig, Tier } from '../../../core/types.js';
+import { withHint } from '../../../check/hints.js';
 import { renderedUnitId } from '../../../check/units.js';
 import { pseudoLocaleOf, type WebOptions } from '../options.js';
 import { classifyProject, readWebProject, type WebProject } from '../project.js';
@@ -30,13 +29,14 @@ import { impeccableBrowserEnv } from './impeccable-browser.js';
 import { loopingAnimationConfig } from './looping-animations.js';
 import { renderMatrix } from './matrix.js';
 import {
-  PLAN_ENV, resultFile, RUNS_DIR, runLayout, SCREENSHOTS_DIR, screenshotsComparable, UPDATE_ENV, type RenderCheck, type RenderPlan,
+  PLAN_ENV, resultFile, RUNS_DIR, SCREENSHOTS_DIR, screenshotsComparable, UPDATE_ENV, type RenderCheck, type RenderPlan,
   type RenderUnit, type RunLayout, type UnitOutcome,
 } from './plan-file.js';
 import { runBuild, startServer, type Running } from './server.js';
 import { serveStatic } from './static-server.js';
 import { previewEnforcesA11y, projectA11yTags, runStorybookA11y, uncheckedTags, type StoryA11yResult } from './storybook-a11y.js';
-import { ANSI, spawnRunner, tail } from './spawn-runner.js';
+import { hostTag, newRun } from './run-folder.js';
+import { afterError, ANSI, leftRunning, spawnRunner, tail } from './spawn-runner.js';
 
 export { screenshotsComparable };
 
@@ -459,7 +459,6 @@ export function galleryGap(components: readonly string[], entries: readonly Gall
 
 // A run folder's name: this host (a hash of its name), the izzy-ds process, and a random part. Two runs in one checkout
 // never share one, so neither reads the other's plan, report or outcomes.
-const hostTag = () => sha256(hostname()).slice('sha256:'.length, 'sha256:'.length + 8);
 const RUN_NAME = /^([0-9a-f]{8})-([0-9]+)-[0-9a-f]{8}$/;
 const processGone = (pid: number) => {
   try {
@@ -489,9 +488,6 @@ export async function sweepRuns(root: string): Promise<void> {
     await removeTreeSafe(root, `${RUNS_DIR}/${name}`).catch(() => undefined); // another run swept it, or it can't be: left
   }
 }
-
-/** A new run folder's layout (nothing is written yet). */
-export const newRun = (): RunLayout => runLayout(`${hostTag()}-${process.pid}-${randomBytes(4).toString('hex')}`);
 
 /**
  * The run's Playwright config: the installed kit config with this run's paths. Its relative paths would resolve against
@@ -682,7 +678,11 @@ export async function runRendered(ctx: AdapterContext<WebOptions>, mode: { updat
     const comparable = screenshotsComparable(process.platform);
     const report = await reportErrors(ctx.root, run.report);
     const runError = ran.code === 0 || ran.code === 1 ? null
+      : ran.error !== null ? `playwright test ${afterError(ran)}`
       : `playwright test exited with ${ran.code ?? 'a signal'}${tail(ran.stderr || ran.stdout, 10) === '' ? '' : `: ${tail(ran.stderr || ran.stdout, 10)}`}`;
+    // for the units with no result of their own: the wait for the output was cut short, so what is quoted of it may be too
+    const lingering = leftRunning(ran, 'playwright', 'a browser or another program that it left');
+    const left = lingering === '' ? '' : `its output may be incomplete, and ${lingering}`;
     const a11y = await storybookA11yAt(ctx, p, configs, entries, { a11yTags: plan.a11yTags });
     const atProjection = units.filter((u) => sameConfig(u.config, projection));
     const imp = await impeccableAt(p, atProjection, cli);
@@ -690,8 +690,8 @@ export async function runRendered(ctx: AdapterContext<WebOptions>, mode: { updat
     const outcomes = new Map<string, UnitOutcome | null>();
     for (const u of units) outcomes.set(u.id, await readOutcome(ctx.root, u.id, run.results));
 
-    const rendered = plannedResults(units, outcomes, (u) => report.byTitle.get(u.id) ?? report.runWide ?? runError ??
-      `Playwright wrote no result for this unit${tail(ran.stderr, 6) === '' ? '' : `: ${tail(ran.stderr, 6)}`}`, imp.byId, comparable, update);
+    const rendered = plannedResults(units, outcomes, (u) => withHint(report.byTitle.get(u.id) ?? report.runWide ?? runError ??
+      `Playwright wrote no result for this unit${tail(ran.stderr, 6) === '' ? '' : `: ${tail(ran.stderr, 6)}`}`, left), imp.byId, comparable, update);
     if (imp.unit !== null) rendered.push(imp.unit);
     rendered.push(...a11y.units, ...collisions);
     const results = mergeStorybookA11y(rendered, a11y.byUnit);

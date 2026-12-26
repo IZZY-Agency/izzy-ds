@@ -66,7 +66,7 @@ describe.skipIf(!SLOW)('runRendered on web-react, a Storybook gallery (pr, scope
   });
 
   it("leaves none of its runners running: Storybook's Vitest runs, Playwright", () => {
-    expect(running(path.join(root, '.izzy-ds/cache/web/vitest.'))).toEqual([]);
+    expect(running(path.join(root, '.izzy-ds/cache/web/runs/'))).toEqual([]);
     expect(running(path.join(root, '.izzy-ds/web/playwright.config.mjs'))).toEqual([]);
     // the build runs as `node node_modules/storybook/…` with no path of this fixture in it; runBuild awaits its exit
   });

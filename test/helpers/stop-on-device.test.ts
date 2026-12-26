@@ -4,7 +4,7 @@ import type { ProcessResult } from '../../src/adapters/android/exec.js';
 import { stopOnDevice } from './stop-on-device.js';
 
 const APP = 'agency.izzy.ds.example';
-const said = (stdout: string, over: Partial<ProcessResult> = {}): ProcessResult => ({ code: 0, stdout, stderr: '', timedOut: false, ...over });
+const said = (stdout: string, over: Partial<ProcessResult> = {}): ProcessResult => ({ code: 0, stdout, stderr: '', timedOut: false, cut: [], ...over });
 
 /** An adb whose device answers `pidof` with the next of [pids] (the last one again and again), and what it was asked. */
 function device(pids: string[]) {
@@ -36,6 +36,22 @@ describe('stopOnDevice', () => {
     const run = () => Promise.resolve(said('', { code: 1, stderr: 'error: device offline' }));
     expect(await stopOnDevice([APP], { ...quick, run }))
       .toBe(`on emulator-5554 ${APP} could NOT be stopped (adb: error: device offline): stop it before the device is used again`);
+  });
+
+  it('a reply that was cut tells neither that a process is there nor that none is', async () => {
+    const cut = said('4211\n[izzy-ds: 9 bytes of this output were dropped here]\nasked\n', { cut: ['stdout'] });
+    const never = await stopOnDevice([APP], { ...quick, run: () => Promise.resolve(cut) });
+    expect(never).toBe(`on emulator-5554 ${APP} could NOT be stopped (it cannot be told: adb's answer was cut): stop it before the device is used again`);
+    // it starts the count of quiet checks again
+    const replies = ['', '', 'cut', '', '', ''];
+    let checks = 0;
+    const run = (_cmd: string, args: string[]) => {
+      if (!args.join(' ').includes('pidof')) return Promise.resolve(said(''));
+      const reply = replies[Math.min(checks++, replies.length - 1)]!;
+      return Promise.resolve(reply === 'cut' ? { ...said('asked\n'), cut: ['stdout' as const] } : said('asked\n'));
+    };
+    expect(await stopOnDevice([APP], { ...quick, run })).toBe(`on emulator-5554 no process of ${APP} is left`);
+    expect(checks).toBe(6);
   });
 
   it('without ANDROID_SERIAL it asks the only device there is', async () => {

@@ -22,7 +22,7 @@ import type { Dirent } from 'node:fs';
 import { lstat, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { resolveInside } from '../../core/safe-fs.js';
-import type { Runner } from './exec.js';
+import { KEPT, type Runner } from './exec.js';
 import { ReadBudget, emptyRead, readRunFolder, type RunFolderRead } from './render-results.js';
 
 /** Where AGP puts the files a connected test wrote through TestStorage, under the module's build folder. */
@@ -60,7 +60,7 @@ const tail = (s: string, n = 10) => s.trim().split(/\r?\n/).slice(-n).join('\n')
 /** `adb devices` lists a device in state `device`. */
 export async function hasOnlineDevice(run: Runner, env: NodeJS.ProcessEnv, cwd: string): Promise<boolean> {
   const r = await run(adbCommand(env), ['devices'], { cwd, timeoutMs: ADB_TIMEOUT_MS, env });
-  return r.code === 0 && parseAdbDevices(r.stdout).some((d) => d.state === 'device');
+  return r.code === 0 && !r.cut.includes('stdout') && parseAdbDevices(r.stdout).some((d) => d.state === 'device');
 }
 
 /** Whatever the choice, `serverStarted` is the note to show once when `adb devices` started the server, else null. */
@@ -86,11 +86,12 @@ const BOOT = 'boot the API 35 emulator before izzy-ds check runs (in GitHub Acti
 export async function chooseEmulator(run: Runner, env: NodeJS.ProcessEnv, cwd: string, timeoutMs: number = ADB_TIMEOUT_MS): Promise<EmulatorChoice> {
   const adb = adbCommand(env);
   const listed = await run(adb, ['devices'], { cwd, timeoutMs, env });
-  const serverStarted = SERVER_STARTED.test(listed.stderr) ? startedNote(adb) : null;
+  const serverStarted = !listed.cut.includes('stderr') && SERVER_STARTED.test(listed.stderr) ? startedNote(adb) : null;
   const none = (detail: string): EmulatorChoice => ({ kind: 'none', detail, serverStarted });
   if (listed.code !== 0) {
     return { kind: 'none', serverStarted, detail: `${adb} devices failed (${listed.timedOut ? 'timed out' : `exit ${listed.code ?? 'none'}`}): ${tail(listed.stderr || listed.stdout)}; install the Android SDK platform-tools and set ANDROID_HOME` };
   }
+  if (listed.cut.includes('stdout')) return none(`${adb} devices printed more than ${KEPT}, so its list of devices is not read; run it by hand to see what it prints`);
   const devices = parseAdbDevices(listed.stdout);
   const wanted = (env['ANDROID_SERIAL'] ?? '').split(',').map((s) => s.trim()).filter(Boolean);
   const online = devices.filter((d) => d.state === 'device' && (wanted.length === 0 || wanted.includes(d.serial)));
@@ -109,6 +110,7 @@ export async function chooseEmulator(run: Runner, env: NodeJS.ProcessEnv, cwd: s
   const api = await run(adb, ['-s', serial, 'shell', 'getprop', 'ro.build.version.sdk'], { cwd, timeoutMs, env });
   const level = api.stdout.trim();
   if (api.code !== 0) return none(`${adb} -s ${serial} shell getprop failed: ${tail(api.stderr || api.stdout)}`);
+  if (api.cut.includes('stdout')) return none(`${adb} -s ${serial} shell getprop printed more than ${KEPT}, so the device's API level is not read; run it by hand to see what it prints`);
   if (level !== EMULATOR_API) {
     return none(`${serial} runs API ${level || '(none reported)'}; the accessibility checks are faithful only on the API ${EMULATOR_API} emulator; ${BOOT}`);
   }

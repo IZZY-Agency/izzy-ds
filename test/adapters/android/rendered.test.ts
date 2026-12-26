@@ -115,7 +115,7 @@ const robo = (type: 'added' | 'changed' | 'unchanged' | 'recorded', diffPercenta
 const GOLDEN = { golden: 'build/outputs/roborazzi/Button.disabled.png', actual: 'build/outputs/roborazzi/Button.disabled_actual.png', compare: 'build/outputs/roborazzi/Button.disabled_compare.png' };
 
 const arg = (args: string[], name: string) => args.find((a) => a.startsWith(`${name}=`))?.slice(name.length + 1);
-const ok = (stdout = ''): ProcessResult => ({ code: 0, stdout, stderr: '', timedOut: false });
+const ok = (stdout = ''): ProcessResult => ({ code: 0, stdout, stderr: '', timedOut: false, cut: [] });
 
 function fakeRunner(root: string, s: Scenario) {
   const calls: { cmd: string; args: string[]; cwd: string; env?: NodeJS.ProcessEnv }[] = [];
@@ -139,7 +139,7 @@ function fakeRunner(root: string, s: Scenario) {
     if (args.includes('getprop')) return ok('35\n');
     const runId = arg(args, '-Pizzyds.run') ?? arg(args, '-Pandroid.testInstrumentationRunnerArguments.izzyds.run')!;
     if (args.some((a) => a.includes(':compareRoborazzi'))) {
-      if (s.jvmExit !== undefined || s.jvmTimedOut) return { code: s.jvmExit ?? null, stdout: Array.from({ length: 60 }, (_, i) => `line ${i}`).join('\n'), stderr: 'FAILURE: Build failed', timedOut: s.jvmTimedOut ?? false };
+      if (s.jvmExit !== undefined || s.jvmTimedOut) return { code: s.jvmExit ?? null, stdout: Array.from({ length: 60 }, (_, i) => `line ${i}`).join('\n'), stderr: 'FAILURE: Build failed', timedOut: s.jvmTimedOut ?? false, cut: [] };
       const dir = path.join(arg(args, '-Pizzyds.out')!, runId);
       const rec = (r: Scenario['record']) => r === null ? undefined : writeJson(path.join(dir, 'module.json'), {
         version: 1, run: runId, module: r?.module ?? ':app', projectDir: path.join(root, r?.projectDir ?? 'app'), buildDir: path.join(root, r?.buildDir ?? 'app/build'),
@@ -153,7 +153,7 @@ function fakeRunner(root: string, s: Scenario) {
     }
     if (args.some((a) => a.includes(':connected'))) {
       s.onConnected?.(path.join(arg(args, '-Pizzyds.out')!, runId));
-      if (s.emuExit !== undefined || s.emuTimedOut) return { code: s.emuExit ?? null, stdout: 'tests failed', stderr: '', timedOut: s.emuTimedOut ?? false };
+      if (s.emuExit !== undefined || s.emuTimedOut) return { code: s.emuExit ?? null, stdout: 'tests failed', stderr: '', timedOut: s.emuTimedOut ?? false, cut: [] };
       const record = s.emuRecord === undefined ? s.record : s.emuRecord;
       const out = path.join(arg(args, '-Pizzyds.out')!, runId);
       if (record !== null) {
@@ -174,7 +174,7 @@ function fakeRunner(root: string, s: Scenario) {
         }
       }
       // Gradle's words when the test class's teardown failed after the last unit (seen on an emulator, review 3, finding 3)
-      if (s.emuEnds !== undefined) return { ...s.emuEnds, stdout: '', stderr: "Execution failed for task ':app:connectedDebugAndroidTest'.\n> There were failing tests." };
+      if (s.emuEnds !== undefined) return { ...s.emuEnds, cut: [], stdout: '', stderr: "Execution failed for task ':app:connectedDebugAndroidTest'.\n> There were failing tests." };
       return ok('BUILD SUCCESSFUL');
     }
     throw new Error(`unexpected call ${cmd} ${args.join(' ')}`);
@@ -1564,7 +1564,7 @@ describe('runAndroidRendered', () => {
           dir = path.join(arg(args, '-Pizzyds.out')!, arg(args, '-Pizzyds.run')!);
           writeRun(root, dir, path.basename(dir), 'jvm', fullUnits('pr'), undefined, galleryOf()); // a whole, passing run's files
           writeFileSync(path.join(dir, 'half-written.json'), '{"version":'); // test input
-          return { stdout: '', stderr: '', ...failed };
+          return { stdout: '', stderr: '', cut: [], ...failed };
         };
         const out = await runAndroidRendered(ctx(root), { run, env: LOCAL });
         expect(out.length).toBe(fullUnits('pr').length * 3); // no extra unit about files it did not believe
@@ -2078,7 +2078,7 @@ describe('a rendered finding a spec excepts (#173)', () => {
 
   // issue #258: Gradle's copy from the device loses files and Gradle succeeds
   const lose = (dir: string) => rmSync(path.join(dir, 'results'), { recursive: true });
-  const DROPPED: ProcessResult = { code: 1, stdout: '', stderr: 'adb: error: failed to get feature set: device offline', timedOut: false }; // test input
+  const DROPPED: ProcessResult = { code: 1, stdout: '', stderr: 'adb: error: failed to get feature set: device offline', timedOut: false, cut: [] }; // test input
   const clean = () => scene({ a11y: [] }, { lose });
 
   it('results lost in the copy are copied again, the run passes, and it says so on a line of its own', async () => {

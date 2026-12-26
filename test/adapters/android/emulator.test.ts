@@ -16,7 +16,7 @@ import { tempDir } from '../../helpers/temp.js';
 
 const ADB = path.resolve(import.meta.dirname, '../../fixtures/android/rendered/adb');
 const stdout = (name: string) => readFileSync(path.join(ADB, name), 'utf8');
-const ok = (out: string): ProcessResult => ({ code: 0, stdout: out, stderr: '', timedOut: false });
+const ok = (out: string): ProcessResult => ({ code: 0, stdout: out, stderr: '', timedOut: false, cut: [] });
 
 function fakeAdb(devices: string, sdk: Record<string, string> = {}, stderr = '') {
   const calls: { cmd: string; args: string[]; env?: NodeJS.ProcessEnv }[] = [];
@@ -91,8 +91,25 @@ describe('adb', () => {
     expect(quiet).toEqual({ kind: 'device', serial: 'emulator-5554', serverStarted: null });
   });
 
+  it('a list or an API level that was cut is not read (issue #107)', async () => {
+    const real = fakeAdb(stdout('devices-emulator.stdout')).run;
+    const cutAt = (what: string, stream: 'stdout' | 'stderr'): Runner => async (cmd, args, opts) => ({ ...(await real(cmd, args, opts)), cut: args.includes(what) ? [stream] : [] });
+    expect(await hasOnlineDevice(cutAt('devices', 'stdout'), {}, '.')).toBe(false);
+    expect(await chooseEmulator(cutAt('devices', 'stdout'), {}, '.', 1000)).toMatchObject({ kind: 'none', detail: expect.stringMatching(/adb devices printed more than the 16 MiB izzy-ds keeps/) });
+    expect(await chooseEmulator(cutAt('getprop', 'stdout'), {}, '.', 1000)).toMatchObject({ kind: 'none', detail: expect.stringMatching(/getprop printed more than the 16 MiB izzy-ds keeps/) });
+    // what it says beside its answer may be cut
+    expect(await hasOnlineDevice(cutAt('devices', 'stderr'), {}, '.')).toBe(true);
+    expect(await chooseEmulator(cutAt('devices', 'stderr'), {}, '.', 1000)).toMatchObject({ kind: 'device' });
+  });
+
+  it('a stderr that was cut does not say that adb started its server (review 1 of #279, ruling 10)', async () => {
+    const real = fakeAdb(stdout('devices-emulator.stdout'), {}, 'half a line\n* daemon started successfully\n').run;
+    const cut: Runner = async (...a) => ({ ...(await real(...a)), cut: ['stderr'] });
+    expect(await chooseEmulator(cut, {}, '.', 1000)).toEqual({ kind: 'device', serial: 'emulator-5554', serverStarted: null });
+  });
+
   it('adb failing is none, with its output', async () => {
-    const run: Runner = async () => ({ code: null, stdout: '', stderr: 'spawn adb ENOENT', timedOut: false });
+    const run: Runner = async () => ({ code: null, stdout: '', stderr: 'spawn adb ENOENT', timedOut: false, cut: [] });
     expect(await chooseEmulator(run, {}, '.', 1000)).toMatchObject({ kind: 'none', detail: expect.stringMatching(/ENOENT/) });
   });
 });

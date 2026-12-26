@@ -104,6 +104,14 @@ describe('OutputCapture: exact output and counts (T08)', () => {
   const expectText = (max: number, input: string, text: string) => expect(captured(max, input), JSON.stringify(input)).toEqual([text, text]);
   const CHARS = ['é', '€', '😀']; // 2, 3 and 4 bytes of UTF-8
 
+  it('says it was cut from the first byte over the cap, not at it', () => {
+    const c = new OutputCapture(8);
+    c.push(Buffer.from('abcdefgh'));
+    expect(c.cut).toBe(false);
+    c.push(Buffer.from('i'));
+    expect(c.cut).toBe(true);
+  });
+
   it('at the cap keeps every byte, odd caps too', () => {
     expectText(8, 'abcdefgh', 'abcdefgh');
     expectText(9, 'abcdefghi', 'abcdefghi');
@@ -151,10 +159,18 @@ describe.skipIf(process.platform === 'win32')('runProcess output (S19, issue #10
     expect(r.code).toBe(1);
     expect(r.stderr.endsWith('THE REAL CAUSE\n')).toBe(true);
     expect(Buffer.byteLength(r.stderr)).toBeLessThan(MAX_OUTPUT + 200);
+    expect(r.cut).toEqual(['stderr']);
+  }, 60_000);
+  it('says that a stdout over the cap was cut, though the tool ended well; the cap counts bytes', async () => {
+    // 17 MiB in 8.5 Mi characters: over a cap of 16 Mi bytes, under one of as many characters
+    const wide = "const line = 'é'.repeat(512); for (let i = 0; i < 17 * 1024; i++) process.stdout.write(line);";
+    const r = await runProcess(process.execPath, ['-e', wide], { cwd: process.cwd(), timeoutMs: 60_000 });
+    expect(r).toMatchObject({ code: 0, timedOut: false, cut: ['stdout'] });
+    expect(r.stdout).not.toContain('\ufffd');
   }, 60_000);
   it('a character split across two writes is not corrupted', async () => {
     const split = "process.stdout.write(Buffer.from([0xc3])); setTimeout(() => process.stdout.write(Buffer.from([0xa9, 0x0a])), 100);";
     const r = await runProcess(process.execPath, ['-e', split], { cwd: process.cwd(), timeoutMs: 10_000 });
-    expect(r.stdout).toBe('é\n');
+    expect(r).toEqual({ code: 0, stdout: 'é\n', stderr: '', timedOut: false, cut: [] });
   });
 });

@@ -1,6 +1,8 @@
 import { adbCommand } from '../../src/adapters/android/emulator.js';
 import { runProcess, type Runner } from '../../src/adapters/android/exec.js';
 
+const SAID = 500; // characters of each answer an error shows: its end
+
 /**
  * Has the device refuse the settings that Google sends it over the network, until it starts again, and reads back that it
  * does; throws when it does not. A new emulator gets them minutes after its start, in the middle of the tests, and its launcher
@@ -14,7 +16,8 @@ export async function keepRemoteSettingsOut({ run = runProcess, env = process.en
   const set = await config('set_sync_disabled_for_tests', 'until_reboot');
   const read = await config('get_sync_disabled_for_tests');
   const mode = read.stdout.trim();
+  if (read.cut.includes('stdout')) throw new Error('it cannot be told whether the device took `device_config set_sync_disabled_for_tests until_reboot`: its answer was cut');
   if (mode === 'until_reboot') return;
-  const said = [set, read].map((r) => (r.timedOut ? 'no answer in time' : r.stderr.trim())).filter((s) => s !== '').join('; ');
-  throw new Error(`the device did not take \`device_config set_sync_disabled_for_tests until_reboot\`: it reads back "${mode}"${said ? ` (${said})` : ''}`);
+  const said = [set, read].map((r) => (r.timedOut ? 'no answer in time' : r.stderr.trim().slice(-SAID))).filter((s) => s !== '').join('; ');
+  throw new Error(`the device did not take \`device_config set_sync_disabled_for_tests until_reboot\`: it reads back "${mode.slice(-SAID)}"${said ? ` (${said})` : ''}`);
 }

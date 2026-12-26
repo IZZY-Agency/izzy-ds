@@ -8,7 +8,7 @@ function device(mode: string, set: { code: number; stderr: string } = { code: 0,
   const asked: string[] = [];
   const run: Runner = async (cmd, args) => {
     asked.push([cmd, ...args].join(' '));
-    return args.includes('get_sync_disabled_for_tests') ? { code: 0, stdout: mode, stderr: '', timedOut: false } : { ...set, stdout: '', timedOut: false };
+    return args.includes('get_sync_disabled_for_tests') ? { code: 0, stdout: mode, stderr: '', timedOut: false, cut: [] } : { ...set, stdout: '', timedOut: false, cut: [] };
   };
   return { run, asked };
 }
@@ -32,6 +32,16 @@ describe('the settings a device takes over the network', () => {
 
   it('stop the run when the device did not take the switch', async () => {
     await expect(keepRemoteSettingsOut({ run: device('none\n').run, env: {} })).rejects.toThrow(/set_sync_disabled_for_tests.*"none"/s);
+  });
+
+  it('stop the run when the answer was cut, and never print all of what was said', async () => {
+    const real = device('until_reboot\n').run;
+    const cut: Runner = async (...a) => ({ ...(await real(...a)), cut: ['stdout'] });
+    await expect(keepRemoteSettingsOut({ run: cut, env: {} })).rejects.toThrow(/cannot be told whether the device took .*until_reboot.*its answer was cut/s);
+    const long = 'x'.repeat(100_000);
+    const failure = await keepRemoteSettingsOut({ run: device(long, { code: 1, stderr: `${long}THE END` }).run, env: {} }).catch((e: Error) => e.message);
+    expect(failure).toMatch(/THE END/);
+    expect((failure as string).length).toBeLessThan(2_000);
   });
 
   it('stop the run, with what the device said, when it knows no such switch', async () => {

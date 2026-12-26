@@ -127,7 +127,7 @@ describe('androidToolVersions', () => {
     chmodSync(join(home, 'bin', javaLauncherName()), 0o755);
     return home;
   };
-  const jdkSays = (version: string): Runner => async () => ({ code: 0, stdout: '', stderr: `openjdk version "${version}"`, timedOut: false });
+  const jdkSays = (version: string): Runner => async () => ({ code: 0, stdout: '', stderr: `openjdk version "${version}"`, timedOut: false, cut: [] });
 
   it('adds the compose keys only when enabled, and java from the resolver', async () => {
     project(true, { composeRules: true, composeLints: true });
@@ -141,7 +141,7 @@ describe('androidToolVersions', () => {
 
   it('a java that cannot run (the macOS stub with no JDK) is the java refusal with the way out, whatever the probe said', async () => {
     project(true);
-    const stub: Runner = async () => ({ code: 1, stdout: '', stderr: 'The operation could not be completed. Unable to locate a Java Runtime.', timedOut: false });
+    const stub: Runner = async () => ({ code: 1, stdout: '', stderr: 'The operation could not be completed. Unable to locate a Java Runtime.', timedOut: false, cut: [] });
     const { refusals } = await seen(tmp, { env: { IZZY_DS_CACHE_DIR: join(tmp, 'empty-cache'), IZZY_DS_JAVA_HOME: jdk('stub') }, run: stub });
     const text = refusals.get('java')!;
     expect(text).toContain('Unable to locate a Java Runtime');

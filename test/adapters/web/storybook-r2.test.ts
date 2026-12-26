@@ -1,15 +1,17 @@
 // Plan 4 Task 13, round 2: the Storybook path never counts a story as checked when it wasn't, and never lets an override
 // go unrecorded. Every story text, report, index and package below is a test input; the fake `vitest` writes the report a
 // test gives it, so the run's exit codes, statuses and deadline are tested without a browser.
-import { chmodSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { pathToFileURL } from 'node:url';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import {
   failedStories, projectA11yTags, runStorybookA11y, storyA11yOverrides, storyFile, storyIndex, storyUnits,
   uncheckedTags, UNANALYSABLE, type StoryIndexEntry, type StoryRuns,
 } from '../../../src/adapters/web/rendered/storybook-a11y.js';
 import { splitCollisions } from '../../../src/adapters/web/rendered/gallery.js';
-import { mergeStorybookA11y, planUnits, storybookA11yAt } from '../../../src/adapters/web/rendered/run-rendered.js';
+import { mergeStorybookA11y, planUnits, storybookA11yAt, sweepRuns } from '../../../src/adapters/web/rendered/run-rendered.js';
 import { storyRendered } from '../../../src/adapters/web/rendered/suite.js';
 import { webOptionsSchema, type WebOptions } from '../../../src/adapters/web/options.js';
 import { loadConfig } from '../../../src/core/config.js';
@@ -17,7 +19,11 @@ import type { AdapterContext } from '../../../src/core/adapter.js';
 import type { RenderConfig } from '../../../src/core/types.js';
 import { renderedUnitId } from '../../../src/check/units.js';
 import type { ThemesManifest } from '../../../src/adapters/web/tokens/output.js';
+import { HELD_OUTPUT_CHILD, heldOutput, limitInHand, refuseKills, settled, STUCK_MS, STUCK_TEST_MS, type HeldOutput } from '../../helpers/held-output.js';
+import { startedChildren } from '../../helpers/started-children.js';
 import { tempDir } from '../../helpers/temp.js';
+
+vi.mock('node:child_process', async (real) => (await import('../../helpers/started-children.js')).recording(await real()));
 
 const LIGHT: RenderConfig = { brand: 'fx', appearance: 'light', direction: 'ltr', textSize: 'default', locale: 'en' };
 const DARK: RenderConfig = { ...LIGHT, appearance: 'dark' };
@@ -232,8 +238,7 @@ describe('the story wait (finding 9)', () => {
 // ---- the run itself, through a fake vitest (findings 4, 5, 7, 10) ----
 describe('runStorybookA11y with a fake vitest', () => {
   // test input: a package with the two modules the config imports, a `vitest` whose run writes the given report
-  function project(behaviour: { exit: number; sleepMs?: number; report?: unknown }): AdapterContext<WebOptions> {
-    const dir = realpathSync(tempDir('izzy-sb-r2-'));
+  function project(behaviour: { exit: number; sleepMs?: number; report?: unknown; holder?: { module: string; folder: string }; late?: 'starts' | 'writes'; blocks?: string }, dir = realpathSync(tempDir('izzy-sb-r2-'))): AdapterContext<WebOptions> {
     const put = (rel: string, text: string) => {
       mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
       writeFileSync(path.join(dir, rel), text);
@@ -245,9 +250,18 @@ describe('runStorybookA11y with a fake vitest', () => {
     put('node_modules/@vitest/browser-playwright/index.js', 'export const playwright = () => ({});\n');
     put('node_modules/vitest/package.json', '{"name":"vitest","version":"5.0.3","bin":{"vitest":"vitest.mjs"}}\n');
     put('node_modules/vitest/vitest.mjs', [
-      "import { writeFileSync } from 'node:fs';",
+      "import { existsSync, mkdirSync, writeFileSync } from 'node:fs';",
+      "import path from 'node:path';",
       `const b = ${JSON.stringify(behaviour)};`,
       "const out = process.argv.find((a) => a.startsWith('--outputFile=')).slice('--outputFile='.length);",
+      // a helper in a group of its own, on this process's stdout and stderr, which outlives it (test/helpers/held-output.ts)
+      'const held = b.holder && await import(b.holder.module);',
+      "writeFileSync('started', out);", // its folder is the package's
+      "if (b.blocks) mkdirSync(path.join(path.dirname(out), b.blocks), { recursive: true });", // a folder where a later run's file goes
+      // `starts`: a writer that outlives this run has this run's report path; `writes`: it writes there while this run goes on
+      "if (b.late === 'starts') held.startLateWriter(b.holder.folder, out, JSON.stringify(b.report));",
+      "else if (b.late === 'writes') { writeFileSync(b.holder.folder + '/go', ''); while (!existsSync(b.holder.folder + '/wrote')) await new Promise((r) => setTimeout(r, 25)); }",
+      'else if (held) held.startHelper(b.holder.folder, true);',
       'setTimeout(() => { if (b.report !== undefined) writeFileSync(out, JSON.stringify(b.report)); process.exit(b.exit); }, b.sleepMs ?? 0);',
     ].join('\n'));
     chmodSync(path.join(dir, 'node_modules/vitest/vitest.mjs'), 0o755);
@@ -283,12 +297,149 @@ describe('runStorybookA11y with a fake vitest', () => {
   });
 
   it('stops at one shared deadline for every run, and says so for the runs it left no time for (finding 10)', async () => {
-    const started = Date.now();
-    const r = await runStorybookA11y(project({ exit: 0, sleepMs: 5_000, report: passedReport }), [LIGHT, DARK], entries, { limits: { runMs: 60_000, passMs: 1_500 } });
-    expect(Date.now() - started).toBeLessThan(4_500);
-    expect(r.get(idOf(LIGHT))).toMatchObject({ error: expect.stringMatching(/stopped at the Storybook pass's deadline \(1.5 s for every run\)/) });
-    expect(r.get(idOf(DARK))).toMatchObject({ error: expect.stringMatching(/didn't start: the Storybook pass ran out of its 1.5 s/) });
-  }, 20_000);
+    heldOutput(startedChildren); // ends the run if this test stops half way
+    const limit = limitInHand();
+    let now = 0; // the pass's clock stands still until the first run is under way: what a machine takes to start it is not measured
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => now);
+    onTestFinished(() => clock.mockRestore());
+    const ctx = project({ exit: 0, sleepMs: 60_000, report: passedReport });
+    const pass = runStorybookA11y(ctx, [LIGHT, DARK], entries, { limits: { runMs: 2 * limit.ms, passMs: limit.ms } });
+    await vi.waitFor(() => expect(existsSync(path.join(ctx.root, 'started')), 'the first run did not start').toBe(true), { timeout: STUCK_MS });
+    now = limit.ms;
+    limit.reach();
+    const r = await settled(pass);
+    expect(r.get(idOf(LIGHT))).toMatchObject({ error: expect.stringMatching(/stopped at the Storybook pass's deadline \(3600.011 s for every run\)/) });
+    expect(r.get(idOf(DARK))).toMatchObject({ error: expect.stringMatching(/didn't start: the Storybook pass ran out of its 3600.011 s/) });
+  }, STUCK_TEST_MS);
+
+  const holderIn = (held: HeldOutput) => ({ module: pathToFileURL(HELD_OUTPUT_CHILD).href, folder: held.folder });
+
+  it('a run that ended well is read though a helper keeps its output open (review 1 of #279, ruling 5)', async () => {
+    const held = heldOutput(startedChildren);
+    const r = await settled(runStorybookA11y(project({ exit: 0, report: passedReport, holder: holderIn(held) }), [LIGHT], entries));
+    expect(r.get(idOf(LIGHT))).toEqual({ findings: [] });
+  }, STUCK_TEST_MS);
+
+  it('a run that ended badly says so, and that a process it started may still be running (ruling 1)', async () => {
+    const r = await settled(runStorybookA11y(project({ exit: 3, holder: holderIn(heldOutput(startedChildren)) }), [LIGHT], entries));
+    expect(r.get(idOf(LIGHT))).toMatchObject({ error: expect.stringMatching(/ exited with 3; a process it started may still be running \(the run's output was still open after the run had ended\): look for one that/) });
+    const quiet = await runStorybookA11y(project({ exit: 3 }), [LIGHT], entries);
+    expect(quiet.get(idOf(LIGHT))).toMatchObject({ error: expect.stringMatching(/ exited with 3$/) });
+  }, STUCK_TEST_MS);
+
+  it('a story with no result in the report of such a run says so too (review 2, ruling 3)', async () => {
+    const r = await settled(runStorybookA11y(project({ exit: 0, report: { testResults: [] }, holder: holderIn(heldOutput(startedChildren)) }), [LIGHT], entries));
+    expect(r.get(idOf(LIGHT))).toMatchObject({ error: expect.stringMatching(/no result for story b--a: its tags are dev, test; a process it started may still be running \(the run's output was still open after the run had ended\): look for one that/) });
+  }, STUCK_TEST_MS);
+
+  it('never reads the report a writer of an earlier pass writes late, and the next run sweeps the folder it made again (ruling 3; review 2, ruling 5)', async () => {
+    const holder = holderIn(heldOutput(startedChildren));
+    const ctx = project({ exit: 0, report: passedReport, holder, late: 'starts' });
+    const runs = () => readdirSync(path.join(ctx.root, '.izzy-ds/cache/web'), { recursive: true }).map(String).sort();
+    const ended = spawnSync(process.execPath, ['-e', '']).pid; // the first pass is of an izzy-ds that has ended by the time of the sweep
+    const pid = vi.spyOn(process, 'pid', 'get').mockReturnValue(ended);
+    expect((await settled(runStorybookA11y(ctx, [LIGHT], entries))).get(idOf(LIGHT))).toEqual({ findings: [] });
+    pid.mockRestore();
+    expect(runs()).toEqual(['runs']); // a pass leaves no folder of its own
+    const report = path.relative(path.join(ctx.root, '.izzy-ds/cache/web'), readFileSync(path.join(ctx.root, 'started'), 'utf8'));
+    project({ exit: 0, holder, late: 'writes' }, ctx.root); // this pass's Vitest writes no report of its own
+    const second = await settled(runStorybookA11y(ctx, [LIGHT], entries));
+    expect(second.get(idOf(LIGHT))).toMatchObject({ error: expect.stringMatching(/wrote no readable report/) });
+    expect(runs()).toEqual(['runs', path.dirname(report), report]); // the late writer's, and nothing of the second pass
+    await sweepRuns(ctx.root);
+    expect(runs()).toEqual(['runs']);
+  }, STUCK_TEST_MS);
+
+  it('a helper that keeps the output open does not keep the pass waiting past its limit (issue #107)', async () => {
+    const held = heldOutput(startedChildren);
+    const limit = limitInHand();
+    const pass = runStorybookA11y(project({ exit: 0, sleepMs: 60_000, holder: holderIn(held) }), [LIGHT], entries, { limits: { runMs: limit.ms, passMs: 2 * limit.ms } });
+    await held.ready();
+    limit.reach();
+    expect((await settled(pass)).get(idOf(LIGHT))).toMatchObject({ error: `Storybook's Vitest run (${idOf(LIGHT).split('@')[1]}) didn't finish in 3600.011 s; a process it started may still be running (the run's output was still open after the run was stopped): look for one that a setup file or a plugin starts, and end it` });
+  }, STUCK_TEST_MS);
+
+  describe('why a run was stopped (review 2 of #279, ruling 1)', () => {
+    const under = async (limits: (ms: number) => { runMs: number; passMs: number }) => {
+      heldOutput(startedChildren); // ends the run
+      const limit = limitInHand();
+      const clock = vi.spyOn(performance, 'now').mockImplementation(() => 0); // what is left of the pass is all of it
+      onTestFinished(() => clock.mockRestore());
+      const ctx = project({ exit: 0, sleepMs: 60_000 });
+      const pass = runStorybookA11y(ctx, [LIGHT], entries, { limits: limits(limit.ms) });
+      await vi.waitFor(() => expect(existsSync(path.join(ctx.root, 'started')), 'the run did not start').toBe(true), { timeout: STUCK_MS });
+      let looks = 0;
+      const wall = vi.spyOn(Date, 'now').mockImplementation(() => looks++ * 60_000); // the grace period is over at the next look
+      onTestFinished(() => wall.mockRestore());
+      return { limit, child: startedChildren.at(-1)!, said: async () => (await settled(pass)).get(idOf(LIGHT)) as { error: string } };
+    };
+    const perRun = (ms: number) => ({ runMs: ms, passMs: 2 * ms });
+    const run = `Storybook's Vitest run (${idOf(LIGHT).split('@')[1]})`;
+    const alive = 'it may still be running: look for its vitest process, and end it';
+
+    it('says the error that began the stop', async () => {
+      const { child, said } = await under(perRun);
+      child.emit('error', new Error('test input: the child had an error'));
+      expect(await said()).toEqual({ error: `${run} was stopped after an error: test input: the child had an error` });
+    }, STUCK_TEST_MS);
+
+    it.skipIf(process.platform === 'win32').each([
+      ['its own limit', perRun, "didn't finish in 3600.011 s and could not be stopped: kill EPERM"],
+      ["the pass's deadline", (ms: number) => ({ runMs: 2 * ms, passMs: ms }), "didn't finish by the Storybook pass's deadline (3600.011 s for every run) and could not be stopped: kill EPERM"],
+    ] as const)('does not say that a run was stopped which could not be, at %s', async (_, limits, words) => {
+      const { limit, child, said } = await under(limits);
+      refuseKills(child);
+      limit.reach();
+      expect(await said()).toEqual({ error: `${run} ${words}; ${alive}` });
+    }, STUCK_TEST_MS);
+
+    it.skipIf(process.platform === 'win32')('nor after an error', async () => {
+      const { child, said } = await under(perRun);
+      refuseKills(child);
+      child.emit('error', new Error('test input: the child had an error'));
+      expect(await said()).toEqual({ error: `${run} had an error (test input: the child had an error) and could not be stopped: kill EPERM; ${alive}` });
+    }, STUCK_TEST_MS);
+  });
+
+  describe('the pass\'s deadline (review 1 of #279, ruling 4)', () => {
+    const clocks = (wall: () => number, steady: () => number) => {
+      const real = { wall: Date.now.bind(Date), steady: performance.now.bind(performance) };
+      const spies = [vi.spyOn(Date, 'now').mockImplementation(() => real.wall() + wall()), vi.spyOn(performance, 'now').mockImplementation(() => real.steady() + steady())];
+      onTestFinished(() => spies.forEach((s) => s.mockRestore()));
+    };
+    const started = (ctx: { root: string }) => existsSync(path.join(ctx.root, 'started'));
+
+    it('starts no run when writing its files has used the time up', async () => {
+      const ctx = project({ exit: 0, report: passedReport });
+      const written = () => existsSync(path.join(ctx.root, '.izzy-ds/cache/web')) && readdirSync(path.join(ctx.root, '.izzy-ds/cache/web'), { recursive: true }).some((f) => String(f).endsWith('.config.mjs'));
+      const late = () => (written() ? 120_000 : 0); // a slow disk: two minutes pass while the config is written
+      clocks(late, late);
+      const r = await settled(runStorybookA11y(ctx, [LIGHT], entries, { limits: { runMs: 60_000, passMs: 60_000 } }));
+      expect(r.get(idOf(LIGHT))).toMatchObject({ error: expect.stringMatching(/didn't start: the Storybook pass ran out of its 60 s/) });
+      expect(started(ctx)).toBe(false);
+    });
+
+    it('writes no file for a run it has no time for, and keeps the results it has (review 2, ruling 6)', async () => {
+      const ctx = project({ exit: 0, report: passedReport });
+      await runStorybookA11y(ctx, [DARK], entries);
+      const config = path.basename(readFileSync(path.join(ctx.root, 'started'), 'utf8')).replace(/\.json$/, '.config.mjs');
+      const blocked = () => project({ exit: 0, report: passedReport, blocks: config }); // its first run leaves no way to write the second's config
+      await expect(runStorybookA11y(blocked(), [LIGHT, DARK], entries)).rejects.toThrow(config);
+      const late = blocked();
+      clocks(() => 0, () => (started(late) ? 120_000 : 0)); // the first run takes two minutes
+      const r = await settled(runStorybookA11y(late, [LIGHT, DARK], entries, { limits: { runMs: 60_000, passMs: 60_000 } }));
+      expect(r.get(idOf(LIGHT))).toEqual({ findings: [] });
+      expect(r.get(idOf(DARK))).toMatchObject({ error: expect.stringMatching(/didn't start: the Storybook pass ran out of its 60 s/) });
+    }, STUCK_TEST_MS);
+
+    it('is not moved by a change of the system clock', async () => {
+      const ctx = project({ exit: 0, report: passedReport });
+      let day = 0;
+      clocks(() => day++ * 86_400_000, () => 0); // the clock is set a day on between any two looks at it
+      const r = await settled(runStorybookA11y(ctx, [LIGHT], entries));
+      expect(r.get(idOf(LIGHT))).toEqual({ findings: [] });
+    });
+  });
 
   it('notes the AAA tags the preview leaves out (finding 6)', async () => {
     const ctx = project({ exit: 0, report: passedReport });

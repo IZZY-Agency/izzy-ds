@@ -149,7 +149,7 @@ function fake(o: FakeOptions = {}): { run: Runner; calls: Call[] } {
   const calls: Call[] = [];
   const run: Runner = async (cmd, args, opts) => {
     calls.push({ cmd, args, cwd: opts.cwd, env: opts.env, timeoutMs: opts.timeoutMs });
-    const ok = (r: Partial<ProcessResult>): ProcessResult => ({ code: 0, stdout: '', stderr: '', timedOut: false, ...r });
+    const ok = (r: Partial<ProcessResult>): ProcessResult => ({ code: 0, stdout: '', stderr: '', timedOut: false, cut: [], ...r });
     if (args[0] === '-version') return ok({ stderr: o.javaBanner ?? 'openjdk version "21.0.5" 2024-10-15\nOpenJDK Runtime Environment\n' });
     if (args[0] === '-jar') {
       const engine = engineOf(args[1]!);

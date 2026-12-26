@@ -6,7 +6,8 @@ import { hostname } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { RUNS_DIR, runLayout } from '../../../src/adapters/web/rendered/plan-file.js';
-import { KIT_CONFIG, newRun, runConfig, sweepRuns } from '../../../src/adapters/web/rendered/run-rendered.js';
+import { newRun } from '../../../src/adapters/web/rendered/run-folder.js';
+import { KIT_CONFIG, runConfig, sweepRuns } from '../../../src/adapters/web/rendered/run-rendered.js';
 import { sha256 } from '../../../src/core/safe-fs.js';
 import { tempDir } from '../../helpers/temp.js';
 

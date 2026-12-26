@@ -25,7 +25,7 @@ function fakeJdk(name: string): string {
 }
 const stub = (stderr: string, calls: string[] = []): Runner => async (cmd, args) => {
   calls.push(`${cmd} ${args.join(' ')}`);
-  return { code: 0, stdout: '', stderr, timedOut: false };
+  return { code: 0, stdout: '', stderr, timedOut: false, cut: [] };
 };
 const options = (javaHome?: string) => androidOptionsSchema.parse(javaHome ? { javaHome } : {});
 
@@ -110,7 +110,7 @@ describe('resolveJava', () => {
     expect(await resolveJava(options(), { PATH: join(tmp, 'nothing') }, stub(''))).toEqual({ problem: expect.stringMatching(/21/) });
     expect(await resolveJava(options(join(tmp, 'nohome')), {}, stub(''))).toEqual({ problem: expect.stringContaining('nohome') });
     const home = fakeJdk('broken');
-    const failing: Runner = async () => ({ code: 1, stdout: '', stderr: 'boom', timedOut: false });
+    const failing: Runner = async () => ({ code: 1, stdout: '', stderr: 'boom', timedOut: false, cut: [] });
     expect(await resolveJava(options(home), {}, failing)).toEqual({ problem: expect.any(String) });
   });
 });
@@ -157,12 +157,19 @@ describe('A14 the version comes from the banner\'s first line', () => {
   });
   it('a timed-out probe is a timeout, whatever code it reports', async () => {
     const home = fakeJdk('slow');
-    const timedOut: Runner = async () => ({ code: 0, stdout: '', stderr: 'openjdk version "21.0.5"', timedOut: true });
+    const timedOut: Runner = async () => ({ code: 0, stdout: '', stderr: 'openjdk version "21.0.5"', timedOut: true, cut: [] });
     expect(await resolveJava(options(home), {}, timedOut)).toEqual({ problem: expect.stringContaining('timed out') });
+  });
+  it('a banner that was cut is not read (issue #107)', async () => {
+    const home = fakeJdk('chatty');
+    const chatty: Runner = async () => ({ code: 0, stdout: '', stderr: 'openjdk version "21.0.5"', timedOut: false, cut: ['stderr'] });
+    expect(await resolveJava(options(home), {}, chatty)).toEqual({ problem: expect.stringMatching(/-version printed more than the 16 MiB izzy-ds keeps/) });
+    const elsewhere: Runner = async (...a) => ({ ...(await chatty(...a)), cut: ['stdout'] });
+    expect(await resolveJava(options(home), {}, elsewhere)).toMatchObject({ major: 21 });
   });
   it('the banner is read from stderr only', async () => {
     const home = fakeJdk('stdout');
-    const onStdout: Runner = async () => ({ code: 0, stdout: 'openjdk version "21.0.5"', stderr: '', timedOut: false });
+    const onStdout: Runner = async () => ({ code: 0, stdout: 'openjdk version "21.0.5"', stderr: '', timedOut: false, cut: [] });
     expect(await resolveJava(options(home), {}, onStdout)).toEqual({ problem: expect.stringContaining('cannot read a Java version') });
   });
 });

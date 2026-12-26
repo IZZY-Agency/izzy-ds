@@ -1,9 +1,10 @@
 // Plan 4 Task 13, round 3: runRendered itself turns every entry of a unit-id collision into an error unit, in every
 // rendering, while the stories that don't collide are still checked. Every story, report, theme and package below is a test
 // input: a fake `vitest` writes the report a test gives it and a fake `@playwright/test` runs nothing, so no browser starts.
-import { chmodSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { pathToFileURL } from 'node:url';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { runRendered } from '../../../src/adapters/web/rendered/run-rendered.js';
 import { webOptionsSchema } from '../../../src/adapters/web/options.js';
 import { webDistDir } from '../../../src/adapters/web/tokens/output.js';
@@ -11,14 +12,19 @@ import { loadConfig } from '../../../src/core/config.js';
 import { renderedUnitId } from '../../../src/check/units.js';
 import type { AdapterContext } from '../../../src/core/adapter.js';
 import type { WebOptions } from '../../../src/adapters/web/options.js';
+import { HELD_OUTPUT_CHILD, heldOutput, refuseKills, settled, STUCK_MS, STUCK_TEST_MS } from '../../helpers/held-output.js';
+import { startedChildren } from '../../helpers/started-children.js';
 import { tempDir } from '../../helpers/temp.js';
+
+vi.mock('node:child_process', async (real) => (await import('../../helpers/started-children.js')).recording(await real()));
 
 const FAILED = 'forms-button--primary';
 const CLEAN = 'marketing-button--primary';
 const OTHER = 'cards-card--default';
 const RUNS = 'vitest-runs.txt'; // what the fake vitest logs, at the project's root
 
-async function project(): Promise<AdapterContext<WebOptions>> {
+// `playwright`: what the fake Playwright runs, with the package's folder as its own; by default nothing, so no unit gets a result
+async function project(playwright = 'process.exit(0);\n'): Promise<AdapterContext<WebOptions>> {
   const dir = realpathSync(tempDir('izzy-sb-r3-'));
   const put = (rel: string, text: string) => {
     mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
@@ -32,7 +38,7 @@ async function project(): Promise<AdapterContext<WebOptions>> {
   put('.izzy-ds/web/rendered.spec.mjs', '\n');
   put('package.json', '{"name":"fake-app","private":true}\n');
   put('node_modules/@playwright/test/package.json', '{"name":"@playwright/test","version":"1.0.0","bin":{"playwright":"cli.mjs"}}\n');
-  put('node_modules/@playwright/test/cli.mjs', 'process.exit(0);\n'); // runs nothing: no unit gets a Playwright result
+  put('node_modules/@playwright/test/cli.mjs', playwright);
   put('node_modules/@storybook/addon-vitest/package.json', '{"name":"@storybook/addon-vitest","version":"10.6.4","exports":{"./vitest-plugin":"./plugin.js"}}\n');
   put('node_modules/@storybook/addon-vitest/plugin.js', 'export const storybookTest = () => ({});\n');
   put('node_modules/@vitest/browser-playwright/package.json', '{"name":"@vitest/browser-playwright","version":"5.0.3","exports":{".":"./index.js"}}\n');
@@ -102,4 +108,66 @@ describe('runRendered with two stories that give one unit id (round 2 finding 1,
       expect(other!.findings).toEqual([]);
     }
   }, 60_000);
+});
+
+describe('a Playwright run that fails', () => {
+  const CARD = renderedUnitId('web', 'Card', 'default', { brand: 'fx', appearance: 'light', direction: 'ltr', textSize: 'default', locale: 'en' });
+  const said = (results: Awaited<ReturnType<typeof runRendered>>, unit = CARD) => results.find((r) => r.unit === unit);
+
+  it('says the error that began its stop (review 2 of #279, ruling 1)', async () => {
+    heldOutput(startedChildren); // ends the run if this test stops half way
+    const ctx = await project("import { writeFileSync } from 'node:fs';\nwriteFileSync('started', '');\nsetTimeout(() => {}, 60_000);\n");
+    const run = runRendered(ctx);
+    await vi.waitFor(() => expect(existsSync(path.join(ctx.root, 'started')), 'the run did not start').toBe(true), { timeout: STUCK_MS });
+    startedChildren.findLast((c) => c.spawnargs.some((a) => a.endsWith('cli.mjs')))!.emit('error', new Error('test input: the child had an error'));
+    expect(said(await settled(run))).toMatchObject({ outcome: 'error', detail: expect.stringMatching(/^playwright test was stopped after an error: test input: the child had an error/) });
+  }, STUCK_TEST_MS);
+
+  // a fake Playwright that says why it stops, gives a result for CARD when `gives`, and leaves a
+  // helper on its output when there is a folder for one
+  const stops = (exit: number, folder: string | null, gives = false) => [
+    "import { createHash } from 'node:crypto';",
+    "import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';",
+    "import { pathToFileURL } from 'node:url';",
+    "const plan = JSON.parse(readFileSync(new URL('plan.json', pathToFileURL(process.argv[process.argv.indexOf('-c') + 1])), 'utf8'));", // beside the run's config
+    'const results = `${plan.root}/${plan.results}`;',
+    'mkdirSync(results, { recursive: true });',
+    `if (${gives}) for (const { id } of plan.units) if (id === ${JSON.stringify(CARD)}) writeFileSync(\`\${results}/\${createHash('sha256').update(id).digest('hex')}.json\`, JSON.stringify({ id, axe: [], motion: [] }));`,
+    "process.stderr.write('the setup failed\\n');",
+    ...(folder === null ? [] : [`(await import(${JSON.stringify(pathToFileURL(HELD_OUTPUT_CHILD).href)})).startHelper(${JSON.stringify(folder)}, true);`]),
+    `process.exitCode = ${exit};`,
+  ].join('\n');
+  const HELD = "; its output may be incomplete, and a process it started may still be running (the run's output was still open after the run had ended): look for a browser or another program that it left, and end it";
+
+  it.each([
+    [3, 'playwright test exited with 3: the setup failed'],
+    [1, 'Playwright wrote no result for this unit: the setup failed'],
+  ])('that something held the output of, when it exits with %i (review 2 of #279, ruling 2)', async (exit, why) => {
+    const held = await settled(runRendered(await project(stops(exit, heldOutput(startedChildren).folder))));
+    expect(said(held)!.detail).toContain(`${why}${HELD}`);
+    const quiet = await runRendered(await project(stops(exit, null)));
+    expect(said(quiet)!.detail).toContain(why);
+    expect(said(quiet)!.detail).not.toMatch(/incomplete|still be running/);
+  }, STUCK_TEST_MS);
+
+  it('leaves the results it gave as they are', async () => {
+    const results = await settled(runRendered(await project(stops(1, heldOutput(startedChildren).folder, true))));
+    expect(said(results)).toMatchObject({ detail: "impeccable didn't run (web:rendered:impeccable)" });
+    expect(said(results, CARD.replace('ltr,default,en', 'rtl,default,en-XA'))!.detail).toContain(HELD);
+  }, STUCK_TEST_MS);
+
+  it.skipIf(process.platform === 'win32')('that could not be stopped', async () => {
+    heldOutput(startedChildren); // ends the run
+    const ctx = await project("import { writeFileSync } from 'node:fs';\nwriteFileSync('started', '');\nsetTimeout(() => {}, 60_000);\n");
+    const run = runRendered(ctx);
+    await vi.waitFor(() => expect(existsSync(path.join(ctx.root, 'started')), 'the run did not start').toBe(true), { timeout: STUCK_MS });
+    const child = startedChildren.findLast((c) => c.spawnargs.some((a) => a.endsWith('cli.mjs')))!;
+    refuseKills(child);
+    let looks = 0;
+    const wall = vi.spyOn(Date, 'now').mockImplementation(() => looks++ * 60_000); // the grace period is over at the next look
+    onTestFinished(() => wall.mockRestore());
+    child.emit('error', new Error('test input: the child had an error'));
+    expect(said(await settled(run))!.detail).toContain('playwright test had an error (test input: the child had an error) and could not be stopped: kill EPERM; ' +
+      'its output may be incomplete, and it may still be running: look for its playwright process, and end it');
+  }, STUCK_TEST_MS);
 });

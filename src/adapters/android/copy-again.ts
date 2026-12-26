@@ -13,7 +13,7 @@ import { lstat, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { mkdirSafe } from '../../core/safe-fs.js';
 import { ADDITIONAL_OUTPUT, adbCommand, collectEmulatorResults, type EmulatorRead } from './emulator.js';
-import type { ProcessResult, Runner } from './exec.js';
+import { KEPT, type ProcessResult, type Runner } from './exec.js';
 import { ReadBudget, type ReadLimits, readRunFolder, resultFile, screenshotFile, screenshotSize, type Checked } from './render-results.js';
 
 /** Where androidx's test storage service writes on the device; the plugin above pulls the same folder. It empties it only before a run. */
@@ -174,6 +174,7 @@ export const lookLine = (runId: string): string =>
   + 'if cd "$d" && find . -type f && echo izzy-ds:empty && find . -type f -size 0c; then echo izzy-ds:held; else echo izzy-ds:unreadable; fi';
 
 function lookedAt(r: ProcessResult, said: string): OnDevice {
+  if (r.code === 0 && r.cut.includes('stdout')) return { kind: 'unknown', said: `its list of files is longer than ${KEPT}` };
   const lines = r.code === 0 ? r.stdout.trim().split(/\r?\n/) : [];
   const names = lines.map((line) => line.replace(/^\.\//, ''));
   const split = names.indexOf('izzy-ds:empty');

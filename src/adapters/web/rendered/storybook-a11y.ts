@@ -5,19 +5,19 @@
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { AdapterContext } from '../../../core/adapter.js';
-import { readTextSafe, removeFileSafe, resolveInside, sha256, toRepoPath, writeFileSafe } from '../../../core/safe-fs.js';
+import { readTextSafe, removeTreeSafe, resolveInside, sha256, toRepoPath, writeFileSafe } from '../../../core/safe-fs.js';
 import type { Finding, RenderConfig } from '../../../core/types.js';
 import { withHint } from '../../../check/hints.js';
 import { renderedUnitId } from '../../../check/units.js';
 import type { WebOptions } from '../options.js';
-import { terminateGroup } from '../../../core/process-guard.js';
 import { lineOf, lineStarts } from '../source/lines.js';
 import type { Suppression } from '../source/suppressions.js';
 import { isNode, parseScript, type Node, type ScriptComment } from '../source/templates/jsx.js';
 import { binOf, resolveFromProject } from '../tools.js';
 import type { GalleryEntry } from './gallery.js';
 import { viewportFor } from './matrix.js';
-import { ANSI, spawnRunner, tail } from './spawn-runner.js';
+import { newRun } from './run-folder.js';
+import { afterError, ANSI, leftRunning, spawnRunner, tail } from './spawn-runner.js';
 
 // ---- parsing ----
 
@@ -854,7 +854,7 @@ export async function runStorybookA11y(
   const gallery = ctx.options.rendered?.gallery;
   if (gallery === undefined || gallery.kind !== 'storybook') throw new Error('the Storybook accessibility run needs a storybook gallery');
   const { runMs, passMs } = opts.limits ?? { runMs: RUN_TIMEOUT_MS, passMs: PASS_TIMEOUT_MS };
-  const deadline = Date.now() + passMs;
+  const deadline = performance.now() + passMs; // by a clock that nobody sets
   const dir = await resolveInside(ctx.root, ctx.config.packageDir);
   const configDir = await resolveInside(dir, gallery.configDir);
   const index = storyIndex(JSON.parse(await readTextSafe(dir, `${gallery.staticDir}/index.json`)) as unknown);
@@ -899,60 +899,69 @@ export async function runStorybookA11y(
     set(results);
   };
 
-  for (const config of configs) {
-    const key = configKey(config);
-    const why = `Storybook's Vitest run (${renderedUnitId('web', 'x', 'y', config).slice('web:rendered:x/y@'.length)})`;
-    const left = deadline - Date.now();
-    if (left <= 0) {
-      failAll(config, `${why} didn't start: the Storybook pass ran out of its ${passMs / 1000} s`);
-      continue;
-    }
-    const configFile = `.izzy-ds/cache/web/vitest.${key}.config.mjs`;
-    const reportFile = `.izzy-ds/cache/web/vitest.${key}.json`;
-    await removeFileSafe(ctx.root, reportFile); // never a stale report for this run
-    await writeFileSafe(ctx.root, configFile, storybookVitestConfig({
-      root: dir, configDir, project: `izzy-ds-${key}`, config, viewport: viewportFor(config), modules,
-      ...(viteConfigPath === undefined ? {} : { viteConfig: viteConfigPath }),
-    }));
-    const limit = Math.min(runMs, left);
-    let timedOut = false;
-    let timer: NodeJS.Timeout | undefined;
-    const ran = await spawnRunner(
-      [process.execPath, vitest, 'run', '--config', path.join(ctx.root, configFile), '--reporter=json', `--outputFile=${path.join(ctx.root, reportFile)}`],
-      dir,
-      { STORYBOOK_DISABLE_TELEMETRY: '1' },
-      RUN_GRACE_MS,
-      (child) => {
-        timer = setTimeout(() => {
-          timedOut = true;
-          void terminateGroup(child, RUN_GRACE_MS);
-        }, limit);
-      },
-    ).finally(() => clearTimeout(timer));
-    try {
-      if (timedOut) {
-        throw new Error(limit < runMs ? `${why} was stopped at the Storybook pass's deadline (${passMs / 1000} s for every run)` : `${why} didn't finish in ${runMs / 1000} s`);
+  // a folder of this call's own: a process that outlived an earlier run, which answers without it, still has that run's paths
+  const folder = newRun().dir;
+  try {
+    for (const config of configs) {
+      const key = configKey(config);
+      const why = `Storybook's Vitest run (${renderedUnitId('web', 'x', 'y', config).slice('web:rendered:x/y@'.length)})`;
+      const configFile = `${folder}/vitest.${key}.config.mjs`;
+      const reportFile = `${folder}/vitest.${key}.json`;
+      const didNotStart = `${why} didn't start: the Storybook pass ran out of its ${passMs / 1000} s`;
+      if (deadline - performance.now() <= 0) { // before the write too: one that fails would lose the results there are
+        failAll(config, didNotStart);
+        continue;
       }
-      if (ran.code !== 0 && ran.code !== 1) {
-        throw new Error(`${why} exited with ${ran.code ?? 'a signal'}${tail(ran.stderr || ran.stdout, 8) === '' ? '' : `: ${tail(ran.stderr || ran.stdout, 8)}`}`);
+      await writeFileSafe(ctx.root, configFile, storybookVitestConfig({
+        root: dir, configDir, project: `izzy-ds-${key}`, config, viewport: viewportFor(config), modules,
+        ...(viteConfigPath === undefined ? {} : { viteConfig: viteConfigPath }),
+      }));
+      // and again right before the start: writing the config took time too
+      const left = deadline - performance.now();
+      if (left <= 0) {
+        failAll(config, didNotStart);
+        continue;
       }
-      let report: unknown;
+      const limit = Math.min(runMs, left);
+      const ran = await spawnRunner(
+        [process.execPath, vitest, 'run', '--config', path.join(ctx.root, configFile), '--reporter=json', `--outputFile=${path.join(ctx.root, reportFile)}`],
+        dir,
+        { STORYBOOK_DISABLE_TELEMETRY: '1' },
+        RUN_GRACE_MS,
+        limit,
+      );
+      const said = (error: string) => withHint(error, leftRunning(ran, 'vitest', 'one that a setup file or a plugin starts')); // each error of this run
       try {
-        report = JSON.parse(await readTextSafe(ctx.root, reportFile));
+        if (ran.timedOut) {
+          const pass = `the Storybook pass's deadline (${passMs / 1000} s for every run)`;
+          if (ran.notStopped !== null) throw new Error(`${why} didn't finish ${limit < runMs ? `by ${pass}` : `in ${runMs / 1000} s`} and could not be stopped: ${ran.notStopped}`);
+          throw new Error(limit < runMs ? `${why} was stopped at ${pass}` : `${why} didn't finish in ${runMs / 1000} s`);
+        }
+        if (ran.error !== null) throw new Error(`${why} ${afterError(ran)}`);
+        if (ran.code !== 0 && ran.code !== 1) {
+          throw new Error(`${why} exited with ${ran.code ?? 'a signal'}${tail(ran.stderr || ran.stdout, 8) === '' ? '' : `: ${tail(ran.stderr || ran.stdout, 8)}`}`);
+        }
+        let report: unknown;
+        try {
+          report = JSON.parse(await readTextSafe(ctx.root, reportFile));
+        } catch (err) {
+          throw new Error(`${why} wrote no readable report${tail(ran.stderr || ran.stdout, 6) === '' ? '' : `: ${tail(ran.stderr || ran.stdout, 6)}`} (${errorText(err)})`, { cause: err });
+        }
+        let result: StoryRuns;
+        try {
+          result = failedStories(report, index, dir, ran.code);
+        } catch (err) {
+          throw new Error(`${why}: ${errorText(err)}${tail(ran.stderr, 4) === '' ? '' : `: ${tail(ran.stderr, 4)}`}`, { cause: err });
+        }
+        const units = storyUnits({ stories, result, overrides, preview, config, fileOf, why });
+        set(new Map([...units].map(([id, r]) => [id, 'error' in r ? { error: said(r.error) } : r])));
       } catch (err) {
-        throw new Error(`${why} wrote no readable report${tail(ran.stderr || ran.stdout, 6) === '' ? '' : `: ${tail(ran.stderr || ran.stdout, 6)}`} (${errorText(err)})`, { cause: err });
+        if (/both map to unit|two stories map to unit/.test(errorText(err))) throw err;
+        failAll(config, said(errorText(err)));
       }
-      let result: StoryRuns;
-      try {
-        result = failedStories(report, index, dir, ran.code);
-      } catch (err) {
-        throw new Error(`${why}: ${errorText(err)}${tail(ran.stderr, 4) === '' ? '' : `: ${tail(ran.stderr, 4)}`}`, { cause: err });
-      }
-      set(storyUnits({ stories, result, overrides, preview, config, fileOf, why }));
-    } catch (err) {
-      if (/both map to unit|two stories map to unit/.test(errorText(err))) throw err;
-      failAll(config, errorText(err));
     }
+  } finally {
+    await removeTreeSafe(ctx.root, folder).catch(() => undefined); // left here, a later run sweeps it (sweepRuns)
   }
   return out;
 }

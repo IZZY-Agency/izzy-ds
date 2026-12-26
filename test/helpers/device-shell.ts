@@ -5,5 +5,5 @@ import type { ProcessResult } from '../../src/adapters/android/exec.js';
 
 export function deviceShell(line: string, sdcard: string): ProcessResult {
   const r = spawnSync('sh', ['-c', line.replaceAll('/sdcard', sdcard)], { encoding: 'utf8', timeout: 4_000 });
-  return { code: r.status, stdout: r.stdout, stderr: r.stderr, timedOut: false };
+  return { code: r.status, stdout: r.stdout, stderr: r.stderr, timedOut: false, cut: [] };
 }
