@@ -116,9 +116,11 @@ export function contentAt(chrome: string | null = null): PageContent {
     else if (v !== 'hidden') out.cut.push({ key, element: pathOf(culprit(el, v)), by: Math.round(v.by), text });
   };
   const visit = (el: Element): void => {
-    if (el.matches(SKIPPED) || (chrome !== null && el.matches(chrome)) || !el.checkVisibility({ opacityProperty: true })) return;
-    if (el.shadowRoot !== null) out.unread += 1;
+    if (el.matches(SKIPPED) || (chrome !== null && el.matches(chrome))) return;
     const style = getComputedStyle(el);
+    // an element with `display: contents` has no box, so checkVisibility calls it hidden; what it holds is drawn
+    if (style.display !== 'contents' && !el.checkVisibility({ opacityProperty: true })) return;
+    if (el.shadowRoot !== null) out.unread += 1;
     const visible = style.visibility === 'visible';
     if (visible && el.matches(CONTROL) && clean(el.textContent) === '') {
       const b = el.getBoundingClientRect();

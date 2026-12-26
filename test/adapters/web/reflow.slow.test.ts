@@ -106,6 +106,10 @@ describe('the reflow check on the example', () => {
     expect(faults).toEqual([{ element: `${CARD} > ${tag}:nth-of-type(1)`, by: expect.any(Number), why: 'cut', text: expect.any(String) }]);
   });
 
+  it('fails a text whose element has no box of its own (display: contents)', async () => {
+    expect((await reflowAt('Card', 'contents-wrapper')).reflow).toEqual([{ element: `${CARD} > h2:nth-of-type(1)`, by: near(100), why: 'cut', text: 'Corporate AI Training' }]);
+  });
+
   it('counts a loss above or below only inside a box that hides it: the 256 px of the page alone fail nothing', async () => {
     expect((await reflowAt('Card', 'fixed-panel')).reflow).toEqual([{ element: `${CARD} > a:nth-of-type(1)`, by: near(13), why: 'cut', text: 'VIEW DETAILS' }]);
     const o = await reflowAt('Card', 'fixed-notice');
