@@ -309,11 +309,17 @@ jobs:
 
   # The Gradle test kit's own tests (native/android/kit): Gradle builds of small fixture apps with the kit of this checkout.
   # They read nothing of the payload that android-native builds, so they need no Node and wait for no job; beside
-  # android-native's other tests they were two thirds of its time (issue #193). timeout-minutes: ceil(1.5 x the slowest of
-  # three green runs with no cache, 2026-12-24: 23m40s, 24m02s, 24m43s).
+  # android-native's other tests they were two thirds of its time (issue #193).
+  #
+  # The three Android jobs' limits (issue #261) are there to end a hang, not to judge a runner's speed: 1.5 x the slowest of
+  # three runs cut three sound commits on 2026-12-26, whose runner took up to 3.97 x a step's median time. So each limit is
+  # 4 x the median of the job's green runs on main, 2026-12-24 to 26: a runner three times slower than usual still ends.
+  # What that costs: a job that hangs says so only after that long (107, 58 or 86 minutes, where it was 38, 26 or 38), and
+  # holds its runner until then. A command with a limit of its own is ended by that one first (test/repo/android-ci.test.ts).
+  # timeout-minutes: ceil(4 x the median of 31 green runs, 26m31s; the slowest took 37m20s).
   android-kit:
     runs-on: ubuntu-24.04
-    timeout-minutes: 38
+    timeout-minutes: 107
     env:
       # Gradle's own retry of a failed download (a timeout, 408, 429, 5xx), never of a test: 6 tries over 62 seconds instead of
       # 3 over 3. Both properties are internal to Gradle, read in the source of 9.7.1 (ErrorHandlingModuleComponentRepository);
@@ -409,11 +415,11 @@ jobs:
   # native-android and pack), and the tests after it run on what was unpacked. The kit's own tests are
   # android-kit's. The two slow suites with real Gradle builds run here, because nothing in them needs the emulator that
   # android-example has. No emulator here: a test that needs one gates itself on another variable than
-  # IZZY_DS_ANDROID_INTEGRATION. timeout-minutes: ceil(1.5 x the slowest of three green runs with no cache, 2026-12-24:
-  # 12m31s, 16m32s, 16m45s).
+  # IZZY_DS_ANDROID_INTEGRATION. timeout-minutes: ceil(4 x the median of 31 green runs, 14m17s; the slowest took
+  # 21m15s), by the rule above android-kit.
   android-native:
     runs-on: ubuntu-24.04
-    timeout-minutes: 26
+    timeout-minutes: 58
     env:
       # Gradle's own retry of a failed download, as in android-kit
       GRADLE_OPTS: -Dorg.gradle.internal.repository.max.tentatives=6 -Dorg.gradle.internal.repository.initial.backoff=2000
@@ -513,11 +519,11 @@ jobs:
   # with izzy-ds built from this checkout, and always at the nightly tier: the screenshots of all 14 configurations on the
   # JVM, the accessibility checks on the emulator. The job also runs what no other job does: the example's own tests
   # and the emulator's contract test. When the check fails, its
-  # pictures are uploaded; the example's reference pictures are recorded from them. timeout-minutes: ceil(1.5 x the
-  # slowest of three green runs, 2026-12-24: 18m36s, 20m08s, 24m44s).
+  # pictures are uploaded; the example's reference pictures are recorded from them. timeout-minutes: ceil(4 x the
+  # median of 30 green runs, 21m16s; the slowest took 27m43s), by the rule above android-kit.
   android-example:
     runs-on: ubuntu-24.04
-    timeout-minutes: 38
+    timeout-minutes: 86
     env:
       # Gradle's own retry of a failed download, as in android-kit
       GRADLE_OPTS: -Dorg.gradle.internal.repository.max.tentatives=6 -Dorg.gradle.internal.repository.initial.backoff=2000

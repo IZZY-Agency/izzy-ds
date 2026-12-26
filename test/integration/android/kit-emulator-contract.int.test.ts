@@ -23,7 +23,7 @@ import { tempDir } from '../../helpers/temp.js';
 
 const REPO = path.join(import.meta.dirname, '../../..');
 const EXAMPLE = path.join(REPO, 'examples/izzy');
-const GRADLE_MS = 14 * 60_000;
+const GRADLE_MS = 29 * 60_000; // 4 x its usual time (434 s, the median of 15 green runs), as the job's own limit in ci.yml (issue #261)
 const APP = 'agency.izzy.ds.example'; // the instrumentation runs in the app's process
 const MATRIX = JSON.parse(readFileSync(path.join(EXAMPLE, 'tokens-dist/android/izzy-ds-render-matrix.json'), 'utf8')) as {
   configs: { key: string; tiers: string[]; config: { locale: string } }[];
