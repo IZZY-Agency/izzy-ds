@@ -54,6 +54,10 @@ beforeAll(async () => {
   const broken = "document.body.replaceChildren(); throw new Error('test input: the renderer failed');";
   variant('Card', 'default', 'broken', '</body>', `<script>${broken}</script></body>`);
   variant('Card', 'ellipsis', 'broken-wide', '</body>', `<script>if (innerWidth > 640) { ${broken} }</script></body>`);
+  // markup that differs by width: a list with one item more at a narrow width, a title in another element there
+  const narrowOnly = (js: string) => `<script>if (innerWidth < 640) { ${js} }</script></body>`;
+  variant('Navigation', 'no-wrap-links', 'extra-item', '</body>', narrowOnly("const ul = document.querySelector('.links'); ul.prepend(ul.firstElementChild.cloneNode(true));"));
+  variant('Card', 'ellipsis', 'other-title', '</body>', narrowOnly("const h = document.querySelector('.title'); const p = document.createElement('h4'); for (const a of h.attributes) p.setAttribute(a.name, a.value); p.append(...h.childNodes); h.replaceWith(p);"));
   server = await serveStatic(site);
   browser = await chromium.launch();
 });
@@ -110,6 +114,20 @@ describe('the reflow check on the example', () => {
     expect((await reflowAt('Card', 'contents-wrapper')).reflow).toEqual([{ element: `${CARD} > h2:nth-of-type(1)`, by: near(100), why: 'cut', text: 'Corporate AI Training' }]);
   });
 
+  it('finds the same link at both widths when the list gains an item before it', async () => {
+    for (const [state, first] of [['no-wrap-links', 2], ['extra-item', 3]] as const) {
+      const faults = (await reflowAt('Navigation', state)).reflow!;
+      expect(faults.map((f) => [f.element.slice(-'li:nth-of-type(n)'.length), f.why, f.text])).toEqual(
+        ['CASE STUDIES', 'PRODUCTS', 'BLOG', 'ABOUT'].map((text, i) => [`li:nth-of-type(${first + i})`, 'cut', text]));
+    }
+  });
+
+  it('fails a text that is cut off at 320 px and has nothing to compare it with at 1280 px, in words of its own', async () => {
+    expect((await reflowAt('Card', 'other-title')).reflow).toEqual([{ element: `${CARD} > h4:nth-of-type(1)`, by: near(44), why: 'unmatched', text: 'Corporate AI Training' }]);
+    // a closed drawer that only the narrow page has, past its edge and not hidden (`visibility: hidden` passes, below)
+    expect((await reflowAt('Navigation', 'narrow-drawer')).reflow).toEqual([{ element: `${HEADER} > nav:nth-of-type(1) > ul:nth-of-type(1)`, by: near(18), why: 'unmatched', text: 'CAPABILITIES' }]);
+  });
+
   it('counts a loss above or below only inside a box that hides it: the 256 px of the page alone fail nothing', async () => {
     expect((await reflowAt('Card', 'fixed-panel')).reflow).toEqual([{ element: `${CARD} > a:nth-of-type(1)`, by: near(13), why: 'cut', text: 'VIEW DETAILS' }]);
     const o = await reflowAt('Card', 'fixed-notice');
@@ -123,7 +141,7 @@ describe('the reflow check on the example', () => {
   it.each([
     ['Navigation', 'scroll-region'], ['Card', 'decoration'], // nothing is lost
     ['Navigation', 'off-screen-link'], ['Navigation', 'closed-drawer'], ['Navigation', 'carousel'], // hidden at every width
-    ['Navigation', 'narrow-drawer'], ['Navigation', 'narrow-label'], // not shown at 1280 px; hidden visually on purpose
+    ['Navigation', 'narrow-label'], // hidden visually on purpose
     ['Navigation', 'narrow-invisible'], ['Navigation', 'inert'], ['Navigation', 'aria-hidden'], // taken out of the page
     ['Card', 'closed-overlay'], // transparent
     ['Navigation', 'placed-outside'], // the box that hides its overflow doesn't contain them
@@ -160,6 +178,14 @@ describe('contentAt', () => {
     expect(c.scrolls).toEqual({ by: 80, elements: [{ element: 'body > section:nth-of-type(1)', by: 80 }] });
   });
 
+  it('tells what an item is by its id or test id, its element or role, and its text or accessible name', async () => {
+    const c = await at('<style>input{border:0}</style><p id="a">Test  input</p><p data-testid="b"><b>x</b> y</p><input type="search" aria-label="Find"><label>Mail <input></label><button><img alt="Close"></button><a href="#" role="button" title="More" style="display:block;height:9px"></a>');
+    expect(c.whole.map((i) => [i.id, i.kind, i.name])).toEqual([
+      ['a', 'p', 'Test input'], ['', 'b', 'x'], ['b', 'p', 'y'], ['', 'input:search', 'Find'], ['', 'label', 'Mail'], ['', 'input:text', 'Mail'],
+      ['', 'button', 'Close'], ['', 'button', 'More'],
+    ]);
+  });
+
   it("leaves out a gallery's own markup", async () => {
     expect((await at(`<div class="sb-wrapper">${CUT}</div>`)).cut).toHaveLength(1);
     expect((await at(`<div class="sb-wrapper">${CUT}</div>`, '.sb-wrapper')).cut).toEqual([]);
@@ -167,7 +193,7 @@ describe('contentAt', () => {
 
   it("does not take a line's box for its letters: a tight line in a box that hides its overflow is whole", async () => {
     const c = await at('<p style="margin:0;font-size:40px;line-height:1;height:1em;overflow:hidden">Test input</p>');
-    expect([c.cut, c.whole]).toEqual([[], ['body > p:nth-of-type(1)#0']]);
+    expect([c.cut, c.whole]).toEqual([[], [{ id: '', kind: 'p', name: 'Test input', place: 'body > p:nth-of-type(1)#0' }]]);
   });
 
   it('counts the elements whose shadow root it does not look into', async () => {

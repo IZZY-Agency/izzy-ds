@@ -3,7 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Config } from '../../../src/core/config.js';
 import { renderedUnitId } from '../../../src/check/units.js';
-import type { PageContent } from '../../../src/adapters/web/rendered/cut-content.js';
+import type { ContentItem, PageContent } from '../../../src/adapters/web/rendered/cut-content.js';
 import { defaultLooks } from '../../../src/adapters/web/rendered/matrix.js';
 import type { RenderUnit } from '../../../src/adapters/web/rendered/plan-file.js';
 import { reflowFaults } from '../../../src/adapters/web/rendered/reflow.js';
@@ -26,7 +26,8 @@ describe('defaultLooks', () => {
 });
 
 const content = (c: Partial<PageContent>): PageContent => ({ scrolls: null, cut: [], whole: [], unread: 0, ...c });
-const cut = (key: string, element: string, by: number, text = key) => ({ key, element, by, text });
+const item = (name: string, more: Partial<ContentItem> = {}): ContentItem => ({ id: '', kind: 'a', name, place: name, ...more });
+const cut = (name: string, element: string, by: number, more: Partial<ContentItem> = {}) => ({ ...item(name, more), element, by });
 
 describe('reflowFaults', () => {
   it('takes every element that makes the page scroll, or the page itself when no element shows it', () => {
@@ -38,13 +39,37 @@ describe('reflowFaults', () => {
 
   it('takes what is cut at the narrow width only where the wide one shows it whole, once per element with the largest loss', () => {
     const narrow = content({ cut: [cut('k1', 'nav', 5), cut('k2', 'nav', 20), cut('k3', 'nav', 90), cut('k4', 'aside', 40)] });
-    const wide = content({ whole: ['k1', 'k2'], cut: [cut('k3', 'nav', 90)] }); // k4 isn't on the wide page at all
-    expect(reflowFaults(narrow, wide)).toEqual([{ element: 'nav', by: 20, why: 'cut', text: 'k2' }]);
+    const wide = content({ whole: [item('k1'), item('k2'), item('k4')], cut: [cut('k3', 'nav', 90)] });
+    expect(reflowFaults(narrow, wide)).toEqual([{ element: 'nav', by: 20, why: 'cut', text: 'k2' }, { element: 'aside', by: 40, why: 'cut', text: 'k4' }]);
   });
 
   it('names an element once when it both makes the page scroll and is cut', () => {
     const narrow = content({ scrolls: { by: 9, elements: [{ element: 'x', by: 9 }] }, cut: [cut('k', 'x', 20)] });
-    expect(reflowFaults(narrow, content({ whole: ['k'] }))).toEqual([{ element: 'x', by: 9, why: 'scrolls' }]);
+    expect(reflowFaults(narrow, content({ whole: [item('k')] }))).toEqual([{ element: 'x', by: 9, why: 'scrolls' }]);
+  });
+
+  describe('the same item at both widths', () => {
+    const why = (c: Partial<ContentItem>, wide: Partial<PageContent>) => reflowFaults(content({ cut: [cut('More', 'x', 9, { place: 'li 2', ...c })] }), content(wide)).map((f) => f.why);
+    it('is the one with its text and element, wherever it is', () => {
+      expect(why({}, { whole: [item('More', { place: 'li 1' })] })).toEqual(['cut']);
+      expect(why({}, { cut: [cut('More', 'x', 9, { place: 'li 1' })] })).toEqual([]);
+    });
+    it('is the one with its id when texts are alike, or when its text differs', () => {
+      const [a, b] = [item('More', { id: 'a', place: 'li 1' }), cut('More', 'x', 9, { id: 'b', place: 'li 2' })];
+      expect(why({ id: 'a' }, { whole: [a], cut: [b] })).toEqual(['cut']);
+      expect(why({ id: 'b', place: 'li 1' }, { whole: [a], cut: [b] })).toEqual([]);
+      expect(why({ id: 'a', name: 'Menu' }, { whole: [a], cut: [b] })).toEqual(['cut']);
+    });
+    it('is, among equals that differ, the one in its place; without one the item has nothing to compare it with', () => {
+      const wide = { whole: [item('More', { place: 'li 1' })], cut: [cut('More', 'x', 9, { place: 'li 2' })] };
+      expect(why({}, wide)).toEqual([]); // a closed menu that holds a link the page also shows
+      expect(why({ place: 'li 1' }, wide)).toEqual(['cut']);
+      expect(why({ place: 'li 3' }, wide)).toEqual(['unmatched']);
+    });
+    it('is never another element or an item of the same place with another text', () => {
+      expect(why({}, { whole: [item('More', { kind: 'button' }), item('Less', { place: 'li 2' })] })).toEqual(['unmatched']);
+      expect(why({}, {})).toEqual(['unmatched']);
+    });
   });
 
   it('refuses to judge a cut without the wide measurement', () => {
@@ -61,14 +86,16 @@ describe('the reflow unit', () => {
 
   it('passes, fails with web/reflow findings, or is an error; it has no screenshot unit', () => {
     expect(results({ reflow: [] })).toEqual([{ unit: unit.id, scope: 'web', stage: 'rendered', outcome: 'pass', findings: [] }]);
-    const failed = results({ reflow: [{ element: 'nav', by: 203, why: 'scrolls' }, { element: 'p', by: 24, why: 'cut', text: 'Real text' }] });
+    const failed = results({ reflow: [{ element: 'nav', by: 203, why: 'scrolls' }, { element: 'p', by: 24, why: 'cut', text: 'Real text' }, { element: 'a', by: 5, why: 'unmatched' }] });
     expect(failed).toHaveLength(1);
     expect(failed[0]).toMatchObject({ unit: unit.id, outcome: 'fail' });
-    expect(failed[0]!.findings.map((f) => [f.rule, f.render?.element, f.render?.check])).toEqual([['web/reflow', 'nav', 'reflow'], ['web/reflow', 'p', 'reflow']]);
+    expect(failed[0]!.findings.map((f) => [f.rule, f.render?.element, f.render?.check])).toEqual([['web/reflow', 'nav', 'reflow'], ['web/reflow', 'p', 'reflow'], ['web/reflow', 'a', 'reflow']]);
     expect(failed[0]!.findings[0]!.message).toBe(
       'at 320 CSS px wide the page scrolls sideways: this element ends 203 px past its edge (WCAG 1.4.10); let it wrap or shrink, or put content that needs two dimensions (a table, a map, code) in a region that scrolls by itself');
     expect(failed[0]!.findings[1]!.message).toBe(
       '"Real text" is whole at 1280 CSS px wide and cut off by 24 px at 320 (WCAG 1.4.10); let it wrap or shrink, or, where the page shows it another way, add a rendered exception with that reason to the spec');
+    expect(failed[0]!.findings[2]!.message).toBe(
+      'a control is cut off by 5 px at 320 CSS px wide, and nothing at 1280 px is clearly the same to compare it with (WCAG 1.4.10); let it wrap or shrink, or, where the page shows it another way or hides it on purpose, add a rendered exception with that reason to the spec');
     expect(results({ error: 'HTTP 500' })).toMatchObject([{ unit: unit.id, outcome: 'error', detail: 'HTTP 500' }]);
     expect(results({})).toMatchObject([{ unit: unit.id, outcome: 'error', detail: 'the reflow check recorded no result' }]);
   });

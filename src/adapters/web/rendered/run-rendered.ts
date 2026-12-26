@@ -242,15 +242,18 @@ const hardCodedFinding = (u: RenderUnit, t: TextItem): Finding => ({
   snippet: t.text, render: renderOf(u, t.where),
 });
 
-const reflowFinding = (u: RenderUnit, f: ReflowFault): Finding => ({
-  rule: REFLOW_RULE, scope: 'web', stage: 'rendered',
-  message: f.why === 'scrolls'
-    ? withHint(`at 320 CSS px wide the page scrolls sideways: this element ends ${f.by} px past its edge (WCAG 1.4.10)`,
-      'let it wrap or shrink, or put content that needs two dimensions (a table, a map, code) in a region that scrolls by itself')
-    : withHint(`${f.text ? JSON.stringify(f.text) : 'a control'} is whole at 1280 CSS px wide and cut off by ${f.by} px at 320 (WCAG 1.4.10)`,
+const reflowFinding = (u: RenderUnit, f: ReflowFault): Finding => {
+  const what = f.text ? JSON.stringify(f.text) : 'a control';
+  const message = {
+    scrolls: () => withHint(`at 320 CSS px wide the page scrolls sideways: this element ends ${f.by} px past its edge (WCAG 1.4.10)`,
+      'let it wrap or shrink, or put content that needs two dimensions (a table, a map, code) in a region that scrolls by itself'),
+    cut: () => withHint(`${what} is whole at 1280 CSS px wide and cut off by ${f.by} px at 320 (WCAG 1.4.10)`,
       'let it wrap or shrink, or, where the page shows it another way, add a rendered exception with that reason to the spec'),
-  ...(f.text ? { snippet: f.text } : {}), render: renderOf(u, f.element, 'reflow'),
-});
+    unmatched: () => withHint(`${what} is cut off by ${f.by} px at 320 CSS px wide, and nothing at 1280 px is clearly the same to compare it with (WCAG 1.4.10)`,
+      'let it wrap or shrink, or, where the page shows it another way or hides it on purpose, add a rendered exception with that reason to the spec'),
+  }[f.why]();
+  return { rule: REFLOW_RULE, scope: 'web', stage: 'rendered', message, ...(f.text ? { snippet: f.text } : {}), render: renderOf(u, f.element, 'reflow') };
+};
 
 export type Impeccable = { findings: Finding[] } | { error: string };
 

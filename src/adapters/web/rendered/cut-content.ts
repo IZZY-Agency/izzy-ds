@@ -3,18 +3,23 @@
 // contentAt uses nothing from outside its own body: no import, no helper of this module. It only measures; what fails is
 // reflowFaults' decision (reflow.ts).
 
+/** One text or control: what tells it apart at another width, where the page may order or render it differently. */
+export interface ContentItem {
+  id: string; // the element's id or test id ('' when it has none)
+  kind: string; // a text's element; a control's role, or its element and input type
+  name: string; // the text, or the control's accessible name ('' when it has none); its first 200 characters
+  place: string; // its path in the page
+}
 /** One text or control that is cut off, and the element to name for it. */
-export interface CutItem {
-  key: string; // the text's or control's place in the page, the same at every width
+export interface CutItem extends ContentItem {
   element: string; // the outermost element that runs past the edge which cuts it (a tag + :nth-of-type path)
   by: number; // CSS px, rounded
-  text: string; // the text, or a control's accessible text ('' when it has none)
 }
 export interface PageContent {
   /** The page can be scrolled sideways: by how much, and each outermost element past its right edge. */
   scrolls: { by: number; elements: { element: string; by: number }[] } | null;
   cut: CutItem[];
-  whole: string[]; // the keys of what is entirely in view, or can be scrolled into it
+  whole: ContentItem[]; // what is entirely in view, or can be scrolled into it
   unread: number; // elements with an open shadow root, whose content isn't looked at
 }
 
@@ -42,6 +47,18 @@ export function contentAt(chrome: string | null = null): PageContent {
   const htmlStyle = getComputedStyle(html);
   const fromBody = htmlStyle.overflowX === 'visible' && htmlStyle.overflowY === 'visible';
   const pageStyle = fromBody ? getComputedStyle(document.body) : htmlStyle;
+  const idOf = (el: Element) => el.id || ['data-testid', 'data-test-id', 'data-test'].map((a) => el.getAttribute(a)).find((v) => v) || '';
+  const kindOf = (el: Element) => clean(el.getAttribute('role')) || (el instanceof HTMLInputElement ? `input:${el.type}` : el.localName);
+  // the accessible name of a control without text of its own, from the usual places
+  const nameOf = (el: Element): string => {
+    const labels = 'labels' in el ? Array.from((el as HTMLInputElement).labels ?? []) : [];
+    const from = [
+      ...clean(el.getAttribute('aria-labelledby')).split(' ').map((id) => document.getElementById(id)?.textContent), el.getAttribute('aria-label'),
+      ...labels.map((l) => l.textContent), ...Array.from(el.querySelectorAll('img[alt], [aria-label]')).map((i) => i.getAttribute('alt') ?? i.getAttribute('aria-label')),
+      el.getAttribute('placeholder'), el.getAttribute('title'),
+    ];
+    return from.map(clean).find((s) => s !== '') ?? '';
+  };
   const pathOf = (el: Element): string => {
     const parts: string[] = [];
     for (let cur: Element | null = el; cur !== null && cur !== document.body; cur = cur.parentElement) {
@@ -110,10 +127,11 @@ export function contentAt(chrome: string | null = null): PageContent {
   };
 
   const out: PageContent = { scrolls: null, cut: [], whole: [], unread: 0 };
-  const add = (key: string, el: Element, box: Box, tall: number, text: string) => {
+  const add = (el: Element, box: Box, tall: number, what: Omit<ContentItem, 'id'>) => {
     const v = judge(el, box, tall);
-    if (v === 'whole') out.whole.push(key);
-    else if (v !== 'hidden') out.cut.push({ key, element: pathOf(culprit(el, v)), by: Math.round(v.by), text });
+    const item = { id: idOf(el), ...what, name: what.name.slice(0, 200) };
+    if (v === 'whole') out.whole.push(item);
+    else if (v !== 'hidden') out.cut.push({ ...item, element: pathOf(culprit(el, v)), by: Math.round(v.by) });
   };
   const visit = (el: Element): void => {
     if (el.matches(SKIPPED) || (chrome !== null && el.matches(chrome))) return;
@@ -124,7 +142,7 @@ export function contentAt(chrome: string | null = null): PageContent {
     const visible = style.visibility === 'visible';
     if (visible && el.matches(CONTROL) && clean(el.textContent) === '') {
       const b = el.getBoundingClientRect();
-      if (b.width > 0 && b.height > 0) add(pathOf(el), el, b, 1, clean(el.getAttribute('aria-label') ?? el.getAttribute('placeholder') ?? el.getAttribute('title')));
+      if (b.width > 0 && b.height > 0) add(el, b, 1, { kind: kindOf(el), name: nameOf(el), place: pathOf(el) });
     }
     Array.from(el.childNodes).forEach((child, i) => {
       if (child.nodeType === Node.ELEMENT_NODE) visit(child as Element);
@@ -137,7 +155,7 @@ export function contentAt(chrome: string | null = null): PageContent {
           left: Math.min(...lines.map((r) => r.left)), top: Math.min(...lines.map((r) => r.top)),
           right: Math.max(...lines.map((r) => r.right)), bottom: Math.max(...lines.map((r) => r.bottom)),
         };
-        add(`${pathOf(el)}#${i}`, el, box, parseFloat(style.fontSize) / 4, clean(child.textContent).slice(0, 80));
+        add(el, box, parseFloat(style.fontSize) / 4, { kind: el.localName, name: clean(child.textContent), place: `${pathOf(el)}#${i}` });
       }
     });
   };
