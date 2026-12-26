@@ -5,6 +5,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFile
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import { PLAN_ENV } from '../../../src/adapters/web/rendered/plan-file.js';
 import { runRendered } from '../../../src/adapters/web/rendered/run-rendered.js';
 import { webOptionsSchema } from '../../../src/adapters/web/options.js';
 import { webDistDir } from '../../../src/adapters/web/tokens/output.js';
@@ -128,7 +129,7 @@ describe('a Playwright run that fails', () => {
   const stops = (exit: number, folder: string | null, gives = false) => [
     "import { createHash } from 'node:crypto';",
     "import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';",
-    'const plan = JSON.parse(readFileSync(process.env.IZZY_DS_WEB_PLAN, "utf8"));',
+    `const plan = JSON.parse(readFileSync(process.env[${JSON.stringify(PLAN_ENV)}], 'utf8'));`,
     'const results = `${plan.root}/${plan.results}`;',
     'mkdirSync(results, { recursive: true });',
     `if (${gives}) for (const { id } of plan.units) if (id === ${JSON.stringify(CARD)}) writeFileSync(\`\${results}/\${createHash('sha256').update(id).digest('hex')}.json\`, JSON.stringify({ id, axe: [], motion: [] }));`,
