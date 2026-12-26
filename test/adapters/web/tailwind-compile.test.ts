@@ -4,7 +4,7 @@
 // absent. Every expectation holds with and without the W1 fixes stream's wider theme reset (H1(a)).
 import { cpSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { AdapterContext } from '../../../src/core/adapter.js';
 import { loadConfig } from '../../../src/core/config.js';
 import { packageRoot } from '../../../src/core/package-root.js';
@@ -24,6 +24,7 @@ import { tailwindUnits } from '../../../src/adapters/web/source/tailwind-judge.j
 import { selectedClasses } from '../../../src/adapters/web/source/css-ident.js';
 import { tempDir } from '../../helpers/temp.js';
 import { leastOf, logCost } from '../../helpers/cpu.js';
+import { git, isolateGit } from '../../support/git.js';
 
 const fixture = realpathSync(path.join(import.meta.dirname, '../../fixtures/web-tailwind'));
 const ALL: CheckScope = { all: true };
@@ -44,14 +45,20 @@ async function ctxOf(root: string, scope: CheckScope = ALL): Promise<AdapterCont
 }
 const tailwind = async (root: string, scope: CheckScope = ALL) => tailwindUnits(await ctxOf(root, scope));
 
+beforeAll(() => isolateGit());
+afterAll(() => vi.unstubAllEnvs());
+
 const temps: string[] = [];
-/** A copy of the fixture in a temporary directory, changed by `edit`, with the kit's node_modules linked unless `link` is false. */
+/**
+ * A copy of the fixture in a temporary directory, a git repository of its own (a build asks git about it), changed by
+ * `edit`, with the kit's node_modules linked unless `link` is false.
+ */
 function copyOf(edit: (root: string) => void, link = true): string {
   const dir = realpathSync(tempDir('izzy-tailwind-'));
   temps.push(dir);
   const root = path.join(dir, 'project');
   cpSync(fixture, root, { recursive: true });
-  mkdirSync(path.join(root, '.git'));
+  git(root, 'init', '-q');
   if (link) symlinkSync(path.join(packageRoot(), 'node_modules'), path.join(root, 'node_modules'), 'dir');
   edit(root);
   return root;
