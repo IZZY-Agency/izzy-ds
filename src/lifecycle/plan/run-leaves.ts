@@ -119,7 +119,7 @@ export const unknownRunLine = (index: number, reached: RunReached, why?: 'no pla
 
 /**
  * What a rolled-back apply says of step `index`'s command, as one sentence, or null when nothing it is known to leave is on
- * disk. `restores` says whether the rollback answers for a path itself (it restored or listed it); `lockfile` whether it
+ * disk (a build that doesn't say what it writes always gets one). `restores` says whether the rollback answers for a path itself (it restored or listed it); `lockfile` whether it
  * put the lockfile back, or kept and listed the team's changed one; `install` says how the reader runs the install again.
  */
 export async function runLeftLine(
@@ -139,7 +139,7 @@ export async function runLeftLine(
   const inPart = looked.filter((p) => p.is === 'part').map((p) => `${path.posix.dirname(p.rel)}/`);
   const states = await Promise.all(leaves.hooks.filter(own).map(async (rel) => ({ rel, is: await hooksIn(root, rel) })));
   const [hooks, unchecked] = (['registered', 'unknown'] as const).map((is) => states.filter((s) => s.is === is).map((s) => s.rel)) as [string[], string[]];
-  if (paths.length === 0 && hooks.length === 0 && unchecked.length === 0) return null;
+  if (paths.length === 0 && hooks.length === 0 && unchecked.length === 0 && leaves.more !== true) return null;
   const wrote = `${did} ${leaves.shown}, and the rollback doesn't undo what it ${reached === 'ran' ? 'wrote' : 'may have written'}`;
   if (leaves.form === 'impeccable') {
     // the places hold the team's own files too (an agent named impeccable-reviewer.md), so nothing here says to delete one
@@ -156,7 +156,8 @@ export async function runLeftLine(
     ];
     return withHint(said, undo.length === 0 ? '' : `impeccable has no uninstall command: if you don't want it here, ${undo.join(', and ')}`);
   }
-  const said = `${wrote} in ${paths.join(', ')}${leaves.more === true ? ', and the build may have written its other outputs too' : ''}`;
+  const more = leaves.more !== true ? '' : paths.length === 0 ? ': the build may have written its outputs' : ', and the build may have written its other outputs too';
+  const said = `${wrote}${paths.length === 0 ? '' : ` in ${paths.join(', ')}`}${more}`;
   if (leaves.form === 'install') {
     const made = paths.join(' and ');
     // an install now could rewrite the lockfile the rollback just kept for them
