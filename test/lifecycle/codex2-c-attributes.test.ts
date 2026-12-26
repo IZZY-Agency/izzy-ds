@@ -11,7 +11,8 @@ import { runBuild } from '../../src/build/run-build.js';
 import { syncCommand } from '../../src/cli/commands/sync.js';
 import { CONFIG_PATH, loadConfig } from '../../src/core/config.js';
 import { sha256 } from '../../src/core/safe-fs.js';
-import { ARTIFACT_PATH, pathspecBatches } from '../../src/lifecycle/home/artifact.js';
+import { ARTIFACT_PATH, pathspecBatches, renormalizeCommands } from '../../src/lifecycle/home/artifact.js';
+import { printedWord } from '../../src/lifecycle/shell.js';
 import { loadTokenSource } from '../../src/tokens/resolve.js';
 import { tempDir } from '../helpers/temp.js';
 import { copyFixture } from '../helpers/tokens-fixture.js';
@@ -104,7 +105,7 @@ describe('a home file git converts on commit (R4-8)', { timeout: 300_000 }, () =
 // artifact lists the working tree's bytes, and every consumer refused the release. The build refuses first.
 describe("a home file git's index holds with other bytes (issue #262)", { timeout: 300_000 }, () => {
   const refusal = (files: string, flags = '') =>
-    `${files}: git's index holds other bytes than the working tree and git sees no change, so git add and git commit keep the old bytes and every consumer would refuse the release; run git add --renormalize ${flags}-- ${files.replaceAll(', ', ' ')}, then build`;
+    `${files}: git's index holds other bytes than the working tree and git sees no change, so git add and git commit keep the old bytes and every consumer would refuse the release; run git --literal-pathspecs add --renormalize ${flags}-- ${files.replaceAll(', ', ' ')}, then build`;
 
   // a home whose `rels` were committed through a clean filter (upper case) that .gitattributes no longer names
   async function unfilteredHome(...rels: string[]): Promise<string> {
@@ -131,7 +132,7 @@ describe("a home file git's index holds with other bytes (issue #262)", { timeou
     const home = await identHome();
     settle(home, 'PRODUCT.md');
     expect(await refused(home)).toBe(
-      'PRODUCT.md has the git attribute ident, so git commits other bytes than the working tree holds and every consumer would refuse the release; give it "-ident" in .gitattributes (or remove the line that sets it), run git add --renormalize -- PRODUCT.md, then build',
+      'PRODUCT.md has the git attribute ident, so git commits other bytes than the working tree holds and every consumer would refuse the release; give it "-ident" in .gitattributes (or remove the line that sets it), run git --literal-pathspecs add --renormalize -- PRODUCT.md, then build',
     );
     write(home, '.gitattributes', '*.md ident\nPRODUCT.md -ident\n');
     git(home, 'checkout', '--', 'PRODUCT.md'); // what the refusal said before: git takes the file for unchanged here too
@@ -281,6 +282,41 @@ describe("a home file git's index holds with other bytes (issue #262)", { timeou
     expect(await refused(home)).toBe(refusal('PRODUCT.md'));
     expect(fs.existsSync(ran)).toBe(false);
     expect(fs.readFileSync(path.join(home, '.git/index')).equals(index)).toBe(true);
+  });
+
+  // the commands a refusal prints, as the shell runs them
+  const printed = (message: string): string[] => [...message.matchAll(/(?:run|then) (git --literal-pathspecs add .+?)(?=, then )/g)].map((m) => m[1]!);
+
+  // Review of #268, finding 8
+  it.skipIf(process.platform === 'win32')('the printed command adds the file it names and no other its name would match as a pattern', async () => {
+    const home = await copyFixture('basic');
+    git(home, 'init', '-q', '-b', 'main');
+    write(home, 'specs/[a].md', '# Bracketed (test input)\n');
+    write(home, 'specs/a.md', '# Plain (test input)\n');
+    git(home, 'config', 'filter.upper.clean', 'tr a-z A-Z');
+    write(home, '.gitattributes', 'specs/\\[a\\].md filter=upper\n');
+    git(home, 'add', '-A');
+    git(home, 'commit', '-q', '-m', 'source (test input)');
+    settle(home, 'specs/[a].md');
+    write(home, '.gitattributes', '# no attribute (test input)\n');
+    write(home, 'specs/a.md', '# Plain, edited and not to be staged (test input)\n');
+    const message = await refused(home);
+    expect(message).toMatch(/^specs\/\[a\]\.md: git's index holds/);
+    const commands = printed(message);
+    expect(commands).toHaveLength(1);
+    execFileSync('/bin/sh', ['-c', commands[0]!], { cwd: home });
+    expect(git(home, 'diff', '--cached', '--name-only').trim()).toBe('specs/[a].md');
+    await build(home);
+    expect(await releaseAndSync(home)).toEqual([0, []]);
+  });
+
+  it('many files are named each, their commands in lengths a shell takes', async () => {
+    const words = Array.from({ length: 1500 }, (_, i) => `specs/part-${i}.md`);
+    const commands = renormalizeCommands(words, false);
+    expect(commands.length).toBeGreaterThan(1);
+    for (const c of commands) expect(c.length).toBeLessThanOrEqual(8000);
+    expect(commands.flatMap((c) => c.replace('git --literal-pathspecs add --renormalize -- ', '').split(' '))).toEqual(words);
+    expect(renormalizeCommands(['a b.md'], true)).toEqual([`git --literal-pathspecs add --renormalize --sparse -- ${printedWord('a b.md')}`]);
   });
 
   // Review of #268, finding 11: only "no repository at all" skips the comparison; git's exit status says so, not its words

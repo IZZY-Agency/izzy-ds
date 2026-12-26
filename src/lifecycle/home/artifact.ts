@@ -411,7 +411,7 @@ async function assertNoCommitConversion(root: string, rels: readonly string[], e
   const spelled = value === 'set' ? attr : `${attr}=${value}`;
   throw new ArtifactError(
     rel,
-    `${rel} has the git attribute ${spelled}, so git commits other bytes than the working tree holds and every consumer would refuse the release; give it "-${attr}" in .gitattributes (or remove the line that sets it), run git add --renormalize -- ${printedWord(rel)}, then build`,
+    `${rel} has the git attribute ${spelled}, so git commits other bytes than the working tree holds and every consumer would refuse the release; give it "-${attr}" in .gitattributes (or remove the line that sets it), run ${renormalizeCommands([rel], false).join(', then ')}, then build`,
   );
 }
 
@@ -483,6 +483,18 @@ export function pathspecBatches(rels: readonly string[], max: number = MAX_PATHS
   return out;
 }
 
+// The longest command a refusal prints: cmd.exe takes a line of at most 8,191 characters, other shells a longer one.
+const MAX_PRINTED_COMMAND = 8000;
+/**
+ * The commands that make git store `rels` as they are now, whatever it takes for unchanged, for the reader's shell: each
+ * name a path, never a pattern (`specs/[a].md` is not `specs/a.md`), in as many commands as their length asks. `sparse`:
+ * one of them is a file git skips in the work tree, which `git add` leaves out without `--sparse`.
+ */
+export function renormalizeCommands(rels: readonly string[], sparse: boolean): string[] {
+  const head = `git --literal-pathspecs add --renormalize ${sparse ? '--sparse ' : ''}-- `;
+  return pathspecBatches(rels.map((rel) => printedWord(rel)), MAX_PRINTED_COMMAND - head.length).map((words) => head + words.join(' '));
+}
+
 /**
  * Refuses (ArtifactError, naming every such file) a home whose git index holds other bytes for an input than the build
  * hashed while git takes the file for unchanged (issue #262). `git add` compares a file's size and times with its index
@@ -519,10 +531,10 @@ async function assertIndexHoldsInputs(root: string, inputs: ReadonlyMap<string, 
   }
   if (stale.size === 0) return;
   const rels = [...stale.keys()].sort(byCodePoint);
-  const sparse = [...stale.values()].includes(true) ? '--sparse ' : ''; // without it git add leaves a skipped file out
+  const commands = renormalizeCommands(rels, [...stale.values()].includes(true));
   throw new ArtifactError(
     rels[0]!,
-    `${rels.join(', ')}: git's index holds other bytes than the working tree and git sees no change, so git add and git commit keep the old bytes and every consumer would refuse the release; run git add --renormalize ${sparse}-- ${rels.map((rel) => printedWord(rel)).join(' ')}, then build`,
+    `${rels.join(', ')}: git's index holds other bytes than the working tree and git sees no change, so git add and git commit keep the old bytes and every consumer would refuse the release; run ${commands.join(', then ')}, then build`,
   );
 }
 
