@@ -96,7 +96,8 @@ const NO_UNINSTALL = "; impeccable has no uninstall command: if you don't want i
 const LOOK = "look in those places, remove what its installer added and keep your team's own agents and files";
 const WROTE = `${PLACES}${REGISTERED}`;
 const WAY = `${NO_UNINSTALL}${LOOK}, and take only impeccable's hooks out of ${HOOK_FILES}`;
-const GIT_WAY = '; delete the ones that are new, and restore from git the ones that were there before';
+const GIT_WAY =
+  '; look at each one (git status --ignored shows what is new or changed) and undo only what the command changed: your own changes may be in the same file; delete a file only if this run made it';
 const SWIFT_LEFT = '.izzy-ds/ios/tools/.build/, .izzy-ds/ios/tools/Package.resolved';
 const BUILD_LEFT = 'tokens-dist/, specs/index.md, .github/CODEOWNERS';
 
@@ -111,8 +112,8 @@ describe("what the commands left, after the apply's own rollback (issue #139)", 
   it("iOS: the kit's own build and swift ran and xcodebuild failed: one line each, the build's arguments left out", async () => {
     const { left } = await failed(await ios(), runner('xcodebuild'));
     expect(left).toEqual([
-      `step 2 ran swift package --package-path .izzy-ds/ios/tools resolve, and the rollback doesn't undo what it wrote: ${SWIFT_LEFT}${GIT_WAY}`,
-      `step 3 ran izzy-ds build, and the rollback doesn't undo what it wrote: ${BUILD_LEFT}${GIT_WAY}`,
+      `step 2 ran swift package --package-path .izzy-ds/ios/tools resolve, and the rollback doesn't undo what it wrote in ${SWIFT_LEFT}${GIT_WAY}`,
+      `step 3 ran izzy-ds build, and the rollback doesn't undo what it wrote in ${BUILD_LEFT}${GIT_WAY}`,
     ]);
   });
 
@@ -158,7 +159,7 @@ describe("what the commands left, after the apply's own rollback (issue #139)", 
   it("the package manager's install: the lockfile is restored, node_modules may not match it", async () => {
     const { left } = await failed(await web([edit, NPM, IMPECCABLE]), runner('npx'));
     expect(left).toEqual([
-      "step 2 ran npm install, and the rollback doesn't undo what it wrote: node_modules/; the lockfile is restored, and node_modules/ may no longer match it: run npm install again",
+      "step 2 ran npm install, and the rollback doesn't undo what it wrote in node_modules/; the lockfile is restored, and node_modules/ may no longer match it: run npm install again",
     ]);
   });
 
@@ -166,7 +167,7 @@ describe("what the commands left, after the apply's own rollback (issue #139)", 
     put('.github/CODEOWNERS', '* @octo-org/team\n'); // the team's own, there before and restored
     const block: ApplyStep = { kind: 'managed-block', path: '.github/CODEOWNERS', marker: 'izzy-ds', block: '/tokens/ @octo-org/design\n' };
     const { left } = await failed(await planned(f, draft('init', [block, BUILD, XCODE])), runner('xcodebuild'));
-    expect(left).toEqual([`step 2 ran izzy-ds build, and the rollback doesn't undo what it wrote: tokens-dist/, specs/index.md${GIT_WAY}`]);
+    expect(left).toEqual([`step 2 ran izzy-ds build, and the rollback doesn't undo what it wrote in tokens-dist/, specs/index.md${GIT_WAY}`]);
   });
 
   it('nothing is said with no run step, with none reached, or with nothing left on disk', async () => {
@@ -236,7 +237,7 @@ describe('what the commands left, after apply --rollback', () => {
     put('package-lock.json', '{ "lockfileVersion": 3, "team": true }\n');
     const left: string[] = [];
     await expect(rollbackPending(f.root, f.env, { left: (s) => void left.push(s) })).rejects.toThrow('package-lock.json');
-    expect(left).toEqual(["step 2 may have run npm install, and the rollback doesn't undo what it may have written: node_modules/; node_modules/ may no longer match the lockfile: run npm install again"]);
+    expect(left).toEqual(["step 2 may have run npm install, and the rollback doesn't undo what it may have written in node_modules/; node_modules/ may no longer match the lockfile: run npm install again"]);
   });
 
   it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)("a folder that can't be looked at counts as holding what the command writes there", async () => {
@@ -260,8 +261,8 @@ describe('what the commands left, after apply --rollback', () => {
   it('iOS, killed while xcodebuild ran', async () => {
     await killed(await ios(), 3);
     expect((await rolledBack()).left).toEqual([
-      `step 2 ran swift package --package-path .izzy-ds/ios/tools resolve, and the rollback doesn't undo what it wrote: ${SWIFT_LEFT}${GIT_WAY}`,
-      `step 3 ran izzy-ds build, and the rollback doesn't undo what it wrote: ${BUILD_LEFT}${GIT_WAY}`,
+      `step 2 ran swift package --package-path .izzy-ds/ios/tools resolve, and the rollback doesn't undo what it wrote in ${SWIFT_LEFT}${GIT_WAY}`,
+      `step 3 ran izzy-ds build, and the rollback doesn't undo what it wrote in ${BUILD_LEFT}${GIT_WAY}`,
     ]);
   });
 

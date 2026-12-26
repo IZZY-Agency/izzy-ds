@@ -130,9 +130,10 @@ export async function runLeftLine(
     ];
     return withHint(said, `impeccable has no uninstall command: if you don't want it here, ${undo.join(', and ')}`);
   }
-  const said = `${wrote}: ${paths.join(', ')}`;
+  const said = `${wrote} in ${paths.join(', ')}`;
   if (leaves.form === 'install') {
     return withHint(said, `${opts.lockfileBack ? 'the lockfile is restored, and ' : ''}${paths.join(' and ')} may no longer match ${opts.lockfileBack ? 'it' : 'the lockfile'}: run ${opts.again} again`);
   }
-  return withHint(said, 'delete the ones that are new, and restore from git the ones that were there before');
+  // never "restore the file": it can hold changes of the team's that git has no copy of
+  return withHint(said, 'look at each one (git status --ignored shows what is new or changed) and undo only what the command changed: your own changes may be in the same file; delete a file only if this run made it');
 }
