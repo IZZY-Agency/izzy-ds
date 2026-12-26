@@ -32,7 +32,7 @@ const PLAN_OF_RESULTS = (() => {
  * A project whose build holds `host` of the real run's files as Gradle's copy, and an adb whose device is a folder with
  * `device` of them. `pulls` gives the results that the first pulls end with, having copied one odd file.
  */
-function scene(how: { host: string[] | null; device: string[] | null; pulls?: ProcessResult[]; wait?: ProcessResult | (() => ProcessResult); list?: (ProcessResult | 'the device')[]; plan?: 'of the results'; takes?: Record<string, number> }) {
+function scene(how: { host: string[] | null; device: string[] | null; pulls?: ProcessResult[]; wait?: ProcessResult | (() => ProcessResult); list?: (ProcessResult | 'the device')[]; plan?: 'of the results'; takes?: Record<string, number>; intactTakes?: number }) {
   const root = tempDir('izzy-ds-copy-');
   const sdcard = tempDir('izzy-ds-device-');
   const onDevice = path.join(sdcard, 'googletest/test_outputfiles');
@@ -88,7 +88,13 @@ function scene(how: { host: string[] | null; device: string[] | null; pulls?: Pr
     throw new Error(`unexpected call ${args.join(' ')}`);
   };
   const made = statSync(path.join(root, INTO)).ino;
-  const intact = async () => lstatSync(path.join(root, INTO)).ino === made;
+  const intact = async () => {
+    if (how.intactTakes !== undefined) {
+      const then = performance.now() + how.intactTakes;
+      vi.spyOn(performance, 'now').mockImplementation(() => then);
+    }
+    return lstatSync(path.join(root, INTO)).ino === made;
+  };
   const read = (limits = FAST, budget = new ReadBudget()) => readEmulatorRun({ run, env: {}, cwd: root, serial: SERIAL }, { root, buildDir: 'app/build', variant: 'debug', runId: RUN, into: INTO, intact }, budget, limits);
   return { root, host, sdcard, onDevice: deviceRuns, calls, read, afterPull: (n: number, then: () => void) => after.set(n, then), asked: () => calls.map((c) => c.args[2]) };
 }
@@ -569,6 +575,28 @@ describe('readEmulatorRun: a copy from the device that is not whole (#258)', () 
       ]);
       expect(got.summary).toMatch(/device offline; then no time was left \(75 s for all of it\)/);
       expect(got.read.folder).toBe(path.relative(s.root, s.host));
+    });
+
+    // review 2 of #259, finding 5
+    it('starts no pull without time, whatever took it since the wait', async () => {
+      const s = lost({ intactTakes: 75_000 });
+      const got = await s.read({ ...FAST, totalMs: 75_000 });
+      expect(s.asked()).toEqual(['wait-for-device']);
+      expect(got.summary).toMatch(/no time was left \(75 s for all of it\)/);
+    });
+
+    it('takes no copy without time: the clock is looked at last of all', async () => {
+      let looks = 0;
+      const counted = lost({});
+      vi.spyOn(performance, 'now').mockImplementation(() => (looks += 1, now));
+      expect((await counted.read()).note).not.toBeNull();
+      const all = looks;
+      looks = 0;
+      vi.spyOn(performance, 'now').mockImplementation(() => (looks += 1) < all ? now : now + 1e9);
+      const s = lost({});
+      const got = await s.read();
+      expect(got.read.folder).toBe(path.relative(s.root, s.host));
+      expect(got.summary).toMatch(/the copy from emulator-5554 was read, and no time was left to judge it/);
     });
 
     it('starts no reading of a second copy without time', async () => {

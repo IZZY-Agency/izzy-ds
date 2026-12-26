@@ -183,9 +183,10 @@ function lookedAt(r: ProcessResult, said: string): OnDevice {
 }
 
 /**
- * The time of one recovery, from the first look at what Gradle's copy lacks to the end of the reading of the last copy, by a
- * clock that nobody sets. No step starts once it is used; an adb call gets what is left of it as its limit. One that is
- * ended at its limit is told to end, and killed a second later if it has not; the recovery does not wait for that (exec.ts).
+ * The time of one recovery, from the first look at what Gradle's copy lacks, by a clock that nobody sets. It is looked at right
+ * before every step that takes time and before a copy is taken: none starts once it is used. An adb call gets what is left
+ * as its limit, never 0. A file that is being read then is read to its end, which the read cap bounds. An adb that is ended at
+ * its limit is told to end, and killed a second later if it has not; the recovery does not wait for that (exec.ts).
  */
 class RecoveryTime {
   private readonly until: number;
@@ -228,8 +229,10 @@ class CopyBudget extends ReadBudget {
 async function pullAgain(device: DeviceAccess, place: EmulatorRunPlace, limits: CopyLimits, time: RecoveryTime, judge: (folder: string) => Promise<Judged>): Promise<Second> {
   const { root, into, runId } = place;
   const { serial } = device;
+  /** One call of adb, with what is left of the time as its limit; null, and no call, once there is none. */
   const adb = async (args: string[], most: number) => {
     const timeoutMs = Math.min(most, time.left());
+    if (timeoutMs === 0) return null;
     const r = await device.run(adbCommand(device.env), ['-s', serial, ...args], { cwd: device.cwd, env: device.env, timeoutMs });
     return { ...r, said: adbSaid(r, timeoutMs), timeoutMs };
   };
@@ -247,20 +250,18 @@ async function pullAgain(device: DeviceAccess, place: EmulatorRunPlace, limits: 
   };
   while (tried < limits.tries) {
     if (tried > 0) await new Promise((done) => setTimeout(done, Math.min(limits.pauseMs, time.left())));
-    if (time.left() === 0) {
+    const back = await adb(['wait-for-device'], limits.waitMs);
+    if (back === null) {
       also(time.words);
       break;
     }
-    const back = await adb(['wait-for-device'], limits.waitMs);
     if (back.code !== 0) {
       const words = lastWords(back.stderr);
       const now = back.timedOut ? `${serial} did not come back within ${seconds(back.timeoutMs)}${words === '' ? '' : `: ${words}`}` : `${serial} could not be waited for: ${back.said}`;
       also(now);
       break;
     }
-    if (time.left() === 0) continue; // the loop says so
-    tried += 1;
-    const fresh = `${into}/from-device-${tried}`;
+    const fresh = `${into}/from-device-${tried + 1}`;
     if (!(await place.intact())) {
       also(`${into} was no longer the folder this run made, so nothing was copied into it`);
       break;
@@ -272,11 +273,16 @@ async function pullAgain(device: DeviceAccess, place: EmulatorRunPlace, limits: 
       break;
     }
     const pulled = await adb(['pull', remote, path.join(root, fresh)], limits.pullMs);
+    if (pulled === null) {
+      also(time.words);
+      break;
+    }
+    tried += 1;
     const tries = `${tried} ${tried === 1 ? 'try' : 'tries'}, the last: `;
     if (pulled.code === 0) {
       if (time.left() === 0) {
-        why = `${tries}the copy from ${serial} could not be read`;
-        continue;
+        why = `${tries}the copy from ${serial} was not read; then ${time.words}`;
+        break;
       }
       const got = await judge(`${fresh}/${runId}`);
       if ('taken' in got) return { kind: 'copied', taken: got.taken, tries: tried };
@@ -285,9 +291,8 @@ async function pullAgain(device: DeviceAccess, place: EmulatorRunPlace, limits: 
       continue; // the device may have dropped and come back in the middle of it: the next copy may hold more
     }
     why = `${tries}${pulled.said}`;
-    if (time.left() === 0) continue;
     const looked = await adb(['shell', lookLine(runId)], limits.listMs);
-    if (learn(lookedAt(looked, looked.said)).kind === 'absent') break; // there is nothing to copy
+    if (looked !== null && learn(lookedAt(looked, looked.said)).kind === 'absent') break; // there is nothing to copy
   }
   return { kind: 'failed', why, onDevice };
 }
@@ -387,6 +392,7 @@ export async function readEmulatorRun(
         if (gradles.ok) gone.pictures.push(key);
       }
       back.pictures = back.pictures.filter((key) => checked.get(key)?.ok === true);
+      if (time.left() === 0) return { why: `the copy from ${serial} was read, and no time was left to judge it`, onDevice: { kind: 'unknown', said: 'its copy was not judged' } };
       if (nothing(gone) && !nothing(back)) {
         own.judged();
         return { taken: { read, planned: read.planned, budget: own, checked, back, items: now } };
