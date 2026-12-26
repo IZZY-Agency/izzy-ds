@@ -11,7 +11,6 @@ const NOT_MOVED = [
   'src/adapters/ios/install/steps.ts',
   'src/adapters/ios/scan.ts',
   'src/adapters/ios/source/files.ts',
-  'src/adapters/web/install.ts',
 ];
 
 const root = packageRoot();

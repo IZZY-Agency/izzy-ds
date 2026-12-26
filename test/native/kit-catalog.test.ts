@@ -81,7 +81,7 @@ describe('the Android kit catalog', () => {
     writeFileSync(path.join(kit, 'kit-files.json'), '["src/**/*.kt"]');
     chmodSync(path.join(kit, 'src/locked'), 0o000);
     try {
-      await expect(kitFiles(kit)).rejects.toThrow(`the Android kit in ${kit} can't be read whole: src/locked can't be listed (EACCES)`);
+      await expect(kitFiles(kit)).rejects.toThrow(`the Android kit in ${kit} can't be read whole: src/locked can't be listed (EACCES); reinstall izzy-ds`);
     } finally {
       chmodSync(path.join(kit, 'src/locked'), 0o755);
     }

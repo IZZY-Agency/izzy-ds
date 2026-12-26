@@ -1,6 +1,6 @@
 // Plan 4 Task 15: the web install steps, the kit files they create and the generated web CI job.
 import { execFileSync } from 'node:child_process';
-import { cpSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
@@ -106,6 +106,28 @@ describe('webInstallSteps on the Astro fixture', () => {
     expect(createOf(steps, 'src/i18n/en-XA.json')?.owner).toBe('generated');
     for (const p of ['.izzy-ds/web/playwright.config.mjs', 'src/pages/izzy-ds/states/index.json.ts', '.github/workflows/izzy-ds-web.yml']) {
       expect(createOf(steps, p)?.owner).toBe('kit');
+    }
+  });
+
+  // issue #121
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('says that a tool may not be pinned for what it could not look at under the source globs', async () => {
+    const root = tempDir('izzy-web-install-gaps-');
+    cpSync(fixture('web-install-astro'), root, { recursive: true });
+    const nextOf = async () => (await webInstallSteps(ctxOf(root, configFor('.')))).flatMap((s) => (s.kind === 'set-platform-config' ? (s.next ?? []) : []));
+    const before = await nextOf();
+    mkdirSync(path.join(root, 'src/locked'));
+    mkdirSync(path.join(root, 'data/db'), { recursive: true });
+    writeFileSync(path.join(root, 'src/o\\dd.css'), '/* test input */\n');
+    writeFileSync(path.join(root, 'src/o\\dd.md'), 'test input\n');
+    for (const d of ['src/locked', 'data/db']) chmodSync(path.join(root, d), 0o000);
+    try {
+      const why = "so a tool that izzy-ds needs to check it may not be pinned";
+      expect((await nextOf()).filter((n) => !before.includes(n))).toEqual([
+        `src/locked can't be listed (EACCES), ${why}; make the folder readable (run chmod u+rx src/locked from the repository root), and the next check names any tool that is missing`,
+        `"src/o\\\\dd.css" has a backslash in its name, ${why}; rename it, and the next check names any tool that is missing`,
+      ]);
+    } finally {
+      for (const d of ['src/locked', 'data/db']) chmodSync(path.join(root, d), 0o755);
     }
   });
 

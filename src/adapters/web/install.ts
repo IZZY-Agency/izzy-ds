@@ -25,7 +25,9 @@ import { kitWebFiles } from './kit-files.js';
 import { decoratorRegistration } from './storybook-registration.js';
 import { pseudoLocaleOf, webOptionsSchema, type CatalogSpec, type RenderedOptions } from './options.js';
 import { findWebPackageDirs, kindsOf, readWebProject, type WebProject } from './project.js';
-import { expandRepoGlobs } from '../../core/glob.js';
+import { gapRemedy } from '../../check/gaps.js';
+import { withHint } from '../../check/hints.js';
+import { gapProblem, walkRepo } from '../../core/glob.js';
 import { pseudoFiles } from './pseudo/catalogs.js';
 import { RENDERED_SETUP_UNIT } from './rendered/run-rendered.js';
 import { LOOPBACK } from './rendered/server.js';
@@ -368,7 +370,9 @@ export async function webInstallSteps(ctx: InstallContext): Promise<PlanStep[]> 
   // markup the tools must lint.
   const sourceGlobs = web?.source ?? [];
   const planned = [...steps.flatMap((s) => (s.kind === 'create' ? [s.path] : [])), ...ctx.plannedFiles.keys()];
-  const kinds = kindsOf([...new Set([...(await expandRepoGlobs(root, sourceGlobs)), ...planned.filter((f) => sourceGlobs.some((g) => path.posix.matchesGlob(f, g)))])]);
+  const checked = (file: string) => Object.values(kindsOf([file])).some((list) => list.length > 0);
+  const { files: found, gaps } = await walkRepo(root, sourceGlobs, [], { keep: checked });
+  const kinds = kindsOf([...new Set([...found, ...planned.filter((f) => sourceGlobs.some((g) => path.posix.matchesGlob(f, g)))])]);
   const tools = requiredTools(project, {
     markup: kinds.markup.length > 0,
     scss: kinds.css.some((f) => f.endsWith('.scss')),
@@ -392,7 +396,9 @@ export async function webInstallSteps(ctx: InstallContext): Promise<PlanStep[]> 
   if (!('kind' in pinStep)) throw new Error(pinStep.reason);
   steps.unshift(pinStep, { ...installStep(ctx.packageManager, packageDir), description: `Install the tools izzy-ds drives for this web project, at the versions it supports: ${pins.map(([n, v]) => `${n}@${v}`).join(', ')}` });
 
-  const next: string[] = [];
+  // what the walk could not look at may need a tool the plan doesn't pin (issue #121)
+  const next = gaps.map((g) =>
+    withHint(`${gapProblem(g)}, so a tool that izzy-ds needs to check it may not be pinned`, `${gapRemedy(g)}, and the next check names any tool that is missing`));
   if (gallery.kind === 'storybook' && !(await previewImportsDecorator(root, at(gallery.configDir)))) next.push(registrationNext(at(gallery.configDir)));
   if (gallery.kind === 'astro' && parsed.i18n.catalogs.length > 0) {
     const locales = await astroLocalesStep(root, packageDir, pseudoLocaleOf(parsed, config));
