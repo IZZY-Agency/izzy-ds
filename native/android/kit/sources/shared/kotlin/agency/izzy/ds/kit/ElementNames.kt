@@ -83,13 +83,10 @@ class ElementNames(windows: List<View>) {
      */
     fun ofHiddenText(node: SemanticsNode): TextName? = tagOfWhole(node)?.let(::textName)
 
-    /**
-     * The name of ATF's element: its test tag, which ATF reads whether or not `testTagsAsResourceId` is on, else its resource
-     * name, which is a View's id, or the tag where that switch is on. `null` when it has neither. [live] is its window's tree.
-     */
+    /** The name of ATF's element, by which it is printed too ([LiveTree.nameOf]), or `null` when it has none. [live] is its window's tree. */
     fun of(element: ViewHierarchyElement, live: LiveTree): ElementName? {
         audited[element.window] = live
-        return namesOf(element).firstOrNull()?.let(::counted)
+        return live.nameOf(element)?.let(::counted)
     }
 
     /**
@@ -115,13 +112,6 @@ class ElementNames(windows: List<View>) {
         }
     }
 
-    /** ATF's element's test tag, then its resource name, those it has. */
-    private fun namesOf(element: ViewHierarchyElement): List<String> {
-        // Typed explicitly, as in [toAtfResult]: the getters carry an annotation that is not on an app's classpath.
-        val tag: CharSequence? = element.testTag
-        return listOfNotNull(tag?.toString()?.ifEmpty { null }, resourceOf(element))
-    }
-
     private fun textName(name: String) = TextName(cut(name), counts[name] ?: 0, texts[name] ?: 0)
 
     private fun textTag(node: SemanticsNode): String? = testTagOf(node) ?: tagOfWhole(node)
@@ -137,6 +127,17 @@ class ElementNames(windows: List<View>) {
 
 /** A Compose node's own test tag. An empty one names nothing. */
 internal fun testTagOf(node: SemanticsNode): String? = node.config.getOrNull(SemanticsProperties.TestTag)?.ifEmpty { null }
+
+/**
+ * What ATF's element itself has to be called by: its test tag, then its resource name, those it has. They are two fields
+ * of ATF's: Compose offers a node's tag as extra data, which ATF 4.1.1 asks for whether or not `testTagsAsResourceId` is on, and
+ * makes it the resource name as well only where that is on, as in the gallery's screen and not in a preview (issue #235).
+ */
+internal fun namesOf(element: ViewHierarchyElement): List<String> {
+    // Typed explicitly, as in [toAtfResult]: the getters carry an annotation that is not on an app's classpath.
+    val tag: CharSequence? = element.testTag
+    return listOfNotNull(tag?.toString()?.ifEmpty { null }, resourceOf(element))
+}
 
 /** The resource name of ATF's element, where an empty test tag is one too and names nothing. */
 internal fun resourceOf(element: ViewHierarchyElement): String? {

@@ -7,6 +7,7 @@ import agency.izzy.ds.kit.repo.showElementOrder
 import agency.izzy.ds.kit.ElementNames
 import agency.izzy.ds.kit.LiveTree
 import agency.izzy.ds.kit.nodesOf
+import agency.izzy.ds.kit.runJvmAtf
 import agency.izzy.ds.kit.runJvmAtfInWindows
 import agency.izzy.ds.kit.viewsOf
 import android.content.Context
@@ -19,6 +20,7 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityNodeProvider
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.BasicText
@@ -73,6 +75,38 @@ class ElementOrderTest {
         val text = nodes.single { SemanticsProperties.Text in it.config }
         assertEquals("" to null, text.config[SemanticsProperties.TestTag] to names.of(text))
         assertEquals("around", names.ofText(text)?.name)
+    }
+
+    /**
+     * The framework asks a node for its tag in a request of its own and goes on without one when that brings none, here as the
+     * composition answers no such request: the element is still called by the tag of the live node it is (issue #235).
+     */
+    @Test
+    fun anElementGoesByTheTagOfItsNodeAlsoWhenTheFrameworkGotNone() {
+        val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup().get()
+        activity.setContent { Box(Modifier.testTag("tagged").size(30.dp).clickable {}) }
+        shadowOf(Looper.getMainLooper()).idle()
+        val window = activity.window.decorView
+        val composition = viewsOf(window).single { it is ViewRootForTest }
+        val usual = composition.accessibilityDelegate
+        composition.accessibilityDelegate = object : View.AccessibilityDelegate() {
+            override fun getAccessibilityNodeProvider(host: View): AccessibilityNodeProvider {
+                val nodes = usual.getAccessibilityNodeProvider(host)!!
+                return object : AccessibilityNodeProvider() {
+                    override fun createAccessibilityNodeInfo(virtualViewId: Int): AccessibilityNodeInfo? = nodes.createAccessibilityNodeInfo(virtualViewId)
+                }
+            }
+        }
+        val prior = Build.FINGERPRINT
+        ShadowBuild.setFingerprint("roborazzi") // as [runJvmAtf]
+        try {
+            val elements = AccessibilityHierarchyAndroid.newBuilder(window).build().activeWindow.allViews
+            assertEquals("the framework has no tag", emptyList<String>(), elements.mapNotNull { e -> val tag: CharSequence? = e.testTag; tag?.toString() })
+        } finally {
+            ShadowBuild.setFingerprint(prior)
+        }
+        val tagged = runJvmAtf(window).filter { it.elementName != null && !it.element.startsWith("android:id/") }.map { listOf(it.element, it.elementKind, it.elementPlace, it.elementName) }.distinct()
+        assertEquals("[[tagged, name, 1, ElementName(name=tagged, count=1)]]", tagged.toString())
     }
 
     /** What tells one element from another: one that has any of it otherwise when it is read again is not known, and the others are. */

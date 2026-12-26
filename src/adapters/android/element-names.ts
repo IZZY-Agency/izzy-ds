@@ -3,6 +3,8 @@
 // printed name, as a test tag can hold any text. Whether a label is a name or a class is such a field too (`elementKind`). The printed name says the same three, and a baseline entry knows an element
 // by it alone, so no two elements may be printed alike: a tag written like something izzy-ds makes is printed in quotes, and
 // a backslash or a character that does not print is written so that it can be told from the same thing typed out.
+// A Compose element with a test tag is printed by it on both engines (issue #235). The JVM run printed it by its class and number
+// before: a baseline entry of that form holds nothing now, so its finding is a new one, and --update-baseline removes the entry.
 import { escapeControls } from '../../core/escape.js';
 import type { AtfResult, Unplaced } from './render-results.js';
 
@@ -25,8 +27,8 @@ export function elementName(a: AtfResult): string {
 }
 
 /**
- * The element of [a] as its finding prints it. Elements of one window can have one resource name (the rows of a list, one test
- * tag): the second is `row (2)`, by its place among all of them, failing or not, so that a number stays with its element. One
+ * The element of [a] as its finding prints it. Elements of one window can have one name (the rows of a list, one test tag or
+ * resource name): the second is `row (2)`, by its place among all of them, failing or not, so that a number stays with its element. One
  * whose place is not known, whatever its kind, has the framework's own number, which says which it is in this report and in
  * no other.
  */

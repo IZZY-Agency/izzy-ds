@@ -230,7 +230,7 @@ describe('readRunFolder', () => {
     const whole = { elementKind: 'name', elementName: { name: 'row', count: 2 }, elementPlace: 2, elementWindow: 2, elementUnplaced: null, elementId: 7, element: 'row' };
     const none = { elementKind: 'none', element: 'none', elementName: null, elementPlace: null, elementUnplaced: null, elementId: null };
     const classed = { elementKind: 'class', element: 'class:a.B#7', elementName: null, elementPlace: null, elementUnplaced: null, elementId: 7 };
-    for (const good of [whole, { ...whole, element: 'window 2: row', elementPlace: 9 }, { ...whole, elementPlace: null, elementUnplaced: 'virtual' }, ...['element-changed', 'tree-changed', 'tree-unread', 'windows-changed'].map((elementUnplaced) => ({ ...whole, elementPlace: null, elementUnplaced })), { ...whole, elementId: 0 }, none, classed, { ...classed, elementUnplaced: 'element-changed' }, { ...classed, elementName: { name: 'a tag', count: 1 } }, { ...none, check: 'WindowNotRead', type: 'NOT_RUN', element: 'window 3', elementWindow: 3 }]) {
+    for (const good of [whole, { ...whole, element: 'window 2: row', elementPlace: 9 }, { ...whole, elementPlace: null, elementUnplaced: 'virtual' }, ...['element-changed', 'tree-changed', 'tree-unread', 'windows-changed'].map((elementUnplaced) => ({ ...whole, elementPlace: null, elementUnplaced })), { ...whole, elementId: 0 }, none, classed, { ...classed, elementUnplaced: 'element-changed' }, { ...none, check: 'WindowNotRead', type: 'NOT_RUN', element: 'window 3', elementWindow: 3 }]) {
       expect(await read(good)).toEqual(expect.objectContaining(good));
     }
     const missing = ['elementKind', 'elementWindow', 'elementUnplaced', 'elementId', 'elementPlace', 'elementName'].map((k) => ({ ...whole, [k]: undefined })); // JSON leaves them out
@@ -240,6 +240,7 @@ describe('readRunFolder', () => {
       { ...whole, elementName: null }, { ...whole, elementPlace: null }, { ...whole, elementName: null, elementPlace: null }, { ...whole, elementId: null },
       { ...whole, elementName: null, elementPlace: null, elementId: null },
       { ...classed, elementKind: 'name' }, { ...classed, elementId: 8 }, { ...classed, elementId: null }, { ...classed, element: 'row' }, { ...classed, elementPlace: 1 }, { ...classed, elementUnplaced: 'virtual' },
+      { ...classed, elementName: { name: 'a tag', count: 1 } }, // issue #235: an element with a tag is printed by it
       { ...none, element: 'row' }, { ...none, elementId: 7 }, { ...none, element: 'window 3', elementWindow: 3 }, { ...none, check: 'WindowNotRead', element: 'window 3' },
     ];
     for (const bad of [...missing, ...shapes, { ...none, elementUnplaced: 'virtual' }, { ...none, elementPlace: 1 }, { ...none, elementName: { name: 'row', count: 1 } }, { ...whole, elementId: -1 }, { ...whole, elementId: 1.5 }, { ...whole, elementId: '7' }, { ...whole, elementPlace: 3 }, { ...whole, elementUnplaced: 'virtual' }, { ...whole, elementPlace: null, elementUnplaced: 'other' }, { ...whole, elementWindow: 0 }, { ...whole, elementWindow: 1.5 }, { ...whole, elementWindow: null }, { ...whole, elementWindow: 4294967297 }]) expect(await read(bad), JSON.stringify(bad)).toBeUndefined();
@@ -268,6 +269,10 @@ describe('readRunFolder', () => {
     };
     expect(await read([old])).toEqual([true, 0, 0]);
     expect(await read([{ ...old, ...NAMELESS_ELEMENT, element: 'class:a.B#5' }])).toEqual([false, 1, 0]);
+    // issue #235: the kit before it printed a tagged element of a preview by its class, beside its name
+    const byClass = { ...old, ...NAMELESS_ELEMENT, element: 'class:a.B#5', elementName: { name: 'row', count: 1 } };
+    expect(await read([byClass])).toEqual([true, 0, 0]);
+    expect(await read([byClass], { run: 'r0' })).toEqual([false, 0, 1]);
     expect(await read([])).toEqual([false, 1, 0]);
     expect(await read([{ ...old, elementWindow: 1 }])).toEqual([false, 0, 1]);
     expect(await read([old], { run: 'r0' })).toEqual([false, 0, 1]);

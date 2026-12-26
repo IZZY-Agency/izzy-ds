@@ -167,12 +167,13 @@ export interface AtfResult {
   // the element's own name (its test tag, or a View's resource name) and how many elements of the unit's windows have it;
   // null when it has none (exception-rules.ts, exceptable)
   elementName: { name: string; count: number } | null;
-  // for an element printed by its resource name: which of the elements of its window with that name it is, from 1, in the
+  // for an element printed by its name: which of the elements of its window with that name it is, from 1, in the
   // order of the live tree, failing or not, on the screen or not; null for one printed by its class and place, and for one
   // the kit could not place
   elementPlace: number | null;
   elementWindow: number; // the unit's window the element is in, from 1, the preview's own
-  // what `element` is: the resource name an app gave (`name`), the class and number the kit writes for an element without one
+  // what `element` is: the test tag or resource name an app gave (`name`), the class and number the kit writes for an element
+  // without either
   // (`class`), or no element (`none`). Never read out of `element` itself, which can be any text (atfShape holds the rest to it)
   elementKind: 'name' | 'class' | 'none';
   // why the kit could not tell which element this is (element-names.ts, unplacedWhy); null when it could
@@ -247,6 +248,7 @@ function atfShape(a: Pick<AtfResult, 'check' | 'element' | 'elementKind' | 'elem
   if (kind === 'class') {
     // a check of the file only: nothing reads the number out of the label
     if (!a.element.startsWith('class:') || !a.element.endsWith(`#${id}`)) return { key: 'element', message: "a label that is not the element's class and number" };
+    if (name !== null) return { key: 'elementName', message: 'a name, of an element printed by its class' };
     if (placed !== null) return { key: 'elementPlace', message: 'a place among a name, of an element without one' };
     if (why === 'virtual') return { key: 'elementUnplaced', message: 'a reason that is about a shared name, of an element without one' };
     return null;
@@ -412,15 +414,19 @@ function namedUnit(value: unknown): string | null {
 // them it says neither its window nor why it has no place, so an exception or a baseline entry could take it for another's.
 const SINCE_NAMES = ['elementKind', 'elementWindow', 'elementUnplaced', 'elementId'];
 
+/** Whether [a] is an accessibility result as only an older kit writes it: without those keys, or an element printed by its class beside a name of its own (#235). */
+const isOlder = (a: Record<string, unknown>): boolean =>
+  !SINCE_NAMES.some((k) => k in a) || (a['elementKind'] === 'class' && typeof a['elementName'] === 'object' && a['elementName'] !== null);
+
 /**
  * Whether `value`, the file `rel` of the run, is a result of this run that an older kit wrote: where the kit writes the unit it
- * names, of this run and engine, with an accessibility result without any of the keys. Any other file is only not believed.
+ * names, of this run and engine, with an accessibility result of its form (isOlder). Any other file is only not believed.
  */
 function olderResult(value: unknown, rel: string, runId: string, engine: string): boolean {
   const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
   if (!isObject(value) || value['version'] !== 1 || value['run'] !== runId || value['engine'] !== engine || !Array.isArray(value['a11y'])) return false;
   if (namedUnit(value) === null || rel !== resultFile(value['component'] as string, value['state'] as string, value['matrixKey'] as string)) return false;
-  return value['a11y'].some((a) => isObject(a) && typeof a['check'] === 'string' && !SINCE_NAMES.some((k) => k in a));
+  return value['a11y'].some((a) => isObject(a) && typeof a['check'] === 'string' && isOlder(a));
 }
 
 /**

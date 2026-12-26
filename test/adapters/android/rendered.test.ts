@@ -1959,7 +1959,7 @@ describe('a rendered finding a spec excepts (#173)', () => {
   const SHOT = id('Button', 'default', PR_KEY, 'screenshot');
   // test input: one too small target, as ATF reports it
   const SMALL: AtfResult = { check: 'TouchTargetSizeCheck', type: 'ERROR', id: 3, element: 'ds.button', elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: false, elementFullSize: null, ...NAMELESS_ELEMENT, message: 'test input: 30dp x 30dp', elementName: { name: 'open-link', count: 1 }, elementKind: 'name', elementPlace: 1, elementWindow: 1, elementUnplaced: null };
-  const UNDONE: AtfResult = { ...SMALL, elementPlace: null, check: 'TextContrastCheck', type: 'NOT_RUN', id: 9, element: 'class:android.view.View#5', elementKind: 'class', message: 'test input: no capture' };
+  const UNDONE: AtfResult = { ...SMALL, elementName: null, elementPlace: null, check: 'TextContrastCheck', type: 'NOT_RUN', id: 9, element: 'class:android.view.View#5', elementKind: 'class', message: 'test input: no capture' };
   const UNREAD: AtfResult = { ...UNDONE, check: 'WindowNotRead', id: 0, element: 'window 2', elementPlace: null, elementWindow: 2 };
   const units = fullUnits('pr');
   const isIt = (u: Unit) => u.state === 'default' && u.key === PR_KEY;
@@ -2001,7 +2001,7 @@ describe('a rendered finding a spec excepts (#173)', () => {
   });
 
   it("a failing unit's warnings are advice whose words hold beside its failure", async () => {
-    const { text } = await check(scene({ a11y: [SMALL, { ...SMALL, type: 'WARNING', element: 'class:android.view.View#6', elementKind: 'class' }] }), entry('android/a11y.TouchTargetSizeCheck', '[nothing]'), { opts: { options: { a11yFailOn: 'error' } } });
+    const { text } = await check(scene({ a11y: [SMALL, { ...SMALL, type: 'WARNING', element: 'class:android.view.View#6', elementKind: 'class', elementName: null }] }), entry('android/a11y.TouchTargetSizeCheck', '[nothing]'), { opts: { options: { a11yFailOn: 'error' } } });
     expect(text).toMatch(/^FAIL +android\/a11y\.TouchTargetSizeCheck/m);
     const advice = text.split('\n').filter((l) => l.startsWith('ADVICE') && l.includes(UNIT));
     expect(advice).toEqual([expect.stringContaining('1 accessibility warning below the threshold (1 TouchTargetSizeCheck): platforms.android.options.a11yFailOn "error" makes no finding of a warning, "warning" does')]);
@@ -2051,16 +2051,16 @@ describe('a rendered finding a spec excepts (#173)', () => {
 
   const RULE = 'android/a11y.TouchTargetSizeCheck';
   // test input: three too small targets with one label. One has a name of its own, one shares its name, one has none
-  const TWIN: AtfResult = { ...SMALL, element: 'class:android.view.View#6', elementKind: 'class', elementName: { name: 'row', count: 3 }, elementPlace: null };
+  const TWIN: AtfResult = { ...SMALL, element: 'row', elementName: { name: 'row', count: 3 }, elementPlace: 2 };
   const NAMELESS: AtfResult = { ...SMALL, element: 'class:android.view.View#7', elementKind: 'class', elementName: null, elementPlace: null };
 
   it('covers the one element it names and nothing else; each other finding says why no exception can name it', async () => {
-    const { report, unit, text } = await check(scene({ a11y: [{ ...SMALL, element: 'class:android.view.View#5', elementKind: 'class', elementPlace: null }, TWIN, NAMELESS] }), entry(RULE, '[open-link]'));
-    expect(report.suppressions.map((f) => f.render)).toEqual([expect.objectContaining({ element: 'class:android.view.View#5', exceptable: { name: 'open-link' } })]);
+    const { report, unit, text } = await check(scene({ a11y: [{ ...SMALL, element: 'open-link', elementWindow: 2 }, TWIN, NAMELESS] }), entry(RULE, '[open-link]'));
+    expect(report.suppressions.map((f) => f.render)).toEqual([expect.objectContaining({ element: 'window 2: open-link', exceptable: { name: 'open-link' } })]);
     expect(unit(UNIT)).toMatchObject({ outcome: 'fail' });
-    expect(unit(UNIT).findings.map((f) => f.render?.element)).toEqual(['class:android.view.View#6', 'class:android.view.View#7']);
+    expect(unit(UNIT).findings.map((f) => f.render?.element)).toEqual(['row (2)', 'class:android.view.View#7']);
     expect(text).toMatch(/^SUPPRESS android\/a11y\.TouchTargetSizeCheck .*an exception names this element open-link/m);
-    expect(text).toMatch(/^FAIL .*View#6.*no exception can name this element: 3 elements of the screen have the name row/m);
+    expect(text).toMatch(/^FAIL .*row \(2\).*no exception can name this element: 3 elements of the screen have the name row/m);
     expect(text).toMatch(/^FAIL .*View#7.*no exception can name this element: it has no test tag/m);
   });
 
@@ -2169,13 +2169,13 @@ describe('a rendered finding a spec excepts (#173)', () => {
     expect((await check(scene({ a11y: two }), entry(RULE, 'all'))).report.suppressions).toHaveLength(2);
   }, 30_000);
 
-  // review 2 of #233, finding 1. test input: a View and a part another view draws, of one resource name, the part with a test tag of
-  // its own; and an element whose tag is its class label, letter for letter
-  it('what a label is comes from its kind alone: a part with a tag beside a resource name has its suffix, and a tag like the class label has its quotes', async () => {
+  // review 2 of #233, finding 1. test input: a View and a part another view draws, of one resource name; and an element without a
+  // name beside one whose tag is its class label, letter for letter
+  it('what a label is comes from its kind alone: a part of a shared resource name has its suffix, and a tag like the class label has its quotes', async () => {
     const own = { ...SMALL, element: 'android:id/button1', elementName: { name: 'android:id/button1', count: 2 }, elementPlace: 1, elementId: 6 };
-    const part: AtfResult = { ...own, elementName: { name: 'part', count: 1 }, elementPlace: null, elementUnplaced: 'virtual', elementId: 7 };
+    const part: AtfResult = { ...own, elementPlace: null, elementUnplaced: 'virtual', elementId: 7 };
     const label = 'class:android.view.View#8';
-    const twin: AtfResult = { ...NAMELESS, element: label, elementName: { name: label, count: 1 }, elementId: 8 };
+    const twin: AtfResult = { ...NAMELESS, element: label, elementId: 8 };
     const { unit } = await check(scene({ a11y: [own, part, twin, { ...TAGGED(label), elementId: 9 }] }), entry(RULE, '[nothing]'));
     expect(unit(UNIT).findings.map((f) => f.render?.element)).toEqual(['android:id/button1', 'android:id/button1 (place not known, element 7)', label, `"${label}"`]);
   });
@@ -2217,6 +2217,17 @@ describe('a rendered finding a spec excepts (#173)', () => {
     const placed = await check(scene({ a11y: [ROW(1)] }), rule, { baseline });
     expect(await removed(placed.report, placed.root)).toEqual(['android/a11y.SpeakableTextPresentCheck row', `${RULE} row (2)`, `${RULE} row (place not known, element 7)`]);
   }, 30_000);
+
+  // Issue #235. test input: one element as the JVM's kit printed it before, by its class, and by its tag as it does now
+  it('a baseline entry that has the class of an element with a tag holds nothing any more: its finding is new, and --update-baseline removes the entry', async () => {
+    const rule = entry(RULE, '[nothing]');
+    const old = (await check(scene({ a11y: [NAMELESS] }), rule)).report.findings;
+    const baseline = withAccepted({ version: 1, entries: [] }, old, 'test: input', '2026-12-26');
+    const { report, root } = await check(scene({ a11y: [TAGGED('row')] }), rule, { baseline });
+    expect(report.findings.map((f) => [f.render?.element, f.baselined])).toEqual([['row', false]]);
+    expect(report.evaluation.exitCode).toBe(1);
+    expect((await updateBaseline(root, report)).map((e) => (e.identity.kind === 'rendered' ? e.identity.element : ''))).toEqual(['class:android.view.View#7']);
+  });
 
   // review 1 of #233, finding 2: the first `android:id/button2` is a View, the other a button that a view draws. test input:
   // the kit's results of its previews FixtureNames and FixtureDrawnTwice

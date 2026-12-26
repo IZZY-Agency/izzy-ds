@@ -45,7 +45,8 @@ private fun Modifier.unnamed(width: Int) = size(width.dp, 30.dp).clickable(role 
 
 /**
  * Shows the screen: rows of one tag of which the first is scrolled fully out, one drawn above its neighbours, views, a list, and
- * under them two without a name and two with a tag that is no resource name, as in an app that does not ask for that.
+ * under them two without a name and two with a tag that is no resource name, as in an app that does not ask for that, which are
+ * called by it all the same (issue #235).
  */
 @OptIn(ExperimentalComposeUiApi::class)
 fun ComponentActivity.showElementOrder() = setContent {
@@ -131,8 +132,8 @@ val ELEMENT_ORDER = listOf(
     "1 item at 3, item of 4, 22 wide",
     "1 item at 4, item of 4, 23 wide",
     "1 class:android.widget.Button at null, no name, 6 wide",
-    "1 class:android.widget.Button at null, no resource of 2, 7 wide",
-    "1 class:android.widget.Button at null, no resource of 2, 8 wide",
+    "1 no resource at 1, no resource of 2, 7 wide",
+    "1 no resource at 2, no resource of 2, 8 wide",
     "1 class:android.widget.Button at null, no name, 9 wide",
     "2 row at 1, row of 4, 14 wide",
     "2 in the dialog at 1, in the dialog of 1, 15 wide",

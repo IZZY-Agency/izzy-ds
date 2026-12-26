@@ -116,8 +116,8 @@ private class SelfDescribed(context: Context, private val more: Boolean, private
 
 /** A row that is too small, beside a view that describes itself by [describe]. */
 @Composable
-private fun RowBeside(more: Boolean = false, describe: AccessibilityNodeInfo.(asked: Int) -> Unit) = WithoutWidening {
-    Row(named) {
+private fun RowBeside(more: Boolean = false, around: Modifier = named, describe: AccessibilityNodeInfo.(asked: Int) -> Unit) = WithoutWidening {
+    Row(around) {
         SmallTarget("a row", Modifier.padding(5.dp).testTag("row"))
         AndroidView({ SelfDescribed(it, more, describe) }, Modifier.padding(5.dp).size(30.dp))
     }
@@ -128,6 +128,12 @@ private fun RowBeside(more: Boolean = false, describe: AccessibilityNodeInfo.(as
 @DsState("fixture-shared-names", "restless")
 @Composable
 private fun FixtureRestless() = RowBeside(more = true) {}
+
+/** The same without `testTagsAsResourceId`: the row can't be told, and is called by its tag all the same (#235). */
+@Preview(name = "izzy.light.ltr.default.en", locale = "en")
+@DsState("fixture-shared-names", "restless-tag")
+@Composable
+private fun FixtureRestlessTag() = RowBeside(more = true, around = Modifier) {}
 
 /** One with a part, too small to touch, that says something else each time, as a clock does: that part alone can't be told. */
 @Preview(name = "izzy.light.ltr.default.en", locale = "en")
