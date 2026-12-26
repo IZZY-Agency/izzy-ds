@@ -658,6 +658,14 @@ describe('styling', () => {
     expect(area(items, 'styling')).toEqual([{ area: 'styling', status: 'info', message: "web: styled-components isn't checked by izzy-ds in this version" }]);
   });
 
+  // issue #121: a scan's entry is a package name, or a sentence that already says what is not checked
+  it('prints an entry that is already a sentence as it is', async () => {
+    const r = await setUp();
+    const unsupported = ['@emotion/react', "src/locked: a folder that can't be read; what it holds is not scanned"];
+    const items = await doctor(r, clean(r.config), {}, { adapters: [lifecycleStub('web', { scan: { unsupported } })] });
+    expect(area(items, 'styling').map((i) => i.message)).toEqual(["web: @emotion/react isn't checked by izzy-ds in this version", `web: ${unsupported[1]}`]);
+  });
+
   it("an adapter whose scan isn't built says so", async () => {
     const r = await setUp();
     const items = await doctor(r, clean(r.config), {}, { adapters: [scanNotBuiltStub('web')] });

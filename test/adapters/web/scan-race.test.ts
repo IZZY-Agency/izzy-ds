@@ -11,8 +11,8 @@ vi.mock('../../../src/core/glob.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../../src/core/glob.js')>();
   return {
     ...actual,
-    expandRepoGlobs: async (...args: Parameters<typeof actual.expandRepoGlobs>) => {
-      const found = await actual.expandRepoGlobs(...args);
+    walkRepo: async (...args: Parameters<typeof actual.walkRepo>) => {
+      const found = await actual.walkRepo(...args);
       swap.after?.(); // between discovery and the first read
       return found;
     },

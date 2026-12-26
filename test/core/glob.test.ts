@@ -1,11 +1,13 @@
 // File names and contents in this suite are test inputs. /etc/hosts is read only by name, never opened.
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { isCI } from '../../src/core/env.js';
-import { couldReach, expandRepoGlobs, gapProblem, reachesBelow, takesFile, walkRepo, walkRepoWhole, WalkGapError } from '../../src/core/glob.js';
+import { couldEndWith, couldReach, expandRepoGlobs, gapProblem, reachesBelow, takesFile, walkRepo, walkRepoWhole, WalkGapError, type RepoGap } from '../../src/core/glob.js';
 import { logCost, measured } from '../helpers/cpu.js';
+import { canRun, onMac } from '../helpers/mac-only.js';
 import { tempDir } from '../helpers/temp.js';
 
 const noSymlinks = process.platform === 'win32'; // creating symlinks needs elevated rights on Windows
@@ -376,6 +378,70 @@ describe('walkRepo: gaps', () => {
     });
   });
 
+  // the folder inside can't be made readable before the one around it, so that one is the gap
+  it.skipIf(!asUser)('names the outermost folder that can be listed and not entered, once, for every folder inside it', async () => {
+    files(['src/a.ts', 'src/x/y/b.ts', 'src/x/z/c.ts', 'src/x/z/deep/d.ts']);
+    const noEntry = (dir: string): RepoGap => ({ path: dir, kind: 'folder', why: 'unreadable', code: 'EACCES', listed: true });
+    const at = async (modes: Record<string, number>, globs: string[]) => {
+      for (const [d, mode] of Object.entries(modes)) fs.chmodSync(path.join(root, d), mode);
+      try {
+        return (await walkRepo(root, globs)).gaps;
+      } finally {
+        for (const d of Object.keys(modes).reverse()) fs.chmodSync(path.join(root, d), 0o755);
+      }
+    };
+    expect(await at({ 'src/x': 0o644 }, ['src/**/*.ts'])).toEqual([noEntry('src/x')]);
+    expect(await at({ 'src/x': 0o644 }, ['src/x/y/*.ts'])).toEqual([noEntry('src/x')]); // a glob's own start is inside it
+    expect(await at({ 'src/x/z': 0o644, 'src/x': 0o644 }, ['src/**/*.ts'])).toEqual([noEntry('src/x')]);
+    expect(await at({ 'src/x/z': 0o644 }, ['src/**/*.ts'])).toEqual([noEntry('src/x/z')]);
+    expect(await at({ '.': 0o644 }, ['src/**/*.ts'])).toEqual([noEntry('.')]);
+    expect(await at({ 'src/x': 0o644 }, ['src/*.ts', 'src/x/*.ts'])).toEqual([]); // no glob reaches a folder inside it
+    expect(gapProblem(noEntry('src/x'))).toBe("src/x can't be entered (EACCES)");
+    expect(gapProblem(noEntry('.'))).toBe("the project's root folder can't be entered (EACCES)");
+  });
+
+  // An access list can keep the walk from a folder's listing and from its data with the one around it open (review 1 of
+  // #260), or keep the data of the one around it alone (review 2): the folder itself is the gap in both.
+  it.runIf(onMac() && canRun(asUser, 'root reads past every access list')).each([
+    ['its own access list refuses a look at it', 'src/private', 'list,search,readattr'],
+    ['the access list of the one around it refuses a look, but lets the walk through', 'src', 'readattr'],
+  ])('names the folder itself when %s', async (_, denied, what) => {
+    files(['src/a.ts', 'src/private/b.ts']);
+    const dir = path.join(root, denied);
+    fs.chmodSync(path.join(root, 'src/private'), 0o000);
+    execFileSync('/bin/chmod', ['+a', `everyone deny ${what}`, dir]);
+    try {
+      expect(() => fs.lstatSync(dir)).toThrow(/EACCES/);
+      expect((await walkRepo(root, ['**/*.ts'])).gaps).toEqual([{ path: 'src/private', kind: 'folder', why: 'unreadable', code: 'EACCES' }]);
+    } finally {
+      execFileSync('/bin/chmod', ['-N', dir]);
+      fs.chmodSync(path.join(root, 'src/private'), 0o755);
+    }
+  });
+
+  // the walk listed `src/x`; then a link to a closed folder takes its place, which says nothing of the folder it listed
+  it.skipIf(!asUser)('names the folder itself when the one around it is a link by then', async () => {
+    files(['src/a.ts', 'src/x/y/b.ts', 'closed/y/b.ts']);
+    const fsp = fs.promises as unknown as Record<string, (p: unknown, ...rest: unknown[]) => Promise<unknown>>;
+    const real = fsp['readdir']!;
+    fsp['readdir'] = async (p, ...rest) => {
+      if (String(p).endsWith(path.join('src', 'x', 'y'))) {
+        fs.renameSync(path.join(root, 'src/x'), path.join(root, 'was-x'));
+        fs.symlinkSync(path.join(root, 'closed'), path.join(root, 'src/x'));
+        fs.chmodSync(path.join(root, 'closed'), 0o600);
+      }
+      return real(p, ...rest);
+    };
+    syncBuiltinESMExports();
+    try {
+      expect((await walkRepo(root, ['src/**/*.ts'])).gaps).toEqual([{ path: 'src/x/y', kind: 'folder', why: 'unreadable', code: 'EACCES' }]);
+    } finally {
+      fsp['readdir'] = real;
+      syncBuiltinESMExports();
+      fs.chmodSync(path.join(root, 'closed'), 0o755);
+    }
+  });
+
   it('walkRepoWhole: the files when there is no gap', async () => {
     files(['src/a.ts']);
     expect(await walkRepoWhole(root, ['src/**'])).toEqual({ files: ['src/a.ts'], links: [] });
@@ -434,6 +500,35 @@ describe('reachesBelow and couldReach', () => {
     expect(couldReach('src/gen/deep', ['lib/**'])).toBe(false);
     expect(couldReach('src/gen/deep', ['src/**'], ['src/gen/**'])).toBe(false);
     expect(couldReach('src/gen', ['src/**'], ['src/gen/**'])).toBe(false);
-    expect(couldReach('src/gen', ['src/**'], ['src/gen/*.ts', '**/*.ts', 'src/gen/deep/**', 'src/gen', '**/gen/**', 'src/*/**'])).toBe(true);
+    expect(couldReach('src/gen', ['src/**'], ['src/gen/*.ts', '**/*.ts', 'src/gen/deep/**', 'src/gen', '**/ge*/**', 'src/*/**'])).toBe(true);
+  });
+
+  // `**/<name>/**` takes out what is below a folder of that name but a path with a dot name, as matchesGlob reads it
+  it.each<[string, string, boolean]>([
+    ['app/build', '**/*.kt', false], ['app/build/generated/x', '**/*.kt', false], ['build', '**/res/values*/*.{xml,kt}', false],
+    ['app/build', 'app/build/?.kt', false],
+    ['app', '**/*.kt', true], ['app/rebuild', '**/*.kt', true], ['app/build.d', '**/*.kt', true],
+    ['app/build', 'app/build/.cache/*.kt', true], ['app/build', '**/.*', true], ['app/build', 'app/build/[.a]*.kt', true],
+    ['app/build', 'app/build/{.a,b}.kt', true], ['app/build', 'app/build/*(.)a.kt', true], ['app/build', 'app/build/{a,b/c}.kt', true],
+    ['app/build/.cache', 'app/build/.cache/*.kt', true], ['.idea/build', '.idea/**/*.kt', true],
+  ])('couldReach: a folder at %j, the glob %j and the exclude **/build/**', (dir, glob, reached) => {
+    expect(couldReach(dir, [glob], ['**/build/**'])).toBe(reached);
+    expect(couldReach(dir, ['nowhere/*.kt', glob], ['**/build/**'])).toBe(reached);
+  });
+
+  it.each<[string, string, boolean]>([
+    ['src/**', '.scss', true], ['src/**/*', '.scss', true], ['src/**/*.{ts,SCSS}', '.scss', true], ['src/**/a.scss', '.scss', true],
+    ['src/**/*ss', '.scss', true], ['src/**/*.{ts}', '.scss', true], ['src/**/*.sc\\ss', '.scss', true],
+    ['src/**/*.ts', '.scss', false], ['src/**/*.{ts,css}', '.scss', false], ['src/scss/*.ts', '.scss', false],
+  ])('couldEndWith(%j, %j)', (glob, ext, could) => expect(couldEndWith(glob, ext)).toBe(could));
+
+  it('walkRepo: a folder **/<name>/** excludes is no gap, and a dotfile a glob names in one still is an answer', async () => {
+    files(['app/a.kt', 'app/build/.b.kt', 'app/build/c.kt', 'app/build/gen/d.kt']);
+    if (asUser) fs.chmodSync(path.join(root, 'app/build/gen'), 0o000);
+    try {
+      expect(await walkRepo(root, ['**/*.kt', 'app/build/.*'], ['**/build/**'])).toEqual({ files: ['app/a.kt', 'app/build/.b.kt'], links: [], gaps: [] });
+    } finally {
+      fs.chmodSync(path.join(root, 'app/build/gen'), 0o755);
+    }
   });
 });

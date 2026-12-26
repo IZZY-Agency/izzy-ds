@@ -139,6 +139,7 @@ export interface ScanSection {
   platform: Platform;
   markdown: string;
   values: ImportedValue[];
+  // what izzy-ds doesn't check there: the name of a styling package (no space in it), or a sentence that says it whole
   unsupported: string[];
 }
 
@@ -151,7 +152,11 @@ export interface Generator {
   // true when another check already reports this generator's staleness (Plan 2's spec index, Plan 4's pseudo-locale);
   // Plan 1's freshness check skips it, so a stale file is reported once
   checkedElsewhere?: boolean;
-  generate(root: string, config: Config): Promise<GeneratedFile[]>;
+  // what has to hold of the files on disk before any generator reads them: run for every generator first (generateAll), so its
+  // refusal, which says what to do, comes before another one's raw error for the same files (issue #121)
+  preflight?(root: string, config: Config): Promise<void>;
+  // `preflighted`: the caller ran every preflight already; a generator with one, called without it, runs its own
+  generate(root: string, config: Config, ran?: { preflighted: boolean }): Promise<GeneratedFile[]>;
 }
 
 // Which files and components a check run covers (adapter.ts imports it from here)

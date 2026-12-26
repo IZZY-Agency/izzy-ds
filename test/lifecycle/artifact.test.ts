@@ -6,6 +6,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { checkFreshness } from '../../src/build/freshness.js';
 import { runBuild } from '../../src/build/run-build.js';
+import { buildCommand } from '../../src/cli/commands/build.js';
 import { generators } from '../../src/build/generators.js';
 import { coreChecks } from '../../src/check/core-checks.js';
 import { loadConfig, parseConfig, type Config } from '../../src/core/config.js';
@@ -267,6 +268,58 @@ describe('homeArtifactGenerator', () => {
       fs.writeFileSync(path.join(root, 'real-spec.md'), '# spec (test input)\n');
       fs.symlinkSync('../real-spec.md', path.join(root, 'specs/linked.md'));
       await refused('specs/linked.md', /symlink/);
+    });
+
+    // issue #121: a release that leaves a spec out in silence is not the design system it says it is
+    it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('refuses a specs folder that cannot be listed when the generator is run alone', async () => {
+      fs.chmodSync(path.join(root, 'specs/components'), 0o000);
+      try {
+        await refused('specs/components', /^specs\/components can't be listed \(EACCES\), and a home artifact carries every spec; make the folder readable .*, then build again$/);
+      } finally {
+        fs.chmodSync(path.join(root, 'specs/components'), 0o755);
+      }
+    });
+
+    // through the public build, whose first generator (the spec index) reads the specs before the artifact's does (review 1 of #260)
+    it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('refuses a build whose specs folder cannot be listed or entered, saying what to do', async () => {
+      for (const [mode, what] of [[0o000, 'listed'], [0o600, 'entered']] as const) {
+        fs.mkdirSync(path.join(root, 'specs/components/more'), { recursive: true });
+        fs.chmodSync(path.join(root, 'specs/components'), mode);
+        try {
+          const err: string[] = [];
+          expect(await buildCommand({ root, out: () => {}, err: (s) => void err.push(s) })).toBe(2);
+          expect(err).toEqual([
+            `izzy-ds build: specs/components can't be ${what} (EACCES), and a home artifact carries every spec; make the folder readable (run chmod u+rx specs/components from the repository root), then build again\n`,
+          ]);
+        } finally {
+          fs.chmodSync(path.join(root, 'specs/components'), 0o755);
+        }
+      }
+    });
+
+    it('refuses a spec whose name no path can hold, never leaving it silently out', async () => {
+      fs.writeFileSync(path.join(root, 'specs/components/o\\dd.md'), '# spec (test input)\n');
+      const err = await homeArtifactGenerator.generate(root, config).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(ArtifactError);
+      expect((err as ArtifactError).message).toBe('"specs/components/o\\\\dd.md" has a backslash in its name, and a home artifact carries every spec; rename it, then build again');
+    });
+
+    // review 1 of #260: the list is taken after the check for links, so what that check saw is what the artifact holds
+    it('lists a spec saved while the other generators run', async () => {
+      const rel = 'specs/archive/late.md';
+      const saves: Generator = {
+        name: 'saves',
+        generate: async () => {
+          fs.mkdirSync(path.join(root, 'specs/archive'), { recursive: true });
+          fs.writeFileSync(path.join(root, rel), '# spec (test input)\n');
+          return [];
+        },
+      };
+      generators.push(saves);
+      extra.push(saves);
+      const out = await homeArtifactGenerator.generate(root, config);
+      const made = out.find((f) => f.path === ARTIFACT_PATH)!;
+      expect(Object.keys((JSON.parse(made.contents as string) as { files: Record<string, string> }).files)).toContain(rel);
     });
 
     it('refuses a symlinked specs folder', async () => {

@@ -8,7 +8,8 @@ import { BuildError } from '../build/build-error.js';
 import { generators } from '../build/generators.js';
 import { withHint } from '../check/hints.js';
 import { assertPlainPath, generateAll, isPackageFile, kitEvidence, loadOnDiskRegistry, madeByKit, notMadeByKit, registryAsWritten, runsFor } from '../build/run-build.js';
-import { expandRepoGlobs } from '../core/glob.js';
+import { gapRemedy } from '../check/gaps.js';
+import { gapProblem, walkRepo } from '../core/glob.js';
 import { OUTPUT_DIR, homeLayout } from '../core/layout.js';
 import { byCodePoint } from '../core/order.js';
 import { loadRegistry, REGISTRY_PATH, RegistryError, type Registry } from '../core/registry.js';
@@ -30,7 +31,7 @@ import { PROPOSAL_PATH, parseProposal } from './adopt/proposal.js';
 import { ciWorkflowStep } from './ci/workflow.js';
 import { shellWord } from './shell.js';
 import { OWNERS_PATH, OwnersError, codeownersFileFor, codeownersGenerator, parseOwners, readOwners } from './codeowners.js';
-import { homeArtifactGenerator } from './home/artifact.js';
+import { ArtifactError, homeArtifactGenerator } from './home/artifact.js';
 import { tokensGenerator } from '../tokens/generator.js';
 import { proposePlatformConfig } from './defaults.js';
 import { assertPackageDir, detectPlatforms } from './detect.js';
@@ -260,7 +261,7 @@ async function buildDescription(
 ): Promise<string> {
   const named = `Build; it writes the files of the ${generators.filter((g) => runsFor(g, config.role)).map((g) => g.name).join(', ')} generators`;
   const ignoredAlready = await ignoredFolder(root, conflicts);
-  const refused = (e: BuildError, at: string) => conflicts.push({ path: e.path ?? at, reason: `${e.message} (the setup plan's build step would fail)` });
+  const refused = (e: BuildError | ArtifactError, at: string) => conflicts.push({ path: e.path ?? at, reason: `${e.message} (the setup plan's build step would fail)` });
   // each destination and each deletion as runBuild checks it before its first write (assertPlainPath); false once one is refused
   const plain = async (rels: readonly string[], action: 'write' | 'remove'): Promise<boolean> => {
     for (const rel of rels) {
@@ -274,6 +275,14 @@ async function buildDescription(
     }
     return true;
   };
+  // before the first reader of the specs, the CODEOWNERS preview below (issue #121)
+  try {
+    await homeArtifactGenerator.preflight?.(root, config);
+  } catch (e) {
+    if (!(e instanceof ArtifactError)) throw e;
+    refused(e, e.path);
+    return named;
+  }
   // The owners turn the CODEOWNERS generator on, so it runs here with them and every check it makes, token source or
   // not (PR #21 review: a block the build refuses was found only by apply, which rolled back).
   let owned: string[] = [];
@@ -424,7 +433,14 @@ async function plannedSourceDescription(
   if (!(await plain(known, 'write'))) return named;
   if (!nameableWrites(known.filter((p) => !p.startsWith(`${OUTPUT_DIR}/`)), conflicts, writesOut)) return named;
   // T4-10: the package's own files are never build destinations (generateAll refuses them), so they aren't asked about
-  const inDist = (await expandRepoGlobs(root, [`${OUTPUT_DIR}/**`])).filter((rel) => !isPackageFile(config, rel));
+  const { files: dist, gaps } = await walkRepo(root, [`${OUTPUT_DIR}/**`]);
+  // a name no path can hold is no conflict: the build never writes one (issue #121)
+  const unread = gaps.filter((g) => g.why === 'unreadable');
+  for (const g of unread) {
+    conflicts.push({ path: g.path, reason: withHint(`${gapProblem(g)}, so izzy-ds can't tell whether it made the files in it`, `${gapRemedy(g)}, then plan the setup again`) });
+  }
+  if (unread.length > 0) return named;
+  const inDist = dist.filter((rel) => !isPackageFile(config, rel));
   if (!(await madeByKitAll(root, inDist.map((rel) => ({ rel })), registry, conflicts))) return named;
   const paths = `${named}; it writes ${known.join(', ')}, and the files in ${OUTPUT_DIR}/ the planned token source decides`;
   if (deletable.length === 0 || !(await plain(deletable, 'remove'))) return paths;

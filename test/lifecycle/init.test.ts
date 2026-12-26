@@ -1002,6 +1002,60 @@ describe('tokens/tests/core.json beside another tests file', { timeout: SLOW }, 
 
 // PR #21 review, area 4: with the token source on disk, a build the plan already knows will fail is a conflict, never
 // hidden behind the description for a token source that is only planned
+// issue #121: chmod 000 keeps a non-root user out
+describe.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('a setup in a project with a folder that cannot be listed', { timeout: SLOW }, () => {
+  const SPECS = { 'specs/components/a.md': '# test input\n', 'specs/patterns/o\\dd.md': '# test input\n' };
+  const locked = async <T>(r: Repo, dir: string, fn: () => Promise<T>): Promise<T> => {
+    fs.chmodSync(path.join(r.root, dir), 0o000);
+    try {
+      return await fn();
+    } finally {
+      fs.chmodSync(path.join(r.root, dir), 0o755);
+    }
+  };
+
+  it('proposes no config when a default glob matches nothing and could match there: it would be left out for good', async () => {
+    const r = repo({ 'src/app.tsx': 'export {};\n', 'src/locales/en.json': '{}\n', 'src/old/b.tsx': 'export {};\n' });
+    const propose = () => proposePlatformConfig(r.root, 'web', 'strict');
+    await expect(locked(r, 'src/locales', propose)).rejects.toMatchObject({
+      name: 'PlanError', code: 'invalid',
+      message: "src/locales can't be listed (EACCES), so izzy-ds can't tell whether the default glob src/locales/**/*.json of platforms.web.translations belongs in the config; make the folder readable (run chmod u+rx src/locales from the repository root), then plan the setup again",
+    });
+    // a glob that matched goes in, and the check names the folder from then on; the others can't match there
+    expect((await locked(r, 'src/old', propose)).source).toEqual(['src/**/*.{css,scss,less,astro,vue,svelte,tsx,jsx,html}']);
+    // a file whose name no path can hold is one the glob would find
+    write(r.root, 'locales/o\\dd.json', '{}\n');
+    await expect(propose()).rejects.toThrow('"locales/o\\\\dd.json" has a backslash in its name, so izzy-ds can\'t tell whether the default glob locales/**/*.json of platforms.web.translations belongs in the config; rename it, then plan the setup again');
+  });
+
+  // review 2 of #260: the CODEOWNERS preview, or the spec index of a build whose token source is only planned, read them first
+  it.each([
+    ['with owners and a token source', () => fixtureRepo({ [OWNERS_PATH]: `${OWNER}\n`, ...SPECS }), {}],
+    ['with a token source still to be written', async () => repo({ 'PRODUCT.md': PRODUCT, [PROPOSAL_PATH]: `${JSON.stringify(approvedProposal(), null, 2)}\n`, ...SPECS }), { prefix: 'izzy' }],
+  ])('is a conflict in specs/, which the build step reads, %s', async (_, make, options) => {
+    const r = await make();
+    const plan = await locked(r, 'specs/components', () => setup(r, options));
+    const why = 'and a home artifact carries every spec';
+    expect(plan.conflicts.filter((c) => c.path.startsWith('specs'))).toEqual([{
+      path: 'specs/components',
+      reason: `specs/components can't be listed (EACCES), ${why}; make the folder readable (run chmod u+rx specs/components from the repository root), then build again; "specs/patterns/o\\\\dd.md" has a backslash in its name, ${why}; rename it, then build again (the setup plan's build step would fail)`,
+    }]);
+  });
+
+  it('is a conflict in tokens-dist/, where the build step writes; an odd name there is not', async () => {
+    // an approved proposal: the build's files are known only once its token source is written
+    const r = repo({ 'PRODUCT.md': PRODUCT, [PROPOSAL_PATH]: `${JSON.stringify(approvedProposal(), null, 2)}\n`, 'tokens-dist/old/x.css': '/* test input */\n' });
+    const plan = await locked(r, 'tokens-dist/old', () => setup(r, { prefix: 'izzy' }));
+    expect(plan.conflicts).toContainEqual({
+      path: 'tokens-dist/old',
+      reason: "tokens-dist/old can't be listed (EACCES), so izzy-ds can't tell whether it made the files in it; make the folder readable (run chmod u+rx tokens-dist/old from the repository root), then plan the setup again",
+    });
+    fs.rmSync(path.join(r.root, 'tokens-dist/old'), { recursive: true });
+    write(r.root, 'tokens-dist/o\\dd.css', '/* test input */\n');
+    expect((await setup(r, { prefix: 'izzy' })).conflicts.filter((c) => c.path.startsWith('tokens-dist'))).toEqual([]);
+  });
+});
+
 describe('a home setup whose first build would fail', { timeout: SLOW }, () => {
   it("is a conflict naming the build's refusal, and the description names the generators only for a planned source", async () => {
     const planted = upsertBlock('# team owners (test input)\n* @octo-org/everyone\n', '.github/CODEOWNERS', 'izzy-ds', '/secrets/ @octo-org/security\n'); // test input

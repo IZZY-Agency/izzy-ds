@@ -55,9 +55,13 @@ function suffixesOf(glob: string): string[] {
   return [(isLiteral(last) ? last : literalTail(last)).toLowerCase()];
 }
 
+/** False when the end of `glob` shows that it matches no file whose name ends with `ext` (lowercase, with its dot): `*.ts` for `.scss`. */
+export const couldEndWith = (glob: string, ext: string): boolean => suffixesOf(glob).some((s) => s.endsWith(ext) || ext.endsWith(s));
+
 /**
  * What a walk could not look at (issue #121), below or on the way to where one of its globs could match:
- * - `unreadable`: a folder that can't be listed (`code`: EACCES or EPERM), a glob's start folder included;
+ * - `unreadable`: a folder that can't be listed (`code`: EACCES or EPERM), a glob's start folder included; with `listed`,
+ *   a folder that can be listed and not entered (mode 644): its own mode keeps the walk out of those in it;
  * - `name`: a file, or the topmost folder on its way, whose name `isRepoPath` rejects (a control character, a backslash,
  *   a Windows drive prefix), so no tool can be given the path and no result can store it.
  * `path` is repo-relative, '.' for the root. The walk only says it; what it means is each caller's decision.
@@ -67,6 +71,7 @@ export interface RepoGap {
   kind: 'folder' | 'file';
   why: 'unreadable' | 'name';
   code?: string;
+  listed?: true;
 }
 
 export interface RepoWalk {
@@ -91,11 +96,24 @@ export interface WalkOptions {
 const isFinderIcon = async (root: string, rel: string): Promise<boolean> =>
   path.posix.basename(rel) === 'Icon\r' && (await fsp.lstat(path.join(root, ...rel.split('/'))).then((s) => s.isFile() && s.size === 0, () => false));
 
+// The folder around `rel` ('' for the root) when that one can't be entered, or null. The walk listed it, so it could enter
+// every folder above it. It is asked for itself, whether it may be searched, never judged by a look at `rel`, which the access
+// list of `rel` can refuse too. Null where that can't be told: it is gone, a link by now, its own data can't be read, or the
+// platform has no such permission (Windows).
+async function closedAround(root: string, rel: string): Promise<string | null> {
+  if (rel === '') return null;
+  const around = rel.split('/').slice(0, -1).join('/');
+  const dir = path.join(root, ...around.split('/'));
+  if (!(await fsp.lstat(dir).then((s) => s.isDirectory(), () => false))) return null;
+  const code = await fsp.access(dir, fsp.constants.X_OK).then(() => null, codeOf);
+  return code === 'EACCES' || code === 'EPERM' ? around : null;
+}
+
 const quoted = (p: string) => JSON.stringify(p).replaceAll('\u007f', '\\u007f');
 
 /** What is wrong at a gap, without what follows from it or what to do: `src/a can't be listed (EACCES)`. */
 export function gapProblem(gap: RepoGap): string {
-  if (gap.why === 'unreadable') return `${gap.path === '.' ? "the project's root folder" : gap.path} can't be listed (${gap.code})`;
+  if (gap.why === 'unreadable') return `${gap.path === '.' ? "the project's root folder" : gap.path} can't be ${gap.listed ? 'entered' : 'listed'} (${gap.code})`;
   if (/[\u0000-\u001f\u007f]/.test(gap.path)) return `${quoted(gap.path)} has a control character in its name`;
   if (gap.path.includes('\\')) return `${quoted(gap.path)} has a backslash in its name`;
   return `${quoted(gap.path)} has a name that starts like a Windows drive`;
@@ -164,14 +182,30 @@ const under = (rel: string, dir: string) => dir === '' || rel === dir || rel.sta
 const prunedBy = (exclude: readonly string[]) =>
   exclude.filter((g) => g.endsWith('/**') && g.slice(0, -3).split('/').every(isLiteral) && isRepoPath(g.slice(0, -3))).map((g) => g.slice(0, -3));
 
+// A segment that matches no name with a leading dot: `**`, or one that starts with a plain character or a wildcard and
+// holds no group (`*(.)a`).
+const neverDotted = (seg: string) => seg === '**' || (/^[\w*?-]/.test(seg) && !seg.includes('('));
+
+// True when an exclude `**/<name>/**` takes out every file `glob` could find below `dir`. matchesGlob reads such an exclude
+// as every path below a folder of that name but one with a dot name after it, or before it: so `dir` has no such name on its
+// way (it takes out a plain file right in `dir`), and the segments of `glob` still to match from there match none.
+function takenOut(dir: string, glob: string, exclude: readonly string[]): boolean {
+  const names = (x: string) => x.startsWith('**/') && x.endsWith('/**') && !x.slice(3, -3).includes('/') && isLiteral(x.slice(3, -3));
+  if (dir === '' || !exclude.some((x) => names(x) && path.posix.matchesGlob(`${dir}/x`, x))) return false;
+  const g = glob.split('/');
+  const at = segmentsBelow(dir, g);
+  return at !== null && g.slice(Math.min(...at)).every(neverDotted);
+}
+
 /**
  * True when a walk of `globs` less `exclude` could find a file below the folder `dir` ('' for the root), so that not
- * reading it is a gap. An exclude rules a folder out only where the walk prunes it (`<literal>/**`); any other, such as
- * one with a wildcard before its last `**`, takes files out one by one and may keep one there (a dotfile).
+ * reading it is a gap. An exclude rules a folder out where the walk prunes it (`<literal>/**`), or where it names a folder at
+ * any depth and the glob could find no dotfile there (takenOut); any other, such as one with a wildcard before its last `**`,
+ * takes files out one by one and may keep one there (a dotfile).
  * A glob an exclude repeats word for word finds nothing; one glob inside another is not told, and counts.
  */
 export function couldReach(dir: string, globs: readonly string[], exclude: readonly string[] = []): boolean {
-  return globs.some((g) => !exclude.includes(g) && reachesBelow(dir, g)) && !prunedBy(exclude).some((d) => under(dir, d));
+  return globs.some((g) => !exclude.includes(g) && reachesBelow(dir, g) && !takenOut(dir, g, exclude)) && !prunedBy(exclude).some((d) => under(dir, d));
 }
 
 /** True when a walk of `globs` less `exclude`, with the caller's filter `keep`, would answer `file` if it is there. */
@@ -186,7 +220,8 @@ export function takesFile(file: string, globs: readonly string[], exclude: reado
  * directory, dot entries included (`dist/**` also removes `dist/.cache/x`, which matchesGlob alone would keep):
  * excluding a folder means the folder. `node_modules` and the root's `.git` are always left out. A directory that is
  * gone is skipped. One that can't be read (EACCES, EPERM), a glob's start directory too, is a gap when one of the globs
- * could match below it (couldReach); so is a matching name that is no repo path.
+ * could match below it (couldReach); where the folder around it can't be entered, that one is the gap. So is a
+ * matching name that is no repo path.
  */
 export async function walkRepo(root: string, globs: readonly string[], exclude: readonly string[] = [], options: WalkOptions = {}): Promise<RepoWalk> {
   return walk(root, globs, exclude, options);
@@ -314,7 +349,10 @@ async function walk(
   }
   for (const [rel, code] of unlisted) {
     if (!couldReach(rel, contained, exclude) || (options.rejectsIn?.(rel) && !contained.some((g) => reachesDeeper(rel, g)))) continue;
-    if (rel !== '' && !isRepoPath(rel)) {
+    const closed = await closedAround(root, rel);
+    if (closed !== null && (closed === '' || isRepoPath(closed))) {
+      gaps.set(closed, { path: closed === '' ? '.' : closed, kind: 'folder', why: 'unreadable', code, listed: true });
+    } else if (rel !== '' && !isRepoPath(rel)) {
       const at = oddPart(rel); // renamed first, then read
       gaps.set(at, { path: at, kind: 'folder', why: 'name' });
     } else gaps.set(rel, { path: rel === '' ? '.' : rel, kind: 'folder', why: 'unreadable', code });

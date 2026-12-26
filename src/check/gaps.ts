@@ -28,6 +28,15 @@ export function gapMessage(gap: RepoGap, globs?: string, platform: NodeJS.Platfo
   return withHint(`${gapProblem(gap)}${what}`, `${gapRemedy(gap, platform)}${narrow}, then check again`);
 }
 
+/** A gap as an entry of an adoption scan's `unsupported` (ScanSection): a scan judges nothing, so it only says it. */
+export function scanGapText(gap: RepoGap): string {
+  if (gap.why === 'unreadable') {
+    return `${gap.path === '.' ? "the project's root folder" : `${gap.path}: a folder that`} can't be read; what it holds is not scanned`;
+  }
+  const what = /[\u0000-\u001f\u007f\\]/.test(gap.path) ? 'holds a control character or a backslash' : 'starts like a Windows drive';
+  return `${JSON.stringify(gap.path)}: its name ${what}, so izzy-ds can't pass it to a tool; not scanned`;
+}
+
 /** Where a gap's unit goes, and `globs`: the config keys whose globs reached it, for the message. */
 export interface GapPlace {
   prefix: string;

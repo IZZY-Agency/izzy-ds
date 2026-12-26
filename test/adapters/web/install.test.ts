@@ -1,6 +1,6 @@
 // Plan 4 Task 15: the web install steps, the kit files they create and the generated web CI job.
 import { execFileSync } from 'node:child_process';
-import { cpSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
@@ -106,6 +106,45 @@ describe('webInstallSteps on the Astro fixture', () => {
     expect(createOf(steps, 'src/i18n/en-XA.json')?.owner).toBe('generated');
     for (const p of ['.izzy-ds/web/playwright.config.mjs', 'src/pages/izzy-ds/states/index.json.ts', '.github/workflows/izzy-ds-web.yml']) {
       expect(createOf(steps, p)?.owner).toBe('kit');
+    }
+  });
+
+  // issue #31: the plan's own files are linted too
+  it('pins the tool of a kind of file that only the plan creates', async () => {
+    const root = fixture('web-install-astro');
+    const pinned = async (plannedFiles: Map<string, string>) =>
+      JSON.stringify(await webInstallSteps({ ...ctxOf(root, configFor('.', { source: ['src/**'] })), plannedFiles })).includes('postcss-less');
+    expect(await pinned(new Map())).toBe(false);
+    expect(await pinned(new Map([['lib/a.less', '/* test input */\n']]))).toBe(false); // outside the source globs
+    expect(await pinned(new Map([['src/a.less', '/* test input */\n']]))).toBe(true);
+  });
+
+  // issue #121
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('says that a tool may not be pinned for what it could not look at under the source globs', async () => {
+    const root = tempDir('izzy-web-install-gaps-');
+    cpSync(fixture('web-install-astro'), root, { recursive: true });
+    const nextOf = async (source = ['src/**']) => (await webInstallSteps(ctxOf(root, configFor('.', { source })))).flatMap((s) => (s.kind === 'set-platform-config' ? (s.next ?? []) : []));
+    const before = await nextOf();
+    mkdirSync(path.join(root, 'src/locked'));
+    mkdirSync(path.join(root, 'data/db'), { recursive: true });
+    for (const ext of ['css', 'scss', 'ts', 'astro']) writeFileSync(path.join(root, `src/o\\dd.${ext}`), 'test input\n');
+    writeFileSync(path.join(root, 'src/o\\dd.md'), 'test input\n');
+    for (const d of ['src/locked', 'data/db']) chmodSync(path.join(root, d), 0o000);
+    try {
+      const why = "so a tool that izzy-ds needs to check it may not be pinned";
+      expect((await nextOf()).filter((n) => !before.includes(n))).toEqual([
+        `src/locked can't be listed (EACCES), ${why}; make the folder readable (run chmod u+rx src/locked from the repository root), and the next check names any tool that is missing`,
+        `"src/o\\\\dd.scss" has a backslash in its name, ${why}; rename it, and the next check names any tool that is missing`,
+      ]);
+      // review 1 of #260: only for a kind of file whose tool is not pinned yet. The fixture has markup (.astro) already
+      const only = async (source: string[]) => (await nextOf(source)).filter((n) => n.includes(why)).map((n) => n.split(' ')[0]);
+      expect(await only(['src/**/*.ts', 'src/**/*.{css,astro}'])).toEqual([]);
+      expect(await only(['src/**/*.less'])).toEqual(['src/locked']);
+      expect(await only(['src/**/*s'])).toEqual(['src/locked', '"src/o\\\\dd.scss"']);
+      for (const ext of ['scss', 'less']) writeFileSync(path.join(root, `src/plain.${ext}`), '/* test input */\n');
+      expect(await only(['src/**'])).toEqual([]);
+    } finally {
+      for (const d of ['src/locked', 'data/db']) chmodSync(path.join(root, d), 0o755);
     }
   });
 

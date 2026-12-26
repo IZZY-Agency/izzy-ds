@@ -2,7 +2,8 @@
 // compat.json, so the versions the kit adds to an app and the versions `androidToolVersions` reads back from the
 // installed copy (.izzy-ds/android/gradle/libs.versions.toml) are one fact. The kit's own committed copy,
 // native/android/kit/gradle/libs.versions.toml, is this function's output (test/native/kit-catalog.test.ts).
-import { expandRepoGlobs } from '../../core/glob.js';
+import { withHint } from '../../check/hints.js';
+import { walkRepoWhole, WalkGapError } from '../../core/glob.js';
 import { isRepoPath, readTextSafe } from '../../core/safe-fs.js';
 import type { Compat } from '../../core/compat.js';
 
@@ -104,7 +105,9 @@ export async function kitFiles(kitDir: string): Promise<string[]> {
   }
   const all = new Set<string>();
   for (const g of globs) {
-    const matched = await expandRepoGlobs(kitDir, [g], KIT_BUILD_OUTPUT);
+    const { files: matched } = await walkRepoWhole(kitDir, [g], KIT_BUILD_OUTPUT).catch((err: unknown) => {
+      throw err instanceof WalkGapError ? new Error(withHint(`the Android kit in ${kitDir} can't be read whole: ${err.message}`, 'reinstall izzy-ds')) : err; // a broken installation, never a part of the kit
+    });
     if (matched.length === 0) throw new Error(`the Android kit's kit-files.json glob ${g} matches no file`);
     for (const m of matched) all.add(m);
   }

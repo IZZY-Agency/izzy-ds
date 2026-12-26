@@ -19,6 +19,12 @@ describe('gapMessage', () => {
     );
   });
 
+  it('says of a folder that can be listed and not entered what is wrong with it', () => {
+    expect(gapMessage({ ...folder('src/locked'), listed: true }, undefined, 'linux')).toBe(
+      "src/locked can't be entered (EACCES), so what it holds was not checked; make the folder readable (run chmod u+rx src/locked from the repository root), then check again",
+    );
+  });
+
   // review 1 of #255, finding 15
   it('writes a folder whose name begins with a dash as an operand, never as an option', () => {
     expect(gapMessage(folder('-private'), undefined, 'linux')).toContain('(run chmod u+rx ./-private from the repository root)');
