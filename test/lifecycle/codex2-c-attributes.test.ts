@@ -443,12 +443,15 @@ describe("a home file git's index holds with other bytes (issue #262)", { timeou
     const real = execFileSync('/bin/sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
     const pathBefore = process.env.PATH!;
     const oid = 'a'.repeat(40);
-    // `answer`: what printf prints instead of the real git's answer to `command` (test input)
-    const faults: [command: string, what: string, answer: string][] = [
+    // `answer`: what printf prints instead of the real git's answer to `command`, or the shell line that makes it from the
+    // real one (`$real`) (test input)
+    const faults: [command: string, what: string, answer: string | { from: string }][] = [
       ['rev-parse --is-inside-work-tree', 'neither true nor false', 'perhaps\\n'],
       ['check-attr', 'nothing', ''],
       ['check-attr', 'one path of many', 'PRODUCT.md\\0ident\\0unspecified\\0'],
       ['check-attr', 'a missing field', 'PRODUCT.md\\0ident\\0'],
+      ['check-attr', 'one answer more than asked', { from: `"$real" "$@"; printf 'other.md\\0ident\\0unspecified\\0'` }],
+      ['check-attr', 'other paths than asked', { from: `"$real" "$@" | tr P Q` }],
       ['ls-files', 'no path', `H 100644 ${oid} 0\\0`],
       ['ls-files', 'no closing NUL', `H 100644 ${oid} 0\\tPRODUCT.md`],
       ['ls-files', 'a short object id', 'H 100644 abc 0\\tPRODUCT.md\\0'],
@@ -461,7 +464,7 @@ describe("a home file git's index holds with other bytes (issue #262)", { timeou
     for (const [command, what, answer] of faults) {
       const home = await unfilteredHome('PRODUCT.md');
       const bin = fs.realpathSync.native(tempDir('izzy-ds-git-'));
-      write(bin, 'git', `#!/bin/sh\ncase " $* " in *" ${command} "*) printf '${answer}'; exit 0;; esac\nexec '${real}' "$@"\n`);
+      write(bin, 'git', `#!/bin/sh\nreal='${real}'\ncase " $* " in *" ${command} "*) ${typeof answer === 'string' ? `printf '${answer}'` : answer.from}; exit 0;; esac\nexec "$real" "$@"\n`);
       fs.chmodSync(path.join(bin, 'git'), 0o755);
       vi.stubEnv('PATH', `${bin}${path.delimiter}${pathBefore}`);
       expect(await refused(home), `${command}: ${what}`).toMatch(new RegExp(`git ${command.split(' ')[0]} gave an answer izzy-ds can't read \\(.+\\)`));
