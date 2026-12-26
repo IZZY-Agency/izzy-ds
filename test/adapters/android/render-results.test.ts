@@ -252,6 +252,12 @@ describe('readRunFolder', () => {
     ]]);
     // review 1 of #248, finding 5: the label and the name are one, so another name beside the label is no kit's row of today
     for (const other of ['tag', 'ro', 'row (1)', '']) expect(await read(row(1, { elementName: { name: other, count: 2 } })), other).toBeUndefined();
+    // review 2 of #248, finding 2: the count has the element itself in it, placed or not
+    for (const elementUnplaced of [null, 'virtual', 'tree-changed']) {
+      const counted = (count: number) => ({ element: 'row', elementName: { name: 'row', count }, elementPlace: elementUnplaced === null ? 1 : null, elementUnplaced });
+      expect(await read(counted(1))).toEqual(expect.objectContaining(counted(1)));
+      expect(await read(counted(0))).toBeUndefined();
+    }
     // the name is cut to 201 characters, the label is not, and an overlong name does not lose the finding: no exception can use
     // it (exception-rules.test.ts). A pair of surrogates that the cut divides leaves a "?" in the file's UTF-8
     const long = (label: string, name: string, over: object = {}) => ({ element: label, elementName: { name, count: 1 }, ...over });
@@ -279,8 +285,8 @@ describe('readRunFolder', () => {
     expect(await read([byClass])).toEqual([true, 0, 0]);
     expect(await read([byClass], { run: 'r0' })).toEqual([false, 0, 1]);
     // review 1 of #248, finding 5: that form exactly, as that kit wrote it; any other a kit of today can't write is this file's alone
-    expect(await read([{ ...byClass, elementUnplaced: 'tree-changed' }, { ...byClass, elementId: 6, element: 'class:a.B#6', elementName: { name: 'x'.repeat(201), count: 0 } }])).toEqual([true, 0, 0]);
-    const names = [[], {}, 'row', { name: 'row' }, { name: '', count: 1 }, { name: 'x'.repeat(202), count: 1 }, { name: 'row', count: -1 }, { name: 'row', count: 1, x: 1 }];
+    expect(await read([{ ...byClass, elementUnplaced: 'tree-changed' }, { ...byClass, elementId: 6, element: 'class:a.B#6', elementName: { name: 'x'.repeat(201), count: 1 } }])).toEqual([true, 0, 0]);
+    const names = [[], {}, 'row', { name: 'row' }, { name: '', count: 1 }, { name: 'x'.repeat(202), count: 1 }, { name: 'row', count: 0 }, { name: 'row', count: -1 }, { name: 'row', count: 1, x: 1 }];
     const others = [{ element: 'row' }, { elementId: 6 }, { elementPlace: 1 }, { elementUnplaced: 'virtual' }, { elementWindow: 0 }, { type: 'OTHER' }, { elementKind: 'name', elementPlace: 1 }, { x: 1 }];
     for (const over of [...names.map((elementName) => ({ elementName })), ...others]) expect(await read([{ ...byClass, ...over }]), JSON.stringify(over)).toEqual([false, 0, 1]);
     // review 2 of #248, finding 1: an older row hides no malformed one beside it, which is named by its own place in the file

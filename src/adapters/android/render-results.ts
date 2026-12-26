@@ -281,7 +281,8 @@ function contradiction(results: readonly AtfResult[]): { index: number; key: str
   return null;
 }
 
-const elementNameSchema = z.strictObject({ name: z.string(), count: z.number().int().min(0).max(KOTLIN_INT) });
+// the count has the element itself in it (`settled` in ElementNames.kt)
+const elementNameSchema = z.strictObject({ name: z.string(), count: z.number().int().min(1).max(KOTLIN_INT) });
 
 const atfFields = z.strictObject({
   check: z.string().regex(ATF_CHECK),
@@ -421,7 +422,7 @@ function namedUnit(value: unknown): string | null {
 // a name and a place. It says neither its window nor why it has no place, so an exception or a baseline entry could take it for
 // another's. A result with some of the four is malformed.
 const beforeWindows = atfFields.omit({ elementKind: true, elementWindow: true, elementUnplaced: true, elementId: true })
-  .extend({ elementName: elementNameSchema.nullable().optional(), elementPlace: atfFields.shape.elementPlace.optional() });
+  .extend({ elementName: elementNameSchema.extend({ count: z.number().int().min(0).max(KOTLIN_INT) }).nullable().optional(), elementPlace: atfFields.shape.elementPlace.optional() });
 
 /**
  * Whether [a] is an accessibility result as only an older kit writes it: as before #214, or, as the kit before #235 wrote a

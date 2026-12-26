@@ -176,6 +176,22 @@ class ElementOrderTest {
         assertEquals("[[card.open, 1, null], [test:id/open, 1, null]]", parts.toString())
     }
 
+    /**
+     * A name's count has the element itself in it, also when the framework has no tag for it and the trees the names are counted
+     * in have it no more, here as none is handed over.
+     */
+    @Test
+    fun aNamedElementIsCountedByItsNameWhateverTheTreesHoldThen() {
+        val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup().get()
+        activity.setContent { Box(Modifier.testTag("tagged").size(30.dp).clickable {}) }
+        shadowOf(Looper.getMainLooper()).idle()
+        withoutTagRequests(activity.window.decorView)
+        val names = ElementNames(emptyList())
+        val results = names.settled(runJvmAtf(activity.window.decorView, names))
+        val counted = results.mapNotNull { it.elementName }.distinct().filter { !it.name.startsWith("android:id/") }
+        assertEquals("[ElementName(name=tagged, count=1)]", counted.toString())
+    }
+
     /** What tells one element from another: one that has any of it otherwise when it is read again is not known, and the others are. */
     @Test
     fun aPartThatDiffersInOneThingWhenItIsReadAgainIsNotKnownAndTheOthersAre() {

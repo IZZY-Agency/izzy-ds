@@ -103,7 +103,10 @@ class ElementNames(windows: List<View>) {
         val beside = audited.entries.flatMap { (window, live) ->
             window.allViews.flatMap { e -> live.match(e).let { m -> if (m.unknown == null) namesOf(e).distinct().filter { it != m.named?.name }.map(::cut) else emptyList() } }
         }.groupingBy { it }.eachCount()
-        val seen = audited.keys.flatMap { it.allViews }.flatMap { namesOf(it).distinct().map(::cut) }.groupingBy { it }.eachCount()
+        // each by its printed name too, which ATF may not have: a name's count has the element itself in it, whatever the live trees hold by now
+        val seen = audited.entries.flatMap { (window, live) ->
+            window.allViews.flatMap { e -> (namesOf(e) + listOfNotNull(live.nameOf(e))).distinct().map(::cut) }
+        }.groupingBy { it }.eachCount()
         return results.map { r ->
             r.copy(
                 elementName = r.elementName?.let { it.copy(count = maxOf(it.count + (beside[it.name] ?: 0), seen[it.name] ?: 0)) },
