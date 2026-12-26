@@ -108,6 +108,9 @@ ${BANNER}
   <div>No transition</div>
   <div id="width" style="transition: width 200ms">Width</div>
   <div style="transition: width 200ms; transition-duration: 0s">Width, no time</div>
+  <div style="transition: font-size 200ms">Font size</div>
+  <div style="transition: font 200ms">Font</div>
+  <div style="transition: font-size 0s">Font size, no time</div>
 </section>
 <section>
   <a href="#a" class="group"><span class="group-hover:scale-105">Group child</span></a>
@@ -152,7 +155,11 @@ describe('loopingAnimations', () => {
       // the cascade's initial `all` with Tailwind's duration-300 alone
       expect(byRule(findings, 'web/transition-all')).toEqual([transitionAll(`${S2} > div:nth-of-type(1)`, '300ms')]);
       // a layout property, completed at run time (the state of a conditional spread)
-      expect(byRule(findings, 'web/animated-layout-property')).toEqual([layout(`${S2} > div:nth-of-type(5)`, 'width', '200ms')]);
+      expect(byRule(findings, 'web/animated-layout-property')).toEqual([
+        layout(`${S2} > div:nth-of-type(5)`, 'width', '200ms'),
+        layout(`${S2} > div:nth-of-type(7)`, 'font-size', '200ms'),
+        layout(`${S2} > div:nth-of-type(8)`, 'font', '200ms'),
+      ]);
       // hover scale, through the real pointer
       expect(sortByElement(byRule(findings, 'web/hover-scale'))).toEqual(sortByElement([
         hoverScale(`${S3} > a:nth-of-type(1) > span:nth-of-type(1)`, '1.05', `${S3} > a:nth-of-type(1)`),
@@ -164,7 +171,7 @@ describe('loopingAnimations', () => {
         hoverScale(`${S3} > div:nth-of-type(3) > img:nth-of-type(1)`, '1.05', `${S3} > div:nth-of-type(3) > a:nth-of-type(1)`), // a .group card
         hoverScale(`${S3} > button:nth-of-type(11)`, '1.10', `${S3} > button:nth-of-type(11)`), // an inline !important transition
       ]));
-      expect(findings).toHaveLength(3 + 1 + 1 + 8);
+      expect(findings).toHaveLength(3 + 1 + 3 + 8);
       // the hidden buttons are filtered out before hovering, every hover succeeded, and the stopped animation threw nothing
       expect(details).toEqual([]);
 

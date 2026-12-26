@@ -769,6 +769,8 @@ describe('the motion rules through runSource (unslop plan Task 3)', () => {
       '@keyframes slide { to { left: 10px; } }',
       '@-webkit-keyframes slide { to { left: 10px; } }',
       '@keyframes fade { to { opacity: 1; } }',
+      '.c { transition: font-size 200ms; }', // issue #128
+      '@keyframes grow { to { font-size: 2rem; } }',
       '',
     ].join('\n'),
     'src/media.css': '@media (hover: hover) {\n  .a:hover { scale: 1.05; }\n}\n',
@@ -791,6 +793,8 @@ describe('the motion rules through runSource (unslop plan Task 3)', () => {
       ['web/hover-scale', 2, 'transform: scale(1.05)'],
       ['web/animated-layout-property', 3, 'left: 10px'],
       ['web/animated-layout-property', 4, 'left: 10px'],
+      ['web/animated-layout-property', 6, 'transition: font-size 200ms'],
+      ['web/animated-layout-property', 7, 'font-size: 2rem'],
     ]);
     expect(motion('web:source:stylelint:src/media.css')).toEqual([['web/hover-scale', 2, 'scale: 1.05']]);
     expect(motion('web:source:stylelint:src/hover.scss')).toEqual([['web/hover-scale', 3, 'transform: scale(1.05)']]);
