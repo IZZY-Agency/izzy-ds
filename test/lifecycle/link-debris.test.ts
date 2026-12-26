@@ -427,12 +427,16 @@ describe('a leftover that is named', () => {
       expect(Object.keys(tree(A))).toEqual([...MADE, temp(p)]);
     });
 
-    it('an empty folder with no link on its path: unsaid, as before', async () => {
+    it('an empty folder with no link on its path: named too', async () => {
       unlinkSync(at('.claude'));
       mkdirSync(at('.claude'));
       const p = await planned(f, draft('update', [CREATE]));
       await stopped(p, renaming(p), true);
-      await locked('.claude', async () => expect(await caught(rollbackPending(f.root, f.env))).toEqual([SKILL]));
+      await locked('.claude', async () => {
+        const said = await caught(rollbackPending(f.root, f.env));
+        expect({ lists: entries(said), restored: (said as ApplyError).restored }).toEqual({ lists: [`.claude/skills: the apply made it in .claude/skills, and it couldn't be removed; delete it${LEFT}`], restored: [SKILL] });
+      });
+      expect((await loadJournal(f.root)).pending).toBeNull();
       expect(Object.keys(tree('.claude'))).toEqual(['.claude/skills']);
     });
 
@@ -568,7 +572,7 @@ describe('a stop around the save of a folder\'s identity: below a link the rollb
   const NEVER = `.claude/skills: izzy-ds never placed it there${LEFT}`;
   const STATES: [string, When, boolean, (dir: string) => void, string[], string[]][] = [
     ['before the identity is saved', makingFolder, true, () => {}, [], []],
-    ["before the identity is saved, a team's file put in the folder", makingFolder, true, (dir) => writeFileSync(at(`${dir}/${readdirSync(at(dir))[0]}/team.md`), TEAM), [TEMP], []],
+    ["before the identity is saved, a team's file put in the folder", makingFolder, true, (dir) => writeFileSync(at(`${dir}/${readdirSync(at(dir))[0]}/team.md`), TEAM), [TEMP], [TEMP]],
     ['after it, before the folder is in its place', placingFolder, false, () => {}, [], []],
     ['after it is in its place, before that is saved', placingFolder, true, () => {}, [], []],
     ['the same, on a file system with no birth time', placingFolder, true, () => editRecord((r) => (r.segments['.claude/skills'] = { ...r.segments['.claude/skills'], birth: '0' })), [], []],
@@ -588,7 +592,7 @@ describe('a stop around the save of a folder\'s identity: below a link the rollb
       then(dir);
       const said = await caught(rollbackPending(f.root, f.env));
       expect((await loadJournal(f.root)).pending).toBeNull();
-      const plain = (text: string) => text.replaceAll(/\.izzy-tmp-[0-9a-f]{16}/g, '.izzy-tmp'); // the two plans' names differ
+      const plain = (text: string) => text.replaceAll(/\.izzy-tmp-[0-9a-f]{16}/g, '.izzy-tmp').replace(/^\.claude\/\.izzy-tmp:/, `${A}/.izzy-tmp:`); // the two plans' names differ, and so does the place
       const lists = dir === A ? linked : unlinked;
       if (lists.length === 0) expect(said).toEqual([]); // no file restored either
       else expect({ lists: entries(said).map(plain), restored: (said as ApplyError).restored }).toEqual({ lists, restored: [] });
@@ -877,15 +881,30 @@ describe.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('with 
     expect(Object.keys(tree('tools/away'))).toEqual(['tools/away/izzy-ds', `tools/away/izzy-ds/${path.basename(temp(p))}`]);
   });
 
-  it.each([
-    ['file', `${DIR}/izzy-ds`, (p: Plan) => stopped(p, renaming(p), false)],
-    ['folder', DIR, (p: Plan) => stopped(p, makingFolder, true, 2)],
-  ])('a temporary %s that is seen and can not be removed: unsaid, as before', async (_, dir, stop) => {
+  it('a temporary file that is seen and can not be removed: named, with the folders that hold it', async () => {
     const p = await planned(f, draft('update', [CREATE]));
-    await stop(p);
+    await stopped(p, renaming(p), false);
     const before = tree('.claude');
-    expect(await shut(dir, 0o555)).toEqual([]);
+    expect(listed(await shut(`${DIR}/izzy-ds`, 0o555))).toEqual([`${tempAt(p)}: it is a temporary file of the apply, and it couldn't be removed; delete it${LEFT}`, full(`${DIR}/izzy-ds`), full(DIR)]);
     expect(tree('.claude')).toEqual(before);
+  });
+
+  it('a temporary folder: the same', async () => {
+    const p = await planned(f, draft('update', [CREATE]));
+    await stopped(p, makingFolder, true, 2);
+    const before = tree('.claude');
+    const inner = `${DIR}/${tempNameFor(p.digest, 'dir', `${DIR}/izzy-ds`)}`;
+    expect(listed(await shut(DIR, 0o555))).toEqual([`${inner}: it is a temporary folder of the apply, and it couldn't be removed; delete it once it is empty${LEFT}`, full(DIR)]);
+    expect(tree('.claude')).toEqual(before);
+  });
+
+  it("a folder the apply made that holds a file the team changed: the file's own line is all", async () => {
+    const p = await planned(f, draft('update', [CREATE]));
+    await stopped(p, renaming(p), true);
+    writeFileSync(at(SKILL), TEAM);
+    expect(messageOf(await caught(rollbackPending(f.root, f.env)))).not.toContain('the apply made it');
+    expect(readFileSync(at(SKILL), 'utf8')).toBe(TEAM);
+    expect(p.steps).toHaveLength(1);
   });
 
   it("nothing to look at, and the team's own file: unsaid", async () => {

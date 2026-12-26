@@ -542,8 +542,8 @@ async function checkFolders(root: string, record: PendingRecord, env: NodeJS.Pro
 // be removed, and a folder that couldn't be, that can't be read, that holds something listed here or a file `kept` lists
 // (by what is there, never by the path alone), or that a link on its place keeps izzy-ds from looking at.
 //
-// With no link (issue #245) only what izzy-ds can't look at is added, in the same words: a temporary file or folder that may be
-// there, a folder of the apply's own that can't be looked at or read, and one that holds such a thing.
+// With no link (issue #245) the same is listed, in the same words, but a folder of the apply's own is not listed for holding a
+// folder or a file that isn't the apply's: that one has its own line.
 async function foldersLeft(root: string, record: PendingRecord, kept: readonly Kept[]): Promise<{ path: string; why: string; at?: string }[]> {
   const realRoot = await resolveInside(root, '.');
   const out: { path: string; why: string; at?: string }[] = [];
@@ -565,29 +565,22 @@ async function foldersLeft(root: string, record: PendingRecord, kept: readonly K
     if (place !== undefined) named.push(place);
   };
   for (const k of kept) if (k.at !== undefined && (await look(k.at)) !== null) named.push(k.at);
-  const unseen: string[] = []; // of the same, where izzy-ds can't look
-  const cannotLook = (rel: string, place: string | undefined, spot: string, why: string) => {
-    list(rel, place, why);
-    unseen.push(spot);
-  };
   const writes = [...new Set([...Object.keys(record.places ?? {}), ...Object.keys(record.backups)])].filter((p) => mayWrite(record, p));
   const madeFor = (rel: string) => writes.some((p) => p.startsWith(`${rel}/`)); // a folder only a read-only input needs is never made
   for (const p of writes) {
     const temp = tempFileAt(record, p);
-    const linked = linkedPlace(record, p) !== undefined;
     const now = await look(temp);
-    if (now !== null && 'unread' in now) cannotLook(temp, temp, temp, `a temporary file of the apply may be there, and izzy-ds can't look (${now.unread}); delete it if it is`);
-    else if (linked && now?.st.isFile()) list(temp, temp, "it is a temporary file of the apply, and it couldn't be removed; delete it");
+    if (now !== null && 'unread' in now) list(temp, temp, `a temporary file of the apply may be there, and izzy-ds can't look (${now.unread}); delete it if it is`);
+    else if (now?.st.isFile()) list(temp, temp, "it is a temporary file of the apply, and it couldn't be removed; delete it");
   }
   for (const rel of [...new Set([...places.keys(), ...(record.folders ?? [])])].filter(madeFor)) {
-    const linked = places.has(rel);
     const temp = within(parentOf(places.get(rel) ?? rel), tempNameFor(record.id, 'dir', rel));
     const now = await look(temp);
     // one marked placed has its own name, so nothing is left under the temporary one
     const placed = record.segments !== undefined && Object.hasOwn(record.segments, rel) && record.segments[rel]!.placed === true;
     if (now !== null && 'unread' in now) {
-      if (!placed) cannotLook(temp, temp, temp, `a temporary folder of the apply may be there, and izzy-ds can't look (${now.unread}); look into it once you can, and delete it once it is empty`);
-    } else if (linked && now?.st.isDirectory()) list(temp, temp, "it is a temporary folder of the apply, and it couldn't be removed; delete it once it is empty");
+      if (!placed) list(temp, temp, `a temporary folder of the apply may be there, and izzy-ds can't look (${now.unread}); look into it once you can, and delete it once it is empty`);
+    } else if (now?.st.isDirectory()) list(temp, temp, "it is a temporary folder of the apply, and it couldn't be removed; delete it once it is empty");
   }
   for (const rel of record.folders ?? []) {
     const place = places.get(rel);
@@ -613,7 +606,7 @@ async function foldersLeft(root: string, record: PendingRecord, kept: readonly K
     if (now === null) continue;
     if ('unread' in now) {
       // its identity was never compared, so it isn't said to be the apply's
-      if (known !== null) cannotLook(rel, place, spot, `${known}; izzy-ds can't look there (${now.unread}), so it doesn't know whether what is there is the folder the apply made: check that before you delete anything`);
+      if (known !== null) list(rel, spot, `${known}; izzy-ds can't look there (${now.unread}), so it doesn't know whether what is there is the folder the apply made: check that before you delete anything`);
       continue;
     }
     const { st } = now;
@@ -622,9 +615,9 @@ async function foldersLeft(root: string, record: PendingRecord, kept: readonly K
     if (match === 'same' || match === 'proven') {
       if (plain === null) continue; // seen through a link that is on its path now
       const entries = await entriesOf();
-      if (typeof entries === 'string') cannotLook(rel, place, spot, `the apply made it in ${spot}, and it can't be read (${entries}); look into it, and delete it if it is empty`);
-      else if (place !== undefined && entries.length === 0) list(rel, place, `the apply made it in ${place}, and it couldn't be removed; delete it`);
-      else if ((place === undefined ? unseen : named).some((n) => n.startsWith(`${spot}/`))) list(rel, place, `the apply made it in ${spot}, and it isn't empty; delete it once it is`);
+      if (typeof entries === 'string') list(rel, spot, `the apply made it in ${spot}, and it can't be read (${entries}); look into it, and delete it if it is empty`);
+      else if (entries.length === 0) list(rel, spot, `the apply made it in ${spot}, and it couldn't be removed; delete it`);
+      else if (named.some((n) => n.startsWith(`${spot}/`))) list(rel, spot, `the apply made it in ${spot}, and it isn't empty; delete it once it is`);
       continue;
     }
     // once the link leads elsewhere the path names another folder, so the line says where this one is; one that isn't the
