@@ -778,9 +778,15 @@ describe('a journal changed after a remove was applied', { timeout: SLOW }, () =
   };
   // what is said of a manifest that an earlier part of the clean-up deleted
   const DELETED = `; ${MANIFEST_PATH} is deleted already`;
-  const REFUSED = (id: string, deleted = '') =>
-    `the remove ${id} was applied, but ${JOURNAL_PATH} changed since, ${BY}, so izzy-ds left it as it is${deleted}; ` +
-    `run ${cliAt(f.root)} apply --rollback, which keeps it, finishes the remove if it lists it, or undoes it, and says what is left to do`;
+  // review 2, finding 8: said from the journal that caused the refusal, and which files this run deleted or found gone
+  const REFUSED = (id: string, files = '') =>
+    `the remove ${id} was applied, but ${JOURNAL_PATH} changed since, ${BY}, so izzy-ds left it as it is${files}; ` +
+    `run ${cliAt(f.root)} apply --rollback, which finishes the remove. It leaves ${JOURNAL_PATH} as it is and says what is left to do`;
+  const UNLISTED = (id: string, files = '') =>
+    `the clean-up of the remove ${id} stopped, because ${JOURNAL_PATH} changed meanwhile, ${BY}, and doesn't list that remove; izzy-ds left it as it is${files}; ` +
+    `run ${cliAt(f.root)} apply --rollback, which undoes the remove as far as its copies are there. It leaves ${JOURNAL_PATH} as it is and lists what it couldn't put back`;
+  const SWEPT = `; this run had deleted ${MANIFEST_PATH} and the copies from before the remove`;
+  const GONE_BEFORE = `; ${MANIFEST_PATH} was gone already`;
   const ENDED = (id: string, left: string[]) => {
     const root = realpathSync.native(f.root);
     return (
@@ -870,11 +876,22 @@ describe('a journal changed after a remove was applied', { timeout: SLOW }, () =
     const act = () => void (theirs = checkOut(what === 'never heard of it' ? {} : { entries: [entry(), ...now().entries] }));
     // the last delete of the clean-up before the journal's own: plan.json
     const err = await acting(run, (op, a) => op === 'unlink' && a[0]!.endsWith(path.join('.izzy-ds', 'plan.json')), act);
-    expect(message(err)).toBe(REFUSED(plan.digest, DELETED));
+    expect(message(err)).toBe((what === 'never heard of it' ? UNLISTED : REFUSED)(plan.digest, SWEPT));
     expect([text(JOURNAL_PATH), text(MANIFEST_PATH)]).toEqual([theirs, null]);
     // finding 15: nothing but the journal's entry says that the remove was applied; without it, what can't be put back is listed
     const GONE = 'its copy from before the apply is gone; izzy-ds left it as it is';
     expect(message(await caught(rollback()))).toBe(what === 'never heard of it' ? `${FINISHED}${KIT}: ${GONE}. ${MANIFEST_PATH}: ${GONE}. ${KEPT}.` : ENDED(plan.digest, [JOURNAL_PATH]));
+    expect([text(JOURNAL_PATH), text(MANIFEST_PATH), text(KIT)]).toEqual([theirs, null, null]);
+    nothingLeft();
+  });
+
+  it('stopped right after it deleted the manifest, then an entry before its own: said as gone already, and --rollback finishes', async () => {
+    const { plan, run } = await start();
+    const manifestGone: Op = (op, a) => op === 'unlink' && a[0]!.endsWith(path.join('.izzy-ds', 'manifest.json'));
+    expect((await stopAt(scope(), { n: 1, after: true }, run, manifestGone)).stopped).toBe(true);
+    const theirs = checkOut({ entries: [entry(), ...now().entries] });
+    for (const go of [run, () => finishStoppedRemove(f.root, { env: f.env }), () => assertMayPlan(f.root, f.env)]) expect(message(await caught(go()))).toBe(REFUSED(plan.digest, GONE_BEFORE));
+    expect(message(await caught(rollback()))).toBe(ENDED(plan.digest, [JOURNAL_PATH]));
     expect([text(JOURNAL_PATH), text(MANIFEST_PATH), text(KIT)]).toEqual([theirs, null, null]);
     nothingLeft();
   });
@@ -1059,7 +1076,7 @@ describe('a journal changed after a remove was applied', { timeout: SLOW }, () =
       f = await makeFixture();
       await start();
     });
-    expect(message(err)).toBe(REFUSED(plan.digest));
+    expect(message(err)).toBe(UNLISTED(plan.digest));
     expect(kept).not.toBeNull();
     expect([text(JOURNAL_PATH), text(MANIFEST_PATH)]).toEqual([null, kept]);
     expect(text(backupPath(plan.digest, KIT))).toBe('old\n');
