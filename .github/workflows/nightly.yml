@@ -1,8 +1,8 @@
 name: nightly
-# The tests that take too long for a pull request (issue #135). A file of its own, and no required check: release.yml asks
-# for a green ci.yml, so a red night holds up no release. It opens an issue instead (the report job), one for each test
-# file that failed, or adds a comment to the open one. GitHub runs a schedule on the default branch only, and turns it off
-# in a public repository where nothing happened for 60 days.
+# The tests that take too long for a pull request, and those that need root (issue #135). A file of its own, and no
+# required check: release.yml asks for a green ci.yml, so a red night holds up no release. It opens an issue instead (the
+# report job), one for each test file that failed, or adds a comment to the open one. GitHub runs a schedule on the default
+# branch only, and turns it off in a public repository where nothing happened for 60 days.
 on:
   schedule:
     - cron: '41 0 * * *'
@@ -55,8 +55,50 @@ jobs:
           # a job run again replaces its result, and the results of the others stay
           overwrite: true
 
+  # The tests that need root: what `sudo izzy-ds` leaves behind, and an apply on overlayfs. Each file in a container of its
+  # own, since apply-sudo moves root's own ~/.config; the set-up fails where the tests would skip themselves.
+  root-tests:
+    runs-on: ubuntu-24.04
+    container:
+      image: node:24-bookworm-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202
+      # for the overlay mount of the set-up and the bind mount of a test
+      options: --cap-add SYS_ADMIN --security-opt apparmor=unconfined
+    timeout-minutes: 30 # from the measured run
+    strategy:
+      fail-fast: false
+      matrix:
+        file:
+          - test/lifecycle/apply-round8.test.ts
+          - test/lifecycle/apply-sudo.test.ts
+          - test/lifecycle/codex-a-checkout-claim.test.ts
+          - test/lifecycle/codex-b-ownstate.test.ts
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sh scripts/nightly-root-container.sh
+      - run: npm ci
+      - run: npm run build
+      - id: tests
+        run: IZZY_SUDO_TEST_USER=1000:1000 LOWER_ROOT=/ov/merged/repo1 LOWER_ROOT2=/ov/merged/repo2 npx vitest run ${{ matrix.file }} --reporter=default --reporter=json --outputFile.json=nightly/vitest.json
+        timeout-minutes: 20 # from the measured run
+      - if: ${{ !cancelled() }}
+        env:
+          FILE: ${{ matrix.file }}
+          OUTCOME: ${{ steps.tests.outcome }}
+        run: |
+          mkdir -p nightly
+          jq -n '{file: env.FILE, outcome: env.OUTCOME}' > nightly/job.json
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nightly-root-tests-${{ strategy.job-index }}
+          path: nightly/
+          if-no-files-found: error
+          overwrite: true
+
   report:
-    needs: [kill-sweep]
+    needs: [kill-sweep, root-tests]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -89,4 +131,8 @@ jobs:
             test/lifecycle/kill-sweep.test.ts
             test/lifecycle/manifest-changed.test.ts
             test/lifecycle/record-digest.test.ts
+            test/lifecycle/apply-round8.test.ts
+            test/lifecycle/apply-sudo.test.ts
+            test/lifecycle/codex-a-checkout-claim.test.ts
+            test/lifecycle/codex-b-ownstate.test.ts
         run: node scripts/nightly-issues.mjs nightly
