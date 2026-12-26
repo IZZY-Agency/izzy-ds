@@ -300,6 +300,16 @@ describe('matched, unmatched and not-judged', () => {
       const r = await go(await repo(buttonWith({ rule: 'web/reflow', configurations: 'all' })), web(units, () => true), { tier: 'nightly' });
       expect(r.exceptions[0]!.status).toBe('unmatched');
     });
+    // review 2 of #271, ruling 10: the inverse
+    it('counts for no other rule: axe ran, so an axe exception that matched nothing is unmatched whatever the reflow visit did', async () => {
+      const axeStatus = async (units: CheckUnitResult[]) => {
+        const r = await go(await repo(buttonWith({ configurations: 'all' })), web(units, () => true), { tier: 'nightly' });
+        return [r.exceptions[0]!.status, r.exceptions[0]!.detail];
+      };
+      expect((await axeStatus([...rendered(NIGHTLY_CONFIGS), ...reflow('error')]))[0]).toBe('unmatched');
+      // nor does a reflow unit that ran show that axe did
+      expect(await axeStatus(reflow('pass'))).toEqual(['not-judged', 'no web unit rendered Button/default']);
+    });
   });
 
   it('a listed state that matched nothing beside one that did is printed, not failing', async () => {
