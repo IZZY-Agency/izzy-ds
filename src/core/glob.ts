@@ -139,11 +139,19 @@ export function reachesBelow(dir: string, glob: string): boolean {
   return [...at].some((j) => j < g.length);
 }
 
-/** True when one of `globs` takes out the whole folder `dir`, as `<folder glob>/**` on it or a folder it lies in does. */
-export function excludesFolder(dir: string, globs: readonly string[]): boolean {
-  const segs = dir.split('/');
-  const above = segs.map((_, i) => segs.slice(0, i + 1).join('/'));
-  return globs.some((g) => g === '**' || (g.endsWith('/**') && above.some((d) => path.posix.matchesGlob(d, g.slice(0, -3)))));
+const under = (rel: string, dir: string) => dir === '' || rel === dir || rel.startsWith(`${dir}/`);
+
+// The folders the excludes of the form `<literal>/**` name: the walk never enters one.
+const prunedBy = (exclude: readonly string[]) =>
+  exclude.filter((g) => g.endsWith('/**') && g.slice(0, -3).split('/').every(isLiteral) && isRepoPath(g.slice(0, -3))).map((g) => g.slice(0, -3));
+
+/**
+ * True when a walk of `globs` less `exclude` could find a file below the folder `dir` ('' for the root), so that not
+ * reading it is a gap. An exclude rules a folder out only where the walk prunes it (`<literal>/**`); any other, such as
+ * one with a wildcard before its last `**`, takes files out one by one and may keep one there (a dotfile).
+ */
+export function couldReach(dir: string, globs: readonly string[], exclude: readonly string[] = []): boolean {
+  return globs.some((g) => reachesBelow(dir, g)) && !prunedBy(exclude).some((d) => under(dir, d));
 }
 
 /**
@@ -152,7 +160,7 @@ export function excludesFolder(dir: string, globs: readonly string[]): boolean {
  * directory, dot entries included (`dist/**` also removes `dist/.cache/x`, which matchesGlob alone would keep):
  * excluding a folder means the folder. `node_modules` and the root's `.git` are always left out. A directory that is
  * gone is skipped. One that can't be read (EACCES, EPERM), a glob's start directory too, is a gap when one of the globs
- * could match below it and no exclude takes it out; so is a matching name that is no repo path.
+ * could match below it (couldReach); so is a matching name that is no repo path.
  */
 export async function walkRepo(root: string, globs: readonly string[], exclude: readonly string[] = [], options: WalkOptions = {}): Promise<RepoWalk> {
   const { files, links, gaps } = await walk(root, globs, exclude, options);
@@ -185,8 +193,7 @@ async function walk(
 ): Promise<RepoWalk & { startError?: unknown }> {
   const skipNames = new Set(options.skipNames ?? []);
   // `<literal>/**` excludes prune their directory; the others are matched per file
-  const prunedDirs = exclude.filter((g) => g.endsWith('/**') && g.slice(0, -3).split('/').every(isLiteral) && isRepoPath(g.slice(0, -3)))
-    .map((g) => g.slice(0, -3));
+  const prunedDirs = prunedBy(exclude);
   const matchedExcludes = exclude.filter((g) => !(g.endsWith('/**') && prunedDirs.includes(g.slice(0, -3))));
   const skipDir = (rel: string, name: string) => name === 'node_modules' || rel === '.git' || prunedDirs.includes(rel) || skipNames.has(name);
 
@@ -230,7 +237,6 @@ async function walk(
     contained.push(glob);
     if (await isRealDir(start)) plans.push({ glob, start, suffixes: suffixesOf(glob) });
   }
-  const under = (rel: string, dir: string) => dir === '' || rel === dir || rel.startsWith(`${dir}/`);
   const starts = [...new Set(plans.map((p) => p.start))];
   const startSet = new Set(starts);
   const walkFrom = starts.filter((s) => !starts.some((o) => o !== s && under(s, o)));
@@ -284,7 +290,7 @@ async function walk(
     gaps.set(at, { path: at, kind: at === rel ? 'file' : 'folder', why: 'name' });
   }
   for (const [rel, code] of unlisted) {
-    if (!contained.some((g) => reachesBelow(rel, g)) || (rel !== '' && excludesFolder(rel, exclude))) continue;
+    if (!couldReach(rel, contained, exclude)) continue;
     if (rel !== '' && !isRepoPath(rel)) {
       const at = oddPart(rel); // renamed first, then read
       gaps.set(at, { path: at, kind: 'folder', why: 'name' });

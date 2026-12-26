@@ -92,6 +92,19 @@ describe.skipIf(!modesHold)('a source folder that cannot be listed', () => {
     }
   }, 120_000);
 
+  // review 1 of #255, finding 1: such a glob takes no dotfile out, and the readable run checks it
+  it('under a generated glob that is no whole folder is still an error', async () => {
+    configure({ source: ['src/**/.hidden.css', 'src/a.css'], generated: ['tokens-dist/**', 'src/*/**'] });
+    write('src/locked/.hidden.css', '/* Test input */\n.h {\n  color: #ff0000;\n}\n');
+    try {
+      expect(units(await check())).toContain('web:source:stylelint:src/locked/.hidden.css');
+      expect(errors(await locked(['src/locked'], () => check())).map(([u]) => u)).toEqual(['web:source:unread:src/locked']);
+    } finally {
+      rmSync(path.join(root, 'src/locked/.hidden.css'));
+      configure({ source: ['src/**/*.css'], generated: ['tokens-dist/**'] });
+    }
+  }, 120_000);
+
   it('as the start folder of a glob is the same error, and the files of the other globs are still checked', async () => {
     configure({ source: ['src/locked/**/*.css', 'src/*.css'] });
     try {

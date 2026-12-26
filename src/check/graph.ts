@@ -29,7 +29,7 @@ import type { CheckUnitResult, Platform, Tier } from '../core/types.js';
 import { canonicalJson, type Digester } from './digest.js';
 import { filesInDir, galleryGlobs, matchesAny } from './files.js';
 import { gapUnits } from './gaps.js';
-import { excludesFolder, reachesBelow, walkRepo, type RepoGap } from '../core/glob.js';
+import { couldReach, walkRepo, type RepoGap } from '../core/glob.js';
 import { builtPlatforms, PLATFORM_ORDER, type PreparedAdapter } from './prepare.js';
 
 export interface ComponentInputs {
@@ -155,7 +155,7 @@ function globalRules(config: Config) {
   const gapRules = (gap: RepoGap): { platforms: Platform[]; key?: string }[] => {
     const dir = gap.path === '.' ? '' : gap.path;
     const hit = ({ globs, exclude }: { globs: string[]; exclude: string[] }) =>
-      gap.kind === 'file' ? matchesAny(gap.path, globs) && !matchesAny(gap.path, exclude) : globs.some((g) => reachesBelow(dir, g)) && !(dir !== '' && excludesFolder(dir, exclude));
+      gap.kind === 'file' ? matchesAny(gap.path, globs) && !matchesAny(gap.path, exclude) : couldReach(dir, globs, exclude);
     // a global stylesheet touches the platforms whose source it is, or every one, as in `touch`
     const bySource = platforms.filter((p) => hit({ globs: config.platforms[p]!.source, exclude: [] }));
     return [...rules, { globs: config.globalStyles, exclude: [], platforms: bySource.length > 0 ? bySource : platforms, key: 'globalStyles' }].filter(hit);

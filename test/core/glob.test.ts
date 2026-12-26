@@ -4,7 +4,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { isCI } from '../../src/core/env.js';
-import { excludesFolder, expandRepoGlobs, gapProblem, reachesBelow, walkRepo, walkRepoWhole, WalkGapError } from '../../src/core/glob.js';
+import { couldReach, expandRepoGlobs, gapProblem, reachesBelow, walkRepo, walkRepoWhole, WalkGapError } from '../../src/core/glob.js';
 import { logCost, measured } from '../helpers/cpu.js';
 import { tempDir } from '../helpers/temp.js';
 
@@ -272,11 +272,20 @@ describe('walkRepo: gaps', () => {
     await locked(dirs, async () => {
       const gapsOf = async (globs: string[], exclude: string[] = []) => (await walkRepo(root, globs, exclude, { skipNames: ['skip'] })).gaps.map((g) => g.path);
       expect(await gapsOf(['src/*.ts'])).toEqual([]);
-      expect(await gapsOf(['src/**/*.ts'], ['**/gen/**'])).toEqual(['src/x']);
-      expect(await gapsOf(['src/**/*.ts'], ['**'])).toEqual([]);
+      expect(await gapsOf(['src/**/*.ts'], ['src/gen/**'])).toEqual(['src/x']);
       expect(await gapsOf(['src/.cache/*.ts', 'src/{x,y}/*.ts'])).toEqual(['src/.cache', 'src/x']);
       // a root-wide glob could match in every folder of the project
       expect(await gapsOf(['**/*.ts'], ['dist/**'])).toEqual(['data/db', 'src/gen', 'src/x']);
+    });
+  });
+
+  // review 1 of #255, finding 1: such an exclude takes files out one by one, and never a dotfile
+  it.skipIf(!asUser)('an exclude that is no folder the walk prunes drops no gap: a file it would keep could be there', async () => {
+    files(['src/a.ts', 'src/gen/.hidden.ts']);
+    expect((await walkRepo(root, ['src/**/.hidden.ts'], ['src/*/**'])).files).toEqual(['src/gen/.hidden.ts']);
+    await locked(['src/gen'], async () => {
+      for (const ex of ['src/*/**', '**/gen/**', '**']) expect((await walkRepo(root, ['src/**/.hidden.ts'], [ex])).gaps, ex).toEqual([unreadable('src/gen')]);
+      expect((await walkRepo(root, ['src/**/.hidden.ts'], ['src/gen/**'])).gaps).toEqual([]);
     });
   });
 
@@ -335,7 +344,7 @@ describe('walkRepo: gaps', () => {
   });
 });
 
-describe('reachesBelow and excludesFolder', () => {
+describe('reachesBelow and couldReach', () => {
   it.each([
     ['', '*.ts', true], ['src', 'src/**/*.ts', true], ['src', 'src/*.ts', true], ['src/a', 'src/*.ts', false], ['src/a', 'src/*/x.ts', true],
     ['src/a/b', 'src/*/x.ts', false], ['src/a/b', 'src/**/x.ts', true], ['src/.a', 'src/**/x.ts', false], ['src/.a', 'src/.*/x.ts', true],
@@ -360,10 +369,11 @@ describe('reachesBelow and excludesFolder', () => {
     expect(hits).toBeGreaterThan(20);
   });
 
-  it('excludesFolder: a folder glob on the folder or above it, never a file glob', () => {
-    expect(excludesFolder('src/gen/deep', ['**/gen/**'])).toBe(true);
-    expect(excludesFolder('src/gen', ['src/gen/**'])).toBe(true);
-    expect(excludesFolder('src', ['**'])).toBe(true);
-    expect(excludesFolder('src/gen', ['src/gen/*.ts', '**/*.ts', 'src/gen/deep/**', 'src/gen'])).toBe(false);
+  it('couldReach: a glob that reaches below the folder, and no exclude that prunes it or a folder above it', () => {
+    expect(couldReach('src/gen/deep', ['src/**'])).toBe(true);
+    expect(couldReach('src/gen/deep', ['lib/**'])).toBe(false);
+    expect(couldReach('src/gen/deep', ['src/**'], ['src/gen/**'])).toBe(false);
+    expect(couldReach('src/gen', ['src/**'], ['src/gen/**'])).toBe(false);
+    expect(couldReach('src/gen', ['src/**'], ['src/gen/*.ts', '**/*.ts', 'src/gen/deep/**', 'src/gen', '**/gen/**', 'src/*/**'])).toBe(true);
   });
 });
