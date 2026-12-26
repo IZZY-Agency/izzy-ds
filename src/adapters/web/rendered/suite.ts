@@ -131,8 +131,9 @@ export function pageConfigProblem(had: PageConfig, c: RenderConfig, storybook: b
 }
 
 // One page visit: `use` gets the unit's page, loaded and in the unit's configuration (reduced motion, as every check but
-// the motion pass wants), in a context of its own at the viewport `vp`.
-async function visit<T>(browser: Browser, unit: RenderUnit, vp: ReturnType<typeof viewportFor>, use: (page: Page) => Promise<T>): Promise<T> {
+// the motion pass wants), in a context of its own at the viewport `vp`. `thrown` gathers what the page throws and doesn't
+// catch, from the visit's start to its end.
+async function visit<T>(browser: Browser, unit: RenderUnit, vp: ReturnType<typeof viewportFor>, use: (page: Page, thrown: readonly string[]) => Promise<T>): Promise<T> {
   const attrs = appearanceAttributes(unit.config.appearance);
   const context = await browser.newContext({
     viewport: { width: vp.width, height: vp.height },
@@ -146,6 +147,8 @@ async function visit<T>(browser: Browser, unit: RenderUnit, vp: ReturnType<typeo
   });
   try {
     const page = await context.newPage();
+    const thrown: string[] = [];
+    page.on('pageerror', (err) => thrown.push(messageOf(err).split('\n')[0]!));
     const response = await page.goto(unit.url);
     if (response !== null && response.status() >= 400) throw new Error(`${unit.url} answered HTTP ${response.status()}`);
     if (unit.gallery === 'storybook') await storyRendered(page);
@@ -156,17 +159,22 @@ async function visit<T>(browser: Browser, unit: RenderUnit, vp: ReturnType<typeo
     });
     const problem = pageConfigProblem(had, unit.config, unit.gallery === 'storybook');
     if (problem !== null) throw new Error(problem); // the unit's error, as for a page that answered HTTP >= 400
-    return await use(page);
+    return await use(page, thrown);
   } finally {
     // after a timeout Playwright has closed the page already: a failed close never hides the error that ended the unit
     await context.close().catch(() => undefined);
   }
 }
 
-// The reflow check's unit: the page at 320 px, and once more at 1280 px only when something is cut off at 320.
+// The reflow check's unit: the page at 320 px, and once more at 1280 px only when something is cut off at 320. A page that
+// threw may not have rendered, and an empty page has nothing to cut and nothing to compare with: the unit is an error.
 async function reflow(browser: Browser, unit: RenderUnit): Promise<UnitOutcome> {
   const at = (vp: ReturnType<typeof viewportFor>): Promise<PageContent> =>
-    visit(browser, unit, vp, (page) => page.evaluate(contentAt, unit.gallery === 'storybook' ? STORYBOOK_CHROME : null));
+    visit(browser, unit, vp, async (page, thrown) => {
+      const content = await page.evaluate(contentAt, unit.gallery === 'storybook' ? STORYBOOK_CHROME : null);
+      if (thrown.length > 0) throw new Error(`the page threw an error, so nothing was checked: ${thrown[0]}`);
+      return content;
+    });
   const narrow = await at(REFLOW_VIEWPORTS.narrow);
   const wide = narrow.cut.length > 0 ? await at(REFLOW_VIEWPORTS.wide) : null;
   return {

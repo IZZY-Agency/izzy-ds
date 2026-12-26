@@ -40,14 +40,20 @@ beforeAll(async () => {
     expect(out).not.toBe(html);
     writeFileSync(path.join(to, 'index.html'), out);
   }
-  // test input: the Navigation that is cut off, its links marked as no part of the page
-  for (const attribute of ['inert', 'aria-hidden="true"']) {
-    const to = path.join(site, STATES, 'Navigation', attribute.split('=')[0]!);
-    mkdirSync(to);
-    const html = readFileSync(path.join(site, STATES, 'Navigation/no-wrap-wrapper-hidden/index.html'), 'utf8');
-    expect(html).toContain('<nav ');
-    writeFileSync(path.join(to, 'index.html'), html.replace('<nav ', `<nav ${attribute} `));
-  }
+  // test inputs: one of the pages above with one change of its HTML
+  const variant = (component: string, from: string, name: string, find: string, put: string) => {
+    const html = readFileSync(path.join(site, STATES, component, from, 'index.html'), 'utf8');
+    expect(html).toContain(find);
+    mkdirSync(path.join(site, STATES, component, name));
+    writeFileSync(path.join(site, STATES, component, name, 'index.html'), html.replace(find, () => put));
+  };
+  // the Navigation that is cut off, its links marked as no part of the page
+  variant('Navigation', 'no-wrap-wrapper-hidden', 'inert', '<nav ', '<nav inert ');
+  variant('Navigation', 'no-wrap-wrapper-hidden', 'aria-hidden', '<nav ', '<nav aria-hidden="true" ');
+  // a renderer that throws and leaves an empty page: at every width, and only at the wide one
+  const broken = "document.body.replaceChildren(); throw new Error('test input: the renderer failed');";
+  variant('Card', 'default', 'broken', '</body>', `<script>${broken}</script></body>`);
+  variant('Card', 'ellipsis', 'broken-wide', '</body>', `<script>if (innerWidth > 640) { ${broken} }</script></body>`);
   server = await serveStatic(site);
   browser = await chromium.launch();
 });
@@ -111,6 +117,14 @@ describe('the reflow check on the example', () => {
   ])('passes %s with %s', async (component, state) => {
     const o = await reflowAt(component, state);
     expect([o.error, o.reflow]).toEqual([undefined, []]);
+  });
+});
+
+describe('a page the reflow check cannot judge is an error, never a pass', () => {
+  it.each(['broken', 'broken-wide'])('its script threw: %s', async (state) => {
+    const o = await reflowAt('Card', state);
+    expect(o.reflow).toBeUndefined();
+    expect(o.error).toMatch(/^the page threw an error, so nothing was checked: test input: the renderer failed/);
   });
 });
 
