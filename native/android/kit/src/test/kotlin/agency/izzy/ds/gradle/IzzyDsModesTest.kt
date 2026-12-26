@@ -332,6 +332,18 @@ class IzzyDsModesTest : KitFixtureTest() {
         assertEquals(atf(OTHER_ATF, "project :"), record(unit, "project", jvm))
         assertEquals(atf("4.1.1", "project :"), record(unit, "project, the table's", jvm))
         assertEquals(atf(OTHER_ATF), record(unit, "forced", jvm))
+        // where nobody asks by the number, the judge's message gives this command: it must name what set the version
+        fun insight(configuration: String, vararg run: String) = build(
+            app, ":dependencyInsight", "--configuration", configuration, "--dependency", "accessibility-test-framework",
+            "-PfixtureAtf=forced", *run,
+        ).output.also { println("izzy-ds dependencyInsight $configuration ${run.joinToString(" ")}\n$it") }
+        val why = insight("debugUnitTestRuntimeClasspath", "-Pizzyds.run=why")
+        assertTrue(why, "$ATF:$OTHER_ATF (forced)" in why || ("$ATF:$OTHER_ATF" in why && "Forced" in why))
+        // the kit adds its ATF in a run only, so without the run property the command finds nothing
+        val plain = insight("debugUnitTestRuntimeClasspath")
+        assertFalse(plain, "$ATF:" in plain)
+        val onDevice = insight("debugAndroidTestRuntimeClasspath", "$EMULATOR_RUN=why")
+        assertTrue(onDevice, "$ATF:4.1.1" in onDevice)
         assertEquals(atf(null), record(unit, "none", jvm))
 
         // the emulator run passes both run properties, and its record is of the androidTest's own classpath

@@ -35,7 +35,7 @@ const NAMED = 3; // how many of those that asked for a version are named
  * Why the results of a run with this ATF are not judged, or null when the table was read from its version. A check and id the
  * table knows may mean something else in any other, older or newer, and nothing in a result would show it (issue #178).
  */
-export function atfRefusal(engine: 'JVM' | 'emulator', atf: RunAtf): string | null {
+export function atfRefusal(engine: 'JVM' | 'emulator', atf: RunAtf, ran: { module: string; variant: string }): string | null {
   if (atf.version === ATF_NOT_RUN_TABLE_VERSION) return null;
   const framework = "Google's Accessibility Test Framework (ATF)";
   const judged = `izzy-ds reads ATF's results by a table made from version ${ATF_NOT_RUN_TABLE_VERSION}, so it judges nothing of this run.`;
@@ -45,8 +45,13 @@ export function atfRefusal(engine: 'JVM' | 'emulator', atf: RunAtf): string | nu
   }
   const { version } = atf; // the record's reader takes a version's characters only (render-results.ts)
   const more = atf.requestedBy.length - NAMED;
+  // The kit adds its ATF to the tests' classpath in a run only (IzzyDsAndroidPlugin), so the command names a run
+  const [component, run] = engine === 'JVM'
+    ? ['UnitTest', '-Pizzyds.run=why']
+    : ['AndroidTest', '-Pandroid.testInstrumentationRunnerArguments.izzyds.run=why'];
+  const insight = `./gradlew ${ran.module}:dependencyInsight --configuration ${ran.variant}${component}RuntimeClasspath --dependency accessibility-test-framework ${run}`;
   const asked = atf.requestedBy.length === 0
-    ? 'which no dependency asks for by that number, so a version range or a rule of the build sets it'
+    ? `which no dependency asks for by that number, so a version range or a rule of the build sets it: \`${insight}\`, run in the Gradle project's folder, shows which`
     : `asked for by ${atf.requestedBy.slice(0, NAMED).map(escapeControls).join(', ')}${more > 0 ? ` and ${more} more` : ''}`;
   return `the ${engine} run used version ${version} of ${framework}, ${asked}. ${judged} ` +
     `Where this project's own build asks for ${version}, let it ask for ${ATF_NOT_RUN_TABLE_VERSION}. ` +

@@ -851,7 +851,7 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
     const judged = inCi
       ? { unit: EMULATOR_UNIT, engine: 'emulator' as const, atf: emuFailure === null ? emuAtf : undefined }
       : { unit: JVM_UNIT, engine: 'JVM' as const, atf: jvmFailure === null && record.ok ? record.atf : undefined };
-    const refused = judged.atf ? atfRefusal(judged.engine, judged.atf) : null;
+    const refused = judged.atf ? atfRefusal(judged.engine, judged.atf, options) : null;
     if (refused !== null) return [errorUnit(judged.unit, refused)];
     const out: CheckUnitResult[] = [];
     for (const e of expected.values()) for (const check of CHECKS) out.push(await answer(e, check));
