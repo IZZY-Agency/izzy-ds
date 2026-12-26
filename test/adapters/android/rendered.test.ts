@@ -2093,26 +2093,31 @@ describe('a rendered finding a spec excepts (#173)', () => {
     expect(whole.text).not.toContain(EMULATOR_UNIT);
   });
 
-  it('asks nothing of the device for a whole copy, nor for a file that is no planned item, and once for a result that is cut short', async () => {
+  describe('what it asks of the device', () => {
     const ran = async (more: Partial<Scenario>) => {
       const root = project();
       const f = fakeRunner(root, scene({ a11y: [] }, more));
       const out = await runAndroidRendered(ctx(root), { run: f.run, env: CI, runId: 'r1' });
       return { out: byId(out), copies: f.calls.filter((c) => c.args[2] === 'pull').length, left: existsSync(path.join(root, RENDERED_CACHE, 'r1')) };
     };
-    expect((await ran({})).copies).toBe(0);
-    // every unit has its result: the odd file is an error of the run, as it is without a second copy
-    const odd = await ran({ lose: (dir) => writeFileSync(path.join(dir, 'results/odd.json'), '{') });
-    expect(odd.copies).toBe(0);
-    expect(odd.out.get(EMULATOR_UNIT)).toMatchObject({ outcome: 'error', detail: expect.stringContaining('odd.json: not valid JSON') });
-    const cut = await ran({ lose: (dir) => {
-      const file = path.join(dir, 'results', readdirSync(path.join(dir, 'results')).sort()[0]!);
-      writeFileSync(file, readFileSync(file).subarray(0, 100));
-    } });
-    expect(cut.copies).toBe(1);
-    expect(cut.out.get(EMULATOR_UNIT)).toMatchObject({ outcome: 'pass' });
-    expect(cut.out.get(UNIT)!.outcome).toBe('pass');
-    expect(cut.left).toBe(false); // the second copy goes with the run's folder
+    it('nothing for a whole copy', async () => {
+      expect((await ran({})).copies).toBe(0);
+    });
+    it('nothing for a file that is no planned item: an error of the run, as it is without a second copy', async () => {
+      const odd = await ran({ lose: (dir) => writeFileSync(path.join(dir, 'results/odd.json'), '{') });
+      expect(odd.copies).toBe(0);
+      expect(odd.out.get(EMULATOR_UNIT)).toMatchObject({ outcome: 'error', detail: expect.stringContaining('odd.json: not valid JSON') });
+    });
+    it('one copy for a result that is cut short, which goes with the run\'s folder', async () => {
+      const cut = await ran({ lose: (dir) => {
+        const file = path.join(dir, 'results', readdirSync(path.join(dir, 'results')).sort()[0]!);
+        writeFileSync(file, readFileSync(file).subarray(0, 100));
+      } });
+      expect(cut.copies).toBe(1);
+      expect(cut.out.get(EMULATOR_UNIT)).toMatchObject({ outcome: 'pass' });
+      expect(cut.out.get(UNIT)!.outcome).toBe('pass');
+      expect(cut.left).toBe(false);
+    });
   });
 
   it('the line of the copy stands beside an error of the emulator run too', async () => {
@@ -2124,7 +2129,7 @@ describe('a rendered finding a spec excepts (#173)', () => {
     const { report, before, text } = await check({ ...clean(), pull: DROPPED }, [], { deps: { copyAgain: { ...COPY_AGAIN, pauseMs: 0 } } });
     expect(report.evaluation.exitCode).toBe(2);
     expect(before.get(UNIT)).toMatchObject({ outcome: 'error', detail: expect.stringContaining(`was lost in the copy from the device, not in the audit (${EMULATOR_UNIT} says how many`) });
-    expect(before.get(EMULATOR_UNIT)!.detail).toMatch(new RegExp(`brought 0 of ${units.length} results of the emulator run and lost ${units.length}.*device offline.*still holds ${units.length} of the ${units.length}`, 's'));
+    expect(before.get(EMULATOR_UNIT)!.detail).toMatch(new RegExp(`of ${units.length} planned results 0 can be read and ${units.length} are missing.*device offline.*Of ${units.length} missing results emulator-5554 holds ${units.length}, which were lost in the copy`, 's'));
     expect(text.match(/device offline/g)).toHaveLength(1);
     expect(text).not.toMatch(/wrote no result/);
   });

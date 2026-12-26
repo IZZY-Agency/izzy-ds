@@ -147,10 +147,9 @@ describe('readEmulatorRun: a copy from the device that is not whole (#258)', () 
     expect(got.read.folder).toBe(path.relative(s.root, s.host));
     expect(got.read.results.size).toBe(NAMES.length - GAP.length);
     // 224 planned: 6 results arrived, and of the 218 others this device holds the 4 of the gap (the fixture has 10 results)
-    expect(got.summary).toContain('6 of 224 results');
-    expect(got.summary).toContain('lost 218');
+    expect(got.summary).toContain('of 224 planned results 6 can be read and 218 are missing');
     expect(got.summary).toContain(OFFLINE);
-    expect(got.summary).toContain('still holds 4 of the 218');
+    expect(got.summary).toContain('Of 218 missing results emulator-5554 holds 4, which were lost in the copy, not in the audits, and does not hold 214');
     const lost = [...got.lost.values()];
     expect(lost.filter((why) => /lost in the copy from the device, not in the audit/.test(why))).toHaveLength(4);
     expect(lost.filter((why) => /the device holds no result for it/.test(why))).toHaveLength(214);
@@ -217,6 +216,44 @@ describe('readEmulatorRun: a copy from the device that is not whole (#258)', () 
     const both = scene({ host: but(...GAP), device: ALL, plan: 'of the results' });
     writeFileSync(path.join(both.host, 'results/odd.json'), '{');
     expect(await both.read()).toMatchObject({ read: { problems: [] }, summary: null });
+  });
+
+  // review 1 of #259, finding 6: everything missing was a loss in the copy, a refused result had arrived, and a picture was on the device with its result
+  const withPicture = (dir: string, name: string) => { // test input: the real run took no picture on the emulator
+    const file = path.join(dir, name);
+    writeFileSync(file, readFileSync(file, 'utf8').replace('"screenshot":null', '"screenshot":{"path":"screenshots/a.png","roborazzi":null}'));
+  };
+  it('counts results that can be read, that cannot and that are missing apart, and missing pictures too', async () => {
+    const s = scene({ host: but(...GAP), device: ALL, pulls: [failed(OFFLINE), failed(OFFLINE), failed(OFFLINE)] });
+    const [cut, pictured] = [`results/${NAMES[0]!}`, `results/${NAMES[1]!}`];
+    writeFileSync(path.join(s.host, cut), readFileSync(path.join(s.host, cut)).subarray(0, 20_000));
+    withPicture(s.host, pictured);
+    const { summary, lost, read } = await s.read();
+    expect(read.results.size).toBe(5);
+    expect(summary).toContain('of 224 planned results 5 can be read, 1 is there and cannot be read or is refused, and 218 are missing; 1 picture that a result names is missing');
+    expect(summary).toContain('Of 218 missing results emulator-5554 holds 4, which were lost in the copy');
+    expect(summary).toContain('Of 1 result that cannot be read or is refused emulator-5554 holds 1.');
+    expect(summary).toContain('Of 1 missing picture emulator-5554 holds none'); // its result is there: that says nothing of the picture
+    const why = (name: string) => [...lost].find(([key]) => resultFile(...(JSON.parse(key) as [string, string, string])) === name)?.[1];
+    expect(why(cut)).toMatch(/its result is there and cannot be read/);
+    expect(why(pictured)).toMatch(/the device does not hold the picture its result names/);
+    expect(why(GAP[0]!)).toMatch(/lost in the copy from the device, not in the audit/);
+    expect(lost.size).toBe(220);
+  });
+
+  it('calls a missing picture lost in the copy when the device holds it, and nothing when the device gave no answer', async () => {
+    const s = scene({ host: ALL, device: ALL, plan: 'of the results', pulls: [failed(OFFLINE), failed(OFFLINE), failed(OFFLINE)] });
+    for (const dir of [s.host, path.join(s.onDevice, RUN)]) withPicture(dir, GAP[0]!);
+    mkdirSync(path.join(s.onDevice, RUN, 'screenshots'));
+    writeFileSync(path.join(s.onDevice, RUN, 'screenshots/a.png'), '');
+    const got = await s.read();
+    expect(got.summary).toContain('of 10 planned results 10 can be read; 1 picture that a result names is missing');
+    expect(got.summary).toContain('Of 1 missing picture emulator-5554 holds 1, which was lost in the copy, not in the audits');
+    expect([...got.lost.values()]).toEqual([expect.stringMatching(/the picture its result names was lost in the copy/)]);
+
+    const unasked = await scene({ host: but(...GAP), device: ALL, pulls: [failed(OFFLINE), failed(OFFLINE), failed(OFFLINE)], list: failed(OFFLINE) }).read();
+    expect(unasked.summary).not.toMatch(/lost in the copy/);
+    for (const why of unasked.lost.values()) expect(why).toMatch(/did not reach the host, and whether the device holds it is not known/);
   });
 
   // review 1 of #259, finding 7

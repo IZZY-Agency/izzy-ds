@@ -145,7 +145,7 @@ interface Taken {
   read: EmulatorRead;
   budget: ReadBudget;
   back: Lead;
-  lacks: string[];
+  items: Items;
 }
 /** What a copy that was pulled is good for: it is taken, or why not, and what it says of what the device holds. */
 type Judged = { taken: Taken } | { why: string; onDevice: OnDevice };
@@ -153,7 +153,8 @@ type Second = { kind: 'copied'; taken: Taken; tries: number } | { kind: 'failed'
 
 /** What is known of the run's folder on the device. Only its own answer makes it `absent`. */
 type OnDevice =
-  | { kind: 'held'; plan: boolean; holds: (key: string) => boolean } // whether it has a plan, and the unit's result
+  // whether it has a plan, a unit's result and the picture that result names: a file in its place, whatever is in it
+  | { kind: 'held'; plan: boolean; result: (key: string) => boolean; picture: (key: string, reported: string) => boolean }
   | { kind: 'absent' }
   | { kind: 'unreadable'; said: string } // something is in its place, or above it, that the device's shell cannot read
   | { kind: 'unknown'; said: string }; // the device gave no answer
@@ -174,12 +175,17 @@ export const lookLine = (runId: string): string =>
   + 'if [ ! -e "$d/$n" ] && [ ! -L "$d/$n" ]; then echo izzy-ds:absent; exit 0; fi; d="$d/$n"; done; '
   + 'if cd "$d" && find . -type f; then echo izzy-ds:held; else echo izzy-ds:unreadable; fi';
 
-function lookedAt(r: ProcessResult, said: string): OnDevice {
+function lookedAt(r: ProcessResult, said: string, runId: string): OnDevice {
   const lines = r.code === 0 ? r.stdout.trim().split(/\r?\n/) : [];
   const files = new Set(lines.map((line) => line.replace(/^\.\//, '')));
   switch (lines.at(-1)) {
     case 'izzy-ds:held':
-      return { kind: 'held', plan: [...files].some((f) => /^planned-[^/]*\.json$/.test(f)), holds: (key) => files.has(ownFile(key)) };
+      return {
+        kind: 'held',
+        plan: [...files].some((f) => /^planned-[^/]*\.json$/.test(f)),
+        result: (key) => files.has(ownFile(key)),
+        picture: (_key, reported) => files.has(path.posix.normalize(reported.split(`/izzy-ds/${runId}/`).at(-1)!)), // from the run's folder, or whole
+      };
     case 'izzy-ds:absent':
       return { kind: 'absent' };
     case 'izzy-ds:unreadable':
@@ -245,9 +251,48 @@ async function pullAgain(device: DeviceAccess, place: EmulatorRunPlace, limits: 
     why = `${tries}${pulled.said}`;
     if (left() === 0) continue; // the loop says so
     const looked = await adb(['shell', lookLine(runId)], limits.listMs);
-    if (learn(lookedAt(looked, looked.said)).kind === 'absent') break; // there is nothing to copy
+    if (learn(lookedAt(looked, looked.said, runId)).kind === 'absent') break; // there is nothing to copy
   }
   return { kind: 'failed', why, onDevice };
+}
+
+type Has = 'yes' | 'no' | 'unknown'; // whether the device holds an item
+const inState = (of: Map<string, State>, state: State) => [...of].filter(([, s]) => s === state).map(([key]) => key);
+
+/** Why each planned unit has no whole answer in the copy that is judged; only what the device holds was lost in the copy. */
+function whyNone(items: Items, hasResult: (key: string) => Has, hasPicture: (key: string) => Has): Map<string, string> {
+  const why = (what: string, none: string, has: Has) => 'the emulator run planned it, but ' + {
+    yes: `${what} was lost in the copy from the device, not in the audit (android:rendered:emulator says how many were, and why)`,
+    no: none,
+    unknown: `${what} did not reach the host, and whether the device holds it is not known (android:rendered:emulator says why)`,
+  }[has];
+  return new Map([
+    ...inState(items.results, 'missing').map((key) => [key, why('its result', 'the device holds no result for it, and no copy brought one', hasResult(key))] as const),
+    ...inState(items.results, 'refused').map((key) => [key, 'the emulator run planned it, but its result is there and cannot be read (android:rendered:emulator names the file)'] as const),
+    ...notValid(items.pictures).map((key) => [key, why('the picture its result names', 'the device does not hold the picture its result names', hasPicture(key))] as const),
+  ]);
+}
+
+/** "of 224 planned results 5 can be read, 1 is there and cannot be read or is refused, and 218 are missing; 1 picture that a result names is missing" */
+function countsOf(items: Items): string {
+  const [valid, refused, missing] = (['valid', 'refused', 'missing'] as const).map((state) => inState(items.results, state).length) as [number, number, number];
+  const parts = [`${valid} can be read`];
+  if (refused > 0) parts.push(`${refused} ${refused === 1 ? 'is there and cannot be read or is refused' : 'are there and cannot be read or are refused'}`);
+  if (missing > 0) parts.push(`${missing} ${missing === 1 ? 'is' : 'are'} missing`);
+  const results = parts.length < 3 ? parts.join(' and ') : `${parts.slice(0, -1).join(', ')}, and ${parts.at(-1)}`;
+  const pictures = notValid(items.pictures).length;
+  return `of ${items.results.size} planned results ${results}`
+    + (pictures === 0 ? '' : pictures === 1 ? '; 1 picture that a result names is missing' : `; ${pictures} pictures that results name are missing`)
+    + (items.plan === 'valid' ? '' : '; a file of the plan cannot be read');
+}
+
+/** "Of 218 missing results emulator-5554 holds 4, which were lost in the copy, not in the audits, and does not hold 214."; '' for none. */
+function heldOf(serial: string, keys: string[], what: string, has: (key: string) => Has, arriving: boolean, more = ''): string {
+  if (keys.length === 0) return '';
+  const held = keys.filter((key) => has(key) === 'yes').length;
+  const lost = arriving && held > 0 ? `, which ${held === 1 ? 'was' : 'were'} lost in the copy, not in the audits` : '';
+  const rest = held > 0 && held < keys.length ? `${lost === '' ? '' : ','} and does not hold ${keys.length - held}` : '';
+  return `Of ${count(keys.length, what)}${more} ${serial} holds ${held === 0 ? 'none' : held}${lost}${rest}.`;
 }
 
 /**
@@ -283,21 +328,19 @@ export async function readEmulatorRun(
     const [before, now] = [await itemsOf(root, first, all, pictures), await itemsOf(root, read, all, pictures)];
     const [gone, back] = [leadOf(before, now), leadOf(now, before)];
     if (nothing(gone) && !nothing(back)) {
-      return { taken: { read, budget: own, back, lacks: [...new Set([...notValid(now.results), ...notValid(now.pictures)])] } };
+      return { taken: { read, budget: own, back, items: now } };
     }
     const why = nothing(gone) ? `the copy from ${serial} holds no more than Gradle's` : `the copy from ${serial} lacked ${inWords(gone)} that Gradle's copy holds`;
-    return { why, onDevice: { kind: 'held', plan: now.plan !== 'missing', holds: (key) => now.results.get(key) === 'valid' && now.pictures.get(key) !== 'missing' } };
+    return { why, onDevice: { kind: 'held', plan: now.plan !== 'missing', result: (key) => now.results.get(key) !== 'missing', picture: (key) => now.pictures.get(key) === 'valid' } };
   });
   const reached = `${buildDir}/${ADDITIONAL_OUTPUT}/${variant}AndroidTest/connected`;
   const again = `Run the check again; if it comes back, look at the connection to ${serial}`;
 
-  const missing = [...new Set([...notValid(firstItems.results), ...notValid(firstItems.pictures)])];
-  const noResult = `the emulator run planned it, but the device holds no result for it, or not the picture its result names (izzy-ds copied the run's whole folder from ${serial} again to be sure)`;
   if (second.kind === 'copied') {
-    const { read, budget: own, back, lacks } = second.taken;
+    const { read, budget: own, back, items } = second.taken;
     const what = back.plan ? `lost the run's plan, and with it all ${read.planned!.size} results` : `lost ${new Set([...back.results, ...back.pictures]).size} of ${read.planned!.size} results`;
     const note = `Gradle's copy from the device ${what} of the emulator run, though Gradle succeeded; izzy-ds copied the run's folder again from ${serial}${second.tries > 1 ? ` (try ${second.tries})` : ''} and judged that copy. The connection to the emulator most likely dropped: if this comes back, look at it before it fails a run`;
-    return { read, budget: own, noPlan: null, lost: new Map(lacks.map((key) => [key, noResult])), summary: null, note };
+    return { read, budget: own, noPlan: null, lost: whyNone(items, () => 'no', () => 'no'), summary: null, note };
   }
 
   const { onDevice, why } = second;
@@ -305,12 +348,20 @@ export async function readEmulatorRun(
   if (first.planned === null) {
     return { ...whole, noPlan: `no plan of this run can be read: Gradle succeeded, but no <device>/izzy-ds/${runId}/planned-*.json that izzy-ds can read reached ${reached}. Copying the run's folder again from ${serial} did not help: ${why}. As for the device, ${device_}. So whether the connected test ran for this run id is not known. ${again}; if ${serial} holds no plan each time, update the kit (izzy-ds adopt proposes it)` };
   }
-  const { size } = first.planned;
-  const n = missing.length;
-  const held = onDevice.kind === 'held' ? `${serial} still holds ${missing.filter(onDevice.holds).length} of the ${n}` : `As for the device, ${device_}`;
+  /** What the device's answer says of one item; an absent folder holds none. */
+  const ask = (holds: (on: OnDevice & { kind: 'held' }) => boolean): Has =>
+    onDevice.kind === 'held' ? (holds(onDevice) ? 'yes' : 'no') : onDevice.kind === 'absent' ? 'no' : 'unknown';
+  const hasResult = (key: string) => ask((on) => on.result(key));
+  const hasPicture = (key: string) => ask((on) => on.picture(key, first.results.get(key)!.screenshot!.path));
+  const missing = inState(firstItems.results, 'missing');
+  const refused = inState(firstItems.results, 'refused');
+  const pictures = notValid(firstItems.pictures);
+  const said = onDevice.kind === 'held'
+    ? [heldOf(serial, missing, 'missing result', hasResult, true), heldOf(serial, refused, 'result', hasResult, false, ' that cannot be read or is refused'), heldOf(serial, pictures, 'missing picture', hasPicture, true)].filter(Boolean).join(' ')
+    : `As for the device, ${device_}.`;
   return {
     ...whole,
-    lost: new Map(missing.map((key) => [key, onDevice.kind === 'absent' || (onDevice.kind === 'held' && !onDevice.holds(key)) ? noResult : `the emulator run planned it, but its result, or the picture it names, was lost in the copy from the device, not in the audit (android:rendered:emulator says how many were, and why)`])),
-    summary: `Gradle's copy from the device brought ${size - n} of ${size} results of the emulator run and lost ${n}, though Gradle succeeded: the copy failed, not the audits. Copying them again from ${serial} failed: ${why}. ${held}. ${again}`,
+    lost: whyNone(firstItems, hasResult, hasPicture),
+    summary: `Gradle succeeded, but its copy of the emulator run's files from the device is not whole: ${countsOf(firstItems)}. Copying the run's folder again from ${serial} did not help: ${why}. ${said} ${again}`,
   };
 }
