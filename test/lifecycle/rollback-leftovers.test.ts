@@ -3,12 +3,13 @@
 // reached or that left nothing izzy-ds can see. The commands are the ones izzy-ds plans; the runner here stands in for them
 // and writes at the paths the real ones wrote on 2026-12-26 (impeccable 4.7.0's install, SwiftPM's resolve, izzy-ds build).
 // Every repo, plan and file content is a test input. The stop of the iOS plan is covered at this level only.
-import { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { Dir, appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { applyCommand } from '../../src/cli/commands/apply.js';
 import { ApplyError, adoptPending, applyPlan, applyStepAt, beginTransaction, printingFrom, rollbackPending, type ApplyOptions } from '../../src/lifecycle/plan/apply.js';
 import { PLAN_NOTE_MAX } from '../../src/lifecycle/plan/plan-file.js';
+import { AGENT_ENTRIES_MAX } from '../../src/lifecycle/plan/run-leaves.js';
 import type { ApplyStep, Plan } from '../../src/lifecycle/plan/types.js';
 import { PM_COMMANDS, createRunner, type CommandRunner, type ResolvedCommand, type SplitRunner } from '../../src/lifecycle/plan/run.js';
 import { shellWord } from '../../src/lifecycle/shell.js';
@@ -416,6 +417,41 @@ describe('what the commands left, after apply --rollback', () => {
     } finally {
       chmodSync(path.join(f.root, '.claude/agents'), 0o755);
     }
+  });
+
+  describe("an agents folder is read entry by entry, never whole", () => {
+    const AGENTS = '.claude/agents';
+    const fill = (names: string[]) => {
+      rmSync(path.join(f.root, AGENTS), { recursive: true });
+      mkdirSync(path.join(f.root, AGENTS));
+      for (const n of names) writeFileSync(path.join(f.root, AGENTS, n), '');
+    };
+    const many = (n: number) => Array.from({ length: n }, (_, i) => `team-${i}.md`);
+    const NOT_WHOLE = `; izzy-ds couldn't check ${AGENTS}/ whole, because it holds too many files`;
+    it('more entries than it reads and no match among them: the place counts as there, and the line says so', async () => {
+      await killed(await web(), 1);
+      fill(many(AGENT_ENTRIES_MAX + 1));
+      const [, line] = (await rolledBack()).left;
+      expect(line).toContain(`${AGENTS}/impeccable-*.md`);
+      expect(line).toContain(NOT_WHOLE);
+    });
+    it('as many as it reads and no match: it was read whole, and is not named', async () => {
+      await killed(await web(), 1);
+      fill(many(AGENT_ENTRIES_MAX));
+      const [, line] = (await rolledBack()).left;
+      expect(line).toContain('step 2 may have run npx');
+      expect(line).not.toContain(AGENTS);
+    });
+    it('the first match ends the read', async () => {
+      await killed(await web(), 1);
+      fill(many(AGENT_ENTRIES_MAX * 2).map((n) => `impeccable-${n}`));
+      const read = vi.spyOn(Dir.prototype, 'read');
+      const [, line] = (await rolledBack()).left;
+      expect(line).toContain(`${AGENTS}/impeccable-*.md`);
+      expect(line).not.toContain(NOT_WHOLE);
+      expect(read).toHaveBeenCalledTimes(1);
+      read.mockRestore();
+    });
   });
 
   it('a caller with a note and no `left` gets the lines as notes', async () => {

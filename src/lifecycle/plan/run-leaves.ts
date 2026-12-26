@@ -2,7 +2,7 @@
 // person does about it. A rollback restores the plan's files only; it deletes nothing a command wrote, and says so with
 // these lines. The table is keyed by the forms of the run allowlist (run.ts), and what varies is read from the command
 // itself (the providers, `--only-write`, the package path, the Xcode container), so no plan or record holds anything new.
-import { lstat, readdir } from 'node:fs/promises';
+import { lstat, opendir } from 'node:fs/promises';
 import path from 'node:path';
 import { withHint } from '../../check/hints.js';
 import { OUTPUT_DIR } from '../../core/layout.js';
@@ -74,14 +74,25 @@ export function leavesOf(argv: readonly string[], at: RunAt): RunLeaves | null {
   return form === null ? null : { form, shown: escapeControls(argv.join(' ')), hooks: [], ...TABLE[form](argv, at) };
 }
 
+/** The most entries of a folder a note reads to find one that matches a pattern. */
+export const AGENT_ENTRIES_MAX = 1000;
 // Whether `rel` is on disk now; `pattern`: its `*` stands for any text (else it is part of a name, as in My*App.xcodeproj). One
-// that can't be looked at counts as there: the person is told where to look.
-async function isThere(root: string, rel: string, pattern: boolean): Promise<boolean> {
+// that can't be looked at counts as there: the person is told where to look. 'part': no match among the entries read, and more.
+async function isThere(root: string, rel: string, pattern: boolean): Promise<boolean | 'part'> {
   try {
     if (!pattern) return (await lstat(await resolveInside(root, rel.replace(/\/$/, ''))), true);
     const [before, after] = path.posix.basename(rel).split('*') as [string, string];
-    const names = await readdir(await resolveInside(root, path.posix.dirname(rel)));
-    return names.some((n) => n.startsWith(before) && n.endsWith(after));
+    const dir = await opendir(await resolveInside(root, path.posix.dirname(rel)));
+    try {
+      for (let n = 0; ; n++) {
+        const entry = await dir.read();
+        if (entry === null) return false;
+        if (n === AGENT_ENTRIES_MAX) return 'part';
+        if (entry.name.startsWith(before) && entry.name.endsWith(after)) return true;
+      }
+    } finally {
+      await dir.close();
+    }
   } catch (e) {
     return !isMissing(e);
   }
@@ -97,11 +108,6 @@ async function hooksIn(root: string, rel: string): Promise<'registered' | 'none'
     return isMissing(e) ? 'none' : 'unknown';
   }
 }
-async function onDisk(paths: readonly string[], there: (rel: string) => Promise<boolean>): Promise<string[]> {
-  const found = await Promise.all(paths.map(there));
-  return paths.filter((_, i) => found[i]);
-}
-
 /** How far a command got: it ended with exit 0; this run started it and it didn't; or a stop left no word of whether it began. */
 export type RunReached = 'ran' | 'began' | 'maybe';
 const REACHED: Record<RunReached, string> = { ran: 'ran', began: 'began', maybe: 'may have run' };
@@ -128,7 +134,9 @@ export async function runLeftLine(
   const leaves = leavesOf(argv, at);
   if (leaves === null) return withHint(`${did} ${escapeControls(argv.join(' '))}, and izzy-ds doesn't know what it left`, LOOK);
   const own = (rel: string) => !opts.restores(rel);
-  const paths = (await onDisk(leaves.paths.filter(own), (p) => isThere(root, p, leaves.form === 'impeccable' && p.includes('*')))).map(escapeControls);
+  const looked = await Promise.all(leaves.paths.filter(own).map(async (rel) => ({ rel, is: await isThere(root, rel, leaves.form === 'impeccable' && rel.includes('*')) })));
+  const paths = looked.filter((p) => p.is !== false).map((p) => escapeControls(p.rel));
+  const inPart = looked.filter((p) => p.is === 'part').map((p) => `${path.posix.dirname(p.rel)}/`);
   const states = await Promise.all(leaves.hooks.filter(own).map(async (rel) => ({ rel, is: await hooksIn(root, rel) })));
   const [hooks, unchecked] = (['registered', 'unknown'] as const).map((is) => states.filter((s) => s.is === is).map((s) => s.rel)) as [string[], string[]];
   if (paths.length === 0 && hooks.length === 0 && unchecked.length === 0) return null;
@@ -138,6 +146,7 @@ export async function runLeftLine(
     const files = hooks.join(' and ');
     const said = [
       `${wrote}${paths.length === 0 ? '' : ` in ${paths.join(', ')}`}`,
+      ...(inPart.length === 0 ? [] : [`izzy-ds couldn't check ${inPart.join(' and ')} whole, because ${inPart.length === 1 ? 'it holds' : 'they hold'} too many files`]),
       ...(hooks.length === 0 ? [] : [`impeccable's hooks are registered in ${files}, and your agent tools go on running them`]),
       ...(unchecked.length === 0 ? [] : [`izzy-ds couldn't check ${unchecked.join(' and ')} for impeccable's hooks, so look at ${unchecked.length === 1 ? 'it' : 'them'} too`]),
     ].join('; ');
