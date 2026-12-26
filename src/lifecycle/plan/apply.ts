@@ -4771,7 +4771,7 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
     // it, or done before the commit that failed; printed with the folder it runs in
     const at = plan.command === 'remove' ? plan.steps.findIndex((st) => st.kind === 'run') : -1;
     const reached = at !== -1 && (index === null || at < index || launched.has(at));
-    const reinstall = reached ? `the install had started, so run ${await installIn(root, plan, plan.steps[at] as Extract<ApplyStep, { kind: 'run' }>)} to bring node_modules and the lockfile back in line` : '';
+    const reinstall = reached ? `the install had started, so ${await installAgain(root, plan, plan.steps[at] as Extract<ApplyStep, { kind: 'run' }>, '')} to bring node_modules and the lockfile back in line` : '';
     throw new ApplyError(withHint(`${failed} failed: ${why}; the plan was rolled back (${what})`, reinstall), { stepIndex: index, restored: outcome.restored, ran });
   }
 

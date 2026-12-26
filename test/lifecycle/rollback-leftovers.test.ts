@@ -7,7 +7,7 @@ import { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, readFileSync,
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { applyCommand } from '../../src/cli/commands/apply.js';
-import { ApplyError, adoptPending, applyPlan, applyStepAt, beginTransaction, printingFrom, rollbackPending } from '../../src/lifecycle/plan/apply.js';
+import { ApplyError, adoptPending, applyPlan, applyStepAt, beginTransaction, printingFrom, rollbackPending, type ApplyOptions } from '../../src/lifecycle/plan/apply.js';
 import { PLAN_NOTE_MAX } from '../../src/lifecycle/plan/plan-file.js';
 import type { ApplyStep, Plan } from '../../src/lifecycle/plan/types.js';
 import { PM_COMMANDS, createRunner, type CommandRunner, type ResolvedCommand, type SplitRunner } from '../../src/lifecycle/plan/run.js';
@@ -79,9 +79,9 @@ const runner = (...fails: string[]) =>
 const web = (steps: ApplyStep[] = [edit, IMPECCABLE, NPM]) => planned(f, draft('init', steps, { packageManager: 'npm' }));
 const ios = () => planned(f, draft('init', [edit, SWIFT, BUILD, XCODE]));
 /** The failed apply's message, and what it said was left. */
-async function failed(plan: Plan, r = runner('npm')): Promise<{ message: string; left: string[] }> {
+async function failed(plan: Plan, r = runner('npm'), over: Partial<ApplyOptions> = {}): Promise<{ message: string; left: string[] }> {
   const left: string[] = [];
-  const e: unknown = await applyPlan(f.root, applyOpts(f, plan, { runner: r.runner, left: (s) => void left.push(s) })).catch((x: unknown) => x);
+  const e: unknown = await applyPlan(f.root, applyOpts(f, plan, { runner: r.runner, left: (s) => void left.push(s), ...over })).catch((x: unknown) => x);
   expect(e).toBeInstanceOf(ApplyError);
   return { message: (e as Error).message, left };
 }
@@ -262,6 +262,14 @@ describe("what the commands left, after the apply's own rollback (issue #139)", 
   ] as const)("a nested package's install under %s: the way out runs it where the apply did", async (pm, dir, way) => {
     const { left } = await failed(await nested(pm, dir), installer(dir));
     expect(left).toEqual([expect.stringContaining(`${dir}/node_modules/ may no longer match it: ${way}`)]);
+  });
+
+  it("a failed remove of a nested pnpm package: its own install hint starts in the package's folder too", async () => {
+    pin('apps/web', 'pnpm');
+    const plan = await planned(f, draft('remove', [run('pnpm', '--dir', 'apps/web', 'install')], { packageManager: 'pnpm', packageDir: 'apps/web' }));
+    const { message, left } = await failed(plan, runner('pnpm'), { consented: true });
+    expect(message).toContain('; the install had started, so change into apps/web and run pnpm install there to bring node_modules and the lockfile back in line');
+    expect(left).toEqual([]);
   });
 
   it('pnpm, read in a shell of another folder: the whole path, quoted for a shell', async () => {
