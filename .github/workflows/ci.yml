@@ -91,6 +91,10 @@ jobs:
       # (izzy-ds itself from a local registry serving this checkout's npm pack, until it is published). This image is
       # where the rendered stage must render: IZZY_DS_REQUIRE_CHROMIUM=1 fails the test if its Chromium is missing.
       - run: IZZY_DS_SLOW_TESTS=1 IZZY_DS_REQUIRE_CHROMIUM=1 npx vitest run test/lifecycle/init-web.e2e.slow.test.ts
+      # two slow lifecycle tests no job ran (issue #135), here because this job has all they need: a rollback gives back what
+      # the real npm changed (the npm registry), and `doctor` changes nothing in a project (the build, the example's
+      # packages, Chromium)
+      - run: IZZY_DS_SLOW_TESTS=1 npx vitest run test/lifecycle/pr29-install-rollback.slow.test.ts test/lifecycle/doctor-rendered.slow.test.ts
 
   # The Tailwind check (Plan 4 Task 22) against the newest tailwindcss 4.x that npm's three-day minimum release age
   # allows: every other job tests the lower bound of compat.json's range (the pinned devDependency). A 4.x whose API
