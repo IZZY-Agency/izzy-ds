@@ -1,10 +1,10 @@
-import { cpSync, mkdirSync, readFileSync, readdirSync, writeFileSync, existsSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { COPY_AGAIN, DEVICE_OUTPUT, readEmulatorRun, type CopyLimits } from '../../../src/adapters/android/copy-again.js';
 import { ADDITIONAL_OUTPUT } from '../../../src/adapters/android/emulator.js';
 import type { ProcessResult, Runner } from '../../../src/adapters/android/exec.js';
-import { ReadBudget, RUN_LIMITS } from '../../../src/adapters/android/render-results.js';
+import { ReadBudget, resultFile, RUN_LIMITS } from '../../../src/adapters/android/render-results.js';
 import { tempDir } from '../../helpers/temp.js';
 
 // real files of a real run (issue #258): its plan of 224 units and 10 of its results; see the README there
@@ -21,11 +21,17 @@ const ok = (stdout = ''): ProcessResult => ({ code: 0, stdout, stderr: '', timed
 const failed = (stderr: string): ProcessResult => ({ code: 1, stdout: '', stderr, timedOut: false });
 const OFFLINE = 'adb: error: failed to get feature set: device offline'; // test input: adb's words for a connection that dropped
 
+/** Test input: the real plan with only the units whose real results are here. */
+const PLAN_OF_RESULTS = (() => {
+  const plan = JSON.parse(readFileSync(path.join(REAL, PLAN), 'utf8')) as { planned: { component: string; state: string; matrixKey: string }[] };
+  return JSON.stringify({ ...plan, planned: plan.planned.filter((u) => NAMES.includes(path.posix.basename(resultFile(u.component, u.state, u.matrixKey)))) });
+})();
+
 /**
  * A project whose build holds `host` of the real run's files as Gradle's copy, and an adb whose device is a folder with
  * `device` of them. `pulls` gives what each pull does before it works: a result it ends with, having copied nothing.
  */
-function scene(how: { host: string[] | null; device: string[] | null; pulls?: ProcessResult[]; wait?: ProcessResult; list?: ProcessResult }) {
+function scene(how: { host: string[] | null; device: string[] | null; pulls?: ProcessResult[]; wait?: ProcessResult; list?: ProcessResult; plan?: 'of the results' }) {
   const root = tempDir('izzy-ds-copy-');
   const onDevice = tempDir('izzy-ds-device-');
   const lay = (dir: string, files: string[]) => {
@@ -39,6 +45,9 @@ function scene(how: { host: string[] | null; device: string[] | null; pulls?: Pr
   const deviceRuns = path.join(onDevice, 'izzy-ds');
   mkdirSync(deviceRuns, { recursive: true });
   if (how.device !== null) lay(path.join(deviceRuns, RUN), how.device);
+  if (how.plan !== undefined) for (const dir of [host, path.join(deviceRuns, RUN)]) if (existsSync(path.join(dir, PLAN))) writeFileSync(path.join(dir, PLAN), PLAN_OF_RESULTS);
+  const after = new Map<number, () => void>(); // what happens on the device once the nth pull has ended
+  let pulled = 0;
   const calls: { args: string[]; timeoutMs: number }[] = [];
   const pulls = [...(how.pulls ?? [])];
   const local = (remote: string) => {
@@ -51,10 +60,12 @@ function scene(how: { host: string[] | null; device: string[] | null; pulls?: Pr
     if (args[2] === 'wait-for-device') return how.wait ?? ok();
     if (args[2] === 'pull') {
       const next = pulls.shift();
+      pulled += 1;
       if (next !== undefined) return next;
       const from = local(args[3]!);
       if (!existsSync(from)) return failed(`adb: error: failed to stat remote object '${args[3]}': No such file or directory`);
       cpSync(from, path.join(args[4]!, path.basename(from)), { recursive: true }); // into a folder that exists: as a child of it
+      after.get(pulled)?.();
       return ok(`${args[3]}: files pulled`);
     }
     if (args[2] === 'shell') {
@@ -65,7 +76,7 @@ function scene(how: { host: string[] | null; device: string[] | null; pulls?: Pr
     throw new Error(`unexpected call ${args.join(' ')}`);
   };
   const read = (limits = FAST, budget = new ReadBudget()) => readEmulatorRun({ run, env: {}, cwd: root, serial: SERIAL }, { root, buildDir: 'app/build', variant: 'debug', runId: RUN, into: INTO }, budget, limits);
-  return { root, host, onDevice: deviceRuns, calls, read, asked: () => calls.map((c) => c.args[2]) };
+  return { root, host, onDevice: deviceRuns, calls, read, afterPull: (n: number, then: () => void) => after.set(n, then), asked: () => calls.map((c) => c.args[2]) };
 }
 
 const ALL = [PLAN, ...NAMES.map((n) => `results/${n}`)];
@@ -139,8 +150,9 @@ describe('readEmulatorRun: a copy from the device that is not whole (#258)', () 
     expect(got.summary).toContain('lost 218');
     expect(got.summary).toContain(OFFLINE);
     expect(got.summary).toContain('still holds 4 of the 218');
-    expect(got.lost.size).toBe(218);
-    for (const why of got.lost.values()) expect(why).toMatch(/lost in the copy from the device, not in the audit/);
+    const lost = [...got.lost.values()];
+    expect(lost.filter((why) => /lost in the copy from the device, not in the audit/.test(why))).toHaveLength(4);
+    expect(lost.filter((why) => /the device holds no result for it/.test(why))).toHaveLength(214);
   });
 
   it('says so when the device can no longer be asked, and does not try a device that is gone twice', async () => {
@@ -152,11 +164,58 @@ describe('readEmulatorRun: a copy from the device that is not whole (#258)', () 
   });
 
   it('a result the device does not hold either is not called lost in the copy', async () => {
-    const got = await scene({ host: but(GAP[0]!), device: but(GAP[0]!) }).read();
-    expect(got.summary).toBeNull();
-    expect(got.note).toBeNull(); // nothing was lost by Gradle
+    const s = scene({ host: but(GAP[0]!), device: but(GAP[0]!) });
+    const got = await s.read();
+    expect(got.read.folder).toBe(path.relative(s.root, s.host)); // no more in the second copy: Gradle's is judged
+    expect(got.note).toBeNull();
     expect(got.lost.size).toBe(224 - 9);
     for (const why of got.lost.values()) expect(why).toMatch(/the device holds no result for it/);
+  });
+
+  // review 1 of #259, finding 3: the second copy took the place of the first whatever it held
+  it.each([
+    ['gone from the device', (file: string) => rmSync(file)],
+    ['cut short on the device', (file: string) => writeFileSync(file, readFileSync(file).subarray(0, 20_000))],
+  ])('keeps Gradle\'s copy when a result it holds is %s, though the second copy has others', async (_why, spoil) => {
+    const s = scene({ host: but(...GAP), device: ALL });
+    const [kept] = NAMES; // in Gradle's copy
+    spoil(path.join(s.onDevice, RUN, 'results', kept!));
+    const got = await s.read();
+    expect(s.asked().filter((a) => a === 'pull')).toHaveLength(3); // each try may bring a better one
+    expect(got.read.folder).toBe(path.relative(s.root, s.host));
+    expect(got.read.results.size).toBe(NAMES.length - GAP.length);
+    expect(got.read.problems).toEqual([]);
+    expect(got.note).toBeNull();
+    expect(got.summary).toMatch(/lacked 1 result that Gradle's copy holds/);
+  });
+
+  it('takes a later try that holds all and more', async () => {
+    const s = scene({ host: but(...GAP), device: ALL });
+    const kept = path.join(s.onDevice, RUN, 'results', NAMES[0]!);
+    rmSync(kept);
+    s.afterPull(1, () => cpSync(path.join(REAL, 'results', NAMES[0]!), kept));
+    const got = await s.read();
+    expect(s.asked().filter((a) => a === 'pull')).toHaveLength(2);
+    expect(got.read.results.size).toBe(NAMES.length);
+    expect(got.note).toMatch(/lost 4 of 224 results .*\(try 2\)/);
+  });
+
+  it('a stray file neither starts a copy nor counts for one', async () => {
+    // test input: a plan of the 10 units whose real results are here, so that a copy of it can be whole
+    const s = scene({ host: ALL, device: ALL, plan: 'of the results' });
+    writeFileSync(path.join(s.host, 'results/odd.json'), '{');
+    const got = await s.read();
+    expect(s.calls).toEqual([]);
+    expect(got.read.problems).toEqual([expect.stringMatching(/^results\/odd\.json: not valid JSON/)]);
+    // a stray that names a planned unit: the reader refuses the unit, but its own result is here, whole
+    const twice = scene({ host: ALL, device: ALL, plan: 'of the results' });
+    cpSync(path.join(twice.host, GAP[0]!), path.join(twice.host, 'results/second.json'));
+    expect((await twice.read()).read.unitProblems.size).toBe(1);
+    expect(twice.calls).toEqual([]);
+    // and beside a lost result: the second copy is judged, which has none of it
+    const both = scene({ host: but(...GAP), device: ALL, plan: 'of the results' });
+    writeFileSync(path.join(both.host, 'results/odd.json'), '{');
+    expect(await both.read()).toMatchObject({ read: { problems: [] }, summary: null });
   });
 
   it('without a plan anywhere the test did not run; without an answer it says both', async () => {
@@ -177,9 +236,9 @@ describe('readEmulatorRun: a copy from the device that is not whole (#258)', () 
     for (const f of GAP) cpSync(path.join(REAL, f), path.join(s.onDevice, 'other-run', f));
     writeFileSync(path.join(s.onDevice, RUN, GAP[0]!), readFileSync(path.join(REAL, GAP[0]!), 'utf8').replace(RUN, 'other-run'));
     const got = await s.read();
-    expect(s.calls.filter((c) => c.args[2] === 'pull').map((c) => c.args[3])).toEqual([`${DEVICE_OUTPUT}/izzy-ds/${RUN}`]);
+    expect(new Set(s.calls.filter((c) => c.args[2] === 'pull').map((c) => c.args[3]))).toEqual(new Set([`${DEVICE_OUTPUT}/izzy-ds/${RUN}`]));
     expect(got.read.results.size).toBe(NAMES.length - GAP.length);
-    expect([...got.read.unitProblems.values()].flat()).toEqual([expect.stringContaining(`written by run "other-run", not this run "${RUN}"`)]);
+    expect(got.note).toBeNull(); // the other run's file brought nothing back
     expect(readdirSync(path.join(s.root, INTO), { recursive: true }).filter((f) => String(f).includes('other-run'))).toEqual([]);
   });
 

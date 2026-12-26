@@ -1745,7 +1745,7 @@ describe('runAndroidRendered', () => {
           const extra = (dir: string) => writeFileSync(path.join(dir, shotPath), bytes);
           const jvmUnits = engine === 'jvm' ? fullUnits('pr') : fullUnits('pr').filter((u) => u.key !== PR_KEY);
           const f = fakeRunner(root, { jvm: { units: jvmUnits, gallery: galleryOf(), ...(engine === 'jvm' ? { extra } : {}) }, emu: { units: fullUnits('pr') }, ...(engine === 'emulator' ? { emuExtra: extra } : {}) });
-          const out = byId(await runAndroidRendered(ctx(root), { run: f.run, env: CI, runId: 'r1' }));
+          const out = byId(await runAndroidRendered(ctx(root), { run: f.run, env: CI, runId: 'r1', copyAgain: { ...COPY_AGAIN, pauseMs: 0 } }));
           expect(out.get(id('Button', 'disabled', PR_KEY, 'screenshot'))).toMatchObject({ outcome: 'error', detail: expect.stringMatching(/not a PNG/) });
         }
       }
@@ -2057,7 +2057,7 @@ describe('a rendered finding a spec excepts (#173)', () => {
     { why: 'an emulator run that failed after it wrote every result', s: scene(undefined, { emuEnds: { code: 1, timedOut: false } }), says: /emulator accessibility run failed.*exited with 1/, kept: false },
     { why: 'an emulator run that timed out', s: scene(undefined, { emuEnds: { code: null, timedOut: true } }), says: /timed out/, kept: false },
     { why: 'a JVM run that failed', s: scene(undefined, { jvmExit: 1 }), says: /the JVM render run failed/, kept: false },
-    { why: 'a planned unit without a result', s: scene(undefined, { emu: { units: units.filter((u) => !isIt(u)), planned: units } }), says: /planned it, but the device holds no result for it/, kept: false },
+    { why: 'a planned unit without a result', s: scene(undefined, { emu: { units: units.filter((u) => !isIt(u)), planned: units } }), says: /planned it, but the device holds no result for it/, kept: false, deps: { copyAgain: { ...COPY_AGAIN, pauseMs: 0 } } },
     { why: 'a result nobody planned', s: scene(undefined, { emu: { units: having({ a11y: [SMALL] }), planned: units.filter((u) => !isIt(u)) } }), says: /without planning it/, kept: false },
     { why: 'a second result file for the unit', s: scene(undefined, { emuExtra: twice }), says: /not where the kit writes this unit's result/, kept: false },
     { why: 'a run cut by its read budget', s: scene(undefined, { onConnected: cut }), says: /read budget stopped the scan of the emulator run/, kept: false, deps: { limits } },
@@ -2087,7 +2087,7 @@ describe('a rendered finding a spec excepts (#173)', () => {
     expect(whole.text).not.toContain(EMULATOR_UNIT);
   });
 
-  it('asks nothing of the device for a whole copy, and once for one with a file nobody can read', async () => {
+  it('asks nothing of the device for a whole copy, nor for a file that is no planned item, and once for a result that is cut short', async () => {
     const ran = async (more: Partial<Scenario>) => {
       const root = project();
       const f = fakeRunner(root, scene({ a11y: [] }, more));
@@ -2095,12 +2095,18 @@ describe('a rendered finding a spec excepts (#173)', () => {
       return { out: byId(out), copies: f.calls.filter((c) => c.args[2] === 'pull').length, left: existsSync(path.join(root, RENDERED_CACHE, 'r1')) };
     };
     expect((await ran({})).copies).toBe(0);
-    // every unit has its result, and the device does not hold the odd file: its folder alone is judged
+    // every unit has its result: the odd file is an error of the run, as it is without a second copy
     const odd = await ran({ lose: (dir) => writeFileSync(path.join(dir, 'results/odd.json'), '{') });
-    expect(odd.copies).toBe(1);
-    expect(odd.out.get(EMULATOR_UNIT)).toBeUndefined();
-    expect(odd.out.get(UNIT)!.outcome).toBe('pass');
-    expect(odd.left).toBe(false); // the second copy goes with the run's folder
+    expect(odd.copies).toBe(0);
+    expect(odd.out.get(EMULATOR_UNIT)).toMatchObject({ outcome: 'error', detail: expect.stringContaining('odd.json: not valid JSON') });
+    const cut = await ran({ lose: (dir) => {
+      const file = path.join(dir, 'results', readdirSync(path.join(dir, 'results')).sort()[0]!);
+      writeFileSync(file, readFileSync(file).subarray(0, 100));
+    } });
+    expect(cut.copies).toBe(1);
+    expect(cut.out.get(EMULATOR_UNIT)).toMatchObject({ outcome: 'pass' });
+    expect(cut.out.get(UNIT)!.outcome).toBe('pass');
+    expect(cut.left).toBe(false); // the second copy goes with the run's folder
   });
 
   it('the line of the copy stands beside an error of the emulator run too', async () => {
