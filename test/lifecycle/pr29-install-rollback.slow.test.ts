@@ -33,13 +33,14 @@ beforeEach(() => isolateGit());
 describe('F01: rollback after a failed build restores package.json and the lockfile the tool install changed', { timeout: 300_000 }, () => {
   it('the real npm rewrites the lockfile, the build fails, the rollback gives both files back', async () => {
     const root = fs.realpathSync.native(await copyFixture('basic'));
-    fs.rmSync(path.join(root, '.izzy-ds'), { recursive: true, force: true }); // a new home: setup drafts its own config
+    // a new home: setup drafts its own config, given the fixture's prefix, which init won't derive over a token source
+    fs.rmSync(path.join(root, '.izzy-ds'), { recursive: true, force: true });
     for (const f of ['package.json', 'package-lock.json', 'astro.config.mjs', 'src/components/SkipLink.astro']) write(root, f, read(ASTRO, f));
     write(root, 'PRODUCT.md', '# Product (test input)\n\nA fixture home for the setup tests.\n');
     const env = { XDG_CONFIG_HOME: path.join(tempDir('izzy-ds-user-'), 'config') };
     const plan = await planSetup(
       root,
-      { createdAt: '2026-12-02T00:00:00.000Z', mode: 'init', role: 'both', locales: ['en'], sourceLocale: 'en', a11y: 'AA', agents: ['claude-code'], owners: ['@octo-org/design-system'], platforms: ['web'] },
+      { createdAt: '2026-12-02T00:00:00.000Z', mode: 'init', role: 'both', locales: ['en'], sourceLocale: 'en', a11y: 'AA', agents: ['claude-code'], owners: ['@octo-org/design-system'], platforms: ['web'], prefix: 'fx' },
       { adapters: [webAdapter], env },
     );
     expect(plan.conflicts).toEqual([]);
@@ -49,6 +50,7 @@ describe('F01: rollback after a failed build restores package.json and the lockf
     const pkgBefore = read(root, 'package.json');
     const lockBefore = read(root, 'package-lock.json');
     const ran: string[][] = [];
+    let atBuild: string[] = []; // the two files as the install left them
     const runner: CommandRunner = async (argv, { cwd }) => {
       ran.push(argv);
       if (argv[0] === 'npm') {
@@ -59,6 +61,7 @@ describe('F01: rollback after a failed build restores package.json and the lockf
           return { code: 1, stderr: String((e as { stderr?: string }).stderr ?? e) };
         }
       }
+      atBuild = [read(root, 'package.json'), read(root, 'package-lock.json')];
       return { code: 1, stderr: 'test input: the build fails after the install\n' };
     };
     const failed = await applyPlan(root, { confirmedDigest: plan.digest, consented: true, env, today: () => '2026-12-02', runner }).then(
@@ -68,6 +71,8 @@ describe('F01: rollback after a failed build restores package.json and the lockf
     // a failed step rolls the apply back (apply.ts): what it restores is what the plan's base held
     expect(failed).toBeInstanceOf(Error);
     expect(ran.map((a) => a[0])).toEqual(['npm', 'izzy-ds']); // the real install ran, then the build failed
+    expect(atBuild[0]).not.toBe(pkgBefore); // the install changed both, so there is something to give back
+    expect(atBuild[1]).not.toBe(lockBefore);
     expect((failed as Error).message).toMatch(/the plan was rolled back \(restored [^)]*\bpackage-lock\.json\b/);
     expect((failed as Error).message).toMatch(/the plan was rolled back \(restored [^)]*(?<![-/])\bpackage\.json\b/);
     expect(read(root, 'package.json')).toBe(pkgBefore);
