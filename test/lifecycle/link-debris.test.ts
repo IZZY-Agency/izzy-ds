@@ -934,6 +934,27 @@ describe.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('with 
     expect((said as ApplyError).restored).toEqual(['docs/a.md']);
   });
 
+  it("a lockfile an install changed, its results never saved, and the apply's own rollback killed while it wrote it back: its temporary file is named", async () => {
+    const LOCK = 'web/package-lock.json';
+    await writeRepoFile(f.root, 'web/package.json', '{}\n');
+    const p = await planned(f, draft('update', [{ ...INSTALL, command: ['npm', '--prefix', 'web', 'install'] } as ApplyStep, OTHER], { packageManager: 'npm', packageDir: 'web' }));
+    const began = readFileSync(at(LOCK), 'utf8');
+    const now = began.replace(/\n?$/, '\n\n');
+    const staging = path.dirname(at(backupPath(p.digest, '.izzy-ds/transaction.json'))); // the results are saved here first
+    const { runner } = fakeRunner(() => (writeFileSync(at(LOCK), now), chmodSync(staging, 0o555), 0));
+    const when: When = (op, args) => op === 'rename' && args[1]!.split(path.sep).slice(-3).join('/') === `${path.basename(f.root)}/${LOCK}`;
+    const run = stopAt([f.root, realpathSync.native(f.root)], { n: 1, after: false }, () => applyPlan(f.root, applyOpts(f, p, { runner })), when);
+    expect((await run.finally(() => chmodSync(staging, 0o755))).stopped).toBe(true);
+    const left = `web/${tempNameFor(p.digest, 'file', LOCK)}`;
+    expect(tree('web')).toMatchObject({ [left]: began, [LOCK]: now });
+    const { transactions } = JSON.parse(readFileSync(pendingRecordPath(f.env), 'utf8')) as { transactions: Record<string, { byStep: object }> };
+    expect(Object.values(transactions)[0]!.byStep).not.toHaveProperty([LOCK]);
+    const said = await shut('web');
+    expect(messageOf(said)).toMatch(/what it couldn't safely undo: web\/package-lock\.json: /);
+    expect(messageOf(said)).toContain(`. ${maybe('file', left)}. Delete ${stagingDir(p.digest)} once`);
+    expect((said as ApplyError).restored).toEqual([]);
+  });
+
   it("a folder the apply made that can be searched but not read, the team's file in it: named, since what it holds can't be seen", async () => {
     const p = await planned(f, draft('update', [CREATE]));
     await stopped(p, renaming(p), false);

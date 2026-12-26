@@ -565,9 +565,12 @@ async function foldersLeft(root: string, record: PendingRecord, kept: readonly K
     if (place !== undefined) named.push(place);
   };
   for (const k of kept) if (k.at !== undefined && (await look(k.at)) !== null) named.push(k.at);
-  const writes = [...new Set([...Object.keys(record.places ?? {}), ...Object.keys(record.backups)])].filter((p) => mayWrite(record, p));
+  const paths = [...new Set([...Object.keys(record.places ?? {}), ...Object.keys(record.backups)])];
+  const writes = paths.filter((p) => mayWrite(record, p));
   const madeFor = (rel: string) => writes.some((p) => p.startsWith(`${rel}/`)); // a folder only a read-only input needs is never made
-  for (const p of writes) {
+  // and a file this rollback couldn't put back: an earlier one may have been stopped while it did, with no record of the change (a
+  // command's results that couldn't be saved). One that wasn't there before the apply is only ever deleted
+  for (const p of paths.filter((rel) => writes.includes(rel) || (record.base[rel] !== null && kept.some((k) => k.path === rel)))) {
     const temp = tempFileAt(record, p);
     const now = await look(temp);
     if (now !== null && 'unread' in now) list(temp, temp, `a temporary file of the apply may be there, and izzy-ds can't look (${now.unread}); delete it if it is`);
