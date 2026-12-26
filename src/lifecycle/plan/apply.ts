@@ -34,7 +34,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
-import { constants, type Stats } from 'node:fs';
+import { constants, type BigIntStats, type Stats } from 'node:fs';
 import { access, chmod, lchown, lstat, readFile, readdir, realpath, rm, rmdir, stat } from 'node:fs/promises';
 import { hostname, userInfo } from 'node:os';
 import path from 'node:path';
@@ -535,51 +535,85 @@ async function checkFolders(root: string, record: PendingRecord, env: NodeJS.Pro
 // row 3); after a stop it is kept, and the rollback finishes (round 10, row 1). A folder that is the apply's own and holds
 // the team's files stays, silently.
 //
-// Below a link (issues #224 and #232) each folder is looked at in its place, never where the link leads now, and one that is
-// the apply's own is listed too when it stays for another reason than the team's files: it holds a file `kept` lists there,
-// it couldn't be removed, or a link is on its place now. So is a temporary file that couldn't be removed.
+// Below a link (issues #224 and #232) each folder is looked at in its place, never where the link leads now, and what is the
+// apply's own is listed too when it stays for another reason than the team's files: a temporary file or folder that couldn't
+// be removed, and a folder that couldn't be, that can't be read, that holds something listed here or a file `kept` lists
+// (by what is there, never by the path alone), or that a link on its place keeps izzy-ds from looking at.
 async function foldersLeft(root: string, record: PendingRecord, kept: readonly Kept[]): Promise<{ path: string; why: string; at?: string }[]> {
   const realRoot = await resolveInside(root, '.');
   const out: { path: string; why: string; at?: string }[] = [];
   const places = folderPlaces(record);
-  const named = kept.flatMap((k) => k.at ?? []); // what is named one by one, so a folder that holds one is named too
+  // what is at `rel`, no link on the way to it: null when nothing is, or a link is on the way; `unread`: why it can't be seen
+  const look = async (rel: string): Promise<{ st: BigIntStats } | { unread: string } | null> => {
+    const segments = rel.split('/');
+    for (let i = 1; ; i++) {
+      const at = await lstat(path.join(realRoot, ...segments.slice(0, i)), { bigint: true }).then((st) => ({ st }), (e: unknown) => (isMissing(e) ? null : { unread: codeOf(e) ?? messageOf(e) }));
+      if (at === null || 'unread' in at || i === segments.length) return at;
+      if (!at.st.isDirectory()) return null; // lstat: a link is none
+    }
+  };
+  const named: string[] = []; // the listed things that are there: a folder of the apply's that holds one is listed too
+  const list = (rel: string, place: string | undefined, why: string, at?: string) => {
+    out.push({ path: rel, why, ...(at === undefined ? {} : { at }) });
+    if (place !== undefined) named.push(place);
+  };
+  for (const k of kept) if (k.at !== undefined && (await look(k.at)) !== null) named.push(k.at);
   for (const p of Object.keys(record.places ?? {})) {
     const temp = tempFileAt(record, p);
-    if ((await realFolder(realRoot, parentOf(temp))) && (await lstat(path.join(realRoot, ...temp.split('/'))).catch(() => null))?.isFile()) {
-      out.push({ path: temp, why: "it is a temporary file of the apply, and it couldn't be removed; delete it" });
-      named.push(temp);
-    }
+    const now = await look(temp);
+    if (now !== null && 'unread' in now) list(temp, temp, `a temporary file of the apply may be there, and izzy-ds can't look (${now.unread}); delete it if it is`);
+    else if (now?.st.isFile()) list(temp, temp, "it is a temporary file of the apply, and it couldn't be removed; delete it");
+  }
+  for (const [rel, place] of places) {
+    const temp = within(parentOf(place), tempNameFor(record.id, 'dir', rel));
+    const now = await look(temp);
+    if (now !== null && 'st' in now && now.st.isDirectory()) list(temp, temp, "it is a temporary folder of the apply, and it couldn't be removed; delete it once it is empty");
   }
   for (const rel of record.folders ?? []) {
     const place = places.get(rel);
-    if (place !== undefined && !(await realFolder(realRoot, parentOf(place)))) {
-      // nothing is looked at through a link put on the place, so only a folder the apply is known to have made is named
-      const cut = await symlinkOnPath(root, place).catch(() => true);
-      if (cut && record.segments !== undefined && Object.hasOwn(record.segments, rel)) out.push({ path: rel, why: `the apply made it in ${place}, and a link is on that path now; delete it if it is still there and empty` });
+    const own = record.segments !== undefined && Object.hasOwn(record.segments, rel) ? record.segments[rel] : undefined;
+    if (place !== undefined && (own !== undefined || record.adopted === true) && (await symlinkOnPath(root, place).catch(() => false))) {
+      // one recorded and not marked placed was made under its temporary name, and may never have got its own
+      const made =
+        own === undefined
+          ? `the plan needed it in ${place}, and izzy-ds has no record of making it`
+          : own.placed === true ? `the apply made it in ${place}` : `the apply was putting it in ${place} when it stopped, and its temporary name was ${tempNameFor(record.id, 'dir', rel)}`;
+      list(rel, undefined, `${made}; a link is on that path now, so izzy-ds didn't look there: check where the folder went before you delete anything`);
       continue;
     }
     const abs = path.join(realRoot, ...(place ?? rel).split('/'));
-    const st = await lstat(abs, { bigint: true }).catch(() => null);
-    if (st === null) continue;
+    const now = place === undefined ? await lstat(abs, { bigint: true }).then((st) => ({ st }), () => null) : await look(place);
+    if (now === null) continue;
+    const unreadable = (code: string) => list(rel, place, `the apply made it in ${place}, and it can't be read (${code}); look into it, and delete it if it is empty`);
+    if ('unread' in now) {
+      if (own?.placed === true) unreadable(now.unread);
+      continue;
+    }
+    const { st } = now;
     const match = recordedMatch(record, rel, idOf(st));
+    const entriesOf = async () => (st.isDirectory() ? readdir(abs).catch((e: unknown) => codeOf(e) ?? messageOf(e)) : []); // or why it can't be read
     if (match === 'same' || match === 'proven') {
       if (place === undefined) continue;
-      const holds = await readdir(abs).catch(() => null);
-      if (holds?.length === 0) out.push({ path: rel, why: `the apply made it in ${place}, and it couldn't be removed; delete it` });
-      else if (named.some((n) => n.startsWith(`${place}/`))) out.push({ path: rel, why: `the apply made it in ${place}, and it still holds a file; delete it once it is empty` });
+      const entries = await entriesOf();
+      if (typeof entries === 'string') unreadable(entries);
+      else if (entries.length === 0) list(rel, place, `the apply made it in ${place}, and it couldn't be removed; delete it`);
+      else if (named.some((n) => n.startsWith(`${place}/`))) list(rel, place, `the apply made it in ${place}, and it isn't empty; delete it once it is`);
       continue;
     }
     // once the link leads elsewhere the path names another folder, so the line says where this one is; one that isn't the
     // apply's there is nothing of the apply's to undo
     const moved = place !== undefined && (await placeAt(root, `${rel}/x`).catch(() => null))?.at !== inDir(place, 'x');
     if (moved && match !== 'unproven' && record.adopted !== true) continue;
-    const where = moved ? { at: place } : {};
-    if (match === 'other') out.push({ path: rel, why: "it isn't the folder the apply created", ...where });
+    const where = moved ? place : undefined;
+    if (match === 'other') list(rel, place, "it isn't the folder the apply created", where);
     // 'unproven' still there after the debris sweep holds something (an empty one is removed): izzy-ds can't tell it is its own
-    else if (match === 'unplaced' || match === 'unproven') out.push({ path: rel, why: 'izzy-ds never placed it there', ...where });
-    else if (st.isSymbolicLink()) out.push({ path: rel, why: `it ${UNRECORDED}; it is a link`, ...where });
-    else if (!st.isDirectory() || (await readdir(abs)).length > 0) out.push({ path: rel, why: `it ${UNRECORDED}; it holds files izzy-ds never wrote`, ...where });
-    else out.push({ path: rel, why: `it ${UNRECORDED}`, ...where });
+    else if (match === 'unplaced' || match === 'unproven') list(rel, place, 'izzy-ds never placed it there', where);
+    else if (st.isSymbolicLink()) list(rel, place, `it ${UNRECORDED}; it is a link`, where);
+    else {
+      const entries = await entriesOf();
+      const held = typeof entries === 'string' ? `; it can't be read (${entries})` : !st.isDirectory() || entries.length > 0 ? '; it holds files izzy-ds never wrote' : '';
+      list(rel, place, `it ${UNRECORDED}${held}`, where);
+    }
   }
   return out;
 }
