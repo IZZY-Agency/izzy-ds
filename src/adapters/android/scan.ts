@@ -1,6 +1,7 @@
 // Adoption scan for an existing Android project (Plan 6 Task 10). Read-only: it reports what the files hold.
 import { XMLValidator } from 'fast-xml-parser';
-import { expandRepoGlobs } from '../../core/glob.js';
+import { scanGapText } from '../../check/gaps.js';
+import { walkRepo } from '../../core/glob.js';
 import { OUTPUT_DIR } from '../../core/layout.js';
 import type { ImportedValue, ScanSection } from '../../core/seams.js';
 import { readTextSafe } from '../../core/safe-fs.js';
@@ -248,14 +249,14 @@ function readDetektBaseline(src: string): { current: number; manual: number } | 
 }
 
 export async function scanAndroid(root: string): Promise<ScanSection> {
-  const files = await expandRepoGlobs(root, GLOBS, EXCLUDE);
+  const { files, gaps } = await walkRepo(root, GLOBS, EXCLUDE);
   const values: ImportedValue[] = [];
   const literalCounts: [string, number][] = [];
   const baselines: { text: string; notes: string[] }[] = [];
   const configs: string[] = [];
   const skipped: string[] = [];
   const unreadableBaselines: string[] = [];
-  const unsupported: string[] = [];
+  const unsupported = gaps.map(scanGapText);
   let compose = false;
   let layouts = 0;
 

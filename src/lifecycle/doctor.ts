@@ -519,7 +519,7 @@ async function stylingArea(root: string, config: Config, adapters: readonly Adap
     }
     try {
       const scan = await adapter.scan(root);
-      for (const u of scan.unsupported) out.push(item('styling', 'info', `${adapter.platform}: ${u} isn't checked by izzy-ds in this version`));
+      for (const u of scan.unsupported) out.push(item('styling', 'info', `${adapter.platform}: ${u}${u.includes(' ') ? '' : " isn't checked by izzy-ds in this version"}`)); // a name, or already a sentence (ScanSection)
     } catch (e) {
       out.push(item('styling', 'problem', `${adapter.platform}: the scan for unsupported styling failed: ${messageOf(e)}`));
     }

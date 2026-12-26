@@ -139,6 +139,7 @@ export interface ScanSection {
   platform: Platform;
   markdown: string;
   values: ImportedValue[];
+  // what izzy-ds doesn't check there: the name of a styling package (no space in it), or a sentence that says it whole
   unsupported: string[];
 }
 

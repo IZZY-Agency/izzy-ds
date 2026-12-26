@@ -4,7 +4,7 @@
 //   Stylesheets and `<style>` blocks are parsed by the kit's own pinned postcss, postcss-scss and postcss-less, parse
 //   only (scan/styles.ts; markup through the kit's htmlparser2 reading), package.json files are parsed as JSON, and an
 //   Astro config is parsed with the kit's oxc-parser, never evaluated (scan/astro-config.ts);
-// - every read is contained: one walk, Plan 0's expandRepoGlobs (it never enters or returns a symlink and keeps every
+// - every read is contained: one walk, Plan 0's walkRepo (it never enters or returns a symlink and keeps every
 //   path inside the root), finds every file the scan reads (package.json files, Astro configs, style and markup files),
 //   with one exclusion rule (generated folders by path segment, at every depth); each is read through readTextCapped
 //   (no-follow open, a regular file only, at most the cap + 1 bytes), and counts in one file budget.
@@ -15,7 +15,8 @@
 import path from 'node:path';
 import valueParser from 'postcss-value-parser';
 import { markdownText as md } from '../../core/escape.js';
-import { expandRepoGlobs } from '../../core/glob.js';
+import { scanGapText } from '../../check/gaps.js';
+import { walkRepo, type RepoGap } from '../../core/glob.js';
 import type { DtcgType } from '../../core/names.js';
 import { byCodePoint } from '../../core/order.js';
 import { OUTPUT_DIR } from '../../core/layout.js';
@@ -94,7 +95,7 @@ const INLINE_MARKERS: readonly [string, RegExp][] = [
 // Build output, caches and generated folders: not the project's own source. APP_BUILD is an app's own build folder;
 // OUTPUT_DIR is izzy-ds's generated token output. One rule for every file the scan finds: a path with one of these as
 // any segment is pruned during the walk, at every depth, dot entries under it included (node_modules is skipped by
-// expandRepoGlobs itself).
+// walkRepo itself).
 const APP_BUILD = 'dist';
 const GENERATED_DIRS = [
   '.git', APP_BUILD, 'build', '.astro', '.next', '.svelte-kit', '.output', '.vercel', '.netlify', 'coverage', '.izzy-ds', OUTPUT_DIR,
@@ -119,6 +120,7 @@ export interface WebScanFacts {
   suppressionFiles: string[];
   markers: Map<string, number>;
   unsupportedFiles: string[];
+  gaps: RepoGap[]; // what the walk could not look at (issue #121)
   tooLarge: string[];
   unreadable: { file: string; reason: string }[];
   notParsed: { file: string; line: number | null; message: string }[]; // a parser refused it, or its reading threw: nothing of the file counts
@@ -128,7 +130,7 @@ export interface WebScanFacts {
 const emptyFacts = (): WebScanFacts => ({
   packages: [], values: [], rawByFile: new Map(), tokenFiles: new Map(), physicalByFile: new Map(),
   layoutByProperty: new Map(), catalogs: [], astroI18n: [], suppressionFiles: [], markers: new Map(),
-  unsupportedFiles: [], tooLarge: [], unreadable: [], notParsed: [], stopped: null,
+  unsupportedFiles: [], gaps: [], tooLarge: [], unreadable: [], notParsed: [], stopped: null,
 });
 
 /** What a web project holds, read-only and bounded (see the module comment). */
@@ -138,7 +140,7 @@ export async function collectWebScan(root: string, limits: WebScanLimits = {}): 
   const facts = emptyFacts();
 
   const styleExts = [...CSS_EXT, ...MARKUP_EXT].map((e) => e.slice(1));
-  const files = await expandRepoGlobs(
+  const { files, gaps } = await walkRepo(
     root,
     [
       'package.json',
@@ -155,6 +157,7 @@ export async function collectWebScan(root: string, limits: WebScanLimits = {}): 
     [],
     { skipNames: GENERATED_DIRS },
   );
+  facts.gaps = gaps;
   const manifests: string[] = [];
   const configs: string[] = [];
   const styled: string[] = [];
@@ -522,5 +525,5 @@ export function renderWebScan(f: WebScanFacts, cssInJs: readonly string[]): stri
 export async function webScan(root: string, limits: WebScanLimits = {}): Promise<ScanSection> {
   const facts = await collectWebScan(root, limits);
   const cssInJs = [...new Set(facts.packages.flatMap(({ pkg }) => classifyProject(pkg, {}).cssInJs))].sort(byCodePoint);
-  return { platform: 'web', markdown: renderWebScan(facts, cssInJs), values: facts.values, unsupported: cssInJs };
+  return { platform: 'web', markdown: renderWebScan(facts, cssInJs), values: facts.values, unsupported: [...cssInJs, ...facts.gaps.map(scanGapText)] };
 }
