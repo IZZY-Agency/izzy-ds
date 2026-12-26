@@ -84,8 +84,10 @@ export interface WalkOptions {
   keep?: (file: string) => boolean;
 }
 
-// The file the macOS Finder puts in a folder with an icon of its own: the system's, never a project's, so no gap.
-const FINDER_ICON = 'Icon\r';
+// The file the macOS Finder puts in a folder with an icon of its own: the system's, never a project's, so no gap. It holds
+// no data (the icon is in its resource fork, and git keeps it empty on every host); one with content is somebody's file.
+const isFinderIcon = async (root: string, rel: string): Promise<boolean> =>
+  path.posix.basename(rel) === 'Icon\r' && (await fsp.lstat(path.join(root, ...rel.split('/'))).then((s) => s.isFile() && s.size === 0, () => false));
 
 const quoted = (p: string) => JSON.stringify(p).replaceAll('\u007f', '\\u007f');
 
@@ -286,7 +288,7 @@ async function walk(
   };
   const gaps = new Map<string, RepoGap>();
   for (const rel of found) {
-    if (isRepoPath(rel) || rel.endsWith(`/${FINDER_ICON}`) || rel === FINDER_ICON || !matches(rel)) continue;
+    if (isRepoPath(rel) || !matches(rel) || (await isFinderIcon(root, rel))) continue;
     const at = oddPart(rel);
     gaps.set(at, { path: at, kind: at === rel ? 'file' : 'folder', why: 'name' });
   }
