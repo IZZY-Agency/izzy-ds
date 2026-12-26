@@ -1,0 +1,51 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "id": "sha256:92d3011000c570e4710142f6bee8f63835814fc2619ee8a6a86d3c1ff826bc10",
+      "scope": "android",
+      "stage": "rendered",
+      "identity": {
+        "kind": "rendered",
+        "rule": "android/a11y.TouchTargetSizeCheck",
+        "platform": "android",
+        "component": "Button",
+        "state": "default",
+        "config": {
+          "brand": "izzy",
+          "appearance": "dark",
+          "direction": "rtl",
+          "textSize": "largest",
+          "locale": "ar-XB"
+        },
+        "element": "class:android.view.View#5"
+      },
+      "message": "Button/default at izzy.dark.rtl.largest.ar-XB: TouchTargetSizeCheck ERROR at class:android.view.View#5: This item's size is 30dp x 30dp. Consider making this touch target 48dp wide and 48dp high or larger.",
+      "reason": "test: input",
+      "added": "2026-12-26"
+    },
+    {
+      "id": "sha256:f1a17dbf7e39e9deda87325f9ab8f280e9a9df4207f65dec4f3121853abab2c9",
+      "scope": "android",
+      "stage": "rendered",
+      "identity": {
+        "kind": "rendered",
+        "rule": "android/a11y.DuplicateSpeakableTextCheck",
+        "platform": "android",
+        "component": "Button",
+        "state": "default",
+        "config": {
+          "brand": "izzy",
+          "appearance": "dark",
+          "direction": "rtl",
+          "textSize": "largest",
+          "locale": "ar-XB"
+        },
+        "element": "class:android.view.View#5"
+      },
+      "message": "Button/default at izzy.dark.rtl.largest.ar-XB: DuplicateSpeakableTextCheck WARNING at class:android.view.View#5: This clickable item's speakable text: \"open\" is identical to that of 8 other item(s).",
+      "reason": "test: input",
+      "added": "2026-12-26"
+    }
+  ]
+}

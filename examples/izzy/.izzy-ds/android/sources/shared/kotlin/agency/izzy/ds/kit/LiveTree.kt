@@ -24,7 +24,7 @@ object Unplaced {
 }
 
 /**
- * Which of the elements of its window with one resource name an element is, from 1 ([place]), or why that is not known
+ * Which of the elements of its window with one name an element is, from 1 ([place]), or why that is not known
  * ([unplaced], one of [Unplaced]).
  */
 data class ElementPlace(val place: Int?, val unplaced: String?)
@@ -32,8 +32,11 @@ data class ElementPlace(val place: Int?, val unplaced: String?)
 /** One thing of the live trees that has a name: a View's resource name or a Compose node's test tag, the [place]th with it. */
 class Named(val name: String, val place: Int)
 
-/** What ATF's element is in the live trees: [named] when it is one that has a name, or [unknown], why that can't be told. */
-class LiveMatch(val named: Named?, val unknown: String? = null)
+/**
+ * What ATF's element is in the live trees: [named] when it is one that has a name, which is a test tag when it is a Compose
+ * [node], or [unknown], why that can't be told.
+ */
+class LiveMatch(val named: Named?, val unknown: String? = null, val node: Boolean = false)
 
 /**
  * The live tree of the window that [view] is in: what has a name in it, in its own order, on the screen or off it, and which of it an
@@ -83,13 +86,13 @@ class LiveTree(view: View) {
     private inner class Judged(window: WindowHierarchyElement) {
         val again: Again?
         val unknown: String?
-        val audited: Map<String, Int> // how many of ATF's elements have each resource name
+        val audited: Map<String, Int> // how many of ATF's elements go by each name
 
         init {
             again = try { Again(root) } catch (_: Throwable) { null } // a view's own code runs there, and can fail
             val elements = window.allViews
             unknown = if (again == null) Unplaced.TREE_UNREAD else if (distinct && again.hasShapeOf(elements)) null else Unplaced.TREE_CHANGED
-            audited = elements.mapNotNull(::resourceOf).groupingBy { it }.eachCount()
+            audited = elements.mapNotNull { namesOf(it).firstOrNull() }.groupingBy { it }.eachCount()
         }
     }
 
@@ -103,24 +106,32 @@ class LiveTree(view: View) {
         if (window.unknown != null || window.again == null) return LiveMatch(null, window.unknown)
         if (!window.again.isAlike(e)) return LiveMatch(null, Unplaced.ELEMENT_CHANGED)
         val id = e.condensedUniqueId
-        return LiveMatch(window.again.views[id]?.let(byView::get) ?: window.again.nodes[id]?.let(byNode::get))
+        window.again.views[id]?.let(byView::get)?.let { return LiveMatch(it) }
+        return LiveMatch(window.again.nodes[id]?.let(byNode::get), node = true)
     }
 
     /**
-     * For an element that has a resource name, by which [elementId] prints it, which of the elements of its window with that
+     * The name of ATF's element [e], by which [elementId] prints it, a spec's exception may call it and [placeOf] counts it: the
+     * test tag of the live Compose node it is, whether or not `testTagsAsResourceId` makes that its resource name, so that it is the
+     * same on both engines (issue #235). For any other, and one that can't be told, what ATF has ([namesOf]). `null` when it has none.
+     */
+    fun nameOf(e: ViewHierarchyElement): String? = match(e).takeIf { it.node }?.named?.name ?: namesOf(e).firstOrNull()
+
+    /**
+     * For an element that has a name ([nameOf]), by which [elementId] prints it, which of the elements of its window with that
      * name it is, in the order of the live tree: all of them, whether ATF has them or not, so that the number izzy-ds prints
      * beside a shared name stays with its element when another one stops failing or leaves the screen. An element that is none
-     * of the live tree's has a place only when it is the only one with the name. `null` without a resource name: such an
+     * of the live tree's has a place only when it is the only one with the name. `null` without a name: such an
      * element is printed by its class and ATF's own number, which is its own. An element that can't be told ([LiveMatch.unknown]) has no
-     * place, with a resource name or without.
+     * place, with a name or without.
      */
     fun placeOf(e: ViewHierarchyElement): ElementPlace? {
         val match = match(e)
         if (match.unknown != null) return ElementPlace(null, match.unknown)
-        val resource = resourceOf(e) ?: return null
+        val name = nameOf(e) ?: return null
         val named = match.named
-        if (named != null && named.name == resource) return ElementPlace(named.place, null)
-        val alone = resource !in holders && judged(e).audited[resource] == 1
+        if (named != null && named.name == name) return ElementPlace(named.place, null)
+        val alone = name !in holders && judged(e).audited[name] == 1
         return if (alone) ElementPlace(1, null) else ElementPlace(null, Unplaced.VIRTUAL)
     }
 
@@ -151,7 +162,7 @@ class LiveTree(view: View) {
 
         /**
          * Whether [judged], of a tree of the same shape, is the element here at its place, by all that tells one from another. Two
-         * that are equal in all of it nobody can tell apart, ATF itself included.
+         * that are equal in all of it, ATF's tag included, are told apart by that place alone: the order they were read in.
          */
         fun isAlike(judged: ViewHierarchyElement): Boolean = byId[judged.id]?.let { fields(it) == fields(judged) } ?: false
 

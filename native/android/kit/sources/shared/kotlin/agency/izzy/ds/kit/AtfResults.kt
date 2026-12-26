@@ -15,7 +15,7 @@ import java.util.Locale
  * uncut size when exactly one Compose node matches it ([ComposeNodes.fullSize]), [message] ATF's English message, and
  * [elementName] the name of the element's own and how many elements have it ([ElementNames]), `null` when it has none, and
  * [elementKind] what [element] is, one of [ElementKind],
- * [elementWindow] the unit's window it is in, from 1, [elementPlace] which of the elements of that window with its resource
+ * [elementWindow] the unit's window it is in, from 1, [elementPlace] which of the elements of that window with its
  * name it is and [elementUnplaced] why that is not known ([ElementPlace]; both `null` for one printed by its class, whose
  * number is its own, in a tree that can be told). [elementId] is ATF's number of the element within its window, `null` where
  * there is none: izzy-ds prints it for an element that has no place, and knows no element by it. An element is told apart by
@@ -51,8 +51,8 @@ data class AtfResult(
 )
 
 /**
- * What a result's [AtfResult.element] is: [NAME], the element's resource name, which an app gave; [CLASS], the class and number
- * izzy-ds writes for an element without one, with a test tag or not; [NONE], no element. izzy-ds asks this and never the
+ * What a result's [AtfResult.element] is: [NAME], the element's test tag or resource name, which an app gave; [CLASS], the class
+ * and number izzy-ds writes for an element without either; [NONE], no element. izzy-ds asks this and never the
  * text, as a name can look like the other two.
  */
 object ElementKind {
@@ -62,10 +62,10 @@ object ElementKind {
 }
 
 /**
- * The element's resource name when it has one, else `class:<className>#<index>`. [index] is ATF's id of the element
- * within its window ([ViewHierarchyElement.getId]), so two unnamed elements of one class stay apart.
+ * The element's [name] when it has one ([LiveTree.nameOf]), else `class:<className>#<index>`. [index] is ATF's id of the
+ * element within its window ([ViewHierarchyElement.getId]), so two unnamed elements of one class stay apart.
  */
-fun elementId(e: ViewHierarchyElement, index: Int): String = resourceOf(e) ?: "class:${e.className}#$index"
+fun elementId(e: ViewHierarchyElement, name: String?, index: Int): String = name ?: "class:${e.className}#$index"
 
 /**
  * The ATF checks a run over a screen evaluates, by class name, sorted: those of the LATEST preset, which
@@ -96,13 +96,14 @@ fun AccessibilityViewCheckResult.toAtfResult(nodes: ComposeNodes?, names: Elemen
     // Typed explicitly: ATF annotates the getter with checker-qual's @Nullable, which is not on an app's classpath.
     val e: ViewHierarchyElement? = element
     val check: String = accessibilityHierarchyCheck.simpleName
+    val name = if (e == null) null else if (live == null) namesOf(e).firstOrNull() else live.nameOf(e)
     val place = if (e == null || live == null) null else live.placeOf(e)
     val text: CharSequence? = if (check == "TextContrastCheck") e?.text else null
     return AtfResult(
         check = check,
         type = type.name,
         id = resultId,
-        element = if (e == null) "none" else elementId(e, e.id),
+        element = if (e == null) "none" else elementId(e, name, e.id),
         elementOrAncestorNotEnabled = notEnabledInHierarchy(e),
         elementAgainstScrollableEdge = e?.isAgainstScrollableEdge ?: false,
         elementFullSize = if (e == null) null else nodes?.fullSize(e),
@@ -111,7 +112,7 @@ fun AccessibilityViewCheckResult.toAtfResult(nodes: ComposeNodes?, names: Elemen
         elementPlace = place?.place,
         elementUnplaced = place?.unplaced,
         elementId = e?.id,
-        elementKind = if (e == null) ElementKind.NONE else if (resourceOf(e) != null) ElementKind.NAME else ElementKind.CLASS,
+        elementKind = if (e == null) ElementKind.NONE else if (name != null) ElementKind.NAME else ElementKind.CLASS,
         elementText = text?.toString()?.takeIf { it.isNotBlank() }?.let(::cutText),
         elementTextDigest = text?.toString()?.let(::digestOfCut),
     )
