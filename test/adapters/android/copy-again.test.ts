@@ -32,7 +32,7 @@ const PLAN_OF_RESULTS = (() => {
  * A project whose build holds `host` of the real run's files as Gradle's copy, and an adb whose device is a folder with
  * `device` of them. `pulls` gives the results that the first pulls end with, having copied one odd file.
  */
-function scene(how: { host: string[] | null; device: string[] | null; pulls?: ProcessResult[]; wait?: ProcessResult | (() => ProcessResult); list?: ProcessResult; plan?: 'of the results'; takes?: Record<string, number> }) {
+function scene(how: { host: string[] | null; device: string[] | null; pulls?: ProcessResult[]; wait?: ProcessResult | (() => ProcessResult); list?: (ProcessResult | 'the device')[]; plan?: 'of the results'; takes?: Record<string, number> }) {
   const root = tempDir('izzy-ds-copy-');
   const sdcard = tempDir('izzy-ds-device-');
   const onDevice = path.join(sdcard, 'googletest/test_outputfiles');
@@ -50,6 +50,7 @@ function scene(how: { host: string[] | null; device: string[] | null; pulls?: Pr
   if (how.plan !== undefined) for (const dir of [host, path.join(deviceRuns, RUN)]) if (existsSync(path.join(dir, PLAN))) writeFileSync(path.join(dir, PLAN), PLAN_OF_RESULTS);
   const after = new Map<number, () => void>(); // what happens on the device once the nth pull has ended
   let pulled = 0;
+  let looks = 0;
   const calls: { args: string[]; timeoutMs: number }[] = [];
   const pulls = [...(how.pulls ?? [])];
   const local = (remote: string) => {
@@ -80,7 +81,8 @@ function scene(how: { host: string[] | null; device: string[] | null; pulls?: Pr
       return ok(`${args[3]}: files pulled`);
     }
     if (args[2] === 'shell') {
-      if (how.list !== undefined) return how.list;
+      const answer = how.list?.[Math.min(looks++, how.list.length - 1)] ?? 'the device'; // the last one stays
+      if (answer !== 'the device') return answer;
       return deviceShell(args[3]!, sdcard);
     }
     throw new Error(`unexpected call ${args.join(' ')}`);
@@ -270,7 +272,7 @@ describe('readEmulatorRun: a copy from the device that is not whole (#258)', () 
     expect(got.summary).toContain('Of 1 missing picture emulator-5554 holds 1, which was lost in the copy, not in the audits');
     expect([...got.lost.values()]).toEqual([expect.stringMatching(/the picture its result names was lost in the copy/)]);
 
-    const unasked = await scene({ host: but(...GAP), device: ALL, pulls: [failed(OFFLINE), failed(OFFLINE), failed(OFFLINE)], list: failed(OFFLINE) }).read();
+    const unasked = await scene({ host: but(...GAP), device: ALL, pulls: [failed(OFFLINE), failed(OFFLINE), failed(OFFLINE)], list: [failed(OFFLINE)] }).read();
     expect(unasked.summary).not.toMatch(/lost in the copy/);
     for (const why of unasked.lost.values()) expect(why).toMatch(/did not reach the host, and whether the device holds it is not known/);
   });
@@ -281,7 +283,7 @@ describe('readEmulatorRun: a copy from the device that is not whole (#258)', () 
     const absent = await scene({ host: null, device: null }).read();
     expect(absent.noPlan).toMatch(/emulator-5554 holds no folder of this run/);
     expect(absent.noPlan).toMatch(/failed to stat remote object/); // adb's own words stay
-    const unasked = await scene({ host: null, device: ALL, pulls: GONE, list: failed('adb: device offline') }).read();
+    const unasked = await scene({ host: null, device: ALL, pulls: GONE, list: [failed('adb: device offline')] }).read();
     expect(unasked.noPlan).toContain(OFFLINE);
     expect(unasked.noPlan).toMatch(/what emulator-5554 holds of the run is not known: adb: device offline/);
     const held = await scene({ host: null, device: ALL, pulls: GONE }).read();
@@ -319,6 +321,9 @@ describe('readEmulatorRun: a copy from the device that is not whole (#258)', () 
     const got = await scene({ host: but(...GAP), device: ALL, pulls: GONE, wait: () => waits.shift()! }).read();
     expect(got.summary).toMatch(/did not come back within 60 s: error: protocol fault/);
     expect(got.summary).toContain(OFFLINE);
+    // an answer of the device stays when a later question gets none
+    const later = await scene({ host: but(...GAP), device: ALL, pulls: GONE, list: ['the device', failed(OFFLINE)] }).read();
+    expect(later.summary).toContain('Of 218 missing results emulator-5554 holds 4');
     const long = await scene({ host: but(...GAP), device: ALL, pulls: [1, 2, 3].map(() => failed('x'.repeat(100_000))) }).read();
     expect(long.summary!.length).toBeLessThan(3_000);
   });

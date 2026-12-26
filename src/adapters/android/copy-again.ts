@@ -255,7 +255,7 @@ async function pullAgain(device: DeviceAccess, place: EmulatorRunPlace, limits: 
   };
   let tried = 0;
   const also = (now: string) => {
-    why = [why, now].filter(Boolean).join('; then ');
+    why = why === '' ? now : `${why}; then ${now}`;
   };
   while (tried < limits.tries) {
     if (tried > 0) await new Promise((done) => setTimeout(done, Math.min(limits.pauseMs, time.left())));
@@ -329,9 +329,10 @@ function countsOf(items: Items): string {
   if (missing > 0) parts.push(`${missing} ${missing === 1 ? 'is' : 'are'} missing`);
   const results = parts.length < 3 ? parts.join(' and ') : `${parts.slice(0, -1).join(', ')}, and ${parts.at(-1)}`;
   const pictures = noPicture(items).length;
-  return `of ${items.results.size} planned results ${results}`
-    + (pictures === 0 ? '' : pictures === 1 ? '; 1 picture that a result names is missing' : `; ${pictures} pictures that results name are missing`)
-    + (items.plan === 'valid' ? '' : '; a file of the plan cannot be read');
+  const clauses = [`of ${items.results.size} planned results ${results}`];
+  if (pictures > 0) clauses.push(pictures === 1 ? '1 picture that a result names is missing' : `${pictures} pictures that results name are missing`);
+  if (items.plan !== 'valid') clauses.push('a file of the plan cannot be read');
+  return clauses.join('; ');
 }
 
 /** "Of 218 missing results emulator-5554 holds 4, which were lost in the copy, not in the audits, and does not hold 214."; '' for none. */
