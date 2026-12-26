@@ -199,6 +199,19 @@ export async function readTextCapped(root: string, rel: string, maxBytes: number
   });
 }
 
+/**
+ * readTextCapped of a file that must be where `rel` says: a link anywhere on the path, the last component too, is
+ * UnsafePathError, whatever it leads to (readTextCapped follows one that stays inside the root). ENOENT when there is none.
+ */
+export async function readTextCappedNoLink(root: string, rel: string, maxBytes: number): Promise<{ text: string; tooLarge: boolean }> {
+  let at = await resolveInside(root, '.');
+  for (const segment of rel.split('/')) {
+    at = path.join(at, segment);
+    if ((await fsp.lstat(at)).isSymbolicLink()) throw new UnsafePathError(rel, `${q(rel)} passes through a symlink`);
+  }
+  return readTextCapped(root, rel, maxBytes);
+}
+
 // The one read loop of the two bounded readers (readTextCapped refuses past its cap, readTextHeadSafe keeps the head):
 // fills `buf` from the start of the checked descriptor and returns how many bytes it holds, fewer at the file's end.
 async function readUpTo(fh: Pick<FileHandle, 'read'>, buf: Uint8Array): Promise<number> {

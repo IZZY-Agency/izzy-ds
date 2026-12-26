@@ -13,6 +13,7 @@ import {
   readBytesSafe,
   readBytesStable,
   readTextCapped,
+  readTextCappedNoLink,
   readTextHeadSafe,
   readTextSafe,
   removeFileSafe,
@@ -779,6 +780,24 @@ describe('readTextHeadSafe', () => {
     expect(await readTextHeadSafe(root, 'f.txt', 2)).toBe('h');
     fs.writeFileSync(path.join(root, 'e.txt'), ''); // test input
     expect(await readTextHeadSafe(root, 'e.txt', 1024)).toBe('');
+  });
+});
+
+describe('readTextCappedNoLink', () => {
+  it('reads as readTextCapped does, and says so when there is no file', async () => {
+    fs.mkdirSync(path.join(root, 'd'));
+    fs.writeFileSync(path.join(root, 'd/f.txt'), 'héllo\n');
+    expect(await readTextCappedNoLink(root, 'd/f.txt', 7)).toEqual({ text: 'héllo\n', tooLarge: false });
+    expect(await readTextCappedNoLink(root, 'd/f.txt', 6)).toEqual({ text: '', tooLarge: true });
+    await expect(readTextCappedNoLink(root, 'd/none.txt', 6)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+  it.skipIf(process.platform === 'win32')('refuses a link on the way or at the end, though it stays inside the root', async () => {
+    fs.mkdirSync(path.join(root, 'd'));
+    fs.writeFileSync(path.join(root, 'd/f.txt'), 'x');
+    fs.symlinkSync('d', path.join(root, 'folder'));
+    fs.symlinkSync('d/f.txt', path.join(root, 'file'));
+    await expectUnsafe(readTextCappedNoLink(root, 'folder/f.txt', 6), 'folder/f.txt');
+    await expectUnsafe(readTextCappedNoLink(root, 'file', 6), 'file');
   });
 });
 

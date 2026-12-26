@@ -80,7 +80,7 @@ import { assertPlanAllowed, kitPathTrusted, readAgentLinks, symlinkOnPath, unres
 import { APPLY_CLAIM_PATH, DIGEST_PATTERN, JOURNAL_PATH, STAGING_ROOT, backupPath, fold, isProjectEditPath, isStatePath, stagingDir, stepPath, tempNameFor } from './paths.js';
 import { walkRealPath } from '../../check/real-path.js';
 import { digestInPlace, expectsEntry, holdsEntry, isPlaced, moved, placeIn, recordSteps, throughUnresolved, unrecordable } from './recorded.js';
-import { draftedMoved, readPlan } from './plan-file.js';
+import { draftedMoved, readPlan, readPlanForNote } from './plan-file.js';
 import { PlatformPatchError, mergePlatformPatch } from './platform-patch.js';
 import { assertInstallTarget, type ApprovedLockfile } from '../detect.js';
 import { PM_COMMANDS, assertNoCommittedNodeModules, assertRunAllowed, createRunner, runPathArgs, splitOf, type CommandRunner } from './run.js';
@@ -4231,9 +4231,10 @@ async function sayLeft(root: string, record: PendingRecord, reached: ReadonlyMap
     if (line !== null) say(line);
   }
 }
-// The plan a stopped apply was applying: plan.json, when its digest is the record's id (readPlan checks the digest).
+// The plan a stopped apply was applying: plan.json, when its digest is the record's id. Read bounded and never through a link:
+// it only words a note, so one that can't be read that way gives the general line and changes nothing of the rollback.
 const planOf = async (root: string, record: PendingRecord): Promise<Plan | null> => {
-  const plan = await readPlan(root).catch(() => null);
+  const plan = await readPlanForNote(root);
   return plan?.digest === record.id ? plan : null;
 };
 async function rollBackStopped(root: string, record: PendingRecord, disk: JournalOnDisk, env: NodeJS.ProcessEnv): Promise<Restored> {

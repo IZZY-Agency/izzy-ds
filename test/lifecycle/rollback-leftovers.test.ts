@@ -3,11 +3,12 @@
 // reached or that left nothing izzy-ds can see. The commands are the ones izzy-ds plans; the runner here stands in for them
 // and writes at the paths the real ones wrote on 2026-12-26 (impeccable 4.7.0's install, SwiftPM's resolve, izzy-ds build).
 // Every repo, plan and file content is a test input. The stop of the iOS plan is covered at this level only.
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { applyCommand } from '../../src/cli/commands/apply.js';
 import { ApplyError, adoptPending, applyPlan, applyStepAt, beginTransaction, rollbackPending } from '../../src/lifecycle/plan/apply.js';
+import { PLAN_NOTE_MAX } from '../../src/lifecycle/plan/plan-file.js';
 import type { ApplyStep, Plan } from '../../src/lifecycle/plan/types.js';
 import { pendingRecordPath } from '../../src/lifecycle/user-dir.js';
 import { fakeIO, writeRepoFile } from '../support/repo.js';
@@ -86,6 +87,7 @@ async function rolledBack(how = rollbackPending): Promise<{ restored: string[]; 
   return { restored: await how(f.root, f.env, { left: (s) => void left.push(s) }), left };
 }
 
+const GENERAL = "the apply may have run a command at step 2, and izzy-ds can't tell what it left, because .izzy-ds/plan.json no longer holds this apply's plan; look at git status, ignored files too";
 const CMD = 'npx impeccable@4.7.0 install -y --providers=claude,codex --scope=project';
 const WROTE = '.claude/skills/impeccable/, .claude/agents/impeccable-*.md, .agents/skills/impeccable/, and hooks in .claude/settings.local.json and .codex/hooks.json, which your agent tools go on running';
 const WAY =
@@ -249,9 +251,31 @@ describe('what the commands left, after apply --rollback', () => {
   ])('plan.json %s: the general line, for the step the record names', async (_name, spoil) => {
     await killed(await web(), 1);
     spoil();
-    expect((await rolledBack()).left).toEqual([
-      "the apply may have run a command at step 2, and izzy-ds can't tell what it left, because .izzy-ds/plan.json no longer holds this apply's plan; look at git status, ignored files too",
-    ]);
+    expect((await rolledBack()).left).toEqual([GENERAL]);
+  });
+
+  it("a plan.json over the size izzy-ds reads for a note: the general line, and the rollback's result as it is", async () => {
+    await killed(await web(), 1);
+    appendFileSync(path.join(f.root, '.izzy-ds/plan.json'), ' '.repeat(PLAN_NOTE_MAX)); // still this apply's plan, digest and all
+    expect(await rolledBack()).toEqual({ restored: ['docs/x.md'], left: [GENERAL] });
+  });
+
+  it.skipIf(process.platform === 'win32')('a plan.json that became a link once the rollback was under way is never followed', async () => {
+    await killed(await web(), 1);
+    const plan = path.join(f.root, '.izzy-ds/plan.json');
+    let swapped = false;
+    const left: string[] = [];
+    // at the restore of docs/x.md, which comes after the rollback's own check of the state files
+    await stopAt(scope(), null, () => rollbackPending(f.root, f.env, { left: (s) => void left.push(s) }), (op, args) => {
+      if (!swapped && op === 'rename' && String(args[1]).endsWith('docs/x.md')) {
+        renameSync(plan, path.join(f.root, 'docs/plan-copy.json'));
+        symlinkSync('../docs/plan-copy.json', plan);
+        swapped = true;
+      }
+      return true;
+    });
+    expect(swapped).toBe(true);
+    expect(left).toEqual([GENERAL]);
   });
 
   it("another plan's plan.json is never read for this apply's commands", async () => {
