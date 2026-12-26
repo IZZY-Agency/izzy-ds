@@ -4732,7 +4732,6 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
       outcome = await rollBack(root, record, disk, env, false, unrecordedRun ? undefined : wrote, moved || err instanceof JournalChanged); // in-process: it saw every write; the staged manifest too (review M-1)
     } catch (again) {
       if (again instanceof ApplyError && again.message.startsWith('rolling back finished')) {
-        await sayLeft(root, record, commands, plan, []);
         throw new ApplyError(`${failed} failed: ${why}; ${again.message}`, { stepIndex: index, restored: again.restored, ran });
       }
       // round 12, row 2: no refusal inside a rollback names `izzy-ds apply --rollback` any more (round 11, row 6's guard
@@ -4740,7 +4739,7 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
       throw new ApplyError(`${failed} failed: ${why}; rolling back failed too: ${messageOf(again)}; run ${cli()} apply --rollback`, { stepIndex: index, restored: [], ran });
     }
     if (outcome.left.length > 0) throw new ApplyError(`${failed} failed: ${why}; the rollback is not finished: ${leftMessage(outcome)}`, { stepIndex: index, restored: outcome.restored, ran });
-    await sayLeft(root, record, commands, plan, outcome.kept);
+    await sayLeft(root, record, commands, plan, outcome.kept); // only here: rollBack returned, so its clean-up is done too
     const what = outcome.restored.length === 0 ? 'nothing needed restoring' : `restored ${outcome.restored.join(', ')}`;
     // review 1, R03: a remove whose install had started leaves node_modules (and maybe the lockfile) as the install left
     // them; the outcome names the package manager's install, which brings them back in line with the restored files

@@ -170,6 +170,22 @@ describe("what the commands left, after the apply's own rollback (issue #139)", 
     expect(left).toEqual([`step 2 ran izzy-ds build, and the rollback doesn't undo what it wrote in tokens-dist/, specs/index.md${GIT_WAY}`]);
   });
 
+  it('a rollback whose clean-up is not finished says nothing yet; the --rollback that ends it does', async () => {
+    const r = fakeRunner((argv) => {
+      if (argv[0] !== 'npx') return 1;
+      WRITES.npx!();
+      const journal = path.join(f.root, '.izzy-ds/journal.json'); // a checkout while the command ran
+      writeFileSync(journal, `${JSON.stringify({ ...(JSON.parse(readFileSync(journal, 'utf8')) as object), pending: null }, null, 2)}\n`);
+      return 0;
+    });
+    const { message, left } = await failed(await web(), r);
+    expect(message).toContain('rolling back finished, but');
+    expect(left).toEqual([]);
+    const later: string[] = [];
+    await rollbackPending(f.root, f.env, { left: (s) => void later.push(s) }).catch(() => undefined); // it lists the journal it kept
+    expect(later).toEqual([expect.stringMatching(/^step 2 (ran|may have run) npx /)]);
+  });
+
   it('nothing is said with no run step, with none reached, or with nothing left on disk', async () => {
     const taken: ApplyStep = { kind: 'create', path: 'docs/y.md', contents: 'y\n', owner: 'project' };
     const plan = await web([edit, taken, NPM]);
