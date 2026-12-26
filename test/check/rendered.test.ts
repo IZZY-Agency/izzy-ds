@@ -1,5 +1,5 @@
 // Configs, specs, repo files, adapter results, tool versions and compat pins below are test inputs.
-import { chmodSync, promises as fsPromises, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, promises as fsPromises, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { mkdir, readdir, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
@@ -521,6 +521,29 @@ describe('runRenderedStage through runCheck: the cache', () => {
       expect(await cacheKeys(root)).toEqual([]);
       expect(byUnit(second, 'web:dependencies:unread:src/locked')).toMatchObject({ outcome: 'error', scope: 'web', stage: 'spec' });
       expect(second.evaluation.exitCode).toBe(2);
+    } finally {
+      chmodSync(locked, 0o755);
+    }
+  });
+
+  // review 1 of #255, finding 17: here every stored result is there to be taken, and no digest changes
+  it.skipIf(!modesHold)('a folder that cannot be listed any more → the stored results are not used', async () => {
+    const root = await repo();
+    const locked = path.join(root, 'src/locked');
+    mkdirSync(locked);
+    await go(root, {}, { deps: { adapters: [webStub()] } });
+    const stored = await cacheKeys(root);
+    expect(stored).toEqual(keysOf('web', ALL_WEB, 'pr'));
+    const warm = webStub();
+    expect((await go(root, {}, { deps: { adapters: [warm] } })).coverage.platforms.web!.cached).toEqual(ALL_WEB);
+    expect(renderedCalls(warm)).toEqual([]);
+    chmodSync(locked, 0o000);
+    try {
+      const web = webStub();
+      const r = await go(root, {}, { deps: { adapters: [web] } });
+      expect(renderedCalls(web)).toEqual([{ all: true }]);
+      expect(r.coverage.platforms.web!.cached).toEqual([]);
+      expect(await cacheKeys(root)).toEqual(stored);
     } finally {
       chmodSync(locked, 0o755);
     }
