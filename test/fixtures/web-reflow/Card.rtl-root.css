@@ -1,0 +1,2 @@
+/* test input: a page that runs right to left by its style sheet, while <html dir> says left to right */
+html { direction: rtl !important; }

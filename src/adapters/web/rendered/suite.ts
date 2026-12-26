@@ -190,6 +190,10 @@ async function settledContent(page: Page, chrome: string | null): Promise<PageCo
 async function reflow(browser: Browser, unit: RenderUnit): Promise<UnitOutcome> {
   const at = (vp: ReturnType<typeof viewportFor>): Promise<PageContent> =>
     visit(browser, unit, vp, async (page, thrown) => {
+      // the attribute is checked already; the measurement takes the left edge for the one no scrolling passes
+      if (await page.evaluate(() => [document.documentElement, document.body].some((el) => getComputedStyle(el).direction === 'rtl'))) {
+        throw new Error('the page runs right to left by its CSS (direction: rtl on <html> or <body>), not left to right as its dir attribute says, so nothing was checked; set the direction with the dir attribute');
+      }
       const content = await settledContent(page, unit.gallery === 'storybook' ? STORYBOOK_CHROME : null);
       if (thrown.length > 0) throw new Error(`the page threw an error, so nothing was checked: ${thrown[0]}`);
       return content;

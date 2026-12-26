@@ -202,6 +202,14 @@ describe.concurrent('a page whose layout does not settle', () => {
   });
 });
 
+describe.concurrent('a page that runs right to left by its style sheet', () => {
+  it.each(['rtl-root', 'rtl-body'])('is an error that says so: %s', async (state) => {
+    const o = await reflowAt('Card', state);
+    expect(o.reflow).toBeUndefined();
+    expect(o.error).toMatch(/^the page runs right to left by its CSS \(direction: rtl on <html> or <body>\), not left to right as its dir attribute says, so nothing was checked/);
+  });
+});
+
 describe.concurrent('contentAt', () => {
   // Test inputs: minimal pages, 320 px wide, for what the example has no component for.
   const at = async (body: string, chrome: string | null = null) => {
