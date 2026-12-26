@@ -113,7 +113,7 @@ describe('webInstallSteps on the Astro fixture', () => {
   it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('says that a tool may not be pinned for what it could not look at under the source globs', async () => {
     const root = tempDir('izzy-web-install-gaps-');
     cpSync(fixture('web-install-astro'), root, { recursive: true });
-    const nextOf = async () => (await webInstallSteps(ctxOf(root, configFor('.')))).flatMap((s) => (s.kind === 'set-platform-config' ? (s.next ?? []) : []));
+    const nextOf = async () => (await webInstallSteps(ctxOf(root, configFor('.', { source: ['src/**'] })))).flatMap((s) => (s.kind === 'set-platform-config' ? (s.next ?? []) : []));
     const before = await nextOf();
     mkdirSync(path.join(root, 'src/locked'));
     mkdirSync(path.join(root, 'data/db'), { recursive: true });
