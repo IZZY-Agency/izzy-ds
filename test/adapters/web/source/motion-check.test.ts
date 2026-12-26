@@ -328,7 +328,7 @@ describe('checkMotion: the review mutants', () => {
 });
 
 describe('LAYOUT_PROPERTIES', () => {
-  it('holds exactly the sizes, insets, margins and paddings', () => {
+  it('holds exactly the sizes, insets, margins, paddings and the font size', () => {
     const sides = ['top', 'right', 'bottom', 'left', 'block', 'inline', 'block-start', 'block-end', 'inline-start', 'inline-end'];
     expect([...LAYOUT_PROPERTIES].sort()).toEqual([
       'width', 'height', 'min-width', 'max-width', 'min-height', 'max-height',
@@ -337,7 +337,51 @@ describe('LAYOUT_PROPERTIES', () => {
       'inset', 'inset-block', 'inset-inline', 'inset-block-start', 'inset-block-end', 'inset-inline-start', 'inset-inline-end',
       'margin', ...sides.map((s) => `margin-${s}`),
       'padding', ...sides.map((s) => `padding-${s}`),
+      'font-size', 'font',
     ].sort());
+  });
+
+  // A transition is judged per longhand, so a listed property without one would never be reported.
+  it('reports each of them, transitioned and in a keyframe', () => {
+    for (const name of LAYOUT_PROPERTIES) {
+      const violation = { rule: 'web/animated-layout-property', message: layout(name) };
+      expect(checkMotion('transition', `${name} 200ms`, PLAIN), name).toEqual([violation]);
+      expect(checkMotion(name, 'inherit', KEYFRAMES), name).toEqual([violation]);
+    }
+  });
+});
+
+// Issue #128. Test inputs throughout.
+describe('font-size', () => {
+  const rules = (...decls: [string, string, boolean?][]) => checkMotionBlock(block(...decls), PLAIN).map((v) => [v.rule, v.message]);
+  const found = (name: string) => [['web/animated-layout-property', layout(name)]];
+
+  it('fails a transition of font-size, in the shorthand and in the longhands', () => {
+    expect(rules(['transition', 'font-size 200ms ease'])).toEqual(found('font-size'));
+    expect(rules(['transition-property', 'color, font-size'], ['transition-duration', '200ms'])).toEqual(found('font-size'));
+    expect(rules(['transition', 'font-size 0s'])).toEqual([]);
+  });
+
+  it('fails font-size inside @keyframes only', () => {
+    expect(checkMotion('font-size', '2rem', KEYFRAMES)).toEqual([{ rule: 'web/animated-layout-property', message: layout('font-size') }]);
+    expect(checkMotion('font-size', '2rem !important', KEYFRAMES)).toEqual([]);
+    expect(checkMotion('font-size', '2rem', PLAIN)).toEqual([]);
+  });
+
+  it('fails its shorthand font, as margin is failed for its sides', () => {
+    expect(rules(['transition', 'font 200ms'])).toEqual(found('font'));
+    expect(checkMotion('font', '700 2rem/1.2 sans-serif', KEYFRAMES)).toEqual([{ rule: 'web/animated-layout-property', message: layout('font') }]);
+    expect(checkMotion('font', '700 2rem/1.2 sans-serif', PLAIN)).toEqual([]);
+  });
+
+  it('is judged by its last occurrence, through font and all too', () => {
+    expect(rules(['transition', 'font 1s, font-size 0s'])).toEqual([]);
+    expect(rules(['transition', 'font-size 1s, font 0s'])).toEqual([]);
+    expect(rules(['transition', 'font-size 1s, all 0s'])).toEqual([]);
+    expect(rules(['transition', 'all 0s, font-size 1s'])).toEqual(found('font-size'));
+    expect(rules(['transition', 'font-size 1s, width 0s'])).toEqual(found('font-size'));
+    expect(rules(['transition', 'width 1s, font-size 0s'])).toEqual(found('width'));
+    expect(rules(['transition', 'all 200ms']).map(([rule]) => rule)).toEqual(['web/transition-all']);
   });
 });
 

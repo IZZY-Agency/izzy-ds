@@ -836,7 +836,7 @@ Each one exits 1. `container` gives one finding per breakpoint (`max-width: 40re
 Five rules fail the motion and copy habits that make a screen read as machine-made. The unslop review (`skills/izzy-ds/unslop.md`) covers the rest by judgement.
 
 - `web/transition-all`: a transition of `all`, written (`transition: all 200ms`), implied by a shorthand that names no property (`transition: 200ms ease`), or compiled from a class (`transition-all`).
-- `web/animated-layout-property`: a transition or `@keyframes` block that animates a size, an inset, a margin or a padding (`transition-[width]`).
+- `web/animated-layout-property`: a transition or `@keyframes` block that animates a size, an inset, a margin, a padding or the font size, `font` included (`transition-[width]`, `transition: font-size 200ms`).
 - `web/hover-scale`: a scale-up on hover (`hover:scale-105`, `group-hover:scale-105`, `transform: scale(1.05)` under `:hover`).
 - `web/copy-emoji`: an emoji in a string of a JSON catalog named in `platforms.web.options.i18n.catalogs`.
 - `web/copy-exclamation`: an exclamation mark in such a string.

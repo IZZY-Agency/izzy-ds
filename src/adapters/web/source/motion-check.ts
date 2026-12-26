@@ -22,12 +22,16 @@ export interface MotionContext {
 
 const SIDES = ['top', 'right', 'bottom', 'left', 'block', 'inline', 'block-start', 'block-end', 'inline-start', 'inline-end'];
 
-/** The properties whose animation re-runs layout on every frame: sizes, insets, margins and paddings. */
+/**
+ * The properties whose animation re-runs layout on every frame: sizes, insets, margins, paddings and the font size (as
+ * `font-size` or through its shorthand `font`). Each needs its longhands in physicalOf, or its transition is never reported.
+ */
 export const LAYOUT_PROPERTIES: ReadonlySet<string> = new Set([
   ...['width', 'height', 'inline-size', 'block-size'].flatMap((p) => [p, `min-${p}`, `max-${p}`]),
   'top', 'right', 'bottom', 'left',
   'inset', 'inset-block', 'inset-inline', 'inset-block-start', 'inset-block-end', 'inset-inline-start', 'inset-inline-end',
   ...['margin', 'padding'].flatMap((p) => [p, ...SIDES.map((s) => `${p}-${s}`)]),
+  'font-size', 'font',
 ]);
 
 // The physical longhands each layout property sets, in each writing mode and direction (CSS Writing Modes, Logical
@@ -49,8 +53,10 @@ const WRITING_MODES: readonly WritingMode[] = [
   { block: ['left', 'right'], inline: ['top', 'bottom'], vertical: true }, // vertical-lr, ltr
   { block: ['left', 'right'], inline: ['bottom', 'top'], vertical: true }, // vertical-lr, rtl
 ];
-// One layout property's physical longhands in one writing mode, as `<box>-<side>`, `<side>` (an inset) or a size.
+// One layout property's physical longhands in one writing mode, as `<box>-<side>`, `<side>` (an inset), a size or the
+// font size, the one longhand of `font` the rule judges.
 function physicalOf(name: string, mode: WritingMode): string[] {
+  if (name === 'font-size' || name === 'font') return ['font-size'];
   const size = /^(min-|max-)?(width|height|inline-size|block-size)$/.exec(name);
   if (size !== null) {
     const pre = size[1] ?? '';
