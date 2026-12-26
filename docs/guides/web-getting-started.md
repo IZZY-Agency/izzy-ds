@@ -67,7 +67,7 @@ Read `.izzy-ds/plan.diff` before you apply. It has three parts. `## Changes` is 
 - the izzy-ds skill for each agent: `.claude/skills/izzy-ds/` and `.agents/skills/izzy-ds/`, each with `SKILL.md`, `unslop.md`, the playbooks in `playbooks/` (`init.md`, `adopt.md`, `new-component.md`, `token-change.md` and `migration-wave.md`) and `reference/proposal.md` (the token proposal's fields);
 - a managed block in `AGENTS.md`, `CLAUDE.md` and `.gitignore`;
 - `"izzy-ds": "0.0.0"` in `devDependencies` in `package.json`;
-- two commands to run: impeccable's installer (`npx impeccable@4.7.0 install -y --providers=claude,codex --scope=project`) and `npm install`.
+- two commands to run, in this order: `npm install`, then impeccable's installer (`npx impeccable@4.7.0 install -y --providers=claude,codex --scope=project`).
 
 `## Hooks this plan installs` lists the agent hooks impeccable adds (`.claude/settings.local.json`, `.codex/hooks.json`). `## After apply` says what to do next.
 
@@ -82,6 +82,8 @@ npx --prefix=/ izzy-ds@0.0.0 --root <your project folder> apply --plan 'sha256:<
 It ran without a question in the run's non-interactive shell. In a terminal, `apply` may ask you to confirm: answer it. It printed:
 
 ```text
+added 384 packages in 7s
+
 Downloading impeccable skills...
 Installed impeccable into: .claude, .agents (project)
 Installed impeccable engine v0.1.34 (darwin-arm64) into: <your project folder>/.claude/skills/impeccable/scripts/bin/darwin-arm64/impeccable
@@ -91,7 +93,6 @@ Installed hooks into: .claude, .agents
 
 Done! Now type /impeccable init in your AI coding agent's chat (not in this terminal) to set up design context.
 
-added 384 packages in 7s
 izzy-ds apply: applied 14 steps
 ```
 

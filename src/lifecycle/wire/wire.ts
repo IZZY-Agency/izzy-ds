@@ -1,6 +1,6 @@
 // `izzy-ds init` (and Task 13's `adopt --wire`): the wire plan, spec §9.1 step 2 (Plan 3 Task 12). It copies the izzy-ds
 // skill, writes the AGENTS.md block (and CLAUDE.md's import), the .gitignore block, pins izzy-ds as a dev dependency,
-// then installs impeccable and runs the package manager's install. Nothing is written here.
+// then runs the package manager's install and installs impeccable. Nothing is written here.
 import { packageDirStep, packageDirWayOut } from '../config-edit.js';
 import { lstat } from 'node:fs/promises';
 import path from 'node:path';
@@ -101,6 +101,8 @@ export async function planWire(root: string, command: 'init' | 'adopt', opts: Wi
   // The run steps come after every file step (the cut A acceptance run): impeccable's install makes the agent folders
   // (.claude/, .claude/skills/) the skill copies write into, and the apply never writes into a folder that appeared
   // mid-apply without its record, so with impeccable first a new repo's apply refused the skill copy.
+  // The package manager's install comes before impeccable's installer (issue #139): it is the step most likely to fail, and
+  // the journal holds its files but not the installer's, so a failure there leaves nothing of impeccable.
   const steps: ApplyStep[] = [...(packageDirEdit === null ? [] : [packageDirEdit]), ...(await skillSteps(agents, deps.pkgRoot)), ...(await agentsSteps(agents, deps.pkgRoot)), gitignoreStep()];
   const conflicts: Conflict[] = lockConflict === undefined ? [] : [{ path: lockfile, reason: lockConflict }];
   const manifest = packageDir === '.' ? 'package.json' : `${packageDir}/package.json`;
@@ -115,7 +117,7 @@ export async function planWire(root: string, command: 'init' | 'adopt', opts: Wi
   if ('kind' in dep) steps.push(dep);
   else conflicts.push(dep);
   const install: ApplyStep = { ...installStep(pm, packageDir), description: `Install the pinned dev dependencies; it rewrites ${lockfile}` };
-  steps.push(impeccable.step, install);
+  steps.push(install, impeccable.step);
 
   const cli = localCli(packageDir);
   // the wire's agent and platform choices carry into setup: the scaffold line names them (setup's own default is defaultAgents)

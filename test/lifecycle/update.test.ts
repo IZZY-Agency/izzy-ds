@@ -257,6 +257,15 @@ describe('planUpdate', { timeout: SLOW }, () => {
     for (const h of expected.hooks) expect(plan.hooks).toContainEqual(h);
   });
 
+  it("runs the package manager's install before impeccable's repair (issue #139)", async () => {
+    const r = await setUp({ version: '9.9.8' });
+    await saveManifest(r.root, { ...(await loadManifest(r.root)), impeccable: { installer: '4.7.0', bundles: { 'claude-code': '4.11.1' } } });
+    write(r.root, '.claude/skills/impeccable/SKILL.md', '---\nname: impeccable\nversion: 4.10.0\n---\n# impeccable (test input)\n');
+    const plan = await update(r, pkgRootAt('9.9.9'));
+    expect(runs(plan)).toEqual([PM_COMMANDS.npm.install, impeccableInstall(await loadCompat(), ['claude-code']).step.command]);
+    expect(plan.steps.slice(-2).map((s) => s.kind)).toEqual(['run', 'run']); // after every file step
+  });
+
   it('is up to date the second time, once the impeccable skill is the recorded bundle', async () => {
     const r = await setUp();
     await saveManifest(r.root, { ...(await loadManifest(r.root)), impeccable: { installer: '4.7.0', bundles: { 'claude-code': '4.11.1' } } });

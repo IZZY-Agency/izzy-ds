@@ -121,7 +121,7 @@ describe('IMP-2 / IMP-3: init reports drift as an error and an unrecorded instal
     write(r.root, SKILL_FILE, SKILL('4.12.0'));
     await recordSkill(r, '4.11.1');
     const plan = await wire(r);
-    expect(runs(plan)[0]).toMatch(/^npx impeccable@/);
+    expect(runs(plan).at(-1)).toMatch(/^npx impeccable@/);
     expect(plan.notes).toContain(
       `error: impeccable changed since izzy-ds installed it: the manifest recorded 4.11.1, ${SKILL_FILE} holds 4.12.0; run npx izzy-ds@${VERSION} init --agents claude-code to install it again and record it`,
     );

@@ -1,8 +1,8 @@
 // `izzy-ds update` (spec §9.3, §9.5, §12; Plan 3 Task 14): re-plans every kit artifact of a repo izzy-ds set up from the
 // installed izzy-ds (the running package, `pkgRoot`), and its own pin: the skill copies, the spec templates, the AGENTS,
 // CLAUDE, .gitignore and product-facts blocks, the core workflow, the izzy-ds hook entries, the adapters' kit files and
-// dependency pins, impeccable where its skill drifted, and the izzy-ds devDependency, followed by the package manager's
-// install. A kit file the installed version no longer produces is deleted. Every other integration edit is the team's
+// dependency pins and the izzy-ds devDependency, followed by the package manager's install, and then impeccable where its
+// skill drifted. A kit file the installed version no longer produces is deleted. Every other integration edit is the team's
 // after setup and is never re-applied. Nothing is written here: finalizePlan decides each step against the manifest
 // (an unmodified kit file is replaced, a locally edited one is the conflict `modified locally`).
 import { lstat } from 'node:fs/promises';
@@ -139,7 +139,7 @@ export async function planUpdate(root: string, opts: UpdateOptions, deps: Update
     if ('kind' in dep) steps.push(dep);
     else conflicts.push(dep);
   }
-  // the one package-manager install of the plan (step 10); review 1 U01: an adapter's own install of the same folder is
+  // the one package-manager install of the plan (step 9); review 1 U01: an adapter's own install of the same folder is
   // left out, so an update runs it at most once, and only while the plan keeps an edit of package.json
   const install: ApplyStep = { ...installStep(pm, packageDir), description: `Install the pinned dev dependencies; it rewrites ${lockfile}` };
   const isInstall = (argv: readonly string[]) => install.kind === 'run' && argv.length === install.command.length && argv.every((a, i) => a === install.command[i]);
@@ -222,7 +222,11 @@ export async function planUpdate(root: string, opts: UpdateOptions, deps: Update
     }
     steps.push({ kind: 'delete', path: p, digest: rec.digest, description: `Delete ${p}: izzy-ds ${version} no longer produces it` });
   }
-  // 9. impeccable, for each agent whose skill on disk isn't the bundle the manifest recorded (the installer's pin)
+  // 9. the package manager's install, while the plan keeps an edit of package.json: the lockfile changes only through it.
+  // It comes before impeccable's installer, as in the wire plan (issue #139): the journal doesn't hold what that one writes
+  steps.push(install);
+  const skip = (s: ApplyStep, decided: { steps: readonly ApplyStep[] }) => s === install && !decided.steps.some((k) => k.kind === 'integrate' && k.path === pkgJsonPath);
+  // 10. impeccable, for each agent whose skill on disk isn't the bundle the manifest recorded (the installer's pin)
   const findings = await checkImpeccableRecord(root, manifest, cli, packageDir);
   // review 1 U09: a skill whose SKILL.md holds no readable version after an install by this installer (the manifest
   // records the installer and no bundle for the agent) was repaired once already: it is named in a note, never planned
@@ -241,9 +245,6 @@ export async function planUpdate(root: string, opts: UpdateOptions, deps: Update
     hooks.push(...impeccable.hooks.map((h) => ({ ...h, installedBy: impeccable.step })));
     for (const f of findings) if (repair.includes(f.agent) && f.message !== null) notes.push(f.state === 'drift' ? `error: ${f.message}` : f.message);
   }
-  // 10. the package manager's install, while the plan keeps an edit of package.json: the lockfile changes only through it
-  steps.push(install);
-  const skip = (s: ApplyStep, decided: { steps: readonly ApplyStep[] }) => s === install && !decided.steps.some((k) => k.kind === 'integrate' && k.path === pkgJsonPath);
 
   const draft = (draftNotes: string[]): PlanDraft => ({
     command: 'update',
