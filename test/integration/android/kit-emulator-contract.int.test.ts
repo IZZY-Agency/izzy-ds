@@ -3,11 +3,12 @@
 // Android tooling and exactly one emulator (ANDROID_SERIAL names it), so it runs only with IZZY_DS_ANDROID_EMULATOR=1.
 // The same run has device-tests/WindowTouchesTest.kt: which windows take the touches of the screen under them (#215),
 // and device-tests/ElementOrderDeviceTest.kt: which live node each element is, and their order (#214).
-import { existsSync, globSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, globSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ATF_NOT_RUN_TABLE_VERSION, contrastOnInactive, notRunAtScrollableEdge, notRunDoesNotApply, notRunNotAvailable } from '../../../src/adapters/android/atf-not-run.js';
-import { adbCommand, collectEmulatorResults, type EmulatorRead } from '../../../src/adapters/android/emulator.js';
+import { readEmulatorRun, type EmulatorRun } from '../../../src/adapters/android/copy-again.js';
+import { adbCommand, chooseEmulator, type EmulatorRead } from '../../../src/adapters/android/emulator.js';
 import { runProcess } from '../../../src/adapters/android/exec.js';
 import { moduleRecordSchema, ReadBudget, type RenderUnitResult } from '../../../src/adapters/android/render-results.js';
 import { keepOutput } from '../../helpers/device-log.js';
@@ -39,6 +40,19 @@ describe.runIf(process.env['IZZY_DS_ANDROID_EMULATOR'] === '1')('the kit emulato
   // Gradle's own output folder of its reports: emptied before the run, so what is in it after is of this run, whatever a clock says
   const reports = path.join(EXAMPLE, 'android/app/build/outputs/androidTest-results/connected');
 
+  // where a second copy from the device goes (issue #258): below the app's build folder, a new folder for each read
+  const copies = 'android/app/build/izzy-ds-copies';
+  let reads = 0;
+  /** The run's files as the rendered stage reads them, with what Gradle's copy lacks copied again from the device. */
+  const collect = async (): Promise<EmulatorRun> => {
+    const device = await chooseEmulator(runProcess, process.env, REPO);
+    if (device.kind !== 'device') throw new Error(device.detail);
+    const into = `${copies}/${++reads}`;
+    mkdirSync(path.join(EXAMPLE, into), { recursive: true });
+    return readEmulatorRun({ run: runProcess, env: process.env, cwd: REPO, serial: device.serial }, { root: EXAMPLE, buildDir: 'android/app/build', variant: 'debug', runId: run, into }, new ReadBudget());
+  };
+  afterAll(() => rmSync(path.join(EXAMPLE, copies), { recursive: true, force: true }));
+
   const logcat = (...args: string[]): string[] => [...(process.env['ANDROID_SERIAL'] ? ['-s', process.env['ANDROID_SERIAL']] : []), 'logcat', ...args];
   /**
    * The device's log, whole, kept beside the reports, which CI uploads when the run fails; gives its end. With the events,
@@ -62,7 +76,10 @@ describe.runIf(process.env['IZZY_DS_ANDROID_EMULATOR'] === '1')('the kit emulato
       `${p}package=agency.izzy.ds.kit`, `${p}notClass=agency.izzy.ds.kit.IzzyDsEmulatorCapabilityTest`, `${p}izzyds.tier=nightly`, `${p}izzyds.components=Button:Card:ServicesList`, `${p}izzyds.run=${run}`,
       `-Pizzyds.run=${run}`, `-Pizzyds.out=${out}`, '-Pizzyds.record=:app:izzyDsRunRecordDebugAndroidTest', // as izzy-ds itself asks: the run's record
     ], { cwd: REPO, timeoutMs: 14 * 60_000, afterTimeout: () => stopOnDevice([APP, `${APP}.test`]), onFailure: async (r) => connectedFailure(reports, `${r.stdout}\n${r.stderr}`, await deviceLog()) });
-    read = await collectEmulatorResults(EXAMPLE, 'android/app/build', 'debug', run, new ReadBudget());
+    rmSync(path.join(EXAMPLE, copies), { recursive: true, force: true });
+    const got = await collect();
+    for (const said of [got.noPlan, got.summary, got.note]) if (said !== null) process.stdout.write(`izzy-ds emulator copy: ${said}\n`); // Gradle's own copy lost files
+    read = got.read;
     results = [...read.results.values()];
   }, 15 * 60_000);
 
@@ -103,6 +120,38 @@ describe.runIf(process.env['IZZY_DS_ANDROID_EMULATOR'] === '1')('the kit emulato
       expect(x.pseudoApplied).toBe(['en-XA', 'ar-XB'].includes(localeOf(x.matrixKey)) ? true : null);
     }
   });
+
+  // Issue #258: Gradle's copy can lose files and still succeed. The loss itself cannot be brought about here, so files of
+  // Gradle's copy of this run are taken away: a block of names, as the real loss was, and one cut short; then everything
+  it('copies the files that Gradle\'s copy lacks from the device again, byte for byte', async () => {
+    const names = globSync('**/*.json', { cwd: path.join(EXAMPLE, read.folder!) }).sort();
+    const whole = new Map(names.map((name) => [name, readFileSync(path.join(EXAMPLE, read.folder!, name))]));
+    const planned = read.planned!.size;
+    expect(names).toHaveLength(planned + 1); // the plan, and a result for each unit
+    const [gradles] = globSync(`android/app/build/outputs/connected_android_test_additional_output/debugAndroidTest/connected/*/izzy-ds/${run}`, { cwd: EXAMPLE });
+    expect(gradles, "Gradle's own copy of this run").toBeDefined();
+    const host = path.join(EXAMPLE, gradles!);
+    const same = (got: EmulatorRun) => {
+      expect(got).toMatchObject({ noPlan: null, summary: null });
+      expect(got.lost.size).toBe(0);
+      expect(got.read.folder!.startsWith(`${copies}/`)).toBe(true);
+      expect(globSync('**/*.json', { cwd: path.join(EXAMPLE, got.read.folder!) }).sort()).toEqual(names);
+      for (const [name, bytes] of whole) expect(readFileSync(path.join(EXAMPLE, got.read.folder!, name)).equals(bytes), name).toBe(true);
+    };
+    const results_ = names.filter((name) => name.startsWith('results'));
+    for (const name of results_.slice(8, 82)) rmSync(path.join(host, name), { force: true });
+    writeFileSync(path.join(host, results_[0]!), whole.get(results_[0]!)!.subarray(0, 1_000));
+    const lost = results_.filter((name) => !existsSync(path.join(host, name))).length + 1; // 74 and the one cut short, unless Gradle lost more itself
+    expect(lost).toBeGreaterThanOrEqual(75);
+    const block = await collect();
+    same(block);
+    expect(block.note).toContain(`lost ${lost} of ${planned} results`);
+    rmSync(host, { recursive: true });
+    const all = await collect();
+    same(all);
+    expect(all.note).toContain("lost the run's plan");
+    process.stdout.write(`izzy-ds copied again: ${block.note}\n`);
+  }, 60_000);
 
   it('every NOT_RUN does not apply, is what Compose text never gives ATF or is of an element the edge cuts, and nothing is found but the inactive labels\' contrast', () => {
     const at = (x: RenderUnitResult, a: { check: string; id: number }) => `${x.component}/${x.state}@${x.matrixKey}: ${a.check} ${a.id}`;
