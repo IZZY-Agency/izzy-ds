@@ -3618,6 +3618,9 @@ export async function adoptPending(root: string, env: NodeJS.ProcessEnv = proces
     const found = await pendingHere(root, env);
     const me = await whoAmI(env);
     let target: { ids: string[]; journal: boolean; owner?: Owner | undefined };
+    // issue #234: this user's own stopped apply first, as --rollback does it, which then says what is still pending and its way
+    // out: the other is never taken over in its place
+    if (found !== null && 'other' in found && found.own !== undefined) return rollbackRun(root, env);
     if (found !== null && 'mine' in found) {
       // this run's own, unless the journal's `pending` records no starter (from before round 13) and no record holds it
       if (found.held === 'record' || (await recordHere(root, env)).record?.id === found.mine) return rollbackRun(root, env);
