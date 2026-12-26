@@ -10,7 +10,7 @@
 // `root` is below the git top level; the tracked listings say what theirs are relative to. A failure is a GitError, never an empty change set (Review Focus 5); a path that can't be stored
 // is skipped and reported, and the rest still count.
 import { execFile, execFileSync } from 'node:child_process';
-import { accessSync, constants as fsConstants, existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { accessSync, constants as fsConstants, existsSync, lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { isRepoPath } from '../core/safe-fs.js';
@@ -510,7 +510,7 @@ export type WorkTreeState = { kind: 'work-tree' } | { kind: 'none' } | { kind: '
  */
 export async function workTreeState(root: string): Promise<WorkTreeState> {
   const run = await remoteGit(['rev-parse', '--is-inside-work-tree'], { cwd: root });
-  if (run.code !== 0) return hasDotGit(realOf(root)) ? { kind: 'unusable', why: firstLine(run.stderr) ?? `git rev-parse ended with ${run.code}` } : { kind: 'none' };
+  if (run.code !== 0) return dotGitEntry(realOf(root)) ? { kind: 'unusable', why: firstLine(run.stderr) ?? `git rev-parse ended with ${run.code}` } : { kind: 'none' };
   const answer = Buffer.from(run.stdout).toString('utf8').trimEnd();
   if (answer === 'true') return { kind: 'work-tree' };
   if (answer === 'false') return { kind: 'unusable', why: 'git says it has no work tree here: it is bare, or the home is inside a .git folder' };
@@ -535,6 +535,20 @@ function insideWorkTreeSync(root: string, mode: GitEnv = 'own'): boolean {
   } catch (err) {
     if (err instanceof GitError && /^fatal: not a git repository\b/.test(err.message)) return false;
     return hasDotGit(root);
+  }
+}
+// Whether something named `.git` stands in `root` or above it, looked at and never followed: a link whose target is gone,
+// or an entry that can't be looked at, is there all the same (review 2 of #268).
+function dotGitEntry(root: string): boolean {
+  for (let dir = path.resolve(root); ; dir = path.dirname(dir)) {
+    try {
+      lstatSync(path.join(dir, '.git'));
+      return true;
+    } catch (err) {
+      const { code } = err as NodeJS.ErrnoException;
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') return true;
+    }
+    if (path.dirname(dir) === dir) return false;
   }
 }
 function hasDotGit(root: string): boolean {

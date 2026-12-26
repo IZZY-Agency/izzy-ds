@@ -428,6 +428,13 @@ describe("a home file git's index holds with other bytes (issue #262)", { timeou
     fs.mkdirSync(path.join(empty, '.git'));
     expect(await refused(empty)).toMatch(/^the home's git repository can't be used \(fatal: not a git repository/);
 
+    // review 2, finding 1: a marker is looked at, never followed
+    if (process.platform !== 'win32') {
+      const dangling = await copyFixture('basic');
+      fs.symlinkSync(path.join(top, 'gone'), path.join(dangling, '.git'));
+      expect(await refused(dangling)).toMatch(/^the home's git repository can't be used \(fatal: /);
+    }
+
     const noTree = "git says it has no work tree here: it is bare, or the home is inside a .git folder";
     const bare = path.join(top, 'bare.git');
     git(top, 'init', '-q', '--bare', bare);
