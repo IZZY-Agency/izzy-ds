@@ -15,7 +15,8 @@ jobs:
   # Every kill point of an apply, a rollback and a remove, where ci.yml's jobs run each 9th. One job a file.
   kill-sweep:
     runs-on: ubuntu-24.04
-    timeout-minutes: 355
+    # 3 times the longest file: kill-sweep.test.ts took 66 minutes on 26 December 2026, the other three under 3 each
+    timeout-minutes: 200
     strategy:
       fail-fast: false
       matrix:
@@ -37,7 +38,7 @@ jobs:
       # its limit is below the job's, so that a file out of time still hands on its result
       - id: tests
         run: IZZY_KILL_SWEEP=1 npx vitest run ${{ matrix.file }} --reporter=default --reporter=json --outputFile.json=nightly/vitest.json
-        timeout-minutes: 340
+        timeout-minutes: 190
       - if: ${{ !cancelled() }}
         env:
           FILE: ${{ matrix.file }}
