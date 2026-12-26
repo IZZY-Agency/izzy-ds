@@ -1,6 +1,6 @@
 // Issue #232: what an apply stopped below a linked agent folder leaves at the link's target (its temporary file, its temporary
 // folder, the folders it made) is removed by `apply --rollback`, or named. Repos, files and dates are test inputs.
-import { chmodSync, existsSync, lstatSync, mkdirSync, promises, readFileSync, readdirSync, realpathSync, renameSync, rmSync, rmdirSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, promises, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, rmdirSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -419,5 +419,42 @@ describe('the rule a rollback must keep (helpers/rollback-rule.ts)', () => {
   it('(iv) the same, for a folder', async () => {
     const p = await killed();
     expect(failed(await ruled(p, () => mkdirSync(at(MADE[0]!))))).toContain('leftover');
+  });
+
+  /** The team put a link at the temporary file's name after the stop. */
+  const linkAtItsName = async () => {
+    const p = await killed();
+    await writeRepoFile(f.root, 'tools/notes.md', TEAM);
+    await writeRepoFile(f.root, 'tools/other.md', TEAM);
+    unlinkSync(at(temp(p)));
+    symlinkSync('../../../notes.md', at(temp(p)));
+    return p;
+  };
+
+  it.skipIf(process.platform === 'win32')("(i) a link of the team's at the temporary file's name stays, and is no leftover", async () => {
+    const p = await linkAtItsName();
+    expect((await rolledBack(p)).said).toEqual([]);
+    expect(readlinkSync(at(temp(p)))).toBe('../../../notes.md');
+  });
+
+  it.skipIf(process.platform === 'win32').each([
+    ['removed', () => {}],
+    ['led elsewhere', (name: string) => symlinkSync('../../../other.md', at(name))],
+  ])("(i) that link %s breaks it", async (_, put) => {
+    const p = await linkAtItsName();
+    const said = failed(
+      await ruled(p, () => {
+        unlinkSync(at(temp(p)));
+        put(temp(p));
+      }),
+    );
+    expect(said).toContain('notes.md');
+  });
+
+  it("(i) a folder of the team's at that name, removed, breaks it", async () => {
+    const p = await killed();
+    unlinkSync(at(temp(p)));
+    mkdirSync(at(temp(p)));
+    expect(failed(await ruled(p, () => rmdirSync(at(temp(p)))))).toContain(path.basename(temp(p)));
   });
 });

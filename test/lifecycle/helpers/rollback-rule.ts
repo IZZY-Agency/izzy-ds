@@ -2,7 +2,7 @@
 // a linked folder. A path is put back in its recorded place or kept and listed, nothing else in the repository changes, the
 // rollback is over in one run, and what the apply left behind (its temporary files, the folders it made) is gone or listed
 // (issue #232).
-import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, readdirSync, readlinkSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { expect } from 'vitest';
 import { loadJournal } from '../../../src/lifecycle/plan/journal.js';
@@ -71,10 +71,17 @@ function plainAt(root: string, rel: string) {
 
 /** Runs `rollback` and asserts the four checks. `made`: the folders the apply made, which the rollback may remove. */
 export async function rollsBackByTheRule(f: Fixture, plan: Plan, paths: readonly PlannedPath[], rollback: () => Promise<unknown>, made: readonly string[] = []): Promise<RolledBack> {
-  // the apply's own temporary files, at the recorded places only: one of these names anywhere else counts as any other file
+  // the apply's own temporary files, at the recorded places only: one of these names anywhere else counts as any other file,
+  // and so does a link or a folder at one of them, which is the team's (a link with its target)
   const temps = paths.map((p) => path.posix.join(path.posix.dirname(p.place), tempNameFor(plan.digest, 'file', p.path)));
-  const places = new Set([...paths.map((p) => p.place), ...temps, ...made]);
-  const others = () => Object.fromEntries([...everything(f.root)].filter(([rel]) => !places.has(rel)));
+  const places = new Set([...paths.map((p) => p.place), ...made]);
+  const others = () =>
+    Object.fromEntries(
+      [...everything(f.root)].flatMap(([rel, held]): [string, string][] => {
+        if (places.has(rel) || (temps.includes(rel) && held.startsWith('file: '))) return [];
+        return [[rel, temps.includes(rel) && held === '<link>' ? `<link> ${readlinkSync(path.join(f.root, rel))}` : held]];
+      }),
+    );
   const before = others();
   const said = await rollback().then((r) => r, (e: unknown) => e);
   const message = said instanceof Error ? said.message : '';
@@ -111,9 +118,9 @@ export async function rollsBackByTheRule(f: Fixture, plan: Plan, paths: readonly
 
   // (iv) each leftover of the apply is gone from its recorded place, or listed, or is a folder that holds the team's files
   const planned = new Map(paths.map((p) => [p.place, plan.steps.flatMap((s) => (s.kind === 'create' && s.path === p.path ? [`file: ${s.contents}`] : []))]));
-  const teams = (dir: string) => [...everything(f.root, dir)].some(([rel, held]) => held !== '<folder>' && !temps.includes(rel) && planned.get(rel)?.includes(held) !== true);
+  const teams = (dir: string) => [...everything(f.root, dir)].some(([rel, held]) => held !== '<folder>' && !(temps.includes(rel) && held.startsWith('file: ')) && planned.get(rel)?.includes(held) !== true);
   const spelled = (dir: string) => paths.filter((p) => p.place.startsWith(`${dir}/`)).map((p) => p.path.split('/').slice(0, dir.split('/').length - p.place.split('/').length).join('/'));
-  for (const rel of temps) expect({ leftover: rel, unsaid: plainAt(f.root, rel) !== null && !message.includes(`${rel}: `) }).toEqual({ leftover: rel, unsaid: false });
+  for (const rel of temps) expect({ leftover: rel, unsaid: plainAt(f.root, rel)?.isFile() === true && !message.includes(`${rel}: `) }).toEqual({ leftover: rel, unsaid: false });
   for (const rel of made) {
     const unsaid = plainAt(f.root, rel)?.isDirectory() === true && !spelled(rel).some((s) => message.includes(`${s}: `)) && !teams(rel);
     expect({ leftover: rel, unsaid }).toEqual({ leftover: rel, unsaid: false });
