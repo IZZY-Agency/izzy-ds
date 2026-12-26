@@ -240,6 +240,17 @@ describe("what the commands left, after the apply's own rollback (issue #139)", 
     ]);
   });
 
+  it.skipIf(process.platform === 'win32')("a `*` in an Xcode project's own name is that character, not a pattern", async () => {
+    const resolved = (project: string) => `${project}/project.xcworkspace/xcshareddata/swiftpm/Package.resolved`;
+    const r = fakeRunner((argv) => {
+      if (argv[0] === 'xcodebuild') put(resolved('My*App.xcodeproj'));
+      return argv[0] === 'xcodebuild' ? 0 : 1;
+    });
+    const starred = run('xcodebuild', '-resolvePackageDependencies', '-project', 'My*App.xcodeproj');
+    const { left } = await failed(await planned(f, draft('init', [edit, starred, BUILD])), r);
+    expect(left).toEqual([expect.stringContaining(`wrote in ${resolved('My*App.xcodeproj')}; look at each one`)]);
+  });
+
   it('a path the rollback restores is not named as left', async () => {
     put('.github/CODEOWNERS', '* @octo-org/team\n'); // the team's own, there before and restored
     const block: ApplyStep = { kind: 'managed-block', path: '.github/CODEOWNERS', marker: 'izzy-ds', block: '/tokens/ @octo-org/design\n' };

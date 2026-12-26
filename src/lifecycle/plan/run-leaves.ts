@@ -23,7 +23,7 @@ export interface RunAt {
 export interface RunLeaves {
   form: RunForm;
   shown: string; // the command as a line names it
-  paths: string[]; // a folder ends in '/'; a `*` in a last segment stands for any text
+  paths: string[]; // a folder ends in '/'; in impeccable's, a `*` in a last segment stands for any text
   hooks: string[]; // files a team shares with the command: named while they register a hook it wrote, or can't be checked
 }
 
@@ -73,10 +73,10 @@ export function leavesOf(argv: readonly string[], at: RunAt): RunLeaves | null {
   return form === null ? null : { form, shown: escapeControls(argv.join(' ')), hooks: [], ...TABLE[form](argv, at) };
 }
 
-// Whether `rel` is on disk now. One that can't be looked at counts as there: the person is told where to look.
-async function isThere(root: string, rel: string): Promise<boolean> {
+// Whether `rel` is on disk now; `pattern`: its `*` stands for any text (else it is part of a name, as in My*App.xcodeproj). One that can't be looked at counts as there: the person is told where to look.
+async function isThere(root: string, rel: string, pattern: boolean): Promise<boolean> {
   try {
-    if (!rel.includes('*')) return (await lstat(await resolveInside(root, rel.replace(/\/$/, ''))), true);
+    if (!pattern) return (await lstat(await resolveInside(root, rel.replace(/\/$/, ''))), true);
     const [before, after] = path.posix.basename(rel).split('*') as [string, string];
     const names = await readdir(await resolveInside(root, path.posix.dirname(rel)));
     return names.some((n) => n.startsWith(before) && n.endsWith(after));
@@ -126,7 +126,7 @@ export async function runLeftLine(
   const leaves = leavesOf(argv, at);
   if (leaves === null) return withHint(`${did} ${escapeControls(argv.join(' '))}, and izzy-ds doesn't know what it left`, LOOK);
   const own = (rel: string) => !opts.restores(rel);
-  const paths = (await onDisk(leaves.paths.filter(own), (p) => isThere(root, p))).map(escapeControls);
+  const paths = (await onDisk(leaves.paths.filter(own), (p) => isThere(root, p, leaves.form === 'impeccable' && p.includes('*')))).map(escapeControls);
   const states = await Promise.all(leaves.hooks.filter(own).map(async (rel) => ({ rel, is: await hooksIn(root, rel) })));
   const [hooks, unchecked] = (['registered', 'unknown'] as const).map((is) => states.filter((s) => s.is === is).map((s) => s.rel)) as [string[], string[]];
   if (paths.length === 0 && hooks.length === 0 && unchecked.length === 0) return null;
