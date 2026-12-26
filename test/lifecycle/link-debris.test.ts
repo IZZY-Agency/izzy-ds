@@ -780,10 +780,12 @@ describe('a file the apply created that is not there, the link where it was (iss
     ['after', true, [OTHERS]],
   ])('the same, killed right %s the record without those folders is saved: SKILL.md is listed until then', async (_, after, kept) => {
     const { p, run } = await unfinished();
-    const record = path.basename(pendingRecordPath(f.env));
-    // the first write of the record once the first rollback removed both folders
-    const saving: When = (op, args) => op === 'rename' && path.basename(args[1] ?? '') === record && !existsSync(at(MADE[0]!)) && existsSync(at('tools/away'));
-    expect((await stopAt([f.root, realpathSync.native(f.root), path.dirname(pendingRecordPath(f.env))], { n: 1, after }, run, saving)).stopped).toBe(true);
+    const dir = path.dirname(pendingRecordPath(f.env));
+    const record = path.join(path.basename(dir), path.basename(pendingRecordPath(f.env)));
+    // the first save of the record once the first rollback removed both folders: its rename into place, not the one before it in
+    // the lock folder
+    const saving: When = (op, args) => op === 'rename' && args[1]!.endsWith(`${path.sep}${record}`) && !existsSync(at(MADE[0]!)) && existsSync(at('tools/away'));
+    expect((await stopAt([f.root, dir].flatMap((d) => [d, realpathSync.native(d)]), { n: 1, after }, run, saving)).stopped).toBe(true);
     expect((await later(p)).kept).toEqual(kept);
   });
 
