@@ -500,7 +500,7 @@ export async function headCommit(root: string): Promise<string | null> {
 }
 
 /** Where a folder stands for a caller about what `git add` and `git commit` would store of it (workTreeState). */
-export type WorkTreeState = { kind: 'work-tree' } | { kind: 'none' } | { kind: 'unusable'; why: string };
+export type WorkTreeState = { kind: 'work-tree' } | { kind: 'none' } | { kind: 'unusable'; why: string; fix: string };
 /**
  * Whether `root` is in a git work tree, by git's exit status and its fixed answer, never by its words (review of #268):
  * `none` only when git finds no repository and no `.git` entry stands in `root` or above it; a repository git can't use
@@ -509,12 +509,29 @@ export type WorkTreeState = { kind: 'work-tree' } | { kind: 'none' } | { kind: '
  * be read.
  */
 export async function workTreeState(root: string): Promise<WorkTreeState> {
+  const variable = await selectsAnother(root);
+  if (variable !== null) return { kind: 'unusable', why: `${variable} in the environment selects another one than the home's folder is in`, fix: `unset ${variable}` };
   const run = await remoteGit(['rev-parse', '--is-inside-work-tree'], { cwd: root });
-  if (run.code !== 0) return dotGitEntry(realOf(root)) ? { kind: 'unusable', why: firstLine(run.stderr) ?? `git rev-parse ended with ${run.code}` } : { kind: 'none' };
+  if (run.code !== 0) return dotGitEntry(realOf(root)) ? { kind: 'unusable', why: firstLine(run.stderr) ?? `git rev-parse ended with ${run.code}`, fix: 'repair it' } : { kind: 'none' };
   const answer = Buffer.from(run.stdout).toString('utf8').trimEnd();
   if (answer === 'true') return { kind: 'work-tree' };
-  if (answer === 'false') return { kind: 'unusable', why: 'git says it has no work tree here: it is bare, or the home is inside a .git folder' };
+  if (answer === 'false') return { kind: 'unusable', why: 'git says it has no work tree here: it is bare, or the home is inside a .git folder', fix: 'repair it' };
   throw new GitError(`git rev-parse gave an answer izzy-ds can't read (${JSON.stringify(answer.slice(0, 200))})`);
+}
+
+// The variable, GIT_DIR or GIT_WORK_TREE, that selects another repository or work tree than the one `root` is in, or null
+// (review 2 of #268). headCommit reads the repository they select and remoteGit the one the folder is in, so a caller that
+// needs both goes on only when they are one. Set alone is no reason to refuse: git exports GIT_DIR to the hooks of a
+// linked worktree. A relative value is relative to the folder the process was started in, as for the developer's own git.
+async function selectsAnother(root: string): Promise<'GIT_DIR' | 'GIT_WORK_TREE' | null> {
+  const { GIT_DIR: dir, GIT_WORK_TREE: tree } = process.env;
+  if (dir === undefined && tree === undefined) return null;
+  const lines = (run: GitRun) => (run.code === 0 ? Buffer.from(run.stdout).toString('utf8').split('\n') : []);
+  const [ownDir, ownTree] = lines(await remoteGit(['rev-parse', '--absolute-git-dir', '--show-toplevel'], { cwd: root }));
+  const same = (a: string | undefined, b: string | undefined) => a !== undefined && b !== undefined && realOf(a) === realOf(b);
+  // --resolve-git-dir: the repository a folder is, or a `.git` file names
+  if (dir !== undefined && !same(lines(await remoteGit(['rev-parse', '--resolve-git-dir', dir], { cwd: process.cwd() }))[0], ownDir)) return 'GIT_DIR';
+  return tree !== undefined && !same(tree, ownTree) ? 'GIT_WORK_TREE' : null;
 }
 
 // Asked only after ls-files failed, so a repo pays one git call. When git can't answer either, a `.git` entry in `root`

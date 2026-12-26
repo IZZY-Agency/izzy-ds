@@ -446,6 +446,35 @@ describe("a home file git's index holds with other bytes (issue #262)", { timeou
     expect(await refused(bareByConfig)).toBe(refusedAs(noTree));
   });
 
+  // Review 2 of #268, finding 2: the source commit is read where GIT_DIR points, the attributes and the index where the
+  // home's folder is, so the build goes on only when both are one repository (git exports GIT_DIR to a linked worktree's hooks)
+  it('variables that select another repository or work tree than the home is in refuse the build', async () => {
+    const top = fs.realpathSync.native(tempDir('izzy-ds-selected-'));
+    const [home, other, linked] = ['home', 'other', 'linked'].map((d) => path.join(top, d)) as [string, string, string];
+    for (const root of [home, other]) {
+      fs.cpSync(await copyFixture('basic'), root, { recursive: true });
+      initRepo(root);
+    }
+    git(home, 'worktree', 'add', '-q', linked);
+    const plain = await copyFixture('basic');
+    const selects = (name: string, unset = name) =>
+      `the home's git repository can't be used (${name} in the environment selects another one than the home's folder is in), so izzy-ds can't tell whether git commits the bytes it hashes; unset ${unset}, then build`;
+    const run = async (root: string, env: Record<string, string>) => {
+      for (const [name, value] of Object.entries(env)) vi.stubEnv(name, value);
+      const message = await refused(root);
+      for (const name of Object.keys(env)) vi.stubEnv(name, undefined);
+      return message;
+    };
+    expect(await run(home, { GIT_DIR: path.join(other, '.git') })).toBe(selects('GIT_DIR'));
+    expect(await run(home, { GIT_WORK_TREE: other })).toBe(selects('GIT_WORK_TREE'));
+    expect(await run(home, { GIT_DIR: path.join(top, 'gone') })).toBe(selects('GIT_DIR'));
+    expect(await run(plain, { GIT_DIR: path.join(home, '.git'), GIT_WORK_TREE: plain })).toBe(selects('GIT_DIR'));
+    // the same repository, as a hook's environment names it
+    expect(await run(home, { GIT_DIR: path.join(home, '.git'), GIT_WORK_TREE: home })).toBe('built');
+    expect(await run(linked, { GIT_DIR: git(linked, 'rev-parse', '--absolute-git-dir').trim() })).toBe('built');
+    expect(await run(linked, { GIT_DIR: path.join(linked, '.git') })).toBe('built');
+  });
+
   it.skipIf(process.platform === 'win32')('an answer of git that is not whole is refused, never believed', async () => {
     const real = execFileSync('/bin/sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
     const pathBefore = process.env.PATH!;

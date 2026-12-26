@@ -426,7 +426,7 @@ async function inWorkTree(root: string): Promise<boolean> {
     throw new ArtifactError(ARTIFACT_PATH, `git can't say whether the home is in a repository (${err instanceof Error ? err.message : String(err)}); build again once git runs`);
   }
   if (state.kind === 'unusable') {
-    throw new ArtifactError(ARTIFACT_PATH, `the home's git repository can't be used (${state.why}), so izzy-ds can't tell whether git commits the bytes it hashes; repair it, then build`);
+    throw new ArtifactError(ARTIFACT_PATH, `the home's git repository can't be used (${state.why}), so izzy-ds can't tell whether git commits the bytes it hashes; ${state.fix}, then build`);
   }
   return state.kind === 'work-tree';
 }
