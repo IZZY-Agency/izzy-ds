@@ -225,8 +225,10 @@ describe('scope from git', () => {
     await writeRepoFile(root, 'src/a.css', 'a { padding: 0 }\n');
     writeFileSync(path.join(root, 'src', 'we\\ird.css'), 'b {}\n'); // a legal POSIX file name; writeFileSafe refuses it
     const r = await check(root, { changed: true }, { adapters: [adapter('web')] }, { CI: 'false' });
-    expect(r.code).toBe(0);
     expect(r.err).toBe('skipping "src/we\\\\ird.css": not a repo-relative POSIX path\n');
+    // skipped as a scope, but not in silence: the file is under the source globs and nothing can check it (issue #121)
+    expect(r.code).toBe(2);
+    expect((await vi.mocked(checkRun).mock.results[0]!.value).report.results.filter((u: { outcome: string }) => u.outcome === 'error').map((u: { unit: string }) => u.unit)).toEqual(['web:dependencies:unread:"src/we\\\\ird.css"']);
     expect(vi.mocked(checkRun).mock.calls[0]![0].scope).toEqual({ all: false, files: ['src/a.css'], components: [] });
   });
 

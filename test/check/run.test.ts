@@ -150,6 +150,22 @@ describe('stagesFor', () => {
 });
 
 describe('runCheck: stages and tiers', () => {
+  // review 2 of #255, finding 1
+  it('edit with only a rejected path under the source globs asks that adapter, whose empty answer is an answer then and only then', async () => {
+    const root = await repo(WEB_IOS);
+    const none = { unit: 'web:source:none', scope: 'web', stage: 'source', outcome: 'not-run', findings: [], detail: 'adapter returned no results' };
+    const edit = async (files: string[], rejected?: string[]) => {
+      const web = passing('web', { run: () => [] });
+      const ios = passing('ios');
+      const r = await go(root, { tier: 'edit', scope: { all: false, files, components: [] }, ...(rejected ? { rejected } : {}) }, { deps: { adapters: [web, ios] } });
+      expect(ios.calls).toEqual([]);
+      return { asked: web.calls.some((c) => c.method === 'run'), web: r.results.filter((x) => x.scope === 'web' && x.stage === 'source'), code: r.evaluation.exitCode };
+    };
+    expect(await edit([], ['src/o\\dd.css'])).toEqual({ asked: true, web: [], code: 0 });
+    expect(await edit([], ['docs/o\\dd.css'])).toEqual({ asked: false, web: [], code: 0 });
+    expect(await edit(['src/a.css'], ['src/o\\dd.css'])).toMatchObject({ asked: true, web: [none], code: 1 });
+  });
+
   it('edit with files [src/a.css] runs only web source with that scope; ios is not evaluated and its toolVersions is never called; exit 0', async () => {
     const root = await repo(WEB_IOS);
     const web = passing('web');

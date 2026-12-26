@@ -1,0 +1,61 @@
+// What a check says of a gap of its walk (issue #121): the walker (src/core/glob.ts) answers what it could not look at,
+// and this module holds the one place where a gap becomes a unit and its words, so another answer is a change here.
+// A check never passes what it could not look at: each gap is an `error` unit, `<prefix>:unread:<path>`.
+import { gapProblem, type RepoGap } from '../core/glob.js';
+import { isRepoPath } from '../core/safe-fs.js';
+import type { CheckScope } from '../core/seams.js';
+import type { CheckUnitResult, Platform, Stage } from '../core/types.js';
+import { shellWord } from '../lifecycle/shell.js';
+import { withHint } from './hints.js';
+
+/**
+ * What a person does about a gap. The chmod command only where a mode is what refused (EACCES, not on Windows; EPERM is
+ * the system's own refusal, which no mode lifts).
+ */
+export function gapRemedy(gap: RepoGap, platform: NodeJS.Platform = process.platform): string {
+  if (gap.why === 'name') return 'rename it';
+  const operand = shellWord(gap.path.startsWith('-') ? `./${gap.path}` : gap.path); // `-private` alone would read as an option
+  return `make the folder readable${gap.code === 'EACCES' && platform !== 'win32' ? ` (run chmod u+rx ${operand} from the repository root)` : ''}`;
+}
+
+/** `src/a can't be listed (EACCES), so what it holds was not checked; make the folder readable (run … from the repository root) or narrow <globs>, then check again`. */
+export function gapMessage(gap: RepoGap, globs?: string, platform: NodeJS.Platform = process.platform): string {
+  const what =
+    gap.why === 'unreadable' ? ', so what it holds was not checked'
+    : gap.kind === 'folder' ? ", so izzy-ds can't check what it holds"
+    : ", so izzy-ds can't check it";
+  const narrow = gap.why === 'unreadable' && globs !== undefined ? ` or narrow ${globs}` : '';
+  return withHint(`${gapProblem(gap)}${what}`, `${gapRemedy(gap, platform)}${narrow}, then check again`);
+}
+
+/** Where a gap's unit goes, and `globs`: the config keys whose globs reached it, for the message. */
+export interface GapPlace {
+  prefix: string;
+  scope: Platform | 'core';
+  stage: Stage;
+  globs?: string;
+}
+
+/**
+ * The id of a gap's unit. One rule for every path, whatever the gap is, so two paths never share an id: one that no
+ * repo path can hold, or that holds a `"` itself, is quoted, as in the message; any other is written as it is.
+ */
+export const gapUnitId = (prefix: string, { path }: RepoGap): string =>
+  `${prefix}:unread:${path === '.' || (isRepoPath(path) && !path.includes('"')) ? path : JSON.stringify(path)}`;
+
+/** One `error` unit per gap. */
+export const gapUnits = (gaps: readonly RepoGap[], { prefix, scope, stage, globs }: GapPlace): CheckUnitResult[] =>
+  gaps.map((g) => ({
+    unit: gapUnitId(prefix, g), scope, stage, outcome: 'error', findings: [], detail: gapMessage(g, globs),
+  }));
+
+/**
+ * The gaps a scoped run answers for: those a file of the scope lies in (or is), of the files `takes` says the walk takes
+ * (takesFile). `rejected` are the run's changed paths the scope can't hold (AdapterContext.rejected), judged the same way.
+ * The whole scope answers for every gap.
+ */
+export function gapsInScope(gaps: readonly RepoGap[], scope: CheckScope, takes: (file: string) => boolean, rejected: readonly string[] = []): RepoGap[] {
+  if (scope.all) return [...gaps];
+  const files = [...scope.files, ...rejected].filter(takes);
+  return gaps.filter((g) => g.path === '.' ? files.length > 0 : files.some((f) => f === g.path || f.startsWith(`${g.path}/`)));
+}

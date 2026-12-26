@@ -13,7 +13,7 @@ import { tokenResolvers, type TokenResolver } from '../core/token-resolvers.js';
 import type { CheckUnitResult, Finding } from '../core/types.js';
 import { cliCommand } from '../lifecycle/package.js';
 import {
-  AttestationError, auditsFor, changedInputs, computeContext, parseAttestation, reviewPath, unverifiedClosures, validateCommands, type Attestation,
+  AttestationError, auditsFor, changedInputs, computeContext, parseAttestation, reviewPath, unreadContext, unverifiedClosures, validateCommands, type Attestation,
   type AttestationContext,
 } from './attest.js';
 import { createDigester } from './digest.js';
@@ -75,6 +75,11 @@ export function createAttestationCheck(deps: AttestationCheckDeps): CoreCheck {
         const unverified = unverifiedClosures(graph, platforms, prepared);
         if (unverified.length > 0) {
           units.push(cannot(unverified.join('; ')));
+          continue;
+        }
+        const unread = [...new Set(unreadContext(graph, spec, platforms))];
+        if (unread.length > 0) {
+          units.push({ unit, scope: 'core', stage: 'spec', outcome: 'error', findings: [], detail: `the reviewed context can't be computed: ${unread.join('; ')}` });
           continue;
         }
         let context: AttestationContext;
