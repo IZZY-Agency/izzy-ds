@@ -1887,7 +1887,7 @@ async function endPending(root: string, record: PendingRecord, was: JournalOnDis
       // one that holds nothing, where there was none, is no team's journal: left there, and not worth a word
       const empty = record.journal === null && journal.pending === null && journal.entries.length === 0;
       const moved = record.journal === undefined ? changed : disk.digest !== record.journal && !empty;
-      return { disk, changed: moved && (changed || record.kept === undefined) };
+      return { disk, changed: moved };
     }
     const pending = edit(journal.pending);
     try {
@@ -2495,16 +2495,23 @@ async function rollBack(root: string, record: PendingRecord, was: JournalOnDisk,
     if (edit.changed) outcome.left.push(`${JOURNAL_PATH}: it changed while izzy-ds was applying the plan, ${SOMETHING_ELSE}; izzy-ds left it as it is`);
     return outcome;
   }
-  return finishCleanUp(root, await markRolledBack(root, record, env, outcome.kept), edit.disk, env, outcome, afterStop);
+  return finishCleanUp(root, await markRolledBack(root, record, env, outcome.kept, edit.disk), edit.disk, env, outcome, afterStop);
 }
 
 // Round 11, row 3: the full kept list, every item with its reason and its copy, written durably in the per-user record
 // before anything else of the clean-up changes (the record is written in full, synced, and renamed into place).
-async function markRolledBack(root: string, record: PendingRecord, env: NodeJS.ProcessEnv, kept: readonly Kept[]): Promise<PendingRecord> {
-  return markRecord(root, record, env, { kept: kept.map((k) => ({ path: k.path, why: k.why, copy: k.copy, ...(k.note === undefined ? {} : { note: k.note }), ...(k.at === undefined ? {} : { at: k.at }) })) });
+// Issue #234: with the list goes the digest of the journal it is saved beside, as the clean-up leaves it (`journal`, until then the
+// one from when the apply began), so the run that finishes this clean-up names a journal that changed after this, and no other.
+async function markRolledBack(root: string, record: PendingRecord, env: NodeJS.ProcessEnv, kept: readonly Kept[], beside?: JournalOnDisk): Promise<PendingRecord> {
+  const list = kept.map((k) => ({ path: k.path, why: k.why, copy: k.copy, ...(k.note === undefined ? {} : { note: k.note }), ...(k.at === undefined ? {} : { at: k.at }) }));
+  return markRecord(root, record, env, { kept: list, ...(beside === undefined || record.journal === undefined ? {} : { journal: journalLeft(record, beside) }) });
+}
+function journalLeft(record: PendingRecord, { journal, digest }: JournalOnDisk): string | null {
+  if (!isOwnPending(journal.pending, record)) return digest;
+  return record.journal === null && journal.entries.length === 0 ? null : sha256(journalText({ ...journal, pending: null }));
 }
 // The record of this transaction, with `mark` added, written durably (the same write as every record update).
-async function markRecord(root: string, record: PendingRecord, env: NodeJS.ProcessEnv, mark: Pick<PendingRecord, 'kept' | 'rollingBack'>): Promise<PendingRecord> {
+async function markRecord(root: string, record: PendingRecord, env: NodeJS.ProcessEnv, mark: Partial<Pick<PendingRecord, 'kept' | 'rollingBack' | 'journal'>>): Promise<PendingRecord> {
   const next: PendingRecord = { ...record, ...mark };
   await updateRecords(root, env, (all, realRoot) => {
     if (all.get(realRoot)?.id === record.id) all.set(realRoot, next);
@@ -2538,7 +2545,7 @@ async function finishCleanUp(root: string, record: PendingRecord, was: JournalOn
     const edit = await endPending(root, record, was, () => null, afterStop);
     if (edit.changed) {
       outcome = { ...outcome, kept: withJournal(outcome.kept, journalKept(record.id, edit)) };
-      record = await markRolledBack(root, record, env, outcome.kept);
+      record = await markRolledBack(root, record, env, outcome.kept, edit.disk);
     }
   } catch (e) {
     if (e instanceof JournalChanged) {
