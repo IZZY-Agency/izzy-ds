@@ -5,11 +5,12 @@ import { rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { applyPlan, applyStepAt, beginTransaction } from '../../src/lifecycle/plan/apply.js';
-import { loadJournal, saveJournal } from '../../src/lifecycle/plan/journal.js';
+import { loadJournal } from '../../src/lifecycle/plan/journal.js';
 import { PlanError, type ApplyStep } from '../../src/lifecycle/plan/types.js';
 import { writeRepoFile } from '../support/repo.js';
 import { applyOpts, draft, dropFixture, fakeRunner, makeFixture, planned, selfReadsAsDead, type Fixture } from './helpers/apply-fixture.js';
 import { limit } from '../helpers/limits.js';
+import { saveJournal } from './helpers/journal.js';
 
 let f: Fixture;
 let undo: () => void;

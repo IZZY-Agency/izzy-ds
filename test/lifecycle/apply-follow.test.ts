@@ -3,7 +3,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { sha256 } from '../../src/core/safe-fs.js';
 import { applyPlan, applyStepAt, beginTransaction, rollbackPending, tempNameFor } from '../../src/lifecycle/plan/apply.js';
-import { JOURNAL_PATH, loadJournal, saveJournal } from '../../src/lifecycle/plan/journal.js';
+import { JOURNAL_PATH, loadJournal } from '../../src/lifecycle/plan/journal.js';
 import { MANIFEST_PATH, saveManifest } from '../../src/lifecycle/plan/manifest.js';
 import { backupPath, stagingDir } from '../../src/lifecycle/plan/paths.js';
 import type { ApplyStep, Plan } from '../../src/lifecycle/plan/types.js';
@@ -13,6 +13,7 @@ import { writeRepoFile } from '../support/repo.js';
 import { applyOpts, draft, dropFixture, fakeRunner, makeFixture, planned, selfReadsAsDead, stopAt, type Fixture } from './helpers/apply-fixture.js';
 import { followWays, locksOfStoppedRun, transcript, type Followed } from './helpers/follow.js';
 import { limit } from '../helpers/limits.js';
+import { saveJournal } from './helpers/journal.js';
 
 // Task 3, round 17 (task-3-round17.md): the invariant behind rows 1 and 2. Every way out izzy-ds prints is one that can
 // finish, for the user who reads it: following the printed ways out, as printed (helpers/follow.ts: `sh -c`, the CLI's

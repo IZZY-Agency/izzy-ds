@@ -10,12 +10,13 @@ import { kitVersion } from '../../src/lifecycle/package.js';
 import { applyPlan, applyStepAt, beginTransaction, rollbackPending } from '../../src/lifecycle/plan/apply.js';
 import { recordPlan } from '../../src/lifecycle/plan/consent.js';
 import { finalizePlan } from '../../src/lifecycle/plan/finalize.js';
-import { loadJournal, saveJournal } from '../../src/lifecycle/plan/journal.js';
+import { loadJournal } from '../../src/lifecycle/plan/journal.js';
 import { stagingDir } from '../../src/lifecycle/plan/paths.js';
 import { writePlan } from '../../src/lifecycle/plan/plan-file.js';
 import type { Plan, PlanDraft } from '../../src/lifecycle/plan/types.js';
 import { makeRepo, removeRepo, writeRepoFile } from '../support/repo.js';
 import { tempDir } from '../helpers/temp.js';
+import { saveJournal } from './helpers/journal.js';
 
 const TODAY = '2026-11-27';
 let root = '';
@@ -73,7 +74,10 @@ async function forgedComplete(): Promise<Plan> {
 describe('a journal that lists an interrupted plan as applied (A2-5)', () => {
   it('--rollback restores from the copies instead of sweeping them', async () => {
     const plan = await forgedComplete();
-    await rollbackPending(root, env);
+    // issue #234: that journal isn't the apply's, so it is kept, and named
+    const forged = await readFile(path.join(root, '.izzy-ds/journal.json'), 'utf8');
+    await expect(rollbackPending(root, env)).rejects.toThrow("the rollback finished, but izzy-ds kept what it couldn't safely undo: .izzy-ds/journal.json: it changed since the apply began");
+    expect(await readFile(path.join(root, '.izzy-ds/journal.json'), 'utf8')).toBe(forged);
     expect(await readFile(path.join(root, 'docs/a.md'), 'utf8')).toBe('a\n');
     expect(await readFile(path.join(root, 'docs/b.md'), 'utf8')).toBe('b\n');
     void plan;

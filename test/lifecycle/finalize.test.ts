@@ -8,7 +8,7 @@ import { kitVersion, neutralNpx } from '../../src/lifecycle/package.js';
 import { blockDigest, upsertBlock } from '../../src/lifecycle/plan/blocks.js';
 import { applyConfirmation, recordPlan } from '../../src/lifecycle/plan/consent.js';
 import { finalizePlan, type Confirmation } from '../../src/lifecycle/plan/finalize.js';
-import { JOURNAL_PATH, loadJournal, saveJournal, type Journal, type JournalEntry } from '../../src/lifecycle/plan/journal.js';
+import { JOURNAL_PATH, loadJournal, type Journal, type JournalEntry } from '../../src/lifecycle/plan/journal.js';
 import { MANIFEST_PATH, blockKey, loadManifest, saveManifest } from '../../src/lifecycle/plan/manifest.js';
 import { IZZY_HOOK_MARKER, OwnershipError, applyReversal } from '../../src/lifecycle/plan/ownership.js';
 import { planDigest } from '../../src/lifecycle/plan/plan-file.js';
@@ -21,6 +21,7 @@ import { tempDir } from '../helpers/temp.js';
 import { installKit } from './helpers/install-kit.js';
 import { printedWord, printShell } from '../../src/lifecycle/shell.js';
 import { limit } from '../helpers/limits.js';
+import { saveJournal } from './helpers/journal.js';
 
 // Every file, config, journal, manifest and step below is a test input.
 const HOME_PIN = { url: 'https://example.com/design-home.git', ref: 'izzy-ds-home@0.1.0', commit: 'a'.repeat(40), digest: 'sha256:' + 'b'.repeat(64) };

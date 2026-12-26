@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { applyPlan, applyStepAt, beginTransaction, rollbackPending } from '../../src/lifecycle/plan/apply.js';
 import { kitVersion } from '../../src/lifecycle/package.js';
 import { recordPlan } from '../../src/lifecycle/plan/consent.js';
-import { JOURNAL_PATH, loadJournal, saveJournal } from '../../src/lifecycle/plan/journal.js';
+import { JOURNAL_PATH, loadJournal } from '../../src/lifecycle/plan/journal.js';
 import { backupPath, stagingDir, tempNameFor } from '../../src/lifecycle/plan/paths.js';
 import type { ApplyStep, Plan } from '../../src/lifecycle/plan/types.js';
 import { ensureUserStateDir, userStateDir } from '../../src/lifecycle/user-dir.js';
@@ -14,6 +14,7 @@ import { applyOpts, draft, dropFixture, makeFixture, planned, selfReadsAsDead, s
 import { readTreeAndFolders as readTree } from './helpers/tree.js';
 import { cliAt } from './helpers/printed.js';
 import { installKit } from './helpers/install-kit.js';
+import { saveJournal } from './helpers/journal.js';
 
 // Task 3, round 13 (task-3-round13.md), the round-12 re-reviewer's findings (r12-review/findings.md in the ledger). Every
 // repo, folder, plan, record and file below is a test input. Row 1: a transaction records who began it (the uid and the
@@ -295,7 +296,7 @@ describe.skipIf(!posix)('row 6 (N-2): the surviving mutants', () => {
     const plan = await planned(f, draft('init', [editX, editY]));
     await stoppedAfter(plan, 2);
     writeFileSync(at('docs/x.md'), 'x2\nthe team adds a line\n');
-    expect((await stopAt(scope(), { n: 1, after: true }, () => rollbackPending(f.root, f.env), recordSaved)).stopped).toBe(true);
+    expect((await stopAt(scope(), { n: 2, after: true }, () => rollbackPending(f.root, f.env), recordSaved)).stopped).toBe(true); // its first write is the mark (issue #234)
     return plan;
   };
   const teamEdit = (note: string) => `docs/x.md: changed since the apply stopped; izzy-ds kept your version. ${note}`;

@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { sha256 } from '../../src/core/safe-fs.js';
 import { adoptPending, applyPlan, applyStepAt, assertMayPlan, assertOwnState, beginTransaction, rollbackPending, tempNameFor } from '../../src/lifecycle/plan/apply.js';
-import { JOURNAL_PATH, loadJournal, saveJournal } from '../../src/lifecycle/plan/journal.js';
+import { JOURNAL_PATH, loadJournal } from '../../src/lifecycle/plan/journal.js';
 import { backupPath, stagingDir } from '../../src/lifecycle/plan/paths.js';
 import { PlanError, type ApplyStep, type Plan } from '../../src/lifecycle/plan/types.js';
 import { applyLockPath, pendingRecordPath, userStateDir } from '../../src/lifecycle/user-dir.js';
@@ -14,6 +14,7 @@ import { writeRepoFile } from '../support/repo.js';
 import { applyOpts, draft, dropFixture, fakeRunner, makeFixture, planned, selfReadsAsDead, stopAt, type Fixture } from './helpers/apply-fixture.js';
 import { followWays, locksOfStoppedRun, transcript, type Followed } from './helpers/follow.js';
 import { limit } from '../helpers/limits.js';
+import { saveJournal } from './helpers/journal.js';
 
 // Task 3, round 18: the round-17 focused review's findings (r17-review/findings.json in the ledger), the shapes that run as
 // the developer alone. Each way out is followed with helpers/follow.ts, exactly as printed. The shapes that need root, sudo

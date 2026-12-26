@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { sha256 } from '../../src/core/safe-fs.js';
 import { adoptPending, applyPlan, applyStepAt, assertMayPlan, beginTransaction, rollbackPending, tempNameFor } from '../../src/lifecycle/plan/apply.js';
-import { JOURNAL_PATH, loadJournal, saveJournal } from '../../src/lifecycle/plan/journal.js';
+import { JOURNAL_PATH, loadJournal } from '../../src/lifecycle/plan/journal.js';
 import { backupPath, stagingDir } from '../../src/lifecycle/plan/paths.js';
 import type { ApplyStep, Plan } from '../../src/lifecycle/plan/types.js';
 import { applyLockPath, pendingRecordPath, userStateDir } from '../../src/lifecycle/user-dir.js';
@@ -15,6 +15,7 @@ import { applyOpts, draft, dropFixture, fakeRunner, makeFixture, planned, selfRe
 import { followWays, locksOfStoppedRun, transcript, type Followed } from './helpers/follow.js';
 import { cliAt } from './helpers/printed.js';
 import { limit } from '../helpers/limits.js';
+import { saveJournal } from './helpers/journal.js';
 
 // Task 3, round 17 (task-3-round17.md), the round-16 re-review's findings (r16-review/findings.md in the ledger): rows 1 to 10,
 // and the invariant behind rows 1 and 2, every way out izzy-ds prints is one that can finish, for the user who reads it. The
@@ -153,12 +154,20 @@ describe.skipIf(!posix)("row 2 (E1/V3a): this user's record of another transacti
     const file = pendingRecordPath(f.env);
     const other = `sha256:${'d'.repeat(64)}`;
     writeFileSync(file, readFileSync(file, 'utf8').split(plan.digest).join(other), { mode: 0o600 });
-    const t = await follow();
-    finished(t, 2);
-    expect(last(t)).toBe(
-      `izzy-ds apply: the rollback finished, but izzy-ds kept what it couldn't safely undo: ${stagingDir(other)}: this user's izzy-ds recorded another apply here ` +
-        `(${other}), which the journal doesn't name, so izzy-ds took over the journal's (${plan.digest}) and this folder isn't here; izzy-ds left it as it is.`,
-    );
+    // issue #234: this user's own is finished first (here a record with no staging folder: nothing to do), and the journal's
+    // transaction left byte for byte; then a second command, the way out the first one names, takes it over
+    const journal = read(JOURNAL_PATH);
+    const one = await followWays(f.root, 'izzy-ds apply --rollback', { env: f.env, max: 1 });
+    expect(one.hops, transcript(one)).toHaveLength(1);
+    expect([read(JOURNAL_PATH), existsSync(file) && readFileSync(file, 'utf8').includes(other)], transcript(one)).toEqual([journal, false]);
+    expect(last(one)).not.toContain('restored 2 files');
+    const way = /run (\S.* apply --rollback --adopt)/.exec(last(one))?.[1];
+    expect(way, transcript(one)).toBeDefined();
+    const t = await follow(way);
+    expect(t.end, transcript(t)).toBe('finished');
+    expect(t.hops, transcript(t)).toHaveLength(1);
+    expect(last(t)).toContain('izzy-ds apply --rollback: restored 2 files');
+    expect(last(t)).not.toContain('izzy-ds kept');
     expect([read('docs/x.md'), read('docs/new/a.md')]).toEqual(['x\n', null]);
     await nothingPending();
   });
@@ -180,7 +189,7 @@ describe.skipIf(!posix)("row 2 (E1/V3a): this user's record of another transacti
     await nothingPending();
   });
 
-  it("V3: D's staging folder, there with its copy, is kept (never deleted, never swept) and listed", async () => {
+  it("V3: D's staging folder, there with its copy, is kept (never deleted, never swept) and listed", SPAWNS, async () => {
     const plan = await stoppedTwoSteps();
     const dhex = 'd'.repeat(64);
     const other = `sha256:${dhex}`;
@@ -188,10 +197,32 @@ describe.skipIf(!posix)("row 2 (E1/V3a): this user's record of another transacti
     writeFileSync(at(`.izzy-ds/staging/${dhex}/docs/y.md`), "D's copy\n");
     const file = pendingRecordPath(f.env);
     writeFileSync(file, readFileSync(file, 'utf8').split(plan.digest).join(other), { mode: 0o600 });
-    const said = message(await outcome(adoptPending(f.root, f.env)));
-    expect(said).toContain(`${stagingDir(other)}: this user's izzy-ds recorded another apply here (${other}), which the journal doesn't name, so izzy-ds took over the journal's (${plan.digest}) and keeps this folder, never deleting it`);
+    // issue #234: this user's own (D's record) is ended first, and the journal's transaction left to a second command
+    const journal = read('.izzy-ds/journal.json');
+    const one = await followWays(f.root, 'izzy-ds apply --rollback --adopt', { env: f.env, max: 1 });
+    expect(one.hops, transcript(one)).toHaveLength(1);
+    const way = `${cliAt(f.root)} apply --rollback --adopt`;
+    // review 2, finding 9: the whole message: D's folder named (it isn't the one D's record made), the journal's transaction
+    // still pending with its way out, and what was kept
+    expect(last(one)).toBe(
+      [
+        `izzy-ds apply: ${stagingDir(other)} holds copies from an apply that no record of this user's claims; if no izzy-ds run (here, in a container or on another machine) has it pending, run ${way}`,
+        `izzy-ds apply: ${JOURNAL_PATH} records an apply in progress (${plan.digest}) that uid ${process.getuid!()} began, with its record in ${realpathSync.native(path.dirname(file))}, which no longer holds it; ` +
+          'izzy-ds finishes a transaction only as the uid that began it, from that record, so nothing was changed: if izzy-ds ran in a container or on another machine, finish it there; ' +
+          `if that run, container or machine is gone for good, run ${way}`,
+        "izzy-ds apply: the rollback finished, but izzy-ds kept what it couldn't safely undo: docs/new/a.md: izzy-ds can't tell whether the apply wrote it or someone else did (the checkpoint of the " +
+          'steps it began is gone with its staging folder, or another uid could have written it); izzy-ds left it as it is. ' +
+          "docs/x.md: the staging folder isn't the one this apply made for its copies, so izzy-ds read nothing from it; izzy-ds left it as it is. " +
+          `${JOURNAL_PATH}: it changed since the apply began, by something else (a merge or a checkout, for example); izzy-ds kept it, and took out only this apply's own pending mark, if it was there.`,
+      ].join('\n'),
+    );
+    expect([read('.izzy-ds/journal.json'), read(`.izzy-ds/staging/${dhex}/docs/y.md`), existsSync(file) && readFileSync(file, 'utf8').includes(other)]).toEqual([journal, "D's copy\n", false]);
+    const t = await follow(/in progress .* run (\S.* apply --rollback --adopt)$/m.exec(last(one))![1]); // as printed for the journal's
+    expect(t.end, transcript(t)).toBe('finished');
+    expect(t.hops, transcript(t)).toHaveLength(2); // the journal's is rolled back; the same command again lists D's folder, and keeps it
+    expect(t.hops[0]!.out).toContain('izzy-ds apply --rollback: restored 2 files');
+    expect(last(t)).toContain(KEEPS);
     expect([read('docs/x.md'), read('docs/new/a.md'), read(`.izzy-ds/staging/${dhex}/docs/y.md`)]).toEqual(['x\n', null, "D's copy\n"]);
-    expect(read(`.izzy-ds/staging/${dhex}/.izzy-ds/kept.txt`)).toContain(`took over the journal's (${plan.digest})`);
     // a later apply, and its sweep, leave it
     const later = await planned(f, draft('init', [{ kind: 'create', path: 'docs/z.md', contents: 'z\n', owner: 'project' }], { phase: 'z' }));
     expect(await applyPlan(f.root, applyOpts(f, later))).toMatchObject({ status: 'applied' });
