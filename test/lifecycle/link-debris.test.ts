@@ -164,7 +164,7 @@ describe('the link moved after the stop, to a folder that holds the same names',
   /** Every entry of copy-b the calls of node:fs/promises name while `run` runs, by the call. */
   const touchedInB = async (run: () => Promise<unknown>) => {
     const fsp = promises as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
-    const OPS = ['open', 'readFile', 'readdir', 'rm', 'rmdir', 'unlink', 'rename', 'mkdir', 'chmod', 'writeFile'];
+    const OPS = ['open', 'opendir', 'readFile', 'readdir', 'rm', 'rmdir', 'unlink', 'rename', 'mkdir', 'chmod', 'writeFile', 'lstat', 'stat', 'realpath', 'readlink', 'access'];
     const real = OPS.map((op) => [op, fsp[op]!] as const);
     const touched: string[] = [];
     const reaches = (p: string) => {
@@ -189,6 +189,10 @@ describe('the link moved after the stop, to a folder that holds the same names',
     }
     return touched;
   };
+  // What the rollback looks at in copy-b: only where the path leads now, to see that the link moved. The code from before issue
+  // #232's fix (1bc5bcf6) makes these three
+  // and one more, a realpath of skills (its rollback was run in this case, and its lookups were listed)
+  const LOOKUPS = ['lstat skills', 'lstat skills/izzy-ds', 'realpath skills/izzy-ds'];
   /** copy-b: the folders, a file at the same path, and files under the very temporary names of the apply (test input). */
   const moved = async (p: Plan) => {
     for (const rel of ['skills/izzy-ds/SKILL.md', `skills/izzy-ds/${path.basename(temp(p))}`]) await writeRepoFile(f.root, `${B}/${rel}`, NEW);
@@ -202,7 +206,7 @@ describe('the link moved after the stop, to a folder that holds the same names',
     let r: Awaited<ReturnType<typeof rolledBack>> | undefined;
     // the rule's own reads are node:fs's, so only the rollback's are seen here
     const touched = await touchedInB(async () => (r = await rolledBack(p)));
-    expect(touched).toEqual([]);
+    expect([...new Set(touched)].sort()).toEqual(LOOKUPS);
     expect(r!.kept).toEqual([SKILL]);
     expect(messageOf(r!.said)).not.toContain('.claude/skills/izzy-ds: ');
     expect(tree(A)).toEqual({});
