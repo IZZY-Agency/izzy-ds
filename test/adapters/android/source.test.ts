@@ -1172,6 +1172,8 @@ describe('runAndroidSource: copy tells in string resources', () => {
     expect(await edit(names.kt)).toEqual([[`android:source:unread:${JSON.stringify(names.kt)}`, 'error']]);
     expect(await edit(names.xml)).toEqual([[`android:source:copy:unread:${JSON.stringify(names.xml)}`, 'error']]);
     expect(await edit(names.md, names.pseudo)).toEqual([]);
+    write(`${RES}/values/strings_o\\dd.xml`, KT); // one that did not change is not this edit's
+    expect((await edit(names.xml)).map(([u]) => u)).toEqual([`android:source:copy:unread:${JSON.stringify(names.xml)}`]);
   });
 
   // review 1 of #255, finding 7: nothing in a pseudo-locale folder is read, so nothing in it can be missed
