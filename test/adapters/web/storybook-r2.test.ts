@@ -1,7 +1,7 @@
 // Plan 4 Task 13, round 2: the Storybook path never counts a story as checked when it wasn't, and never lets an override
 // go unrecorded. Every story text, report, index and package below is a test input; the fake `vitest` writes the report a
 // test gives it, so the run's exit codes, statuses and deadline are tested without a browser.
-import { chmodSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { describe, expect, it } from 'vitest';
@@ -234,8 +234,7 @@ describe('the story wait (finding 9)', () => {
 // ---- the run itself, through a fake vitest (findings 4, 5, 7, 10) ----
 describe('runStorybookA11y with a fake vitest', () => {
   // test input: a package with the two modules the config imports, a `vitest` whose run writes the given report
-  function project(behaviour: { exit: number; sleepMs?: number; report?: unknown; holder?: { module: string; folder: string } }): AdapterContext<WebOptions> {
-    const dir = realpathSync(tempDir('izzy-sb-r2-'));
+  function project(behaviour: { exit: number; sleepMs?: number; report?: unknown; holder?: { module: string; folder: string }; late?: 'starts' | 'writes' }, dir = realpathSync(tempDir('izzy-sb-r2-'))): AdapterContext<WebOptions> {
     const put = (rel: string, text: string) => {
       mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
       writeFileSync(path.join(dir, rel), text);
@@ -247,11 +246,16 @@ describe('runStorybookA11y with a fake vitest', () => {
     put('node_modules/@vitest/browser-playwright/index.js', 'export const playwright = () => ({});\n');
     put('node_modules/vitest/package.json', '{"name":"vitest","version":"5.0.3","bin":{"vitest":"vitest.mjs"}}\n');
     put('node_modules/vitest/vitest.mjs', [
-      "import { writeFileSync } from 'node:fs';",
+      "import { existsSync, writeFileSync } from 'node:fs';",
       `const b = ${JSON.stringify(behaviour)};`,
       "const out = process.argv.find((a) => a.startsWith('--outputFile=')).slice('--outputFile='.length);",
       // a helper in a group of its own, on this process's stdout and stderr, which outlives it (test/helpers/held-output.ts)
-      'if (b.holder !== undefined) (await import(b.holder.module)).startHelper(b.holder.folder, true);',
+      'const held = b.holder && await import(b.holder.module);',
+      "writeFileSync('started', out);", // its folder is the package's
+      // `starts`: a writer that outlives this run has this run's report path; `writes`: it writes there while this run goes on
+      "if (b.late === 'starts') held.startLateWriter(b.holder.folder, out, JSON.stringify(b.report));",
+      "else if (b.late === 'writes') { writeFileSync(b.holder.folder + '/go', ''); while (!existsSync(b.holder.folder + '/wrote')) await new Promise((r) => setTimeout(r, 25)); }",
+      'else if (held) held.startHelper(b.holder.folder, true);',
       'setTimeout(() => { if (b.report !== undefined) writeFileSync(out, JSON.stringify(b.report)); process.exit(b.exit); }, b.sleepMs ?? 0);',
     ].join('\n'));
     chmodSync(path.join(dir, 'node_modules/vitest/vitest.mjs'), 0o755);
@@ -307,6 +311,16 @@ describe('runStorybookA11y with a fake vitest', () => {
     expect(r.get(idOf(LIGHT))).toMatchObject({ error: expect.stringMatching(/ exited with 3; a process it started may still be running \(the run's output was still open after the run had ended\): look for one that/) });
     const quiet = await runStorybookA11y(project({ exit: 3 }), [LIGHT], entries);
     expect(quiet.get(idOf(LIGHT))).toMatchObject({ error: expect.stringMatching(/ exited with 3$/) });
+  }, STUCK_TEST_MS);
+
+  it('never reads the report a writer of an earlier pass writes late, and leaves no folder of a pass behind (ruling 3)', async () => {
+    const holder = holderIn(heldOutput());
+    const ctx = project({ exit: 0, report: passedReport, holder, late: 'starts' });
+    expect((await settled(runStorybookA11y(ctx, [LIGHT], entries))).get(idOf(LIGHT))).toEqual({ findings: [] });
+    project({ exit: 0, holder, late: 'writes' }, ctx.root); // this pass's Vitest writes no report of its own
+    const second = await settled(runStorybookA11y(ctx, [LIGHT], entries));
+    expect(second.get(idOf(LIGHT))).toMatchObject({ error: expect.stringMatching(/wrote no readable report/) });
+    expect(readdirSync(path.join(ctx.root, '.izzy-ds/cache/web'), { recursive: true })).toEqual(['runs']);
   }, STUCK_TEST_MS);
 
   it('a helper that keeps the output open does not keep the pass waiting past its limit (issue #107)', async () => {

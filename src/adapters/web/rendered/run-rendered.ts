@@ -6,9 +6,7 @@
 // runs `playwright test` with the kit's config and spec, and maps each unit's outcome to CheckUnitResults: the component
 // unit (axe, pseudo-locale, motion, impeccable) and its '#screenshot' unit; routes split the same way. Forced colours are
 // not judged: axe reads the author's colours, not what is painted under forced colours (PR #60). The server stops in a `finally`.
-import { randomBytes } from 'node:crypto';
 import { readdir } from 'node:fs/promises';
-import { hostname } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { AdapterContext } from '../../../core/adapter.js';
@@ -30,12 +28,13 @@ import { impeccableBrowserEnv } from './impeccable-browser.js';
 import { loopingAnimationConfig } from './looping-animations.js';
 import { renderMatrix } from './matrix.js';
 import {
-  PLAN_ENV, resultFile, RUNS_DIR, runLayout, SCREENSHOTS_DIR, screenshotsComparable, UPDATE_ENV, type RenderCheck, type RenderPlan,
+  PLAN_ENV, resultFile, RUNS_DIR, SCREENSHOTS_DIR, screenshotsComparable, UPDATE_ENV, type RenderCheck, type RenderPlan,
   type RenderUnit, type RunLayout, type UnitOutcome,
 } from './plan-file.js';
 import { runBuild, startServer, type Running } from './server.js';
 import { serveStatic } from './static-server.js';
 import { previewEnforcesA11y, projectA11yTags, runStorybookA11y, uncheckedTags, type StoryA11yResult } from './storybook-a11y.js';
+import { hostTag, newRun } from './run-folder.js';
 import { ANSI, spawnRunner, tail } from './spawn-runner.js';
 
 export { screenshotsComparable };
@@ -459,7 +458,6 @@ export function galleryGap(components: readonly string[], entries: readonly Gall
 
 // A run folder's name: this host (a hash of its name), the izzy-ds process, and a random part. Two runs in one checkout
 // never share one, so neither reads the other's plan, report or outcomes.
-const hostTag = () => sha256(hostname()).slice('sha256:'.length, 'sha256:'.length + 8);
 const RUN_NAME = /^([0-9a-f]{8})-([0-9]+)-[0-9a-f]{8}$/;
 const processGone = (pid: number) => {
   try {
@@ -489,9 +487,6 @@ export async function sweepRuns(root: string): Promise<void> {
     await removeTreeSafe(root, `${RUNS_DIR}/${name}`).catch(() => undefined); // another run swept it, or it can't be: left
   }
 }
-
-/** A new run folder's layout (nothing is written yet). */
-export const newRun = (): RunLayout => runLayout(`${hostTag()}-${process.pid}-${randomBytes(4).toString('hex')}`);
 
 /**
  * The run's Playwright config: the installed kit config with this run's paths. Its relative paths would resolve against

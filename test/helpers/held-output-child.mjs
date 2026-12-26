@@ -2,6 +2,7 @@
 // once <folder>/lifeline is gone, so none outlives its test, even one whose id the test never learnt.
 //   node held-output-child.mjs leader <folder> <how, as JSON>
 //   node held-output-child.mjs helper <folder>
+//   node held-output-child.mjs late-writer <folder> <file> <text>
 import { spawn } from 'node:child_process';
 import { existsSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
@@ -24,9 +25,29 @@ export function startHelper(folder, ownGroup) {
   renameSync(path.join(folder, 'ready.tmp'), path.join(folder, 'ready.json'));
 }
 
+/** Starts a writer that outlives this process: at <folder>/go it writes `text` to `file`, then <folder>/wrote. */
+export function startLateWriter(folder, file, text) {
+  const writer = spawn(process.execPath, [SELF, 'late-writer', folder, file, text], { stdio: 'ignore', windowsHide: true, detached: true });
+  writer.unref();
+}
+function lateWriter(folder, file, text) {
+  stay(folder);
+  const at = setInterval(() => {
+    if (!existsSync(path.join(folder, 'go'))) return;
+    clearInterval(at);
+    try {
+      writeFileSync(file, text);
+    } catch {
+      // its folder has gone
+    }
+    writeFileSync(path.join(folder, 'wrote'), '');
+  }, 25);
+}
+
 if (process.argv[1] === SELF) {
   const [role, folder, json] = process.argv.slice(2);
   if (role === 'helper') stay(folder);
+  else if (role === 'late-writer') lateWriter(...process.argv.slice(3));
   else {
     const how = JSON.parse(json);
     if (how.deaf) process.on('SIGTERM', () => {});
