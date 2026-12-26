@@ -1,6 +1,6 @@
 // The reflow check (WCAG 2.2 SC 1.4.10, AA; issue #125): the one place that decides what fails. The suite measures the
 // page (contentAt) at REFLOW_VIEWPORTS.narrow and, only when something is cut there, again at `wide`.
-import type { ContentItem, PageContent } from './cut-content.js';
+import type { ContentItem, PageContent, Unjudged } from './cut-content.js';
 
 export const REFLOW_RULE = 'web/reflow';
 
@@ -40,4 +40,12 @@ export function reflowFaults(narrow: PageContent, wide: PageContent | null): Ref
     faults.set(c.element, { element: c.element, by: c.by, why: whole === null ? 'unmatched' : 'cut', text: c.name.slice(0, 80) });
   }
   return [...faults.values()];
+}
+
+const KINDS: Record<keyof Unjudged, string> = { shadow: 'content in a shadow root', shape: 'content under a clip-path or a mask' };
+
+/** What the check couldn't look at on this page, in one sentence for the unit's detail; null when there is none. */
+export function unjudgedNote(u: Unjudged): string | null {
+  const has = (Object.keys(KINDS) as (keyof Unjudged)[]).filter((k) => u[k] > 0);
+  return has.length === 0 ? null : `not judged for being cut off at 320 px: ${has.map((k) => `${KINDS[k]} (${u[k]} on this page)`).join(', ')}`;
 }

@@ -21,7 +21,7 @@ import { contentAt, readPageContent, type PageContent } from './cut-content.js';
 import { loopingAnimations, settle } from './looping-animations.js';
 import { REFLOW_VIEWPORTS, viewportFor } from './matrix.js';
 import { PLAN_ENV, STORYBOOK_CHROME, resultFile, screenshotsComparable, UPDATE_ENV, type RenderPlan, type RenderUnit, type UnitOutcome } from './plan-file.js';
-import { reflowFaults } from './reflow.js';
+import { reflowFaults, unjudgedNote } from './reflow.js';
 
 // the ANSI colour codes Playwright's expect messages carry
 const ANSI = /\u001b\[[0-9;]*m/g;
@@ -196,10 +196,8 @@ async function reflow(browser: Browser, unit: RenderUnit): Promise<UnitOutcome> 
     });
   const narrow = await at(REFLOW_VIEWPORTS.narrow);
   const wide = narrow.cut.length > 0 ? await at(REFLOW_VIEWPORTS.wide) : null;
-  return {
-    id: unit.id, reflow: reflowFaults(narrow, wide),
-    ...(narrow.unread > 0 ? { reflowNotes: [`content in a shadow root isn't judged for being cut off at 320 px (${narrow.unread} on this page)`] } : {}),
-  };
+  const note = unjudgedNote(narrow.unjudged);
+  return { id: unit.id, reflow: reflowFaults(narrow, wide), ...(note === null ? {} : { reflowNotes: [note] }) };
 }
 
 // One unit: one page visit in its configuration, which each of its checks reads.

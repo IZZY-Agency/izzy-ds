@@ -6,7 +6,7 @@ import { renderedUnitId } from '../../../src/check/units.js';
 import { readPageContent, type ContentItem, type PageContent } from '../../../src/adapters/web/rendered/cut-content.js';
 import { defaultLooks } from '../../../src/adapters/web/rendered/matrix.js';
 import type { RenderUnit } from '../../../src/adapters/web/rendered/plan-file.js';
-import { reflowFaults } from '../../../src/adapters/web/rendered/reflow.js';
+import { reflowFaults, unjudgedNote } from '../../../src/adapters/web/rendered/reflow.js';
 import { impeccableUnits, unitResults } from '../../../src/adapters/web/rendered/run-rendered.js';
 import type { ThemesManifest } from '../../../src/adapters/web/tokens/output.js';
 
@@ -25,7 +25,7 @@ describe('defaultLooks', () => {
   });
 });
 
-const content = (c: Partial<PageContent>): PageContent => ({ scrolls: [], cut: [], whole: [], unread: 0, complete: true, ...c });
+const content = (c: Partial<PageContent>): PageContent => ({ scrolls: [], cut: [], whole: [], unjudged: { shadow: 0, shape: 0 }, complete: true, ...c });
 const item = (name: string, more: Partial<ContentItem> = {}): ContentItem => ({ id: '', kind: 'a', name, place: name, ...more });
 const cut = (name: string, element: string, by: number, more: Partial<ContentItem> = {}) => ({ ...item(name, more), element, by });
 
@@ -94,6 +94,13 @@ describe('reflowFaults', () => {
 
   it('refuses to judge a cut without the wide measurement', () => {
     expect(() => reflowFaults(content({ cut: [cut('k', 'x', 9)] }), null)).toThrow(/wide/);
+  });
+});
+
+describe('unjudgedNote', () => {
+  it('names in one sentence each kind the page has, or is null', () => {
+    expect(unjudgedNote({ shadow: 0, shape: 0 })).toBeNull();
+    expect(unjudgedNote({ shadow: 2, shape: 1 })).toBe('not judged for being cut off at 320 px: content in a shadow root (2 on this page), content under a clip-path or a mask (1 on this page)');
   });
 });
 

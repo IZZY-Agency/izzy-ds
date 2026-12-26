@@ -16,6 +16,11 @@ export interface CutItem extends ContentItem {
   element: string; // the outermost element that runs past the edge which cuts it (a tag + :nth-of-type path)
   by: number; // CSS px, rounded
 }
+/** Elements that hold content contentAt doesn't judge, by kind. The unit's detail says so (reflow.ts). */
+export interface Unjudged {
+  shadow: number; // an open shadow root, not looked into
+  shape: number; // a clip-path or a mask: what it cuts isn't measured
+}
 export interface PageContent {
   /**
    * What makes the page scroll sideways, and by how many CSS px (rounded): each outermost element past its right edge, an
@@ -24,7 +29,7 @@ export interface PageContent {
   scrolls: { element: string; by: number }[];
   cut: CutItem[];
   whole: ContentItem[]; // what is entirely in view, or can be scrolled into it
-  unread: number; // elements with an open shadow root, whose content isn't looked at
+  unjudged: Unjudged;
   complete: boolean; // false: the page has more elements than contentAt walks, and the rest is empty
 }
 
@@ -35,7 +40,7 @@ const CONTENT = z.strictObject({
   scrolls: z.array(z.strictObject({ element: text(10_000), by: px })).max(40_000),
   cut: z.array(z.strictObject({ ...ITEM, element: text(10_000), by: px })).max(40_000),
   whole: z.array(z.strictObject(ITEM)).max(40_000),
-  unread: px,
+  unjudged: z.strictObject({ shadow: px, shape: px }),
   complete: z.boolean(),
 }) satisfies z.ZodType<PageContent>;
 
@@ -128,6 +133,7 @@ export function contentAt(chrome: string | null = null): PageContent {
     };
   };
 
+  const shaped = new Set<Element>(); // with a clip-path or a mask, around content that is judged
   type Verdict = 'hidden' | 'whole' | { by: number; side: Side; edge: Box; hider: Element | null };
   // Walks from `start` through the boxes that can clip it: an absolutely placed element is clipped by its containing block
   // (offsetParent), a fixed one by the window alone. `whole`: `drawn` is the element's own box, which its own overflow
@@ -141,9 +147,12 @@ export function contentAt(chrome: string | null = null): PageContent {
       }
     };
     let fixed = false;
+    const shapes: Element[] = [];
     for (let el: Element | null = start; el !== null && el !== html; ) {
       const style = getComputedStyle(el);
-      if (clips(el, style.display) && (style.overflowX !== 'visible' || style.overflowY !== 'visible')) {
+      if (style.clipPath !== 'none' || style.maskImage !== 'none') shapes.push(el);
+      const painted = /paint|strict|content/.test(style.contain); // paint containment clips both axes
+      if (clips(el, style.display) && (painted || style.overflowX !== 'visible' || style.overflowY !== 'visible')) {
         const own = clipBox(el);
         if ((hides(style.overflowX) && own.right - own.left <= 1) || (hides(style.overflowY) && own.bottom - own.top <= 1)) return 'hidden';
         if (!(whole && el === start)) {
@@ -156,8 +165,8 @@ export function contentAt(chrome: string | null = null): PageContent {
             Object.assign(box, { left: own.left, right: own.right });
           }
           if (scrolls(style.overflowY)) Object.assign(box, { top: own.top, bottom: own.bottom });
-          const x = hides(style.overflowX) ? own : { left: -Infinity, right: Infinity };
-          const y = hides(style.overflowY) ? own : { top: -Infinity, bottom: Infinity };
+          const x = painted || hides(style.overflowX) ? own : { left: -Infinity, right: Infinity };
+          const y = painted || hides(style.overflowY) ? own : { top: -Infinity, bottom: Infinity };
           lose({ left: x.left, right: x.right, top: y.top, bottom: y.bottom }, el);
         }
       }
@@ -170,6 +179,7 @@ export function contentAt(chrome: string | null = null): PageContent {
     // the page itself, by its sides alone: nothing scrolls past its start edge, nor past the end one when it hides its
     // overflow or the content is fixed. What is higher than the window is a matter of the window's height, not its width
     lose({ left: 0, right: fixed || hides(pageStyle.overflowX) ? page.width : Infinity, top: -Infinity, bottom: Infinity }, null);
+    for (const el of shapes) shaped.add(el);
     return found ?? 'whole';
   };
   // the outermost element between the content and what cuts it that itself runs past that edge
@@ -181,7 +191,7 @@ export function contentAt(chrome: string | null = null): PageContent {
     return out;
   };
 
-  const out: PageContent = { scrolls: [], cut: [], whole: [], unread: 0, complete: document.body.getElementsByTagName('*').length <= MOST };
+  const out: PageContent = { scrolls: [], cut: [], whole: [], unjudged: { shadow: 0, shape: 0 }, complete: document.body.getElementsByTagName('*').length <= MOST };
   if (!out.complete) return out;
   const add = (el: Element, box: Box, tall: number, what: Omit<ContentItem, 'id'>, whole = false) => {
     const v = judge(el, box, tall, whole);
@@ -194,7 +204,7 @@ export function contentAt(chrome: string | null = null): PageContent {
     const style = getComputedStyle(el);
     // an element with `display: contents` has no box, so checkVisibility calls it hidden; what it holds is drawn
     if (style.display !== 'contents' && !el.checkVisibility({ opacityProperty: true })) return;
-    if (el.shadowRoot !== null) out.unread += 1;
+    if (el.shadowRoot !== null) out.unjudged.shadow += 1;
     const visible = style.visibility === 'visible';
     const field = el.matches(FIELD);
     if (visible && (field || (el.matches(CONTROL) && clean(el.textContent) === ''))) {
@@ -211,6 +221,7 @@ export function contentAt(chrome: string | null = null): PageContent {
     });
   };
   visit(document.body);
+  out.unjudged.shape = shaped.size;
 
   const by = html.scrollWidth - page.width;
   if (by > SLACK && !hides(pageStyle.overflowX)) {

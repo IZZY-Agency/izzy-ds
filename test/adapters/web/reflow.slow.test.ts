@@ -100,7 +100,7 @@ describe.concurrent('the reflow check on the example', () => {
     expect((await reflowAt('Card', 'fixed-width')).reflow).toEqual([{ element: CARD, by: 184, why: 'scrolls' }]);
   });
 
-  it.each(['no-wrap-body-hidden', 'no-wrap-page-clip', 'no-wrap-wrapper-hidden', 'fixed-bar'])('fails links that nothing brings into view: %s', async (state) => {
+  it.each(['no-wrap-body-hidden', 'no-wrap-page-clip', 'no-wrap-wrapper-hidden', 'contain-paint', 'fixed-bar'])('fails links that nothing brings into view: %s', async (state) => {
     const faults = (await reflowAt('Navigation', state)).reflow!;
     expect(faults).toEqual([{ element: `${HEADER} > nav:nth-of-type(1)`, by: expect.any(Number), why: 'cut', text: expect.any(String) }]);
     expect(faults[0]!.by).toBeGreaterThan(100);
@@ -169,6 +169,14 @@ describe.concurrent('a page the reflow check cannot judge is an error, never a p
     const o = await reflowAt('Card', state);
     expect(o.reflow).toBeUndefined();
     expect(o.error).toMatch(/^the page threw an error, so nothing was checked: test input: the renderer failed/);
+  });
+});
+
+describe.concurrent('what the reflow check does not judge', () => {
+  it('is said in a note when the page has it, and changes no outcome', async () => {
+    const shape = await reflowAt('Card', 'clip-path');
+    expect([shape.error, shape.reflow, shape.reflowNotes]).toEqual([undefined, [], ['not judged for being cut off at 320 px: content under a clip-path or a mask (1 on this page)']]);
+    expect((await reflowAt('Card', 'default')).reflowNotes).toBeUndefined();
   });
 });
 
@@ -261,8 +269,20 @@ describe.concurrent('contentAt', () => {
     expect([c.cut, c.whole]).toEqual([[], [{ id: '', kind: 'p', name: 'Test input', place: 'body > p:nth-of-type(1)#0' }]]);
   });
 
-  it('counts the elements whose shadow root it does not look into', async () => {
-    const c = await at(`<x-test><template shadowrootmode="open">${CUT}</template></x-test>`);
-    expect([c.unread, c.cut]).toEqual([1, []]);
+  it('clips at the padding box of paint containment, in each form it is written', async () => {
+    for (const contain of ['paint', 'strict', 'content', 'layout paint']) {
+      expect([contain, (await at(`<div style="width:60px;height:20px;white-space:nowrap;contain:${contain}">Test input text that is cut</div>`)).cut.length]).toEqual([contain, 1]);
+    }
+    expect((await at('<div style="width:60px;white-space:nowrap;contain:layout">Test input text</div>')).cut).toEqual([]);
+  });
+
+  it('counts what holds content it does not judge', async () => {
+    const shadow = `<x-test><template shadowrootmode="open">${CUT}</template></x-test>`;
+    expect((await at(shadow)).cut).toEqual([]);
+    expect((await at(shadow)).unjudged).toEqual({ shadow: 1, shape: 0 });
+    const shape = (style: string, inner = 'Test input') => `<div style="${style}">${inner}</div>`;
+    expect((await at(shape('clip-path:inset(1px)', '<p>Test</p><p>input</p>') + shape('mask-image:linear-gradient(#000,#000)'))).unjudged).toEqual({ shadow: 0, shape: 2 });
+    // nothing to judge in them: a decoration, a visually hidden label
+    expect((await at(shape('clip-path:inset(1px);height:9px', '') + shape('clip-path:inset(50%);width:1px;height:1px;overflow:hidden'))).unjudged).toEqual({ shadow: 0, shape: 0 });
   });
 });
