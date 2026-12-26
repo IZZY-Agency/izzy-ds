@@ -105,12 +105,18 @@ function isAnother(root: string, gap: RepoGap, named: string): boolean {
 export function gapsInScope(root: string, gaps: readonly RepoGap[], scope: CheckScope, takes: (file: string) => boolean, rejected: readonly string[] = []): RepoGap[] {
   if (scope.all) return [...gaps];
   const files = [...scope.files, ...rejected];
-  return gaps.filter((g) => g.path === '.' ? files.some(takes) : files.some((f) => {
+  return gaps.filter((g) => {
+    if (g.path === '.') return files.some(takes);
     const depth = g.path.split('/').length;
-    const segs = f.split('/');
-    const named = segs.slice(0, depth).join('/');
-    if (named === g.path) return takes(f);
-    if (nfc(named) !== nfc(g.path)) return false;
-    return (takes(f) || takes([g.path, ...segs.slice(depth)].join('/'))) && !isAnother(root, g, named);
-  }));
+    const form = nfc(g.path);
+    const another = new Map<string, boolean>(); // the file system's answer for each other spelling, asked once
+    return files.some((f) => {
+      const segs = f.split('/');
+      const named = segs.slice(0, depth).join('/');
+      if (named === g.path) return takes(f);
+      if (nfc(named) !== form || !(takes(f) || takes([g.path, ...segs.slice(depth)].join('/')))) return false;
+      if (!another.has(named)) another.set(named, isAnother(root, g, named));
+      return !another.get(named);
+    });
+  });
 }

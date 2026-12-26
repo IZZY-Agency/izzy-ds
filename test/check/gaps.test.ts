@@ -139,6 +139,23 @@ it('gapsInScope: the other Unicode form counts unless the file system shows that
   await removeRepo(root);
 });
 
+// review 2 of #273, finding 7
+it('gapsInScope: asks the file system once for each spelling of a gap, however many files changed', async () => {
+  const root = await makeRepo({ [`${split}/A.swift`]: '// test input\n' });
+  const files = scope(...Array.from({ length: 50 }, (_, i) => `${composed}/F${i}.swift`));
+  for (const code of ['ENOENT', 'EIO']) { // another entry, and an answer that shows nothing
+    broken.set(path.join(root, composed), code);
+    vi.mocked(lstatSync).mockClear();
+    expect(gapsInScope(root, [folder(split)], files, () => true)).toHaveLength(code === 'EIO' ? 1 : 0);
+    expect(vi.mocked(lstatSync).mock.calls.map(([p]) => p)).toEqual([path.join(root, split), path.join(root, composed)]);
+  }
+  // the next call asks again: nothing is kept
+  vi.mocked(lstatSync).mockClear();
+  gapsInScope(root, [folder(split)], files, () => true);
+  expect(vi.mocked(lstatSync)).toHaveBeenCalledTimes(2);
+  await removeRepo(root);
+});
+
 it.skipIf(formsAreOne())('gapsInScope: a spelling too long for the file system to look up shows nothing, so the gap counts', async () => {
   const [short, long] = ['\u00e9'.repeat(120), 'e\u0301'.repeat(120)]; // 240 and 360 bytes; ext4 takes 255
   const root = await makeRepo({ 'src/a.css': '' });
