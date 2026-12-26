@@ -2464,6 +2464,9 @@ async function rollBack(root: string, record: PendingRecord, was: JournalOnDisk,
   const manifest = await rollbackManifest(root, record);
   const marked = (j: Journal) => j.pending?.id === record.id && j.pending.rollingBack === true;
   let edit: PendingEdit = { disk: was, changed: false };
+  // issue #234: this user's record first, whatever the journal says: a checkout can bring back a journal that names the apply
+  // without the mark, or none, and no apply may then resume, or start, over a rollback under way (round 12, row 3)
+  if (record.rollingBack !== true) record = await markRecord(root, record, env, { rollingBack: true });
   if (!marked(was.journal)) {
     try {
       edit = await endPending(root, record, was, (p) => ({ ...p, rollingBack: true }), afterStop);
@@ -2473,9 +2476,6 @@ async function rollBack(root: string, record: PendingRecord, was: JournalOnDisk,
     }
   }
   const { journal } = edit.disk;
-  // round 12, row 3: with no journal `pending` (lost, or never saved; issue #234: or in a journal that changed), the record is
-  // marked rolling back instead, before any restore, so no apply starts a fresh transaction over a rollback under way
-  if (!marked(journal) && record.rollingBack !== true) record = await markRecord(root, record, env, { rollingBack: true });
   // issue #234: a changed journal says a checkout or a merge happened, and it can have brought any other file too. From then on
   // that this process wrote a path says nothing of what it holds now: only its bytes do, as after a stop
   const outcome = await restore(root, record, copies, manifest, afterStop, edit.changed ? new Set() : wrote, await evidenceOf(root, record, journal, env), edit.changed ? REPLACED_SINCE : NEVER_WROTE);
