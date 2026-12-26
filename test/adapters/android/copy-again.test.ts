@@ -115,12 +115,17 @@ describe('readEmulatorRun: a copy from the device that is not whole (#258)', () 
     expect(got.note).toMatch(/lost 1 of 224 results/);
   });
 
-  it.each([['the plan', but(PLAN)], ['the whole folder', null]])('copies again when %s is lost', async (_why, host) => {
+  // review 1 of #259, finding 8: both were told as "the plan, and with it all 224 results"; this device holds 10 of them
+  it.each([
+    ['the plan', but(PLAN), /lost the plan of the emulator run, though Gradle succeeded/],
+    ['the whole folder', null, /lost the plan and 10 of 224 results of the emulator run, though Gradle succeeded/],
+  ])('copies again when %s is lost, and says what was brought back and what is lacking still', async (_why, host, lost) => {
     const got = await scene({ host, device: ALL }).read();
     expect(got.read.planned!.size).toBe(224);
     expect(got.read.results.size).toBe(NAMES.length);
     expect(got.noPlan).toBeNull();
-    expect(got.note).toMatch(/lost the run's plan/);
+    expect(got.note).toMatch(lost);
+    expect(got.note).toContain('That copy is not whole either: of 224 planned results 10 can be read and 214 are missing.');
   });
 
   it('copies again when the plan is cut short', async () => {
@@ -329,7 +334,14 @@ describe('readEmulatorRun: a copy from the device that is not whole (#258)', () 
     cpSync(PNG, path.join(s.onDevice, RUN, 'screenshots/a.png'));
     const got = await s.read();
     expect(existsSync(path.join(s.root, got.read.folder!, 'screenshots/a.png'))).toBe(true);
-    expect(got.note).toMatch(/lost 1 of 224/);
+    expect(got.note).toMatch(/lost 1 picture of the emulator run, though/); // the result had arrived
+  });
+
+  it('says nothing of a lack where the second copy is whole', async () => {
+    const got = await scene({ host: but(PLAN, ...GAP), device: ALL, plan: 'of the results' }).read();
+    expect(got.note).toMatch(/lost the plan and 4 of 10 results of the emulator run, though/);
+    expect(got.note).not.toMatch(/not whole/);
+    expect(got.lost.size).toBe(0);
   });
 
   it('asks nothing of the device for a kit that is too old, a read cut by its budget or two device folders', async () => {

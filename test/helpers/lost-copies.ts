@@ -68,6 +68,6 @@ export async function copiesLostFilesAgain({ root, connected, run, read, collect
 
   layWhole();
   rmSync(host, { recursive: true });
-  expect(await collected()).toContain("lost the run's plan");
+  expect(await collected()).toContain("lost the plan");
   return note!;
 }

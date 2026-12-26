@@ -123,9 +123,10 @@ const leadOf = (one: Items, other: Items): Lead => ({
 });
 const nothing = (lead: Lead) => !lead.plan && lead.results.length === 0 && lead.pictures.length === 0;
 const count = (n: number, what: string) => `${n} ${what}${n === 1 ? '' : 's'}`;
-/** "the plan, 4 results and 1 picture" */
-const inWords = (lead: Lead): string => {
-  const parts = [lead.plan ? 'the plan' : '', lead.results.length > 0 ? count(lead.results.length, 'result') : '', lead.pictures.length > 0 ? count(lead.pictures.length, 'picture') : ''].filter(Boolean);
+/** "the plan, 4 results and 1 picture"; with `size`, the planned results: "4 of 224 results". */
+const inWords = (lead: Lead, size?: number): string => {
+  const [results, pictures] = [lead.results.length, lead.pictures.length];
+  const parts = [lead.plan ? 'the plan' : '', results === 0 ? '' : size === undefined ? count(results, 'result') : `${results} of ${count(size, 'result')}`, pictures === 0 ? '' : count(pictures, 'picture')].filter(Boolean);
   return parts.length < 2 ? parts.join('') : `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}`;
 };
 
@@ -338,8 +339,9 @@ export async function readEmulatorRun(
 
   if (second.kind === 'copied') {
     const { read, budget: own, back, items } = second.taken;
-    const what = back.plan ? `lost the run's plan, and with it all ${read.planned!.size} results` : `lost ${new Set([...back.results, ...back.pictures]).size} of ${read.planned!.size} results`;
-    const note = `Gradle's copy from the device ${what} of the emulator run, though Gradle succeeded; izzy-ds copied the run's folder again from ${serial}${second.tries > 1 ? ` (try ${second.tries})` : ''} and judged that copy. The connection to the emulator most likely dropped: if this comes back, look at it before it fails a run`;
+    const lost = inWords(back, read.planned!.size); // only what this copy brought back is known to have been lost on the way
+    const lacking = isWhole(items) ? '' : ` That copy is not whole either: ${countsOf(items)}.`;
+    const note = `Gradle's copy from the device lost ${lost} of the emulator run, though Gradle succeeded; izzy-ds copied the run's folder again from ${serial}${second.tries > 1 ? ` (try ${second.tries})` : ''} and judged that copy.${lacking} The connection to the emulator most likely dropped: if this comes back, look at it before it fails a run`;
     return { read, budget: own, noPlan: null, lost: whyNone(items, () => 'no', () => 'no'), summary: null, note };
   }
 
