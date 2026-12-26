@@ -1,5 +1,5 @@
 // Test helper: every file under root as text, keyed by repo-relative POSIX path.
-import { readFile, readdir } from 'node:fs/promises';
+import { readFile, readdir, readlink } from 'node:fs/promises';
 import path from 'node:path';
 
 export async function readTree(root: string): Promise<Record<string, string>> {
@@ -28,6 +28,20 @@ export async function readTreeAndFolders(root: string): Promise<Record<string, s
         if (!rel.startsWith('.izzy-ds/')) out[`${rel}/`] = '<folder>';
         await walk(rel);
       } else if (entry.isFile()) out[rel] = await readFile(path.join(root, rel), 'utf8');
+    }
+  }
+  await walk('');
+  return Object.fromEntries(Object.entries(out).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
+}
+
+/** readTreeAndFolders, plus every link as `<rel>@` (value: its target as written), so one removed or led elsewhere shows (issue #232). */
+export async function readTreeFoldersAndLinks(root: string): Promise<Record<string, string>> {
+  const out = await readTreeAndFolders(root);
+  async function walk(dir: string): Promise<void> {
+    for (const entry of await readdir(path.join(root, dir), { withFileTypes: true })) {
+      const rel = dir === '' ? entry.name : `${dir}/${entry.name}`;
+      if (entry.isDirectory()) await walk(rel);
+      else if (entry.isSymbolicLink()) out[`${rel}@`] = await readlink(path.join(root, rel));
     }
   }
   await walk('');

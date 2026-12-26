@@ -13,7 +13,7 @@ import type { ApplyStep, Plan } from '../../src/lifecycle/plan/types.js';
 import { pendingRecordPath, userStateDir } from '../../src/lifecycle/user-dir.js';
 import { writeRepoFile } from '../support/repo.js';
 import { TODAY, applyOpts, draft, dropFixture, fakeRunner, makeFixture, planned, releaseStops, selfReadsAsDead, stopAt, type Fixture } from './helpers/apply-fixture.js';
-import { readTreeAndFolders as readTree } from './helpers/tree.js';
+import { readTreeFoldersAndLinks as readTree } from './helpers/tree.js';
 import { cliAt } from './helpers/printed.js';
 
 // The kill sweep (Task 3, review rounds 1 and 2). An apply is killed at every disk-changing call it makes, before the
@@ -242,7 +242,8 @@ describe.skipIf(process.platform === 'win32')('the kill sweep', () => {
 
   // Issue #232: the same plan with `.claude` a link to a folder of the repository that holds nothing. What the apply makes
   // below it is made in that folder, and a rollback leaves none of it there (every path is at its recorded place, so nothing
-  // may be listed either): the tree is as before, the plan included, and applies.
+  // may be listed either): the tree is as before, the plan included, and applies. The sweep stops at the calls stopAt hooks
+  // (node:fs/promises' disk-changing ones), not at a file handle's own write, sync or close.
   for (const recover of ['rollback, then applied again', 'applied again'] as const) {
     it(`an apply through a linked agent folder, killed at any point, then ${recover}: nothing of it left behind`, async () => {
       const mine = own;
@@ -251,7 +252,7 @@ describe.skipIf(process.platform === 'win32')('the kill sweep', () => {
           mkdirSync(path.join(root, 'tools/claude'), { recursive: true });
           symlinkSync('tools/claude', path.join(root, '.claude'));
         });
-        expect(s.original['tools/claude/']).toBe('<folder>');
+        expect([s.original['tools/claude/'], s.original['.claude@']]).toEqual(['<folder>', 'tools/claude']);
         return s;
       };
       const first = await linked();
