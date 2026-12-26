@@ -288,7 +288,7 @@ describe('a journal changed while an apply runs', { timeout: SLOW }, () => {
       );
     const stay = { agents: null, 'agents/team.md': 'theirs\n', hooks: null, 'hooks/izzy-ds': null, skills: null, 'skills/izzy-ds': null, [SKILL]: 'theirs\n' };
 
-    // nothing is said of a file that isn't there (issue #246): GONE, once deleted, and REMADE, which went with its folder
+    const moved = `.claude/${REMADE}: its folder .claude/hooks/izzy-ds isn't the one the apply created (through the symlink .claude, which leads to ${realpathSync.native(at(DIR))})`;
     // listed for what it holds; `agents` holds only the team's file, so it stays without a word (issue #232)
     const folders = [".claude/hooks/izzy-ds: it isn't the folder the apply created", `.claude/hooks: the apply made it in ${DIR}/hooks, and it isn't empty; delete it once it is`].map((l) => `${l}; izzy-ds left it as it is`);
 
@@ -297,6 +297,7 @@ describe('a journal changed while an apply runs', { timeout: SLOW }, () => {
     expect(message(err)).toBe(
       `step 5 failed: ${JOURNAL_PATH} changed since izzy-ds last read or wrote it; the rollback is not finished: it restored .claude/${BESIDE}, .claude/${GONE} but couldn't restore ` +
         [
+          moved,
           `.claude/${SKILL}: it doesn't hold what this apply wrote, and ${JOURNAL_PATH} was replaced while the plan was applied (a checkout or a merge), so it may be a teammate's: izzy-ds left it as it is`,
           ...folders,
           `${JOURNAL_PATH}: it changed while izzy-ds was applying the plan, ${BY}; izzy-ds left it as it is`,
@@ -310,6 +311,10 @@ describe('a journal changed while an apply runs', { timeout: SLOW }, () => {
     expect(message(await caught(rollback()))).toBe(
       FINISHED +
         [
+          // Wrong, and main prints it too, whatever the journal holds: the first rollback deleted this file and its folders, so
+          // nothing is left to undo. The line goes with the fix of #246
+          `.claude/${GONE}: its folder ${DIR}/commands is gone (through the symlink .claude, which leads to ${realpathSync.native(at(DIR))}); izzy-ds left it as it is. To undo it in the folder the apply worked in, delete ${DIR}/${GONE}, if the apply created it`,
+          `${moved}; izzy-ds left it as it is. To undo it in the folder the apply worked in, delete ${DIR}/${REMADE}, if the apply created it`,
           `.claude/${SKILL}: changed since the apply stopped; izzy-ds kept your version. The version from before the apply is ${backupPath(plan.digest, `.claude/${SKILL}`)}`,
           ...folders,
           KEPT,

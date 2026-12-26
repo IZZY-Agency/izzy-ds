@@ -165,7 +165,7 @@ describe('an apply stopped below a linked folder, the link where it was', () => 
     renameSync(at(MADE[1]!), at('tools/away'));
     mkdirSync(at(MADE[1]!));
     const { said } = await rolledBack(p, undefined, [MADE[0]!]);
-    expect(entries(said)).toEqual([`.claude/skills/izzy-ds: it isn't the folder the apply created${LEFT}`, holds('skills')]);
+    expect(entries(said)).toEqual([SKILL, `.claude/skills/izzy-ds: it isn't the folder the apply created${LEFT}`, holds('skills')]);
     expect(tree(A)).toEqual({ [MADE[0]!]: null, [MADE[1]!]: null });
   });
 
@@ -496,7 +496,7 @@ describe('a leftover that is named', () => {
         if (move) linkTo(B);
         const { said } = await rolledBack(p, unread(MADE[1]!, () => adoptPending(f.root, f.env)));
         const line = (rel: string, why: string) => `.claude/${rel}: it wasn't there when the apply began, and izzy-ds has no record of making it; ${why}${LEFT}${move ? toUndo(`${A}/${rel}`) : ''}`;
-        expect(entries(said)).toEqual([...(move ? [SKILL] : []), line('skills/izzy-ds', "it can't be read (EACCES)"), line('skills', 'it holds files izzy-ds never wrote')]);
+        expect(entries(said)).toEqual([SKILL, line('skills/izzy-ds', "it can't be read (EACCES)"), line('skills', 'it holds files izzy-ds never wrote')]);
       });
 
       it('one that can not even be looked at: named', async () => {
@@ -576,8 +576,8 @@ describe('a leftover that is named', () => {
 
 describe('a stop around the save of a folder\'s identity: below a link the rollback does what it does without one (finding 3)', () => {
   // the last two: what the rollback lists below a link, and with none ([]: it finished and listed nothing). What stays on
-  // disk is the same; below a link a temporary folder that stays is listed. SKILL.md was never written, so nothing is said of
-  // it, whosever its folder is (issue #246)
+  // disk is the same; below a link a temporary folder that stays is listed. SKILL.md's folder was never marked placed, so the
+  // apply never reached its write, and nothing is said of it (issue #246)
   const TEMP = `${A}/.izzy-tmp: it is a temporary folder of the apply, and it couldn't be removed; delete it once it is empty${LEFT}`;
   const NEVER = `.claude/skills: izzy-ds never placed it there${LEFT}`;
   const STATES: [string, When, boolean, (dir: string) => void, string[], string[]][] = [
@@ -624,21 +624,31 @@ describe('a file the apply created that is not there, the link where it was (iss
   });
 
   it.each([
-    ['the folder it was in is gone', () => rmSync(at(MADE[0]!), { recursive: true }), []],
-    ['the folder it was in is another one', () => (renameSync(at(MADE[1]!), at('tools/away')), mkdirSync(at(MADE[1]!))), [`.claude/skills/izzy-ds: it isn't the folder the apply created${LEFT}`, holds('skills')]],
-  ])('written, and %s since: only a folder that is there is named', async (_, then, lists) => {
+    ['is gone', () => renameSync(at(MADE[1]!), at('tools/away')), `its folder ${MADE[1]} is gone`],
+    ['is another one', () => (renameSync(at(MADE[1]!), at('tools/away')), mkdirSync(at(MADE[1]!))), "its folder .claude/skills/izzy-ds isn't the one the apply created"],
+  ])('written, and the folder the apply made for it %s since: the file may have gone with it, so it is listed', async (_, then, why) => {
     const p = await written();
     then();
-    const { said } = await rolledBack(p);
-    if (lists.length === 0) expect(said).toEqual([]);
-    else expect({ lists: entries(said), restored: (said as ApplyError).restored }).toEqual({ lists, restored: [] });
+    const { said, kept } = await rolledBack(p);
+    expect(kept).toEqual([SKILL]);
+    expect(messageOf(said)).toContain(`${SKILL}: ${why}`);
+    expect(readFileSync(at('tools/away/SKILL.md'), 'utf8')).toBe(NEW);
   });
 
-  it('its staged copy lost as well: nothing is said of it either', async () => {
+  it('an apply whose command renames the first folder and fails: its own rollback could not take the file back, so --rollback still lists it', async () => {
+    const p = await planned(f, draft('update', [CREATE, INSTALL], { packageManager: 'npm' }));
+    const { runner } = fakeRunner(() => (renameSync(at(A), at('tools/copy-c')), mkdirSync(at(A)), 1));
+    const said = messageOf(await caught(applyPlan(f.root, applyOpts(f, p, { runner }))));
+    expect(said).toContain(`couldn't restore ${SKILL}: its folder ${MADE[0]} is gone`);
+    expect((await rolledBack(p, undefined, [])).kept).toEqual([SKILL]);
+    expect(readFileSync(at('tools/copy-c/skills/izzy-ds/SKILL.md'), 'utf8')).toBe(NEW);
+  });
+
+  it('written, and deleted since from the same folder: nothing is said', async () => {
     const p = await written();
-    rmSync(at(MADE[0]!), { recursive: true });
-    rmSync(at(stagingDir(p.digest)), { recursive: true });
+    unlinkSync(at(FILE));
     expect((await rolledBack(p)).said).toEqual([]);
+    expect(tree(A)).toEqual({});
   });
 
   it.each([
@@ -855,7 +865,7 @@ describe('--rollback --adopt, the record lost', () => {
     if (move) linkTo(B);
     const { said } = await rolledBack(p, adopt);
     const line = (rel: string, why: string) => `.claude/${rel}: it wasn't there when the apply began, and izzy-ds has no record of making it${why}${LEFT}${move ? toUndo(`${A}/${rel}`) : ''}`;
-    expect(entries(said)).toEqual([...(move ? [SKILL] : []), line('skills/izzy-ds', ''), line('skills', '; it holds files izzy-ds never wrote')]);
+    expect(entries(said)).toEqual([SKILL, line('skills/izzy-ds', ''), line('skills', '; it holds files izzy-ds never wrote')]);
     expect(Object.keys(tree(A))).toEqual(MADE);
     expect(tree(B)).toEqual({});
   });

@@ -473,20 +473,16 @@ describe('a link that leads nowhere', () => {
 });
 
 describe('the first folder is not the recorded one, and the link still leads to its name', () => {
-  // the file the apply created isn't there, as before the apply: nothing is said of it, as with no link (issue #246)
   it.each([
-    ['empty', 'tools/copy-a', []],
-    ['with the same folders', 'tools/copy-a/skills/izzy-ds', ['.claude/skills/izzy-ds', '.claude/skills']],
-  ])('after a stopped create, made again %s: only a folder that is there is listed', async (_, made, folders) => {
+    ['empty', 'tools/copy-a'],
+    ['with the same folders', 'tools/copy-a/skills/izzy-ds'],
+  ])('after a stopped create, made again %s: kept and listed', async (_, made) => {
     linkTo('tools/copy-a');
     const p = await planned(f, draft('update', [CREATE]));
     await stopped(p);
     renameSync(at('tools/copy-a'), at('tools/copy-c'));
     mkdirSync(at(made), { recursive: true });
-    const { said, kept } = await rolledBack(p, null, { made: [] });
-    expect(kept).toEqual([]);
-    if (folders.length === 0) expect(said).toEqual([]);
-    else for (const rel of folders) expect(messageOf(said)).toContain(`${rel}: it isn't the folder the apply created`);
+    expect((await rolledBack(p, null, { made: [] })).kept).toEqual([SKILL]);
     expect(read(`tools/copy-c/${FILE}`)).toBe(NEW);
   });
 
