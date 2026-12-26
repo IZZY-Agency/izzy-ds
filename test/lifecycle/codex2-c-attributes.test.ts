@@ -74,7 +74,7 @@ describe('a home file git converts on commit (R4-8)', { timeout: 300_000 }, () =
     const home = await identHome();
     expect(fs.readFileSync(path.join(home, 'PRODUCT.md'), 'utf8')).toMatch(/\$Id: [0-9a-f]{40,64} \$/);
     await expect(runBuild(home, await loadConfig(home), generators)).rejects.toThrow(
-      /^PRODUCT\.md has the git attribute ident, so git commits other bytes than the working tree holds and every consumer would refuse the release; give it "-ident" in \.gitattributes/,
+      /^PRODUCT\.md has the git attribute ident, so git commits other bytes than the working tree holds and every consumer would refuse the release; give it "-ident" in the file that sets it \(/,
     );
   });
 
@@ -132,7 +132,7 @@ describe("a home file git's index holds with other bytes (issue #262)", { timeou
     const home = await identHome();
     settle(home, 'PRODUCT.md');
     expect(await refused(home)).toBe(
-      'PRODUCT.md has the git attribute ident, so git commits other bytes than the working tree holds and every consumer would refuse the release; give it "-ident" in .gitattributes (or remove the line that sets it), run git --literal-pathspecs add --renormalize -- PRODUCT.md, then build',
+      'PRODUCT.md has the git attribute ident, so git commits other bytes than the working tree holds and every consumer would refuse the release; give it "-ident" in the file that sets it (a .gitattributes, .git/info/attributes or the one core.attributesFile names), run git --literal-pathspecs add --renormalize -- PRODUCT.md, or the usual git add for a file git doesn\'t track yet, then build',
     );
     write(home, '.gitattributes', '*.md ident\nPRODUCT.md -ident\n');
     git(home, 'checkout', '--', 'PRODUCT.md'); // what the refusal said before: git takes the file for unchanged here too
@@ -285,7 +285,44 @@ describe("a home file git's index holds with other bytes (issue #262)", { timeou
   });
 
   // the commands a refusal prints, as the shell runs them
-  const printed = (message: string): string[] => [...message.matchAll(/(?:run|then) (git --literal-pathspecs add .+?)(?=, then )/g)].map((m) => m[1]!);
+  const printed = (message: string): string[] => [...message.matchAll(/(?:run|then) (git --literal-pathspecs add .+?)(?=, then |, or )/g)].map((m) => m[1]!);
+
+  // Review of #268, finding 9: .git/info/attributes wins over .gitattributes, which wins over core.attributesFile
+  it.skipIf(process.platform === 'win32')("the attribute refusal's way out holds wherever the attribute is set", async () => {
+    for (const where of ['.gitattributes', '.git/info/attributes', 'core.attributesFile']) {
+      const home = await copyFixture('basic');
+      git(home, 'init', '-q', '-b', 'main');
+      git(home, 'config', 'filter.upper.clean', 'tr a-z A-Z');
+      const file = where === 'core.attributesFile' ? path.join(tempDir('izzy-ds-attributes-'), 'attributes') : path.join(home, where);
+      if (where === 'core.attributesFile') git(home, 'config', where, file);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, '*.md filter=upper\n');
+      write(home, 'PRODUCT.md', '# Product (test input)\n');
+      git(home, 'add', '-A');
+      git(home, 'commit', '-q', '-m', 'source (test input)');
+      settle(home, 'PRODUCT.md');
+      const commands = printed(await refused(home));
+      expect(commands, where).toEqual(['git --literal-pathspecs add --renormalize -- DESIGN.md']); // the first in order: every *.md has it
+      fs.appendFileSync(file, '*.md -filter\n');
+      expect(await refused(home), where).toBe(refusal('PRODUCT.md'));
+      execFileSync('/bin/sh', ['-c', printed(await refused(home))[0]!], { cwd: home });
+      await build(home);
+      expect(await releaseAndSync(home), where).toEqual([0, []]);
+    }
+  });
+
+  it("the attribute refusal's way out holds for a file git doesn't track yet", async () => {
+    const home = await copyFixture('basic');
+    initRepo(home);
+    git(home, 'config', 'filter.upper.clean', 'tr a-z A-Z');
+    write(home, '.gitattributes', 'PRODUCT.md filter=upper\n');
+    write(home, 'PRODUCT.md', '# Product (test input)\n');
+    expect(await refused(home)).toContain(", or the usual git add for a file git doesn't track yet, then build");
+    write(home, '.gitattributes', 'PRODUCT.md filter=upper\nPRODUCT.md -filter\n');
+    git(home, 'add', 'PRODUCT.md');
+    await build(home);
+    expect(await releaseAndSync(home)).toEqual([0, []]);
+  });
 
   // Review of #268, finding 8
   it.skipIf(process.platform === 'win32')('the printed command adds the file it names and no other its name would match as a pattern', async () => {

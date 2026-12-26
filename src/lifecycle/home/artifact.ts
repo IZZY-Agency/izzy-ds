@@ -411,7 +411,7 @@ async function assertNoCommitConversion(root: string, rels: readonly string[], e
   const spelled = value === 'set' ? attr : `${attr}=${value}`;
   throw new ArtifactError(
     rel,
-    `${rel} has the git attribute ${spelled}, so git commits other bytes than the working tree holds and every consumer would refuse the release; give it "-${attr}" in .gitattributes (or remove the line that sets it), run ${renormalizeCommands([rel], false).join(', then ')}, then build`,
+    `${rel} has the git attribute ${spelled}, so git commits other bytes than the working tree holds and every consumer would refuse the release; give it "-${attr}" in the file that sets it (a .gitattributes, .git/info/attributes or the one core.attributesFile names), run ${renormalizeCommands([rel], false).join(', then ')}, or the usual git add for a file git doesn't track yet, then build`,
   );
 }
 
@@ -502,8 +502,8 @@ export function renormalizeCommands(rels: readonly string[], sparse: boolean): s
  * marked assume-unchanged or skip-worktree and then edited) keeps its old blob in the next commit, which every consumer
  * refuses. Not refused: a file git sees as changed (the next `git add` reads it) and an untracked one. `inputs` holds only what the build reads and never writes: a generated file is a new file after each
  * build, so git reads it again. Call it after assertNoCommitConversion and `take`'s CR rule: what git would store is then
- * the bytes as they are. diff-files is asked only about the inputs that differ, none of which has a filter, so no filter
- * runs.
+ * the bytes as they are. diff-files may read a file again through its clean driver; it runs none here, because it is
+ * asked only about inputs, and assertNoCommitConversion has refused every input with a filter.
  */
 async function assertIndexHoldsInputs(root: string, inputs: ReadonlyMap<string, BlobIds>): Promise<void> {
   if (inputs.size === 0) return;
