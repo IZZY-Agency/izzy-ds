@@ -17,14 +17,48 @@
 // A third rule (judgedAtEdge and notRunAtScrollableEdge, below) holds only on an element a scrollable edge cuts: there ATF
 // cannot know the target's size, or finds no text on the strip to judge. The unit's detail names each such element.
 
+import { escapeControls } from '../../core/escape.js';
 import { printedElement } from './element-names.js';
-import type { AtfResult } from './render-results.js';
+import type { AtfResult, RunAtf } from './render-results.js';
 
 /**
  * The ATF version the table was read from. The kit's catalog pins the ATF a run uses; a test fails when the two differ, so
  * the ids of a new version are read from its source before this number changes.
  */
 export const ATF_NOT_RUN_TABLE_VERSION = '4.1.1';
+
+const ATF_MODULE = 'com.google.android.apps.common.testing.accessibility.framework:accessibility-test-framework';
+const ISSUES = 'https://github.com/IZZY-Agency/izzy-ds/issues';
+const NAMED = 3; // how many of those that asked for a version are named
+
+/**
+ * Why the results of a run with this ATF are not judged, or null when the table was read from its version. A check and id the
+ * table knows may mean something else in any other, older or newer, and nothing in a result would show it (issue #178).
+ */
+export function atfRefusal(engine: 'JVM' | 'emulator', atf: RunAtf, ran: { module: string; variant: string }): string | null {
+  if (atf.version === ATF_NOT_RUN_TABLE_VERSION) return null;
+  const framework = "Google's Accessibility Test Framework (ATF)";
+  const judged = `izzy-ds reads ATF's results by a table made from version ${ATF_NOT_RUN_TABLE_VERSION}, so it judges nothing of this run.`;
+  if (atf.version === null) {
+    return `the ${engine} run does not say which version of ${framework} it used: Gradle found no ${ATF_MODULE} on its classpath. ${judged} ` +
+      `If this project's build excludes or replaces that library, take that out`;
+  }
+  const version = escapeControls(atf.version);
+  const more = atf.requestedBy.length - NAMED;
+  // The kit adds its ATF to the tests' classpath in a run only (IzzyDsAndroidPlugin), so the command names a run
+  // and passes what the adapter's own invocation of that engine passes of it: a build's rule may hang on either property
+  const [component, run] = engine === 'JVM'
+    ? ['UnitTest', '-Pizzyds.run=why']
+    : ['AndroidTest', '-Pandroid.testInstrumentationRunnerArguments.izzyds.run=why -Pizzyds.run=why'];
+  const insight = `./gradlew ${ran.module}:dependencyInsight --configuration ${ran.variant}${component}RuntimeClasspath --dependency accessibility-test-framework ${run}`;
+  const asked = atf.requestedBy.length === 0
+    ? `which no dependency asks for by that number, so a version range or a rule of the build sets it: \`${insight}\`, run in the Gradle project's folder, shows which`
+    : `asked for by ${atf.requestedBy.slice(0, NAMED).map(escapeControls).join(', ')}${more > 0 ? ` and ${more} more` : ''}`;
+  return `the ${engine} run used version ${version} of ${framework}, ${asked}. ${judged} ` +
+    `Where this project's own build asks for ${version}, let it ask for ${ATF_NOT_RUN_TABLE_VERSION}. ` +
+    `Where a library does, izzy-ds does not judge that version yet: say so at ${ISSUES}`;
+}
+
 /**
  * google/Accessibility-Test-Framework-for-Android at this commit ("Updated Maven version to 4.1.1", 2024-03-29; the
  * repository has no tags). Paths are under

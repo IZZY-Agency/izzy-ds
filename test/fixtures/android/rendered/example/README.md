@@ -79,9 +79,11 @@ names that differ only in case, rendered by this run or not, stops with a messag
 
 Written by the kit's plugin, from a task that runs before the tests in both run modes, at
 `<izzyds.out>/<izzyds.run>/module.json` (the stage passes `-Pizzyds.out` and `-Pizzyds.run` to the emulator run as
-well):
+well). Every variant and engine writes that one file, so the stage names the one record task of each invocation with
+`-Pizzyds.record=<module>:izzyDsRunRecord<Variant>UnitTest` (or `…AndroidTest`) and no other writes one, whatever else the
+invocation runs; a name of no task of the module leaves no record:
 
-    { "version": 1, "run": "<izzyds.run>", "module": ":feature:app", "projectDir": "/abs/mobile/app", "buildDir": "/abs/mobile/app/out" }
+    { "version": 1, "run": "<izzyds.run>", "module": ":feature:app", "projectDir": "/abs/mobile/app", "buildDir": "/abs/mobile/app/out", "atf": { "version": "4.1.1", "requestedBy": ["project :feature:app"] } }
 
 `module` must be the Gradle path asked for; `projectDir` (`Project.projectDir`) and `buildDir`
 (`Project.layout.buildDirectory`) are absolute and must resolve, as written, to existing folders inside the repository. The stage never
@@ -90,6 +92,15 @@ folder. Roborazzi's relative paths resolve against `projectDir`; the emulator ou
 removes the JVM run's record before the emulator run and requires a new one after it. A run without the record (failed
 or completed) is an error saying the module may not apply `agency.izzy.ds.android`, or the installed kit is older than
 the CLI. Unknown keys are refused.
+
+`atf` is the version of Google's Accessibility Test Framework on the classpath of the run's own tests, as Gradle resolved
+it (the highest version anything asks for), and who asked for that very version: a library's `group:name:version` or
+`project <path>`, sorted, never a file. `requestedBy` is empty where a version range or a rule of the
+build set the version; `version` is
+null, with an empty `requestedBy`, where there is no ATF. In CI the emulator run's version is judged, elsewhere the JVM
+run's: any other than the one the judge's table is read from is an error of the run, and nothing of it is judged. A record
+without `atf` is one of an older kit, the error a result without the element's keys is. A record with any other shape of
+`version` or `requestedBy` is refused, so that the message can print no file's path.
 
 ## Result file (`RenderUnitResult`)
 

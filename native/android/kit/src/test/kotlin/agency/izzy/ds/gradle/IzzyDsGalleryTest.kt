@@ -34,7 +34,7 @@ class IzzyDsGalleryTest : KitFixtureTest() {
         File(fixtures, "gallery/tokens").copyRecursively(File(app, "../tokens"), overwrite = true)
         val out = File(app, "../out")
         val test = ":testDebugUnitTest"
-        val result = build(app, test, "-Pizzyds.run=u1", "-Pizzyds.out=${out.absolutePath}")
+        val result = build(app, test, "-Pizzyds.run=u1", "-Pizzyds.out=${out.absolutePath}", RECORD)
         assertEquals(TaskOutcome.SUCCESS, result.task(test)?.outcome)
         val run = File(out, "u1")
         val names = run.list().orEmpty().sorted()
@@ -109,7 +109,7 @@ class IzzyDsGalleryTest : KitFixtureTest() {
         File(fixtures, "gallery/tokens").copyRecursively(File(app, "../tokens"), overwrite = true)
         val out = File(app, "../out")
         val test = ":testDebugUnitTest"
-        val result = build(app, test, "-Pizzyds.run=n1", "-Pizzyds.out=${out.absolutePath}", "-Pizzyds.components=no-such-component")
+        val result = build(app, test, "-Pizzyds.run=n1", "-Pizzyds.out=${out.absolutePath}", RECORD, "-Pizzyds.components=no-such-component")
         assertEquals(TaskOutcome.SUCCESS, result.task(test)?.outcome)
         val run = File(out, "n1")
         val names = run.list().orEmpty().sorted()
@@ -442,5 +442,10 @@ class IzzyDsGalleryTest : KitFixtureTest() {
         assertTrue(text, "\"check\":\"WindowNotRead\",\"type\":\"NOT_RUN\",\"id\":0,\"element\":\"window 2\"" in text)
         assertTrue(text, "java.lang.IllegalStateException: the dialog cannot be read" in text)
         assertTrue(text, "\"a11yCompleted\":false" in text && "\"error\":null" in text && "\"type\":\"added\"" in text)
+    }
+
+    private companion object {
+        /** As izzy-ds names the one record task of an invocation (the fixtures' app is the root project). */
+        const val RECORD = "-Pizzyds.record=:izzyDsRunRecordDebugUnitTest"
     }
 }
