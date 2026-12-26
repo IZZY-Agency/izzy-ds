@@ -9,8 +9,6 @@ import { describe, expect, it } from 'vitest';
 const SLOW = 'IZZY_DS_SLOW_TESTS'; // asked for by a file's name (vitest.config.ts)
 
 const NO_JOB: { variable: string; needs: string; files: string[] }[] = [
-  { variable: SLOW, needs: 'the npm registry, for a lockfile the real npm writes', files: ['test/lifecycle/pr29-install-rollback.slow.test.ts'] },
-  { variable: SLOW, needs: "npm run build, the web example's packages and Playwright's Chromium", files: ['test/lifecycle/doctor-rendered.slow.test.ts'] },
   {
     variable: 'IZZY_KILL_SWEEP', needs: 'time: every kill point, where every job runs each 9th; up to an hour and more a file',
     files: ['test/lifecycle/journal-changed.test.ts', 'test/lifecycle/kill-sweep.test.ts', 'test/lifecycle/manifest-changed.test.ts', 'test/lifecycle/record-digest.test.ts'],
