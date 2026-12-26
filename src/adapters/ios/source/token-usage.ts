@@ -22,7 +22,10 @@ export function usageToTokens(ctx: Pick<AdapterContext<IosOptions>, 'registry'>,
   return out;
 }
 
-/** file → token names, for `files` that are in the iOS source set (the others are not iOS source and get no entry). */
+/**
+ * file → token names, for `files` that are in the iOS source set. Any other gets no entry: it is no iOS source, or it lies
+ * in a folder that could not be listed, and then the spec check calls none of its spec's tokens stale.
+ */
 export async function iosTokenUsage(ctx: AdapterContext<IosOptions>, files: string[], deps: IosDeps): Promise<Record<string, string[]>> {
   if (deps.os !== 'darwin') throw new IosToolError('checker', 'the Swift checker runs only on macOS');
   // gaps: a usage list judges nothing; the source stage names each folder it could not read

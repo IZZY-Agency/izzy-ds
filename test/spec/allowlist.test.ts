@@ -1,4 +1,6 @@
 // Repos, specs, configs, registries and adapter answers below are test inputs.
+import { chmodSync } from 'node:fs';
+import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as graphModule from '../../src/check/graph.js';
 import { getGraph } from '../../src/check/graph.js';
@@ -7,8 +9,10 @@ import type { Adapter } from '../../src/core/adapter.js';
 import type { Config } from '../../src/core/config.js';
 import type { Spec } from '../../src/core/seams.js';
 import type { CheckUnitResult, Platform } from '../../src/core/types.js';
+import { iosTokenUsage } from '../../src/adapters/ios/source/token-usage.js';
 import { checkAllowlist, ownedFiles } from '../../src/spec/allowlist.js';
 import { createSpecIntegrityCheck } from '../../src/spec/integrity.js';
+import { checkerAnswer, ctx as iosCtx, deps as iosDeps, tools } from '../adapters/ios/source/support.js';
 import { testConfig, testRegistry, testSpec } from '../support/fixtures.js';
 import { makeRepo, removeRepo } from '../support/repo.js';
 import { stubAdapter, type StubAdapter, type StubInit } from '../support/stub-adapter.js';
@@ -51,6 +55,7 @@ interface Setup {
   adapters?: Adapter[];
   config?: Config;
   selection?: { platforms: Platform[]; host: NodeJS.Platform };
+  unlisted?: string[]; // folders that can be entered and not listed (mode 311) while the check runs
 }
 async function run(s: Setup): Promise<{ units: CheckUnitResult[]; root: string; ctx: SelectedCoreCheckContext }> {
   const files = s.files ?? [BTN, ICO];
@@ -61,8 +66,13 @@ async function run(s: Setup): Promise<{ units: CheckUnitResult[]; root: string; 
     root, config, registry: testRegistry(TOKENS, s.aliases), specs: s.specs, tier: 'pr', scope: { all: true },
     selection: s.selection ?? { platforms: ['web'], host: process.platform },
   };
-  const units = await createSpecIntegrityCheck({ adapters: () => s.adapters ?? [] }).run(ctx);
-  return { units, root, ctx };
+  for (const dir of s.unlisted ?? []) chmodSync(path.join(root, dir), 0o311);
+  try {
+    const units = await createSpecIntegrityCheck({ adapters: () => s.adapters ?? [] }).run(ctx);
+    return { units, root, ctx };
+  } finally {
+    for (const dir of s.unlisted ?? []) chmodSync(path.join(root, dir), 0o755);
+  }
 }
 const unitOf = (units: CheckUnitResult[], id: string): CheckUnitResult => {
   const u = units.find((x) => x.unit === id);
@@ -171,6 +181,45 @@ describe('per-platform token allowlist', () => {
       adapters: [web({ dependencies: null, tokenUsage: { [BTN]: ['radius.control'] } })],
     });
     expect(unitOf(u2, 'web:spec:Button').findings.map((f) => f.rule)).toEqual(['web/spec-token-not-allowed']);
+  });
+
+  // issue #121: the iOS usage list has no entry for a file its walk could not reach. The real list, with a fake checker.
+  const asUser = process.platform !== 'win32' && process.getuid?.() !== 0; // chmod keeps a non-root user out
+  it.skipIf(!asUser)('iOS, the implementation in a folder that cannot be listed: its tokens are not called stale, those of a file that was read are', async () => {
+    const [locked, read] = ['ios/Locked/Button.swift', 'ios/App/Icon.swift'];
+    const ios = stubAdapter('ios', { dependencies: null });
+    const { exec } = tools({ checker: checkerAnswer((req) => ({ usage: Object.fromEntries(req.files.map((f) => [f, []])) })) });
+    ios.tokenUsage = (c, files) => iosTokenUsage(iosCtx(c.root), files, iosDeps(exec));
+    const setup = (): Setup => ({ // its own config each time: the graph is kept by it
+      files: [locked, read],
+      specs: [['Button', locked], ['Icon', read]].map(([name, file]) => testSpec({ name: name!, platforms: ['ios'], tokens: { ios: ['radius.control'] }, implementations: { ios: file! } })),
+      adapters: [ios],
+      config: testConfig({ platforms: { ios: IOS }, outputs: ['ios'] }),
+      selection: { platforms: ['ios'], host: 'darwin' },
+    });
+    const stale = (units: CheckUnitResult[]) => ['Button', 'Icon'].map((n) => unitOf(units, `ios:spec:${n}`).findings.map((f) => [f.rule, f.snippet]));
+    const found = [['ios/spec-token-stale', 'radius.control']];
+    expect(stale((await run(setup())).units)).toEqual([found, found]);
+    expect(stale((await run({ ...setup(), unlisted: ['ios/Locked'] })).units)).toEqual([[], found]);
+    expect(stale((await run({ ...setup(), unlisted: ['ios'] })).units)).toEqual([[], []]);
+  });
+
+  it.skipIf(!asUser)('a file that was read by its path keeps its stale tokens, though its folder cannot be listed', async () => {
+    const file = 'app/Locked/Button.kt';
+    const { units } = await run({
+      files: [file],
+      specs: [testSpec({ name: 'Button', platforms: ['android'], tokens: { android: ['radius.control'] }, implementations: { android: file } })],
+      adapters: [stubAdapter('android', { dependencies: null, tokenUsage: { [file]: [] } })],
+      config: testConfig({ platforms: { android: { ...IOS, source: ['app/**/*.kt'], components: [], galleries: [] } }, outputs: ['android'] }),
+      selection: { platforms: ['android'], host: process.platform },
+      unlisted: ['app/Locked'],
+    });
+    expect(unitOf(units, 'android:spec:Button').findings.map((f) => f.rule)).toEqual(['android/spec-token-stale']);
+  });
+
+  it('a file with no usage and no folder that could not be listed: its tokens are stale', async () => {
+    const { units } = await run({ specs: [button(['space.inline.md'])], adapters: [web({ tokenUsage: {} })] });
+    expect(unitOf(units, 'web:spec:Button').findings.map((f) => f.rule)).toEqual(['web/spec-token-stale']);
   });
 
   it('a failed graph build: falls back to the implementation file, no stale finding', async () => {
