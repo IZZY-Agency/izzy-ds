@@ -6,7 +6,7 @@ import { terminateGroup, track } from '../../../core/process-guard.js';
 export interface Spawned {
   code: number | null; // null when a signal ended it, when it could not start, and on a timeout
   stdout: string;
-  stderr: string;
+  stderr: string; // with the child's own errors after it: why it could not start, a kill that was refused
   timedOut: boolean;
 }
 
@@ -36,32 +36,47 @@ export function spawnRunner(cmd: string[], cwd: string, env: Record<string, stri
     let stdout = '';
     let stderr = '';
     let timedOut = false;
+    let ending = false;
     let settled = false;
     let timer: NodeJS.Timeout | undefined; // the limit's, then the margin's
-    child.stdout!.setEncoding('utf8').on('data', (d: string) => {
+    const errors = new Set<string>();
+    const onStdout = (d: string) => {
       stdout = (stdout + d).slice(-STD_KEEP);
-    });
-    child.stderr!.setEncoding('utf8').on('data', (d: string) => {
+    };
+    const onStderr = (d: string) => {
       stderr = (stderr + d).slice(-STD_KEEP);
-    });
-    const settle = (code: number | null, extra = '') => {
-      if (settled) return;
+    };
+    // the one way out: nothing of this run stays on the child, and neither its pipes nor itself keep izzy-ds up
+    const finish = (code: number | null) => {
       settled = true;
       clearTimeout(timer);
-      resolve({ code: timedOut ? null : code, stdout, stderr: stderr + extra, timedOut });
+      child.stdout!.off('data', onStdout).destroy();
+      child.stderr!.off('data', onStderr).destroy();
+      child.off('error', onError).off('close', finish);
+      child.unref();
+      resolve({ code: timedOut ? null : code, stdout, stderr: [stderr, ...errors].join('\n'), timedOut });
     };
-    const stop = async () => {
-      timedOut = true;
+    const end = async () => {
+      if (ending) return;
+      ending = true;
+      clearTimeout(timer);
       await terminateGroup(child, graceMs);
-      if (settled) return;
-      timer = setTimeout(() => {
-        child.stdout!.destroy();
-        child.stderr!.destroy();
-        settle(null);
-      }, SETTLE_MARGIN_MS);
+      if (!settled) timer = setTimeout(() => finish(null), SETTLE_MARGIN_MS);
     };
-    if (limitMs !== undefined) timer = setTimeout(() => void stop(), limitMs);
-    child.once('error', (err) => settle(null, `\n${err.message}`));
-    child.once('close', (code) => settle(code));
+    // a child that never started has nothing to end; one that runs (a kill that was refused) goes through the same end
+    const onError = (err: Error) => {
+      errors.add(err.message);
+      if (child.pid === undefined) finish(null);
+      else void end();
+    };
+    child.stdout!.setEncoding('utf8').on('data', onStdout);
+    child.stderr!.setEncoding('utf8').on('data', onStderr);
+    child.on('error', onError).once('close', finish);
+    if (limitMs !== undefined) {
+      timer = setTimeout(() => {
+        timedOut = true;
+        void end();
+      }, limitMs);
+    }
   });
 }

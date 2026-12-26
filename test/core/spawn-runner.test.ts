@@ -2,10 +2,25 @@
 // after its limit, whatever holds the child's pipes open, and leaves nothing the process guard can end. This file lives in
 // test/core because the Windows CI job runs only test/core, test/lifecycle and test/cli. The processes are test inputs
 // (test/helpers/held-output-child.mjs); the limit is reached when they are ready, so a slow start is not measured.
-import { describe, expect, it, vi } from 'vitest';
+import type { ChildProcess } from 'node:child_process';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { SETTLE_MARGIN_MS, spawnRunner } from '../../src/adapters/web/rendered/spawn-runner.js';
 import { allGone, heldOutput, limitInHand, settled, STUCK_TEST_MS } from '../helpers/held-output.js';
 import { gone } from '../helpers/processes.js';
+
+// each child the runner starts, so that a test can deny its kill and see what the runner left on it
+const children = vi.hoisted(() => [] as ChildProcess[]);
+vi.mock('node:child_process', async (original) => {
+  const real = await original<typeof import('node:child_process')>();
+  return { ...real, spawn: ((...args: Parameters<typeof real.spawn>) => {
+    const child = real.spawn(...args);
+    children.push(child);
+    return child;
+  }) as typeof real.spawn };
+});
+beforeEach(() => {
+  children.length = 0;
+});
 
 const GRACE_MS = 1_000;
 const start = (cmd: string[], limitMs?: number) => spawnRunner(cmd, process.cwd(), {}, GRACE_MS, limitMs);
@@ -64,5 +79,60 @@ describe('spawnRunner at its limit (issue #107)', () => {
     } finally {
       clear.mockRestore();
     }
+  }, STUCK_TEST_MS);
+});
+
+describe('spawnRunner: an error of a child that runs (review 1 of #279, ruling 2)', () => {
+  /** What the runner left on its child: open streams, or listeners beside the process guard's own. */
+  const leftOn = (child: ChildProcess) => ({
+    open: [child.stdout!, child.stderr!].filter((s) => !s.destroyed).length,
+    data: child.stdout!.listenerCount('data') + child.stderr!.listenerCount('data'),
+    close: child.listenerCount('close'),
+    error: child.listenerCount('error'),
+  });
+  const NOTHING = { open: 0, data: 0, close: 0, error: 1 }; // the guard keeps its one listener for errors
+
+  it('goes through the bounded end, and is kept for the caller', async () => {
+    const held = heldOutput();
+    const run = start(held.leader({ ownGroup: false }));
+    const { leader, helper } = await held.ready();
+    children[0]!.emit('error', new Error('test input: the child had an error'));
+    expect(await settled(run)).toEqual({ code: null, stdout: 'started\n', stderr: '\ntest input: the child had an error', timedOut: false });
+    expect(leftOn(children[0]!)).toEqual(NOTHING);
+    expect(await allGone([leader, helper])).toBe(true);
+  }, STUCK_TEST_MS);
+
+  it.skipIf(process.platform === 'win32')('a kill that is denied does not settle a timeout before its bounded end, nor leave its streams', async () => {
+    const held = heldOutput();
+    const limit = limitInHand();
+    const run = start(held.leader({ ownGroup: false }), limit.ms);
+    await held.ready();
+    const child = children[0]!;
+    // as Node does it: a kill the system refuses is an 'error' event of the child
+    const denied = Object.assign(new Error('kill EPERM'), { code: 'EPERM' });
+    const real = process.kill.bind(process);
+    const kill = vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
+      if (pid === -child.pid!) throw denied;
+      return real(pid, signal);
+    });
+    child.kill = () => child.emit('error', denied);
+    try {
+      const at = performance.now();
+      limit.reach();
+      expect(await settled(run)).toEqual({ code: null, stdout: 'started\n', stderr: '\nkill EPERM', timedOut: true });
+      expect(performance.now() - at).toBeGreaterThanOrEqual(GRACE_MS);
+      expect(leftOn(child)).toEqual(NOTHING);
+      // it still runs, and does not keep izzy-ds up (whose exit ends it: the guard)
+      expect((child as unknown as { _handle: { hasRef: () => boolean } })._handle.hasRef()).toBe(false);
+    } finally {
+      kill.mockRestore();
+    }
+  }, STUCK_TEST_MS);
+
+  it('a child that cannot start settles at once with why', async () => {
+    const limit = limitInHand();
+    const ran = await settled(start(['izzy-ds-test-no-such-program'], limit.ms));
+    expect(ran).toMatchObject({ code: null, timedOut: false, stderr: expect.stringMatching(/ENOENT/) });
+    expect(leftOn(children[0]!)).toEqual(NOTHING);
   }, STUCK_TEST_MS);
 });
