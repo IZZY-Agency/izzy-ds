@@ -530,6 +530,25 @@ describe('a leftover that is named', () => {
         expect(Object.keys(tree(A))).toEqual([MADE[0], tempFolder(p, 'skills/izzy-ds')]);
       });
 
+      it.each([
+        ['written', () => written()],
+        ['stopped before its write', () => killed()],
+      ])('another folder in its place, that can not be searched, the file %s: whether it is there is not known, so it is listed with the rest', async (_, stop) => {
+        const p = await stop();
+        renameSync(at(MADE[1]!), at('tools/away'));
+        mkdirSync(at(MADE[1]!), { mode: 0o000 });
+        const said = await caught(rollbackPending(f.root, f.env));
+        chmodSync(at(MADE[1]!), 0o755);
+        expect(entries(said)).toEqual([
+          SKILL,
+          `${temp(p)}: a temporary file of the apply may be there, and izzy-ds can't look (EACCES); delete it if it is${LEFT}`,
+          `.claude/skills/izzy-ds: it isn't the folder the apply created${LEFT}`,
+          holds('skills'),
+        ]);
+        expect(messageOf(said)).toContain(`${SKILL}: its folder .claude/skills/izzy-ds isn't the one the apply created`);
+        expect((await loadJournal(f.root)).pending).toBeNull();
+      });
+
       it('the same, one recorded and not marked placed: what is known of it is said', async () => {
         const p = await killed();
         editRecord((r) => (r.segments['.claude/skills/izzy-ds'] = { ...r.segments['.claude/skills/izzy-ds'], placed: false })); // test input: a stop right after its rename
