@@ -21,7 +21,7 @@ export interface PageContent {
 /**
  * Judges each text and each control without text (an icon button, a field) of the page: `cut` when a box that hides its
  * overflow, or a side of the page no scrolling passes, takes some of it away; else `whole`. Left out, as hidden on
- * purpose: what isn't rendered or visible, `inert` and `aria-hidden="true"` subtrees, and what sits in a box of at most
+ * purpose: what isn't rendered or visible, what is fully transparent (`opacity: 0`, a closed overlay), `inert` and `aria-hidden="true"` subtrees, and what sits in a box of at most
  * 1 px (visually hidden text, a collapsed panel). A region that scrolls counts by its own box, since its content can be
  * scrolled into it. `chrome` selects a gallery's own markup, left out too (Storybook's `.sb-wrapper` panels).
  *
@@ -116,7 +116,7 @@ export function contentAt(chrome: string | null = null): PageContent {
     else if (v !== 'hidden') out.cut.push({ key, element: pathOf(culprit(el, v)), by: Math.round(v.by), text });
   };
   const visit = (el: Element): void => {
-    if (el.matches(SKIPPED) || (chrome !== null && el.matches(chrome)) || !el.checkVisibility()) return;
+    if (el.matches(SKIPPED) || (chrome !== null && el.matches(chrome)) || !el.checkVisibility({ opacityProperty: true })) return;
     if (el.shadowRoot !== null) out.unread += 1;
     const style = getComputedStyle(el);
     const visible = style.visibility === 'visible';

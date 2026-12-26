@@ -121,6 +121,7 @@ describe('the reflow check on the example', () => {
     ['Navigation', 'off-screen-link'], ['Navigation', 'closed-drawer'], ['Navigation', 'carousel'], // hidden at every width
     ['Navigation', 'narrow-drawer'], ['Navigation', 'narrow-label'], // not shown at 1280 px; hidden visually on purpose
     ['Navigation', 'narrow-invisible'], ['Navigation', 'inert'], ['Navigation', 'aria-hidden'], // taken out of the page
+    ['Card', 'closed-overlay'], // transparent
     ['Navigation', 'placed-outside'], // the box that hides its overflow doesn't contain them
   ])('passes %s with %s', async (component, state) => {
     const o = await reflowAt(component, state);
