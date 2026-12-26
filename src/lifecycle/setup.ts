@@ -31,7 +31,7 @@ import { PROPOSAL_PATH, parseProposal } from './adopt/proposal.js';
 import { ciWorkflowStep } from './ci/workflow.js';
 import { shellWord } from './shell.js';
 import { OWNERS_PATH, OwnersError, codeownersFileFor, codeownersGenerator, parseOwners, readOwners } from './codeowners.js';
-import { homeArtifactGenerator } from './home/artifact.js';
+import { ArtifactError, homeArtifactGenerator } from './home/artifact.js';
 import { tokensGenerator } from '../tokens/generator.js';
 import { proposePlatformConfig } from './defaults.js';
 import { assertPackageDir, detectPlatforms } from './detect.js';
@@ -261,7 +261,7 @@ async function buildDescription(
 ): Promise<string> {
   const named = `Build; it writes the files of the ${generators.filter((g) => runsFor(g, config.role)).map((g) => g.name).join(', ')} generators`;
   const ignoredAlready = await ignoredFolder(root, conflicts);
-  const refused = (e: BuildError, at: string) => conflicts.push({ path: e.path ?? at, reason: `${e.message} (the setup plan's build step would fail)` });
+  const refused = (e: BuildError | ArtifactError, at: string) => conflicts.push({ path: e.path ?? at, reason: `${e.message} (the setup plan's build step would fail)` });
   // each destination and each deletion as runBuild checks it before its first write (assertPlainPath); false once one is refused
   const plain = async (rels: readonly string[], action: 'write' | 'remove'): Promise<boolean> => {
     for (const rel of rels) {
@@ -275,6 +275,14 @@ async function buildDescription(
     }
     return true;
   };
+  // before the first reader of the specs, the CODEOWNERS preview below (issue #121)
+  try {
+    await homeArtifactGenerator.preflight?.(root, config);
+  } catch (e) {
+    if (!(e instanceof ArtifactError)) throw e;
+    refused(e, e.path);
+    return named;
+  }
   // The owners turn the CODEOWNERS generator on, so it runs here with them and every check it makes, token source or
   // not (PR #21 review: a block the build refuses was found only by apply, which rolled back).
   let owned: string[] = [];

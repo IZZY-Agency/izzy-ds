@@ -1004,6 +1004,7 @@ describe('tokens/tests/core.json beside another tests file', { timeout: SLOW }, 
 // hidden behind the description for a token source that is only planned
 // issue #121: chmod 000 keeps a non-root user out
 describe.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('a setup in a project with a folder that cannot be listed', { timeout: SLOW }, () => {
+  const SPECS = { 'specs/components/a.md': '# test input\n', 'specs/patterns/o\\dd.md': '# test input\n' };
   const locked = async <T>(r: Repo, dir: string, fn: () => Promise<T>): Promise<T> => {
     fs.chmodSync(path.join(r.root, dir), 0o000);
     try {
@@ -1025,6 +1026,20 @@ describe.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('a set
     // a file whose name no path can hold is one the glob would find
     write(r.root, 'locales/o\\dd.json', '{}\n');
     await expect(propose()).rejects.toThrow('"locales/o\\\\dd.json" has a backslash in its name, so izzy-ds can\'t tell whether the default glob locales/**/*.json of platforms.web.translations belongs in the config; rename it, then plan the setup again');
+  });
+
+  // review 2 of #260: the CODEOWNERS preview, or the spec index of a build whose token source is only planned, read them first
+  it.each([
+    ['with owners and a token source', () => fixtureRepo({ [OWNERS_PATH]: `${OWNER}\n`, ...SPECS }), {}],
+    ['with a token source still to be written', async () => repo({ 'PRODUCT.md': PRODUCT, [PROPOSAL_PATH]: `${JSON.stringify(approvedProposal(), null, 2)}\n`, ...SPECS }), { prefix: 'izzy' }],
+  ])('is a conflict in specs/, which the build step reads, %s', async (_, make, options) => {
+    const r = await make();
+    const plan = await locked(r, 'specs/components', () => setup(r, options));
+    const why = 'and a home artifact carries every spec';
+    expect(plan.conflicts.filter((c) => c.path.startsWith('specs'))).toEqual([{
+      path: 'specs/components',
+      reason: `specs/components can't be listed (EACCES), ${why}; make the folder readable (run chmod u+rx specs/components from the repository root), then build again; "specs/patterns/o\\\\dd.md" has a backslash in its name, ${why}; rename it, then build again (the setup plan's build step would fail)`,
+    }]);
   });
 
   it('is a conflict in tokens-dist/, where the build step writes; an odd name there is not', async () => {

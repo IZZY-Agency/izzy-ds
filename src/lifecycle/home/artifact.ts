@@ -230,7 +230,7 @@ async function specFiles(root: string): Promise<string[]> {
   } catch (err) {
     if (!(err instanceof WalkGapError)) throw err;
     const told = err.gaps.map((g) => withHint(`${gapProblem(g)}, and a home artifact carries every spec`, `${gapRemedy(g)}, then build again`));
-    throw new ArtifactError(err.gaps[0]!.path, told.join('\n'));
+    throw new ArtifactError(err.gaps[0]!.path, told.join('; '));
   }
 }
 
