@@ -18,7 +18,7 @@ import type { AdapterContext } from '../../../src/core/adapter.js';
 import type { RenderConfig } from '../../../src/core/types.js';
 import { renderedUnitId } from '../../../src/check/units.js';
 import type { ThemesManifest } from '../../../src/adapters/web/tokens/output.js';
-import { HELD_OUTPUT_CHILD, heldOutput, limitInHand, settled, STUCK_MS, STUCK_TEST_MS, type HeldOutput } from '../../helpers/held-output.js';
+import { HELD_OUTPUT_CHILD, heldOutput, limitInHand, refuseKills, settled, STUCK_MS, STUCK_TEST_MS, type HeldOutput } from '../../helpers/held-output.js';
 import { startedChildren } from '../../helpers/started-children.js';
 import { tempDir } from '../../helpers/temp.js';
 
@@ -342,6 +342,48 @@ describe('runStorybookA11y with a fake vitest', () => {
     limit.reach();
     expect((await settled(pass)).get(idOf(LIGHT))).toMatchObject({ error: `Storybook's Vitest run (${idOf(LIGHT).split('@')[1]}) didn't finish in 3600.011 s; a process it started may still be running (the run's output was still open after the run was stopped): look for one that a setup file or a plugin starts, and end it` });
   }, STUCK_TEST_MS);
+
+  describe('why a run was stopped (review 2 of #279, ruling 1)', () => {
+    const under = async (limits: (ms: number) => { runMs: number; passMs: number }) => {
+      heldOutput(startedChildren); // ends the run
+      const limit = limitInHand();
+      const clock = vi.spyOn(performance, 'now').mockImplementation(() => 0); // what is left of the pass is all of it
+      onTestFinished(() => clock.mockRestore());
+      const ctx = project({ exit: 0, sleepMs: 60_000 });
+      const pass = runStorybookA11y(ctx, [LIGHT], entries, { limits: limits(limit.ms) });
+      await vi.waitFor(() => expect(existsSync(path.join(ctx.root, 'started')), 'the run did not start').toBe(true), { timeout: STUCK_MS });
+      let looks = 0;
+      const wall = vi.spyOn(Date, 'now').mockImplementation(() => looks++ * 60_000); // the grace period is over at the next look
+      onTestFinished(() => wall.mockRestore());
+      return { limit, child: startedChildren.at(-1)!, said: async () => (await settled(pass)).get(idOf(LIGHT)) as { error: string } };
+    };
+    const perRun = (ms: number) => ({ runMs: ms, passMs: 2 * ms });
+    const run = `Storybook's Vitest run (${idOf(LIGHT).split('@')[1]})`;
+    const alive = 'it may still be running: look for its vitest process, and end it';
+
+    it('says the error that began the stop', async () => {
+      const { child, said } = await under(perRun);
+      child.emit('error', new Error('test input: the child had an error'));
+      expect(await said()).toEqual({ error: `${run} was stopped after an error: test input: the child had an error` });
+    }, STUCK_TEST_MS);
+
+    it.skipIf(process.platform === 'win32').each([
+      ['its own limit', perRun, "didn't finish in 3600.011 s and could not be stopped: kill EPERM"],
+      ["the pass's deadline", (ms: number) => ({ runMs: 2 * ms, passMs: ms }), "didn't finish by the Storybook pass's deadline (3600.011 s for every run) and could not be stopped: kill EPERM"],
+    ] as const)('does not say that a run was stopped which could not be, at %s', async (_, limits, words) => {
+      const { limit, child, said } = await under(limits);
+      refuseKills(child);
+      limit.reach();
+      expect(await said()).toEqual({ error: `${run} ${words}; ${alive}` });
+    }, STUCK_TEST_MS);
+
+    it.skipIf(process.platform === 'win32')('nor after an error', async () => {
+      const { child, said } = await under(perRun);
+      refuseKills(child);
+      child.emit('error', new Error('test input: the child had an error'));
+      expect(await said()).toEqual({ error: `${run} had an error (test input: the child had an error) and could not be stopped: kill EPERM; ${alive}` });
+    }, STUCK_TEST_MS);
+  });
 
   describe('the pass\'s deadline (review 1 of #279, ruling 4)', () => {
     const clocks = (wall: () => number, steady: () => number) => {

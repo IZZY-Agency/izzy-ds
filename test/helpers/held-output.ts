@@ -99,6 +99,25 @@ export function limitInHand(ms = 3_600_011): { ms: number; reach: () => void } {
   };
 }
 
+/**
+ * The system refuses to signal `child` and its group (`only`: with that signal), until the test ends. As Node tells it: a
+ * kill of the group throws, the child's own is an 'error' event of the child. POSIX only.
+ */
+export function refuseKills(child: ChildProcess, only?: NodeJS.Signals): void {
+  const denied = Object.assign(new Error('kill EPERM'), { code: 'EPERM' });
+  const refused = (signal: unknown) => signal !== 0 && (only === undefined || signal === only);
+  const kill = process.kill.bind(process);
+  const own = child.kill.bind(child);
+  const spies = [
+    vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
+      if (pid === -child.pid! && refused(signal)) throw denied;
+      return kill(pid, signal);
+    }),
+    vi.spyOn(child, 'kill').mockImplementation((signal) => (refused(signal) ? !child.emit('error', denied) : own(signal))),
+  ];
+  onTestFinished(() => spies.forEach((s) => s.mockRestore()));
+}
+
 /** What `run` gives; a run that never settles is an error of its own words, not a test that times out. */
 export async function settled<T>(run: Promise<T>): Promise<T> {
   let guard: NodeJS.Timeout | undefined;

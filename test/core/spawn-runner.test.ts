@@ -5,7 +5,7 @@
 import type { ChildProcess } from 'node:child_process';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { SETTLE_MARGIN_MS, spawnRunner } from '../../src/adapters/web/rendered/spawn-runner.js';
-import { allGone, heldOutput, limitInHand, settled, STUCK_TEST_MS } from '../helpers/held-output.js';
+import { allGone, heldOutput, limitInHand, refuseKills, settled, STUCK_TEST_MS } from '../helpers/held-output.js';
 import { gone } from '../helpers/processes.js';
 import { startedChildren as children } from '../helpers/started-children.js';
 
@@ -26,7 +26,7 @@ describe('spawnRunner at its limit (issue #107)', () => {
     const limit = limitInHand();
     const run = start(held.leader({ ownGroup: true, exits: 3 }), limit.ms); // the limit is never reached
     const { helper } = await held.ready();
-    expect(await settled(run)).toEqual({ code: 3, stdout: 'started\n', stderr: '', timedOut: false, outputHeld: true });
+    expect(await settled(run)).toEqual({ code: 3, stdout: 'started\n', stderr: '', timedOut: false, outputHeld: true, error: null, notStopped: null });
     expect(gone(helper)).toBe(false); // it did hold them to the end
   }, STUCK_TEST_MS);
 
@@ -78,7 +78,7 @@ describe('spawnRunner at its limit (issue #107)', () => {
     const clear = vi.spyOn(globalThis, 'clearTimeout');
     try {
       const ran = await settled(start([process.execPath, '-e', "process.stdout.write('done'); process.exitCode = 3;"], limit.ms));
-      expect(ran).toEqual({ code: 3, stdout: 'done', stderr: '', timedOut: false, outputHeld: false });
+      expect(ran).toEqual({ code: 3, stdout: 'done', stderr: '', timedOut: false, outputHeld: false, error: null, notStopped: null });
       // a timer left behind would keep izzy-ds up until the limit
       const set = vi.mocked(setTimeout).mock;
       const own = set.results.filter((_, i) => set.calls[i]![1] === limit.ms).map((r) => r.value as NodeJS.Timeout);
@@ -105,7 +105,7 @@ describe('spawnRunner: an error of a child that runs (review 1 of #279, ruling 2
     const run = start(held.leader({ ownGroup: false, exitsWellOnTerm: true })); // a run that was ended has no code of its own
     const { leader, helper } = await held.ready();
     children[0]!.emit('error', new Error('test input: the child had an error'));
-    expect(await settled(run)).toEqual({ code: null, stdout: 'started\n', stderr: '\ntest input: the child had an error', timedOut: false, outputHeld: false });
+    expect(await settled(run)).toEqual({ code: null, stdout: 'started\n', stderr: '\ntest input: the child had an error', timedOut: false, outputHeld: false, error: 'test input: the child had an error', notStopped: null });
     expect(leftOn(children[0]!)).toEqual(NOTHING);
     expect(await allGone([leader, helper])).toBe(true);
   }, STUCK_TEST_MS);
@@ -116,26 +116,14 @@ describe('spawnRunner: an error of a child that runs (review 1 of #279, ruling 2
     const run = start(held.leader({ ownGroup: false }), limit.ms);
     await held.ready();
     const child = children[0]!;
-    // as Node does it: a kill the system refuses is an 'error' event of the child
-    const denied = Object.assign(new Error('kill EPERM'), { code: 'EPERM' });
-    const real = process.kill.bind(process);
-    const kill = vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
-      if (pid === -child.pid!) throw denied;
-      return real(pid, signal);
-    });
-    const own = vi.spyOn(child, 'kill').mockImplementation(() => child.emit('error', denied));
-    try {
-      const at = performance.now();
-      limit.reach();
-      expect(await settled(run)).toEqual({ code: null, stdout: 'started\n', stderr: '\nkill EPERM', timedOut: true, outputHeld: true });
-      expect(performance.now() - at).toBeGreaterThanOrEqual(GRACE_MS);
-      expect(leftOn(child)).toEqual(NOTHING);
-      // it still runs, and does not keep izzy-ds up (whose exit ends it: the guard)
-      expect((child as unknown as { _handle: { hasRef: () => boolean } })._handle.hasRef()).toBe(false);
-    } finally {
-      kill.mockRestore();
-      own.mockRestore();
-    }
+    refuseKills(child);
+    const at = performance.now();
+    limit.reach();
+    expect(await settled(run)).toEqual({ code: null, stdout: 'started\n', stderr: '\nkill EPERM', timedOut: true, outputHeld: true, error: null, notStopped: 'kill EPERM' });
+    expect(performance.now() - at).toBeGreaterThanOrEqual(GRACE_MS);
+    expect(leftOn(child)).toEqual(NOTHING);
+    // it still runs, and does not keep izzy-ds up (whose exit ends it: the guard)
+    expect((child as unknown as { _handle: { hasRef: () => boolean } })._handle.hasRef()).toBe(false);
   }, STUCK_TEST_MS);
 
   it('a child that cannot start settles at once with why', async () => {
@@ -143,5 +131,61 @@ describe('spawnRunner: an error of a child that runs (review 1 of #279, ruling 2
     const ran = await settled(start(['izzy-ds-test-no-such-program'], limit.ms));
     expect(ran).toMatchObject({ code: null, timedOut: false, outputHeld: false, stderr: expect.stringMatching(/ENOENT/) });
     expect(leftOn(children[0]!)).toEqual(NOTHING);
+  }, STUCK_TEST_MS);
+});
+
+describe('spawnRunner: the first reason to stop decides (review 2 of #279, ruling 1)', () => {
+  const had = 'test input: the child had an error';
+
+  it('an error that began the stop is what the result says, though the limit passes while it is under way', async () => {
+    const held = heldOutput(children);
+    const limit = limitInHand();
+    const run = start(held.leader({ ownGroup: false, deaf: true }), limit.ms);
+    await held.ready();
+    const clear = vi.spyOn(globalThis, 'clearTimeout');
+    try {
+      children[0]!.emit('error', new Error(had));
+      const set = vi.mocked(setTimeout).mock;
+      const own = set.results.filter((_, i) => set.calls[i]![1] === limit.ms).map((r) => r.value as NodeJS.Timeout);
+      expect(clear.mock.calls.map(([t]) => t), 'the limit still runs while the child is stopped').toContain(own[0]);
+    } finally {
+      clear.mockRestore();
+    }
+    limit.reach();
+    expect(await settled(run)).toMatchObject({ code: null, timedOut: false, error: had, notStopped: null });
+  }, STUCK_TEST_MS);
+
+  it.skipIf(process.platform === 'win32')('an error that began the stop and the refusal of the stop are both kept', async () => {
+    const held = heldOutput(children);
+    const run = start(held.leader({ ownGroup: false }));
+    await held.ready();
+    refuseKills(children[0]!);
+    children[0]!.emit('error', new Error(had));
+    expect(await settled(run)).toMatchObject({ code: null, timedOut: false, outputHeld: true, error: had, notStopped: 'kill EPERM' });
+  }, STUCK_TEST_MS);
+
+  it.skipIf(process.platform === 'win32')('a child that has ended after a refused signal was stopped', async () => {
+    const held = heldOutput(children);
+    const limit = limitInHand();
+    const run = start(held.leader({ ownGroup: false }), limit.ms);
+    await held.ready();
+    refuseKills(children[0]!, 'SIGTERM');
+    limit.reach();
+    expect(await settled(run)).toMatchObject({ timedOut: true, outputHeld: false, error: null, notStopped: null, stderr: '\nkill EPERM' });
+  }, STUCK_TEST_MS);
+
+  it.skipIf(process.platform === 'win32')('a child that does not end, though no signal was refused, was not stopped', async () => {
+    const held = heldOutput(children);
+    const limit = limitInHand();
+    const run = start(held.leader({ ownGroup: false }), limit.ms);
+    await held.ready();
+    const real = process.kill.bind(process);
+    const kill = vi.spyOn(process, 'kill').mockImplementation((pid, signal) => (pid < 0 ? true : real(pid, signal))); // no signal has an effect
+    try {
+      limit.reach();
+      expect(await settled(run)).toMatchObject({ timedOut: true, outputHeld: true, notStopped: 'it did not end' });
+    } finally {
+      kill.mockRestore();
+    }
   }, STUCK_TEST_MS);
 });

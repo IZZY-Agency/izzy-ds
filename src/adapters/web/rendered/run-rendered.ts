@@ -35,7 +35,7 @@ import { runBuild, startServer, type Running } from './server.js';
 import { serveStatic } from './static-server.js';
 import { previewEnforcesA11y, projectA11yTags, runStorybookA11y, uncheckedTags, type StoryA11yResult } from './storybook-a11y.js';
 import { hostTag, newRun } from './run-folder.js';
-import { ANSI, spawnRunner, tail } from './spawn-runner.js';
+import { afterError, ANSI, spawnRunner, tail } from './spawn-runner.js';
 
 export { screenshotsComparable };
 
@@ -677,6 +677,7 @@ export async function runRendered(ctx: AdapterContext<WebOptions>, mode: { updat
     const comparable = screenshotsComparable(process.platform);
     const report = await reportErrors(ctx.root, run.report);
     const runError = ran.code === 0 || ran.code === 1 ? null
+      : ran.error !== null ? `playwright test ${afterError(ran)}`
       : `playwright test exited with ${ran.code ?? 'a signal'}${tail(ran.stderr || ran.stdout, 10) === '' ? '' : `: ${tail(ran.stderr || ran.stdout, 10)}`}`;
     const a11y = await storybookA11yAt(ctx, p, configs, entries, { a11yTags: plan.a11yTags });
     const atProjection = units.filter((u) => sameConfig(u.config, projection));

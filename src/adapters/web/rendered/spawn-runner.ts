@@ -7,8 +7,10 @@ export interface Spawned {
   code: number | null; // its own; null when a signal ended it, when it could not start, and when this runner ended it
   stdout: string;
   stderr: string; // with the child's own errors after it: why it could not start, a kill that was refused
-  timedOut: boolean;
+  timedOut: boolean; // the limit was the first reason to stop it
   outputHeld: boolean; // something still held the output when the wait for it ran out: a process the child started may run on
+  error: string | null; // the child's error while it ran, when that was the first reason to stop it
+  notStopped: string | null; // why the stop did not end the child, when it had not exited at the end of it: it may run on
 }
 
 // the ANSI colour codes in a tool's messages
@@ -18,6 +20,10 @@ const STD_KEEP = 8000;
 /** The last `n` non-empty lines of a tool's output, without colour codes. */
 export const tail = (s: string, n: number): string => s.replace(ANSI, '').split('\n').filter((l) => l.trim() !== '').slice(-n).join('\n');
 
+/** What became of a run that an error of its child ended (`error`), in the words that follow the run's name. */
+export const afterError = (ran: Spawned): string => (ran.notStopped === null ? `was stopped after an error: ${tail(ran.stderr, 8)}`
+  : `had an error (${ran.error}) and could not be stopped: ${ran.notStopped}`);
+
 // How long the pipes may stay open once the child has exited, or its stop has ended.
 export const SETTLE_MARGIN_MS = 1000;
 
@@ -26,7 +32,8 @@ export const SETTLE_MARGIN_MS = 1000;
  * of each output. Once the leader exits, whatever it left in its group is killed, and izzy-ds being stopped ends it first,
  * SIGTERM before SIGKILL so Playwright closes the browsers it leads (src/core/process-guard.ts, `graceMs`).
  *
- * A child still running after `limitMs` is stopped the same way and the result is `timedOut`. A helper out of the guard's
+ * A child still running after `limitMs` is stopped the same way and the result is `timedOut`; one that has an error while it
+ * runs is too, and the result has the `error`: the first of the two reasons decides. A helper out of the guard's
  * reach (in a group of its own) can hold the pipes after the child has gone, so 'close' may never come: SETTLE_MARGIN_MS
  * after the child's exit, or after its stop when it did not exit, the result settles with the output there is, the child's
  * own exit code and `outputHeld`.
@@ -38,7 +45,10 @@ export function spawnRunner(cmd: string[], cwd: string, env: Record<string, stri
     let stdout = '';
     let stderr = '';
     let timedOut = false;
+    let error: string | null = null;
+    let refused: string | null = null; // the first error of the stop itself
     let ending = false;
+    let exited = false;
     let draining = false;
     let outputHeld = false;
     let exitCode: number | null = null;
@@ -58,7 +68,8 @@ export function spawnRunner(cmd: string[], cwd: string, env: Record<string, stri
       child.stderr!.off('data', onStderr).destroy();
       child.off('error', onError).off('exit', onExit).off('close', finish);
       child.unref();
-      resolve({ code: ending ? null : exitCode, stdout, stderr: [stderr, ...errors].join('\n'), timedOut, outputHeld });
+      const notStopped = ending && !exited ? refused ?? 'it did not end' : null;
+      resolve({ code: ending ? null : exitCode, stdout, stderr: [stderr, ...errors].join('\n'), timedOut, outputHeld, error, notStopped });
     };
     // nothing more is to come but what is left in the pipes, which close at once unless something else holds them
     const drain = () => {
@@ -70,13 +81,18 @@ export function spawnRunner(cmd: string[], cwd: string, env: Record<string, stri
         finish();
       }, SETTLE_MARGIN_MS);
     };
-    const end = async () => {
+    // `why`: the child's error, or null for the limit; a later reason changes nothing
+    const end = async (why: string | null) => {
       if (ending || draining) return;
       ending = true;
+      clearTimeout(timer);
+      if (why === null) timedOut = true;
+      else error = why;
       await terminateGroup(child, graceMs);
       drain();
     };
     const onExit = (code: number | null) => {
+      exited = true;
       exitCode = code;
       drain();
     };
@@ -84,16 +100,14 @@ export function spawnRunner(cmd: string[], cwd: string, env: Record<string, stri
     const onError = (err: Error) => {
       errors.add(err.message);
       if (child.pid === undefined) finish();
-      else void end();
+      else if (ending) refused ??= err.message;
+      else void end(err.message);
     };
     child.stdout!.setEncoding('utf8').on('data', onStdout);
     child.stderr!.setEncoding('utf8').on('data', onStderr);
     child.on('error', onError).once('exit', onExit).once('close', finish);
     if (limitMs !== undefined) {
-      timer = setTimeout(() => {
-        timedOut = true;
-        void end();
-      }, limitMs);
+      timer = setTimeout(() => void end(null), limitMs);
     }
   });
 }

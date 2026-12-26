@@ -1,9 +1,9 @@
 // Plan 4 Task 13, round 3: runRendered itself turns every entry of a unit-id collision into an error unit, in every
 // rendering, while the stories that don't collide are still checked. Every story, report, theme and package below is a test
 // input: a fake `vitest` writes the report a test gives it and a fake `@playwright/test` runs nothing, so no browser starts.
-import { chmodSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { runRendered } from '../../../src/adapters/web/rendered/run-rendered.js';
 import { webOptionsSchema } from '../../../src/adapters/web/options.js';
 import { webDistDir } from '../../../src/adapters/web/tokens/output.js';
@@ -11,14 +11,19 @@ import { loadConfig } from '../../../src/core/config.js';
 import { renderedUnitId } from '../../../src/check/units.js';
 import type { AdapterContext } from '../../../src/core/adapter.js';
 import type { WebOptions } from '../../../src/adapters/web/options.js';
+import { heldOutput, settled, STUCK_MS, STUCK_TEST_MS } from '../../helpers/held-output.js';
+import { startedChildren } from '../../helpers/started-children.js';
 import { tempDir } from '../../helpers/temp.js';
+
+vi.mock('node:child_process', async (real) => (await import('../../helpers/started-children.js')).recording(await real()));
 
 const FAILED = 'forms-button--primary';
 const CLEAN = 'marketing-button--primary';
 const OTHER = 'cards-card--default';
 const RUNS = 'vitest-runs.txt'; // what the fake vitest logs, at the project's root
 
-async function project(): Promise<AdapterContext<WebOptions>> {
+// `playwright`: what the fake Playwright runs, with the package's folder as its own; by default nothing, so no unit gets a result
+async function project(playwright = 'process.exit(0);\n'): Promise<AdapterContext<WebOptions>> {
   const dir = realpathSync(tempDir('izzy-sb-r3-'));
   const put = (rel: string, text: string) => {
     mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
@@ -32,7 +37,7 @@ async function project(): Promise<AdapterContext<WebOptions>> {
   put('.izzy-ds/web/rendered.spec.mjs', '\n');
   put('package.json', '{"name":"fake-app","private":true}\n');
   put('node_modules/@playwright/test/package.json', '{"name":"@playwright/test","version":"1.0.0","bin":{"playwright":"cli.mjs"}}\n');
-  put('node_modules/@playwright/test/cli.mjs', 'process.exit(0);\n'); // runs nothing: no unit gets a Playwright result
+  put('node_modules/@playwright/test/cli.mjs', playwright);
   put('node_modules/@storybook/addon-vitest/package.json', '{"name":"@storybook/addon-vitest","version":"10.6.4","exports":{"./vitest-plugin":"./plugin.js"}}\n');
   put('node_modules/@storybook/addon-vitest/plugin.js', 'export const storybookTest = () => ({});\n');
   put('node_modules/@vitest/browser-playwright/package.json', '{"name":"@vitest/browser-playwright","version":"5.0.3","exports":{".":"./index.js"}}\n');
@@ -102,4 +107,18 @@ describe('runRendered with two stories that give one unit id (round 2 finding 1,
       expect(other!.findings).toEqual([]);
     }
   }, 60_000);
+});
+
+describe('a Playwright run that fails', () => {
+  const CARD = renderedUnitId('web', 'Card', 'default', { brand: 'fx', appearance: 'light', direction: 'ltr', textSize: 'default', locale: 'en' });
+  const said = (results: Awaited<ReturnType<typeof runRendered>>) => results.find((r) => r.unit === CARD);
+
+  it('says the error that began its stop (review 2 of #279, ruling 1)', async () => {
+    heldOutput(startedChildren); // ends the run if this test stops half way
+    const ctx = await project("import { writeFileSync } from 'node:fs';\nwriteFileSync('started', '');\nsetTimeout(() => {}, 60_000);\n");
+    const run = runRendered(ctx);
+    await vi.waitFor(() => expect(existsSync(path.join(ctx.root, 'started')), 'the run did not start').toBe(true), { timeout: STUCK_MS });
+    startedChildren.findLast((c) => c.spawnargs.some((a) => a.endsWith('cli.mjs')))!.emit('error', new Error('test input: the child had an error'));
+    expect(said(await settled(run))).toMatchObject({ outcome: 'error', detail: expect.stringMatching(/^playwright test was stopped after an error: test input: the child had an error/) });
+  }, STUCK_TEST_MS);
 });
