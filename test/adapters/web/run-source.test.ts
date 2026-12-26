@@ -597,6 +597,7 @@ describe('sourceFiles and valueScope', () => {
       markup: ['src/Card.vue', 'src/panel.html'],
       scripts: ['src/Button.tsx', 'src/notes.ts', 'src/util.ts'],
       unsupported: ['src/legacy.sass', 'src/legacy.styl'],
+      gaps: [],
     });
     const scoped = await sourceFiles(await ctxOf(fixture, { all: false, files: ['src/a.css', 'src/util.ts', 'tokens-dist/css/tokens.css'], components: [] }));
     expect(scoped).toEqual({ css: ['src/a.css'], markup: [], scripts: ['src/util.ts'], unsupported: [], gaps: [] });

@@ -8,7 +8,7 @@ const odd = (path: string, kind: 'file' | 'folder' = 'file'): RepoGap => ({ path
 
 describe('gapMessage', () => {
   it('names the folder, the code and what to do, never what the folder may hold', () => {
-    expect(gapMessage(folder('src/locked'), 'platforms.web.source', 'darwin')).toBe(
+    expect(gapMessage(folder('src/locked'), 'platforms.web.source', 'linux')).toBe(
       "src/locked can't be listed (EACCES), so what it holds was not checked; make the folder readable (chmod u+rx src/locked) or narrow platforms.web.source, then check again",
     );
     expect(gapMessage(folder("my app/it's"), undefined, 'linux')).toBe(
@@ -20,7 +20,7 @@ describe('gapMessage', () => {
   });
 
   it('gives no chmod where no mode refused: on Windows, and for EPERM', () => {
-    for (const m of [gapMessage(folder('src/a'), undefined, 'win32'), gapMessage(folder('src/a', 'EPERM'), undefined, 'darwin')]) {
+    for (const m of [gapMessage(folder('src/a'), undefined, 'win32'), gapMessage(folder('src/a', 'EPERM'), undefined, 'linux')]) {
       expect(m).toMatch(/^src\/a can't be listed \(E(?:ACCES|PERM)\), so what it holds was not checked; make the folder readable, then check again$/);
     }
   });
