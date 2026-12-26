@@ -46,7 +46,15 @@ async function identHome(): Promise<string> {
 }
 
 const build = async (home: string) => runBuild(home, await loadConfig(home), generators);
-const refused = (home: string): Promise<string> => build(home).then(() => 'built', (err: Error) => err.message);
+// the build's refusal, or 'built', as a shell in `cwd` (the home's root) reads it
+async function refused(home: string, cwd = home): Promise<string> {
+  const spy = vi.spyOn(process, 'cwd').mockReturnValue(cwd);
+  try {
+    return await build(home).then(() => 'built', (err: Error) => err.message);
+  } finally {
+    spy.mockRestore();
+  }
+}
 
 // Makes git's index entry of each file older than the index itself, so git doesn't read the file again to be sure (its
 // "racily clean" rule, git's Documentation/technical/racy-git): what a second between two steps does, without the wait.
@@ -285,7 +293,7 @@ describe("a home file git's index holds with other bytes (issue #262)", { timeou
   });
 
   // the commands a refusal prints, as the shell runs them
-  const printed = (message: string): string[] => [...message.matchAll(/(?:run|then) (git --literal-pathspecs add .+?)(?=, then |, or )/g)].map((m) => m[1]!);
+  const printed = (message: string): string[] => [...message.matchAll(/(?:run|then) (git (?:-C .+? )?--literal-pathspecs add .+?)(?=, then |, or )/g)].map((m) => m[1]!);
 
   // Review of #268, finding 10: a checkout leaves the file as it is once git add --renormalize recorded it, and git leaves
   // a lone CR alone, so the way out is the file itself; each start is a state a home reaches
@@ -397,6 +405,23 @@ describe("a home file git's index holds with other bytes (issue #262)", { timeou
     expect(git(home, 'diff', '--cached', '--name-only').trim()).toBe('specs/[a].md');
     await build(home);
     expect(await releaseAndSync(home)).toEqual([0, []]);
+  });
+
+  // Review 2 of #268, finding 5
+  it.skipIf(process.platform === 'win32')('the command printed to a shell elsewhere works on the home, not on the repository the shell is in', async () => {
+    const home = path.join(fs.realpathSync.native(tempDir('izzy-ds-elsewhere-')), 'the home');
+    fs.renameSync(await unfilteredHome('PRODUCT.md'), home); // moved, so git's index still takes its files for unchanged
+    expect(git(home, 'cat-file', 'blob', ':PRODUCT.md')).toBe('# PRODUCT (TEST INPUT)\n');
+    const other = await copyFixture('basic');
+    write(other, 'PRODUCT.md', '# Another product (test input)\n');
+    initRepo(other);
+    write(other, 'PRODUCT.md', '# Another product, not to be staged (test input)\n');
+    const [command] = printed(await refused(home, other));
+    expect(command).toBe(`git -C '${home}' --literal-pathspecs add --renormalize -- PRODUCT.md`);
+    execFileSync('/bin/sh', ['-c', command!], { cwd: other });
+    expect(git(other, 'diff', '--cached', '--name-only')).toBe('');
+    expect(git(home, 'cat-file', 'blob', ':PRODUCT.md')).toBe('# Product (test input)\n');
+    expect(await refused(home, other)).toBe('built');
   });
 
   it('many files are named each, their commands in lengths a shell takes', async () => {

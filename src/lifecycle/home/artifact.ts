@@ -22,7 +22,7 @@ import { mirrorHomes } from '../../tokens/design-md/mirror.js';
 import { loadTokenSource } from '../../tokens/resolve.js';
 import { jsonValueProblem, prettyJson, readJsonSource } from '../json.js';
 import { consumerCopies } from '../consumer-copies.js';
-import { cliCommand, kitVersion } from '../package.js';
+import { cliCommand, gitAt, kitVersion } from '../package.js';
 import { printedWord } from '../shell.js';
 import { codeOf, isMissing } from '../errno.js';
 import { byCodePoint } from '../../core/order.js';
@@ -412,7 +412,7 @@ async function assertNoCommitConversion(root: string, rels: readonly string[], e
   const spelled = value === 'set' ? attr : `${attr}=${value}`;
   throw new ArtifactError(
     rel,
-    `${rel} has the git attribute ${spelled}, so git commits other bytes than the working tree holds and every consumer would refuse the release; give it "-${attr}" in the file that sets it (a .gitattributes, .git/info/attributes or the one core.attributesFile names), run ${renormalizeCommands([rel], false).join(', then ')}, or the usual git add for a file git doesn't track yet, then build`,
+    `${rel} has the git attribute ${spelled}, so git commits other bytes than the working tree holds and every consumer would refuse the release; give it "-${attr}" in the file that sets it (a .gitattributes, .git/info/attributes or the one core.attributesFile names), run ${renormalizeCommands([rel], false, await gitAt(root, process.cwd())).join(', then ')}, or the usual git add for a file git doesn't track yet, then build`,
   );
 }
 
@@ -490,10 +490,12 @@ const MAX_PRINTED_COMMAND = 8000;
 /**
  * The commands that make git store `rels` as they are now, whatever it takes for unchanged, for the reader's shell: each
  * name a path, never a pattern (`specs/[a].md` is not `specs/a.md`), in as many commands as their length asks. `sparse`:
- * one of them is a file git skips in the work tree, which `git add` leaves out without `--sparse`.
+ * one of them is a file git skips in the work tree, which `git add` leaves out without `--sparse`. `git`: how the
+ * reader's shell names the home's git (gitAt). The bound keeps an ordinary list within a shell's line; one name longer
+ * than it is printed whole, never split.
  */
-export function renormalizeCommands(rels: readonly string[], sparse: boolean): string[] {
-  const head = `git --literal-pathspecs add --renormalize ${sparse ? '--sparse ' : ''}-- `;
+export function renormalizeCommands(rels: readonly string[], sparse: boolean, git = 'git'): string[] {
+  const head = `${git} --literal-pathspecs add --renormalize ${sparse ? '--sparse ' : ''}-- `;
   return pathspecBatches(rels.map((rel) => printedWord(rel)), MAX_PRINTED_COMMAND - head.length).map((words) => head + words.join(' '));
 }
 
@@ -533,7 +535,7 @@ async function assertIndexHoldsInputs(root: string, inputs: ReadonlyMap<string, 
   }
   if (stale.size === 0) return;
   const rels = [...stale.keys()].sort(byCodePoint);
-  const commands = renormalizeCommands(rels, [...stale.values()].includes(true));
+  const commands = renormalizeCommands(rels, [...stale.values()].includes(true), await gitAt(root, process.cwd()));
   throw new ArtifactError(
     rels[0]!,
     `${rels.join(', ')}: git's index holds other bytes than the working tree and git sees no change, so git add and git commit keep the old bytes and every consumer would refuse the release; run ${commands.join(', then ')}, then build`,
