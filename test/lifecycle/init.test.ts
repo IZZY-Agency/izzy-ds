@@ -1145,7 +1145,8 @@ describe("the wire's agent choice carries into setup", { timeout: SLOW }, () => 
   it('names --agents in the scaffold line, and setup defaults to the agents whose izzy-ds skill the wire installed', async () => {
     const r = await fixtureRepo();
     const wired = await wire(r, { agents: ['claude-code'] });
-    expect(wired.next[2]).toBe("Then run ./node_modules/.bin/izzy-ds init --scaffold --agents claude-code --role <home|consumer|both> --locales <locale,locale> --source-locale <locale> --a11y <AA|AAA>, with the locales, the source locale and the accessibility level PRODUCT.md records, and the role: home for the repository that holds the design system, consumer for one that uses a home's (it adds --home <url>#<ref>), both for one that is both (see the izzy-ds skill's init playbook).");
+    // the fixture's source has no recorded prefix, so the line also names --prefix: init-prefix.test.ts holds that text
+    expect(wired.next[2]).toContain('Then run ./node_modules/.bin/izzy-ds init --scaffold --agents claude-code --role <home|consumer|both> ');
     await applyWithFakeRunner(r, wired);
     expect(exists(r.root, 'AGENTS.md')).toBe(true); // the wire wrote AGENTS.md, which detectAgents would read as Codex
     const plan = await setup(r, { agents: undefined });

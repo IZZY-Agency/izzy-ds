@@ -3,6 +3,7 @@
 // (setupLine, setupRetry), so a flag or role is accepted, documented and suggested in one place.
 import type { Platform } from '../../core/types.js';
 import { shellWord } from '../shell.js';
+import { PREFIX_FLAG, PREFIX_SENTENCE } from '../prefix.js';
 import { A11Y_LEVELS, ROLES, SCAFFOLD_REQUIRED } from '../scaffold-flags.js';
 import type { AgentId } from '../plan/types.js';
 
@@ -90,14 +91,16 @@ export function setupRetry(cli: string, mode: 'init' | 'adopt', values: SetupVal
 /**
  * The wire plan's next steps when `adopt --wire` planned it: PRODUCT.md, the brand (adopt --propose, or by hand where a
  * platform's adoption scan isn't built: `unscannable`, derived from the adapters), then the setup line of each phase.
- * `carried` is the wire's own choices (` --package-dir …`, ` --agents …`, ` --platforms …`).
+ * `carried` is the wire's own choices (` --package-dir …`, ` --agents …`, ` --platforms …`); `prefix` is prefix.ts's
+ * needsPrefix: setup will refuse to go on without --prefix (issue #140).
  */
-export function adoptNextSteps(cli: string, carried: string, unscannable: readonly Platform[]): string[] {
+export function adoptNextSteps(cli: string, carried: string, unscannable: readonly Platform[], prefix = false): string[] {
+  const flag = prefix ? ` ${PREFIX_FLAG}` : '';
   const brand = `Set up the brand: keep an existing tokens/ source, or ${proposalRoute(cli, unscannable)}.`;
   return [
     'Run /impeccable init to write PRODUCT.md (platforms, locales, accessibility level). Skip this in a consumer repository: PRODUCT.md comes from its home.',
     brand,
-    `Then run ${setupLine(cli, 'import', carried)}, with the locales, the source locale and the accessibility level PRODUCT.md records, and the role: home for the repository that holds the design system, both for one that is both. In a consumer, which uses a home's design system, run ${setupLine(cli, 'home', carried)} instead.`,
+    `Then run ${setupLine(cli, 'import', carried)}${flag}, with the locales, the source locale and the accessibility level PRODUCT.md records, and the role: home for the repository that holds the design system, both for one that is both. In a consumer, which uses a home's design system, run ${setupLine(cli, 'home', carried)}${flag} instead.${prefix ? ` ${PREFIX_SENTENCE}` : ''}`,
   ];
 }
 

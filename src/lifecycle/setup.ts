@@ -12,7 +12,7 @@ import { gapRemedy } from '../check/gaps.js';
 import { gapProblem, walkRepo } from '../core/glob.js';
 import { OUTPUT_DIR, homeLayout } from '../core/layout.js';
 import { byCodePoint } from '../core/order.js';
-import { loadRegistry, REGISTRY_PATH, RegistryError, type Registry } from '../core/registry.js';
+import { REGISTRY_PATH, type Registry } from '../core/registry.js';
 import { packageDirStep, packageDirWayOut } from './config-edit.js';
 import type { GeneratedFile } from '../core/seams.js';
 import { designMdMirror } from '../tokens/design-md/mirror.js';
@@ -55,6 +55,7 @@ import { defaultAgents, packageInfo } from './wire/wire.js';
 import { SCAFFOLD_REQUIRED } from './scaffold-flags.js';
 import { PRODUCT_FACTS_MARKER, PRODUCT_PATH, productFactsBlock, productFactsStep } from './wire/product-facts.js';
 import { isMissing, pathExists, readTextOptional } from './errno.js';
+import { PREFIX_CHOICE, PREFIX_FLAG, PREFIX_PLACEHOLDER, PREFIX_RETRY_HINT, needsPrefix, prefixOnRecord } from './prefix.js';
 import { DIST_ALIAS_WHY, PM_COMMANDS, isDistCaseAlias, onlyDeleteArg, onlyWriteArg, onlyWriteProblem } from './plan/run.js';
 
 export interface SetupOptions {
@@ -127,19 +128,17 @@ export async function plannedContents(root: string, steps: readonly ApplyStep[])
 // generated name (a web custom property above all) would change under the team's aliases. Only a project with no
 // tokens yet gets `<packageDir>/package.json`'s name without its scope, lowercased, with every non-alphanumeric removed.
 export async function defaultPrefix(root: string, packageDir: string): Promise<string> {
-  let recorded: string | undefined;
-  try {
-    recorded = (await loadRegistry(root)).prefix;
-  } catch (e) {
-    if (!(e instanceof RegistryError) && !isMissing(e)) throw e;
-  }
-  if (recorded !== undefined && /^[a-z][a-z0-9]*$/.test(recorded)) return recorded;
-  if (await exists(root, RESOLVER_PATH)) {
+  const recorded = await prefixOnRecord(root);
+  if (recorded === 'unrecorded') {
     throw new PlanError(
       'invalid',
-      `${RESOLVER_PATH} already holds a token source, and no prefix is recorded for it (${REGISTRY_PATH} names none), so init won't derive one: a new prefix renames every generated token name; pass --prefix with the prefix its generated names use`,
+      withHint(
+        `${RESOLVER_PATH} already holds a token source, and no prefix is recorded for it (${REGISTRY_PATH} names none), so init won't derive one: a new prefix renames every generated token name`,
+        `pass ${PREFIX_FLAG}: ${PREFIX_CHOICE}`,
+      ),
     );
   }
+  if (recorded !== 'no-source') return recorded.prefix;
   const rel = packageDir === '.' ? 'package.json' : `${packageDir}/package.json`;
   let name: unknown;
   try {
@@ -602,7 +601,10 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
   if (opts.home !== undefined) parseHomeSpec(opts.home);
   if (!consumer && opts.home !== undefined) throw new PlanError('invalid', `--home is for a consumer; a ${opts.role} repository has no home`);
   if (!consumer && !(await exists(root, PRODUCT_PATH))) {
-    throw new PlanError('invalid', productMissing(setupRetry(await cliCommand(root, opts.packageDir ?? '.', pkgRoot), opts.mode, opts)));
+    // issue #140: the retry names --prefix where the next refusal would ask for it
+    const unrecorded = opts.prefix === undefined && (await needsPrefix(root));
+    const retry = setupRetry(await cliCommand(root, opts.packageDir ?? '.', pkgRoot), opts.mode, unrecorded ? { ...opts, prefix: PREFIX_PLACEHOLDER } : opts);
+    throw new PlanError('invalid', withHint(productMissing(retry), unrecorded ? PREFIX_RETRY_HINT : ''));
   }
   // a re-run plans from the config on disk: no config create, and its options must agree with that config
   let onDisk = await configOnDisk(root);
