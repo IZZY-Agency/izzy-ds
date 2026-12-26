@@ -69,7 +69,7 @@ describe('the result file format (the fixture Tasks 22 and 24 test their Kotlin 
 
   it("requires ATF's result id on every a11y entry: an integer of 0 or more", () => {
     const ok = readFixture(EXAMPLE_RESULT) as Record<string, unknown>;
-    const entry = { check: 'TouchTargetSizeCheck', type: 'NOT_RUN', element: 'x', elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: false, elementFullSize: null, ...NAMELESS_ELEMENT, message: 'm' }; // test input
+    const entry = { check: 'TouchTargetSizeCheck', type: 'NOT_RUN', element: 'class:android.view.View#5', elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: false, elementFullSize: null, ...NAMELESS_ELEMENT, message: 'm' }; // test input
     expect(renderUnitResultSchema.safeParse({ ...ok, a11y: [{ ...entry, id: 0 }] }).success).toBe(true);
     for (const id of [undefined, -1, 1.5, '1', null]) {
       expect(renderUnitResultSchema.safeParse({ ...ok, a11y: [{ ...entry, id }] }).success, String(id)).toBe(false);
@@ -80,7 +80,7 @@ describe('the result file format (the fixture Tasks 22 and 24 test their Kotlin 
 
   it('requires on every a11y entry whether its element or an ancestor of it is not enabled: a boolean', () => {
     const ok = readFixture(EXAMPLE_RESULT) as Record<string, unknown>;
-    const entry = { check: 'TextContrastCheck', type: 'WARNING', id: 11, element: 'x', message: 'm' }; // test input
+    const entry = { check: 'TextContrastCheck', type: 'WARNING', id: 11, element: 'class:android.view.View#5', message: 'm' }; // test input
     for (const v of [true, false]) {
       expect(renderUnitResultSchema.safeParse({ ...ok, a11y: [{ ...entry, elementOrAncestorNotEnabled: v, elementAgainstScrollableEdge: false, elementFullSize: null, ...NAMELESS_ELEMENT }] }).success, String(v)).toBe(true);
     }
@@ -91,7 +91,7 @@ describe('the result file format (the fixture Tasks 22 and 24 test their Kotlin 
 
   it('requires on every a11y entry whether its element is against a scrollable edge: a boolean', () => {
     const ok = readFixture(EXAMPLE_RESULT) as Record<string, unknown>;
-    const entry = { check: 'TouchTargetSizeCheck', type: 'NOT_RUN', id: 4, element: 'x', elementOrAncestorNotEnabled: false, elementFullSize: null, ...NAMELESS_ELEMENT, message: 'm' }; // test input
+    const entry = { check: 'TouchTargetSizeCheck', type: 'NOT_RUN', id: 4, element: 'class:android.view.View#5', elementOrAncestorNotEnabled: false, elementFullSize: null, ...NAMELESS_ELEMENT, message: 'm' }; // test input
     for (const v of [true, false]) {
       expect(renderUnitResultSchema.safeParse({ ...ok, a11y: [{ ...entry, elementAgainstScrollableEdge: v }] }).success, String(v)).toBe(true);
     }
@@ -102,7 +102,7 @@ describe('the result file format (the fixture Tasks 22 and 24 test their Kotlin 
 
   it("requires on every a11y entry the element's full size in whole dp and whether it is cut, or null", () => {
     const ok = readFixture(EXAMPLE_RESULT) as Record<string, unknown>;
-    const entry = { check: 'TouchTargetSizeCheck', type: 'NOT_RUN', id: 4, element: 'x', elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: true, message: 'm', ...NAMELESS_ELEMENT }; // test input
+    const entry = { check: 'TouchTargetSizeCheck', type: 'NOT_RUN', id: 4, element: 'class:android.view.View#5', elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: true, message: 'm', ...NAMELESS_ELEMENT }; // test input
     for (const v of [null, { width: 101, height: 48, cut: true }, { width: 0, height: 0, cut: false }]) {
       expect(renderUnitResultSchema.safeParse({ ...ok, a11y: [{ ...entry, elementFullSize: v }] }).success, JSON.stringify(v)).toBe(true);
     }
@@ -207,35 +207,45 @@ describe('readRunFolder', () => {
   });
 
   it("an element's name and how many have it: read as the kit gives it, refused when malformed (#173)", async () => {
-    // test input
+    // test input: a named element with a place, unless `name` says otherwise
+    const NAMED = { ...NAMELESS_ELEMENT, elementKind: 'name' as const, elementName: { name: 'other', count: 1 }, elementPlace: 1 };
     const read = async (name: object) => {
       const root = tempDir('izzy-rr-');
-      const a11y = [{ check: 'TouchTargetSizeCheck', type: 'ERROR' as const, id: 3, element: 'ds.button', elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: false, elementFullSize: null, ...NAMELESS_ELEMENT, message: 'test input', ...name }];
+      const a11y = [{ check: 'TouchTargetSizeCheck', type: 'ERROR' as const, id: 3, element: 'ds.button', elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: false, elementFullSize: null, ...NAMED, message: 'test input', ...name }];
       put(root, at(), JSON.stringify(result({ a11y, a11yCompleted: true, a11yChecksRun: 13 })));
       return [...(await readRunFolder(root, 'run', 'r1', 'jvm')).results.values()][0]?.a11y?.[0];
     };
-    for (const name of [{ elementName: { name: 'ds.open', count: 2 } }, { elementName: null }]) expect(await read(name)).toEqual(expect.objectContaining(name));
+    for (const name of [{ elementName: { name: 'ds.open', count: 2 } }, { elementKind: 'class', element: 'class:a.B#5', elementName: null, elementPlace: null }]) expect(await read(name)).toEqual(expect.objectContaining(name));
     for (const elementName of ['ds.open', { name: 'ds.open' }, { name: 'ds.open', count: -1 }, { name: 'ds.open', count: 1.5 }, { name: 'ds.open', count: 1, x: 1 }]) expect(await read({ elementName })).toBeUndefined();
     // review 1 of #212, finding 10: the kit's numbers are Kotlin's Int, and a place is counted from 1
-    for (const whole of [{ elementName: { name: 'ds.open', count: 2147483647 } }, { elementPlace: 2147483647 }, { elementPlace: 1 }, { elementPlace: null }]) expect(await read(whole)).toEqual(expect.objectContaining(whole));
+    for (const whole of [{ elementName: { name: 'ds.open', count: 2147483647 } }, { elementPlace: 2147483647 }, { elementPlace: 1 }]) expect(await read(whole)).toEqual(expect.objectContaining(whole));
     for (const bad of [{ elementName: { name: 'ds.open', count: 4294967297 } }, { elementPlace: 4294967297 }, { elementPlace: 0 }, { elementPlace: 1.5 }, { elementPlace: '2' }]) expect(await read(bad)).toBeUndefined();
     // review 2 of #212, finding 5: where the counted name is the printed one, its count covers every place of it
     const row = (elementPlace: number, over: object = {}) => ({ element: 'row', elementName: { name: 'row', count: 2 }, elementPlace, elementWindow: 1, ...over });
     expect(await read(row(2))).toEqual(expect.objectContaining(row(2)));
     for (const bad of [row(3), row(2147483647), row(3, { elementWindow: 2 })]) expect(await read(bad)).toBeUndefined();
     // issue #214: the window and why an element has no place are fields, and the printed name is the element's own
-    // the three keys that came with it, `elementWindow`, `elementUnplaced` and `elementId`, are there together, beside the name
+    // the four keys that came with it, `elementKind`, `elementWindow`, `elementUnplaced` and `elementId`, are there together, beside the name
     // and the place; an element without a place says why or has no name of its own; a result on no element has none of it
-    const whole = { elementName: { name: 'row', count: 2 }, elementPlace: 2, elementWindow: 2, elementUnplaced: null, elementId: 7, element: 'row' };
-    const none = { element: 'none', elementName: null, elementPlace: null, elementUnplaced: null, elementId: null };
-    for (const good of [whole, { ...whole, element: 'window 2: row', elementPlace: 9 }, { ...whole, elementPlace: null, elementUnplaced: 'virtual' }, ...['tree-changed', 'tree-unread', 'windows-changed'].map((elementUnplaced) => ({ ...whole, elementPlace: null, elementUnplaced })), { ...whole, elementId: 0 }, none, { ...whole, elementName: null, elementPlace: null }]) {
+    const whole = { elementKind: 'name', elementName: { name: 'row', count: 2 }, elementPlace: 2, elementWindow: 2, elementUnplaced: null, elementId: 7, element: 'row' };
+    const none = { elementKind: 'none', element: 'none', elementName: null, elementPlace: null, elementUnplaced: null, elementId: null };
+    const classed = { elementKind: 'class', element: 'class:a.B#7', elementName: null, elementPlace: null, elementUnplaced: null, elementId: 7 };
+    for (const good of [whole, { ...whole, element: 'window 2: row', elementPlace: 9 }, { ...whole, elementPlace: null, elementUnplaced: 'virtual' }, ...['element-changed', 'tree-changed', 'tree-unread', 'windows-changed'].map((elementUnplaced) => ({ ...whole, elementPlace: null, elementUnplaced })), { ...whole, elementId: 0 }, none, classed, { ...classed, elementUnplaced: 'element-changed' }, { ...classed, elementName: { name: 'a tag', count: 1 } }, { ...none, check: 'WindowNotRead', type: 'NOT_RUN', element: 'window 3', elementWindow: 3 }]) {
       expect(await read(good)).toEqual(expect.objectContaining(good));
     }
-    const missing = ['elementWindow', 'elementUnplaced', 'elementId', 'elementPlace', 'elementName'].map((k) => ({ ...whole, [k]: undefined })); // JSON leaves them out
-    for (const bad of [...missing, { ...none, elementUnplaced: 'virtual' }, { ...none, elementPlace: 1 }, { ...none, elementName: { name: 'row', count: 1 } }, { ...whole, elementId: -1 }, { ...whole, elementId: 1.5 }, { ...whole, elementId: '7' }, { ...whole, elementPlace: 3 }, { ...whole, elementUnplaced: 'virtual' }, { ...whole, elementPlace: null, elementUnplaced: 'other' }, { ...whole, elementWindow: 0 }, { ...whole, elementWindow: 1.5 }, { ...whole, elementWindow: null }, { ...whole, elementWindow: 4294967297 }]) expect(await read(bad), JSON.stringify(bad)).toBeUndefined();
+    const missing = ['elementKind', 'elementWindow', 'elementUnplaced', 'elementId', 'elementPlace', 'elementName'].map((k) => ({ ...whole, [k]: undefined })); // JSON leaves them out
+    // review 2 of #233, finding 5: what goes with each kind
+    const shapes = [
+      { ...whole, elementKind: 'tag' }, { ...whole, elementKind: null }, { ...whole, elementKind: 1 }, { ...whole, elementKind: 'class' }, { ...whole, elementKind: 'none' },
+      { ...whole, elementName: null }, { ...whole, elementPlace: null }, { ...whole, elementName: null, elementPlace: null }, { ...whole, elementId: null },
+      { ...whole, elementName: null, elementPlace: null, elementId: null },
+      { ...classed, elementKind: 'name' }, { ...classed, elementId: 8 }, { ...classed, elementId: null }, { ...classed, element: 'row' }, { ...classed, elementPlace: 1 }, { ...classed, elementUnplaced: 'virtual' },
+      { ...none, element: 'row' }, { ...none, elementId: 7 }, { ...none, element: 'window 3', elementWindow: 3 }, { ...none, check: 'WindowNotRead', element: 'window 3' },
+    ];
+    for (const bad of [...missing, ...shapes, { ...none, elementUnplaced: 'virtual' }, { ...none, elementPlace: 1 }, { ...none, elementName: { name: 'row', count: 1 } }, { ...whole, elementId: -1 }, { ...whole, elementId: 1.5 }, { ...whole, elementId: '7' }, { ...whole, elementPlace: 3 }, { ...whole, elementUnplaced: 'virtual' }, { ...whole, elementPlace: null, elementUnplaced: 'other' }, { ...whole, elementWindow: 0 }, { ...whole, elementWindow: 1.5 }, { ...whole, elementWindow: null }, { ...whole, elementWindow: 4294967297 }]) expect(await read(bad), JSON.stringify(bad)).toBeUndefined();
     // what the unit then says, as its error
     const root = tempDir('izzy-rr-');
-    put(root, at(), JSON.stringify(result({ a11y: [{ check: 'TouchTargetSizeCheck', type: 'ERROR', id: 3, elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: false, elementFullSize: null, ...NAMELESS_ELEMENT, message: 'test input', ...row(3) }], a11yCompleted: true, a11yChecksRun: 13 })));
+    put(root, at(), JSON.stringify(result({ a11y: [{ check: 'TouchTargetSizeCheck', type: 'ERROR', id: 3, elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: false, elementFullSize: null, ...NAMED, message: 'test input', ...row(3) }], a11yCompleted: true, a11yChecksRun: 13 })));
     expect([...(await readRunFolder(root, 'run', 'r1', 'jvm')).unitProblems.values()]).toEqual([[
       expect.stringContaining('not an izzy-ds render result of version 1 (a11y.0.elementPlace: a place larger than the count of elements with that name)'),
     ]]);
@@ -257,10 +267,31 @@ describe('readRunFolder', () => {
       return [olderKit, results.size, unitProblems.size];
     };
     expect(await read([old])).toEqual([true, 0, 0]);
-    expect(await read([{ ...old, ...NAMELESS_ELEMENT }])).toEqual([false, 1, 0]);
+    expect(await read([{ ...old, ...NAMELESS_ELEMENT, element: 'class:a.B#5' }])).toEqual([false, 1, 0]);
     expect(await read([])).toEqual([false, 1, 0]);
     expect(await read([{ ...old, elementWindow: 1 }])).toEqual([false, 0, 1]);
     expect(await read([old], { run: 'r0' })).toEqual([false, 0, 1]);
+    // review 2 of #233, finding 4: a file that is not where the kit writes its unit's result, or names no unit, refuses only itself
+    expect(await read([old], { state: 'hovered' })).toEqual([false, 0, 1]);
+    expect(await read([old], { state: undefined })).toEqual([false, 0, 0]);
+    expect(await read([{ check: 'TouchTargetSizeCheck' }], { matrixKey: undefined })).toEqual([false, 0, 0]);
+  });
+
+  // review 2 of #233, finding 5. test input: two checks' results on one element
+  it('results that say different things of one element are refused, with the row named', async () => {
+    const one = { type: 'ERROR', id: 3, elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: false, elementFullSize: null, message: 'test input', check: 'TouchTargetSizeCheck', elementKind: 'name', element: 'row', elementName: { name: 'row', count: 3 }, elementPlace: 2, elementWindow: 1, elementUnplaced: null, elementId: 7 };
+    const said = async (over: object) => {
+      const root = tempDir('izzy-rr-');
+      put(root, at(), JSON.stringify(result({ a11yCompleted: true, a11yChecksRun: 13, a11y: [one, { ...one, check: 'SpeakableTextPresentCheck', ...over }] as never })));
+      const read = await readRunFolder(root, 'run', 'r1', 'jvm');
+      return [read.results.size, [...read.unitProblems.values()].flat().join('; ')];
+    };
+    for (const same of [{}, { elementId: 8, elementPlace: 3 }, { elementWindow: 2, elementPlace: 1 }]) expect(await said(same)).toEqual([1, '']);
+    for (const [key, over] of Object.entries({
+      elementKind: { elementKind: 'class', element: 'class:a.B#7', elementName: null, elementPlace: null },
+      element: { element: 'other' }, elementName: { elementName: { name: 'row', count: 4 } }, elementPlace: { elementPlace: 1 },
+    })) expect(await said(over)).toEqual([0, expect.stringContaining(`(a11y.1.${key}: another ${key} than an earlier result gives element 7 of window 1)`)]);
+    expect((await said({ elementPlace: null, elementUnplaced: 'virtual' }))[0]).toBe(0);
   });
 
   it('a file that repeats a member name is not believed, whatever its last value says (review 1, item 4)', async () => {

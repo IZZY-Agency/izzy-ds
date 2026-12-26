@@ -94,9 +94,9 @@ class ElementNames(windows: List<View>) {
 
     /**
      * [results] once every window was judged: to each name's count come the audited elements that have it and are not what the
-     * live trees have by it, and each text gets the number of audited elements that say it. In a window whose tree changed
-     * nothing tells which those are: there the larger of the two counts is taken. A window that could not be read may say a
-     * text too, and then no number is known.
+     * live trees have by it, and each text gets the number of audited elements that say it. Nothing shows whether an element that
+     * can't be told is one of those: with such, the larger of the two counts is taken. A window that could not be read may say
+     * a text too, and then no number is known.
      */
     fun settled(results: List<AtfResult>): List<AtfResult> {
         val saying = if (results.any { it.check == WINDOW_NOT_READ }) null else audited.keys.flatMap { it.allViews }.mapNotNull { e ->

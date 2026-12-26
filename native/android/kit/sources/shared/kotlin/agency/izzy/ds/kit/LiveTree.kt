@@ -10,12 +10,14 @@ import com.google.android.apps.common.testing.accessibility.framework.uielement.
 import java.util.IdentityHashMap
 
 /**
- * Why an element has no place among those of its name: [VIRTUAL], a part a view draws itself; [TREE_CHANGED] and [TREE_UNREAD],
- * its window's tree gave another answer, or none, when it was read again ([LiveTree]); [WINDOWS_CHANGED], a window opened or
- * closed while the unit was judged ([runAtfInWindows]). All but the first are so for every element of the window, or of the unit.
+ * Why nobody can tell which element it is: [VIRTUAL], a part a view draws itself, beside another element of its name;
+ * [ELEMENT_CHANGED], it described itself differently when its window's tree was read again ([LiveTree]); [TREE_CHANGED] and
+ * [TREE_UNREAD], that tree had other elements then, or could not be read; [WINDOWS_CHANGED], a window opened or closed while the
+ * unit was judged ([runAtfInWindows]). The last three are so for every element of the window, or of the unit.
  */
 object Unplaced {
     const val VIRTUAL = "virtual"
+    const val ELEMENT_CHANGED = "element-changed"
     const val TREE_CHANGED = "tree-changed"
     const val TREE_UNREAD = "tree-unread"
     const val WINDOWS_CHANGED = "windows-changed"
@@ -46,9 +48,10 @@ class LiveMatch(val named: Named?, val unknown: String? = null)
  * out, and with the builder's defaults, as the validator does: what it asks a node for beside its properties refreshes that
  * node, and only then are the children that are not important for accessibility among its own. Make one of these for each run
  * over a window and ask it from the validator's listener: that is the same call on the main thread as the run, so no frame,
- * layout or recomposition comes between the two. A view that answers differently the second time still can, or one that fails:
- * the two are compared in every field that tells one element from another ([Again.isLike]), and where they differ, or the
- * second can't be built, no element of the window is known. What ATF found on it stays.
+ * layout or recomposition comes between the two. A view that answers differently the second time still can, or one that fails.
+ * Where the two have not the same elements below the same parents ([Again.hasShapeOf]), or the second can't be built, no element of
+ * the window is known. Where they have, an element is known when it is the same in every field that tells one from another
+ * ([Again.isAlike]): a clock does not take the place of the button beside it. What ATF found stays.
  */
 class LiveTree(view: View) {
     // the validator goes up to it as well (setRunChecksFromRootView): a preview's own view is below it
@@ -63,12 +66,7 @@ class LiveTree(view: View) {
     // whether every node with a name has an identity of its own, as its composition's ids give it; else none is known by it
     private var distinct = true
 
-    /** How many times all of a window was gone through, live or as ATF has it: as often for one element as for thousands. */
-    internal var passes = 0
-        private set
-
     init {
-        passes += 1
         // in the tree's order: a composition's nodes, then the views it holds
         for (v in viewsOf(root)) {
             resourceNameOf(v)?.let { byView[v] = next(it) }
@@ -88,10 +86,9 @@ class LiveTree(view: View) {
         val audited: Map<String, Int> // how many of ATF's elements have each resource name
 
         init {
-            passes += 1
             again = try { Again(root) } catch (_: Throwable) { null } // a view's own code runs there, and can fail
             val elements = window.allViews
-            unknown = if (again == null) Unplaced.TREE_UNREAD else if (distinct && again.isLike(elements)) null else Unplaced.TREE_CHANGED
+            unknown = if (again == null) Unplaced.TREE_UNREAD else if (distinct && again.hasShapeOf(elements)) null else Unplaced.TREE_CHANGED
             audited = elements.mapNotNull(::resourceOf).groupingBy { it }.eachCount()
         }
     }
@@ -104,6 +101,7 @@ class LiveTree(view: View) {
     fun match(e: ViewHierarchyElement): LiveMatch {
         val window = judged(e)
         if (window.unknown != null || window.again == null) return LiveMatch(null, window.unknown)
+        if (!window.again.isAlike(e)) return LiveMatch(null, Unplaced.ELEMENT_CHANGED)
         val id = e.condensedUniqueId
         return LiveMatch(window.again.views[id]?.let(byView::get) ?: window.again.nodes[id]?.let(byNode::get))
     }
@@ -113,7 +111,8 @@ class LiveTree(view: View) {
      * name it is, in the order of the live tree: all of them, whether ATF has them or not, so that the number izzy-ds prints
      * beside a shared name stays with its element when another one stops failing or leaves the screen. An element that is none
      * of the live tree's has a place only when it is the only one with the name. `null` without a resource name: such an
-     * element is printed by its class and ATF's own number, which is its own. In a tree that can't be told no element has a place.
+     * element is printed by its class and ATF's own number, which is its own. An element that can't be told ([LiveMatch.unknown]) has no
+     * place, with a resource name or without.
      */
     fun placeOf(e: ViewHierarchyElement): ElementPlace? {
         val match = match(e)
@@ -136,24 +135,33 @@ class LiveTree(view: View) {
         val nodes = create.invoke(null) as Map<Long, AccessibilityNodeInfo>
         val views = create.invoke(null) as Map<Long, View>
         private val elements: List<ViewHierarchyElement>
+        private val byId: Map<Int, ViewHierarchyElement>
 
         init {
             val builder = AccessibilityHierarchyAndroid.newBuilder(root)
             builder.javaClass.getMethod("setNodeInfoOriginMap", biMap).invoke(builder, nodes)
             builder.javaClass.getMethod("setViewOriginMap", biMap).invoke(builder, views)
             elements = builder.build().activeWindow.allViews.toList()
+            byId = elements.associateBy { it.id }
         }
 
+        /** Whether [judged] are as many elements, each below the same parent: a number is then of one place in both trees. */
+        fun hasShapeOf(judged: Collection<ViewHierarchyElement>): Boolean =
+            judged.size == elements.size && judged.zip(elements).all { (a, b) -> a.id == b.id && parentOf(a) == parentOf(b) }
+
         /**
-         * Whether [judged] are the same elements in the same places of the tree, by all that tells one from another: a number
-         * of one is then the other's. Two that are equal in all of it nobody can tell apart, ATF itself included.
+         * Whether [judged], of a tree of the same shape, is the element here at its place, by all that tells one from another. Two
+         * that are equal in all of it nobody can tell apart, ATF itself included.
          */
-        fun isLike(judged: Collection<ViewHierarchyElement>): Boolean =
-            judged.size == elements.size && judged.zip(elements).all { (a, b) -> shape(a) == shape(b) }
+        fun isAlike(judged: ViewHierarchyElement): Boolean = byId[judged.id]?.let { fields(it) == fields(judged) } ?: false
+
+        private fun parentOf(e: ViewHierarchyElement): Int? {
+            val parent: ViewHierarchyElement? = e.parentView
+            return parent?.id
+        }
 
         // Typed explicitly, as in [toAtfResult]: the getters carry an annotation that is not on an app's classpath.
-        private fun shape(e: ViewHierarchyElement): List<Any?> {
-            val parent: ViewHierarchyElement? = e.parentView
+        private fun fields(e: ViewHierarchyElement): List<Any?> {
             val className: CharSequence? = e.className
             val role: CharSequence? = e.accessibilityClassName
             val resource: String? = e.resourceName
@@ -163,7 +171,7 @@ class LiveTree(view: View) {
             val state: CharSequence? = e.stateDescription
             val hint: CharSequence? = e.hintText
             val b = e.boundsInScreen
-            return listOf(e.id, parent?.id, resource, b.left, b.top, b.right, b.bottom, e.isEnabled, e.isClickable, e.isLongClickable) +
+            return listOf(resource, b.left, b.top, b.right, b.bottom, e.isEnabled, e.isClickable, e.isLongClickable) +
                 listOf(className, role, tag, text, description, state, hint).map { it?.toString() }
         }
     }

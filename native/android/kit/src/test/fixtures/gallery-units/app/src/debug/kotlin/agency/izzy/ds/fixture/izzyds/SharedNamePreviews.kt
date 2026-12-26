@@ -4,6 +4,7 @@ package agency.izzy.ds.fixture.izzyds
 
 import agency.izzy.ds.kit.DsState
 import android.content.Context
+import android.graphics.Rect
 import android.view.View
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityNodeProvider
@@ -88,16 +89,18 @@ private fun FixtureNumbering() = WithoutWidening {
     }
 }
 
-/** A view that describes a part of itself by [describe], which is told how often it was asked before. */
-private class SelfDescribed(context: Context, private val describe: AccessibilityNodeInfo.(asked: Int) -> Unit) : View(context) {
+/** A view that describes a part of itself by [describe], which is told how often it was asked before; with [more], one part more at each asking. */
+private class SelfDescribed(context: Context, private val more: Boolean, private val describe: AccessibilityNodeInfo.(asked: Int) -> Unit) : View(context) {
     private var asked = 0
+    private var parts = 0
     override fun getAccessibilityNodeProvider(): AccessibilityNodeProvider = object : AccessibilityNodeProvider() {
         override fun createAccessibilityNodeInfo(virtualViewId: Int): AccessibilityNodeInfo {
             val host = this@SelfDescribed
             if (virtualViewId == HOST_VIEW_ID) {
                 return AccessibilityNodeInfo(host).also {
                     host.onInitializeAccessibilityNodeInfo(it)
-                    it.addChild(host, 1)
+                    parts = if (more) parts + 1 else 1
+                    for (part in 1..parts) it.addChild(host, part)
                 }
             }
             return AccessibilityNodeInfo(host, virtualViewId).also {
@@ -113,24 +116,29 @@ private class SelfDescribed(context: Context, private val describe: Accessibilit
 
 /** A row that is too small, beside a view that describes itself by [describe]. */
 @Composable
-private fun RowBeside(describe: AccessibilityNodeInfo.(asked: Int) -> Unit) = WithoutWidening {
+private fun RowBeside(more: Boolean = false, describe: AccessibilityNodeInfo.(asked: Int) -> Unit) = WithoutWidening {
     Row(named) {
         SmallTarget("a row", Modifier.padding(5.dp).testTag("row"))
-        AndroidView({ SelfDescribed(it, describe) }, Modifier.padding(5.dp).size(30.dp))
+        AndroidView({ SelfDescribed(it, more, describe) }, Modifier.padding(5.dp).size(30.dp))
     }
 }
 
-/** A tree that is another one when it is read again: nothing in it can be placed. */
+/** A tree that has other elements when it is read again: nothing in it can be placed. */
 @Preview(name = "izzy.light.ltr.default.en", locale = "en")
 @DsState("fixture-shared-names", "restless")
 @Composable
-private fun FixtureRestless() = RowBeside { asked -> className = "test.Part$asked" }
+private fun FixtureRestless() = RowBeside(more = true) {}
 
-/** One whose parts keep their class and place, and say something else each time. */
+/** One with a part, too small to touch, that says something else each time, as a clock does: that part alone can't be told. */
 @Preview(name = "izzy.light.ltr.default.en", locale = "en")
 @DsState("fixture-shared-names", "restless-words")
 @Composable
-private fun FixtureRestlessWords() = RowBeside { asked -> contentDescription = "part $asked" }
+private fun FixtureRestlessWords() = RowBeside { asked ->
+    contentDescription = "part $asked"
+    isEnabled = true
+    isClickable = true
+    setBoundsInScreen(Rect(0, 0, 40, 40))
+}
 
 /** A view that fails when the kit reads the tree again, after the framework has read and judged it. */
 @Preview(name = "izzy.light.ltr.default.en", locale = "en")

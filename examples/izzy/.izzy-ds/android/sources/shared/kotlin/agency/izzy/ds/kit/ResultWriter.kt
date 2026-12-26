@@ -41,7 +41,7 @@ fun resultJson(result: RenderUnitResult): String = jsonValue(
                 },
             )
         },
-        "a11y" to result.a11y?.map { a -> linkedMapOf("check" to a.check, "type" to a.type, "id" to a.id, "element" to a.element, "elementOrAncestorNotEnabled" to a.elementOrAncestorNotEnabled, "elementAgainstScrollableEdge" to a.elementAgainstScrollableEdge, "elementFullSize" to a.elementFullSize?.let { linkedMapOf("width" to it.width, "height" to it.height, "cut" to it.cut) }, "message" to a.message, "elementName" to a.elementName?.let { linkedMapOf("name" to it.name, "count" to it.count) }, "elementPlace" to a.elementPlace, "elementText" to a.elementText, "elementTextCount" to a.elementTextCount, "elementTextDigest" to a.elementTextDigest, "elementWindow" to a.elementWindow, "elementUnplaced" to a.elementUnplaced, "elementId" to a.elementId) },
+        "a11y" to result.a11y?.map { a -> linkedMapOf("check" to a.check, "type" to a.type, "id" to a.id, "element" to a.element, "elementOrAncestorNotEnabled" to a.elementOrAncestorNotEnabled, "elementAgainstScrollableEdge" to a.elementAgainstScrollableEdge, "elementFullSize" to a.elementFullSize?.let { linkedMapOf("width" to it.width, "height" to it.height, "cut" to it.cut) }, "message" to a.message, "elementName" to a.elementName?.let { linkedMapOf("name" to it.name, "count" to it.count) }, "elementPlace" to a.elementPlace, "elementText" to a.elementText, "elementTextCount" to a.elementTextCount, "elementTextDigest" to a.elementTextDigest, "elementKind" to a.elementKind, "elementWindow" to a.elementWindow, "elementUnplaced" to a.elementUnplaced, "elementId" to a.elementId) },
         "a11yCompleted" to result.a11yCompleted,
         "a11yChecksRun" to result.a11yChecksRun,
         "textContrast" to result.textContrast?.let { c ->
@@ -77,7 +77,7 @@ fun resultFrom(json: Map<*, *>): RenderUnitResult {
         },
         a11y = (json["a11y"] as List<*>?)?.map { e ->
             val a = e as Map<*, *>
-            AtfResult(str(a, "check"), str(a, "type"), (a["id"] as Long).toInt(), str(a, "element"), a["elementOrAncestorNotEnabled"] as Boolean, a["elementAgainstScrollableEdge"] as Boolean, (a["elementFullSize"] as Map<*, *>?)?.let { FullSize((it["width"] as Long).toInt(), (it["height"] as Long).toInt(), it["cut"] as Boolean) }, str(a, "message"), (a["elementName"] as Map<*, *>?)?.let { ElementName(str(it, "name"), (it["count"] as Long).toInt()) }, (a["elementPlace"] as Long?)?.toInt(), strOrNull(a, "elementText"), (a["elementTextCount"] as Long?)?.toInt(), strOrNull(a, "elementTextDigest"), (a["elementWindow"] as Long).toInt(), strOrNull(a, "elementUnplaced"), (a["elementId"] as Long?)?.toInt())
+            AtfResult(str(a, "check"), str(a, "type"), (a["id"] as Long).toInt(), str(a, "element"), a["elementOrAncestorNotEnabled"] as Boolean, a["elementAgainstScrollableEdge"] as Boolean, (a["elementFullSize"] as Map<*, *>?)?.let { FullSize((it["width"] as Long).toInt(), (it["height"] as Long).toInt(), it["cut"] as Boolean) }, str(a, "message"), (a["elementName"] as Map<*, *>?)?.let { ElementName(str(it, "name"), (it["count"] as Long).toInt()) }, (a["elementPlace"] as Long?)?.toInt(), strOrNull(a, "elementText"), (a["elementTextCount"] as Long?)?.toInt(), strOrNull(a, "elementTextDigest"), (a["elementWindow"] as Long).toInt(), strOrNull(a, "elementUnplaced"), (a["elementId"] as Long?)?.toInt(), str(a, "elementKind"))
         },
         a11yCompleted = json["a11yCompleted"] as Boolean?,
         a11yChecksRun = (json["a11yChecksRun"] as Long?)?.toInt(),

@@ -3,12 +3,13 @@
 // Android tooling and exactly one emulator (ANDROID_SERIAL names it), so it runs only with IZZY_DS_ANDROID_EMULATOR=1.
 // The same run has device-tests/WindowTouchesTest.kt: which windows take the touches of the screen under them (#215),
 // and device-tests/ElementOrderDeviceTest.kt: which live node each element is, and their order (#214).
-import { globSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, globSync, readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { contrastOnInactive, notRunAtScrollableEdge, notRunDoesNotApply, notRunNotAvailable } from '../../../src/adapters/android/atf-not-run.js';
 import { collectEmulatorResults, type EmulatorRead } from '../../../src/adapters/android/emulator.js';
 import { ReadBudget, type RenderUnitResult } from '../../../src/adapters/android/render-results.js';
+import { deviceClasses } from '../../helpers/device-report.js';
 import { runWithin } from '../../helpers/run-within.js';
 import { stopOnDevice } from '../../helpers/stop-on-device.js';
 
@@ -30,9 +31,12 @@ describe.runIf(process.env['IZZY_DS_ANDROID_EMULATOR'] === '1')('the kit emulato
   const run = 'emulator-contract';
   let read: EmulatorRead;
   let results: RenderUnitResult[] = [];
-  const started = Date.now();
+  // Gradle's own output folder of its reports: emptied before the run, so what is in it after is of this run, whatever a clock says
+  const reports = path.join(EXAMPLE, 'android/app/build/outputs/androidTest-results/connected');
 
   beforeAll(async () => {
+    rmSync(reports, { recursive: true, force: true });
+    expect(existsSync(reports)).toBe(false);
     const p = '-Pandroid.testInstrumentationRunnerArguments.';
     // By package, the kit's and this repository's below it: AGP 9.4.1 hands the runner an argument only up to its first comma,
     // so of a list of classes the first alone would run, and nothing would say so
@@ -46,16 +50,16 @@ describe.runIf(process.env['IZZY_DS_ANDROID_EMULATOR'] === '1')('the kit emulato
 
   // A class that was not asked for fails no Gradle run: the device tests' own report has to say that each ran (review 1 of #233, finding 13)
   it("ran this repository's own device tests, none of them skipped", () => {
-    const reports = globSync('android/app/build/outputs/androidTest-results/connected/**/TEST-*.xml', { cwd: EXAMPLE }).map((f) => path.join(EXAMPLE, f)).filter((f) => statSync(f).mtimeMs >= started);
-    expect(reports).toHaveLength(1);
-    const cases = [...readFileSync(reports[0]!, 'utf8').matchAll(/<testcase\b([^>]*?)(\/>|>([\s\S]*?)<\/testcase>)/g)].map((m) => ({ of: /\bclassname="([^"]*)"/.exec(m[1]!)?.[1], ran: !/<(?:skipped|failure|error)\b/.test(m[3] ?? '') }));
+    const files = globSync('**/TEST-*.xml', { cwd: reports });
+    expect(files).toHaveLength(1);
+    const classes = deviceClasses(readFileSync(path.join(reports, files[0]!), 'utf8'));
     // in the job's log on a green run too: which classes ran, and how many of their tests
-    const ran = [...new Set(cases.map((c) => c.of))].map((of) => `${of}: ${cases.filter((c) => c.of === of && c.ran).length} of ${cases.filter((c) => c.of === of).length} passed`);
+    const ran = classes.map((c) => `${c.name}: ${c.passed} of ${c.tests} passed`);
     console.log(`izzy-ds device report\n${ran.join('\n')}`);
-    for (const name of ['ElementOrderDeviceTest', 'WindowTouchesTest']) {
-      const own = cases.filter((c) => c.of === `agency.izzy.ds.kit.repo.${name}`);
-      expect(own.length, `${name}, where the report has ${ran.join('; ')}`).toBeGreaterThan(0);
-      expect(own.every((c) => c.ran), name).toBe(true);
+    for (const name of ['IzzyDsGalleryA11yTest', 'repo.ElementOrderDeviceTest', 'repo.WindowTouchesTest']) {
+      const own = classes.find((c) => c.name === `agency.izzy.ds.kit.${name}`);
+      expect(own, `${name}, where the report has ${ran.join('; ')}`).toBeDefined();
+      expect(own!.passed, name).toBe(own!.tests);
     }
   });
 
@@ -110,7 +114,7 @@ describe.runIf(process.env['IZZY_DS_ANDROID_EMULATOR'] === '1')('the kit emulato
       expect(cards, x.matrixKey).toEqual([...new Set(cards)].sort((a, b) => a! - b!));
     }
     // for CI's log: the numbers of the elements without a name, which are the framework's own, on this engine
-    const nameless = [...new Set(all.filter(({ a }) => a.element.startsWith('class:')).map(({ unit, a }) => `${unit.split('@')[0]} ${a.element}`))].sort();
+    const nameless = [...new Set(all.filter(({ a }) => a.elementKind === 'class').map(({ unit, a }) => `${unit.split('@')[0]} ${a.element}`))].sort();
     process.stdout.write(`elements printed by class: ${JSON.stringify(nameless)}\n`);
   });
 

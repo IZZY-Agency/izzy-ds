@@ -25,7 +25,7 @@ import { tempDir } from '../../helpers/temp.js';
 import { testRegistry } from '../../support/fixtures.js';
 import { makeRepo } from '../../support/repo.js';
 import { stubAdapter } from '../../support/stub-adapter.js';
-import { NAMELESS_ELEMENT, atfTsv } from './atf-fixtures.js';
+import { NAMELESS_ELEMENT, asTheKit, atfTsv } from './atf-fixtures.js';
 import { androidConfig, fixtureSet } from './fixtures.js';
 
 // test input: two specs
@@ -96,7 +96,7 @@ function writeRun(root: string, dir: string, run: string, engine: 'jvm' | 'emula
       a11y: [], a11yCompleted: true, a11yChecksRun: 12, textContrast: engine === 'jvm' ? MEASURED : null, pseudoApplied: PSEUDO.has(u.key.split('.')[4]!) ? true : null, error: null,
       ...u.over,
     };
-    writeJson(path.join(dir, resultFile(u.component, u.state, u.key)), result);
+    writeJson(path.join(dir, resultFile(u.component, u.state, u.key)), { ...result, a11y: result.a11y === null ? null : asTheKit(result.a11y) });
   }
 }
 
@@ -585,7 +585,7 @@ describe('runAndroidRendered', () => {
           {
             rule: 'android/a11y.TextContrastCheck', scope: 'android', stage: 'rendered',
             message: expect.stringContaining('TextContrastCheck WARNING at ds.button: test input: low contrast'),
-            render: { component: 'Button', state: 'disabled', config: cfg(MATRIX, PR_KEY).config, element: 'ds.button', check: 'a11y', exceptable: { refused: expect.stringContaining('it has no test tag') } },
+            render: { component: 'Button', state: 'disabled', config: cfg(MATRIX, PR_KEY).config, element: 'ds.button', check: 'a11y', exceptable: { name: 'ds.button' } },
           },
         ]);
       }
@@ -1932,8 +1932,8 @@ describe('a rendered finding a spec excepts (#173)', () => {
   const UNIT = id('Button', 'default', PR_KEY, 'a11y');
   const SHOT = id('Button', 'default', PR_KEY, 'screenshot');
   // test input: one too small target, as ATF reports it
-  const SMALL: AtfResult = { check: 'TouchTargetSizeCheck', type: 'ERROR', id: 3, element: 'ds.button', elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: false, elementFullSize: null, ...NAMELESS_ELEMENT, message: 'test input: 30dp x 30dp', elementName: { name: 'open-link', count: 1 }, elementPlace: 1, elementWindow: 1, elementUnplaced: null };
-  const UNDONE: AtfResult = { ...SMALL, elementPlace: null, check: 'TextContrastCheck', type: 'NOT_RUN', id: 9, element: 'class:android.view.View#5', message: 'test input: no capture' };
+  const SMALL: AtfResult = { check: 'TouchTargetSizeCheck', type: 'ERROR', id: 3, element: 'ds.button', elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: false, elementFullSize: null, ...NAMELESS_ELEMENT, message: 'test input: 30dp x 30dp', elementName: { name: 'open-link', count: 1 }, elementKind: 'name', elementPlace: 1, elementWindow: 1, elementUnplaced: null };
+  const UNDONE: AtfResult = { ...SMALL, elementPlace: null, check: 'TextContrastCheck', type: 'NOT_RUN', id: 9, element: 'class:android.view.View#5', elementKind: 'class', message: 'test input: no capture' };
   const UNREAD: AtfResult = { ...UNDONE, check: 'WindowNotRead', id: 0, element: 'window 2', elementPlace: null, elementWindow: 2 };
   const units = fullUnits('pr');
   const isIt = (u: Unit) => u.state === 'default' && u.key === PR_KEY;
@@ -1945,14 +1945,14 @@ describe('a rendered finding a spec excepts (#173)', () => {
     'rendered-exceptions: # test input', '  - platform: android', `    rule: ${rule}`, '    states: [default, disabled]', '    configurations: all', `    elements: ${elements}`,
     "    reason: 'IZZY (2026-12-24): test input'", '    evidence: [https://example.com/test-input]',
   ];
-  async function check(s: Scenario, exception: string[] = entry('android/a11y.TouchTargetSizeCheck', 'all'), how: { env?: NodeJS.ProcessEnv; deps?: Partial<Parameters<typeof runAndroidRendered>[1]>; opts?: Parameters<typeof ctx>[1]; baseline?: Baseline } = {}) {
+  async function check(s: Scenario, exception: string[] = entry('android/a11y.TouchTargetSizeCheck', 'all'), how: { env?: NodeJS.ProcessEnv; deps?: Partial<Parameters<typeof runAndroidRendered>[1]>; opts?: Parameters<typeof ctx>[1]; baseline?: Baseline; policy?: object } = {}) {
     const project_ = project();
     const rendered = await runAndroidRendered(ctx(project_, how.opts), { run: fakeRunner(project_, s).run, env: how.env ?? CI, runId: 'r1', ...how.deps });
     const button = readFileSync('test/fixtures/specs/components/button.md', 'utf8').replace(/^states: .*$/m, 'states: [default, disabled]');
     const root = await makeRepo({
       '.izzy-ds/config.json': JSON.stringify({
         version: 1, role: 'both', prefix: 'izzy', sourceLocale: 'en', locales: ['en'], a11yLevel: 'AA', core: { level: 'observe' },
-        platforms: { android: { level: 'strict', source: ['app/**/*.kt'] } }, outputs: ['android'],
+        platforms: { android: { level: 'strict', source: ['app/**/*.kt'], ...how.policy } }, outputs: ['android'],
       }),
       'tokens-dist/registry.json': JSON.stringify(testRegistry(['color.action.primary', 'space.inline.md'])),
       'specs/components/button.md': button.replace(/^fixtures: /m, [...exception, 'fixtures: '].join('\n')),
@@ -1975,7 +1975,7 @@ describe('a rendered finding a spec excepts (#173)', () => {
   });
 
   it("a failing unit's warnings are advice whose words hold beside its failure", async () => {
-    const { text } = await check(scene({ a11y: [SMALL, { ...SMALL, type: 'WARNING', element: 'class:android.view.View#6' }] }), entry('android/a11y.TouchTargetSizeCheck', '[nothing]'), { opts: { options: { a11yFailOn: 'error' } } });
+    const { text } = await check(scene({ a11y: [SMALL, { ...SMALL, type: 'WARNING', element: 'class:android.view.View#6', elementKind: 'class' }] }), entry('android/a11y.TouchTargetSizeCheck', '[nothing]'), { opts: { options: { a11yFailOn: 'error' } } });
     expect(text).toMatch(/^FAIL +android\/a11y\.TouchTargetSizeCheck/m);
     const advice = text.split('\n').filter((l) => l.startsWith('ADVICE') && l.includes(UNIT));
     expect(advice).toEqual([expect.stringContaining('1 accessibility warning below the threshold (1 TouchTargetSizeCheck): platforms.android.options.a11yFailOn "error" makes no finding of a warning, "warning" does')]);
@@ -2025,11 +2025,11 @@ describe('a rendered finding a spec excepts (#173)', () => {
 
   const RULE = 'android/a11y.TouchTargetSizeCheck';
   // test input: three too small targets with one label. One has a name of its own, one shares its name, one has none
-  const TWIN: AtfResult = { ...SMALL, element: 'class:android.view.View#6', elementName: { name: 'row', count: 3 }, elementPlace: null };
-  const NAMELESS: AtfResult = { ...SMALL, element: 'class:android.view.View#7', elementName: null, elementPlace: null };
+  const TWIN: AtfResult = { ...SMALL, element: 'class:android.view.View#6', elementKind: 'class', elementName: { name: 'row', count: 3 }, elementPlace: null };
+  const NAMELESS: AtfResult = { ...SMALL, element: 'class:android.view.View#7', elementKind: 'class', elementName: null, elementPlace: null };
 
   it('covers the one element it names and nothing else; each other finding says why no exception can name it', async () => {
-    const { report, unit, text } = await check(scene({ a11y: [{ ...SMALL, element: 'class:android.view.View#5', elementPlace: null }, TWIN, NAMELESS] }), entry(RULE, '[open-link]'));
+    const { report, unit, text } = await check(scene({ a11y: [{ ...SMALL, element: 'class:android.view.View#5', elementKind: 'class', elementPlace: null }, TWIN, NAMELESS] }), entry(RULE, '[open-link]'));
     expect(report.suppressions.map((f) => f.render)).toEqual([expect.objectContaining({ element: 'class:android.view.View#5', exceptable: { name: 'open-link' } })]);
     expect(unit(UNIT)).toMatchObject({ outcome: 'fail' });
     expect(unit(UNIT).findings.map((f) => f.render?.element)).toEqual(['class:android.view.View#6', 'class:android.view.View#7']);
@@ -2112,32 +2112,65 @@ describe('a rendered finding a spec excepts (#173)', () => {
   });
 
   // cases 1 and 3: the kit matches the framework's element with a live one, or says that none is it. test input
-  it.each<{ why: string; over: Partial<AtfResult>; unplaced: RegExp; refused: RegExp; advice?: RegExp }>([
-    { why: 'a part a view draws, beside another of its name', over: { elementUnplaced: 'virtual' }, unplaced: /part that a view draws itself, and another element of its window has the name row too/, refused: /2 elements of the screen have the name row/ },
-    { why: 'a tree that gave another answer the second time', over: { elementUnplaced: 'tree-changed', elementName: { name: 'row', count: 1 } }, unplaced: /gave another answer when it was read again, so nothing shows/, refused: /gave another answer/, advice: /^no element of window 1 could be told .*gave another answer when it was read again\. Run the check again; if it says the same, a view of that window describes itself differently/ },
-    { why: 'a tree that could not be read twice', over: { elementUnplaced: 'tree-unread', elementName: { name: 'row', count: 1 }, elementWindow: 2 }, unplaced: /could not be read a second time, so nothing shows/, refused: /could not be read a second time/, advice: /^no element of window 2 could be told .*could not be read a second time\. Run the check again/ },
-    { why: 'a window that opened meanwhile', over: { elementUnplaced: 'windows-changed', elementName: { name: 'row', count: 1 } }, unplaced: /window opened or closed while the screen was judged, so nothing shows/, refused: /window opened or closed/, advice: /^no element of this unit could be told .*a window opened or closed/ },
-  ])('an element nobody can place keeps a finding of its own, held by no baseline entry and no exception: $why', async ({ over, unplaced, refused, advice }) => {
-    const a: AtfResult = { ...ROW(1), elementPlace: null, elementId: 7, ...over };
-    const two = [a, { ...a, elementId: 9, message: 'test input: the other' }];
-    const { before, report, unit, text } = await check(scene({ a11y: two }), entry(RULE, '[row]'));
-    const at = a.elementWindow === 1 ? '' : 'window 2: ';
+  const REASONS: { why: NonNullable<AtfResult['elementUnplaced']>; unplaced: RegExp; advice?: RegExp }[] = [
+    { why: 'virtual', unplaced: /part that a view draws itself, and another element of its window has the name row too.*give each one a name of its own/ },
+    { why: 'element-changed', unplaced: /described itself differently when it was read again .*let it stand still in this preview/ },
+    { why: 'tree-changed', unplaced: /^its place is not known; this unit's own line says why, for window 2$/, advice: /^no element of window 2 could be told from another: its accessibility tree had other elements, .* when it was read again\. Run the check again; if it says the same, / },
+    { why: 'tree-unread', unplaced: /^its place is not known; this unit's own line says why, for window 2$/, advice: /^no element of window 2 could be told from another: its accessibility tree could not be read a second time\. Run the check again; / },
+    { why: 'windows-changed', unplaced: /^its place is not known; this unit's own line says why$/, advice: /^no element of this unit could be told from another: a window opened or closed while the screen was judged\. Run the check again; / },
+  ];
+  // two elements named row in window 2, neither placed; the raw name is one element's alone (a test tag), so that nothing but the place refuses it
+  const lostRow = (elementUnplaced: AtfResult['elementUnplaced'], elementId = 7): AtfResult =>
+    ({ ...ROW(1), elementName: { name: 'my-tag', count: 1 }, elementWindow: 2, elementPlace: null, elementUnplaced, elementId });
+
+  it.each(REASONS)('an element nobody can place keeps a finding of its own, held by no baseline entry and no exception that names it: $why', async ({ why, unplaced, advice }) => {
+    const two = [lostRow(why), { ...lostRow(why, 9), message: 'test input: the other' }];
+    const { before, report, unit, text } = await check(scene({ a11y: two }), entry(RULE, '[row, my-tag]'));
     const found = before.get(UNIT)!.findings;
-    expect(found.map((f) => f.render)).toEqual([7, 9].map((n) => expect.objectContaining({ element: `${at}row (place not known, element ${n})`, unplaced: expect.stringMatching(unplaced), exceptable: { refused: expect.stringMatching(refused) } })));
+    expect(found.map((f) => f.render)).toEqual([7, 9].map((n) => expect.objectContaining({ element: `window 2: row (place not known, element ${n})`, unplaced: expect.stringMatching(unplaced), exceptable: { refused: 'its place is not known' } })));
     expect(unit(UNIT)).toMatchObject({ outcome: 'fail', findings: [{}, {}] });
     expect(report.suppressions).toEqual([]);
     expect(text.match(/^FAIL .*no baseline entry can hold this finding: /gm)).toHaveLength(2);
-    // said once for the window, whatever number of its elements fail
+    // the reason of a whole window is printed once, whatever number of its elements fail; the reason of one element once for each
     if (advice === undefined) expect(before.get(UNIT)!.advice).toBeUndefined();
     else expect(before.get(UNIT)!.advice).toMatch(advice);
+    const sentence = advice === undefined ? (why === 'virtual' ? /a view draws itself/g : /described itself differently/g) : /could be told from another/g;
+    expect(text.match(sentence)).toHaveLength(advice === undefined ? 2 : 1);
     // an entry or an exception written with the printed form holds nothing
     for (const f of found) expect(() => withAccepted({ version: 1, entries: [] }, [{ ...f, ...fingerprintAll([f]).get(f)!, baselined: false }], 'test: input', '2026-12-25')).toThrow(BaselineError);
     expect((await check(scene({ a11y: two }), entry(RULE, JSON.stringify(found.map((f) => f.render!.element))))).report.suppressions).toEqual([]);
+    // one for all elements names none, so it needs no place: as the core has it for every platform (rendered-exceptions.ts, covers)
+    expect((await check(scene({ a11y: two }), entry(RULE, 'all'))).report.suppressions).toHaveLength(2);
   }, 30_000);
+
+  // review 2 of #233, finding 1. test input: a View and a part another view draws, of one resource name, the part with a test tag of
+  // its own; and an element whose tag is its class label, letter for letter
+  it('what a label is comes from its kind alone: a part with a tag beside a resource name has its suffix, and a tag like the class label has its quotes', async () => {
+    const own = { ...SMALL, element: 'android:id/button1', elementName: { name: 'android:id/button1', count: 2 }, elementPlace: 1, elementId: 6 };
+    const part: AtfResult = { ...own, elementName: { name: 'part', count: 1 }, elementPlace: null, elementUnplaced: 'virtual', elementId: 7 };
+    const label = 'class:android.view.View#8';
+    const twin: AtfResult = { ...NAMELESS, element: label, elementName: { name: label, count: 1 }, elementId: 8 };
+    const { unit } = await check(scene({ a11y: [own, part, twin, { ...TAGGED(label), elementId: 9 }] }), entry(RULE, '[nothing]'));
+    expect(unit(UNIT).findings.map((f) => f.render?.element)).toEqual(['android:id/button1', 'android:id/button1 (place not known, element 7)', label, `"${label}"`]);
+  });
+
+  // review 2 of #233, finding 7. test input: each way a unit ends without a pass or a fail, with a window no element of which is known
+  it.each<{ how: string; over: Partial<RenderUnitResult> }>([
+    { how: 'the capture failed', over: { error: 'test input: no capture' } },
+    { how: 'a window was not read', over: { a11yCompleted: false } },
+    { how: 'no check ran', over: { a11yChecksRun: 0 } },
+    { how: 'a check was not done', over: { a11y: [lostRow('tree-changed'), UNDONE] } },
+    { how: 'all was suppressed', over: { a11y: [{ ...lostRow('tree-changed'), type: 'SUPPRESSED' }] } },
+  ])('the reason of a window is said once, however the unit ends: $how', async ({ over }) => {
+    const { before, text } = await check(scene({ a11y: [lostRow('tree-changed'), lostRow('tree-changed', 9)], ...over }), entry(RULE, '[nothing]'));
+    expect(['error', 'not-run']).toContain(before.get(UNIT)!.outcome);
+    expect(text.split('\n').filter((l) => l.includes(UNIT) && l.includes('no element of window 2 could be told from another'))).toHaveLength(1);
+    expect(text.match(/no element of window 2 could be told from another/g)).toHaveLength(1);
+  });
 
   // review 1 of #233, findings 2 and 11. test input: a baseline with an entry for the second row, and one somebody wrote by
   // hand with the printed form and the id of the finding on the element without a place
-  it.each(['virtual', 'tree-changed', 'tree-unread', 'windows-changed'] as const)('an element without a place (%s): no entry of its printed form holds its finding, and --update-baseline keeps the entries of its rule in its configuration alone', async (elementUnplaced) => {
+  it.each(['virtual', 'element-changed', 'tree-changed', 'tree-unread', 'windows-changed'] as const)('an element without a place (%s): no entry of its printed form holds its finding, and --update-baseline keeps the entries of its rule in its configuration alone', async (elementUnplaced) => {
     const rule = entry(RULE, '[nothing]');
     const lost: AtfResult = { ...ROW(1), elementPlace: null, elementUnplaced, elementId: 7 };
     const other: AtfResult = { ...ROW(1), check: 'SpeakableTextPresentCheck' };
@@ -2171,13 +2204,13 @@ describe('a rendered finding a spec excepts (#173)', () => {
     expect(report.evaluation.exitCode).toBe(1);
   });
 
-  // where nothing of the window is known, an element without a name has the framework's number already, and a tag written
-  // like it is still another element. test input
+  // where nothing of the window is known, an element without a name is told so too, and a tag written like it is still another
+  // element. test input
   it('an element without a name and a tag written like its class stay two, placed or not', async () => {
-    for (const over of [{}, { elementPlace: null, elementUnplaced: 'tree-changed' as const, elementId: 8 }]) {
-      expect(await printed([{ ...NAMELESS, ...over, elementPlace: null, elementId: 7 }, TAGGED(NAMELESS.element, over)]))
-        .toEqual(['class:android.view.View#7', `"class:android.view.View#7"${'elementId' in over ? ' (place not known, element 8)' : ''}`]);
-    }
+    const lost = { elementPlace: null, elementUnplaced: 'tree-changed' as const };
+    expect(await printed([NAMELESS, TAGGED(NAMELESS.element)])).toEqual(['class:android.view.View#7', '"class:android.view.View#7"']);
+    expect(await printed([{ ...NAMELESS, ...lost, elementId: 7 }, TAGGED(NAMELESS.element, { ...lost, elementId: 8 })]))
+      .toEqual(['class:android.view.View#7 (place not known, element 7)', '"class:android.view.View#7" (place not known, element 8)']);
   });
 
   // review 1 of #233, finding 14. test input
@@ -2238,10 +2271,10 @@ describe('a rendered finding a spec excepts (#173)', () => {
   });
 
   // review 1 of #233, findings 4 and 5: an older kit's counts let an exception for a hidden view cover a part another view
-  // draws, and its names collided. test input: results without the three keys, in one unit or in the other engine's run
+  // draws, and its names collided. test input: results without the four keys, in one unit or in the other engine's run
   it('results of an older kit are not judged at all: the run says once to update the kit', async () => {
     const older = (over: Partial<AtfResult> = {}) => {
-      const { elementWindow: _w, elementUnplaced: _u, elementId: _i, ...old } = { ...SMALL, ...over };
+      const { elementKind: _k, elementWindow: _w, elementUnplaced: _u, elementId: _i, ...old } = { ...SMALL, ...over };
       return old as AtfResult; // test input: not one of this kit's
     };
     const twins = [older({ element: 'window 2: row', elementPlace: 1 }), older({ element: 'window 2: row', elementPlace: 2 })];
@@ -2250,13 +2283,31 @@ describe('a rendered finding a spec excepts (#173)', () => {
     for (const s of [scene({ a11y: twins }), scene({ a11y: [drawn, SMALL] }), inJvm]) {
       const { before, report, text } = await check(s, entry(RULE, '[android:id/button3]'));
       expect([...before.values()]).toEqual([expect.objectContaining({
-        outcome: 'not-run', findings: [], detail: expect.stringMatching(/^the installed kit does not say which element .*: the kit in this project is older than this izzy-ds; run .* update, then check again$/),
+        unit: JVM_UNIT, outcome: 'error', findings: [], detail: expect.stringMatching(/^the installed kit does not say which element .*: the kit in this project is older than this izzy-ds; run .* update, then check again$/),
       })]);
       expect(report.suppressions).toEqual([]);
       expect(report.findings.filter((f) => f.rule === RULE)).toEqual([]);
-      expect(report.evaluation.exitCode).not.toBe(0);
       expect(text.match(/older than this izzy-ds/g)).toHaveLength(1);
     }
+    // review 2 of #233, finding 3: no policy excuses it, nor a gap for its unit
+    const gap = { unit: JVM_UNIT, reason: 'test input: known' };
+    for (const policy of [{ level: 'strict' }, { level: 'observe' }, { level: 'baseline', gaps: [gap] }]) {
+      const { report, text } = await check(scene({ a11y: twins }), entry(RULE, '[nothing]'), { policy });
+      expect([policy.level, report.evaluation.exitCode]).toEqual([policy.level, 2]);
+      expect(text).toMatch(/^ERROR .*older than this izzy-ds; run .* update/m);
+    }
+  }, 30_000);
+
+  // review 2 of #233, finding 3. test input: an entry of the core's whose finding is gone, in a run where core's check completed
+  it('with results of an older kit --update-baseline removes nothing, in no scope', async () => {
+    const { elementKind: _k, elementWindow: _w, elementUnplaced: _u, elementId: _i, ...old } = SMALL;
+    const gone = { rule: 'core/test-input', scope: 'core' as const, stage: 'source' as const, file: 'a.css', symbol: 'a', snippet: 'a', message: 'test input' };
+    const baseline = withAccepted({ version: 1, entries: [] }, [{ ...gone, ...fingerprintAll([gone]).get(gone)!, baselined: false }], 'test: input', '2026-12-25');
+    const prune = async (a11y: AtfResult[]) => {
+      const { report, root } = await check(scene({ a11y }), entry(RULE, '[nothing]'), { baseline });
+      return (await updateBaseline(root, { ...report, complete: ['core:source'] })).length;
+    };
+    expect([await prune([]), await prune([old as AtfResult])]).toEqual([1, 0]);
   });
 
   it('does not follow a name to another element: a shared name, or one printed by place, covers nothing', async () => {

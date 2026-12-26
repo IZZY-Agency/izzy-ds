@@ -797,8 +797,9 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
       if (typeof r === 'string') {
         // what ATF found before the unit failed (its capture did) is still reported, beside the error
         const late = written(emu, 'emulator');
-        const kept = check === 'a11y' && typeof late !== 'string' && asAsked(late) ? atfFindings(late, e, options.a11yFailOn, measuredOf(late.a11y ?? [])) : [];
-        return { ...err(r), findings: kept };
+        if (check !== 'a11y' || typeof late === 'string' || !asAsked(late)) return { ...err(r), findings: [] };
+        const unknown = unknownAdvice(late.a11y ?? []);
+        return { ...err(unknown === null ? r : `${r}; ${unknown}`), findings: atfFindings(late, e, options.a11yFailOn, measuredOf(late.a11y ?? [])) };
       }
       if (check === 'screenshot') {
         if (r.screenshot === null) return err('the emulator run wrote no screenshot');
@@ -814,7 +815,9 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
       if (r.a11y === null) return { ...err(gapInAtf!), findings };
       // the notes are in the detail whatever the outcome: what a rule set aside is in no other list
       const notes = judgeNotes(r.a11y);
-      const withNotes = (detail: string) => [detail, ...notes].join('; ');
+      // a unit that passes or fails says in its advice of which window no element could be told; any other says it here
+      const unknown = unknownAdvice(r.a11y);
+      const withNotes = (detail: string) => [detail, ...notes, ...(unknown === null ? [] : [unknown])].join('; ');
       if (gapInAtf !== null) return { ...err(withNotes(gapInAtf)), findings };
       // a NOT_RUN that only says "does not apply here" is dropped, and one of what Compose text never gives ATF, or set
       // aside at a scrollable edge, is named once by its note (atf-not-run.ts); any other, an id the table does not know
@@ -830,9 +833,10 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
       return { ...pass(), ...noted, ...warningAdvice(r.a11y, options.a11yFailOn, measured, otherTextEstimates(drawnText, r.a11y)) };
     };
 
-    // Nothing an older kit says of an element can be relied on (olderResult), so none of it is judged: one answer for the run
+    // Nothing an older kit says of an element can be relied on (olderResult), so none of it is judged. It is an error of the run
+    // and not a unit that was not verified: no policy or gap may excuse it, and a run with it shows no baseline entry fixed
     if (jvm.olderKit || emu.olderKit) {
-      return [{ ...base(JVM_UNIT), outcome: 'not-run', findings: [], detail: `the installed kit does not say which element of the screen each result is on: the kit in this project is older than this izzy-ds; run ${cli} update, then check again` }];
+      return [errorUnit(JVM_UNIT, `the installed kit does not say which element of the screen each result is on: the kit in this project is older than this izzy-ds; run ${cli} update, then check again`)];
     }
     const out: CheckUnitResult[] = [];
     for (const e of expected.values()) for (const check of CHECKS) out.push(await answer(e, check));

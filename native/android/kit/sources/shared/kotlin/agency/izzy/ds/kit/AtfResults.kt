@@ -14,6 +14,7 @@ import java.util.Locale
  * `isAgainstScrollableEdge` of the element (a scrollable container's edge may cut it), [elementFullSize] the element's
  * uncut size when exactly one Compose node matches it ([ComposeNodes.fullSize]), [message] ATF's English message, and
  * [elementName] the name of the element's own and how many elements have it ([ElementNames]), `null` when it has none, and
+ * [elementKind] what [element] is, one of [ElementKind],
  * [elementWindow] the unit's window it is in, from 1, [elementPlace] which of the elements of that window with its resource
  * name it is and [elementUnplaced] why that is not known ([ElementPlace]; both `null` for one printed by its class, whose
  * number is its own, in a tree that can be told). [elementId] is ATF's number of the element within its window, `null` where
@@ -46,7 +47,19 @@ data class AtfResult(
     val elementWindow: Int = 1,
     val elementUnplaced: String? = null,
     val elementId: Int? = null,
+    val elementKind: String = ElementKind.NONE,
 )
+
+/**
+ * What a result's [AtfResult.element] is: [NAME], the element's resource name, which an app gave; [CLASS], the class and number
+ * izzy-ds writes for an element without one, with a test tag or not; [NONE], no element. izzy-ds asks this and never the
+ * text, as a name can look like the other two.
+ */
+object ElementKind {
+    const val NAME = "name"
+    const val CLASS = "class"
+    const val NONE = "none"
+}
 
 /**
  * The element's resource name when it has one, else `class:<className>#<index>`. [index] is ATF's id of the element
@@ -98,6 +111,7 @@ fun AccessibilityViewCheckResult.toAtfResult(nodes: ComposeNodes?, names: Elemen
         elementPlace = place?.place,
         elementUnplaced = place?.unplaced,
         elementId = e?.id,
+        elementKind = if (e == null) ElementKind.NONE else if (resourceOf(e) != null) ElementKind.NAME else ElementKind.CLASS,
         elementText = text?.toString()?.takeIf { it.isNotBlank() }?.let(::cutText),
         elementTextDigest = text?.toString()?.let(::digestOfCut),
     )

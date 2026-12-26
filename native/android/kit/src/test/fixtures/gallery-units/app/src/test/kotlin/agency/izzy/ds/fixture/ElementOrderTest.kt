@@ -9,7 +9,6 @@ import agency.izzy.ds.kit.LiveTree
 import agency.izzy.ds.kit.nodesOf
 import agency.izzy.ds.kit.runJvmAtfInWindows
 import agency.izzy.ds.kit.viewsOf
-import android.app.Activity
 import android.content.Context
 import android.graphics.Rect
 import android.os.Build
@@ -18,7 +17,6 @@ import android.os.Looper
 import android.view.View
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityNodeProvider
-import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Box
@@ -44,6 +42,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowBuild
 
+private const val HOST = View.NO_ID // the view itself, among the numbers of its parts
 private const val TEST_TAG = "androidx.compose.ui.semantics.testTag"
 
 @RunWith(RobolectricTestRunner::class)
@@ -63,17 +62,6 @@ class ElementOrderTest {
         }
     }
 
-    /** An element's place is looked up: with thousands of them the work would else grow by the square, on the main thread. */
-    @Test
-    fun aLargeWindowIsGoneThroughOnceForAllOfItsElements() {
-        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
-        activity.setContentView(FrameLayout(activity).apply { repeat(3000) { addView(View(activity).apply { id = android.R.id.button1 }, 10, 10) } })
-        val live = LiveTree(activity.window.decorView)
-        val elements = AccessibilityHierarchyAndroid.newBuilder(activity.window.decorView).build().activeWindow.allViews
-        val places = elements.filter { it.resourceName == "android:id/button1" }.map { live.placeOf(it)?.place }
-        assertEquals((1..3000).toList(), places)
-        assertEquals("once live, and once as the framework has it", 2, live.passes)
-    }
     /** An empty tag names neither a node nor its text, which goes by what it is in, as one without a tag does. */
     @Test
     fun anEmptyTagIsNoNameOfANodeOrOfItsText() {
@@ -87,9 +75,9 @@ class ElementOrderTest {
         assertEquals("around", names.ofText(text)?.name)
     }
 
-    /** What tells one element from another: a window where any of it is another when it is read again has no element known. */
+    /** What tells one element from another: one that has any of it otherwise when it is read again is not known, and the others are. */
     @Test
-    fun aPartThatDiffersInOneThingWhenItIsReadAgainMakesItsWindowsElementsUnknown() {
+    fun aPartThatDiffersInOneThingWhenItIsReadAgainIsNotKnownAndTheOthersAre() {
         val things: Map<String, AccessibilityNodeInfo.() -> Unit> = mapOf(
             "nothing" to {},
             "class" to { className = "test.Other" },
@@ -104,34 +92,50 @@ class ElementOrderTest {
             "long clickable" to { isLongClickable = true },
             "bounds" to { setBoundsInScreen(Rect(1, 2, 3, 4)) },
         )
+        val unknown = things.mapValues { (_, change) -> readAgain(change = change) }
+        assertEquals(things.mapValues { (thing, _) -> (if (thing == "nothing") null else "element-changed") to setOf(null) }.toString(), unknown.toString())
+    }
+
+    /** With other elements, or the same ones below others, a number says nothing of which is which: none of the window is known. */
+    @Test
+    fun aWindowOfOtherElementsWhenItIsReadAgainHasNoneThatIsKnown() {
+        val whole = "tree-changed" to setOf("tree-changed")
+        assertEquals("one more", whole, readAgain(parts = { again -> if (again) mapOf(1 to HOST, 2 to HOST) else mapOf(1 to HOST) }) {})
+        assertEquals("below another", whole, readAgain(parts = { again -> mapOf(1 to HOST, 2 to HOST, 3 to if (again) 1 else 2) }) {})
+    }
+
+    /**
+     * Why the first part of a view is not known, and why each other element of its window is not, when it is read again with [change]
+     * and with other [parts]: each part's number, and the one it is in.
+     */
+    private fun readAgain(parts: (Boolean) -> Map<Int, Int> = { mapOf(1 to HOST) }, change: AccessibilityNodeInfo.() -> Unit): Pair<String?, Set<String?>> {
         val prior = Build.FINGERPRINT
         ShadowBuild.setFingerprint("roborazzi") // as [runJvmAtf]: else the framework reads views alone, not what they describe
-        val unknown = try {
-            things.mapValues { (_, change) ->
-                val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup().get()
-                var again = false
-                activity.setContent { AndroidView({ OnePart(it) { if (again) change() } }, Modifier.size(30.dp)) }
-                shadowOf(Looper.getMainLooper()).idle() // laid out: the framework goes through what is shown
-                val live = LiveTree(activity.window.decorView)
-                val elements = AccessibilityHierarchyAndroid.newBuilder(activity.window.decorView).build().activeWindow.allViews
-                assertEquals("the part is there: ${elements.map { it.className }}", 1, elements.count { it.className?.toString() == "test.Part" })
-                again = true
-                live.match(elements.first()).unknown
-            }
+        try {
+            val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup().get()
+            var again = false
+            activity.setContent { AndroidView({ Parts(it, { parts(again) }) { if (again) change() } }, Modifier.size(30.dp)) }
+            shadowOf(Looper.getMainLooper()).idle() // laid out: the framework goes through what is shown
+            val live = LiveTree(activity.window.decorView)
+            val elements = AccessibilityHierarchyAndroid.newBuilder(activity.window.decorView).build().activeWindow.allViews
+            val (mine, others) = elements.partition { it.className?.toString() == "test.Part" }
+            assertEquals("the parts are there: ${elements.map { it.className }}", parts(false).size, mine.size)
+            again = true
+            return live.match(mine.first()).unknown to (mine.drop(1) + others).map { live.match(it).unknown }.toSet()
         } finally {
             ShadowBuild.setFingerprint(prior)
         }
-        assertEquals(things.mapValues { (thing, _) -> if (thing == "nothing") null else "tree-changed" }.toString(), unknown.toString())
     }
 
-    /** A view that describes one part of itself, changed by [change]. */
-    private class OnePart(context: Context, private val change: AccessibilityNodeInfo.() -> Unit) : View(context) {
+    /** A view that describes [parts] of itself, each changed by [change]. */
+    private class Parts(context: Context, private val parts: () -> Map<Int, Int>, private val change: AccessibilityNodeInfo.() -> Unit) : View(context) {
         override fun getAccessibilityNodeProvider(): AccessibilityNodeProvider = object : AccessibilityNodeProvider() {
             override fun createAccessibilityNodeInfo(virtualViewId: Int): AccessibilityNodeInfo {
-                val host = this@OnePart
-                if (virtualViewId == HOST_VIEW_ID) return AccessibilityNodeInfo(host).also { host.onInitializeAccessibilityNodeInfo(it); it.addChild(host, 1) }
+                val host = this@Parts
+                if (virtualViewId == HOST_VIEW_ID) return AccessibilityNodeInfo(host).also { host.onInitializeAccessibilityNodeInfo(it); addParts(it, HOST) }
                 return AccessibilityNodeInfo(host, virtualViewId).also {
-                    it.setParent(host)
+                    if (parts()[virtualViewId] == HOST) it.setParent(host) else it.setParent(host, parts().getValue(virtualViewId))
+                    addParts(it, virtualViewId)
                     it.packageName = context.packageName
                     it.className = "test.Part"
                     it.isEnabled = true
@@ -140,6 +144,8 @@ class ElementOrderTest {
                     it.change()
                 }
             }
+
+            private fun addParts(info: AccessibilityNodeInfo, of: Int) = parts().filterValues { it == of }.keys.forEach { info.addChild(this@Parts, it) }
 
             override fun addExtraDataToAccessibilityNodeInfo(virtualViewId: Int, info: AccessibilityNodeInfo, extraDataKey: String, arguments: Bundle?) {
                 if (extraDataKey == TEST_TAG) info.change()

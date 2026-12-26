@@ -76,8 +76,9 @@ describe('what an exception calls an Android element', () => {
     ['a name of white space', { elementName: { name: ' \t', count: 1 } }, 'its test tag is only white space; give it one that no other element of the screen has'],
     ['a shared name', { elementName: { name: 'services.card', count: 12 } }, '12 elements of the screen have the name services.card; give each one a Modifier.testTag of its own'],
     ['a name only ATF saw', { elementName: { name: 'x', count: 0 } }, "its name was not in the screen's own tree when it was judged"],
-    ['a result of the whole screen', { element: 'none', elementName: null }, 'the check speaks of no one element'],
-    ['the same in another window', { element: 'window 2: none', elementName: null }, 'the check speaks of no one element'],
+    ['a result of the whole screen', { element: 'none', elementKind: 'none', elementName: null }, 'the check speaks of no one element'],
+    ['the same in another window', { element: 'none', elementKind: 'none', elementWindow: 2, elementName: null }, 'the check speaks of no one element'],
+    ...(['virtual', 'element-changed', 'tree-changed', 'tree-unread', 'windows-changed'] as const).map((elementUnplaced): [string, Partial<AtfResult>, string] => [`a name of its own, on an element without a place (${elementUnplaced})`, { elementUnplaced, elementName: { name: 'x', count: 1 } }, 'its place is not known']),
     ['a name longer than any name is', { elementName: { name: 'x'.repeat(201), count: 1 } }, 'its test tag is longer than 200 characters; give it a shorter one'],
     ['such a name that others have too', { elementName: { name: 'x'.repeat(201), count: 2 } }, 'its test tag is longer than 200 characters; give it a shorter one'],
   ])('%s: refused, and says what to do', (_what, over, refused) => {
