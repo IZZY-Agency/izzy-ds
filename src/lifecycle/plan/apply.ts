@@ -2348,12 +2348,47 @@ async function evidenceOf(root: string, record: PendingRecord, journal: Journal 
 // be another folder's, and say nothing of the file the apply changed.
 const placeFirst = async (root: string, record: PendingRecord, p: string): Promise<boolean> => linkedPlace(record, p) !== undefined || (await symlinkOnPath(root, p).catch(() => true));
 
+// Issue #246: what a file says that isn't there, below a link that is where it was, in a folder that wasn't there when the apply
+// began. The apply writes a file only once every folder it made for it is marked placed, so all the levels it made are asked:
+// - one is recorded and not marked placed: the apply never reached the write, and nothing is said (null). One with no record was
+//   never made, and says the same, unless a rollback was under way before this run: that one may have removed it and forgotten
+//   it (forgetFolders), so it says nothing here;
+// - else one is gone, or is another folder: the file may have gone with it, so the path is kept, with that reason;
+// - else the file is simply absent, as it was before the apply ('as it was').
+async function absentBelow(root: string, record: PendingRecord, p: string, at: string, resumed: boolean): Promise<{ why: string } | null | 'as it was'> {
+  const realRoot = await resolveInside(root, '.');
+  const levels = p.split('/').slice(0, -1);
+  const placed: { rel: string; place: string }[] = [];
+  for (let i = 1; i <= levels.length; i++) {
+    const rel = levels.slice(0, i).join('/');
+    if (!madeByPlan(record, rel)) continue;
+    const was = recordOfFolder(record, rel);
+    if (was === undefined ? !resumed : was.placed === false) return null;
+    if (was !== undefined) placed.push({ rel, place: levelIn(parentOf(at), levels.length - i) });
+  }
+  for (const { rel, place } of placed) {
+    const now = await lstat(path.join(realRoot, ...place.split('/')), { bigint: true }).then(idOf, () => null);
+    if (now === null) return { why: `its folder ${place} is gone` };
+    if (recordedMatch(record, rel, now) !== 'same') return { why: notTheOne(record, rel) };
+  }
+  return 'as it was';
+}
+// The record of the folder `rel`, below a link: its own, or that of another spelling (`foldsTo`) with the same place, which a disk
+// that opens both as one gives a link spelled two ways (`.claude`, `.Claude`). A folder below the link that is spelled two ways
+// has two places, and no step writes through the other's (targetRefusal).
+function recordOfFolder(record: PendingRecord, rel: string): SegmentId | undefined {
+  const segments = record.segments ?? {};
+  if (Object.hasOwn(segments, rel)) return segments[rel];
+  const places = folderPlaces(record);
+  return Object.entries(segments).find(([other]) => foldsTo(other, rel) && places.get(other) === places.get(rel))?.[1];
+}
+
 // Issue #224: whether `p` still leads to the folder it was in when the transaction began, without a look at `p` itself:
 // `at` is where its file then is read, written and deleted, so a link moved after this check redirects nothing;
 // `why` says what is another folder now, and the path is kept unread; null: nothing at `p` is the apply's. Either it is in a
-// folder the plan needed that the apply has no record of placing, and foldersLeft lists that folder; or no file is there, and a
-// folder the apply made for it was never marked placed (issue #246), so the apply never wrote it. A file absent with a folder that is gone, or another one, may have gone with it: the path is kept.
-async function placeCheck(root: string, record: PendingRecord, p: string): Promise<{ at: string } | { why: string } | null> {
+// folder the plan needed that the apply has no record of placing, and foldersLeft lists that folder; or no file is there and the
+// apply never wrote it (absentBelow, issue #246). `resumed`: the record was marked rolling back before this run began.
+async function placeCheck(root: string, record: PendingRecord, p: string, resumed: boolean): Promise<{ at: string } | { why: string } | null> {
   const recorded = record.real !== undefined && Object.hasOwn(record.real, p) ? record.real[p] : undefined;
   const linked = linkedPlace(record, p);
   const link = await symlinkOnPath(root, p);
@@ -2378,6 +2413,11 @@ async function placeCheck(root: string, record: PendingRecord, p: string): Promi
     if (place.dev !== recorded.dev || place.ino !== recorded.ino) return { why: `its folder ${recorded.dir} isn't the one that was there when the apply began` };
   }
 
+  if (linked !== undefined && recorded !== undefined && recorded.dev === null && !(await pathExists(path.join(await resolveInside(root, '.'), ...at.split('/'))))) {
+    const absent = await absentBelow(root, record, p, at, resumed);
+    if (absent !== 'as it was') return absent;
+  }
+
   // the folders above a path whose folder wasn't there: each still the one recorded, by its identity whatever its spelling
   // (round 4, row 3; round 6, row 2). Below a link, only those the apply made have a record; they are looked at in the place
   const segments = recorded !== undefined && recorded.dev === null ? p.split('/').slice(0, -1) : [];
@@ -2391,12 +2431,7 @@ async function placeCheck(root: string, record: PendingRecord, p: string): Promi
     if (st === null) break; // nothing is below it
     const match = recordedMatch(record, rel, idOf(st));
     if (match === 'other') return { why: notTheOne(record, rel) };
-    if (match === 'unplaced' || match === 'unproven') {
-      // the apply writes a file only once each folder it made for it is marked placed: `p` was never written, and wasn't there
-      // before the apply either, as its folder wasn't
-      if (!(await pathExists(path.join(await resolveInside(root, '.'), ...at.split('/'))))) return null;
-      return { why: notPlaced(rel) };
-    }
+    if (match === 'unplaced' || match === 'unproven') return { why: notPlaced(rel) };
     if (match === 'unrecorded' && made) return null;
   }
 
@@ -2445,7 +2480,7 @@ const manifestStill = (root: string, digest: string | null, why: string) => asyn
 // - Codex A2-4: in the process that applied, given `wrote` (every path a write of this process began on, while no command
 //   ran whose results went unrecorded), a path outside it holding no state the apply left is the team's, saved while the
 //   apply ran: nothing is written over it; it is left, and `izzy-ds apply --rollback` keeps it as a conflict.
-async function restore(root: string, record: PendingRecord, copies: ReadonlyMap<string, Copy>, manifest: Copy | undefined, afterStop: boolean, wrote: ReadonlySet<string> | undefined, ev: Evidence, notWritten: string): Promise<Restored> {
+async function restore(root: string, record: PendingRecord, copies: ReadonlyMap<string, Copy>, manifest: Copy | undefined, afterStop: boolean, wrote: ReadonlySet<string> | undefined, ev: Evidence, notWritten: string, resumed: boolean): Promise<Restored> {
   const restored: string[] = [];
   const left: string[] = [];
   const kept: Kept[] = [];
@@ -2504,7 +2539,7 @@ async function restore(root: string, record: PendingRecord, copies: ReadonlyMap<
     let at = p;
     // whether `p`'s folder is the recorded one (`at`: its file there); if not, the path is kept (after a stop) or left
     const inPlace = async (): Promise<boolean> => {
-      const place = await placeCheck(root, record, p).catch((e: unknown) => ({ why: messageOf(e) }));
+      const place = await placeCheck(root, record, p, resumed).catch((e: unknown) => ({ why: messageOf(e) }));
       if (place !== null && 'at' in place) at = place.at;
       if (place === null || 'at' in place) return place !== null;
       const note = await linkNote(root, p).catch(() => '');
@@ -2582,7 +2617,8 @@ async function rollBack(root: string, record: PendingRecord, was: JournalOnDisk,
   let edit: PendingEdit = { disk: was, changed: moved };
   // issue #234: this user's record first, whatever the journal says: a checkout can bring back a journal that names the apply
   // without the mark, or none, and no apply may then resume, or start, over a rollback under way (round 12, row 3)
-  if (record.rollingBack !== true) record = await markRecord(root, record, env, { rollingBack: true });
+  const resumed = record.rollingBack === true;
+  if (!resumed) record = await markRecord(root, record, env, { rollingBack: true });
   if (!moved && !marked(was.journal)) {
     try {
       edit = await endPending(root, record, was, (p) => ({ ...p, rollingBack: true }), afterStop);
@@ -2594,7 +2630,7 @@ async function rollBack(root: string, record: PendingRecord, was: JournalOnDisk,
   const { journal } = edit.disk;
   // issue #234: a changed journal says a checkout or a merge happened, and it can have brought any other file too. From then on
   // that this process wrote a path says nothing of what it holds now: only its bytes do, as after a stop
-  const outcome = await restore(root, record, copies, manifest, afterStop, edit.changed ? new Set() : wrote, await evidenceOf(root, record, journal, env), edit.changed ? REPLACED_SINCE : NEVER_WROTE);
+  const outcome = await restore(root, record, copies, manifest, afterStop, edit.changed ? new Set() : wrote, await evidenceOf(root, record, journal, env), edit.changed ? REPLACED_SINCE : NEVER_WROTE, resumed);
   const swept = await removeDebris(root, record, true);
   for (const { path: rel, why, at } of await foldersLeft(root, record, outcome.kept)) {
     if (afterStop) outcome.kept.push({ path: rel, why, copy: null, ...(at === undefined ? {} : { at }) });

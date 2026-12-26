@@ -96,6 +96,7 @@ const editRecord = (edit: (r: { segments: Record<string, object> }) => void) => 
 };
 const makingFolder: When = (op, args) => op === 'mkdir' && path.basename(args[0]!).startsWith('.izzy-tmp-');
 const placingFolder: When = (op, args) => op === 'rename' && path.basename(args[0]!).startsWith('.izzy-tmp-') && path.basename(args[1]!) === 'skills';
+const placingInner: When = (op, args) => op === 'rename' && path.basename(args[0]!).startsWith('.izzy-tmp-') && path.basename(args[1]!) === 'izzy-ds';
 const tempFolder = (p: Plan, rel: string) => `${A}/${path.posix.join(path.posix.dirname(rel), tempNameFor(p.digest, 'dir', `.claude/${rel}`))}`;
 /** Every entry a rollback that finished lists, whole and in its order; the one of SKILL.md, whose words are issue #224's, by its path. */
 const entries = (said: unknown): string[] => {
@@ -647,6 +648,54 @@ describe('a file the apply created that is not there, the link where it was (iss
     const { said, kept } = await rollsBackByTheRule(f, p, paths, () => rollbackPending(f.root, f.env), [...MADE, `${A}/other`]);
     return { kept, folders: messageOf(said).split(/\. (?=\.claude\/)/).filter((l) => /^\.claude\/(other|skills)(\/izzy-ds)?: /.test(l)).map((l) => l.replace(/\.$/, '')) };
   };
+
+  it.each([
+    ['nothing in their place', () => {}, `its folder ${MADE[1]} is gone`],
+    ["the team's own in their place", () => mkdirSync(at(MADE[1]!), { recursive: true }), "its folder .claude/skills/izzy-ds isn't the one the apply created"],
+  ])("an apply whose command moves the file's folder away and fails: its own rollback removes the empty folder above it, and --rollback still lists the file, %s", async (_, then, why) => {
+    const p = await planned(f, draft('update', [CREATE, INSTALL], { packageManager: 'npm' }));
+    const { runner } = fakeRunner(() => (renameSync(at(MADE[1]!), at('tools/away')), 1));
+    const said = messageOf(await caught(applyPlan(f.root, applyOpts(f, p, { runner }))));
+    expect(said).toContain(`couldn't restore ${SKILL}: its folder ${MADE[1]} is gone`);
+    expect(tree(A)).toEqual({});
+    then();
+    const later = await rolledBack(p);
+    expect(later.kept).toEqual([SKILL]);
+    expect(messageOf(later.said)).toContain(`${SKILL}: ${why}`);
+    expect(readFileSync(at('tools/away/SKILL.md'), 'utf8')).toBe(NEW);
+  });
+
+  const makingInner: When = (op, args) => op === 'mkdir' && path.basename(args[0]!).startsWith('.izzy-tmp-') && path.basename(path.dirname(args[0]!)) === 'skills';
+  it.each([
+    ['the folder inside it was put in its place', placingInner],
+    ['the folder inside it was made', makingInner],
+  ])('never written, stopped before %s, and the first folder deleted since: nothing is said', async (_, when) => {
+    const p = await planned(f, draft('update', [CREATE]));
+    await stopped(p, when, false);
+    expect(Object.keys(tree(A))[0]).toBe(MADE[0]);
+    rmSync(at(MADE[0]!), { recursive: true });
+    expect((await rolledBack(p)).said).toEqual([]);
+  });
+
+  // two paths of the plan, stopped right after the write of `last`; then their folder is moved away
+  const spelled = async (paths: readonly string[], last: string) => {
+    const p = await planned(f, draft('update', paths.map((rel) => ({ ...CREATE, path: rel }) as ApplyStep)));
+    await stopped(p, (op, args) => op === 'rename' && path.basename(args[1]!) === last, true);
+    renameSync(at(`${A}/skills`), at('tools/away'));
+    return messageOf(await caught(rollbackPending(f.root, f.env)));
+  };
+  it('written into a folder made for a path that spells the link another way, and gone since: listed too', async (ctx) => {
+    ctx.skip(!existsSync(at('.CLAUDE')), 'this disk tells the two spellings apart');
+    const said = await spelled(['.claude/skills/a.md', '.Claude/skills/b.md'], 'b.md');
+    expect(readdirSync(at('tools/away')).sort()).toEqual(['a.md', 'b.md']);
+    for (const rel of ['.claude/skills/a.md', '.Claude/skills/b.md']) expect(said).toContain(`${rel}: its folder ${A}/skills is gone`);
+  });
+
+  it('never written, and only a folder with another spelling was made, for another file: nothing is said', async () => {
+    const said = await spelled(['.claude/skills/a.md', '.claude/Skills/b.md'], 'a.md');
+    expect(said).toContain(`.claude/skills/a.md: its folder ${A}/skills is gone`);
+    expect(said).not.toContain('b.md');
+  });
 
   it('deleted by the apply\'s own rollback, which could not finish: the later --rollback says nothing of it', async () => {
     const { p, run } = await unfinished();
