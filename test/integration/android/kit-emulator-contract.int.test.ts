@@ -128,6 +128,14 @@ describe.runIf(process.env['IZZY_DS_ANDROID_EMULATOR'] === '1')('the kit emulato
   expect(places.filter((p) => !(Number.isInteger(p) && p >= 1 && p <= cards))).toEqual([]);
   });
 
+  // Issue #235: a tag is the printed name, whether or not `testTagsAsResourceId` makes it the resource name: the gallery's screen has that
+  // on, the JVM's previews have not (kit-results-contract.int.test.ts asks the same of those)
+  it('prints every element that has a name by that name', () => {
+    const named = results.flatMap((x) => (x.a11y ?? []).filter((a) => a.elementName !== null).map((a) => ({ unit: `${x.component}/${x.state}@${x.matrixKey}`, a })));
+    expect(named.filter(({ a }) => a.elementKind !== 'name' || a.element !== a.elementName!.name).map(({ unit, a }) => `${unit}: ${a.element} is ${a.elementName!.name}`)).toEqual([]);
+    expect(new Set(named.map(({ a }) => a.element).filter((n) => n.startsWith('services.')))).toEqual(new Set(['services.list', 'services.card']));
+  });
+
   // Issue #214: which live node an element is, by the identity of its accessibility node. A tagged element that is no live
   // node counts beside the nodes with its tag, and its place is then not known (LiveTree.kt)
   it('places every element among those of its name, in the order of the tree, and tells the one window it is in', () => {

@@ -208,17 +208,17 @@ describe('readRunFolder', () => {
 
   it("an element's name and how many have it: read as the kit gives it, refused when malformed (#173)", async () => {
     // test input: a named element with a place, unless `name` says otherwise
-    const NAMED = { ...NAMELESS_ELEMENT, elementKind: 'name' as const, elementName: { name: 'other', count: 1 }, elementPlace: 1 };
+    const NAMED = { ...NAMELESS_ELEMENT, elementKind: 'name' as const, element: 'ds.open', elementName: { name: 'ds.open', count: 1 }, elementPlace: 1 };
     const read = async (name: object) => {
       const root = tempDir('izzy-rr-');
-      const a11y = [{ check: 'TouchTargetSizeCheck', type: 'ERROR' as const, id: 3, element: 'ds.button', elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: false, elementFullSize: null, ...NAMED, message: 'test input', ...name }];
+      const a11y = [{ check: 'TouchTargetSizeCheck', type: 'ERROR' as const, id: 3, elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: false, elementFullSize: null, ...NAMED, message: 'test input', ...name }];
       put(root, at(), JSON.stringify(result({ a11y, a11yCompleted: true, a11yChecksRun: 13 })));
       return [...(await readRunFolder(root, 'run', 'r1', 'jvm')).results.values()][0]?.a11y?.[0];
     };
     for (const name of [{ elementName: { name: 'ds.open', count: 2 } }, { elementKind: 'class', element: 'class:a.B#5', elementName: null, elementPlace: null }]) expect(await read(name)).toEqual(expect.objectContaining(name));
     for (const elementName of ['ds.open', { name: 'ds.open' }, { name: 'ds.open', count: -1 }, { name: 'ds.open', count: 1.5 }, { name: 'ds.open', count: 1, x: 1 }]) expect(await read({ elementName })).toBeUndefined();
     // review 1 of #212, finding 10: the kit's numbers are Kotlin's Int, and a place is counted from 1
-    for (const whole of [{ elementName: { name: 'ds.open', count: 2147483647 } }, { elementPlace: 2147483647 }, { elementPlace: 1 }]) expect(await read(whole)).toEqual(expect.objectContaining(whole));
+    for (const whole of [{ elementName: { name: 'ds.open', count: 2147483647 } }, { elementName: { name: 'ds.open', count: 2147483647 }, elementPlace: 2147483647 }, { elementPlace: 1 }]) expect(await read(whole)).toEqual(expect.objectContaining(whole));
     for (const bad of [{ elementName: { name: 'ds.open', count: 4294967297 } }, { elementPlace: 4294967297 }, { elementPlace: 0 }, { elementPlace: 1.5 }, { elementPlace: '2' }]) expect(await read(bad)).toBeUndefined();
     // review 2 of #212, finding 5: where the counted name is the printed one, its count covers every place of it
     const row = (elementPlace: number, over: object = {}) => ({ element: 'row', elementName: { name: 'row', count: 2 }, elementPlace, elementWindow: 1, ...over });
@@ -230,7 +230,7 @@ describe('readRunFolder', () => {
     const whole = { elementKind: 'name', elementName: { name: 'row', count: 2 }, elementPlace: 2, elementWindow: 2, elementUnplaced: null, elementId: 7, element: 'row' };
     const none = { elementKind: 'none', element: 'none', elementName: null, elementPlace: null, elementUnplaced: null, elementId: null };
     const classed = { elementKind: 'class', element: 'class:a.B#7', elementName: null, elementPlace: null, elementUnplaced: null, elementId: 7 };
-    for (const good of [whole, { ...whole, element: 'window 2: row', elementPlace: 9 }, { ...whole, elementPlace: null, elementUnplaced: 'virtual' }, ...['element-changed', 'tree-changed', 'tree-unread', 'windows-changed'].map((elementUnplaced) => ({ ...whole, elementPlace: null, elementUnplaced })), { ...whole, elementId: 0 }, none, classed, { ...classed, elementUnplaced: 'element-changed' }, { ...classed, elementName: { name: 'a tag', count: 1 } }, { ...none, check: 'WindowNotRead', type: 'NOT_RUN', element: 'window 3', elementWindow: 3 }]) {
+    for (const good of [whole, { ...whole, element: 'window 2: row', elementName: { name: 'window 2: row', count: 9 }, elementPlace: 9 }, { ...whole, elementPlace: null, elementUnplaced: 'virtual' }, ...['element-changed', 'tree-changed', 'tree-unread', 'windows-changed'].map((elementUnplaced) => ({ ...whole, elementPlace: null, elementUnplaced })), { ...whole, elementId: 0 }, none, classed, { ...classed, elementUnplaced: 'element-changed' }, { ...none, check: 'WindowNotRead', type: 'NOT_RUN', element: 'window 3', elementWindow: 3 }]) {
       expect(await read(good)).toEqual(expect.objectContaining(good));
     }
     const missing = ['elementKind', 'elementWindow', 'elementUnplaced', 'elementId', 'elementPlace', 'elementName'].map((k) => ({ ...whole, [k]: undefined })); // JSON leaves them out
@@ -240,6 +240,7 @@ describe('readRunFolder', () => {
       { ...whole, elementName: null }, { ...whole, elementPlace: null }, { ...whole, elementName: null, elementPlace: null }, { ...whole, elementId: null },
       { ...whole, elementName: null, elementPlace: null, elementId: null },
       { ...classed, elementKind: 'name' }, { ...classed, elementId: 8 }, { ...classed, elementId: null }, { ...classed, element: 'row' }, { ...classed, elementPlace: 1 }, { ...classed, elementUnplaced: 'virtual' },
+      { ...classed, elementName: { name: 'a tag', count: 1 } }, // issue #235: an element with a tag is printed by it
       { ...none, element: 'row' }, { ...none, elementId: 7 }, { ...none, element: 'window 3', elementWindow: 3 }, { ...none, check: 'WindowNotRead', element: 'window 3' },
     ];
     for (const bad of [...missing, ...shapes, { ...none, elementUnplaced: 'virtual' }, { ...none, elementPlace: 1 }, { ...none, elementName: { name: 'row', count: 1 } }, { ...whole, elementId: -1 }, { ...whole, elementId: 1.5 }, { ...whole, elementId: '7' }, { ...whole, elementPlace: 3 }, { ...whole, elementUnplaced: 'virtual' }, { ...whole, elementPlace: null, elementUnplaced: 'other' }, { ...whole, elementWindow: 0 }, { ...whole, elementWindow: 1.5 }, { ...whole, elementWindow: null }, { ...whole, elementWindow: 4294967297 }]) expect(await read(bad), JSON.stringify(bad)).toBeUndefined();
@@ -249,12 +250,23 @@ describe('readRunFolder', () => {
     expect([...(await readRunFolder(root, 'run', 'r1', 'jvm')).unitProblems.values()]).toEqual([[
       expect.stringContaining('not an izzy-ds render result of version 1 (a11y.0.elementPlace: a place larger than the count of elements with that name)'),
     ]]);
-    // the count of another name says nothing of the place: a tag that is not the resource name the element is printed by
-    const tagged = row(3, { elementName: { name: 'tag', count: 1 } });
-    expect(await read(tagged)).toEqual(expect.objectContaining(tagged));
-    // an overlong name does not lose the finding: no exception can use it (exception-rules.test.ts)
-    const long = { elementName: { name: 'x'.repeat(5000), count: 1 } };
-    expect(await read(long)).toEqual(expect.objectContaining(long));
+    // review 1 of #248, finding 5: the label and the name are one, so another name beside the label is no kit's row of today
+    for (const other of ['tag', 'ro', 'row (1)', '']) expect(await read(row(1, { elementName: { name: other, count: 2 } })), other).toBeUndefined();
+    // review 2 of #248, finding 2: the count has the element itself in it, placed or not
+    for (const elementUnplaced of [null, 'virtual', 'tree-changed']) {
+      const counted = (count: number) => ({ element: 'row', elementName: { name: 'row', count }, elementPlace: elementUnplaced === null ? 1 : null, elementUnplaced });
+      expect(await read(counted(1))).toEqual(expect.objectContaining(counted(1)));
+      expect(await read(counted(0))).toBeUndefined();
+    }
+    // the name is cut to 201 characters, the label is not, and an overlong name does not lose the finding: no exception can use
+    // it (exception-rules.test.ts). A pair of surrogates that the cut divides leaves a "?" in the file's UTF-8
+    const long = (label: string, name: string, over: object = {}) => ({ element: label, elementName: { name, count: 1 }, ...over });
+    for (const good of [long('x'.repeat(5000), 'x'.repeat(201)), long('x'.repeat(201), 'x'.repeat(201)), long(`${'x'.repeat(200)}\u{1F600}y`, `${'x'.repeat(200)}?`)]) {
+      expect(await read(good)).toEqual(expect.objectContaining(good));
+    }
+    for (const bad of [long('x'.repeat(5000), 'x'.repeat(5000)), long('x'.repeat(5000), 'x'.repeat(200)), long(`${'x'.repeat(201)}y`, `${'x'.repeat(200)}?`), long('x'.repeat(5000), 'x'.repeat(201), { elementPlace: 2 })]) {
+      expect(await read(bad)).toBeUndefined();
+    }
   });
 
   // review 1 of #233, findings 4 and 5. test input: a result as the kit of before #214 wrote it
@@ -268,6 +280,33 @@ describe('readRunFolder', () => {
     };
     expect(await read([old])).toEqual([true, 0, 0]);
     expect(await read([{ ...old, ...NAMELESS_ELEMENT, element: 'class:a.B#5' }])).toEqual([false, 1, 0]);
+    // issue #235: the kit before it printed a tagged element of a preview by its class, beside its name
+    const byClass = { ...old, ...NAMELESS_ELEMENT, element: 'class:a.B#5', elementName: { name: 'row', count: 1 } };
+    expect(await read([byClass])).toEqual([true, 0, 0]);
+    expect(await read([byClass], { run: 'r0' })).toEqual([false, 0, 1]);
+    // review 1 of #248, finding 5: that form exactly, as that kit wrote it; any other a kit of today can't write is this file's alone
+    expect(await read([{ ...byClass, elementUnplaced: 'tree-changed' }, { ...byClass, elementId: 6, element: 'class:a.B#6', elementName: { name: 'x'.repeat(201), count: 1 } }])).toEqual([true, 0, 0]);
+    const names = [[], {}, 'row', { name: 'row' }, { name: '', count: 1 }, { name: 'x'.repeat(202), count: 1 }, { name: 'row', count: 0 }, { name: 'row', count: -1 }, { name: 'row', count: 1, x: 1 }];
+    const others = [{ element: 'row' }, { elementId: 6 }, { elementPlace: 1 }, { elementUnplaced: 'virtual' }, { elementWindow: 0 }, { type: 'OTHER' }, { elementKind: 'name', elementPlace: 1 }, { x: 1 }];
+    for (const over of [...names.map((elementName) => ({ elementName })), ...others]) expect(await read([{ ...byClass, ...over }]), JSON.stringify(over)).toEqual([false, 0, 1]);
+    // review 2 of #248, finding 1: an older row hides no malformed one beside it, which is named by its own place in the file
+    const today = { ...byClass, elementId: 7, element: 'row', elementKind: 'name', elementPlace: 1 };
+    const said = async (a11y: object[], over: object = {}) => {
+      const root = tempDir('izzy-rr-');
+      put(root, at(), JSON.stringify({ ...result({ a11yCompleted: true, a11yChecksRun: 13 }), a11y, ...over }));
+      const { olderKit, unitProblems } = await readRunFolder(root, 'run', 'r1', 'jvm');
+      return [olderKit, [...unitProblems.values()].flat().join('; ')];
+    };
+    for (const older of [old, byClass]) {
+      expect(await said([older, today])).toEqual([true, '']);
+      expect(await said([older, { ...today, element: 'other' }])).toEqual([false, expect.stringMatching(/results\/[0-9a-f]{16}\.json: .*\(a11y\.1\.elementName: another name than /)]);
+      expect(await said([{ ...today, type: 'OTHER' }, older])).toEqual([false, expect.stringContaining('(a11y.0.type: ')]);
+      expect(await said([older, today, { ...older, id: -1 }])).toEqual([false, expect.stringContaining('(a11y.2.id: ')]);
+      expect(await said([older], { a11yChecksRun: -1 })).toEqual([false, expect.stringContaining('(a11yChecksRun: ')]);
+    }
+    expect(await said([byClass, { ...byClass, elementName: { name: 'other', count: 1 } }])).toEqual([false, expect.stringContaining('(a11y.1.elementName: another elementName than an earlier result gives element 5 of window 1)')]);
+    // the kit before #173 wrote neither a name nor a place
+    expect(await said([{ ...old, elementName: undefined, elementPlace: undefined }])).toEqual([true, '']);
     expect(await read([])).toEqual([false, 1, 0]);
     expect(await read([{ ...old, elementWindow: 1 }])).toEqual([false, 0, 1]);
     expect(await read([old], { run: 'r0' })).toEqual([false, 0, 1]);
@@ -289,7 +328,7 @@ describe('readRunFolder', () => {
     for (const same of [{}, { elementId: 8, elementPlace: 3 }, { elementWindow: 2, elementPlace: 1 }]) expect(await said(same)).toEqual([1, '']);
     for (const [key, over] of Object.entries({
       elementKind: { elementKind: 'class', element: 'class:a.B#7', elementName: null, elementPlace: null },
-      element: { element: 'other' }, elementName: { elementName: { name: 'row', count: 4 } }, elementPlace: { elementPlace: 1 },
+      element: { element: 'other', elementName: { name: 'other', count: 3 } }, elementName: { elementName: { name: 'row', count: 4 } }, elementPlace: { elementPlace: 1 },
     })) expect(await said(over)).toEqual([0, expect.stringContaining(`(a11y.1.${key}: another ${key} than an earlier result gives element 7 of window 1)`)]);
     expect((await said({ elementPlace: null, elementUnplaced: 'virtual' }))[0]).toBe(0);
   });

@@ -16,6 +16,7 @@ import path from 'node:path';
 import { z } from 'zod';
 import { readBytesCapped, readTextCapped, resolveInside, sha256 } from '../../core/safe-fs.js';
 import { readJsonSource } from '../../lifecycle/json.js';
+import { MAX_ELEMENT_NAME } from './element-names.js';
 import { reportedToAbsolute, resolveToolPath } from './paths.js';
 
 /** A run id: what -Pizzyds.run carries and the run folder's name. */
@@ -167,12 +168,13 @@ export interface AtfResult {
   // the element's own name (its test tag, or a View's resource name) and how many elements of the unit's windows have it;
   // null when it has none (exception-rules.ts, exceptable)
   elementName: { name: string; count: number } | null;
-  // for an element printed by its resource name: which of the elements of its window with that name it is, from 1, in the
+  // for an element printed by its name: which of the elements of its window with that name it is, from 1, in the
   // order of the live tree, failing or not, on the screen or not; null for one printed by its class and place, and for one
   // the kit could not place
   elementPlace: number | null;
   elementWindow: number; // the unit's window the element is in, from 1, the preview's own
-  // what `element` is: the resource name an app gave (`name`), the class and number the kit writes for an element without one
+  // what `element` is: the test tag or resource name an app gave (`name`), the class and number the kit writes for an element
+  // without either
   // (`class`), or no element (`none`). Never read out of `element` itself, which can be any text (atfShape holds the rest to it)
   elementKind: 'name' | 'class' | 'none';
   // why the kit could not tell which element this is (element-names.ts, unplacedWhy); null when it could
@@ -234,6 +236,12 @@ const KOTLIN_INT = 2 ** 31 - 1; // the kit's numbers
 export /** A digest as izzy-ds writes them (`sha256`). */
 const digestSchema = z.string().regex(/^sha256:[0-9a-f]{64}$/);
 
+/**
+ * The label [element] as the kit writes it in a name (ElementNames.kt): cut to one character more than an exception can use,
+ * where a pair of surrogates that the cut divides is a "?" in the file's UTF-8.
+ */
+const asName = (element: string): string => element.slice(0, MAX_ELEMENT_NAME + 1).replace(/[\uD800-\uDBFF]$/, '?');
+
 /** What of [a]'s fields about its element does not go with its kind; null when they all do. */
 function atfShape(a: Pick<AtfResult, 'check' | 'element' | 'elementKind' | 'elementName' | 'elementPlace' | 'elementUnplaced' | 'elementId' | 'elementWindow'>): { key: string; message: string } | null {
   const { elementKind: kind, elementName: name, elementPlace: placed, elementUnplaced: why, elementId: id } = a;
@@ -247,31 +255,36 @@ function atfShape(a: Pick<AtfResult, 'check' | 'element' | 'elementKind' | 'elem
   if (kind === 'class') {
     // a check of the file only: nothing reads the number out of the label
     if (!a.element.startsWith('class:') || !a.element.endsWith(`#${id}`)) return { key: 'element', message: "a label that is not the element's class and number" };
+    if (name !== null) return { key: 'elementName', message: 'a name, of an element printed by its class' };
     if (placed !== null) return { key: 'elementPlace', message: 'a place among a name, of an element without one' };
     if (why === 'virtual') return { key: 'elementUnplaced', message: 'a reason that is about a shared name, of an element without one' };
     return null;
   }
   if (name === null) return { key: 'elementName', message: 'a named element without its name' };
+  if (name.name !== asName(a.element)) return { key: 'elementName', message: 'another name than the one the element is printed by' };
   if ((placed === null) === (why === null)) return { key: 'elementPlace', message: 'a named element with neither a place nor a reason, or with both' };
   return null;
 }
 
-/** The first of [results] that says something else of an element than an earlier one does, and what; null when none does. */
-function contradiction(results: readonly AtfResult[]): { index: number; key: string } | null {
+/** The first of [results] that says something else of an element than an earlier one does, and what; null when none does. A row of the kit before #214 has no number to know its element by. */
+function contradiction(results: readonly AtfResult[]): { index: number; key: string; message: string } | null {
   const seen = new Map<string, AtfResult>();
   for (const [index, a] of results.entries()) {
-    if (a.elementId === null) continue;
+    if (a.elementId == null) continue;
     const id = `${a.elementWindow} ${a.elementId}`;
     const first = seen.get(id) ?? a;
     seen.set(id, first);
     for (const key of ['elementKind', 'element', 'elementName', 'elementPlace', 'elementUnplaced'] as const) {
-      if (JSON.stringify(a[key]) !== JSON.stringify(first[key])) return { index, key };
+      if (JSON.stringify(a[key]) !== JSON.stringify(first[key])) return { index, key, message: `another ${key} than an earlier result gives element ${a.elementId} of window ${a.elementWindow}` };
     }
   }
   return null;
 }
 
-const atfResultSchema = z.strictObject({
+// the count has the element itself in it (`settled` in ElementNames.kt)
+const elementNameSchema = z.strictObject({ name: z.string(), count: z.number().int().min(1).max(KOTLIN_INT) });
+
+const atfFields = z.strictObject({
   check: z.string().regex(ATF_CHECK),
   type: z.enum(['ERROR', 'WARNING', 'INFO', 'NOT_RUN', 'RESOLVED', 'SUPPRESSED']),
   id: z.number().int().min(0),
@@ -280,7 +293,7 @@ const atfResultSchema = z.strictObject({
   elementAgainstScrollableEdge: z.boolean(),
   elementFullSize: z.strictObject({ width: z.number().int().min(0), height: z.number().int().min(0), cut: z.boolean() }).nullable(),
   message: z.string(),
-  elementName: z.strictObject({ name: z.string(), count: z.number().int().min(0).max(KOTLIN_INT) }).nullable(),
+  elementName: elementNameSchema.nullable(),
   elementPlace: z.number().int().min(1).max(KOTLIN_INT).nullable(),
   elementText: z.string().max(MAX_TEXT + 1).nullable().optional(),
   elementTextCount: z.number().int().min(1).max(KOTLIN_INT).nullable().optional(),
@@ -289,14 +302,12 @@ const atfResultSchema = z.strictObject({
   elementKind: z.enum(['name', 'class', 'none']),
   elementUnplaced: z.enum(['virtual', 'element-changed', 'tree-changed', 'tree-unread', 'windows-changed']).nullable(),
   elementId: z.number().int().min(0).max(KOTLIN_INT).nullable(),
-}).superRefine((a, ctx) => {
+});
+const atfResultSchema = atfFields.superRefine((a, ctx) => {
   const odd = atfShape(a);
   if (odd !== null) ctx.addIssue({ code: 'custom', message: odd.message, path: [odd.key] });
-}).refine((a) => {
-  // the count of a name covers every element the place is counted among, where the name is the printed one
-  const named = a.elementName;
-  return named === null || a.elementPlace === null || named.name !== a.element || a.elementPlace <= named.count;
-}, { message: 'a place larger than the count of elements with that name', path: ['elementPlace'] }) satisfies z.ZodType<AtfResult>;
+}).refine((a) => a.elementName === null || a.elementPlace === null || a.elementPlace <= a.elementName.count, { // it counts every element the place is among
+  message: 'a place larger than the count of elements with that name', path: ['elementPlace'] }) satisfies z.ZodType<AtfResult>;
 
 const verdictSchema = z.strictObject({
   type: z.enum(['added', 'changed', 'unchanged', 'recorded']),
@@ -349,8 +360,7 @@ export const renderUnitResultSchema = z.strictObject({
 }).superRefine((r, ctx) => {
   const odd = contradiction(r.a11y ?? []);
   if (odd === null) return;
-  const a = r.a11y![odd.index]!;
-  ctx.addIssue({ code: 'custom', path: ['a11y', odd.index, odd.key], message: `another ${odd.key} than an earlier result gives element ${a.elementId} of window ${a.elementWindow}` });
+  ctx.addIssue({ code: 'custom', path: ['a11y', odd.index, odd.key], message: odd.message });
 }) satisfies z.ZodType<RenderUnitResult>;
 
 export const plannedRunSchema = z.strictObject({
@@ -378,7 +388,7 @@ export interface RunFolderRead {
   problems: string[]; // what can't be tied to a unit
   planned: Set<string> | null; // unitKeys; null when no planned file of this run was found
   gallery: Set<string> | null; // entryKeys; null when no gallery file of this run was found
-  olderKit: boolean; // a result of this run is of a kit from before #214, so none of the run's is judged (olderResult)
+  olderKit: boolean; // a result of this run has a row of an older kit (isOlder), so none of the run's is judged
   cut: boolean; // the read budget stopped the scan: a file for any unit may be unseen, so none of these answers passes
 }
 
@@ -408,19 +418,42 @@ function namedUnit(value: unknown): string | null {
   return part(v.component) && part(v.state) && part(v.matrixKey) ? unitKey(v.component, v.state, v.matrixKey) : null;
 }
 
-// The four keys an accessibility result has since #214, always together: a result with some of them is malformed. Without
-// them it says neither its window nor why it has no place, so an exception or a baseline entry could take it for another's.
-const SINCE_NAMES = ['elementKind', 'elementWindow', 'elementUnplaced', 'elementId'];
+// An accessibility result as the kits before #214 wrote it: without the four keys that came together then, and before #173 without
+// a name and a place. It says neither its window nor why it has no place, so an exception or a baseline entry could take it for
+// another's. A result with some of the four is malformed.
+const beforeWindows = atfFields.omit({ elementKind: true, elementWindow: true, elementUnplaced: true, elementId: true })
+  .extend({ elementName: elementNameSchema.extend({ count: z.number().int().min(0).max(KOTLIN_INT) }).nullable().optional(), elementPlace: atfFields.shape.elementPlace.optional() });
 
 /**
- * Whether `value`, the file `rel` of the run, is a result of this run that an older kit wrote: where the kit writes the unit it
- * names, of this run and engine, with an accessibility result without any of the keys. Any other file is only not believed.
+ * Whether [a] is an accessibility result as only an older kit writes it: as before #214, or, as the kit before #235 wrote a
+ * tagged element of a preview, a whole result printed by its class but for a name of its own beside it. Any other that this kit
+ * can't write says nothing of the kit: it is malformed.
  */
-function olderResult(value: unknown, rel: string, runId: string, engine: string): boolean {
-  const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
-  if (!isObject(value) || value['version'] !== 1 || value['run'] !== runId || value['engine'] !== engine || !Array.isArray(value['a11y'])) return false;
-  if (namedUnit(value) === null || rel !== resultFile(value['component'] as string, value['state'] as string, value['matrixKey'] as string)) return false;
-  return value['a11y'].some((a) => isObject(a) && typeof a['check'] === 'string' && !SINCE_NAMES.some((k) => k in a));
+function isOlder(a: unknown): boolean {
+  if (beforeWindows.safeParse(a).success) return true;
+  const row = atfFields.safeParse(a).data;
+  const own = row?.elementName?.name ?? '';
+  return row?.elementKind === 'class' && own !== '' && own.length <= MAX_ELEMENT_NAME + 1 && atfResultSchema.safeParse({ ...row, elementName: null }).success;
+}
+
+/**
+ * The result file `value` read by today's schema but for its rows of an older kit ([isOlder]), and whether it has any: they hide
+ * nothing else that is wrong in it, which is named by its place in the file.
+ */
+function parseResult(value: unknown): { result: RenderUnitResult; older: boolean } | { wrong: string } {
+  const whole = renderUnitResultSchema.safeParse(value);
+  if (whole.success) return { result: whole.data, older: false };
+  const rows: unknown = (value as { a11y?: unknown } | null)?.a11y;
+  const today = Array.isArray(rows) ? [...rows.keys()].filter((i) => !isOlder(rows[i])) : [];
+  const older = Array.isArray(rows) && today.length < rows.length;
+  const parsed = older ? renderUnitResultSchema.safeParse({ ...(value as object), a11y: today.map((i) => rows[i] as unknown) }) : whole;
+  if (!parsed.success) {
+    const { path: at, message } = parsed.error.issues[0]!;
+    const inFile = older && at[0] === 'a11y' && typeof at[1] === 'number' ? ['a11y', today[at[1]], ...at.slice(2)] : at;
+    return { wrong: `${inFile.join('.') || '(root)'}: ${message}` };
+  }
+  const odd = older ? contradiction(rows as AtfResult[]) : null; // each row is whole by now
+  return odd === null ? { result: parsed.data, older } : { wrong: `a11y.${odd.index}.${odd.key}: ${odd.message}` };
 }
 
 /**
@@ -505,21 +538,18 @@ export async function readRunFolder(
     const unit = namedUnit(value);
     if (refused !== null) return problem(kind, unit, `${rel}: ${refused}`);
     if (kind === 'result') {
-      if (olderResult(value, rel, runId, engine)) {
-        read.olderKit = true;
-        return;
-      }
-      const parsed = renderUnitResultSchema.safeParse(value);
-      if (!parsed.success) {
-        const issue = parsed.error.issues[0]!;
-        return problem(kind, unit, `${rel}: not an izzy-ds render result of version 1 (${issue.path.join('.') || '(root)'}: ${issue.message})`);
-      }
-      const r = parsed.data;
+      const parsed = parseResult(value);
+      if ('wrong' in parsed) return problem(kind, unit, `${rel}: not an izzy-ds render result of version 1 (${parsed.wrong})`);
+      const r = parsed.result;
       if (r.run !== runId) return problem(kind, unit, `${rel}: written by run "${r.run}", not this run "${runId}"`);
       if (r.engine !== engine) return problem(kind, unit, `${rel}: written by engine "${r.engine}", not "${engine}"`);
       const key = unitKey(r.component, r.state, r.matrixKey);
       const name = resultFile(r.component, r.state, r.matrixKey);
       if (rel !== name) return problem(kind, key, `${rel}: not where the kit writes this unit's result (${name}, from its identity)`);
+      if (parsed.older) {
+        read.olderKit = true;
+        return;
+      }
       const first = seen.get(key);
       if (first !== undefined) {
         twice.add(key);

@@ -27,13 +27,13 @@ const specStates = (name: string): string[] => {
 const readJson = (file: string): unknown => JSON.parse(readFileSync(file, 'utf8'));
 
 describe.runIf(process.env['IZZY_DS_ANDROID_INTEGRATION'] === '1')('the kit preview tester on the Compose example', () => {
-  it('writes a plan, a gallery and one result per Button state and PR key, each read by the strict schemas', async () => {
+  it('writes a plan, a gallery and one result per Button state, and the services screen, and PR key, each read by the strict schemas', async () => {
     const out = tempDir('izzy-ds-contract-');
     const run = 'contract';
     const gradlew = path.join(EXAMPLE, 'android/gradlew');
     await runWithin(gradlew, [
       '-p', path.join(EXAMPLE, 'android'), '--no-daemon', '--console=plain', ':app:compareRoborazziDebug',
-      '-Pizzyds.tier=pr', '-Pizzyds.components=Button', `-Pizzyds.run=${run}`, '-Pizzyds.a11y=jvm', `-Pizzyds.out=${out}`, '-Pizzyds.record=:app:izzyDsRunRecordDebugUnitTest',
+      '-Pizzyds.tier=pr', '-Pizzyds.components=Button,ServicesList', `-Pizzyds.run=${run}`, '-Pizzyds.a11y=jvm', `-Pizzyds.out=${out}`, '-Pizzyds.record=:app:izzyDsRunRecordDebugUnitTest',
     ], { cwd: REPO, timeoutMs: 14 * 60_000 });
     const dir = path.join(out, run);
 
@@ -59,7 +59,8 @@ describe.runIf(process.env['IZZY_DS_ANDROID_INTEGRATION'] === '1')('the kit prev
 
     const keys = new Set(MATRIX.configs.map((c) => c.key));
     const prJvm = MATRIX.configs.filter((c) => c.tiers.includes('pr') && c.screenshotEngine === 'jvm').map((c) => c.key);
-    const expected = new Set(specStates('Button').flatMap((state) => prJvm.map((key) => JSON.stringify(['Button', state, key]))));
+    const states = [...specStates('Button').map((state) => ['Button', state]), ['ServicesList', 'default']];
+    const expected = new Set(states.flatMap((s) => prJvm.map((key) => JSON.stringify([...s, key]))));
     expect([...planned].sort()).toEqual([...expected].sort());
 
     const results: RenderUnitResult[] = [];
@@ -74,18 +75,25 @@ describe.runIf(process.env['IZZY_DS_ANDROID_INTEGRATION'] === '1')('the kit prev
     }
     expect(results.map((x) => JSON.stringify([x.component, x.state, x.matrixKey])).sort()).toEqual([...expected].sort());
 
+    // issue #235: a tag is the printed name, though a preview does not ask Compose to make it the resource name, as the gallery's
+    // screen on the emulator does (kit-emulator-contract.int.test.ts asks the same there)
+    const named = results.flatMap((x) => (x.a11y ?? []).filter((a) => a.elementName !== null));
+    expect(named.filter((a) => a.elementKind !== 'name' || a.element !== a.elementName!.name).map((a) => `${a.element} is ${a.elementName!.name}`)).toEqual([]);
+    expect(new Set(named.map((a) => a.element).filter((n) => n.startsWith('services.')))).toEqual(new Set(['services.list', 'services.card']));
+
+    const button = results.filter((x) => x.component === 'Button');
     // the NOT_RUN ruling on real output: every NOT_RUN of a component the example ships does not apply, or is one of
     // what Compose text never gives ATF (TextContrastCheck 4, TextSizeCheck 6)
-    const unexplained = results.flatMap((x) => (x.a11y ?? [])
+    const unexplained = button.flatMap((x) => (x.a11y ?? [])
       .filter((a) => a.type === 'NOT_RUN' && !notRunDoesNotApply(a) && notRunNotAvailable(a) === null)
       .map((a) => `${x.state}@${x.matrixKey}: ${a.check} ${a.id}`));
     expect(unexplained).toEqual([]);
     // no ERROR or WARNING on the Button, except the label's estimated contrast on a disabled or loading one
-    const findings = results.flatMap((x) => (x.a11y ?? [])
+    const findings = button.flatMap((x) => (x.a11y ?? [])
       .filter((a) => (a.type === 'ERROR' || a.type === 'WARNING') && !contrastOnInactive(a))
       .map((a) => `${x.state}@${x.matrixKey}: ${a.type} ${a.check} ${a.id} at ${a.element}`));
     expect(findings).toEqual([]);
-    const inactive = new Set(results.filter((x) => (x.a11y ?? []).some(contrastOnInactive)).map((x) => x.state));
+    const inactive = new Set(button.filter((x) => (x.a11y ?? []).some(contrastOnInactive)).map((x) => x.state));
     expect([...inactive].sort()).toEqual(['disabled', 'loading']);
   }, 15 * 60_000);
 });

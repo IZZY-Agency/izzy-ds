@@ -349,7 +349,8 @@ class IzzyDsGalleryTest : KitFixtureTest() {
 
     /**
      * The name a spec's exception may call a finding's element by, with how many elements of all the unit's windows have it
-     * (#173), and the element's place among those of its window that are printed by the same resource name.
+     * (#173), and the element's place among those of its window with that name. It is printed by that name too, a tag as much as
+     * a resource name, with `testTagsAsResourceId` or without (#235).
      */
     @Test
     fun aFindingSaysItsElementsOwnNameAndHowManyElementsHaveIt() {
@@ -358,14 +359,17 @@ class IzzyDsGalleryTest : KitFixtureTest() {
         assertTrue(text, "\"a11yCompleted\":true" in text && "\"error\":null" in text)
         val small = objects(parsed(text)["a11y"]).filter { it["check"] == "TouchTargetSizeCheck" && it["type"] == "ERROR" }
         val names = small.map { a ->
-            val name = (a.getValue("elementName") as Map<*, *>?)?.let { "${it["name"]} ${it["count"]}" } ?: "none"
+            val own = a.getValue("elementName") as Map<*, *>?
+            assertEquals("$a", if (own == null) "class" else "name", a["elementKind"])
+            if (own != null) assertEquals(own["name"], "${a["element"]}".take(201)) // the name is cut, what is printed is not
+            val name = own?.let { "${it["name"]} ${it["count"]}" } ?: "none"
             a.getValue("elementPlace")?.let { "$name at $it" } ?: name
         }
         println("izzy-ds names: $names")
         val order = File(app, "build/test-results/testDebugUnitTest/TEST-agency.izzy.ds.fixture.ElementOrderTest.xml").readText()
-        assertTrue(order.take(400), "tests=\"4\"" in order && "failures=\"0\"" in order && "errors=\"0\"" in order && "skipped=\"0\"" in order)
+        assertTrue(order.take(400), "tests=\"8\"" in order && "failures=\"0\"" in order && "errors=\"0\"" in order && "skipped=\"0\"" in order)
         val expected = listOf(
-            "alone 1", "in-both-windows 2", "in-both-windows 2", "in-the-dialog 1", "none", "one-off-the-screen 2",
+            "alone 1 at 1", "in-both-windows 2 at 1", "in-both-windows 2 at 1", "in-the-dialog 1 at 1", "none", "one-off-the-screen 2 at 1",
             "android:id/button1 1 at 1",
             "android:id/button2 2", "android:id/button2 2 at 1", // the drawn button is counted too, and no tree of views places it
             "twice 3 at 2", "twice 3 at 3", // the large one fails nothing and keeps its place
@@ -389,7 +393,7 @@ class IzzyDsGalleryTest : KitFixtureTest() {
                 "${a["elementKind"]} ${"${a["element"]}".replace(Regex("#\\d+$"), "")} in ${a["elementWindow"]} at ${a["elementPlace"]} of $count ${a["elementUnplaced"] ?: "placed"}"
             }.sorted()
         }
-        val states = listOf("scrolled-out", "hidden-view", "drawn-twice", "window-prefix", "numbering", "restless", "restless-words", "unread-again", "window-opened", "empty-tag")
+        val states = listOf("scrolled-out", "hidden-view", "drawn-twice", "window-prefix", "numbering", "restless", "restless-tag", "restless-words", "unread-again", "window-opened", "empty-tag")
         val expected = mapOf(
             "scrolled-out" to listOf("name row in 1 at 2 of 2 placed"),
             "hidden-view" to listOf("name android:id/button3 in 1 at null of 2 virtual"),
@@ -397,6 +401,7 @@ class IzzyDsGalleryTest : KitFixtureTest() {
             "window-prefix" to listOf("name row in 2 at 1 of 1 placed", "name window 2: row in 1 at 1 of 1 placed"),
             "numbering" to listOf("name row in 1 at 1 of 2 placed", "name row in 1 at 2 of 2 placed"),
             "restless" to listOf("name row in 1 at null of 1 tree-changed"),
+            "restless-tag" to listOf("name row in 1 at null of 1 tree-changed"),
             "restless-words" to listOf("class class:test.Part in 1 at null of null element-changed", "name row in 1 at 1 of 1 placed"),
             "unread-again" to listOf("name row in 1 at null of 1 tree-unread"), // and the finding is there
             "window-opened" to listOf("name row in 1 at null of 1 windows-changed"),
