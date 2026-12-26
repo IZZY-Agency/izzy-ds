@@ -111,7 +111,7 @@ describe.concurrent('the reflow check on the example', () => {
   });
 
   it.each([
-    ['no-wrap-body-hidden', 191], ['no-wrap-page-clip', 191], ['no-wrap-wrapper-hidden', 191], ['contain-paint', 191], ['fixed-bar', 167],
+    ['no-wrap-body-hidden', 191], ['no-wrap-page-clip', 191], ['no-wrap-wrapper-hidden', 191], ['contain-paint', 191], ['contain-paint-body', 191], ['contain-paint-html', 191], ['fixed-bar', 167],
   ])('fails links that nothing brings into view: %s', async (state, by) => {
     expect((await reflowAt('Navigation', state)).reflow).toEqual([{ element: `${HEADER} > nav:nth-of-type(1)`, by: near(by), why: 'cut', text: 'CONTACT US' }]);
   });
@@ -349,6 +349,19 @@ describe.concurrent('contentAt', () => {
       expect([contain, (await at(`<div style="width:60px;height:20px;white-space:nowrap;contain:${contain}">Test input text that is cut</div>`)).cut.length]).toEqual([contain, 1]);
     }
     expect((await at('<div style="width:60px;white-space:nowrap;contain:layout">Test input text</div>')).cut).toEqual([]);
+  });
+
+  it("takes the body's overflow for the page's only where the viewport does", async () => {
+    // the body is 200 px wide and the text 240: past the body's own box, inside the page
+    const by = async (css: string) => (await at(`<style>body{width:200px;${css}</style><div style="width:240px;height:9px"><button aria-label="Test input" style="display:block;width:240px;height:9px;border:0"></button></div>`)).cut.map((c) => c.by);
+    expect(await by('overflow-x:hidden}')).toEqual([]);
+    expect(await by('overflow-x:hidden}html{overflow-x:clip}')).toEqual([40]);
+    // containment keeps the body's overflow its own (as Chromium does it)
+    for (const css of ['contain:style', 'contain:layout', 'container-type:inline-size', 'content-visibility:auto']) {
+      expect([css, await by(`overflow-x:hidden;${css}}`), await by(`overflow-x:hidden}html{${css}}`)]).toEqual([css, [40], [40]]);
+    }
+    // these clip whatever the overflow, the others don't
+    expect([await by('contain:paint}'), await by('content-visibility:auto}'), await by('contain:style}')]).toEqual([[40], [40], []]);
   });
 
   it('counts what holds content it does not judge', async () => {

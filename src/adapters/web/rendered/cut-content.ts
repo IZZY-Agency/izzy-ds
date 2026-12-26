@@ -82,13 +82,16 @@ export function contentAt(chrome: string | null = null): PageContent {
   const page = { width: html.clientWidth };
   const hides = (overflow: string) => overflow === 'hidden' || overflow === 'clip';
   const scrolls = (overflow: string) => overflow === 'auto' || overflow === 'scroll';
-  // paint containment clips both axes, whatever the overflow
-  const paints = (style: CSSStyleDeclaration) => /paint|strict|content/.test(style.contain);
+  // paint containment clips both axes, whatever the overflow; `content-visibility: auto` brings it along
+  const paints = (style: CSSStyleDeclaration) => /paint|strict|content/.test(style.contain) || style.contentVisibility === 'auto';
+  const contained = (style: CSSStyleDeclaration) => style.contain !== 'none' || style.contentVisibility !== 'visible' || style.containerType.includes('size');
   const clean = (s: string | null | undefined) => (s ?? '').replace(/\s+/g, ' ').trim();
-  // the page takes its overflow from <html>, or from <body> when <html> sets none (CSS Overflow, viewport propagation)
+  // the page takes its overflow from <html>, or from <body> when <html> sets none (CSS Overflow, viewport propagation) and
+  // neither has containment of any kind: then the body's overflow is its own, as any element's
   const htmlStyle = getComputedStyle(html);
-  const fromBody = htmlStyle.overflowX === 'visible' && htmlStyle.overflowY === 'visible';
-  const pageStyle = fromBody ? getComputedStyle(document.body) : htmlStyle;
+  const bodyStyle = getComputedStyle(document.body);
+  const fromBody = htmlStyle.overflowX === 'visible' && htmlStyle.overflowY === 'visible' && !contained(htmlStyle) && !contained(bodyStyle);
+  const pageStyle = fromBody ? bodyStyle : htmlStyle;
   const idOf = (el: Element) => el.id || ['data-testid', 'data-test-id', 'data-test'].map((a) => el.getAttribute(a)).find((v) => v) || '';
   const kindOf = (el: Element) => clean(el.getAttribute('role')) || (el instanceof HTMLInputElement ? `input:${el.type}` : el.localName);
   // the accessible name of a control that draws no text, from the usual places
@@ -189,7 +192,7 @@ export function contentAt(chrome: string | null = null): PageContent {
     }
     // the page itself, by its sides alone: nothing scrolls past its start edge, nor past the end one when it hides its
     // overflow or the content is fixed. What is higher than the window is a matter of the window's height, not its width
-    lose({ left: 0, right: fixed || hides(pageStyle.overflowX) ? page.width : Infinity, top: -Infinity, bottom: Infinity }, null);
+    lose({ left: 0, right: fixed || hides(pageStyle.overflowX) || paints(htmlStyle) ? page.width : Infinity, top: -Infinity, bottom: Infinity }, null);
     for (const el of shapes) shaped.add(el);
     return found === null ? 'whole' : { ...(found as Exclude<Verdict, string>), gone };
   };
