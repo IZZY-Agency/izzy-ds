@@ -43,6 +43,7 @@ const put = (rel: string, data = 'test input\n') => {
   writeFileSync(path.join(f.root, rel), data);
 };
 const scope = () => [f.root, f.home].flatMap((d) => [d, realpathSync.native(d)]);
+const isAt = (abs: unknown, rel: string) => String(abs).split(path.sep).join('/').endsWith(`/${rel}`);
 const has = (rel: string) => existsSync(path.join(f.root, rel));
 // the Stop entries of the hook files `npx impeccable@4.7.0 install` wrote on 2026-12-26
 const CLAUDE_COMMAND = '[ ! -f "${CLAUDE_PROJECT_DIR}/.claude/skills/impeccable/scripts/impeccable" ] || "${CLAUDE_PROJECT_DIR}/.claude/skills/impeccable/scripts/impeccable" hook';
@@ -186,7 +187,8 @@ describe("what the commands left, after the apply's own rollback (issue #139)", 
   const NOT_FOUND = { code: 127, stderr: 'npx was not found on PATH (outside the repo)' };
   it.each<[string, (cwd: string) => ResolvedCommand, string[]]>([
     ['not on PATH: it never began', () => NOT_FOUND, []],
-    ['its file gone before the start: it never began', (cwd) => ({ file: path.join(cwd, 'no-such-program'), args: [], cwd, env: {} }), []],
+    // (a program that is gone is no such case on Windows: cross-spawn starts cmd.exe for it, so a process did begin)
+    ['its folder gone before the start: it never began', (cwd) => ({ file: process.execPath, args: ['-e', ''], cwd: path.join(cwd, 'no-such-folder'), env: {} }), []],
     ['started, exit 3: it began', (cwd) => ({ file: process.execPath, args: ['-e', 'process.exit(3)'], cwd, env: {} }), [`step 2 began ${CMD}`]],
   ])('an impeccable that was there before, and npx %s', async (_name, resolved, lines) => {
     WRITES.npx!();
@@ -427,7 +429,7 @@ describe('what the commands left, after apply --rollback', () => {
     const plan = await web();
     const r = runner('npm');
     let undoing = false; // the restore of docs/x.md, in the apply's own rollback
-    const at = await stopAt(scope(), { n: 1, after: true }, () => applyPlan(f.root, applyOpts(f, plan, { runner: r.runner })), (op, args) => (undoing ||= r.calls.length === 2 && op === 'rename' && String(args[1]).endsWith('docs/x.md')));
+    const at = await stopAt(scope(), { n: 1, after: true }, () => applyPlan(f.root, applyOpts(f, plan, { runner: r.runner })), (op, args) => (undoing ||= r.calls.length === 2 && op === 'rename' && isAt(args[1], 'docs/x.md')));
     expect(at.stopped).toBe(true);
     const { message, left } = await failed(plan, fakeRunner());
     expect(message).toContain('izzy-ds finished the rollback');
@@ -451,7 +453,7 @@ describe('what the commands left, after apply --rollback', () => {
 
   it('a resumed apply with every step done, whose commit fails: what ran is said, and nothing of a remove', async () => {
     const plan = await web([edit, IMPECCABLE]);
-    const at = await stopAt(scope(), { n: 1, after: false }, () => applyPlan(f.root, applyOpts(f, plan, { runner: runner().runner })), (op, args) => op === 'rename' && String(args[1]).endsWith('.izzy-ds/manifest.json'));
+    const at = await stopAt(scope(), { n: 1, after: false }, () => applyPlan(f.root, applyOpts(f, plan, { runner: runner().runner })), (op, args) => op === 'rename' && isAt(args[1], '.izzy-ds/manifest.json'));
     expect(at.stopped).toBe(true);
     const today = () => {
       throw new Error('the commit fails (test input)');
@@ -566,7 +568,7 @@ describe('what the commands left, after apply --rollback', () => {
     const left: string[] = [];
     // at the restore of docs/x.md, which comes after the rollback's own check of the state files
     await stopAt(scope(), null, () => rollbackPending(f.root, f.env, { left: (s) => void left.push(s) }), (op, args) => {
-      if (!swapped && op === 'rename' && String(args[1]).endsWith('docs/x.md')) {
+      if (!swapped && op === 'rename' && isAt(args[1], 'docs/x.md')) {
         renameSync(plan, path.join(f.root, 'docs/plan-copy.json'));
         symlinkSync('../docs/plan-copy.json', plan);
         swapped = true;
