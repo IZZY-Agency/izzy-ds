@@ -4596,10 +4596,9 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
   const previouslyDone = done.size;
   // issue #139: how far each command got, said more surely as this run learns it and never less: what the resume took as done
   // ran, and the step it resumed at may have; then what this run's own child did
-  const howFar = new Map<number, RunReached>([...done].map((i) => [i, 'ran']));
-  if (resuming) howFar.set(plan.steps.findIndex((_, i) => !done.has(i)), 'maybe');
+  const resumedAt = resuming ? plan.steps.findIndex((_, i) => !done.has(i)) : -1;
+  const howFar = new Map(plan.steps.flatMap((_, i): [number, RunReached][] => (done.has(i) ? [[i, 'ran']] : i === resumedAt ? [[i, 'maybe']] : [])));
   const ran: string[][] = [];
-  const launched = new Set<number>(); // Z13: the run steps this process launched (every check before the start passed)
   let index: number | null = null;
   const final = new Map<string, Bytes | null>();
   for (const e of expected) if (e) final.set(e.path, e.after);
@@ -4624,7 +4623,6 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
         const before = await resultStates(root, record, plan);
         await launch.recheck(); // S3-3: nothing awaited between it and the start
         ran.push(step.command);
-        launched.add(i);
         unrecordedRun = true;
         // review 1, L02: the paths the command changed join `wrote` once they are read, before they are recorded, so a
         // failed record write leaves the write guard on for every other path. A path unreadable before or after keeps
@@ -4756,11 +4754,11 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
     const what = outcome.restored.length === 0 ? 'nothing needed restoring' : `restored ${outcome.restored.join(', ')}`;
     // review 1, R03: a remove whose install had started leaves node_modules (and maybe the lockfile) as the install left
     // them; the outcome names the package manager's install, which brings them back in line with the restored files
-    // Z13: from whether the install was reached: done before the failing step (in this run or a stopped one), launched by
-    // it, or done before the commit that failed; printed with the folder it runs in
+    // Z13: only when the install was started, by this run or by a stopped one before it (issue #139: `howFar`), or may have
+    // been; printed with the folder it runs in
     const at = plan.command === 'remove' ? plan.steps.findIndex((st) => st.kind === 'run') : -1;
-    const reached = at !== -1 && (index === null || at < index || launched.has(at));
-    const reinstall = reached ? `the install had started, so ${await installAgain(root, plan, plan.steps[at] as Extract<ApplyStep, { kind: 'run' }>, '')} to bring node_modules and the lockfile back in line` : '';
+    const started = howFar.get(at);
+    const reinstall = started !== undefined ? `the install ${started === 'maybe' ? 'may have' : 'had'} started, so ${await installAgain(root, plan, plan.steps[at] as Extract<ApplyStep, { kind: 'run' }>, '')} to bring node_modules and the lockfile back in line` : '';
     throw new ApplyError(withHint(`${failed} failed: ${why}; the plan was rolled back (${what})`, reinstall), { stepIndex: index, restored: outcome.restored, ran });
   }
 

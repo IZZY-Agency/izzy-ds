@@ -96,8 +96,8 @@ async function failed(plan: Plan, r = runner('npm'), over: Partial<ApplyOptions>
   return { message: (e as Error).message, left };
 }
 /** Applies `plan` and kills it at the first write to the disk after its `calls`-th command was started. */
-async function killed(plan: Plan, calls: number, r = runner()): Promise<void> {
-  const at = await stopAt(scope(), { n: 1, after: false }, () => applyPlan(f.root, applyOpts(f, plan, { runner: r.runner })), () => r.calls.length >= calls);
+async function killed(plan: Plan, calls: number, r = runner(), over: Partial<ApplyOptions> = {}): Promise<void> {
+  const at = await stopAt(scope(), { n: 1, after: false }, () => applyPlan(f.root, applyOpts(f, plan, { runner: r.runner, ...over })), () => r.calls.length >= calls);
   expect(at.stopped).toBe(true);
 }
 async function rolledBack(how = rollbackPending): Promise<{ restored: string[]; left: string[] }> {
@@ -298,6 +298,19 @@ describe("what the commands left, after the apply's own rollback (issue #139)", 
     expect(left).toEqual([]);
   });
 
+  it.each([
+    ['no child was started: no hint', false, null],
+    ['the stopped remove may have started it: the hint says so', true, 'the install may have started, so change into apps/web and run pnpm install there to bring'],
+  ])('a failed remove whose package manager is not on PATH, %s', async (_name, stopped, hint) => {
+    pin('apps/web', 'pnpm');
+    const plan = await planned(f, draft('remove', [run('pnpm', '--dir', 'apps/web', 'install')], { packageManager: 'pnpm', packageDir: 'apps/web' }));
+    if (stopped) await killed(plan, 1, runner(), { consented: true });
+    const { message } = await failed(plan, { calls: [], runner: realSpawn(NOT_FOUND) }, { consented: true });
+    expect(message).toContain('step 1 failed: pnpm --dir apps/web install exited with code 127');
+    if (hint === null) expect(message).not.toMatch(/the install|pnpm install there/);
+    else expect(message).toContain(hint);
+  });
+
   it('pnpm, read in a shell of another folder: the whole path, quoted for a shell', async () => {
     const plan = await nested('pnpm', 'apps/web');
     const { left } = await printingFrom(f.home, () => failed(plan, installer('apps/web')));
@@ -434,6 +447,18 @@ describe('what the commands left, after apply --rollback', () => {
     await killed(plan, 2);
     const { left } = await failed(plan);
     expect(left).toEqual([expect.stringMatching(/^step 2 ran npx /), expect.stringMatching(/^step 3 began npm install, /)]);
+  });
+
+  it('a resumed apply with every step done, whose commit fails: what ran is said, and nothing of a remove', async () => {
+    const plan = await web([edit, IMPECCABLE]);
+    const at = await stopAt(scope(), { n: 1, after: false }, () => applyPlan(f.root, applyOpts(f, plan, { runner: runner().runner })), (op, args) => op === 'rename' && String(args[1]).endsWith('.izzy-ds/manifest.json'));
+    expect(at.stopped).toBe(true);
+    const today = () => {
+      throw new Error('the commit fails (test input)');
+    };
+    const { message, left } = await failed(plan, runner(), { today });
+    expect(message).toMatch(/^recording the applied plan failed: the commit fails \(test input\); the plan was rolled back \([^)]*\)$/);
+    expect(left).toEqual([expect.stringMatching(/^step 2 ran npx /)]);
   });
 
   it('a resumed apply names no step it did not reach', async () => {
