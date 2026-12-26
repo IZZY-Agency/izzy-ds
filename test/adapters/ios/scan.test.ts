@@ -413,6 +413,17 @@ describe('scanIos', () => {
     expect(s.unsupported.filter((u) => u.includes('e\\3'))).toEqual([]);
   });
 
+  it.skipIf(process.platform === 'win32')('names an odd folder by any file that shows a project or workspace, as the list of them takes any', async () => {
+    const root = copyFixture();
+    put(root, 'Plain/App.xcworkspace/xcshareddata/WorkspaceSettings.xcsettings');
+    put(root, 'Odd/a\\1/App.xcworkspace/xcshareddata/WorkspaceSettings.xcsettings');
+    put(root, 'Odd/a\\2/App.xcodeproj/xcshareddata/IDETemplateMacros.plist');
+    put(root, 'Odd/a\\3/Settings.xcsettings'); // in no project or workspace
+    const s = await scanIos(root, deps(checker().exec));
+    expect(s.markdown).toContain('- Plain/App.xcworkspace (shared schemes: none)');
+    expect(gapLines(s.unsupported)).toEqual(['Odd/a\\1', 'Odd/a\\2'].map(name));
+  });
+
   it.skipIf(!asUser)('says a folder once and judges nothing in it: a locked colour set has no "no Contents.json"', async () => {
     const root = copyFixture();
     for (const d of ['A.colorset', 'B.colorset', 'Group/C.colorset']) put(root, `More.xcassets/${d}/Contents.json`, '{}');

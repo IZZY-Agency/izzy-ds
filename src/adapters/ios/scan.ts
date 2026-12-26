@@ -36,8 +36,16 @@ export const SCAN_CHUNK = 500; // Swift files per checker `scan` run, so one run
 // mirror, the test kit, the tools package, the caches; OUTPUT_DIR: a home's generated token packages), build output and
 // dependencies.
 const SKIP_DIRS: readonly string[] = ['.izzy-ds', OUTPUT_DIR, '.build', 'DerivedData', 'Pods', 'node_modules'];
-// The files the scan reads or lists, by path: one of these whose name no repo path can hold is a gap of its walk.
-const SCANNED = /\.(?:swift|xcstrings|strings|stringsdict|xcscheme)$|(?:^|\/)(?:\.swiftlint\.yml|project\.pbxproj|contents\.xcworkspacedata)$|\.xcassets\/(?:.*\/)?[^/]*\.colorset\/Contents\.json$/s;
+/** The Xcode project or workspace a path lies in (a workspace inside a project is the project's own): any file shows it. */
+function containerOf(file: string): string | undefined {
+  const segs = file.split('/');
+  const at = segs.findIndex((s) => s.endsWith('.xcodeproj') || s.endsWith('.xcworkspace'));
+  return at === -1 ? undefined : segs.slice(0, at + 1).join('/');
+}
+// The other files the scan reads or lists, by path.
+const SCANNED = /\.(?:swift|xcstrings|strings|stringsdict)$|(?:^|\/)\.swiftlint\.yml$|\.xcassets\/(?:.*\/)?[^/]*\.colorset\/Contents\.json$/s;
+// A file of either kind whose name no repo path can hold is a gap of the scan's walk.
+const scanned = (file: string): boolean => SCANNED.test(file) || containerOf(file) !== undefined;
 const CONTEXTS = ['color', 'spacing', 'size', 'radius', 'font size'] as const;
 const NOT_IMPORTED = 'not imported';
 const MAX_ASSET_BYTES = 1024 * 1024; // a colour set's or a folder's Contents.json; Xcode writes a few hundred bytes
@@ -518,18 +526,16 @@ export async function scanIos(root: string, deps: IosDeps): Promise<ScanSection>
   // The checker is a macOS binary.
   if (deps.os !== 'darwin') return { platform: 'ios', markdown: '', values: [], unsupported: ['iOS scan needs macOS'] };
 
-  const { files, links, gaps } = await walkRepo(root, ['**', '**/.swiftlint.yml'], [], { skipNames: SKIP_DIRS, keep: (f) => isRepoPath(f) || SCANNED.test(f) });
+  const { files, links, gaps } = await walkRepo(root, ['**', '**/.swiftlint.yml'], [], { skipNames: SKIP_DIRS, keep: (f) => isRepoPath(f) || scanned(f) });
   const unsupported: string[] = [...links.map((l) => `${l}: a symbolic link; not followed`), ...gaps.map(scanGapText)];
 
   // Xcode projects and workspaces (a workspace inside a project is the project's own), with their shared schemes.
   const containers = new Map<string, string[]>();
   for (const file of files) {
-    const segs = file.split('/');
-    const at = segs.findIndex((s) => s.endsWith('.xcodeproj') || s.endsWith('.xcworkspace'));
-    if (at === -1) continue;
-    const container = segs.slice(0, at + 1).join('/');
+    const container = containerOf(file);
+    if (container === undefined) continue;
     if (!containers.has(container)) containers.set(container, []);
-    const rest = segs.slice(at + 1);
+    const rest = file.slice(container.length + 1).split('/');
     if (rest.length === 3 && rest[0] === 'xcshareddata' && rest[1] === 'xcschemes' && rest[2]!.endsWith('.xcscheme')) {
       containers.get(container)!.push(rest[2]!.slice(0, -'.xcscheme'.length));
     }
