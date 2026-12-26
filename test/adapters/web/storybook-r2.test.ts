@@ -1,8 +1,9 @@
 // Plan 4 Task 13, round 2: the Storybook path never counts a story as checked when it wasn't, and never lets an override
 // go unrecorded. Every story text, report, index and package below is a test input; the fake `vitest` writes the report a
 // test gives it, so the run's exit codes, statuses and deadline are tested without a browser.
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
   failedStories, projectA11yTags, runStorybookA11y, storyA11yOverrides, storyFile, storyIndex, storyUnits,
@@ -17,6 +18,7 @@ import type { AdapterContext } from '../../../src/core/adapter.js';
 import type { RenderConfig } from '../../../src/core/types.js';
 import { renderedUnitId } from '../../../src/check/units.js';
 import type { ThemesManifest } from '../../../src/adapters/web/tokens/output.js';
+import { HELD_OUTPUT_CHILD, heldOutput, limitInHand, settled, STUCK_TEST_MS, type HeldOutput } from '../../helpers/held-output.js';
 import { tempDir } from '../../helpers/temp.js';
 
 const LIGHT: RenderConfig = { brand: 'fx', appearance: 'light', direction: 'ltr', textSize: 'default', locale: 'en' };
@@ -232,7 +234,7 @@ describe('the story wait (finding 9)', () => {
 // ---- the run itself, through a fake vitest (findings 4, 5, 7, 10) ----
 describe('runStorybookA11y with a fake vitest', () => {
   // test input: a package with the two modules the config imports, a `vitest` whose run writes the given report
-  function project(behaviour: { exit: number; sleepMs?: number; report?: unknown; helper?: string }): AdapterContext<WebOptions> {
+  function project(behaviour: { exit: number; sleepMs?: number; report?: unknown; holder?: { module: string; folder: string } }): AdapterContext<WebOptions> {
     const dir = realpathSync(tempDir('izzy-sb-r2-'));
     const put = (rel: string, text: string) => {
       mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
@@ -246,11 +248,10 @@ describe('runStorybookA11y with a fake vitest', () => {
     put('node_modules/vitest/package.json', '{"name":"vitest","version":"5.0.3","bin":{"vitest":"vitest.mjs"}}\n');
     put('node_modules/vitest/vitest.mjs', [
       "import { writeFileSync } from 'node:fs';",
-      "import { spawn } from 'node:child_process';",
       `const b = ${JSON.stringify(behaviour)};`,
       "const out = process.argv.find((a) => a.startsWith('--outputFile=')).slice('--outputFile='.length);",
-      // a helper in a group of its own, on this process's stdout and stderr, which outlives it
-      "if (b.helper !== undefined) { const h = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: ['ignore', 'inherit', 'inherit'], detached: true }); h.unref(); writeFileSync(b.helper, String(h.pid)); }",
+      // a helper in a group of its own, on this process's stdout and stderr, which outlives it (test/helpers/held-output.ts)
+      'if (b.holder !== undefined) (await import(b.holder.module)).startHelper(b.holder.folder, true);',
       'setTimeout(() => { if (b.report !== undefined) writeFileSync(out, JSON.stringify(b.report)); process.exit(b.exit); }, b.sleepMs ?? 0);',
     ].join('\n'));
     chmodSync(path.join(dir, 'node_modules/vitest/vitest.mjs'), 0o755);
@@ -293,17 +294,16 @@ describe('runStorybookA11y with a fake vitest', () => {
     expect(r.get(idOf(DARK))).toMatchObject({ error: expect.stringMatching(/didn't start: the Storybook pass ran out of its 1.5 s/) });
   }, 20_000);
 
+  const holderIn = (held: HeldOutput) => ({ module: pathToFileURL(HELD_OUTPUT_CHILD).href, folder: held.folder });
+
   it('a helper that keeps the output open does not keep the pass waiting past its limit (issue #107)', async () => {
-    const helper = path.join(tempDir('izzy-ds-helper-'), 'pid');
-    const started = Date.now();
-    try {
-      const r = await runStorybookA11y(project({ exit: 0, report: passedReport, helper }), [LIGHT], entries, { limits: { runMs: 2_000, passMs: 60_000 } });
-      expect(Date.now() - started).toBeLessThan(10_000);
-      expect(r.get(idOf(LIGHT))).toMatchObject({ error: expect.stringMatching(/didn't finish in 2 s$/) });
-    } finally {
-      if (existsSync(helper)) process.kill(Number(readFileSync(helper, 'utf8')), 'SIGKILL'); // the test's own process
-    }
-  }, 20_000);
+    const held = heldOutput();
+    const limit = limitInHand();
+    const pass = runStorybookA11y(project({ exit: 0, sleepMs: 60_000, holder: holderIn(held) }), [LIGHT], entries, { limits: { runMs: limit.ms, passMs: 2 * limit.ms } });
+    await held.ready();
+    limit.reach();
+    expect((await settled(pass)).get(idOf(LIGHT))).toMatchObject({ error: expect.stringMatching(/didn't finish in 3600.011 s$/) });
+  }, STUCK_TEST_MS);
 
   it('notes the AAA tags the preview leaves out (finding 6)', async () => {
     const ctx = project({ exit: 0, report: passedReport });
