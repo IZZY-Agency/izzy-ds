@@ -70,6 +70,8 @@ async function reflowAt(component: string, state: string): Promise<UnitOutcome> 
   const plan: RenderPlan = { v: 1, root: site, results: 'results', a11yTags: [], units: [unit] };
   return renderUnit(browser, unit, plan, { timeout: 0, snapshotPath: () => path.join(site, 'unused.png') }, false, Date.now());
 }
+/** `px` give or take what another machine's text rendering may move. */
+const near = (px: number, give = 6): number => expect.closeTo(px, -Math.log10(2 * give)) as number;
 const HEADER = 'body > div:nth-of-type(1) > header:nth-of-type(1)';
 const CARD = 'body > div:nth-of-type(1) > article:nth-of-type(1)';
 
@@ -102,6 +104,12 @@ describe('the reflow check on the example', () => {
   it.each([['fixed-height', 'p'], ['ellipsis', 'h2']])('fails text of the Card that is whole at 1280 px and cut at 320 px: %s', async (state, tag) => {
     const faults = (await reflowAt('Card', state)).reflow!;
     expect(faults).toEqual([{ element: `${CARD} > ${tag}:nth-of-type(1)`, by: expect.any(Number), why: 'cut', text: expect.any(String) }]);
+  });
+
+  it('counts a loss above or below only inside a box that hides it: the 256 px of the page alone fail nothing', async () => {
+    expect((await reflowAt('Card', 'fixed-panel')).reflow).toEqual([{ element: `${CARD} > a:nth-of-type(1)`, by: near(13), why: 'cut', text: 'VIEW DETAILS' }]);
+    const o = await reflowAt('Card', 'fixed-notice');
+    expect([o.error, o.reflow]).toEqual([undefined, []]);
   });
 
   it('fails a control without text, by its accessible name', async () => {

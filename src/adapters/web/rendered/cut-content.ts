@@ -20,7 +20,7 @@ export interface PageContent {
 
 /**
  * Judges each text and each control without text (an icon button, a field) of the page: `cut` when a box that hides its
- * overflow, or an edge of the page no scrolling passes, takes some of it away; else `whole`. Left out, as hidden on
+ * overflow, or a side of the page no scrolling passes, takes some of it away; else `whole`. Left out, as hidden on
  * purpose: what isn't rendered or visible, `inert` and `aria-hidden="true"` subtrees, and what sits in a box of at most
  * 1 px (visually hidden text, a collapsed panel). A region that scrolls counts by its own box, since its content can be
  * scrolled into it. `chrome` selects a gallery's own markup, left out too (Storybook's `.sb-wrapper` panels).
@@ -34,7 +34,7 @@ export function contentAt(chrome: string | null = null): PageContent {
   const SKIPPED = 'script, style, template, noscript, [inert], [aria-hidden="true" i]';
   const CONTROL = 'a[href], button, input, select, textarea, summary, [role="button"], [tabindex]';
   const html = document.documentElement;
-  const page = { width: html.clientWidth, height: html.clientHeight };
+  const page = { width: html.clientWidth };
   const hides = (overflow: string) => overflow === 'hidden' || overflow === 'clip';
   const scrolls = (overflow: string) => overflow === 'auto' || overflow === 'scroll';
   const clean = (s: string | null | undefined) => (s ?? '').replace(/\s+/g, ' ').trim();
@@ -95,11 +95,9 @@ export function contentAt(chrome: string | null = null): PageContent {
       }
       el = style.position === 'absolute' && el instanceof HTMLElement ? el.offsetParent : el.parentElement;
     }
-    // the page itself: nothing scrolls past its start and top edges, nor past the others when it hides its overflow or
-    // the content is fixed
-    lose({
-      left: 0, top: 0, right: fixed || hides(pageStyle.overflowX) ? page.width : Infinity, bottom: fixed || hides(pageStyle.overflowY) ? page.height : Infinity,
-    }, null);
+    // the page itself, by its sides alone: nothing scrolls past its start edge, nor past the end one when it hides its
+    // overflow or the content is fixed. What is higher than the window is a matter of the window's height, not its width
+    lose({ left: 0, right: fixed || hides(pageStyle.overflowX) ? page.width : Infinity, top: -Infinity, bottom: Infinity }, null);
     return found ?? 'whole';
   };
   // the outermost element between the content and what cuts it that itself runs past that edge

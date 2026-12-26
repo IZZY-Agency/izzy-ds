@@ -1,0 +1,2 @@
+/* test input: Card as a fixed panel of a set height that hides what doesn't fit: at a narrow width its text wraps past its end */
+.card { position: fixed !important; inset-block-start: 0; inset-inline: 0; max-inline-size: 100%; block-size: 180px; overflow: hidden; }
