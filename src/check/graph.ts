@@ -156,8 +156,9 @@ function globalRules(config: Config) {
     const dir = gap.path === '.' ? '' : gap.path;
     const hit = ({ globs, exclude }: { globs: string[]; exclude: string[] }) =>
       gap.kind === 'file' ? matchesAny(gap.path, globs) && !matchesAny(gap.path, exclude) : couldReach(dir, globs, exclude);
-    // a global stylesheet touches the platforms whose source it is, or every one, as in `touch`
-    const bySource = platforms.filter((p) => hit({ globs: config.platforms[p]!.source, exclude: [] }));
+    // a global stylesheet touches the platforms whose source it is, or every one, as in `touch`; one an unread folder may
+    // hold is not known to be any platform's source, so it counts for every one
+    const bySource = gap.kind === 'file' ? platforms.filter((p) => matchesAny(gap.path, config.platforms[p]!.source)) : [];
     return [...rules, { globs: config.globalStyles, exclude: [], platforms: bySource.length > 0 ? bySource : platforms, key: 'globalStyles' }].filter(hit);
   };
   // Three walks and the web build listings find the candidates; `touch` decides. The shared gallery files come only from
