@@ -1,4 +1,4 @@
-import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { COPY_AGAIN, DEVICE_OUTPUT, readEmulatorRun, type CopyLimits } from '../../../src/adapters/android/copy-again.js';
@@ -85,7 +85,9 @@ function scene(how: { host: string[] | null; device: string[] | null; pulls?: Pr
     }
     throw new Error(`unexpected call ${args.join(' ')}`);
   };
-  const read = (limits = FAST, budget = new ReadBudget()) => readEmulatorRun({ run, env: {}, cwd: root, serial: SERIAL }, { root, buildDir: 'app/build', variant: 'debug', runId: RUN, into: INTO }, budget, limits);
+  const made = statSync(path.join(root, INTO)).ino;
+  const intact = async () => lstatSync(path.join(root, INTO)).ino === made;
+  const read = (limits = FAST, budget = new ReadBudget()) => readEmulatorRun({ run, env: {}, cwd: root, serial: SERIAL }, { root, buildDir: 'app/build', variant: 'debug', runId: RUN, into: INTO, intact }, budget, limits);
   return { root, host, sdcard, onDevice: deviceRuns, calls, read, afterPull: (n: number, then: () => void) => after.set(n, then), asked: () => calls.map((c) => c.args[2]) };
 }
 
@@ -380,6 +382,22 @@ describe('readEmulatorRun: a copy from the device that is not whole (#258)', () 
     const got = await s.read();
     expect(s.asked()).toEqual(['wait-for-device']);
     expect(got.summary).toMatch(/from-device-1 for the copy could not be made/);
+  });
+
+  // review 1 of #259, finding 1: the folder may be replaced while adb is waited for
+  it('looks at the run\'s folder again before each try, and copies nothing into another one', async () => {
+    const waits: (() => ProcessResult)[] = [ok, () => {
+      const into = path.join(s.root, INTO);
+      renameSync(into, `${into}-moved`);
+      mkdirSync(path.join(s.root, 'elsewhere'));
+      symlinkSync(path.join(s.root, 'elsewhere'), into);
+      return ok();
+    }];
+    const s = scene({ host: but(...GAP), device: ALL, pulls: [failed(OFFLINE)], wait: () => waits.shift()!() });
+    const got = await s.read();
+    expect(s.asked().filter((a) => a === 'pull')).toHaveLength(1);
+    expect(readdirSync(path.join(s.root, 'elsewhere'))).toEqual([]);
+    expect(got.summary).toMatch(/device offline; then \.izzy-ds\/cache\/android\/rendered\/r1 was no longer the folder this run made/);
   });
 
   it('bounds the whole recovery', async () => {

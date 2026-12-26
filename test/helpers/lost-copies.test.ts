@@ -34,7 +34,7 @@ async function contract(lose: (host: string) => void): Promise<string> {
     return ok;
   };
   const place = copyPlaces(root, 'app/build');
-  const collect = () => readEmulatorRun({ run, env: {}, cwd: root, serial: 'emulator-5554' }, { root, buildDir: 'app/build', variant: 'debug', runId: RUN, into: place() }, new ReadBudget(), { ...COPY_AGAIN, pauseMs: 0 });
+  const collect = () => readEmulatorRun({ run, env: {}, cwd: root, serial: 'emulator-5554' }, { root, buildDir: 'app/build', variant: 'debug', runId: RUN, into: place(), intact: async () => true }, new ReadBudget(), { ...COPY_AGAIN, pauseMs: 0 });
   const { read } = await collect();
   return copiesLostFilesAgain({ root, connected: CONNECTED, run: RUN, read, collect });
 }

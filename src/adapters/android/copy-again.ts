@@ -48,6 +48,7 @@ export interface EmulatorRunPlace {
   variant: string;
   runId: string;
   into: string; // repo-relative: an existing folder of this run alone, where a second copy goes
+  intact: () => Promise<boolean>; // whether `into` is still that folder, and no link: asked right before each try writes to it
 }
 
 export interface EmulatorRun {
@@ -272,6 +273,10 @@ async function pullAgain(device: DeviceAccess, place: EmulatorRunPlace, limits: 
     if (time.left() === 0) continue; // the loop says so
     tried += 1;
     const fresh = `${into}/from-device-${tried}`;
+    if (!(await place.intact())) {
+      also(`${into} was no longer the folder this run made, so nothing was copied into it`);
+      break;
+    }
     try {
       await mkdirSafe(root, fresh); // refused when it exists: nothing but this pull writes there
     } catch (err) {

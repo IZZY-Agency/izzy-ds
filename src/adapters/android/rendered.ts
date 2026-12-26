@@ -596,7 +596,7 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
           emuAtf = again.atf;
           copied = await readEmulatorRun(
             { run: deps.run, env: deps.env, cwd: gradleDir, serial: choice.serial },
-            { root, buildDir: again.buildDir, variant: options.variant, runId, into: runDir },
+            { root, buildDir: again.buildDir, variant: options.variant, runId, into: runDir, intact: trusted },
             budget, deps.copyAgain,
           );
           emu = copied.read;

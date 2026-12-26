@@ -4,7 +4,7 @@
 // The same run has device-tests/WindowTouchesTest.kt: which windows take the touches of the screen under them (#215),
 // and device-tests/ElementOrderDeviceTest.kt: which live node each element is, and their order (#214).
 import { randomUUID } from 'node:crypto';
-import { existsSync, globSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, globSync, lstatSync, readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { ATF_NOT_RUN_TABLE_VERSION, contrastOnInactive, notRunAtScrollableEdge, notRunDoesNotApply, notRunNotAvailable } from '../../../src/adapters/android/atf-not-run.js';
@@ -49,7 +49,8 @@ describe.runIf(process.env['IZZY_DS_ANDROID_EMULATOR'] === '1')('the kit emulato
   const collect = async (): Promise<EmulatorRun> => {
     const device = await chooseEmulator(runProcess, process.env, REPO, CHOOSE_MS);
     if (device.kind !== 'device') throw new Error(device.detail);
-    return readEmulatorRun({ run: runProcess, env: process.env, cwd: REPO, serial: device.serial }, { root: EXAMPLE, buildDir: 'android/app/build', variant: 'debug', runId: run, into: copyPlace() }, new ReadBudget());
+    const into = copyPlace();
+    return readEmulatorRun({ run: runProcess, env: process.env, cwd: REPO, serial: device.serial }, { root: EXAMPLE, buildDir: 'android/app/build', variant: 'debug', runId: run, into, intact: async () => lstatSync(path.join(EXAMPLE, into)).isDirectory() }, new ReadBudget());
   };
 
   const logcat = (...args: string[]): string[] => [...(process.env['ANDROID_SERIAL'] ? ['-s', process.env['ANDROID_SERIAL']] : []), 'logcat', ...args];
