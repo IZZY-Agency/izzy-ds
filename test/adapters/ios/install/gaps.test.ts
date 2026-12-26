@@ -94,7 +94,7 @@ describe.skipIf(!asUser)("the next lines: the search for the project and the cou
 
   // review 1 of #273, finding 8: one folder, one line, whichever of the two met it
   const there = (dir: string) => `make the folder readable (run chmod u+rx ${dir} from the repository root)`;
-  const both = (dir: string) => `${dir} can't be listed (EACCES), so izzy-ds could not look for an Xcode project there and took FixtureApp.xcodeproj, and the time limit of the CI job in .github/workflows/izzy-ds-ios.yml does not count the files there; ${there(dir)}, then plan again; if the app's project is there, set platforms.ios.options.project to it`;
+  const both = (dir: string) => `${dir} can't be listed (EACCES), so izzy-ds could not look for an Xcode project there and took FixtureApp.xcodeproj, and the time limit of the CI job in .github/workflows/izzy-ds-ios.yml does not count the files there; ${there(dir)}; if the app's project is there, set platforms.ios.options.project to it; then plan again`;
   const searched = (dir: string) => `${dir} can't be listed (EACCES), so izzy-ds could not look for an Xcode project there and took FixtureApp.xcodeproj; if the app's project is there, ${there(dir)} and set platforms.ios.options.project to it`;
 
   it('a folder both met is one line that says both; one that either met alone says that', async () => {

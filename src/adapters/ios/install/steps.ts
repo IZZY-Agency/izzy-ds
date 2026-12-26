@@ -508,7 +508,7 @@ async function allSteps(ctx: InstallContext, deps: IosDeps): Promise<PlanStep[]>
   const unsearched = derived.unsearched.map((g) => {
     const taken = `${gapProblem(g)}, so izzy-ds could not look for an Xcode project there and took ${options.project}`;
     return files.gaps.some((o) => o.path === g.path)
-      ? withHint(`${taken}, and ${uncounted}`, `${gapRemedy(g)}, then plan again; if the app's project is there, set ${OPT}.project to it`)
+      ? withHint(`${taken}, and ${uncounted}`, `${gapRemedy(g)}; if the app's project is there, set ${OPT}.project to it; then plan again`)
       : withHint(taken, `if the app's project is there, ${gapRemedy(g)} and set ${OPT}.project to it`);
   });
   const unread = files.gaps.filter((g) => !derived.unsearched.some((o) => o.path === g.path))
