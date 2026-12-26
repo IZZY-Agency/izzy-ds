@@ -266,16 +266,16 @@ function atfShape(a: Pick<AtfResult, 'check' | 'element' | 'elementKind' | 'elem
   return null;
 }
 
-/** The first of [results] that says something else of an element than an earlier one does, and what; null when none does. */
-function contradiction(results: readonly AtfResult[]): { index: number; key: string } | null {
+/** The first of [results] that says something else of an element than an earlier one does, and what; null when none does. A row of the kit before #214 has no number to know its element by. */
+function contradiction(results: readonly AtfResult[]): { index: number; key: string; message: string } | null {
   const seen = new Map<string, AtfResult>();
   for (const [index, a] of results.entries()) {
-    if (a.elementId === null) continue;
+    if (a.elementId == null) continue;
     const id = `${a.elementWindow} ${a.elementId}`;
     const first = seen.get(id) ?? a;
     seen.set(id, first);
     for (const key of ['elementKind', 'element', 'elementName', 'elementPlace', 'elementUnplaced'] as const) {
-      if (JSON.stringify(a[key]) !== JSON.stringify(first[key])) return { index, key };
+      if (JSON.stringify(a[key]) !== JSON.stringify(first[key])) return { index, key, message: `another ${key} than an earlier result gives element ${a.elementId} of window ${a.elementWindow}` };
     }
   }
   return null;
@@ -283,7 +283,7 @@ function contradiction(results: readonly AtfResult[]): { index: number; key: str
 
 const elementNameSchema = z.strictObject({ name: z.string(), count: z.number().int().min(0).max(KOTLIN_INT) });
 
-const atfResultSchema = z.strictObject({
+const atfFields = z.strictObject({
   check: z.string().regex(ATF_CHECK),
   type: z.enum(['ERROR', 'WARNING', 'INFO', 'NOT_RUN', 'RESOLVED', 'SUPPRESSED']),
   id: z.number().int().min(0),
@@ -301,7 +301,8 @@ const atfResultSchema = z.strictObject({
   elementKind: z.enum(['name', 'class', 'none']),
   elementUnplaced: z.enum(['virtual', 'element-changed', 'tree-changed', 'tree-unread', 'windows-changed']).nullable(),
   elementId: z.number().int().min(0).max(KOTLIN_INT).nullable(),
-}).superRefine((a, ctx) => {
+});
+const atfResultSchema = atfFields.superRefine((a, ctx) => {
   const odd = atfShape(a);
   if (odd !== null) ctx.addIssue({ code: 'custom', message: odd.message, path: [odd.key] });
 }).refine((a) => a.elementName === null || a.elementPlace === null || a.elementPlace <= a.elementName.count, { // it counts every element the place is among
@@ -358,8 +359,7 @@ export const renderUnitResultSchema = z.strictObject({
 }).superRefine((r, ctx) => {
   const odd = contradiction(r.a11y ?? []);
   if (odd === null) return;
-  const a = r.a11y![odd.index]!;
-  ctx.addIssue({ code: 'custom', path: ['a11y', odd.index, odd.key], message: `another ${odd.key} than an earlier result gives element ${a.elementId} of window ${a.elementWindow}` });
+  ctx.addIssue({ code: 'custom', path: ['a11y', odd.index, odd.key], message: odd.message });
 }) satisfies z.ZodType<RenderUnitResult>;
 
 export const plannedRunSchema = z.strictObject({
@@ -387,7 +387,7 @@ export interface RunFolderRead {
   problems: string[]; // what can't be tied to a unit
   planned: Set<string> | null; // unitKeys; null when no planned file of this run was found
   gallery: Set<string> | null; // entryKeys; null when no gallery file of this run was found
-  olderKit: boolean; // a result of this run is of a kit from before #214, so none of the run's is judged (olderResult)
+  olderKit: boolean; // a result of this run has a row of an older kit (isOlder), so none of the run's is judged
   cut: boolean; // the read budget stopped the scan: a file for any unit may be unseen, so none of these answers passes
 }
 
@@ -417,30 +417,42 @@ function namedUnit(value: unknown): string | null {
   return part(v.component) && part(v.state) && part(v.matrixKey) ? unitKey(v.component, v.state, v.matrixKey) : null;
 }
 
-// The four keys an accessibility result has since #214, always together: a result with some of them is malformed. Without
-// them it says neither its window nor why it has no place, so an exception or a baseline entry could take it for another's.
-const SINCE_NAMES = ['elementKind', 'elementWindow', 'elementUnplaced', 'elementId'];
+// An accessibility result as the kits before #214 wrote it: without the four keys that came together then, and before #173 without
+// a name and a place. It says neither its window nor why it has no place, so an exception or a baseline entry could take it for
+// another's. A result with some of the four is malformed.
+const beforeWindows = atfFields.omit({ elementKind: true, elementWindow: true, elementUnplaced: true, elementId: true })
+  .extend({ elementName: elementNameSchema.nullable().optional(), elementPlace: atfFields.shape.elementPlace.optional() });
 
 /**
- * Whether [a] is an accessibility result as only an older kit writes it: without those keys, or, as the kit before #235 wrote a
+ * Whether [a] is an accessibility result as only an older kit writes it: as before #214, or, as the kit before #235 wrote a
  * tagged element of a preview, a whole result printed by its class but for a name of its own beside it. Any other that this kit
  * can't write says nothing of the kit: it is malformed.
  */
-function isOlder(a: Record<string, unknown>): boolean {
-  if (!SINCE_NAMES.some((k) => k in a)) return true;
-  const own = elementNameSchema.safeParse(a['elementName']).data?.name ?? '';
-  return a['elementKind'] === 'class' && own !== '' && own.length <= MAX_ELEMENT_NAME + 1 && atfResultSchema.safeParse({ ...a, elementName: null }).success;
+function isOlder(a: unknown): boolean {
+  if (beforeWindows.safeParse(a).success) return true;
+  const row = atfFields.safeParse(a).data;
+  const own = row?.elementName?.name ?? '';
+  return row?.elementKind === 'class' && own !== '' && own.length <= MAX_ELEMENT_NAME + 1 && atfResultSchema.safeParse({ ...row, elementName: null }).success;
 }
 
 /**
- * Whether `value`, the file `rel` of the run, is a result of this run that an older kit wrote: where the kit writes the unit it
- * names, of this run and engine, with an accessibility result of its form (isOlder). Any other file is only not believed.
+ * The result file `value` read by today's schema but for its rows of an older kit ([isOlder]), and whether it has any: they hide
+ * nothing else that is wrong in it, which is named by its place in the file.
  */
-function olderResult(value: unknown, rel: string, runId: string, engine: string): boolean {
-  const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
-  if (!isObject(value) || value['version'] !== 1 || value['run'] !== runId || value['engine'] !== engine || !Array.isArray(value['a11y'])) return false;
-  if (namedUnit(value) === null || rel !== resultFile(value['component'] as string, value['state'] as string, value['matrixKey'] as string)) return false;
-  return value['a11y'].some((a) => isObject(a) && typeof a['check'] === 'string' && isOlder(a));
+function parseResult(value: unknown): { result: RenderUnitResult; older: boolean } | { wrong: string } {
+  const whole = renderUnitResultSchema.safeParse(value);
+  if (whole.success) return { result: whole.data, older: false };
+  const rows: unknown = (value as { a11y?: unknown } | null)?.a11y;
+  const today = Array.isArray(rows) ? [...rows.keys()].filter((i) => !isOlder(rows[i])) : [];
+  const older = Array.isArray(rows) && today.length < rows.length;
+  const parsed = older ? renderUnitResultSchema.safeParse({ ...(value as object), a11y: today.map((i) => rows[i] as unknown) }) : whole;
+  if (!parsed.success) {
+    const { path: at, message } = parsed.error.issues[0]!;
+    const inFile = older && at[0] === 'a11y' && typeof at[1] === 'number' ? ['a11y', today[at[1]], ...at.slice(2)] : at;
+    return { wrong: `${inFile.join('.') || '(root)'}: ${message}` };
+  }
+  const odd = older ? contradiction(rows as AtfResult[]) : null; // each row is whole by now
+  return odd === null ? { result: parsed.data, older } : { wrong: `a11y.${odd.index}.${odd.key}: ${odd.message}` };
 }
 
 /**
@@ -525,21 +537,18 @@ export async function readRunFolder(
     const unit = namedUnit(value);
     if (refused !== null) return problem(kind, unit, `${rel}: ${refused}`);
     if (kind === 'result') {
-      if (olderResult(value, rel, runId, engine)) {
-        read.olderKit = true;
-        return;
-      }
-      const parsed = renderUnitResultSchema.safeParse(value);
-      if (!parsed.success) {
-        const issue = parsed.error.issues[0]!;
-        return problem(kind, unit, `${rel}: not an izzy-ds render result of version 1 (${issue.path.join('.') || '(root)'}: ${issue.message})`);
-      }
-      const r = parsed.data;
+      const parsed = parseResult(value);
+      if ('wrong' in parsed) return problem(kind, unit, `${rel}: not an izzy-ds render result of version 1 (${parsed.wrong})`);
+      const r = parsed.result;
       if (r.run !== runId) return problem(kind, unit, `${rel}: written by run "${r.run}", not this run "${runId}"`);
       if (r.engine !== engine) return problem(kind, unit, `${rel}: written by engine "${r.engine}", not "${engine}"`);
       const key = unitKey(r.component, r.state, r.matrixKey);
       const name = resultFile(r.component, r.state, r.matrixKey);
       if (rel !== name) return problem(kind, key, `${rel}: not where the kit writes this unit's result (${name}, from its identity)`);
+      if (parsed.older) {
+        read.olderKit = true;
+        return;
+      }
       const first = seen.get(key);
       if (first !== undefined) {
         twice.add(key);

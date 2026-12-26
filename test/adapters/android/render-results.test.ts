@@ -283,6 +283,24 @@ describe('readRunFolder', () => {
     const names = [[], {}, 'row', { name: 'row' }, { name: '', count: 1 }, { name: 'x'.repeat(202), count: 1 }, { name: 'row', count: -1 }, { name: 'row', count: 1, x: 1 }];
     const others = [{ element: 'row' }, { elementId: 6 }, { elementPlace: 1 }, { elementUnplaced: 'virtual' }, { elementWindow: 0 }, { type: 'OTHER' }, { elementKind: 'name', elementPlace: 1 }, { x: 1 }];
     for (const over of [...names.map((elementName) => ({ elementName })), ...others]) expect(await read([{ ...byClass, ...over }]), JSON.stringify(over)).toEqual([false, 0, 1]);
+    // review 2 of #248, finding 1: an older row hides no malformed one beside it, which is named by its own place in the file
+    const today = { ...byClass, elementId: 7, element: 'row', elementKind: 'name', elementPlace: 1 };
+    const said = async (a11y: object[], over: object = {}) => {
+      const root = tempDir('izzy-rr-');
+      put(root, at(), JSON.stringify({ ...result({ a11yCompleted: true, a11yChecksRun: 13 }), a11y, ...over }));
+      const { olderKit, unitProblems } = await readRunFolder(root, 'run', 'r1', 'jvm');
+      return [olderKit, [...unitProblems.values()].flat().join('; ')];
+    };
+    for (const older of [old, byClass]) {
+      expect(await said([older, today])).toEqual([true, '']);
+      expect(await said([older, { ...today, element: 'other' }])).toEqual([false, expect.stringMatching(/results\/[0-9a-f]{16}\.json: .*\(a11y\.1\.elementName: another name than /)]);
+      expect(await said([{ ...today, type: 'OTHER' }, older])).toEqual([false, expect.stringContaining('(a11y.0.type: ')]);
+      expect(await said([older, today, { ...older, id: -1 }])).toEqual([false, expect.stringContaining('(a11y.2.id: ')]);
+      expect(await said([older], { a11yChecksRun: -1 })).toEqual([false, expect.stringContaining('(a11yChecksRun: ')]);
+    }
+    expect(await said([byClass, { ...byClass, elementName: { name: 'other', count: 1 } }])).toEqual([false, expect.stringContaining('(a11y.1.elementName: another elementName than an earlier result gives element 5 of window 1)')]);
+    // the kit before #173 wrote neither a name nor a place
+    expect(await said([{ ...old, elementName: undefined, elementPlace: undefined }])).toEqual([true, '']);
     expect(await read([])).toEqual([false, 1, 0]);
     expect(await read([{ ...old, elementWindow: 1 }])).toEqual([false, 0, 1]);
     expect(await read([old], { run: 'r0' })).toEqual([false, 0, 1]);

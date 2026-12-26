@@ -841,7 +841,7 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
       return { ...pass(), ...noted, ...warningAdvice(r.a11y, options.a11yFailOn, measured, otherTextEstimates(drawnText, r.a11y)) };
     };
 
-    // Nothing an older kit says of an element can be relied on (olderResult), so none of it is judged. It is an error of the run
+    // Nothing an older kit says of an element can be relied on (isOlder), so none of it is judged. It is an error of the run
     // and not a unit that was not verified: no policy or gap may excuse it, and a run with it shows no baseline entry fixed
     if (jvm.olderKit || emu.olderKit || (record.ok && record.atf === null) || emuAtf === null) {
       return [errorUnit(JVM_UNIT, `the installed kit does not say all that this izzy-ds needs to judge its results: the kit in this project is older than this izzy-ds; run ${cli} update, then check again`)];
