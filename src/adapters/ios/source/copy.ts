@@ -6,12 +6,14 @@
 // with no unit is its own value. A key with `shouldTranslate: false` is skipped. Lines come from the catalog's text
 // through the same JSON locator the web copy rules use. Nothing here needs a build, so it runs in every tier.
 import { pathKey } from './files.js';
+import { gapsInScope } from '../../../check/gaps.js';
 import { COPY_RULE, copyTellMessage, copyTells } from '../../../check/copy-tells.js';
 import { locate, positions, type Located } from '../../../check/json-locate.js';
 import type { AdapterContext } from '../../../core/adapter.js';
+import { takesFile, type RepoGap } from '../../../core/glob.js';
 import { readBytesCapped } from '../../../core/safe-fs.js';
 import type { CheckUnitResult, Finding } from '../../../core/types.js';
-import { catalogFiles } from '../catalog/gate.js';
+import { catalogFiles, isCatalog } from '../catalog/gate.js';
 import { CatalogError, parseXcstrings, sameLocale } from '../catalog/xcstrings.js';
 import type { IosOptions } from '../options.js';
 
@@ -91,11 +93,14 @@ export function catalogCopyFindings(text: string, rel: string): Finding[] {
   return out.sort((a, b) => a.line - b.line || a.column - b.column).map((o) => o.f);
 }
 
-/** The copy units (see the header): every matching catalog in a full run, the matching ones in `scope.files` otherwise. */
-export async function iosCopyUnits(ctx: AdapterContext<IosOptions>): Promise<CheckUnitResult[]> {
+/**
+ * The copy units (see the header): every matching catalog in a full run, the matching ones in `scope.files` otherwise. And
+ * the gaps of the walk this run answers for, which the stage gives their units.
+ */
+export async function iosCopyUnits(ctx: AdapterContext<IosOptions>): Promise<{ units: CheckUnitResult[]; gaps: RepoGap[] }> {
   const translations = ctx.config.platforms.ios?.translations ?? [];
-  if (translations.length === 0) return [];
-  const all = await catalogFiles(ctx.root, translations);
+  if (translations.length === 0) return { units: [], gaps: [] };
+  const { files: all, gaps } = await catalogFiles(ctx.root, translations);
   const scoped = ctx.scope.all ? null : new Set(ctx.scope.files.map(pathKey));
   const catalogs = scoped === null ? all : all.filter((f) => scoped.has(pathKey(f))); // V06: one file, either Unicode form
   const units: CheckUnitResult[] = [];
@@ -110,5 +115,5 @@ export async function iosCopyUnits(ctx: AdapterContext<IosOptions>): Promise<Che
       units.push({ unit: copyUnit(rel), scope: 'ios', stage: 'source', outcome: 'error', findings: [], detail });
     }
   }
-  return units;
+  return { units, gaps: gapsInScope(gaps, ctx.scope, (f) => takesFile(f, translations, [], isCatalog), ctx.rejected) };
 }

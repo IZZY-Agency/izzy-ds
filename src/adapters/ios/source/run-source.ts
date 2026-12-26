@@ -1,4 +1,6 @@
 // The iOS source stage (Plan 5 Task 5). In order:
+// - what the walks of the source and the translations globs could not look at (issue #121): one `error` unit per folder or
+//   name (check/gaps.ts), whatever the rest of the stage does;
 // - the copy units over the String Catalogs (copy.ts), at every tier;
 // - the tools: the developer dir, the pinned SwiftLint and the verified checker. One that can't be had is one `error`
 //   unit `ios:source:<tool>` (`xcode`, `swiftlint`, `checker`) whose detail says what to do, and no per-file unit, so
@@ -19,6 +21,7 @@
 // one error, `ios:compat:xcode`, before this stage; the stage on its own gives `ios:source:xcode`.
 // Off macOS nothing is spawned: the stage reports itself `not-run`, as runCheck does for a darwin-only adapter.
 import { realpath } from 'node:fs/promises';
+import { unreadUnits } from '../../../check/gaps.js';
 import type { AdapterContext } from '../../../core/adapter.js';
 import { UnsafePathError } from '../../../core/safe-fs.js';
 import type { CheckUnitResult, Finding } from '../../../core/types.js';
@@ -29,7 +32,7 @@ import { cleanResults, ownOf } from '../tool-output.js';
 import { IosToolError, resolveChecker, tierDeveloperDir } from '../toolchain.js';
 import { checkerRegistry, checkerRequest, runCheckerRequest } from './checker.js';
 import { iosCopyUnits } from './copy.js';
-import { iosSourceFiles } from './files.js';
+import { iosSourceFiles, type IosSourceFiles } from './files.js';
 import { CHANGED_DURING_CHECK, fileIdentity, readySwiftFiles, sameIdentity } from './inputs.js';
 import { lintFiles, pinnedSwiftLint } from './swiftlint.js';
 
@@ -66,8 +69,7 @@ export function dedupe(checker: Finding[], swiftlint: Finding[]): Finding[] {
   });
 }
 
-async function toolUnits(ctx: AdapterContext<IosOptions>, deps: IosDeps): Promise<CheckUnitResult[]> {
-  const files = await iosSourceFiles(ctx);
+async function toolUnits(ctx: AdapterContext<IosOptions>, deps: IosDeps, files: IosSourceFiles): Promise<CheckUnitResult[]> {
   const linkUnits = files.links.map((file) => errorUnit(`ios:source:${file}`, `${file} is a symbolic link or lies under one: izzy-ds does not follow links, so it is not checked; check the file at its real place instead`));
   const byUnit = (units: CheckUnitResult[]) => units.sort((a, b) => (a.unit < b.unit ? -1 : a.unit > b.unit ? 1 : 0));
   if (files.inScope.length === 0) return linkUnits;
@@ -141,7 +143,9 @@ export async function runIosSource(ctx: AdapterContext<IosOptions>, deps: IosDep
   }
   // every text a unit of this stage holds goes into the report, which the CI job uploads
   const own = ownOf([await realpath(ctx.root).catch(() => ctx.root), ctx.root], deps.env);
-  const units = [...(await iosCopyUnits(ctx)), ...(await toolUnits(ctx, deps))];
+  const copy = await iosCopyUnits(ctx);
+  const files = await iosSourceFiles(ctx);
+  const units = [...unreadUnits('ios', files.gaps, copy.gaps), ...copy.units, ...(await toolUnits(ctx, deps, files))];
   if (ctx.tier === 'edit') return cleanResults(units, own);
   // a gate that rejects for an operational reason (it reports its refusals as units; a throw is an unexpected failure,
   // such as EACCES reading a catalog) costs only its own unit, never the units collected above (review codex-1, V17).

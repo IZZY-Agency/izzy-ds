@@ -61,7 +61,7 @@ const catalog = (nl = '\n') => [
 describe('iosCopyUnits', () => {
   it('reads every place a string sits, the source key as its own value, and skips shouldTranslate: false', async () => {
     const root = await repo({ 'ios/App/Localizable.xcstrings': catalog() });
-    const [u] = await iosCopyUnits(ctx(root, { translations: TRANSLATIONS }));
+    const { units: [u] } = await iosCopyUnits(ctx(root, { translations: TRANSLATIONS }));
     expect(u).toMatchObject({ unit: 'ios:source:copy:ios/App/Localizable.xcstrings', outcome: 'fail', scope: 'ios', stage: 'source' });
     expect(u!.findings.map((f) => [f.rule, f.symbol, f.line, f.snippet])).toEqual([
       ['ios/copy-emoji', 'Plural', 10, `plusieurs ${SMILE}`],
@@ -76,25 +76,25 @@ describe('iosCopyUnits', () => {
 
   it('gives each finding its own line with \\r\\n line breaks', async () => {
     const root = await repo({ 'ios/App/Localizable.xcstrings': catalog('\r\n') });
-    const [u] = await iosCopyUnits(ctx(root, { translations: TRANSLATIONS }));
+    const { units: [u] } = await iosCopyUnits(ctx(root, { translations: TRANSLATIONS }));
     expect(u!.findings.map((f) => f.line)).toEqual([10, 21, 33, 39]);
   });
 
   it('a full run reads a catalog no source glob matches, and never a .strings file', async () => {
     const root = await repo({ 'Resources/fr.lproj/Other.xcstrings': catalog(), 'ios/fr.lproj/Old.strings': '"a" = "b!";' });
-    const units = await iosCopyUnits(ctx(root, { translations: ['**/*.xcstrings', '**/*.strings'], source: ['ios/**/*.swift'] }));
+    const { units } = await iosCopyUnits(ctx(root, { translations: ['**/*.xcstrings', '**/*.strings'], source: ['ios/**/*.swift'] }));
     expect(units.map((u) => u.unit)).toEqual(['ios:source:copy:Resources/fr.lproj/Other.xcstrings']);
   });
 
   it('with scope.files naming one of two catalogs, only that one runs', async () => {
     const root = await repo({ 'ios/A.xcstrings': catalog(), 'ios/B.xcstrings': catalog() });
-    const units = await iosCopyUnits(ctx(root, { translations: TRANSLATIONS, scope: { all: false, files: ['ios/B.xcstrings', 'ios/Gone.xcstrings'], components: [] } }));
+    const { units } = await iosCopyUnits(ctx(root, { translations: TRANSLATIONS, scope: { all: false, files: ['ios/B.xcstrings', 'ios/Gone.xcstrings'], components: [] } }));
     expect(units.map((u) => u.unit)).toEqual(['ios:source:copy:ios/B.xcstrings']);
   });
 
   it('a catalog parseXcstrings rejects is one error unit with that id', async () => {
     const root = await repo({ 'ios/Bad.xcstrings': '{"strings":{}}', 'ios/Broken.xcstrings': '{', 'ios/Clean.xcstrings': '{"sourceLanguage":"en","strings":{"Hello":{}},"version":"1.0"}' });
-    const units = await iosCopyUnits(ctx(root, { translations: TRANSLATIONS }));
+    const { units } = await iosCopyUnits(ctx(root, { translations: TRANSLATIONS }));
     expect(units.map((u) => [u.unit, u.outcome])).toEqual([
       ['ios:source:copy:ios/Bad.xcstrings', 'error'], ['ios:source:copy:ios/Broken.xcstrings', 'error'], ['ios:source:copy:ios/Clean.xcstrings', 'pass'],
     ]);
@@ -113,7 +113,7 @@ describe('iosCopyUnits', () => {
 describe('review codex-1 (V15, V16)', () => {
   it('a stringUnit whose value is not a string is an error naming the catalog, key and locale', async () => {
     const root = await repo({ 'ios/App/Localizable.xcstrings': '{"sourceLanguage":"en","strings":{"Hello":{"localizations":{"fr":{"stringUnit":{"state":"translated","value":12}}}}},"version":"1.0"}' });
-    const [u] = await iosCopyUnits(ctx(root, { translations: TRANSLATIONS }));
+    const { units: [u] } = await iosCopyUnits(ctx(root, { translations: TRANSLATIONS }));
     expect(u).toMatchObject({ unit: 'ios:source:copy:ios/App/Localizable.xcstrings', outcome: 'error' });
     expect(u!.detail).toContain('ios/App/Localizable.xcstrings');
     expect(u!.detail).toContain('"Hello" (fr)');
@@ -130,7 +130,7 @@ describe('review codex-1 (V15, V16)', () => {
   ] as const) {
     it(`${what} is an error naming the catalog, key and locale (W11)`, async () => {
       const root = await repo({ 'ios/App/Localizable.xcstrings': text }); // test input
-      const [u] = await iosCopyUnits(ctx(root, { translations: TRANSLATIONS }));
+      const { units: [u] } = await iosCopyUnits(ctx(root, { translations: TRANSLATIONS }));
       expect(u).toMatchObject({ unit: 'ios:source:copy:ios/App/Localizable.xcstrings', outcome: 'error' });
       expect(u!.detail).toContain('ios/App/Localizable.xcstrings');
       expect(u!.detail).toMatch(/"Hello" \((fr|en)\)/);

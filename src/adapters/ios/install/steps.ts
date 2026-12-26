@@ -468,7 +468,7 @@ export async function iosInstallSteps(ctx: InstallContext, deps: IosDeps): Promi
 /** What the check will find to launch a tool for, as its gate and its source stage look for it: the job's limit counts it. */
 export async function checkedFiles(root: string, globs: { source: string[]; generated: string[]; translations: string[] }): Promise<CheckedFiles> {
   const sources = await expandRepoGlobs(root, globs.source, globs.generated, { skipNames: NEVER_SOURCE_DIRS });
-  return { catalogs: (await catalogFiles(root, globs.translations)).length, swiftFiles: sources.filter((f) => f.endsWith('.swift')).length };
+  return { catalogs: (await catalogFiles(root, globs.translations)).files.length, swiftFiles: sources.filter((f) => f.endsWith('.swift')).length };
 }
 
 async function allSteps(ctx: InstallContext, deps: IosDeps): Promise<PlanStep[]> {
