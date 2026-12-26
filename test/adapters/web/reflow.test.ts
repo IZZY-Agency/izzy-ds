@@ -25,7 +25,7 @@ describe('defaultLooks', () => {
   });
 });
 
-const content = (c: Partial<PageContent>): PageContent => ({ scrolls: [], cut: [], whole: [], unjudged: { shadow: 0, shape: 0 }, complete: true, ...c });
+const content = (c: Partial<PageContent>): PageContent => ({ scrolls: [], cut: [], whole: [], unjudged: { shadow: 0, shape: 0, frame: 0 }, complete: true, ...c });
 const item = (name: string, more: Partial<ContentItem> = {}): ContentItem => ({ id: '', kind: 'a', name, place: name, ...more });
 const cut = (name: string, element: string, by: number, more: Partial<ContentItem> = {}) => ({ ...item(name, more), element, by });
 
@@ -99,8 +99,8 @@ describe('reflowFaults', () => {
 
 describe('unjudgedNote', () => {
   it('names in one sentence each kind the page has, or is null', () => {
-    expect(unjudgedNote({ shadow: 0, shape: 0 })).toBeNull();
-    expect(unjudgedNote({ shadow: 2, shape: 1 })).toBe('not judged for being cut off at 320 px: content in a shadow root (2 on this page), content under a clip-path or a mask (1 on this page)');
+    expect(unjudgedNote({ shadow: 0, shape: 0, frame: 0 })).toBeNull();
+    expect(unjudgedNote({ shadow: 2, shape: 1, frame: 3 })).toBe('not judged for being cut off at 320 px: content in a shadow root (2 on this page), content under a clip-path or a mask (1 on this page), content in a frame (3 on this page)');
   });
 });
 

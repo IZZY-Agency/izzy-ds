@@ -20,6 +20,7 @@ export interface CutItem extends ContentItem {
 export interface Unjudged {
   shadow: number; // an open shadow root, not looked into
   shape: number; // a clip-path or a mask: what it cuts isn't measured
+  frame: number; // an embedded page, not looked into
 }
 export interface PageContent {
   /**
@@ -40,7 +41,7 @@ const CONTENT = z.strictObject({
   scrolls: z.array(z.strictObject({ element: text(10_000), by: px })).max(40_000),
   cut: z.array(z.strictObject({ ...ITEM, element: text(10_000), by: px })).max(40_000),
   whole: z.array(z.strictObject(ITEM)).max(40_000),
-  unjudged: z.strictObject({ shadow: px, shape: px }),
+  unjudged: z.strictObject({ shadow: px, shape: px, frame: px }),
   complete: z.boolean(),
 }) satisfies z.ZodType<PageContent>;
 
@@ -72,6 +73,7 @@ export function contentAt(chrome: string | null = null): PageContent {
   const SLACK = 0.5;
   const MOST = 20_000; // elements walked; readPageContent's message names it
   const SKIPPED = 'script, style, template, noscript, [inert], [aria-hidden="true" i]';
+  const FRAME = 'iframe, frame, object, embed';
   const FIELD = 'input, select, textarea'; // judged by its box: its text is its value or its options
   const CONTROL = 'a[href], button, summary, [role="button"], [tabindex]';
   const html = document.documentElement;
@@ -191,7 +193,7 @@ export function contentAt(chrome: string | null = null): PageContent {
     return out;
   };
 
-  const out: PageContent = { scrolls: [], cut: [], whole: [], unjudged: { shadow: 0, shape: 0 }, complete: document.body.getElementsByTagName('*').length <= MOST };
+  const out: PageContent = { scrolls: [], cut: [], whole: [], unjudged: { shadow: 0, shape: 0, frame: 0 }, complete: document.body.getElementsByTagName('*').length <= MOST };
   if (!out.complete) return out;
   const add = (el: Element, box: Box, tall: number, what: Omit<ContentItem, 'id'>, whole = false) => {
     const v = judge(el, box, tall, whole);
@@ -206,6 +208,11 @@ export function contentAt(chrome: string | null = null): PageContent {
     if (style.display !== 'contents' && !el.checkVisibility({ opacityProperty: true })) return;
     if (el.shadowRoot !== null) out.unjudged.shadow += 1;
     const visible = style.visibility === 'visible';
+    if (visible && el.matches(FRAME)) {
+      const b = el.getBoundingClientRect();
+      if (b.width > 1 && b.height > 1) out.unjudged.frame += 1;
+      return; // what it holds is its fallback, not shown
+    }
     const field = el.matches(FIELD);
     if (visible && (field || (el.matches(CONTROL) && clean(el.textContent) === ''))) {
       const b = el.getBoundingClientRect();

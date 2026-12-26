@@ -42,7 +42,7 @@ export function reflowFaults(narrow: PageContent, wide: PageContent | null): Ref
   return [...faults.values()];
 }
 
-const KINDS: Record<keyof Unjudged, string> = { shadow: 'content in a shadow root', shape: 'content under a clip-path or a mask' };
+const KINDS: Record<keyof Unjudged, string> = { shadow: 'content in a shadow root', shape: 'content under a clip-path or a mask', frame: 'content in a frame' };
 
 /** What the check couldn't look at on this page, in one sentence for the unit's detail; null when there is none. */
 export function unjudgedNote(u: Unjudged): string | null {

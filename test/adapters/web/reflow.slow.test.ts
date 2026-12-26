@@ -62,6 +62,8 @@ beforeAll(async () => {
   const moving = (step: string) => `<script>let n = 0; const card = document.querySelector('.card'); document.body.style.overflowX = 'hidden'; const go = () => { ${step} n += 1; }; go(); const timer = setInterval(go, 40);</script></body>`;
   variant('Card', 'default', 'script-slides-in', '</body>', moving("card.style.translate = `${Math.max(0, 400 - n * 40)}px`; if (n === 10) clearInterval(timer);"));
   variant('Card', 'default', 'script-moves-on', '</body>', moving("card.style.translate = `${200 + (n * 7) % 300}px`;"));
+  // a page that embeds another one
+  variant('Card', 'default', 'framed', '</article>', '</article><iframe src="../default/" title="Test input" style="inline-size:100%"></iframe>');
   // a page that changes what the measurement uses, and one too large to measure
   variant('Card', 'ellipsis', 'odd-numbers', '</body>', '<script>Math.round = () => NaN;</script></body>');
   variant('Card', 'default', 'huge', '</body>', "<script>for (let i = 0; i < 20001; i += 1) document.body.append(document.createElement('i'));</script></body>");
@@ -176,6 +178,8 @@ describe.concurrent('what the reflow check does not judge', () => {
   it('is said in a note when the page has it, and changes no outcome', async () => {
     const shape = await reflowAt('Card', 'clip-path');
     expect([shape.error, shape.reflow, shape.reflowNotes]).toEqual([undefined, [], ['not judged for being cut off at 320 px: content under a clip-path or a mask (1 on this page)']]);
+    const framed = await reflowAt('Card', 'framed');
+    expect([framed.error, framed.reflow, framed.reflowNotes]).toEqual([undefined, [], ['not judged for being cut off at 320 px: content in a frame (1 on this page)']]);
     expect((await reflowAt('Card', 'default')).reflowNotes).toBeUndefined();
   });
 });
@@ -279,10 +283,13 @@ describe.concurrent('contentAt', () => {
   it('counts what holds content it does not judge', async () => {
     const shadow = `<x-test><template shadowrootmode="open">${CUT}</template></x-test>`;
     expect((await at(shadow)).cut).toEqual([]);
-    expect((await at(shadow)).unjudged).toEqual({ shadow: 1, shape: 0 });
+    expect((await at(shadow)).unjudged).toEqual({ shadow: 1, shape: 0, frame: 0 });
     const shape = (style: string, inner = 'Test input') => `<div style="${style}">${inner}</div>`;
-    expect((await at(shape('clip-path:inset(1px)', '<p>Test</p><p>input</p>') + shape('mask-image:linear-gradient(#000,#000)'))).unjudged).toEqual({ shadow: 0, shape: 2 });
+    expect((await at(shape('clip-path:inset(1px)', '<p>Test</p><p>input</p>') + shape('mask-image:linear-gradient(#000,#000)'))).unjudged).toEqual({ shadow: 0, shape: 2, frame: 0 });
+    // a frame, an embedded page; not one that shows nothing (a tracker's), nor one taken out of the page
+    const frame = (attributes: string) => `<iframe srcdoc="Test input" ${attributes}></iframe>`;
+    expect((await at(frame('') + frame('width="1" height="1" style="border:0"') + frame('style="visibility:hidden"') + frame('inert'))).unjudged).toEqual({ shadow: 0, shape: 0, frame: 1 });
     // nothing to judge in them: a decoration, a visually hidden label
-    expect((await at(shape('clip-path:inset(1px);height:9px', '') + shape('clip-path:inset(50%);width:1px;height:1px;overflow:hidden'))).unjudged).toEqual({ shadow: 0, shape: 0 });
+    expect((await at(shape('clip-path:inset(1px);height:9px', '') + shape('clip-path:inset(50%);width:1px;height:1px;overflow:hidden'))).unjudged).toEqual({ shadow: 0, shape: 0, frame: 0 });
   });
 });
