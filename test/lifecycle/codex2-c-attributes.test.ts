@@ -140,7 +140,7 @@ describe("a home file git's index holds with other bytes (issue #262)", { timeou
     const home = await identHome();
     settle(home, 'PRODUCT.md');
     expect(await refused(home)).toBe(
-      'PRODUCT.md has the git attribute ident, so git commits other bytes than the working tree holds and every consumer would refuse the release; give it "-ident" in the file that sets it (a .gitattributes, .git/info/attributes or the one core.attributesFile names), run git --literal-pathspecs add --renormalize -- PRODUCT.md (this stages each file it names as it is now, in place of any version staged before), or the usual git add for a file git doesn\'t track yet, then build',
+      'PRODUCT.md has the git attribute ident, so git commits other bytes than the working tree holds and every consumer would refuse the release; give it "-ident" in the file that sets it (a .gitattributes file of the repository, the repository\'s info/attributes, or your own or the system\'s git attributes file), run git --literal-pathspecs add --renormalize -- PRODUCT.md (this stages each file it names as it is now, in place of any version staged before), or the usual git add for a file git doesn\'t track yet, then build',
     );
     write(home, '.gitattributes', '*.md ident\nPRODUCT.md -ident\n');
     git(home, 'checkout', '--', 'PRODUCT.md'); // what the refusal said before: git takes the file for unchanged here too

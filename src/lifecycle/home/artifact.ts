@@ -412,7 +412,7 @@ async function assertNoCommitConversion(root: string, rels: readonly string[], e
   const spelled = value === 'set' ? attr : `${attr}=${value}`;
   throw new ArtifactError(
     rel,
-    `${rel} has the git attribute ${spelled}, so git commits other bytes than the working tree holds and every consumer would refuse the release; give it "-${attr}" in the file that sets it (a .gitattributes, .git/info/attributes or the one core.attributesFile names), run ${renormalizeCommands([rel], false, await gitAt(root, process.cwd())).join(', then ')} ${WHAT_IT_STAGES}, or the usual git add for a file git doesn't track yet, then build`,
+    `${rel} has the git attribute ${spelled}, so git commits other bytes than the working tree holds and every consumer would refuse the release; give it "-${attr}" in the file that sets it (a .gitattributes file of the repository, the repository's info/attributes, or your own or the system's git attributes file), run ${renormalizeCommands([rel], false, await gitAt(root, process.cwd())).join(', then ')} ${WHAT_IT_STAGES}, or the usual git add for a file git doesn't track yet, then build`,
   );
 }
 
