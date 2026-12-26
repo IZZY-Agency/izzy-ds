@@ -513,9 +513,9 @@ export async function workTreeState(root: string): Promise<WorkTreeState> {
   if (variable !== null) return { kind: 'unusable', why: `${variable} in the environment selects another one than the home's folder is in`, fix: `unset ${variable}` };
   const run = await remoteGit(['rev-parse', '--is-inside-work-tree'], { cwd: root });
   if (run.code !== 0) return dotGitEntry(realOf(root)) ? { kind: 'unusable', why: firstLine(run.stderr) ?? `git rev-parse ended with ${run.code}`, fix: 'repair it' } : { kind: 'none' };
-  const answer = Buffer.from(run.stdout).toString('utf8').trimEnd();
-  if (answer === 'true') return { kind: 'work-tree' };
-  if (answer === 'false') return { kind: 'unusable', why: 'git says it has no work tree here: it is bare, or the home is inside a .git folder', fix: 'repair it' };
+  const answer = Buffer.from(run.stdout).toString('utf8');
+  if (answer === 'true\n') return { kind: 'work-tree' };
+  if (answer === 'false\n') return { kind: 'unusable', why: 'git says it has no work tree here: it is bare, or the home is inside a .git folder', fix: 'repair it' };
   throw new GitError(`git rev-parse gave an answer izzy-ds can't read (${JSON.stringify(answer.slice(0, 200))})`);
 }
 

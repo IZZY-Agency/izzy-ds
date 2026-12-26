@@ -463,8 +463,9 @@ function blobIds(bytes: Uint8Array): BlobIds {
   return { sha1: id('sha1'), sha256: id('sha256') };
 }
 
-// One record of `git ls-files -t --stage`: <tag> SP <mode> SP <object> SP <stage> TAB <path>
-const INDEX_ENTRY = /^([A-Za-z?]) [0-7]{6} ([0-9a-f]{40}|[0-9a-f]{64}) ([0-3])\t(.+)$/s;
+// One record of `git ls-files -t --stage`: <tag> SP <mode> SP <object> SP <stage> TAB <path>. The tags of an index entry:
+// H, S (skip-worktree), M (unmerged); the others are for files this listing doesn't ask about.
+const INDEX_ENTRY = /^([HSM]) [0-7]{6} ([0-9a-f]{40}|[0-9a-f]{64}) ([0-3])\t(.+)$/s;
 
 // The most bytes of paths one git call is given: Windows takes a command line of at most 32,767 characters.
 const MAX_PATHSPEC_BYTES = 24_000;

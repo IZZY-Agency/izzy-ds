@@ -495,6 +495,8 @@ describe("a home file git's index holds with other bytes (issue #262)", { timeou
     // real one (`$real`) (test input)
     const faults: [command: string, what: string, answer: string | { from: string }][] = [
       ['rev-parse --is-inside-work-tree', 'neither true nor false', 'perhaps\\n'],
+      ['rev-parse --is-inside-work-tree', 'more than its line', 'true \\n'],
+      ['rev-parse --is-inside-work-tree', 'no line end', 'true'],
       ['check-attr', 'nothing', ''],
       ['check-attr', 'one path of many', 'PRODUCT.md\\0ident\\0unspecified\\0'],
       ['check-attr', 'a missing field', 'PRODUCT.md\\0ident\\0'],
@@ -503,6 +505,7 @@ describe("a home file git's index holds with other bytes (issue #262)", { timeou
       ['ls-files', 'no path', `H 100644 ${oid} 0\\0`],
       ['ls-files', 'no closing NUL', `H 100644 ${oid} 0\\tPRODUCT.md`],
       ['ls-files', 'a short object id', 'H 100644 abc 0\\tPRODUCT.md\\0'],
+      ['ls-files', 'a tag it never prints here', { from: `"$real" "$@" | tr H Q` }],
       ['ls-files', 'no stage', `H 100644 ${oid}\\tPRODUCT.md\\0`],
       ['ls-files', 'a path that was not asked for', `H 100644 ${oid} 0\\tother.md\\0`],
       ['ls-files', 'one path twice', `H 100644 ${oid} 0\\tPRODUCT.md\\0H 100644 ${oid} 0\\tPRODUCT.md\\0`],
