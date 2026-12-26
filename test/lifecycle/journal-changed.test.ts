@@ -503,6 +503,127 @@ describe('a journal changed while a rollback runs', { timeout: SLOW }, () => {
   });
 });
 
+// Review 1 of #241: what an apply decides, it decides on one reading of the journal, and by what this user's record says.
+describe('whose transaction, and what was done of it, with a changed journal', { timeout: SLOW }, () => {
+  const readsJournal: Op = (op, a) => op === 'open' && a[0]!.endsWith(path.join('.izzy-ds', 'journal.json')) && !a[0]!.includes('staging');
+  const savesJournal: Op = (op, a) => op === 'rename' && a.at(-1)!.endsWith(path.join('.izzy-ds', 'journal.json')) && !a.at(-1)!.includes('staging');
+
+  // finding 4
+  it('stopped, then a journal that lists the same plan as applied (a teammate applied it): refused, the copies stay, and --rollback undoes it', async () => {
+    const plan = await make(create);
+    await killed(plan);
+    const theirs = checkOut({ entries: [entry(plan.digest)] });
+    expect(await caught(applyPlan(f.root, applyOpts(f, plan)))).toMatchObject({ code: 'pending', message: expect.stringContaining(`the apply ${plan.digest} stopped before it finished`) });
+    expect(text(backupPath(plan.digest, KIT))).toBe('old\n');
+    await keepsAndNames(theirs);
+  });
+  it('stopped, and such a journal checked out right before any read of it: what the stopped apply did is never taken for applied', async () => {
+    let n = 0;
+    for (let reached = true; reached; ) {
+      await dropFixture(f);
+      f = await makeFixture();
+      const plan = await make(create);
+      await killed(plan);
+      n += 1;
+      let seen = 0;
+      let result: unknown;
+      await stopAt(scope(), null, async () => (result = await caught(applyPlan(f.root, applyOpts(f, plan)))), (op, a) => {
+        if (readsJournal(op, a) && ++seen === n) checkOut({ entries: [entry(plan.digest)] });
+        return false;
+      });
+      reached = seen >= n;
+      if (!reached || (result as { status?: string }).status === 'applied') continue;
+      await caught(rollback());
+      expect(text(KIT), `before read ${n}: ${message(result)}`).toBe('old\n');
+      nothingLeft(`before read ${n}`);
+    }
+    expect(n).toBeGreaterThan(4);
+  });
+  it('a rollback stopped part way, then a journal with the very entry the apply was committing: the rollback is finished, not the apply', async () => {
+    const plan = await make(create);
+    let begun = '';
+    await acting(() => stopAt(scope(), { n: 2, after: true }, () => applyPlan(f.root, applyOpts(f, plan)), savesJournal), (op, a) => writesJournal(plan)(op, a) && now().pending !== null, () => void (begun = text(JOURNAL_PATH)!)).catch(() => undefined);
+    const committed = text(JOURNAL_PATH)!;
+    expect(now()).toMatchObject({ pending: null, entries: [{ id: plan.digest }] });
+    writeFileSync(at(JOURNAL_PATH), begun);
+    expect((await stopAt(scope(), { n: 1, after: true }, rollback, (op, a) => op === 'rename' && a.at(-1)!.endsWith(path.join('izzy-ds', 'SKILL.md')) && !a.at(-1)!.includes('staging'))).stopped).toBe(true);
+    writeFileSync(at(JOURNAL_PATH), committed);
+    expect(await caught(applyPlan(f.root, applyOpts(f, plan)))).toMatchObject({ code: 'pending', message: expect.stringContaining(`the rollback of the apply ${plan.digest} stopped before it finished`) });
+    await keepsAndNames(committed);
+  });
+
+  // finding 3
+  it.each([[], [install]])("a file the same checkout brought, at a path the apply wrote: never written over; kept, and listed with its copy", async (...steps) => {
+    const plan = await make(create, ...steps);
+    let theirs = '';
+    const err = await acting(() => applyPlan(f.root, applyOpts(f, plan)), writesJournal(plan), () => {
+      theirs = checkOut();
+      writeFileSync(at(KIT), 'theirs\n');
+    }, 2);
+    expect(err).toBeInstanceOf(ApplyError);
+    expect(message(err)).toContain(`${KIT}: `);
+    expect(message(err)).toContain(`${JOURNAL_PATH}: `);
+    expect([text(KIT), text(JOURNAL_PATH)]).toEqual(['theirs\n', theirs]);
+    const said = message(await caught(rollback()));
+    expect(said).toContain(`${KIT}: changed since the apply stopped; izzy-ds kept your version. The version from before the apply is ${backupPath(plan.digest, KIT)}`);
+    expect(said).toContain(KEPT);
+    expect([text(KIT), text(JOURNAL_PATH), text(backupPath(plan.digest, KIT))]).toEqual(['theirs\n', theirs, 'old\n']);
+    expect(recordLeft()).toBeUndefined();
+  });
+
+  // finding 9
+  it.each(['right after the journal was marked', 'right before the first restore'])('a rollback stopped %s, then a journal that names the apply without the mark: never resumed', async (when) => {
+    const plan = await make(create);
+    await killed(plan);
+    const { rollingBack: _none, ...unmarked } = now().pending as { id: string; rollingBack?: true };
+    const restores: Op = (op, a) => op === 'open' && a[0]!.includes(path.join('skills', 'izzy-ds')) && !a[0]!.includes('staging') && a[1] !== 'r';
+    const stop = when === 'right after the journal was marked' ? ([{ n: 1, after: true }, savesJournal] as const) : ([{ n: 1, after: false }, restores] as const);
+    expect((await stopAt(scope(), stop[0], rollback, stop[1])).stopped).toBe(true);
+    expect(now().pending).toHaveProperty('rollingBack', true);
+    checkOut({ pending: unmarked });
+    const err = await caught(applyPlan(f.root, applyOpts(f, plan)));
+    expect(message(err)).toContain('Nothing was applied');
+    expect(text(KIT)).toBe('old\n');
+    expect(now()).toEqual({ version: 1, entries: [entry()], pending: null });
+    nothingLeft();
+  });
+
+  // finding 11
+  it('a pending of the same plan that another attempt began: not this one, so it is left byte for byte', async () => {
+    const plan = await make(create);
+    await killed(plan);
+    const theirs = checkOut({ pending: { ...now().pending!, startedAt: '2026-10-30T08:00:00.000Z' } });
+    expect(await caught(applyPlan(f.root, applyOpts(f, plan)))).toMatchObject({ code: 'pending' });
+    expect([text(KIT), text(JOURNAL_PATH)]).toEqual(['new\n', theirs]);
+    await keepsAndNames(theirs);
+  });
+
+  // finding 18
+  it('a rollback stopped right before it ended `pending`, its list saved, then another journal: kept, and named', async () => {
+    await writeRepoFile(f.root, JOURNAL_PATH, JSON.stringify({ version: 1, entries: [entry(OWN)], pending: null }));
+    const plan = await make(create);
+    await killed(plan);
+    expect((await stopAt(scope(), { n: 2, after: false }, rollback, writesJournal(plan))).stopped).toBe(true);
+    expect(recordLeft()).toMatchObject({ kept: [] });
+    await keepsAndNames(checkOut());
+  });
+
+  // finding 12
+  it("--adopt with this user's own stopped apply and someone's adoptable one in the journal: the own one is finished, the other needs a second command", async () => {
+    const plan = await make(create);
+    await killed(plan);
+    const theirs = checkOut({ pending: { ...now().pending!, id: OWN, backups: {} } });
+    const notes: string[] = [];
+    const adopt = () => adoptPending(f.root, f.env, { note: (n) => notes.push(n) });
+    await keepsAndNames(theirs, adopt);
+    expect(notes.join('\n')).toContain(OWN);
+    expect(notes.join('\n')).toContain('apply --rollback --adopt');
+    await caught(adopt());
+    expect(now()).toEqual({ version: 1, entries: [entry()], pending: null });
+    expect(text(KIT)).toBe('old\n');
+  });
+});
+
 describe('a journal changed after a remove was applied', { timeout: SLOW }, () => {
   const start = async () => {
     await writeRepoFile(f.root, KIT, 'old\n');

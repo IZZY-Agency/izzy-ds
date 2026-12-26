@@ -2170,6 +2170,8 @@ interface Kept {
 const NOT_LISTED = "staging's copy of the steps lists no state the apply left it in";
 // Codex A2-4: why a path the apply never wrote, changed while it ran, is left as it is.
 const NEVER_WROTE = 'it changed while izzy-ds was applying the plan, and izzy-ds never wrote it, so the change is not the apply\'s: izzy-ds left it as it is';
+// Issue #234: the same once the journal is known to have changed too: whether the apply wrote the path is then no evidence.
+const REPLACED_SINCE = `it changed while izzy-ds was applying the plan, as ${JOURNAL_PATH} did, and izzy-ds can't tell that the apply left it so: izzy-ds left it as it is`;
 const SOMETHING_ELSE = 'by something else (a merge or a checkout, for example)';
 const MANIFEST_UNLISTED = 'the record of this apply, from an older izzy-ds, lists no state the apply left it in';
 const MANIFEST_MOVED = `it changed while izzy-ds was rolling the apply back, ${SOMETHING_ELSE}`;
@@ -4153,21 +4155,29 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
     await dropRemovalRecord(root, env, stopped.id);
     stopped = null;
   }
+  // issue #234: the one reading of the journal that this apply decides on and writes over. A stopped transaction counts as
+  // applied (its copies swept, below) only by the entry this very reading holds, never while its record is marked rolling back
+  let disk = await readJournal(root);
   if (stopped !== null) {
-    const { journal: now, digest } = await readJournal(root);
-    // issue #234: a committed remove whose journal changed since, whatever entry that one ends with
+    const { journal: now, digest } = disk;
+    if (now.pending === null && isMarked(stopped)) throw unfinishedOwn(stopped);
+    // a committed remove whose journal changed since, whatever entry that one ends with
     if (completedIn(stopped, now) && removalJournalMoved(stopped, digest)) throw await removeJournalChanged(root, stopped.id);
     if ((now.pending === null && !completedIn(stopped, now)) || (await unnamed(root, stopped, now)) !== null) throw unfinishedOwn(stopped);
   }
   // Task 16: a remove stopped in its clean-up is finished first (its plan.json goes with it, so it isn't applied again)
-  const unfinished = unfinishedRemove(await loadJournal(root));
-  if (unfinished !== null) await finishRemove(root, unfinished, env, stopped);
+  const unfinished = unfinishedRemove(disk.journal);
+  if (unfinished !== null) {
+    await finishRemove(root, unfinished, env, stopped);
+    stopped = null; // its record is dropped, and its journal deleted
+    disk = await readJournal(root);
+  }
   let plan: Plan;
   try {
     plan = await readPlan(root);
   } catch (e) {
     if (!(e instanceof PlanError && e.code === 'missing')) throw e;
-    const pending = (await loadJournal(root)).pending;
+    const pending = disk.journal.pending;
     if (pending === null) {
       // gate finding (kill sweep of a remove): a run stopped while it released the record lock (the remove's last calls,
       // after its record was dropped) left that lock or its renamed-away folder; this run writes no record, so it clears
@@ -4189,15 +4199,11 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
   // A plan with conflicts is never partly applied: what it would leave out can change what the rest means, and the
   // checks at write time can see what the plan check couldn't (a foreign tokens-dist/registry.json under a home config).
   if (plan.conflicts.length > 0) throw new PlanError('conflicts', `the plan lists ${plan.conflicts.length} conflict(s); resolve them and plan again`);
-  let disk = await readJournal(root); // what every write of the journal below is made over (issue #234)
   let journal = disk.journal;
   const entry = journal.entries.find((e) => e.id === plan.digest);
   if (entry !== undefined) {
     // a run killed in its clean-up (round 2, M-1); its copies only when this user's record still claims them (round 14, row 4)
-    if (journal.pending === null) {
-      const mine = await recordNow(root, env);
-      await cleanUpApplied(root, plan.digest, env, mine?.id === plan.digest ? mine : null);
-    }
+    if (journal.pending === null) await cleanUpApplied(root, plan.digest, env, stopped?.id === plan.digest ? stopped : null);
     // applied only while its paths hold what that apply left (PR #21 review); a reverted one is never applied again under
     // the same id either, since the journal names each apply once: planning again gives it its own digest
     // issue #207: a recorded digest is what a `record` step left, so the manifest must still hold it
