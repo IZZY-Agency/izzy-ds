@@ -355,7 +355,7 @@ describe('a leftover that is named', () => {
     await stopped(p, (op, args) => op === 'mkdir' && path.basename(args[0]!).startsWith('.izzy-tmp-'), false);
     renameSync(at(A), at('tools/copy-c'));
     linkTo('tools/copy-c', A);
-    expect(messageOf((await rolledBack(p, undefined, [])).said)).not.toContain('the apply made it');
+    expect(messageOf((await rolledBack(p, undefined, [])).said)).not.toMatch(/\.claude\/skills(\/izzy-ds)?: /);
   });
 
   // a folder nobody may write to refuses the removal; root may, and Windows keeps no such mode
