@@ -66,6 +66,7 @@ describe('ci.yml', () => {
         'npm ci --prefix examples/izzy/web',
         'IZZY_DS_SLOW_TESTS=1 npx vitest run test/adapters/web test/examples test/core/process-guard.test.ts test/check/rendered-exceptions.slow.test.ts',
         'IZZY_DS_SLOW_TESTS=1 IZZY_DS_REQUIRE_CHROMIUM=1 npx vitest run test/lifecycle/init-web.e2e.slow.test.ts',
+        'IZZY_DS_SLOW_TESTS=1 npx vitest run test/lifecycle/pr29-install-rollback.slow.test.ts test/lifecycle/doctor-rendered.slow.test.ts', // issue #135
       ]);
     });
   });

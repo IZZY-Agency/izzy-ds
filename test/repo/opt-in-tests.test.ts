@@ -9,8 +9,6 @@ import { describe, expect, it } from 'vitest';
 const SLOW = 'IZZY_DS_SLOW_TESTS'; // asked for by a file's name (vitest.config.ts)
 
 const NO_JOB: { variable: string; needs: string; files: string[] }[] = [
-  { variable: SLOW, needs: 'the npm registry, for a lockfile the real npm writes', files: ['test/lifecycle/pr29-install-rollback.slow.test.ts'] },
-  { variable: SLOW, needs: "npm run build, the web example's packages and Playwright's Chromium", files: ['test/lifecycle/doctor-rendered.slow.test.ts'] },
   {
     variable: 'IZZY_SUDO_TEST_USER', needs: 'a Linux container run as root, with a second account that may use sudo',
     files: ['test/lifecycle/apply-sudo.test.ts', 'test/lifecycle/codex-a-checkout-claim.test.ts', 'test/lifecycle/codex-b-ownstate.test.ts'],
