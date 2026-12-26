@@ -55,6 +55,9 @@ function suffixesOf(glob: string): string[] {
   return [(isLiteral(last) ? last : literalTail(last)).toLowerCase()];
 }
 
+/** False when the end of `glob` shows that it matches no file whose name ends with `ext` (lowercase, with its dot): `*.ts` for `.scss`. */
+export const couldEndWith = (glob: string, ext: string): boolean => suffixesOf(glob).some((s) => s.endsWith(ext) || ext.endsWith(s));
+
 /**
  * What a walk could not look at (issue #121), below or on the way to where one of its globs could match:
  * - `unreadable`: a folder that can't be listed (`code`: EACCES or EPERM), a glob's start folder included; with `listed`,

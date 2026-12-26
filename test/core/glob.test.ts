@@ -5,7 +5,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { isCI } from '../../src/core/env.js';
-import { couldReach, expandRepoGlobs, gapProblem, reachesBelow, takesFile, walkRepo, walkRepoWhole, WalkGapError, type RepoGap } from '../../src/core/glob.js';
+import { couldEndWith, couldReach, expandRepoGlobs, gapProblem, reachesBelow, takesFile, walkRepo, walkRepoWhole, WalkGapError, type RepoGap } from '../../src/core/glob.js';
 import { logCost, measured } from '../helpers/cpu.js';
 import { tempDir } from '../helpers/temp.js';
 
@@ -485,6 +485,12 @@ describe('reachesBelow and couldReach', () => {
     expect(couldReach(dir, [glob], ['**/build/**'])).toBe(reached);
     expect(couldReach(dir, ['nowhere/*.kt', glob], ['**/build/**'])).toBe(reached);
   });
+
+  it.each<[string, string, boolean]>([
+    ['src/**', '.scss', true], ['src/**/*', '.scss', true], ['src/**/*.{ts,SCSS}', '.scss', true], ['src/**/a.scss', '.scss', true],
+    ['src/**/*ss', '.scss', true], ['src/**/*.{ts}', '.scss', true], ['src/**/*.sc\\ss', '.scss', true],
+    ['src/**/*.ts', '.scss', false], ['src/**/*.{ts,css}', '.scss', false], ['src/scss/*.ts', '.scss', false],
+  ])('couldEndWith(%j, %j)', (glob, ext, could) => expect(couldEndWith(glob, ext)).toBe(could));
 
   it('walkRepo: a folder **/<name>/** excludes is no gap, and a dotfile a glob names in one still is an answer', async () => {
     files(['app/a.kt', 'app/build/.b.kt', 'app/build/c.kt', 'app/build/gen/d.kt']);
