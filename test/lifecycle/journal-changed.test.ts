@@ -1248,16 +1248,16 @@ describe.skipIf(process.platform === 'win32')('at every disk call of an apply wi
     const own = new Set<number>();
     const replaced = new Set<number>(); // the renames onto the journal, and its delete
     let ops = 0;
-    await stopAt(scope(), null, () => caught(apply(plan, code)), (op, a) => {
+    const { rejected } = await stopAt(scope(), null, () => caught(apply(plan, code)), (op, a) => {
       ops += 1;
       calls.push(named(op, a));
       const to = a.at(-1)!;
       if (names.includes(path.basename(op === 'open' ? a[0]! : to)) && !to.includes('staging')) own.add(ops);
       if ((op === 'rename' || op === 'unlink') && path.basename(to) === names[0]) replaced.add(ops);
-      return false;
+      return true; // counted, so stopAt says how many fail; it stops nowhere
     });
     expect(replaced.size).toBe(code === 0 ? 2 : 3);
-    return { ops, own, replaced, calls };
+    return { ops, own, replaced, calls, rejected };
   };
 
   it.each([
@@ -1303,7 +1303,7 @@ describe.skipIf(process.platform === 'win32')('at every disk call of an apply wi
   });
 
   it('killed before or after the call, the journal checked out, applied again, rolled back: it is there whatever was applied', { timeout: LIMIT }, async () => {
-    const { ops, own, calls } = await counted(0);
+    const { ops, own, calls, rejected } = await counted(0);
     let points = 0;
     const missed: string[] = [];
     let saidSo = 0;
@@ -1342,6 +1342,9 @@ describe.skipIf(process.platform === 'win32')('at every disk call of an apply wi
     }
     console.info(`killed, then the journal checked out: ${ops} calls, ${points} kill points, ${saidSo} named by --rollback`);
     expect(saidSo).toBeGreaterThan(5);
-    expect(missed).toEqual([]);
+    // the calls that fail (the mkdir of a folder that is there): each is missed once, after it, and nothing else is
+    expect(missed.filter((m) => !m.startsWith('after '))).toEqual([]);
+    if (STRIDE === 1) expect(missed, `${rejected} calls fail`).toHaveLength(rejected);
+    else expect(missed.length, missed.join(', ')).toBeLessThanOrEqual(rejected);
   });
 });
