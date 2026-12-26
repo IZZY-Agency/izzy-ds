@@ -3,15 +3,19 @@
 // Android tooling and exactly one emulator (ANDROID_SERIAL names it), so it runs only with IZZY_DS_ANDROID_EMULATOR=1.
 // The same run has device-tests/WindowTouchesTest.kt: which windows take the touches of the screen under them (#215),
 // and device-tests/ElementOrderDeviceTest.kt: which live node each element is, and their order (#214).
-import { existsSync, globSync, readFileSync, rmSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { existsSync, globSync, lstatSync, readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { ATF_NOT_RUN_TABLE_VERSION, contrastOnInactive, notRunAtScrollableEdge, notRunDoesNotApply, notRunNotAvailable } from '../../../src/adapters/android/atf-not-run.js';
-import { adbCommand, collectEmulatorResults, type EmulatorRead } from '../../../src/adapters/android/emulator.js';
+import { lookLine, readEmulatorRun, type EmulatorRun } from '../../../src/adapters/android/copy-again.js';
+import { ADDITIONAL_OUTPUT, adbCommand, chooseEmulator, type EmulatorRead } from '../../../src/adapters/android/emulator.js';
 import { runProcess } from '../../../src/adapters/android/exec.js';
 import { moduleRecordSchema, ReadBudget, type RenderUnitResult } from '../../../src/adapters/android/render-results.js';
+import { copyPlaces } from '../../helpers/copy-places.js';
 import { keepOutput } from '../../helpers/device-log.js';
 import { connectedFailure, deviceClasses } from '../../helpers/device-report.js';
+import { CHOOSE_MS, COLLECT_MS, copiesLostFilesAgain, LOST_COPIES_MS } from '../../helpers/lost-copies.js';
 import { keepRemoteSettingsOut } from '../../helpers/remote-settings.js';
 import { runWithin } from '../../helpers/run-within.js';
 import { stopOnDevice } from '../../helpers/stop-on-device.js';
@@ -19,6 +23,7 @@ import { tempDir } from '../../helpers/temp.js';
 
 const REPO = path.join(import.meta.dirname, '../../..');
 const EXAMPLE = path.join(REPO, 'examples/izzy');
+const GRADLE_MS = 14 * 60_000;
 const APP = 'agency.izzy.ds.example'; // the instrumentation runs in the app's process
 const MATRIX = JSON.parse(readFileSync(path.join(EXAMPLE, 'tokens-dist/android/izzy-ds-render-matrix.json'), 'utf8')) as {
   configs: { key: string; tiers: string[]; config: { locale: string } }[];
@@ -32,12 +37,22 @@ const STATES = [...['Button', 'Card'].flatMap((name) => {
 const localeOf = (key: string) => MATRIX.configs.find((c) => c.key === key)!.config.locale;
 
 describe.runIf(process.env['IZZY_DS_ANDROID_EMULATOR'] === '1')('the kit emulator test on the Compose example', () => {
-  const run = 'emulator-contract';
+  const run = `emulator-contract-${randomUUID().slice(0, 8)}`; // of this invocation alone: no file of an earlier one can stand for it
   let out: string;
   let read: EmulatorRead;
   let results: RenderUnitResult[] = [];
+  let files: string[] = []; // what the run left, by its path from the run's folder
   // Gradle's own output folder of its reports: emptied before the run, so what is in it after is of this run, whatever a clock says
   const reports = path.join(EXAMPLE, 'android/app/build/outputs/androidTest-results/connected');
+
+  let copyPlace: () => string; // where a second copy from the device goes (issue #258): a new folder for each read
+  /** The run's files as the rendered stage reads them, with what Gradle's copy lacks copied again from the device. */
+  const collect = async (): Promise<EmulatorRun> => {
+    const device = await chooseEmulator(runProcess, process.env, REPO, CHOOSE_MS);
+    if (device.kind !== 'device') throw new Error(device.detail);
+    const into = copyPlace();
+    return readEmulatorRun({ run: runProcess, env: process.env, cwd: REPO, serial: device.serial }, { root: EXAMPLE, buildDir: 'android/app/build', variant: 'debug', runId: run, into, intact: async () => lstatSync(path.join(EXAMPLE, into)).isDirectory() }, new ReadBudget());
+  };
 
   const logcat = (...args: string[]): string[] => [...(process.env['ANDROID_SERIAL'] ? ['-s', process.env['ANDROID_SERIAL']] : []), 'logcat', ...args];
   /**
@@ -61,10 +76,14 @@ describe.runIf(process.env['IZZY_DS_ANDROID_EMULATOR'] === '1')('the kit emulato
       '-p', path.join(EXAMPLE, 'android'), '--no-daemon', '--console=plain', '--init-script', path.join(import.meta.dirname, 'device-tests.init.gradle'), ':app:connectedDebugAndroidTest',
       `${p}package=agency.izzy.ds.kit`, `${p}notClass=agency.izzy.ds.kit.IzzyDsEmulatorCapabilityTest`, `${p}izzyds.tier=nightly`, `${p}izzyds.components=Button:Card:ServicesList`, `${p}izzyds.run=${run}`,
       `-Pizzyds.run=${run}`, `-Pizzyds.out=${out}`, '-Pizzyds.record=:app:izzyDsRunRecordDebugAndroidTest', // as izzy-ds itself asks: the run's record
-    ], { cwd: REPO, timeoutMs: 14 * 60_000, afterTimeout: () => stopOnDevice([APP, `${APP}.test`]), onFailure: async (r) => connectedFailure(reports, `${r.stdout}\n${r.stderr}`, await deviceLog()) });
-    read = await collectEmulatorResults(EXAMPLE, 'android/app/build', 'debug', run, new ReadBudget());
+    ], { cwd: REPO, timeoutMs: GRADLE_MS, afterTimeout: () => stopOnDevice([APP, `${APP}.test`]), onFailure: async (r) => connectedFailure(reports, `${r.stdout}\n${r.stderr}`, await deviceLog()) });
+    copyPlace = copyPlaces(EXAMPLE, 'android/app/build'); // the build made that folder
+    const got = await collect();
+    for (const said of [got.noPlan, got.summary, got.note]) if (said !== null) process.stdout.write(`izzy-ds emulator copy: ${said}\n`); // Gradle's own copy lost files
+    read = got.read;
     results = [...read.results.values()];
-  }, 15 * 60_000);
+    files = globSync('**/*.json', { cwd: path.join(EXAMPLE, read.folder!) }); // now: a test below takes files of that folder away
+  }, GRADLE_MS + 60_000 + COLLECT_MS); // a minute for what the setup does beside them
 
   // issue #178: the androidTest's own classpath, where Compose's test library asks for ATF beside the kit
   it('wrote which ATF the device tests ran with, and who asked for it', () => {
@@ -103,6 +122,26 @@ describe.runIf(process.env['IZZY_DS_ANDROID_EMULATOR'] === '1')('the kit emulato
       expect(x.pseudoApplied).toBe(['en-XA', 'ar-XB'].includes(localeOf(x.matrixKey)) ? true : null);
     }
   });
+
+  // Issue #258: Gradle's copy can lose files and still succeed. The loss itself cannot be brought about here, so files of
+  // Gradle's copy of this run are taken away
+  it('copies the files that Gradle\'s copy lacks from the device again, byte for byte', async () => {
+    const connected = `android/app/build/${ADDITIONAL_OUTPUT}/debugAndroidTest/connected`;
+    process.stdout.write(`izzy-ds copied again: ${await copiesLostFilesAgain({ root: EXAMPLE, connected, run, read, collect })}\n`);
+  }, LOST_COPIES_MS);
+
+  // the line that asks the device what it holds, which is run only once a copy failed: in the device's own shell
+  it('is told by the device which files of the run it holds, and that it holds none of another run', async () => {
+    const device = process.env['ANDROID_SERIAL'] ? ['-s', process.env['ANDROID_SERIAL']] : [];
+    const look = (id: string) => runProcess(adbCommand(process.env), [...device, 'shell', lookLine(id)], { cwd: REPO, timeoutMs: CHOOSE_MS });
+    const held = await look(run);
+    const lines = held.stdout.trim().split(/\r?\n/);
+    expect({ code: held.code, last: lines.at(-1), stderr: held.stderr }).toEqual({ code: 0, last: 'izzy-ds:held', stderr: '' });
+    expect(lines.at(-2)).toBe('izzy-ds:empty'); // after it the files with nothing in them: none
+    expect(lines.slice(0, -2).sort()).toEqual(files.map((name) => `./${name}`).sort());
+    const other = await look(`${run}-other`);
+    expect({ code: other.code, said: other.stdout.trim(), stderr: other.stderr }).toEqual({ code: 0, said: 'izzy-ds:absent', stderr: '' });
+  }, 2 * CHOOSE_MS + 5_000);
 
   it('every NOT_RUN does not apply, is what Compose text never gives ATF or is of an element the edge cuts, and nothing is found but the inactive labels\' contrast', () => {
     const at = (x: RenderUnitResult, a: { check: string; id: number }) => `${x.component}/${x.state}@${x.matrixKey}: ${a.check} ${a.id}`;

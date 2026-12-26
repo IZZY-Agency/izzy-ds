@@ -13,6 +13,7 @@ import { formatHuman } from '../../../src/check/format.js';
 import { runCheck } from '../../../src/check/run.js';
 import { renderedUnitId } from '../../../src/check/units.js';
 import { androidAdapter } from '../../../src/adapters/android/index.js';
+import { COPY_AGAIN, lookLine } from '../../../src/adapters/android/copy-again.js';
 import { ADDITIONAL_OUTPUT } from '../../../src/adapters/android/emulator.js';
 import type { ProcessResult, Runner } from '../../../src/adapters/android/exec.js';
 import { androidOptionsSchema, androidOutputOptionsSchema, type AndroidOptions } from '../../../src/adapters/android/options.js';
@@ -21,6 +22,7 @@ import { BUDGET_UNIT, EMULATOR_UNIT, JVM_UNIT, MATRIX_UNIT, PUBLISHED_DIR, RENDE
 import { buildRenderMatrix, type MatrixConfig, type RenderMatrix } from '../../../src/adapters/android/tokens/matrix.js';
 import { SOURCE_ONLY_STAGES } from '../../../src/adapters/android/workflow.js';
 import { kitVersion } from '../../../src/lifecycle/package.js';
+import { deviceShell } from '../../helpers/device-shell.js';
 import { tempDir } from '../../helpers/temp.js';
 import { testRegistry } from '../../support/fixtures.js';
 import { makeRepo } from '../../support/repo.js';
@@ -64,6 +66,9 @@ interface Scenario {
   emuEnds?: { code: number | null; timedOut: boolean }; // how the connected run ends after it wrote everything
   devices?: string;
   devicesStderr?: string;
+  // Gradle's copy of the emulator's files is not whole: what it loses, once the device holds them all (issue #258)
+  lose?: (dir: string) => void;
+  pull?: ProcessResult; // how every pull of izzy-ds ends, having copied nothing; absent: it copies what the device holds
 }
 
 const writeJson = (file: string, value: unknown) => {
@@ -114,8 +119,22 @@ const ok = (stdout = ''): ProcessResult => ({ code: 0, stdout, stderr: '', timed
 
 function fakeRunner(root: string, s: Scenario) {
   const calls: { cmd: string; args: string[]; cwd: string; env?: NodeJS.ProcessEnv }[] = [];
+  let onDevice: string | null = null; // the run's folder as the device holds it
   const run: Runner = async (cmd, args, opts) => {
     calls.push({ cmd, args, cwd: opts.cwd, env: opts.env });
+    if (args[2] === 'wait-for-device') return ok();
+    if (args[2] === 'pull') {
+      if (s.pull !== undefined) return s.pull;
+      if (onDevice === null) return { ...ok(), code: 1, stderr: `adb: error: failed to stat remote object '${args[3]}': No such file or directory` };
+      cpSync(onDevice, path.join(args[4]!, path.posix.basename(args[3]!)), { recursive: true });
+      return ok();
+    }
+    if (args[2] === 'shell' && args[3] === lookLine('r1')) {
+      const sdcard = tempDir('izzy-android-sdcard-');
+      mkdirSync(path.join(sdcard, 'googletest/test_outputfiles/izzy-ds'), { recursive: true });
+      if (onDevice !== null) symlinkSync(onDevice, path.join(sdcard, 'googletest/test_outputfiles/izzy-ds/r1'));
+      return deviceShell(args[3], sdcard);
+    }
     if (args[0] === 'devices') return { ...ok(s.devices ?? 'List of devices attached\nemulator-5554\tdevice\n\n'), stderr: s.devicesStderr ?? '' }; // adb's short listing format
     if (args.includes('getprop')) return ok('35\n');
     const runId = arg(args, '-Pizzyds.run') ?? arg(args, '-Pandroid.testInstrumentationRunnerArguments.izzyds.run')!;
@@ -146,6 +165,14 @@ function fakeRunner(root: string, s: Scenario) {
       const emuDir = path.join(root, record?.buildDir ?? 'app/build', ADDITIONAL_OUTPUT, 'debugAndroidTest/connected/emulator-5554/izzy-ds', runId);
       if (s.emu !== undefined) writeRun(root, emuDir, runId, 'emulator', s.emu.units, s.emu.planned);
       s.emuExtra?.(emuDir, runId);
+      if (existsSync(emuDir)) {
+        onDevice = emuDir; // the same files, unless Gradle's copy loses some
+        if (s.lose !== undefined) {
+          onDevice = path.join(tempDir('izzy-android-device-'), runId);
+          cpSync(emuDir, onDevice, { recursive: true });
+          s.lose(emuDir);
+        }
+      }
       // Gradle's words when the test class's teardown failed after the last unit (seen on an emulator, review 3, finding 3)
       if (s.emuEnds !== undefined) return { ...s.emuEnds, stdout: '', stderr: "Execution failed for task ':app:connectedDebugAndroidTest'.\n> There were failing tests." };
       return ok('BUILD SUCCESSFUL');
@@ -1724,7 +1751,7 @@ describe('runAndroidRendered', () => {
           const extra = (dir: string) => writeFileSync(path.join(dir, shotPath), bytes);
           const jvmUnits = engine === 'jvm' ? fullUnits('pr') : fullUnits('pr').filter((u) => u.key !== PR_KEY);
           const f = fakeRunner(root, { jvm: { units: jvmUnits, gallery: galleryOf(), ...(engine === 'jvm' ? { extra } : {}) }, emu: { units: fullUnits('pr') }, ...(engine === 'emulator' ? { emuExtra: extra } : {}) });
-          const out = byId(await runAndroidRendered(ctx(root), { run: f.run, env: CI, runId: 'r1' }));
+          const out = byId(await runAndroidRendered(ctx(root), { run: f.run, env: CI, runId: 'r1', copyAgain: { ...COPY_AGAIN, pauseMs: 0 } }));
           expect(out.get(id('Button', 'disabled', PR_KEY, 'screenshot'))).toMatchObject({ outcome: 'error', detail: expect.stringMatching(/not a PNG/) });
         }
       }
@@ -2036,9 +2063,9 @@ describe('a rendered finding a spec excepts (#173)', () => {
     { why: 'an emulator run that failed after it wrote every result', s: scene(undefined, { emuEnds: { code: 1, timedOut: false } }), says: /emulator accessibility run failed.*exited with 1/, kept: false },
     { why: 'an emulator run that timed out', s: scene(undefined, { emuEnds: { code: null, timedOut: true } }), says: /timed out/, kept: false },
     { why: 'a JVM run that failed', s: scene(undefined, { jvmExit: 1 }), says: /the JVM render run failed/, kept: false },
-    { why: 'a planned unit without a result', s: scene(undefined, { emu: { units: units.filter((u) => !isIt(u)), planned: units } }), says: /planned it, but this run wrote no result/, kept: false },
+    { why: 'a planned unit without a result', s: scene(undefined, { emu: { units: units.filter((u) => !isIt(u)), planned: units } }), says: /planned it, but the device holds no result for it/, kept: false, deps: { copyAgain: { ...COPY_AGAIN, pauseMs: 0 } } },
     { why: 'a result nobody planned', s: scene(undefined, { emu: { units: having({ a11y: [SMALL] }), planned: units.filter((u) => !isIt(u)) } }), says: /without planning it/, kept: false },
-    { why: 'a second result file for the unit', s: scene(undefined, { emuExtra: twice }), says: /not where the kit writes this unit's result/, kept: false },
+    { why: 'a second result file for the unit', s: scene(undefined, { emuExtra: twice }), says: /not where the kit writes this unit's result/, kept: false, deps: { copyAgain: { ...COPY_AGAIN, pauseMs: 0 } } },
     { why: 'a run cut by its read budget', s: scene(undefined, { onConnected: cut }), says: /read budget stopped the scan of the emulator run/, kept: false, deps: { limits } },
   ])('never passes with another reason not to: $why', async ({ s, says, kept, deps }) => {
     const { report, unit, text, before } = await check(s, undefined, { ...(deps === undefined ? {} : { deps }) });
@@ -2047,6 +2074,64 @@ describe('a rendered finding a spec excepts (#173)', () => {
     expect(report.evaluation.exitCode).toBe(2);
     expect(report.suppressions.map((f) => f.rule)).toEqual(kept ? ['android/a11y.TouchTargetSizeCheck'] : []);
     expect(/^SUPPRESS android\/a11y\.TouchTargetSizeCheck /m.test(text)).toBe(kept);
+  });
+
+  // issue #258: Gradle's copy from the device loses files and Gradle succeeds
+  const lose = (dir: string) => rmSync(path.join(dir, 'results'), { recursive: true });
+  const DROPPED: ProcessResult = { code: 1, stdout: '', stderr: 'adb: error: failed to get feature set: device offline', timedOut: false }; // test input
+  const clean = () => scene({ a11y: [] }, { lose });
+
+  it('results lost in the copy are copied again, the run passes, and it says so on a line of its own', async () => {
+    const { report, text, before } = await check(clean(), []);
+    expect(before.get(UNIT)!.outcome).toBe('pass');
+    expect(report.evaluation.exitCode).toBe(0);
+    const line = text.split('\n').filter((l) => l.startsWith('ADVICE') && l.includes(EMULATOR_UNIT));
+    expect(line).toEqual([expect.stringMatching(new RegExp(`lost ${units.length} of ${units.length} results of the emulator run, though Gradle succeeded; izzy-ds copied`))]);
+    expect(report.results.find((u) => u.unit === EMULATOR_UNIT)).toMatchObject({ outcome: 'pass', detail: expect.stringContaining('copied the run\'s folder again') });
+    // and nothing is said, or asked of the device, when the copy is whole
+    const whole = await check(scene({ a11y: [] }), []);
+    expect(whole.text).not.toContain(EMULATOR_UNIT);
+  });
+
+  describe('what it asks of the device', () => {
+    const ran = async (more: Partial<Scenario>) => {
+      const root = project();
+      const f = fakeRunner(root, scene({ a11y: [] }, more));
+      const out = await runAndroidRendered(ctx(root), { run: f.run, env: CI, runId: 'r1' });
+      return { out: byId(out), copies: f.calls.filter((c) => c.args[2] === 'pull').length, left: existsSync(path.join(root, RENDERED_CACHE, 'r1')) };
+    };
+    it('nothing for a whole copy', async () => {
+      expect((await ran({})).copies).toBe(0);
+    });
+    it('nothing for a file that is no planned item: an error of the run, as it is without a second copy', async () => {
+      const odd = await ran({ lose: (dir) => writeFileSync(path.join(dir, 'results/odd.json'), '{') });
+      expect(odd.copies).toBe(0);
+      expect(odd.out.get(EMULATOR_UNIT)).toMatchObject({ outcome: 'error', detail: expect.stringContaining('odd.json: not valid JSON') });
+    });
+    it('one copy for a result that is cut short, which goes with the run\'s folder', async () => {
+      const cut = await ran({ lose: (dir) => {
+        const file = path.join(dir, 'results', readdirSync(path.join(dir, 'results')).sort()[0]!);
+        writeFileSync(file, readFileSync(file).subarray(0, 100));
+      } });
+      expect(cut.copies).toBe(1);
+      expect(cut.out.get(EMULATOR_UNIT)).toMatchObject({ outcome: 'pass' });
+      expect(cut.out.get(UNIT)!.outcome).toBe('pass');
+      expect(cut.left).toBe(false);
+    });
+  });
+
+  it('the line of the copy stands beside an error of the emulator run too', async () => {
+    const { before } = await check(scene({ a11y: [] }, { lose, emuExtra: (dir) => writeFileSync(path.join(dir, 'results/odd.json'), '{') }), []);
+    expect(before.get(EMULATOR_UNIT)).toMatchObject({ outcome: 'error', detail: expect.stringMatching(/odd\.json: not valid JSON[^]*copied the run's folder again/) });
+  });
+
+  it('results that cannot be copied again are a lost copy, said once with the counts, and never an audit that wrote nothing', async () => {
+    const { report, before, text } = await check({ ...clean(), pull: DROPPED }, [], { deps: { copyAgain: { ...COPY_AGAIN, pauseMs: 0 } } });
+    expect(report.evaluation.exitCode).toBe(2);
+    expect(before.get(UNIT)).toMatchObject({ outcome: 'error', detail: expect.stringContaining(`its result did not reach the host; the device has a file of that name, so why is not known (${EMULATOR_UNIT} has the counts`) });
+    expect(before.get(EMULATOR_UNIT)!.detail).toMatch(new RegExp(`of ${units.length} planned results 0 can be read and ${units.length} are missing.*device offline.*Of ${units.length} missing results emulator-5554 has a file of that name for ${units.length} `, 's'));
+    expect(text.match(/device offline/g)).toHaveLength(1);
+    expect(text).not.toMatch(/wrote no result/);
   });
 
   const RULE = 'android/a11y.TouchTargetSizeCheck';
@@ -2434,7 +2519,7 @@ describe('a rendered finding a spec excepts (#173)', () => {
 
   it("a run that failed says its own failure, not the ATF's version", async () => {
     const { before } = await check(scene(undefined, { emuRecord: { atf: LIBRARY }, emu: undefined }));
-    expect(before.get(UNIT)!.detail).toMatch(/the connected test did not run for this run id/);
+    expect(before.get(UNIT)!.detail).toMatch(/no plan of this run can be read: .*holds no folder of this run.*whether the connected test ran for this run id is not known/s);
     const local = await check({ jvm: { units, skipPlanned: true }, record: { atf: LIBRARY } }, undefined, { env: LOCAL });
     expect([...local.before.values()].map((u) => u.detail).join('\n')).toMatch(/the test task did not run for this run id/);
     expect([...local.before.values()].map((u) => u.detail).join('\n')).not.toContain(OTHER);

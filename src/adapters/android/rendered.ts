@@ -18,7 +18,8 @@ import { renderedUnitId } from '../../check/units.js';
 import { withHint } from '../../check/hints.js';
 import { SPEC_NAME } from '../../spec/parse.js';
 import { atfRefusal, contrastOnInactive, estimateAdvice, judgedAtEdge, judgeNotes, notRunAtScrollableEdge, notRunDoesNotApply, notRunNotAvailable, otherTextAdvice } from './atf-not-run.js';
-import { ADDITIONAL_OUTPUT, chooseEmulator, collectEmulatorResults, type EmulatorChoice, type EmulatorRead } from './emulator.js';
+import { readEmulatorRun, type CopyLimits, type EmulatorRun } from './copy-again.js';
+import { chooseEmulator, type EmulatorChoice, type EmulatorRead } from './emulator.js';
 import type { ProcessResult, Runner } from './exec.js';
 import { elementKey, elementName, printedElement, unknownAdvice, unplacedWhy } from './element-names.js';
 import { androidExceptionRules, exceptable } from './exception-rules.js';
@@ -80,6 +81,7 @@ export interface RenderedDeps {
   runId?: string; // default newRunId()
   platform?: NodeJS.Platform;
   limits?: ReadLimits; // default RUN_LIMITS
+  copyAgain?: CopyLimits; // default COPY_AGAIN
 }
 
 const MODULE = /^(?::[A-Za-z0-9_][A-Za-z0-9_-]*)+$/;
@@ -554,6 +556,7 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
     let emuStarted = false;
     let emuAtf: RunAtf | null | undefined; // of the emulator run's own record; undefined: none was believed
     let emu: EmulatorRead = { ...emptyRead(), folder: null };
+    let copied: EmulatorRun | null = null; // how the emulator's files reached this machine; null: not looked at
     if (inCi && choice?.kind === 'device' && jvmFailure === null && record.ok) {
       const jvmRecord = record;
       const p = '-Pandroid.testInstrumentationRunnerArguments.';
@@ -591,12 +594,16 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
           emuFailure = `the two runs of ${options.module} named different folders (${jvmRecord.projectDir}, ${jvmRecord.buildDir} then ${again.projectDir}, ${again.buildDir}); run the check again`;
         } else {
           emuAtf = again.atf;
-          emu = await collectEmulatorResults(root, again.buildDir, options.variant, runId, budget);
-          const out = `${again.buildDir}/${ADDITIONAL_OUTPUT}/${options.variant}AndroidTest/connected`;
-          if (emu.folder === null && emu.problems.length > 0) emuFailure = emu.problems.join('; ');
-          else if (emu.planned === null) {
-            emuFailure = `the connected test did not run for this run id: Gradle succeeded, but no <device>/izzy-ds/${runId}/planned-*.json reached ${out}; update the kit (izzy-ds adopt proposes it) and run the check again`;
-          }
+          copied = await readEmulatorRun(
+            { run: deps.run, env: deps.env, cwd: gradleDir, serial: choice.serial },
+            { root, buildDir: again.buildDir, variant: options.variant, runId, into: runDir, intact: trusted },
+            budget, deps.copyAgain,
+          );
+          emu = copied.read;
+          // a second copy went into the run's folder, and took its time: checked again before anything in it is used
+          if (!(await trusted())) emuFailure = jvmFailure = replaced;
+          else if (emu.folder === null && emu.problems.length > 0) emuFailure = emu.problems.join('; ');
+          else emuFailure = copied.noPlan;
         }
       }
     } else if (inCi && jvmFailure !== null) {
@@ -657,6 +664,7 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
     const moduleAbs = path.join(root, record.ok ? record.projectDir : '.');
     const cli = await cliCommand(root, config.packageDir); // for a finding of an older kit (exceptable)
     const emulatorUnits = new Set<string>(); // the unit ids the emulator side answers
+    const lostOf = (read: RunFolderRead, key: string) => (read === emu ? copied?.lost.get(key) : undefined); // why the emulator's answer never came
     const answer = async (e: Expected, check: Check): Promise<CheckUnitResult> => {
       const unit = id({ ...e, config: e.config.config }, check);
       const err = (detail: string) => errorUnit(unit, `${e.component}/${e.state} at ${e.config.key}: ${detail}`, requires);
@@ -673,7 +681,7 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
         if (read.cut) return `the read budget stopped the scan of the ${engine} run's files, so a second result for this unit may be unseen`;
         const r = read.results.get(key);
         const planned = read.planned?.has(key) ?? false;
-        if (r === undefined) return planned ? `the ${engine} run planned it, but this run wrote no result for it` : `the ${engine} run neither planned it nor wrote a result for it`;
+        if (r === undefined) return planned ? lostOf(read, key) ?? `the ${engine} run planned it, but this run wrote no result for it` : `the ${engine} run neither planned it nor wrote a result for it`;
         if (!planned) return `the ${engine} run wrote a result for it without planning it`;
         // a target at a scrollable edge that is too small whole is a finding, though ATF could not say so (atf-not-run.ts)
         return r.a11y === null ? r : { ...r, a11y: r.a11y.map(judgedAtEdge) };
@@ -812,8 +820,9 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
       if (check === 'screenshot') {
         if (r.screenshot === null) return err('the emulator run wrote no screenshot');
         const folder = emu.folder!;
-        const shot = await screenshotFile(root, folder, r.screenshot.path, budget);
-        return shot.ok ? pass() : err(shot.detail);
+        const shot = copied?.pictures.get(key) ?? (await screenshotFile(root, folder, r.screenshot.path, copied?.budget ?? budget));
+        const lost = lostOf(emu, key);
+        return shot.ok ? pass() : err(lost === undefined ? shot.detail : `${shot.detail}: ${lost}`);
       }
       // a pass needs ATF's own evidence: it completed on the screen and ran at least one check (R01)
       // where a check could not be done the unit stays an error, and what ATF did find on the screen is still reported
@@ -865,7 +874,7 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
     };
     runUnit(JVM_UNIT, 'JVM', jvmFailure, engineProblems.jvm);
     if (choice?.kind === 'none') out.push(errorUnit(EMULATOR_UNIT, choice.detail, requires));
-    runUnit(EMULATOR_UNIT, 'emulator', emuStarted ? emuFailure : null, engineProblems.emulator);
+    runUnit(EMULATOR_UNIT, 'emulator', emuStarted ? emuFailure ?? copied?.summary ?? null : null, engineProblems.emulator);
     // A server adb devices started is said once, whatever the emulator checks answered. A report has no other place for a
     // note than a unit's detail, and shows it for an error or a not-run unit: the emulator run's own unit first, then one
     // the emulator side answered, then (the JVM run failed) any.
@@ -876,7 +885,14 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
       const at = out.find((u) => u.unit === EMULATOR_UNIT) ?? mine.find(shown) ?? mine[0] ?? out.find(shown) ?? out[0];
       if (at !== undefined) at.detail = at.detail === undefined ? note : `${at.detail}\n${note}`;
     }
-    const over = budget.exceeded();
+    // Results that had to be copied again: beside the run's own error, else on a passing unit's advice, the one line of a
+    // green run (formatHuman). After the note above, which looks for a unit whose detail is shown
+    if (copied !== null && copied.note !== null && emuFailure === null) {
+      const run = out.find((u) => u.unit === EMULATOR_UNIT);
+      if (run !== undefined) run.detail = `${run.detail}\n${copied.note}`;
+      else out.push({ ...base(EMULATOR_UNIT), outcome: 'pass', findings: [], detail: copied.note, advice: copied.note });
+    }
+    const over = budget.exceeded() ?? copied?.budget.exceeded() ?? null;
     if (over !== null) out.push(errorUnit(BUDGET_UNIT, withHint(over, 'remove what does not belong to the run from the module (the kit writes one result and one PNG per unit)'), requires));
     return out;
   } finally {
