@@ -1,0 +1,155 @@
+// test input: the order and the places of the elements of one screen on the JVM (element-order/ElementOrder.kt).
+package agency.izzy.ds.fixture
+
+import agency.izzy.ds.kit.repo.ELEMENT_ORDER
+import agency.izzy.ds.kit.repo.elementOrder
+import agency.izzy.ds.kit.repo.showElementOrder
+import agency.izzy.ds.kit.ElementNames
+import agency.izzy.ds.kit.LiveTree
+import agency.izzy.ds.kit.nodesOf
+import agency.izzy.ds.kit.runJvmAtfInWindows
+import agency.izzy.ds.kit.viewsOf
+import android.content.Context
+import android.graphics.Rect
+import android.os.Build
+import android.os.Bundle
+import android.os.Looper
+import android.view.View
+import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityNodeProvider
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.ViewRootForTest
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import com.github.takahirom.roborazzi.InternalRoborazziApi
+import com.github.takahirom.roborazzi.fetchRobolectricWindowRoots
+import com.google.android.apps.common.testing.accessibility.framework.uielement.AccessibilityHierarchyAndroid
+import org.junit.Assert.assertEquals
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowBuild
+
+private const val HOST = View.NO_ID // the view itself, among the numbers of its parts
+private const val TEST_TAG = "androidx.compose.ui.semantics.testTag"
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], qualifiers = "w400dp-h800dp-xhdpi")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class ElementOrderTest {
+    @OptIn(InternalRoborazziApi::class)
+    @Test
+    fun theElementsAndTheirPlacesAreTheSameOnEveryEngineAndAtEveryRun() {
+        val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup().get()
+        activity.showElementOrder()
+        shadowOf(Looper.getMainLooper()).idle()
+        repeat(3) {
+            val atf = runJvmAtfInWindows(activity.window.decorView) { fetchRobolectricWindowRoots().map { it.decorView } }
+            assertEquals(atf.results.filter { it.type == "NOT_RUN" && it.check == "WindowNotRead" }.toString(), true, atf.completed)
+            assertEquals(ELEMENT_ORDER.joinToString("\n"), elementOrder(atf.results).joinToString("\n"))
+        }
+    }
+
+    /** An empty tag names neither a node nor its text, which goes by what it is in, as one without a tag does. */
+    @Test
+    fun anEmptyTagIsNoNameOfANodeOrOfItsText() {
+        val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup().get()
+        activity.setContent { Box(Modifier.testTag("around").semantics(mergeDescendants = true) {}) { BasicText("a text", Modifier.testTag("")) } }
+        shadowOf(Looper.getMainLooper()).idle()
+        val names = ElementNames(listOf(activity.window.decorView))
+        val nodes = viewsOf(activity.window.decorView.rootView).filterIsInstance<ViewRootForTest>().flatMap { nodesOf(it.semanticsOwner.unmergedRootSemanticsNode) }
+        val text = nodes.single { SemanticsProperties.Text in it.config }
+        assertEquals("" to null, text.config[SemanticsProperties.TestTag] to names.of(text))
+        assertEquals("around", names.ofText(text)?.name)
+    }
+
+    /** What tells one element from another: one that has any of it otherwise when it is read again is not known, and the others are. */
+    @Test
+    fun aPartThatDiffersInOneThingWhenItIsReadAgainIsNotKnownAndTheOthersAre() {
+        val things: Map<String, AccessibilityNodeInfo.() -> Unit> = mapOf(
+            "nothing" to {},
+            "class" to { className = "test.Other" },
+            "resource name" to { viewIdResourceName = "android:id/button2" },
+            "test tag" to { extras.putCharSequence(TEST_TAG, "other") },
+            "text" to { text = "other" },
+            "description" to { contentDescription = "other" },
+            "state" to { stateDescription = "other" },
+            "hint" to { hintText = "other" },
+            "enabled" to { isEnabled = false },
+            "clickable" to { isClickable = true },
+            "long clickable" to { isLongClickable = true },
+            "bounds" to { setBoundsInScreen(Rect(1, 2, 3, 4)) },
+        )
+        val unknown = things.mapValues { (_, change) -> readAgain(change = change) }
+        assertEquals(things.mapValues { (thing, _) -> (if (thing == "nothing") null else "element-changed") to setOf(null) }.toString(), unknown.toString())
+    }
+
+    /** With other elements, or the same ones below others, a number says nothing of which is which: none of the window is known. */
+    @Test
+    fun aWindowOfOtherElementsWhenItIsReadAgainHasNoneThatIsKnown() {
+        val whole = "tree-changed" to setOf("tree-changed")
+        assertEquals("one more", whole, readAgain(parts = { again -> if (again) mapOf(1 to HOST, 2 to HOST) else mapOf(1 to HOST) }) {})
+        assertEquals("below another", whole, readAgain(parts = { again -> mapOf(1 to HOST, 2 to HOST, 3 to if (again) 1 else 2) }) {})
+    }
+
+    /**
+     * Why the first part of a view is not known, and why each other element of its window is not, when it is read again with [change]
+     * and with other [parts]: each part's number, and the one it is in.
+     */
+    private fun readAgain(parts: (Boolean) -> Map<Int, Int> = { mapOf(1 to HOST) }, change: AccessibilityNodeInfo.() -> Unit): Pair<String?, Set<String?>> {
+        val prior = Build.FINGERPRINT
+        ShadowBuild.setFingerprint("roborazzi") // as [runJvmAtf]: else the framework reads views alone, not what they describe
+        try {
+            val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup().get()
+            var again = false
+            activity.setContent { AndroidView({ Parts(it, { parts(again) }) { if (again) change() } }, Modifier.size(30.dp)) }
+            shadowOf(Looper.getMainLooper()).idle() // laid out: the framework goes through what is shown
+            val live = LiveTree(activity.window.decorView)
+            val elements = AccessibilityHierarchyAndroid.newBuilder(activity.window.decorView).build().activeWindow.allViews
+            val (mine, others) = elements.partition { it.className?.toString() == "test.Part" }
+            assertEquals("the parts are there: ${elements.map { it.className }}", parts(false).size, mine.size)
+            again = true
+            return live.match(mine.first()).unknown to (mine.drop(1) + others).map { live.match(it).unknown }.toSet()
+        } finally {
+            ShadowBuild.setFingerprint(prior)
+        }
+    }
+
+    /** A view that describes [parts] of itself, each changed by [change]. */
+    private class Parts(context: Context, private val parts: () -> Map<Int, Int>, private val change: AccessibilityNodeInfo.() -> Unit) : View(context) {
+        override fun getAccessibilityNodeProvider(): AccessibilityNodeProvider = object : AccessibilityNodeProvider() {
+            override fun createAccessibilityNodeInfo(virtualViewId: Int): AccessibilityNodeInfo {
+                val host = this@Parts
+                if (virtualViewId == HOST_VIEW_ID) return AccessibilityNodeInfo(host).also { host.onInitializeAccessibilityNodeInfo(it); addParts(it, HOST) }
+                return AccessibilityNodeInfo(host, virtualViewId).also {
+                    if (parts()[virtualViewId] == HOST) it.setParent(host) else it.setParent(host, parts().getValue(virtualViewId))
+                    addParts(it, virtualViewId)
+                    it.packageName = context.packageName
+                    it.className = "test.Part"
+                    it.isEnabled = true
+                    it.isVisibleToUser = true
+                    it.availableExtraData = listOf(TEST_TAG) // what the framework asks for a tag by, in a request of its own
+                    it.change()
+                }
+            }
+
+            private fun addParts(info: AccessibilityNodeInfo, of: Int) = parts().filterValues { it == of }.keys.forEach { info.addChild(this@Parts, it) }
+
+            override fun addExtraDataToAccessibilityNodeInfo(virtualViewId: Int, info: AccessibilityNodeInfo, extraDataKey: String, arguments: Bundle?) {
+                if (extraDataKey == TEST_TAG) info.change()
+            }
+        }
+    }
+}

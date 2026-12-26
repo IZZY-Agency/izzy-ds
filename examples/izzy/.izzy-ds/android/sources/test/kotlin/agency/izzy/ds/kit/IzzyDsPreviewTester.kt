@@ -134,7 +134,7 @@ class IzzyDsPreviewTester : ComposePreviewTester<AndroidPreviewJUnit4TestParamet
                 // Measured in every run that keeps results, CI's with `izzyds.a11y=off` too: no emulator answers this one.
                 if (run.runDir != null) unit.drawn = drawnText(windowRoots().ifEmpty { listOf(root) }, checkNotNull(view))
                 if (run.a11y == "jvm") {
-                    val atf = runJvmAtfInWindows(root, windowRoots())
+                    val atf = runJvmAtfInWindows(root) { windowRoots() }
                     unit.a11y = atf.results
                     unit.a11yCompleted = atf.completed
                     unit.a11yChecksRun = atf.checksRun

@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { sha256 } from '../../src/core/safe-fs.js';
 import { ApplyError, adoptPending, applyPlan, rollbackPending, tempNameFor } from '../../src/lifecycle/plan/apply.js';
 import { loadJournal } from '../../src/lifecycle/plan/journal.js';
-import { loadManifest, saveManifest } from '../../src/lifecycle/plan/manifest.js';
+import { MANIFEST_PATH, loadManifest, saveManifest } from '../../src/lifecycle/plan/manifest.js';
 import { backupPath } from '../../src/lifecycle/plan/paths.js';
 import type { ApplyStep, Plan } from '../../src/lifecycle/plan/types.js';
 import { pendingRecordPath } from '../../src/lifecycle/user-dir.js';
@@ -688,4 +688,29 @@ describe('the recorded place, reached in a way izzy-ds never writes through', ()
     expect(messageOf(said)).toContain('where izzy-ds restores nothing');
     expect([read(A), read(`${state}/SKILL.md`)]).toEqual([NEW, NEW]);
   });
+});
+
+// Where issue #224's rule meets issue #223's: one rollback, a linked kit file whose link moved and a manifest a merge changed.
+it('a stopped update, then the link moved and the manifest changed by a merge: one rollback keeps both and names their copies', async () => {
+  linkTo('tools/copy-a');
+  for (const rel of [A, B]) await writeRepoFile(f.root, rel, OLD);
+  await recorded();
+  const begin = readFileSync(at(MANIFEST_PATH), 'utf8');
+  const p = await planned(f, draft('update', [CREATE]));
+  await stopped(p);
+  linkTo('tools/copy-b');
+  const m = await loadManifest(f.root);
+  await saveManifest(f.root, { ...m, files: { ...m.files, 'docs/merged.md': { digest: sha256(TEAM), source: null } } });
+  const merged = readFileSync(at(MANIFEST_PATH), 'utf8');
+
+  const { said, kept } = await rolledBack(p, OLD);
+
+  expect(kept).toEqual([SKILL]);
+  namesBoth(said);
+  expect([read(A), read(B)]).toEqual([NEW, OLD]);
+  expect(messageOf(said)).toContain(`${MANIFEST_PATH}: `);
+  expect(readFileSync(at(MANIFEST_PATH), 'utf8')).toBe(merged);
+  const copy = backupPath(p.digest, MANIFEST_PATH);
+  expect(messageOf(said)).toContain(copy);
+  expect(read(copy)).toBe(begin);
 });

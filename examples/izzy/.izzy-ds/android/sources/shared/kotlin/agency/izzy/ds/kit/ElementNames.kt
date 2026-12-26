@@ -34,34 +34,37 @@ const val MAX_ELEMENT_NAME = 200
  * changes; a name is an element's own, but only when it is the only one with it, so each name comes with its count.
  *
  * Make one of these for a unit, with every window it shows, and ask it on the main thread in the same call that judges the
- * elements: the live trees are read once, when the first name is asked for. The count is the larger of two, so that neither
- * can hide an element the other one has: of the views and Compose's own nodes, the ones that are off the screen too (ATF asks
- * a node for its tag in an extra request, and goes on without the tag when that fails), and of the elements ATF audited (a
- * custom view's own tree of the parts it draws is in no view). The second is whole only when every window was judged
- * ([settled]). izzy-ds takes a name with the count 1 only (`src/adapters/android/exception-rules.ts`).
+ * elements: the live trees are read once, when the first name is asked for. The count is of the views and Compose's own nodes,
+ * the ones that are off the screen too (ATF asks a node for its tag in an extra request, and goes on without the tag when that
+ * fails), and beside them of the elements ATF audited that are none of those ([LiveTree.match]): a custom view's own tree of
+ * the parts it draws is in no view. The second is whole only when every window was judged ([settled]). izzy-ds takes a name
+ * with the count 1 only (`src/adapters/android/exception-rules.ts`).
  */
 class ElementNames(windows: List<View>) {
+    // from the top of each window, as ATF reads it ([LiveTree])
+    private val roots: List<View> = windows.map { it.rootView }.distinct()
+
     private val counts: Map<String, Int> by lazy(LazyThreadSafetyMode.NONE) {
-        windows.distinct().flatMap { viewsOf(it) }.flatMap { view ->
-            val tags = (view as? ViewRootForTest)?.let { nodesOf(it.semanticsOwner.unmergedRootSemanticsNode) }.orEmpty().mapNotNull(::testTag)
-            tags + listOfNotNull(resourceName(view))
+        roots.flatMap { viewsOf(it) }.flatMap { view ->
+            val tags = (view as? ViewRootForTest)?.let { nodesOf(it.semanticsOwner.unmergedRootSemanticsNode) }.orEmpty().mapNotNull(::testTagOf)
+            tags + listOfNotNull(resourceNameOf(view))
         }.groupingBy { it }.eachCount()
     }
 
     // how many texts of the live trees go by each name
     private val texts: Map<String, Int> by lazy(LazyThreadSafetyMode.NONE) {
-        windows.distinct().flatMap { viewsOf(it) }.flatMap { view ->
+        roots.flatMap { viewsOf(it) }.flatMap { view ->
             val composed = (view as? ViewRootForTest)?.let { nodesOf(it.semanticsOwner.unmergedRootSemanticsNode) }.orEmpty()
                 .filter { !layoutOf(it)?.layoutInput?.text?.text.isNullOrBlank() }.mapNotNull(::textTag)
-            composed + listOfNotNull((view as? TextView)?.takeIf { !it.text.isNullOrBlank() }?.let(::resourceName))
+            composed + listOfNotNull((view as? TextView)?.takeIf { !it.text.isNullOrBlank() }?.let(::resourceNameOf))
         }.groupingBy { it }.eachCount()
     }
 
-    // every window ATF judged, as it built it
-    private val audited = IdentityHashMap<WindowHierarchyElement, Boolean>()
+    // every window ATF judged, as it built it, with the live tree it was built from
+    private val audited = IdentityHashMap<WindowHierarchyElement, LiveTree>()
 
     /** The name of a Compose node, or `null` when it has no test tag. */
-    fun of(node: SemanticsNode): ElementName? = testTag(node)?.let(::counted)
+    fun of(node: SemanticsNode): ElementName? = testTagOf(node)?.let(::counted)
 
     /**
      * The name the text that [node] lays out goes by (issue #167): its own test tag, else that of the nearest element that
@@ -72,7 +75,7 @@ class ElementNames(windows: List<View>) {
     fun ofText(node: SemanticsNode): TextName? = textTag(node)?.let(::textName)
 
     /** The name of a View's text: the resource name of its id. */
-    fun ofText(view: TextView): TextName? = resourceName(view)?.let(::textName)
+    fun ofText(view: TextView): TextName? = resourceNameOf(view)?.let(::textName)
 
     /**
      * The name of a text that the semantics hide, where [node] is what hides it: the tag of the nearest element that merges,
@@ -82,27 +85,31 @@ class ElementNames(windows: List<View>) {
 
     /**
      * The name of ATF's element: its test tag, which ATF reads whether or not `testTagsAsResourceId` is on, else its resource
-     * name, which is a View's id, or the tag where that switch is on. `null` when it has neither.
+     * name, which is a View's id, or the tag where that switch is on. `null` when it has neither. [live] is its window's tree.
      */
-    fun of(element: ViewHierarchyElement): ElementName? {
-        audited[element.window] = true
+    fun of(element: ViewHierarchyElement, live: LiveTree): ElementName? {
+        audited[element.window] = live
         return namesOf(element).firstOrNull()?.let(::counted)
     }
 
     /**
-     * [results] once every window was judged: each name's count is raised to the number of audited elements that have it, and
-     * each text gets the number of audited elements that say it. A window that could not be read may say it too, and then no
-     * number is known.
+     * [results] once every window was judged: to each name's count come the audited elements that have it and are not what the
+     * live trees have by it, and each text gets the number of audited elements that say it. Nothing shows whether an element that
+     * can't be told is one of those: with such, the larger of the two counts is taken. A window that could not be read may say
+     * a text too, and then no number is known.
      */
     fun settled(results: List<AtfResult>): List<AtfResult> {
         val saying = if (results.any { it.check == WINDOW_NOT_READ }) null else audited.keys.flatMap { it.allViews }.mapNotNull { e ->
             val text: CharSequence? = e.text
             text?.let { digestOf(it.toString()) }
         }.groupingBy { it }.eachCount()
+        val beside = audited.entries.flatMap { (window, live) ->
+            window.allViews.flatMap { e -> live.match(e).let { m -> if (m.unknown == null) namesOf(e).distinct().filter { it != m.named?.name }.map(::cut) else emptyList() } }
+        }.groupingBy { it }.eachCount()
         val seen = audited.keys.flatMap { it.allViews }.flatMap { namesOf(it).distinct().map(::cut) }.groupingBy { it }.eachCount()
         return results.map { r ->
             r.copy(
-                elementName = r.elementName?.let { it.copy(count = maxOf(it.count, seen[it.name] ?: 0)) },
+                elementName = r.elementName?.let { it.copy(count = maxOf(it.count + (beside[it.name] ?: 0), seen[it.name] ?: 0)) },
                 elementTextCount = r.elementText?.let { saying?.get(r.elementTextDigest ?: digestOf(it)) },
             )
         }
@@ -112,27 +119,34 @@ class ElementNames(windows: List<View>) {
     private fun namesOf(element: ViewHierarchyElement): List<String> {
         // Typed explicitly, as in [toAtfResult]: the getters carry an annotation that is not on an app's classpath.
         val tag: CharSequence? = element.testTag
-        val resource: String? = element.resourceName
-        return listOfNotNull(tag?.toString(), resource)
+        return listOfNotNull(tag?.toString()?.ifEmpty { null }, resourceOf(element))
     }
 
     private fun textName(name: String) = TextName(cut(name), counts[name] ?: 0, texts[name] ?: 0)
 
-    private fun textTag(node: SemanticsNode): String? = testTag(node) ?: tagOfWhole(node)
+    private fun textTag(node: SemanticsNode): String? = testTagOf(node) ?: tagOfWhole(node)
 
     /** The tag of the nearest element, [node] or one around it, that merges what is within it. */
-    private fun tagOfWhole(node: SemanticsNode): String? = generateSequence(node) { it.parent }.firstOrNull { it.config.isMergingSemanticsOfDescendants }?.let(::testTag)
+    private fun tagOfWhole(node: SemanticsNode): String? = generateSequence(node) { it.parent }.firstOrNull { it.config.isMergingSemanticsOfDescendants }?.let(::testTagOf)
 
     private fun counted(name: String) = ElementName(cut(name), counts[name] ?: 0)
 
     private fun cut(name: String) = name.take(MAX_ELEMENT_NAME + 1)
 
-    private fun testTag(node: SemanticsNode): String? = node.config.getOrNull(SemanticsProperties.TestTag)
+}
 
-    /** As the platform names a view to accessibility: nothing for an id that is no resource, such as a generated one. */
-    private fun resourceName(view: View): String? = try {
-        if (view.id == View.NO_ID) null else view.resources?.getResourceName(view.id)
-    } catch (_: Resources.NotFoundException) {
-        null
-    }
+/** A Compose node's own test tag. An empty one names nothing. */
+internal fun testTagOf(node: SemanticsNode): String? = node.config.getOrNull(SemanticsProperties.TestTag)?.ifEmpty { null }
+
+/** The resource name of ATF's element, where an empty test tag is one too and names nothing. */
+internal fun resourceOf(element: ViewHierarchyElement): String? {
+    val resource: String? = element.resourceName // typed explicitly, as in [toAtfResult]
+    return resource?.ifEmpty { null }
+}
+
+/** As the platform names a view to accessibility: nothing for an id that is no resource, such as a generated one. */
+internal fun resourceNameOf(view: View): String? = try {
+    if (view.id == View.NO_ID) null else view.resources?.getResourceName(view.id)
+} catch (_: Resources.NotFoundException) {
+    null
 }

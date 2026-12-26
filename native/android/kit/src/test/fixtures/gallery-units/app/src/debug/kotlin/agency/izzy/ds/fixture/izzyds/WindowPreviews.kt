@@ -41,7 +41,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.Popup
 
 @Composable
-private fun SmallTarget(label: String, modifier: Modifier = Modifier) =
+internal fun SmallTarget(label: String, modifier: Modifier = Modifier) =
     Box(modifier.size(30.dp).background(Color.White).clickable {}.semantics { contentDescription = label })
 
 @Preview(name = "izzy.light.ltr.default.en", locale = "en")
@@ -78,19 +78,19 @@ private fun FixtureUnreadableDialog() {
     Popup { SmallTarget("in the popup") }
 }
 
-private fun smallButton(context: Context, viewId: Int) =
+internal fun smallButton(context: Context, viewId: Int) =
     Button(context).apply { id = viewId; text = "view"; minWidth = 0; minHeight = 0; minimumWidth = 0; minimumHeight = 0 }
 
 /** Compose widens a small target to 48 dp where it has room; here it does not, so each one below gives a finding. */
 @Composable
-private fun WithoutWidening(content: @Composable () -> Unit) {
+internal fun WithoutWidening(content: @Composable () -> Unit) {
     val usual = LocalViewConfiguration.current
     val narrow = object : ViewConfiguration by usual { override val minimumTouchTargetSize = DpSize.Zero }
     CompositionLocalProvider(LocalViewConfiguration provides narrow, content = content)
 }
 
 /** A view that draws a button of its own and tells accessibility of it as a virtual child, by the resource name [named]. */
-private class DrawnButton(context: Context, private val named: String) : View(context) {
+internal class DrawnButton(context: Context, private val named: String) : View(context) {
     override fun getAccessibilityNodeProvider(): AccessibilityNodeProvider = object : AccessibilityNodeProvider() {
         override fun createAccessibilityNodeInfo(virtualViewId: Int): AccessibilityNodeInfo {
             val host = this@DrawnButton

@@ -278,6 +278,105 @@ describe('writeFileSafe', () => {
     expect(fs.statSync(file).mode & 0o777).toBe(0o600);
   });
 
+  // issue #223: the caller's last word before its file takes the place
+  it('beforeRename runs once the temp file is complete, and the file takes its place after it', async () => {
+    fs.writeFileSync(path.join(root, 'f.txt'), 'old');
+    const seen: string[][] = [];
+    const beforeRename = async () => void seen.push([read(root, 'f.txt'), ...tmpFiles(root).map((t) => read(root, t))]);
+    await writeFileSafe(root, 'f.txt', 'new', { beforeRename });
+    expect(seen).toEqual([['old', 'new']]);
+    expect(read(root, 'f.txt')).toBe('new');
+    expect(tmpFiles(root)).toEqual([]);
+  });
+
+  it.each([undefined, '.izzy-tmp-0123456789abcdef'])('a beforeRename that throws leaves the target as it is, no temp file, and its own error (temp name: %s)', async (temp) => {
+    fs.writeFileSync(path.join(root, 'f.txt'), 'old');
+    const refusal = new Error('changed since it was read (test input)');
+    const opts = { ...(temp === undefined ? {} : { temp }), beforeRename: () => Promise.reject(refusal) };
+    await expect(writeFileSafe(root, 'f.txt', 'new', opts)).rejects.toBe(refusal);
+    expect(read(root, 'f.txt')).toBe('old');
+    await expect(writeFileSafe(root, 'none.txt', 'new', opts)).rejects.toBe(refusal);
+    expect(fs.existsSync(path.join(root, 'none.txt'))).toBe(false);
+    expect(tmpFiles(root)).toEqual([]);
+  });
+
+  it('removeFileSafe: beforeUnlink runs while the file is there; when it throws, the file stays; with no file it is not asked', async () => {
+    fs.writeFileSync(path.join(root, 'f.txt'), 'old');
+    const refusal = new Error('changed since it was read (test input)');
+    await expect(removeFileSafe(root, 'f.txt', { beforeUnlink: () => Promise.reject(refusal) })).rejects.toBe(refusal);
+    expect(read(root, 'f.txt')).toBe('old');
+    const seen: string[] = [];
+    const beforeUnlink = async () => void seen.push(read(root, 'f.txt'));
+    await removeFileSafe(root, 'f.txt', { beforeUnlink });
+    await removeFileSafe(root, 'f.txt', { beforeUnlink });
+    expect(seen).toEqual(['old']);
+    expect(fs.existsSync(path.join(root, 'f.txt'))).toBe(false);
+  });
+
+  it.skipIf(process.platform === 'win32')('removeFileSafe: a parent swapped for a link while beforeUnlink runs is refused, and both files stay', async () => {
+    const outside = path.join(tmp, 'outside');
+    for (const dir of [outside, path.join(root, 'sub')]) {
+      fs.mkdirSync(dir);
+      fs.writeFileSync(path.join(dir, 'manifest.json'), 'same');
+    }
+    const beforeUnlink = async () => swapForSymlink(outside);
+    await expect(removeFileSafe(root, 'sub/manifest.json', { beforeUnlink })).rejects.toThrow(/its directory now resolves to/);
+    expect([read(outside, 'manifest.json'), read(root, 'sub-moved', 'manifest.json')]).toEqual(['same', 'same']);
+  });
+
+  // A caller without the option runs what it ran before there was one: one look at the folder, then the unlink, with no
+  // turn of the event loop given away in between. `before` is those statements, run under the same count.
+  it('removeFileSafe without beforeUnlink: no extra turn before the unlink, and no second look at the folder', async () => {
+    const fsp = fs.promises;
+    const { realpath, unlink } = fsp;
+    let looks = 0;
+    let turns = 0;
+    let atUnlink = -1;
+    let watch = 0; // which look the running count belongs to
+    const count = (mine: number) => () => {
+      if (mine === watch && atUnlink < 0 && turns < 100) {
+        turns += 1;
+        queueMicrotask(count(mine));
+      }
+    };
+    fsp.realpath = (async (p: string) => {
+      const real = await realpath(p);
+      looks += 1;
+      turns = 0;
+      queueMicrotask(count(++watch));
+      return real;
+    }) as typeof realpath;
+    fsp.unlink = (p) => {
+      atUnlink = turns;
+      return unlink(p);
+    };
+    syncBuiltinESMExports();
+    const run = async (fn: () => Promise<void>) => {
+      fs.writeFileSync(path.join(root, 'f.txt'), 'old');
+      [looks, atUnlink] = [0, -1];
+      await fn();
+      return { looks, turns: atUnlink };
+    };
+    try {
+      const dir = fs.realpathSync.native(root);
+      const look = async () => {
+        if ((await fsp.realpath(dir)) !== dir) throw new Error('moved');
+      };
+      const before = await run(async () => {
+        await look();
+        await fsp.unlink(path.join(dir, 'f.txt'));
+      });
+      const without = await run(() => removeFileSafe(root, 'f.txt'));
+      const withIt = await run(() => removeFileSafe(root, 'f.txt', { beforeUnlink: async () => undefined }));
+      expect(before.turns).toBeGreaterThan(0);
+      expect(without.turns).toBe(before.turns);
+      expect(withIt.looks).toBe(without.looks + 1);
+    } finally {
+      Object.assign(fsp, { realpath, unlink });
+      syncBuiltinESMExports();
+    }
+  });
+
   it('write cleans up its temp file when the rename fails', async () => {
     fs.mkdirSync(path.join(root, 't'));
     await expect(writeFileSafe(root, 't', 'x')).rejects.toThrow();

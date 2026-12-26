@@ -30,7 +30,7 @@ fun runJvmAtf(rootView: View, names: ElementNames = ElementNames(listOf(rootView
     try {
         if (prior == ROBOLECTRIC_FINGERPRINT) ShadowBuild.setFingerprint("roborazzi")
         withDefaultLocale(rootView.resources.configuration.locales[0]) {
-            izzyValidator(collected, ComposeNodes(rootView), names).check(rootView)
+            izzyValidator(collected, ComposeNodes(rootView), names, LiveTree(rootView)).check(rootView)
         }
     } finally {
         if (prior == ROBOLECTRIC_FINGERPRINT) ShadowBuild.setFingerprint(prior)
@@ -39,7 +39,4 @@ fun runJvmAtf(rootView: View, names: ElementNames = ElementNames(listOf(rootView
 }
 
 /** [runAtfInWindows] with [runJvmAtf]: every window of a preview in a JVM run. */
-internal fun runJvmAtfInWindows(root: View, windows: List<View>): WindowsAtf {
-    val names = ElementNames(listOf(root) + windows)
-    return runAtfInWindows(root, windows, names) { runJvmAtf(it, names) }
-}
+internal fun runJvmAtfInWindows(root: View, windowsNow: () -> List<View>): WindowsAtf = runAtfInWindows(root, windowsNow, ::runJvmAtf)

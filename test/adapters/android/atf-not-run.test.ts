@@ -8,11 +8,11 @@ import {
 } from '../../../src/adapters/android/atf-not-run.js';
 import type { AtfResult } from '../../../src/adapters/android/render-results.js';
 import { parseVersionCatalog } from '../../../src/adapters/android/versions.js';
-import { atfTsv } from './atf-fixtures.js';
+import { NAMELESS_ELEMENT, atfTsv } from './atf-fixtures.js';
 
 const REPO = path.join(import.meta.dirname, '../../..');
 
-const notRun = (check: string, id: number): AtfResult => ({ check, type: 'NOT_RUN', id, element: 'none', elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: false, elementFullSize: null, message: 'test input' });
+const notRun = (check: string, id: number): AtfResult => ({ check, type: 'NOT_RUN', id, element: 'none', elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: false, elementFullSize: null, ...NAMELESS_ELEMENT, message: 'test input' });
 
 describe('the NOT_RUN table (ATF 4.1.1)', () => {
   it('holds every "does not apply" id of the LATEST preset, read from ATF at the commit it names', () => {
@@ -82,7 +82,7 @@ describe('the NOT_RUN table (ATF 4.1.1)', () => {
     for (const check of [...atfNotRunTable().keys(), 'UnexposedTextCheck']) {
       for (let id = 0; id <= 40; id++) {
         if (notRunAtScrollableEdge(cut(check, id))) setAside.push(`${check} ${id}`);
-        for (const over of [{ elementAgainstScrollableEdge: false }, { elementFullSize: null }, { elementFullSize: { width: 48, height: 48, cut: false } }]) {
+        for (const over of [{ elementAgainstScrollableEdge: false }, { elementFullSize: null, ...NAMELESS_ELEMENT }, { elementFullSize: { width: 48, height: 48, cut: false } }]) {
           expect(notRunAtScrollableEdge(cut(check, id, over)), `${check} ${id} ${JSON.stringify(over)}`).toBe(false);
         }
       }
@@ -103,7 +103,7 @@ describe('the NOT_RUN table (ATF 4.1.1)', () => {
     const small = { ...notRun('TouchTargetSizeCheck', 4), elementAgainstScrollableEdge: true, elementFullSize: { width: 101, height: 40, cut: true } };
     expect(judgedAtEdge(small)).toMatchObject({ type: 'ERROR', id: 4, element: 'none', message: expect.stringMatching(/full size is 101×40 dp, below 48×48 dp/) });
     const kept: AtfResult[] = [
-      { ...small, elementAgainstScrollableEdge: false }, { ...small, elementFullSize: null }, { ...small, type: 'WARNING' }, { ...small, id: 1 },
+      { ...small, elementAgainstScrollableEdge: false }, { ...small, elementFullSize: null, ...NAMELESS_ELEMENT }, { ...small, type: 'WARNING' }, { ...small, id: 1 },
       { ...small, elementFullSize: { width: 48, height: 48, cut: true } }, { ...small, check: 'TextContrastCheck', id: 16 },
     ];
     for (const a of kept) expect(judgedAtEdge(a)).toBe(a);

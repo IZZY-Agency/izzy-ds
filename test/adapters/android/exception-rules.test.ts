@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { ATF_NOT_RUN_TABLE_VERSION } from '../../../src/adapters/android/atf-not-run.js';
 import { ANDROID_CHECKS, exceptable, exceptableText, MAX_ELEMENT_NAME } from '../../../src/adapters/android/exception-rules.js';
 import { androidAdapter } from '../../../src/adapters/android/index.js';
+import { NAMELESS_ELEMENT } from './atf-fixtures.js';
 import type { AtfResult, MeasuredText } from '../../../src/adapters/android/render-results.js';
 import { parseVersionCatalog } from '../../../src/adapters/android/versions.js';
 
@@ -52,8 +53,8 @@ describe('android renderedExceptionRules', () => {
 
 describe('what an exception calls an Android element', () => {
   // test input
-  const at = (over: Partial<AtfResult>): AtfResult => ({ check: 'TouchTargetSizeCheck', type: 'ERROR', id: 3, element: 'class:android.view.View#5', elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: false, elementFullSize: null, message: 'test input', ...over });
-  const of = (over: Partial<AtfResult>) => exceptable(at(over), 'npx izzy-ds');
+  const at = (over: Partial<AtfResult>): AtfResult => ({ check: 'TouchTargetSizeCheck', type: 'ERROR', id: 3, element: 'class:android.view.View#5', elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: false, elementFullSize: null, ...NAMELESS_ELEMENT, message: 'test input', ...over });
+  const of = (over: Partial<AtfResult>) => exceptable(at(over));
 
   it.each(['card-link', ' card link ', 'android:id/button1', 'none', 'class:android.view.View#5'])('its own name, exactly, when it is the only one with it: %s', (name) => {
     expect(of({ elementName: { name, count: 1 } })).toEqual({ name });
@@ -75,11 +76,11 @@ describe('what an exception calls an Android element', () => {
     ['a name of white space', { elementName: { name: ' \t', count: 1 } }, 'its test tag is only white space; give it one that no other element of the screen has'],
     ['a shared name', { elementName: { name: 'services.card', count: 12 } }, '12 elements of the screen have the name services.card; give each one a Modifier.testTag of its own'],
     ['a name only ATF saw', { elementName: { name: 'x', count: 0 } }, "its name was not in the screen's own tree when it was judged"],
-    ['a result of the whole screen', { element: 'none', elementName: null }, 'the check speaks of no one element'],
-    ['the same in another window', { element: 'window 2: none', elementName: null }, 'the check speaks of no one element'],
+    ['a result of the whole screen', { element: 'none', elementKind: 'none', elementName: null }, 'the check speaks of no one element'],
+    ['the same in another window', { element: 'none', elementKind: 'none', elementWindow: 2, elementName: null }, 'the check speaks of no one element'],
+    ...(['virtual', 'element-changed', 'tree-changed', 'tree-unread', 'windows-changed'] as const).map((elementUnplaced): [string, Partial<AtfResult>, string] => [`a name of its own, on an element without a place (${elementUnplaced})`, { elementUnplaced, elementName: { name: 'x', count: 1 } }, 'its place is not known']),
     ['a name longer than any name is', { elementName: { name: 'x'.repeat(201), count: 1 } }, 'its test tag is longer than 200 characters; give it a shorter one'],
     ['such a name that others have too', { elementName: { name: 'x'.repeat(201), count: 2 } }, 'its test tag is longer than 200 characters; give it a shorter one'],
-    ['a kit from before', {}, "this project's copy of the kit is older than this izzy-ds and reports no test tag; run npx izzy-ds update"],
   ])('%s: refused, and says what to do', (_what, over, refused) => {
     expect(of(over)).toEqual({ refused });
   });

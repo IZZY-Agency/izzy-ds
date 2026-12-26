@@ -10,7 +10,7 @@ import { PlanError, type ApplyStep, type Plan } from '../../src/lifecycle/plan/t
 import { writeRepoFile } from '../support/repo.js';
 import { applyOpts, draft, dropFixture, fakeRunner, makeFixture, planned, selfReadsAsDead, stopAt, type Fixture } from './helpers/apply-fixture.js';
 import { readTree } from './helpers/tree.js';
-import { cliAt } from './helpers/printed.js';
+import { WITHOUT_MANIFEST, cliAt } from './helpers/printed.js';
 
 // Task 3, round 5 (task-3-round5.md), rows 3 and 4, with the round-4 re-reviewer's repros X2, X3 and X6. Every repo,
 // folder, link, FIFO, plan and file below is a test input.
@@ -111,7 +111,7 @@ describe.skipIf(process.platform === 'win32')('row 4: each guard has a test that
     }
     const fifo = (abs: string) => execFileSync('mkfifo', [abs]);
     const real = () => realpathSync.native(f.root);
-    const refusal = (rel: string, what: string) => `${rel} is ${what}; restore it, then run ${cliAt(f.root)} apply --rollback`;
+    const refusal = (rel: string, what: string) => `${rel} is ${what}; restore it, then run ${cliAt(f.root)} apply --rollback${rel === '.izzy-ds/manifest.json' ? WITHOUT_MANIFEST : ''}`;
     interface Case {
       name: string;
       rel: (plan: Plan) => string;

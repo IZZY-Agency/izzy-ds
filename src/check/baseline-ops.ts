@@ -5,6 +5,7 @@ import {
   isExceptionRule, loadBaseline, pruned, REASON, saveBaseline, withAccepted, type BaselineEntry, type FingerprintedFinding,
 } from './baseline.js';
 import { shortId } from './format.js';
+import type { RenderConfig } from '../core/types.js';
 import type { CheckReport } from './report.js';
 import { LAST_REPORT_PATH } from './run.js';
 import { parseRenderedUnitId, renderedUnitId } from './units.js';
@@ -26,7 +27,8 @@ const stateKey = (platform: string, component: string, state: string, configKey:
  * '<scope>:<stage>' in `report.complete`. A rendered entry needs its platform in `report.renderedComplete` (no
  * platform-wide rendered gap), and carries no check (§7.5 identity), so it is judged by every unit at its platform,
  * component, state and configuration, whatever their check: at least one must exist, and all must have passed or
- * failed. A not-run '#screenshot' unit at that state keeps every entry there.
+ * failed. A not-run '#screenshot' unit at that state keeps every entry there. So does a finding of the entry's rule at its
+ * state and configuration whose element is not known (`render.unplaced`), for that rule alone: it may be the entry's own.
  */
 export function ranSuccessfullyIn(report: CheckReport): (e: BaselineEntry) => boolean {
   const complete = new Set(report.complete);
@@ -38,10 +40,15 @@ export function ranSuccessfullyIn(report: CheckReport): (e: BaselineEntry) => bo
     const key = stateKey(u.platform, u.component, u.state, u.configKey);
     states.set(key, (states.get(key) ?? true) && ran(r.outcome));
   }
+  const ruleKey = (rule: string, scope: string, r: { component: string; state: string; config: RenderConfig }): string => {
+    const { brand, appearance, direction, textSize, locale } = r.config;
+    return JSON.stringify([rule, scope, r.component, r.state, brand, appearance, direction, textSize, locale]);
+  };
+  const unknown = new Set([...report.findings, ...report.suppressions].flatMap((f) => (f.render?.unplaced === undefined ? [] : [ruleKey(f.rule, f.scope, f.render)])));
   return (e) => {
     if (e.identity.kind !== 'rendered') return complete.has(`${e.scope}:${e.stage}`);
     const { platform, component, state, config } = e.identity;
-    if (!renderedComplete.has(platform)) return false;
+    if (!renderedComplete.has(platform) || unknown.has(ruleKey(e.identity.rule, platform, e.identity))) return false;
     // the configKey a unit at this configuration carries; an entry no unit id can name never ran (renderedUnitId
     // throws for a lone surrogate, which encodeURIComponent can't encode)
     let at: ReturnType<typeof parseRenderedUnitId>;

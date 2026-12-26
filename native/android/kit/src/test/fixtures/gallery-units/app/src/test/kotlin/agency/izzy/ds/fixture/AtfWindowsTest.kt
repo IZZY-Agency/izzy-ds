@@ -24,10 +24,10 @@ class AtfWindowsTest {
         activity.setContentView(Button(activity).apply { text = "a button" })
         shadowOf(Looper.getMainLooper()).idle()
         val root = activity.window.decorView
-        val listed = runJvmAtfInWindows(root, listOf(root))
+        val listed = runJvmAtfInWindows(root) { listOf(root) }
         assertTrue("the framework gave results", listed.results.isNotEmpty() && listed.checksRun > 0)
         assertTrue("a run over the listed window is a completed one", listed.completed)
-        val unlisted = runJvmAtfInWindows(root, emptyList())
+        val unlisted = runJvmAtfInWindows(root) { emptyList() }
         assertEquals(listed.results, unlisted.results)
         assertEquals(false, unlisted.completed)
     }
