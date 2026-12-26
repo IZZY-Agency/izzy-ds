@@ -157,6 +157,25 @@ class ElementOrderTest {
         }
     }
 
+    /** A tag that is another element's resource name: that element has a tag of its own too, so each has a name to itself. */
+    @Test
+    fun aTagThatIsTheResourceNameOfAnotherTaggedElementIsOneElementsName() {
+        val tags = mapOf(1 to "card.open", 2 to "test:id/open")
+        val resources = mapOf(1 to "test:id/open", 2 to "test:id/close")
+        val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup().get()
+        activity.setContent {
+            AndroidView({ context ->
+                Parts(context, { mapOf(1 to HOST, 2 to HOST) }) { id ->
+                    viewIdResourceName = resources[id]
+                    tags[id]?.let { extras.putCharSequence(TEST_TAG, it) }
+                }
+            }, Modifier.size(30.dp))
+        }
+        shadowOf(Looper.getMainLooper()).idle()
+        val parts = runJvmAtf(activity.window.decorView).filter { it.elementKind == "name" && !it.element.startsWith("android:id/") }.map { listOf(it.element, it.elementPlace, it.elementUnplaced) }.distinct()
+        assertEquals("[[card.open, 1, null], [test:id/open, 1, null]]", parts.toString())
+    }
+
     /** What tells one element from another: one that has any of it otherwise when it is read again is not known, and the others are. */
     @Test
     fun aPartThatDiffersInOneThingWhenItIsReadAgainIsNotKnownAndTheOthersAre() {
@@ -209,8 +228,8 @@ class ElementOrderTest {
         }
     }
 
-    /** A view that describes [parts] of itself, each changed by [change]. */
-    private class Parts(context: Context, private val parts: () -> Map<Int, Int>, private val change: AccessibilityNodeInfo.() -> Unit) : View(context) {
+    /** A view that describes [parts] of itself, each changed by [change] with its number. */
+    private class Parts(context: Context, private val parts: () -> Map<Int, Int>, private val change: AccessibilityNodeInfo.(Int) -> Unit) : View(context) {
         override fun getAccessibilityNodeProvider(): AccessibilityNodeProvider = object : AccessibilityNodeProvider() {
             override fun createAccessibilityNodeInfo(virtualViewId: Int): AccessibilityNodeInfo {
                 val host = this@Parts
@@ -223,14 +242,14 @@ class ElementOrderTest {
                     it.isEnabled = true
                     it.isVisibleToUser = true
                     it.availableExtraData = listOf(TEST_TAG) // what the framework asks for a tag by, in a request of its own
-                    it.change()
+                    it.change(virtualViewId)
                 }
             }
 
             private fun addParts(info: AccessibilityNodeInfo, of: Int) = parts().filterValues { it == of }.keys.forEach { info.addChild(this@Parts, it) }
 
             override fun addExtraDataToAccessibilityNodeInfo(virtualViewId: Int, info: AccessibilityNodeInfo, extraDataKey: String, arguments: Bundle?) {
-                if (extraDataKey == TEST_TAG) info.change()
+                if (extraDataKey == TEST_TAG) info.change(virtualViewId)
             }
         }
     }
