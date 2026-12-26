@@ -108,6 +108,7 @@ describe.runIf(process.env['IZZY_DS_ANDROID_INTEGRATION'] === '1')('two brands a
 
     await runWithin(process.execPath, [CLI, 'build'], { cwd: root, timeoutMs: 2 * 60_000 });
 
+    // no -Pizzyds.record: the results alone are read here, not the run record
     await runWithin(path.join(root, 'android/gradlew'), [
       '-p', path.join(root, 'android'), '--no-daemon', '--console=plain', ':app:compareRoborazziDebug',
       '-Pizzyds.tier=nightly', `-Pizzyds.run=${RUN}`, '-Pizzyds.a11y=jvm', `-Pizzyds.out=${path.join(root, RENDERED)}`,
