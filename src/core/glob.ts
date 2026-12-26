@@ -149,9 +149,10 @@ const prunedBy = (exclude: readonly string[]) =>
  * True when a walk of `globs` less `exclude` could find a file below the folder `dir` ('' for the root), so that not
  * reading it is a gap. An exclude rules a folder out only where the walk prunes it (`<literal>/**`); any other, such as
  * one with a wildcard before its last `**`, takes files out one by one and may keep one there (a dotfile).
+ * A glob an exclude repeats word for word finds nothing; one glob inside another is not told, and counts.
  */
 export function couldReach(dir: string, globs: readonly string[], exclude: readonly string[] = []): boolean {
-  return globs.some((g) => reachesBelow(dir, g)) && !prunedBy(exclude).some((d) => under(dir, d));
+  return globs.some((g) => !exclude.includes(g) && reachesBelow(dir, g)) && !prunedBy(exclude).some((d) => under(dir, d));
 }
 
 /**

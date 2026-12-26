@@ -176,6 +176,22 @@ describe('expandRepoGlobs', () => {
     }
   });
 
+  // review 1 of #255, finding 10: nothing after the unreadable start is read, so no later failure is thrown for it
+  it.skipIf(!asUser)('throws at an unreadable start at once, before the next start is listed', async () => {
+    files(['a/x.ts', 'b/deep/y.ts']);
+    fs.chmodSync(path.join(root, 'a'), 0o000);
+    try {
+      let err: unknown;
+      const dirs = await recordingReaddir(async () => {
+        err = await expandRepoGlobs(root, ['a/**', 'b/**']).then(() => undefined, (e: unknown) => e);
+      });
+      expect((err as NodeJS.ErrnoException).code).toBe('EACCES');
+      expect(dirs).toEqual(['', 'a']);
+    } finally {
+      fs.chmodSync(path.join(root, 'a'), 0o755);
+    }
+  });
+
   it('agrees with path.posix.matchesGlob on brace groups the suffix test must not judge', async () => {
     // test inputs: file names with literal braces, which POSIX file systems allow
     const names = ['a{b}', 'ab', 'x.{ts}', 'x.ts', 'x.tsx', 'x{a,b}', 'xa', 'xb'];
@@ -289,6 +305,15 @@ describe('walkRepo: gaps', () => {
     });
   });
 
+  // review 1 of #255, finding 2
+  it.skipIf(!asUser)('a glob an exclude repeats word for word reaches nothing; the other globs still count', async () => {
+    files(['src/a.css', 'src/locked/b.css', 'ui/c.css']);
+    await locked(['src/locked'], async () => {
+      expect(await walkRepo(root, ['src/**/*.css', 'ui/*.css'], ['src/**/*.css'])).toEqual({ files: ['ui/c.css'], links: [], gaps: [] });
+      expect((await walkRepo(root, ['src/**/*.css', 'src/**/*.ts'], ['src/**/*.css'])).gaps).toEqual([unreadable('src/locked')]);
+    });
+  });
+
   it.skipIf(noSymlinks)('names a matching file whose name is no repo path, or the topmost folder of that name on its way', async () => {
     files(['src/a.css', 'src/b\u0001.css', 'src/c\\d.css', 'src/Icon\r', 'src/e\\f/g/h.css', 'src/e\\f/i.css', 'src/j\\k/l.txt', 'm:n.css', 'src/gen/o\\p.css']);
     const got = await walkRepo(root, ['**/*.css'], ['src/gen/**']);
@@ -317,8 +342,31 @@ describe('walkRepo: gaps', () => {
   });
 
   it.skipIf(noSymlinks)("takes the Finder's own icon file for no gap: a person can't rename it, and no project owns it", async () => {
-    files(['Icon\r', 'src/a.css', 'src/Icon\r', 'src/myIcon\r', 'src/b/Icon\r']);
-    expect(await walkRepo(root, ['**'])).toEqual({ files: ['src/a.css'], links: [], gaps: [{ path: 'src/myIcon\r', kind: 'file', why: 'name' }] });
+    files(['src/a.css', 'src/myIcon\r', 'src/b/c.css']);
+    for (const f of ['Icon\r', 'src/Icon\r', 'src/b/Icon\r']) fs.writeFileSync(path.join(root, f), ''); // empty, as the Finder makes it
+    expect(await walkRepo(root, ['**'])).toEqual({ files: ['src/a.css', 'src/b/c.css'], links: [], gaps: [{ path: 'src/myIcon\r', kind: 'file', why: 'name' }] });
+  });
+
+  // review 1 of #255, finding 6: Finder's has no data; one with content is somebody's file
+  it.skipIf(noSymlinks)('names a file spelled as the Finder icon that is not empty', async () => {
+    files(['src/a.css', 'src/Icon\r', 'public/Icon\r']);
+    fs.writeFileSync(path.join(root, 'src/Icon\r'), '');
+    fs.writeFileSync(path.join(root, 'public/Icon\r'), 'test input');
+    expect((await walkRepo(root, ['**'])).gaps).toEqual([{ path: 'public/Icon\r', kind: 'file', why: 'name' }]);
+  });
+
+  // review 1 of #255, finding 7
+  it.skipIf(!asUser)("leaves out a folder whose own files the caller's filter rejects, unless a glob reaches deeper", async () => {
+    files(['res/v/a.xml', 'res/skip/b.xml']);
+    const options = { keep: (f: string) => path.posix.dirname(f) !== 'res/skip', rejectsIn: (d: string) => d === 'res/skip' };
+    await locked(['res/v', 'res/skip'], async () => {
+      const gapsOf = async (glob: string) => (await walkRepo(root, [glob], [], options)).gaps.map((g) => g.path);
+      expect(await gapsOf('res/*/*.xml')).toEqual(['res/v']);
+      expect(await gapsOf('res/*/s*')).toEqual(['res/v']);
+      expect(await gapsOf('res/**/*.xml')).toEqual(['res/skip', 'res/v']);
+      expect(await gapsOf('res/*/*/*.xml')).toEqual(['res/skip', 'res/v']);
+      expect(await gapsOf('res/{v,skip/x}/*.xml')).toEqual(['res/skip', 'res/v']);
+    });
   });
 
   it.skipIf(!asUser)('names an unreadable folder below a folder to rename by the folder to rename', async () => {
@@ -349,6 +397,8 @@ describe('reachesBelow and couldReach', () => {
     ['', '*.ts', true], ['src', 'src/**/*.ts', true], ['src', 'src/*.ts', true], ['src/a', 'src/*.ts', false], ['src/a', 'src/*/x.ts', true],
     ['src/a/b', 'src/*/x.ts', false], ['src/a/b', 'src/**/x.ts', true], ['src/.a', 'src/**/x.ts', false], ['src/.a', 'src/.*/x.ts', true],
     ['src/a/b/c', 'src/**/b/*/x.ts', true], ['src/a/b/c/d', 'src/**/b/*/x.ts', true], ['lib', 'src/**', false], ['src', 'src', false],
+    // a pattern of folders only matches no file (review 1 of #255, finding 9)
+    ['src/a', 'src/**/', false], ['src', 'src/*/', false],
     // a glob whose segments can't be told apart counts every folder
     ['data/db', 'src/{a/b,c}/*.ts', true], ['data/db', 'src/a\\*b.ts', true], ['data/db/x', '{**,src}/a.ts', true],
   ])('reachesBelow(%j, %j) is %s', (dir, glob, want) => {
