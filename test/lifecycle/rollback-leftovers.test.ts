@@ -96,6 +96,7 @@ async function rolledBack(how = rollbackPending): Promise<{ restored: string[]; 
 }
 
 const GENERAL = "the apply may have run a command at step 2, and izzy-ds can't tell what it left, because .izzy-ds/plan.json no longer holds this apply's plan; look at git status, ignored files too";
+const LEAD = "the apply was stopped, and izzy-ds doesn't know how far it got"; // said once, before the lines of a stopped apply
 const CMD = 'npx impeccable@4.7.0 install -y --providers=claude,codex --scope=project';
 const HOOK_FILES = '.claude/settings.local.json and .codex/hooks.json';
 const PLACES = '.claude/skills/impeccable/, .claude/agents/impeccable-*.md, .agents/skills/impeccable/';
@@ -320,7 +321,7 @@ describe("what the commands left, after the apply's own rollback (issue #139)", 
     expect(left).toEqual([]);
     const later: string[] = [];
     await rollbackPending(f.root, f.env, { left: (s) => void later.push(s) }).catch(() => undefined); // it lists the journal it kept
-    expect(later).toEqual([expect.stringMatching(/^step 2 (ran|may have run) npx /)]);
+    expect(later).toEqual([LEAD, expect.stringMatching(/^step 2 may have run npx /)]);
   });
 
   it('nothing is said with no run step, with none reached, or with nothing left on disk', async () => {
@@ -335,13 +336,25 @@ describe("what the commands left, after the apply's own rollback (issue #139)", 
 });
 
 describe('what the commands left, after apply --rollback', () => {
+  const MAYBE = `step 2 may have run ${CMD}, and the rollback doesn't undo what it may have written in ${WROTE}${WAY}`;
   it.each([
-    ['killed while impeccable ran', 1, `step 2 may have run ${CMD}, and the rollback doesn't undo what it may have written in ${WROTE}${WAY}`],
-    ['killed while the step after it ran', 2, `step 2 ran ${CMD}, and the rollback doesn't undo what it wrote in ${WROTE}${WAY}`],
-  ])('web, %s', async (_name, calls, line) => {
+    ['killed while impeccable ran', 1],
+    ['killed while the step after it ran', 2], // the transaction's own files say that impeccable ended: the notes read none of them
+  ])('web, %s', async (_name, calls) => {
     await killed(await web(), calls, runner('npm'));
-    expect(await rolledBack()).toEqual({ restored: ['docs/x.md'], left: [line] });
+    expect(await rolledBack()).toEqual({ restored: ['docs/x.md'], left: [LEAD, MAYBE] });
     expect(await rolledBack()).toEqual({ restored: [], left: [] }); // said once
+  });
+
+  it('every run step whose paths are on disk is named, one the apply never reached too', async () => {
+    put('node_modules/x.json'); // there before the apply
+    await killed(await web(), 1);
+    expect((await rolledBack()).left).toEqual([LEAD, MAYBE, expect.stringMatching(/^step 3 may have run npm install, and the rollback doesn't undo what it may have written in node_modules\/; /)]);
+  });
+
+  it('nothing on disk that a run step leaves: no line, and nothing said before it', async () => {
+    await killed(await web([edit, NPM]), 1, runner('npm'));
+    expect((await rolledBack()).left).toEqual([]);
   });
 
   it('an apply that finishes an interrupted rollback says it as well', async () => {
@@ -352,32 +365,7 @@ describe('what the commands left, after apply --rollback', () => {
     expect(at.stopped).toBe(true);
     const { message, left } = await failed(plan, fakeRunner());
     expect(message).toContain('izzy-ds finished the rollback');
-    expect(left).toEqual([`step 2 ran ${CMD}, and the rollback doesn't undo what it wrote in ${WROTE}${WAY}`]);
-  });
-
-  it.each<[string, (op: string, target: string) => boolean]>([
-    ["staging's checkpoint", (op, target) => op === 'rm' && target.includes('staging')], // near the end of the rollback
-    ['both checkpoints', (op, target) => op === 'unlink' && /progress-[^/]*\.json$/.test(target)], // right before its record goes
-  ])('a rollback stopped in its clean-up, %s gone: no run step is ruled out', async (_name, gone) => {
-    const plan = await web();
-    await killed(plan, 1);
-    let swept = false;
-    const at = await stopAt(scope(), { n: 1, after: true }, () => rollbackPending(f.root, f.env), (op, args) => (swept ||= gone(op, String(args[0]))));
-    expect(at.stopped).toBe(true);
-    put('node_modules/x.json');
-    expect((await rolledBack()).left).toEqual([
-      `step 2 may have run ${CMD}, and the rollback doesn't undo what it may have written in ${WROTE}${WAY}`,
-      expect.stringMatching(/^step 3 may have run npm install, /),
-    ]);
-  });
-
-  it('stopped before its transaction began: no command can have started, and none is named', async () => {
-    WRITES.npx!(); // impeccable was there before
-    const plan = await web([IMPECCABLE, edit]);
-    let begun = false; // the journal's save, right after the copies are staged
-    const at = await stopAt(scope(), { n: 1, after: false }, () => applyPlan(f.root, applyOpts(f, plan)), (op, args) => (begun ||= op === 'rename' && String(args[1]).endsWith('journal.json')));
-    expect(at.stopped).toBe(true);
-    expect((await rolledBack()).left).toEqual([]);
+    expect(left).toEqual([LEAD, MAYBE]);
   });
 
   it('a resumed apply that fails before it starts the command again: the stopped run may have run it', async () => {
@@ -385,7 +373,21 @@ describe('what the commands left, after apply --rollback', () => {
     await killed(plan, 1);
     const refusing = Object.assign(runner().runner, { resolve: () => Promise.reject(new Error('no such program (test input)')), spawn: () => Promise.reject(new Error('never')) });
     const { left } = await failed(plan, { calls: [], runner: refusing });
-    expect(left).toEqual([`step 2 may have run ${CMD}, and the rollback doesn't undo what it may have written in ${WROTE}${WAY}`]);
+    expect(left).toEqual([MAYBE]);
+  });
+
+  it('a resumed apply that fails at a later step: what the resume took as done ran', async () => {
+    const plan = await web();
+    await killed(plan, 2);
+    const { left } = await failed(plan);
+    expect(left).toEqual([expect.stringMatching(/^step 2 ran npx /), expect.stringMatching(/^step 3 began npm install, /)]);
+  });
+
+  it('a resumed apply names no step it did not reach', async () => {
+    const plan = await web();
+    put('node_modules/x.json');
+    await killed(plan, 1);
+    expect((await failed(plan, runner('npx'))).left).toEqual([expect.stringMatching(/^step 2 began npx /)]);
   });
 
   it("a lockfile the rollback kept as the team's is not called restored", async () => {
@@ -393,7 +395,7 @@ describe('what the commands left, after apply --rollback', () => {
     put('package-lock.json', '{ "lockfileVersion": 3, "team": true }\n');
     const left: string[] = [];
     await expect(rollbackPending(f.root, f.env, { left: (s) => void left.push(s) })).rejects.toThrow('package-lock.json');
-    expect(left).toEqual(["step 2 may have run npm install, and the rollback doesn't undo what it may have written in node_modules/; node_modules/ may no longer match the lockfile: run npm install again"]);
+    expect(left).toEqual([LEAD, "step 2 may have run npm install, and the rollback doesn't undo what it may have written in node_modules/; node_modules/ may no longer match the lockfile: run npm install again"]);
   });
 
   it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)("a folder that can't be looked at counts as holding what the command writes there", async () => {
@@ -401,7 +403,7 @@ describe('what the commands left, after apply --rollback', () => {
     rmSync(path.join(f.root, '.claude/agents/impeccable-documenter.md'));
     chmodSync(path.join(f.root, '.claude/agents'), 0);
     try {
-      expect((await rolledBack()).left).toEqual([expect.stringContaining('.claude/agents/impeccable-*.md')]);
+      expect((await rolledBack()).left).toEqual([LEAD, expect.stringContaining('.claude/agents/impeccable-*.md')]);
     } finally {
       chmodSync(path.join(f.root, '.claude/agents'), 0o755);
     }
@@ -411,36 +413,37 @@ describe('what the commands left, after apply --rollback', () => {
     await killed(await web(), 1);
     const said: string[] = [];
     await rollbackPending(f.root, f.env, { note: (s) => void said.push(s) });
-    expect(said).toEqual([expect.stringMatching(/^step 2 may have run npx impeccable@4\.7\.0/)]);
+    expect(said).toEqual([LEAD, expect.stringMatching(/^step 2 may have run npx impeccable@4\.7\.0/)]);
   });
 
   it('iOS, killed while xcodebuild ran', async () => {
     await killed(await ios(), 3);
     expect((await rolledBack()).left).toEqual([
-      `step 2 ran swift package --package-path .izzy-ds/ios/tools resolve, and the rollback doesn't undo what it wrote in ${SWIFT_LEFT}${GIT_WAY}`,
-      `step 3 ran izzy-ds build, and the rollback doesn't undo what it wrote in ${BUILD_LEFT}${GIT_WAY}`,
+      LEAD,
+      `step 2 may have run swift package --package-path .izzy-ds/ios/tools resolve, and the rollback doesn't undo what it may have written in ${SWIFT_LEFT}${GIT_WAY}`,
+      `step 3 may have run izzy-ds build, and the rollback doesn't undo what it may have written in ${BUILD_LEFT}${GIT_WAY}`,
     ]);
   });
 
   it('--adopt, the record lost: the plan is found by the digest the journal names', async () => {
     await killed(await web(), 1);
     rmSync(pendingRecordPath(f.env));
-    expect((await rolledBack(adoptPending)).left).toEqual([`step 2 may have run ${CMD}, and the rollback doesn't undo what it may have written in ${WROTE}${WAY}`]);
+    expect((await rolledBack(adoptPending)).left).toEqual([LEAD, MAYBE]);
   });
 
   it.each([
     ['gone', () => rmSync(path.join(f.root, '.izzy-ds/plan.json'))],
     ['not a plan', () => put('.izzy-ds/plan.json', '{}\n')],
-  ])('plan.json %s: the general line, for the step the record names', async (_name, spoil) => {
+  ])('plan.json %s: the general line, for each run step the record names', async (_name, spoil) => {
     await killed(await web(), 1);
     spoil();
-    expect((await rolledBack()).left).toEqual([GENERAL]);
+    expect((await rolledBack()).left).toEqual([LEAD, GENERAL, GENERAL.replace('step 2', 'step 3')]);
   });
 
   it("a plan.json over the size izzy-ds reads for a note: the general line, and the rollback's result as it is", async () => {
     await killed(await web(), 1);
     appendFileSync(path.join(f.root, '.izzy-ds/plan.json'), ' '.repeat(PLAN_NOTE_MAX)); // still this apply's plan, digest and all
-    expect(await rolledBack()).toEqual({ restored: ['docs/x.md'], left: [GENERAL] });
+    expect(await rolledBack()).toEqual({ restored: ['docs/x.md'], left: [LEAD, GENERAL, GENERAL.replace('step 2', 'step 3')] });
   });
 
   it.skipIf(process.platform === 'win32')('a plan.json that became a link once the rollback was under way is never followed', async () => {
@@ -458,89 +461,7 @@ describe('what the commands left, after apply --rollback', () => {
       return true;
     });
     expect(swapped).toBe(true);
-    expect(left).toEqual([GENERAL]);
-  });
-
-  it("a folder put in the staging folder's place is never believed: no run step is ruled out, none is said to have run", async () => {
-    await killed(await web(), 2, runner('npm')); // the checkpoint says step 2 ended
-    put('node_modules/x.json');
-    const staging = path.join(f.root, '.izzy-ds/staging');
-    const [own] = readdirSync(staging);
-    renameSync(path.join(staging, own!), path.join(f.root, 'moved-aside'));
-    cpSync(path.join(f.root, 'moved-aside'), path.join(staging, own!), { recursive: true }); // the same files, another folder
-    const left: string[] = [];
-    await expect(rollbackPending(f.root, f.env, { left: (s) => void left.push(s) })).rejects.toThrow('the rollback finished, but');
-    expect(left).toEqual([expect.stringMatching(/^step 2 may have run npx /), expect.stringMatching(/^step 3 may have run npm install, /)]);
-  });
-
-  // the checkpoint in staging, whose loss leaves the private one (the last file step begun) and the journal's `done`
-  const progress = () => path.join(f.root, '.izzy-ds/staging', readdirSync(path.join(f.root, '.izzy-ds/staging'))[0]!, '.izzy-ds/progress.json');
-  const editJournal = (change: (pending: Record<string, unknown>) => unknown) => {
-    const file = path.join(f.root, '.izzy-ds/journal.json');
-    const journal = JSON.parse(readFileSync(file, 'utf8')) as { pending: Record<string, unknown> };
-    writeFileSync(file, `${JSON.stringify({ ...journal, pending: change(journal.pending) }, null, 2)}\n`);
-  };
-  /** What a rollback says, whether it lists files it kept or not. */
-  const leftBy = async () => {
-    const left: string[] = [];
-    await rollbackPending(f.root, f.env, { left: (s) => void left.push(s) }).catch((e: unknown) => expect(String(e)).toContain('the rollback finished, but'));
-    return left.map((s) => s.slice(0, s.indexOf(' ', s.indexOf('n ') + 2))); // `step 2 may have run npx`
-  };
-  it.each([
-    ['gone', () => rmSync(progress())],
-    ['over the size izzy-ds reads for a note', () => appendFileSync(progress(), ' '.repeat(1024 * 1024))],
-  ])('the staged checkpoint %s: a step whose place is not known may have run', async (_name, spoil) => {
-    await killed(await web(), 2);
-    spoil();
-    expect(await leftBy()).toEqual(['step 2 may have run npx', 'step 3 may have run npm']);
-  });
-
-  it('the staged checkpoint gone: the private one still says what ran before the last file step', async () => {
-    await killed(await web([IMPECCABLE, edit, NPM]), 2);
-    rmSync(progress());
-    expect(await leftBy()).toEqual(['step 1 ran npx', 'step 3 may have run npm']);
-  });
-
-  it("the staged checkpoint gone: the journal's own list of done steps counts", async () => {
-    await killed(await web(), 2);
-    rmSync(progress());
-    editJournal((pending) => ({ ...pending, done: [0, 1] }));
-    expect(await leftBy()).toEqual(['step 2 ran npx', 'step 3 may have run npm']);
-  });
-
-  it('the private checkpoint over the size izzy-ds reads for a note counts as none', async () => {
-    await killed(await web([IMPECCABLE, edit, NPM]), 2);
-    rmSync(progress());
-    const dir = path.dirname(pendingRecordPath(f.env));
-    const own = readdirSync(dir).filter((n) => n.startsWith('progress-') && n.endsWith('.json'));
-    expect(own).toHaveLength(1);
-    appendFileSync(path.join(dir, own[0]!), ' '.repeat(1024 * 1024));
-    expect(await leftBy()).toEqual(['step 1 may have run npx', 'step 3 may have run npm']);
-  });
-
-  it.each<[string, ApplyStep[], () => void, string[]]>([
-    ['both checkpoints there', [edit, IMPECCABLE, NPM], () => undefined, ['step 2 ran npx', 'step 3 may have run npm']],
-    ['the private one alone', [edit, IMPECCABLE, NPM], () => rmSync(progress()), ['step 2 may have run npx', 'step 3 may have run npm']],
-    ["staging's alone", [IMPECCABLE, NPM, edit], () => undefined, ['step 1 ran npx', 'step 2 may have run npm']],
-  ])('the journal put back as it was before the apply, %s: the apply had begun all the same', async (_name, steps, lose, said) => {
-    await killed(await web(steps), 2);
-    lose();
-    rmSync(path.join(f.root, '.izzy-ds/journal.json')); // there was none before it
-    expect(await leftBy()).toEqual(said);
-  });
-
-  it('no checkpoint yet and another journal in place: the first command may have run', async () => {
-    await killed(await web([IMPECCABLE, edit]), 1);
-    editJournal(() => null);
-    expect(await leftBy()).toEqual(['step 1 may have run npx']);
-  });
-
-  it('a resumed apply that fails, its first checkpoint lost: a later step the stopped run may have run is named too', async () => {
-    const plan = await web();
-    await killed(plan, 2);
-    rmSync(progress());
-    const { left } = await failed(plan, runner('npx'));
-    expect(left).toEqual([expect.stringMatching(/^step 2 began npx /), expect.stringMatching(/^step 3 may have run npm install, /)]);
+    expect(left).toEqual([LEAD, GENERAL, GENERAL.replace('step 2', 'step 3')]);
   });
 
   it("another plan's plan.json is never read for this apply's commands", async () => {
@@ -552,7 +473,7 @@ describe('what the commands left, after apply --rollback', () => {
     } finally {
       await dropFixture(other);
     }
-    expect((await rolledBack()).left).toEqual([expect.stringContaining('the apply may have run a command at step 2')]);
+    expect((await rolledBack()).left).toEqual([LEAD, GENERAL, GENERAL.replace('step 2', 'step 3')]);
   });
 });
 
@@ -565,6 +486,7 @@ describe('the lines as izzy-ds apply prints them', () => {
     expect(io.stdout.map((s) => s.trimEnd())).toEqual([
       'izzy-ds apply --rollback: restored 1 file',
       '  docs/x.md',
+      `izzy-ds apply: ${LEAD}`,
       `izzy-ds apply: step 2 may have run ${CMD}, and the rollback doesn't undo what it may have written in ${WROTE}${WAY}`,
     ]);
   });
@@ -575,9 +497,10 @@ describe('the lines as izzy-ds apply prints them', () => {
     const io = fakeIO(f.root, f.env);
     expect(await applyCommand({ rollback: true }, io)).toBe(2);
     expect(io.stdout).toEqual([]);
-    expect(io.stderr).toHaveLength(2);
+    expect(io.stderr).toHaveLength(3);
     expect(io.stderr[0]).toContain('the rollback finished, but');
-    expect(io.stderr[1]).toContain('step 2 may have run npx impeccable@4.7.0');
+    expect(io.stderr[1]).toContain(LEAD);
+    expect(io.stderr[2]).toContain('step 2 may have run npx impeccable@4.7.0');
   });
 
   it('a rollback of a plan with no run step prints what it printed before', async () => {

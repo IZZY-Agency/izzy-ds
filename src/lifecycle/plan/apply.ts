@@ -42,7 +42,7 @@ import { z } from 'zod';
 import { adapters } from '../../adapters/index.js';
 import { loadCompat, type Compat } from '../../core/compat.js';
 import { CONFIG_PATH, ConfigError, parseConfig } from '../../core/config.js';
-import { UnsafePathError, isRepoPath, mkdirSafe, type FolderIdentity, readBytesSafe, readTextCappedNoLink, readTextSafe, removeFileSafe, resolveInside, sha256, toRepoPath, writeFileSafe } from '../../core/safe-fs.js';
+import { UnsafePathError, isRepoPath, mkdirSafe, type FolderIdentity, readBytesSafe, readTextSafe, removeFileSafe, resolveInside, sha256, toRepoPath, writeFileSafe } from '../../core/safe-fs.js';
 import { canonicalJson } from '../../check/digest.js';
 import { withHint } from '../../check/hints.js';
 import { jsonValueProblem, prettyJson } from '../json.js';
@@ -1754,8 +1754,7 @@ const checkpointOf = (json: unknown, id: string, steps: number, realRoot?: strin
   return cp.version === 1 ? { done: cp.done, writing: cp.done, skipped: [] } : { done: cp.done, writing: cp.writing ?? null, skipped: cp.skipped ?? [] };
 };
 // The private copy, or null when there is none (or it isn't one izzy-ds wrote: checkUserStateFile refuses it, then).
-// `max`: as readStagedCheckpoint's.
-async function readPrivateCheckpoint(root: string, id: string, steps: number, env: NodeJS.ProcessEnv, max?: number): Promise<Checkpoint | null> {
+async function readPrivateCheckpoint(root: string, id: string, steps: number, env: NodeJS.ProcessEnv): Promise<Checkpoint | null> {
   const dir = await userStateDirIfAny(env).catch(() => null);
   if (dir === null || dir === undefined) return null;
   const own = await privateCheckpoint(root, id).catch(() => null);
@@ -1763,8 +1762,7 @@ async function readPrivateCheckpoint(root: string, id: string, steps: number, en
   const file = path.join(dir, own.name);
   if ((await checkUserStateFile(file, undefined, undefined, env).catch(() => 'absent')) === 'absent') return null;
   try {
-    const { text, tooLarge } = max === undefined ? { text: await readTextSafe(dir, own.name), tooLarge: false } : await readTextCappedNoLink(dir, own.name, max);
-    return tooLarge ? null : checkpointOf(JSON.parse(text), id, steps, own.realRoot);
+    return checkpointOf(JSON.parse(await readTextSafe(dir, own.name)), id, steps, own.realRoot);
   } catch {
     return null;
   }
@@ -1793,16 +1791,14 @@ async function readCheckpoint(root: string, id: string, steps: number, env: Node
   const writing = own.writing !== null && own.writing >= done ? own.writing : staged.writing !== null && staged.writing >= done ? staged.writing : null;
   return { done, writing, skipped: [...new Set([...own.skipped, ...staged.skipped])] };
 }
-// `max`: read no more than that, and through no link (a note's read, issue #139).
-async function readStagedCheckpoint(root: string, id: string, steps: number, max?: number): Promise<Checkpoint | null> {
+async function readStagedCheckpoint(root: string, id: string, steps: number): Promise<Checkpoint | null> {
   try {
     await assertStagingReal(root, id);
     if ((await stagingUnsafe(root, id)) !== null) return null;
     const st = await lstat(path.join(await resolveInside(root, '.'), ...progressFile(id).split('/')));
     const uid = process.getuid?.();
     if (!st.isFile() || (process.platform !== 'win32' && uid !== undefined && uid !== 0 && st.uid !== uid)) return null;
-    const { text, tooLarge } = max === undefined ? { text: await readTextSafe(root, progressFile(id)), tooLarge: false } : await readTextCappedNoLink(root, progressFile(id), max);
-    return tooLarge ? null : checkpointOf(JSON.parse(text), id, steps);
+    return checkpointOf(JSON.parse(await readTextSafe(root, progressFile(id))), id, steps);
   } catch {
     return null;
   }
@@ -4216,35 +4212,20 @@ export function reservedClaim(root: string, env: NodeJS.ProcessEnv, finishing: '
 
 // ---- what a rollback leaves of the commands (issue #139) ------------------------------------------------------------
 // A rollback restores the plan's own paths and deletes nothing a command wrote elsewhere: once it has finished, it says so,
-// one line for each run step that ended or may have begun (run-leaves.ts).
+// one line for each run step that ended or may have begun (run-leaves.ts). A running apply knows which those are. After a stop
+// the notes read plan.json and nothing else of the transaction, so each of its run steps may have run.
 
-const PROGRESS_NOTE_MAX = 1024 * 1024;
-// The run steps a stopped apply reached, by the evidence evidenceOf trusts: the private checkpoint (none for an adopted
-// record), staging's, and the journal's `done`. Read before the rollback, whose clean-up removes it. A step below the
-// furthest of them ran. Nothing is saved before a command starts, so the step at staging's count may have begun; the private
-// one holds only the last file step begun, so without staging's no later step is ruled out.
-async function reachedBeforeStop(root: string, record: PendingRecord, { journal, digest }: JournalOnDisk, env: NodeJS.ProcessEnv): Promise<Map<number, RunReached>> {
-  const runs = record.runs ?? [];
-  if (runs.length === 0) return new Map();
-  const mine = isOwnPending(journal.pending, record);
-  const own = record.adopted === true ? null : await readPrivateCheckpoint(root, record.id, Number.MAX_SAFE_INTEGER, env, PROGRESS_NOTE_MAX);
-  // S2-1: nothing is read from another folder put at its name
-  const staged = (await stagingHeld(root, record)) === 'held' ? await readStagedCheckpoint(root, record.id, Number.MAX_SAFE_INTEGER, PROGRESS_NOTE_MAX) : null;
-  // stopped before its transaction began: the journal is still the one from before it, and no step had started
-  if (own === null && staged === null && !isMarked(record) && digest === record.journal) return new Map();
-  const done = new Set(mine ? journal.pending!.done : []);
-  const sure = Math.max(own?.done ?? 0, staged?.done ?? 0);
-  return new Map(runs.flatMap((i): [number, RunReached][] => (i < sure || done.has(i) ? [[i, 'ran']] : staged === null || i === sure ? [[i, 'maybe']] : [])));
-}
-// Says what each step in `reached` left. `plan`: null when plan.json isn't this apply's any more.
-async function sayLeft(root: string, record: PendingRecord, reached: ReadonlyMap<number, RunReached>, plan: Plan | null, kept: readonly Kept[]): Promise<void> {
+// Says what each step in `reached` left. `plan`: null when plan.json isn't this apply's any more. `lead`: said once, first,
+// when there is a line.
+async function sayLeft(root: string, record: PendingRecord, reached: ReadonlyMap<number, RunReached>, plan: Plan | null, kept: readonly Kept[], lead?: string): Promise<void> {
   const sink = notes.getStore();
   const say = sink?.left ?? sink?.note;
   if (say === undefined) return;
+  const lines: string[] = [];
   for (const [index, how] of [...reached].sort(([a], [b]) => a - b)) {
     const step = plan?.steps[index];
     if (plan === null || step?.kind !== 'run') {
-      say(unknownRunLine(index, how));
+      lines.push(unknownRunLine(index, how));
       continue;
     }
     const lockfile = lockfileOf(plan);
@@ -4253,8 +4234,9 @@ async function sayLeft(root: string, record: PendingRecord, reached: ReadonlyMap
       lockfileBack: lockfile !== undefined && !kept.some((k) => k.path === lockfile),
       install: await installAgain(root, plan, step, ' again'),
     });
-    if (line !== null) say(line);
+    if (line !== null) lines.push(line);
   }
+  for (const line of lines.length > 0 && lead !== undefined ? [lead, ...lines] : lines) say(line);
 }
 // The plan a stopped apply was applying: plan.json, when its digest is the record's id. Read bounded and never through a link:
 // it only words a note, so one that can't be read that way gives the general line and changes nothing of the rollback.
@@ -4262,10 +4244,11 @@ const planOf = async (root: string, record: PendingRecord): Promise<Plan | null>
   const plan = await readPlanForNote(root);
   return plan?.digest === record.id ? plan : null;
 };
+const STOPPED_LEAD = withHint("the apply was stopped, and izzy-ds doesn't know how far it got", '');
 async function rollBackStopped(root: string, record: PendingRecord, disk: JournalOnDisk, env: NodeJS.ProcessEnv): Promise<Restored> {
-  const reached = await reachedBeforeStop(root, record, disk, env);
   const outcome = await rollBack(root, record, disk, env, true);
-  if (reached.size > 0) await sayLeft(root, record, reached, await planOf(root, record), outcome.kept);
+  const reached = new Map((record.runs ?? []).map((i): [number, RunReached] => [i, 'maybe']));
+  if (reached.size > 0) await sayLeft(root, record, reached, await planOf(root, record), outcome.kept, STOPPED_LEAD);
   return outcome;
 }
 
@@ -4605,7 +4588,7 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
   if (resuming) await removeDebris(root, record, false); // the temp files a killed run left
   const done = new Set(checkpoint ?? (await doneSteps(root, plan, journal.pending!, env)));
   const previouslyDone = done.size;
-  const before = resuming ? await reachedBeforeStop(root, record, disk, env) : new Map<number, RunReached>(); // issue #139: the stopped run's commands
+  const resumedAt = resuming ? plan.steps.findIndex((_, i) => !done.has(i)) : -1; // issue #139: the stopped run may have begun it
   const ran: string[][] = [];
   const unstarted = new Set<number>(); // issue #139: of `launched`, those no child was started for
   const launched = new Set<number>(); // Z13: the run steps this process launched (every check before the start passed)
@@ -4742,12 +4725,12 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
     // the rollback after a stop): a stop between an earlier run's two result writes left its state in that copy alone
     const current = await ownRecord(root, env).catch(() => null);
     if (current !== null && current.id === record.id) record = await stepsResults(root, current).catch(() => current);
-    // issue #139: what the rollback doesn't undo, said once it has finished: every command that ended, in this run or a
-    // stopped one before it; the one this run started; and each one a stopped run may have begun (`before`)
+    // issue #139: what the rollback doesn't undo, said once it has finished: every command that ended, in this run or, as
+    // the resume took it, before it; the one this run started; and the one it resumed at, which the stopped run may have begun
     const commands = new Map(
       plan.steps.flatMap((st, i): [number, RunReached][] => {
         if (st.kind !== 'run' || (plan.command === 'remove' && formOf(st.command) === 'install')) return []; // a remove's install: `reinstall` below
-        const how = done.has(i) ? 'ran' : launched.has(i) && !unstarted.has(i) ? 'began' : before.get(i);
+        const how = done.has(i) ? 'ran' : launched.has(i) && !unstarted.has(i) ? 'began' : i === resumedAt ? 'maybe' : undefined;
         return how === undefined ? [] : [[i, how]];
       }),
     );
