@@ -2,7 +2,7 @@
 // never overwritten: the apply ends and says so, and `apply --rollback` finishes from this user's record, keeps the journal
 // and names it. What the transaction counts as its own is the journal it read, and each one it wrote.
 // Repos, kit texts and journal entries are test inputs.
-import { existsSync, lstatSync, promises, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, promises, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -11,7 +11,7 @@ import { ApplyError, adoptPending, applyPlan, assertMayPlan, finishStoppedRemove
 import { JOURNAL_PATH, journalText, loadJournal, saveJournal, type Journal } from '../../src/lifecycle/plan/journal.js';
 import { draftedState } from '../../src/lifecycle/plan/plan-file.js';
 import { MANIFEST_PATH, saveManifest } from '../../src/lifecycle/plan/manifest.js';
-import { backupPath } from '../../src/lifecycle/plan/paths.js';
+import { backupPath, stagingDir } from '../../src/lifecycle/plan/paths.js';
 import type { ApplyStep, Plan } from '../../src/lifecycle/plan/types.js';
 import { pendingRecordPath, shellWord } from '../../src/lifecycle/user-dir.js';
 import { limit } from '../helpers/limits.js';
@@ -251,6 +251,78 @@ describe('a journal changed while an apply runs', { timeout: SLOW }, () => {
     expect(again.calls).toEqual([]);
     expect(now()).toEqual({ version: 1, entries: [entry()], pending: null });
     expect(recordLeft()).toBeUndefined();
+  });
+
+  // Issues #232 and #234 together: what the apply leaves at a link's target is found by the record, whatever the journal says
+  it("checked out during a command, the agent folder a link: the apply's leftovers below it go or are named, and what the checkout brought stays", async () => {
+    const DIR = 'tools/claude';
+    mkdirSync(at(`${DIR}/skills/izzy-ds`), { recursive: true });
+    if (process.platform === 'win32') symlinkSync(at(DIR), at('.claude'), 'junction');
+    else symlinkSync(DIR, at('.claude'));
+    const SKILL = 'skills/izzy-ds/SKILL.md'; // there before the apply
+    const GONE = 'commands/izzy-ds/a.md'; // in two folders that nothing else is in
+    const BESIDE = 'agents/b.md'; // the checkout puts the team's file beside it
+    const REMADE = 'hooks/izzy-ds/c.md'; // the checkout makes its folder again
+    writeFileSync(at(`${DIR}/${SKILL}`), 'old\n');
+    const steps = [SKILL, GONE, BESIDE, REMADE].map((p): ApplyStep => ({ kind: 'create', path: `.claude/${p}`, contents: 'new\n', owner: 'kit' }));
+    await saveManifest(f.root, { version: 1, kit: '0.0.0', files: { [`.claude/${SKILL}`]: { digest: sha256('old\n'), source: null } }, blocks: {} });
+    const plan = await planned(f, draft('update', [...steps, install], { packageManager: 'npm' }));
+    const temp = `${DIR}/commands/izzy-ds/${tempNameFor(plan.digest, 'file', `.claude/${GONE}`)}`;
+    let theirs = '';
+    const { runner } = fakeRunner(() => {
+      for (const p of [SKILL, GONE, BESIDE, REMADE]) expect(text(`${DIR}/${p}`)).toBe('new\n');
+      theirs = checkOut();
+      writeFileSync(at(`${DIR}/${SKILL}`), 'theirs\n');
+      writeFileSync(at(`${DIR}/agents/team.md`), 'theirs\n');
+      renameSync(at(`${DIR}/hooks/izzy-ds`), at('tools/away')); // away, not deleted: its inode isn't given to the next one
+      mkdirSync(at(`${DIR}/hooks/izzy-ds`));
+      writeFileSync(at(temp), 'new\n'); // the apply's own temporary file, by its name, as a write that couldn't delete it leaves it
+      return 0;
+    });
+    /** Every entry at the link's target, with each file's text. */
+    const below = () =>
+      Object.fromEntries(
+        readdirSync(at(DIR), { recursive: true, encoding: 'utf8' })
+          .map((p) => p.split(path.sep).join('/'))
+          .map((p) => [p, lstatSync(at(`${DIR}/${p}`)).isDirectory() ? null : text(`${DIR}/${p}`)]),
+      );
+    const stay = { agents: null, 'agents/team.md': 'theirs\n', hooks: null, 'hooks/izzy-ds': null, skills: null, 'skills/izzy-ds': null, [SKILL]: 'theirs\n' };
+
+    const moved = `.claude/${REMADE}: its folder .claude/hooks/izzy-ds isn't the one the apply created (through the symlink .claude, which leads to ${realpathSync.native(at(DIR))})`;
+    // listed for what it holds; `agents` holds only the team's file, so it stays without a word (issue #232)
+    const folders = [".claude/hooks/izzy-ds: it isn't the folder the apply created", `.claude/hooks: the apply made it in ${DIR}/hooks, and it isn't empty; delete it once it is`].map((l) => `${l}; izzy-ds left it as it is`);
+
+    const err = await caught(applyPlan(f.root, applyOpts(f, plan, { runner })));
+    expect(err).toBeInstanceOf(ApplyError);
+    expect(message(err)).toBe(
+      `step 5 failed: ${JOURNAL_PATH} changed since izzy-ds last read or wrote it; the rollback is not finished: it restored .claude/${BESIDE}, .claude/${GONE} but couldn't restore ` +
+        [
+          moved,
+          `.claude/${SKILL}: it doesn't hold what this apply wrote, and ${JOURNAL_PATH} was replaced while the plan was applied (a checkout or a merge), so it may be a teammate's: izzy-ds left it as it is`,
+          ...folders,
+          `${JOURNAL_PATH}: it changed while izzy-ds was applying the plan, ${BY}; izzy-ds left it as it is`,
+        ].join('; ') +
+        `; run ${cliAt(f.root)} apply --rollback`,
+    );
+    expect([below(), text(JOURNAL_PATH)]).toEqual([stay, theirs]);
+    expect(recordLeft()).toMatchObject({ id: plan.digest, rollingBack: true });
+    await expect(assertMayPlan(f.root, f.env)).rejects.toMatchObject({ code: 'pending' });
+
+    expect(message(await caught(rollback()))).toBe(
+      FINISHED +
+        [
+          // Wrong, and main prints it too, whatever the journal holds: the first rollback deleted this file and its folders, so
+          // nothing is left to undo. The line goes with the fix of #246
+          `.claude/${GONE}: its folder ${DIR}/commands is gone (through the symlink .claude, which leads to ${realpathSync.native(at(DIR))}); izzy-ds left it as it is. To undo it in the folder the apply worked in, delete ${DIR}/${GONE}, if the apply created it`,
+          `${moved}; izzy-ds left it as it is. To undo it in the folder the apply worked in, delete ${DIR}/${REMADE}, if the apply created it`,
+          `.claude/${SKILL}: changed since the apply stopped; izzy-ds kept your version. The version from before the apply is ${backupPath(plan.digest, `.claude/${SKILL}`)}`,
+          ...folders,
+          KEPT,
+          `Delete ${stagingDir(plan.digest)} once you no longer need it.`,
+        ].join('. '),
+    );
+    expect([below(), text(JOURNAL_PATH), recordLeft()]).toEqual([stay, theirs, undefined]);
+    await assertMayPlan(f.root, f.env);
   });
 
   it('gone (a branch without one): none is made again, and it is named as gone', async () => {
