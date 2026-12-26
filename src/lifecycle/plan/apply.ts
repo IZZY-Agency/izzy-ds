@@ -1063,6 +1063,8 @@ async function recordHere(root: string, env: NodeJS.ProcessEnv): Promise<{ recor
 //   to null), from a staging folder's owner.json (row 1: never `mine`, whatever uid it names), with the refusal ownerOf's
 //   answer builds (`decision`, which adoptPending reads; `id`: its digest). `own` (issue #234): this run's own unfinished
 //   transaction, which a journal checked out since no longer names; --rollback finishes that one first;
+//   With no uid (Windows) no `pending` is classed as another's: `own` is asked for all the same, and `lost` is the refusal
+//   that --rollback gives for a `pending` this run's record doesn't hold;
 // - `mine`: this run's own, held by the journal (`journal`) or by its per-user record alone (`record`, round 13, row 3;
 //   `marked`: a rollback under way), or a remove it committed whose journal something else changed since (`removal`, issue #234:
 //   whatever entry that journal ends with);
@@ -1070,7 +1072,7 @@ async function recordHere(root: string, env: NodeJS.ProcessEnv): Promise<{ recor
 //   owner.json never blocks (the sweep names it, with --adopt).
 type Pending =
   | { other: PlanError; decision?: Exclude<Decision, { kind: 'me' }>; id?: string; owner?: Owner; subject?: 'journal' | 'staging'; own?: PendingRecord }
-  | { mine: string; held: 'journal' }
+  | { mine: string; held: 'journal'; lost?: PlanError }
   | { mine: string; held: 'record'; marked: boolean }
   | { mine: string; held: 'removal' };
 async function pendingHere(root: string, env: NodeJS.ProcessEnv, planning = false): Promise<Pending | null> {
@@ -1090,6 +1092,10 @@ async function pendingHere(root: string, env: NodeJS.ProcessEnv, planning = fals
       const decision = await ownerOf(root, owner, me, pending.id, holds, env, own.error);
       const mine = decision.kind === 'me' ? null : await unnamed(root, record, journal!);
       if (decision.kind !== 'me') return { other: await refusalOf(root, { journal: true }, pending.id, owner, decision, me, env), decision, id: pending.id, owner, subject: 'journal', ...(mine === null ? {} : { own: mine }) };
+    }
+    if (me === null && (record === null || !isOwnPending(pending, record))) {
+      const mine = await unnamed(root, record, journal!);
+      return mine === null ? { mine: pending.id, held: 'journal', lost: recordLost(pending) } : { other: recordLost(pending), id: pending.id, subject: 'journal', own: mine };
     }
     return { mine: pending.id, held: 'journal' };
   }
@@ -3584,6 +3590,7 @@ async function rollbackRun(root: string, env: NodeJS.ProcessEnv, finishing: 'rol
   const stillPending = async (inJournal: boolean) => {
     const left = await pendingHere(root, env).catch(() => null);
     if (left !== null && 'other' in left && left.own === undefined && (!inJournal || left.subject === 'journal')) noteOnce(left.other.message);
+    if (left !== null && 'mine' in left && left.held === 'journal' && left.lost !== undefined) noteOnce(left.lost.message); // no uid
   };
   const restored = await withApplyLock(await realpath(root), env, () => rollbackLocked(root, env), undefined, reservedClaim(root, env, finishing)).catch(async (e: unknown) => {
     // issue #234: one that finished and named what it kept too, when the journal it kept names someone else's as pending

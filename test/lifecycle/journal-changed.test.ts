@@ -354,6 +354,18 @@ async function looks(act: () => void, run: () => Promise<unknown>, name = 'journ
   return (await count(run, name === 'journal.json' ? last : last - 1)).result;
 }
 
+/** This run as Windows has it: a process with no uid, so nothing says whose a pending apply is but this user's own record. */
+function noUid(): void {
+  const real = Object.getOwnPropertyDescriptor(process, 'getuid');
+  const before = undo;
+  Object.defineProperty(process, 'getuid', { value: undefined, configurable: true, writable: true });
+  undo = () => {
+    if (real === undefined) delete (process as { getuid?: unknown }).getuid;
+    else Object.defineProperty(process, 'getuid', real);
+    before();
+  };
+}
+
 /** An apply killed right before its commit writes the journal: the files and the manifest are the apply's. */
 async function killed(plan: Plan): Promise<void> {
   expect((await stopAt(scope(), { n: 2, after: false }, () => applyPlan(f.root, applyOpts(f, plan)), writesJournal(plan))).stopped).toBe(true);
@@ -408,7 +420,8 @@ describe('a journal changed while an apply is stopped', { timeout: SLOW }, () =>
     nothingLeft();
   });
 
-  it("it names someone else's apply as pending: this user's own is finished, that journal kept byte for byte, and what is still pending is said", async () => {
+  it.each(['', ' (no uid, as on Windows)'])("it names someone else's apply as pending%s: this user's own is finished, that journal kept byte for byte, and what is still pending is said", async (uid) => {
+    if (uid !== '') noUid();
     const plan = await make(create);
     await killed(plan);
     const foreign = { ...now().pending!, id: OWN, backups: {}, stateDir: '/nowhere/izzy-ds' };
@@ -721,7 +734,8 @@ describe('whose transaction, and what was done of it, with a changed journal', {
   });
 
   // finding 12
-  it("--adopt with this user's own stopped apply and someone's adoptable one in the journal: the own one is finished, the other needs a second command", async () => {
+  it.each(['', ' (no uid, as on Windows)'])("--adopt with this user's own stopped apply and someone's adoptable one in the journal%s: the own one is finished, the other needs a second command", async (uid) => {
+    if (uid !== '') noUid();
     const plan = await make(create);
     await killed(plan);
     const theirs = checkOut({ pending: { ...now().pending!, id: OWN, backups: {} } });
