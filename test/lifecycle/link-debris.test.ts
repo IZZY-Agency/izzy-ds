@@ -269,6 +269,7 @@ describe('a leftover that is named', () => {
     for (const rel of ['skills', 'skills/izzy-ds']) {
       expect(messageOf(said)).toContain(`.claude/${rel}: the apply made it in ${A}/${rel}, and a link is on that path now; delete it by hand if it is still there and empty; izzy-ds left it as it is`);
     }
+    expect(messageOf(said)).not.toContain('temporary file'); // nothing is looked at there, so none is said to be there
     expect(tree('tools/copy-c')).toEqual(before);
   });
 
