@@ -16,6 +16,7 @@ import path from 'node:path';
 import { z } from 'zod';
 import { readBytesCapped, readTextCapped, resolveInside, sha256 } from '../../core/safe-fs.js';
 import { readJsonSource } from '../../lifecycle/json.js';
+import { MAX_ELEMENT_NAME } from './element-names.js';
 import { reportedToAbsolute, resolveToolPath } from './paths.js';
 
 /** A run id: what -Pizzyds.run carries and the run folder's name. */
@@ -235,6 +236,12 @@ const KOTLIN_INT = 2 ** 31 - 1; // the kit's numbers
 export /** A digest as izzy-ds writes them (`sha256`). */
 const digestSchema = z.string().regex(/^sha256:[0-9a-f]{64}$/);
 
+/**
+ * The label [element] as the kit writes it in a name (ElementNames.kt): cut to one character more than an exception can use,
+ * where a pair of surrogates that the cut divides is a "?" in the file's UTF-8.
+ */
+const asName = (element: string): string => element.slice(0, MAX_ELEMENT_NAME + 1).replace(/[\uD800-\uDBFF]$/, '?');
+
 /** What of [a]'s fields about its element does not go with its kind; null when they all do. */
 function atfShape(a: Pick<AtfResult, 'check' | 'element' | 'elementKind' | 'elementName' | 'elementPlace' | 'elementUnplaced' | 'elementId' | 'elementWindow'>): { key: string; message: string } | null {
   const { elementKind: kind, elementName: name, elementPlace: placed, elementUnplaced: why, elementId: id } = a;
@@ -254,6 +261,7 @@ function atfShape(a: Pick<AtfResult, 'check' | 'element' | 'elementKind' | 'elem
     return null;
   }
   if (name === null) return { key: 'elementName', message: 'a named element without its name' };
+  if (name.name !== asName(a.element)) return { key: 'elementName', message: 'another name than the one the element is printed by' };
   if ((placed === null) === (why === null)) return { key: 'elementPlace', message: 'a named element with neither a place nor a reason, or with both' };
   return null;
 }
@@ -273,6 +281,8 @@ function contradiction(results: readonly AtfResult[]): { index: number; key: str
   return null;
 }
 
+const elementNameSchema = z.strictObject({ name: z.string(), count: z.number().int().min(0).max(KOTLIN_INT) });
+
 const atfResultSchema = z.strictObject({
   check: z.string().regex(ATF_CHECK),
   type: z.enum(['ERROR', 'WARNING', 'INFO', 'NOT_RUN', 'RESOLVED', 'SUPPRESSED']),
@@ -282,7 +292,7 @@ const atfResultSchema = z.strictObject({
   elementAgainstScrollableEdge: z.boolean(),
   elementFullSize: z.strictObject({ width: z.number().int().min(0), height: z.number().int().min(0), cut: z.boolean() }).nullable(),
   message: z.string(),
-  elementName: z.strictObject({ name: z.string(), count: z.number().int().min(0).max(KOTLIN_INT) }).nullable(),
+  elementName: elementNameSchema.nullable(),
   elementPlace: z.number().int().min(1).max(KOTLIN_INT).nullable(),
   elementText: z.string().max(MAX_TEXT + 1).nullable().optional(),
   elementTextCount: z.number().int().min(1).max(KOTLIN_INT).nullable().optional(),
@@ -294,11 +304,8 @@ const atfResultSchema = z.strictObject({
 }).superRefine((a, ctx) => {
   const odd = atfShape(a);
   if (odd !== null) ctx.addIssue({ code: 'custom', message: odd.message, path: [odd.key] });
-}).refine((a) => {
-  // the count of a name covers every element the place is counted among, where the name is the printed one
-  const named = a.elementName;
-  return named === null || a.elementPlace === null || named.name !== a.element || a.elementPlace <= named.count;
-}, { message: 'a place larger than the count of elements with that name', path: ['elementPlace'] }) satisfies z.ZodType<AtfResult>;
+}).refine((a) => a.elementName === null || a.elementPlace === null || a.elementPlace <= a.elementName.count, { // it counts every element the place is among
+  message: 'a place larger than the count of elements with that name', path: ['elementPlace'] }) satisfies z.ZodType<AtfResult>;
 
 const verdictSchema = z.strictObject({
   type: z.enum(['added', 'changed', 'unchanged', 'recorded']),
@@ -414,9 +421,16 @@ function namedUnit(value: unknown): string | null {
 // them it says neither its window nor why it has no place, so an exception or a baseline entry could take it for another's.
 const SINCE_NAMES = ['elementKind', 'elementWindow', 'elementUnplaced', 'elementId'];
 
-/** Whether [a] is an accessibility result as only an older kit writes it: without those keys, or an element printed by its class beside a name of its own (#235). */
-const isOlder = (a: Record<string, unknown>): boolean =>
-  !SINCE_NAMES.some((k) => k in a) || (a['elementKind'] === 'class' && typeof a['elementName'] === 'object' && a['elementName'] !== null);
+/**
+ * Whether [a] is an accessibility result as only an older kit writes it: without those keys, or, as the kit before #235 wrote a
+ * tagged element of a preview, a whole result printed by its class but for a name of its own beside it. Any other that this kit
+ * can't write says nothing of the kit: it is malformed.
+ */
+function isOlder(a: Record<string, unknown>): boolean {
+  if (!SINCE_NAMES.some((k) => k in a)) return true;
+  const own = elementNameSchema.safeParse(a['elementName']).data?.name ?? '';
+  return a['elementKind'] === 'class' && own !== '' && own.length <= MAX_ELEMENT_NAME + 1 && atfResultSchema.safeParse({ ...a, elementName: null }).success;
+}
 
 /**
  * Whether `value`, the file `rel` of the run, is a result of this run that an older kit wrote: where the kit writes the unit it

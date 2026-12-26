@@ -1958,7 +1958,7 @@ describe('a rendered finding a spec excepts (#173)', () => {
   const UNIT = id('Button', 'default', PR_KEY, 'a11y');
   const SHOT = id('Button', 'default', PR_KEY, 'screenshot');
   // test input: one too small target, as ATF reports it
-  const SMALL: AtfResult = { check: 'TouchTargetSizeCheck', type: 'ERROR', id: 3, element: 'ds.button', elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: false, elementFullSize: null, ...NAMELESS_ELEMENT, message: 'test input: 30dp x 30dp', elementName: { name: 'open-link', count: 1 }, elementKind: 'name', elementPlace: 1, elementWindow: 1, elementUnplaced: null };
+  const SMALL: AtfResult = { check: 'TouchTargetSizeCheck', type: 'ERROR', id: 3, element: 'open-link', elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: false, elementFullSize: null, ...NAMELESS_ELEMENT, message: 'test input: 30dp x 30dp', elementName: { name: 'open-link', count: 1 }, elementKind: 'name', elementPlace: 1, elementWindow: 1, elementUnplaced: null };
   const UNDONE: AtfResult = { ...SMALL, elementName: null, elementPlace: null, check: 'TextContrastCheck', type: 'NOT_RUN', id: 9, element: 'class:android.view.View#5', elementKind: 'class', message: 'test input: no capture' };
   const UNREAD: AtfResult = { ...UNDONE, check: 'WindowNotRead', id: 0, element: 'window 2', elementPlace: null, elementWindow: 2 };
   const units = fullUnits('pr');
@@ -1996,7 +1996,7 @@ describe('a rendered finding a spec excepts (#173)', () => {
     const { report, unit, before } = await check(scene());
     expect(before.get(UNIT)!.outcome).toBe('fail');
     expect(unit(UNIT)).toMatchObject({ outcome: 'pass', findings: [] });
-    expect(report.suppressions.map((f) => [f.rule, f.render?.element])).toEqual([['android/a11y.TouchTargetSizeCheck', 'ds.button']]);
+    expect(report.suppressions.map((f) => [f.rule, f.render?.element])).toEqual([['android/a11y.TouchTargetSizeCheck', 'open-link']]);
     expect(report.exceptions).toEqual([expect.objectContaining({ status: 'matched' })]);
   });
 
@@ -2145,13 +2145,13 @@ describe('a rendered finding a spec excepts (#173)', () => {
     { why: 'tree-unread', unplaced: /^its place is not known; this unit's own line says why, for window 2$/, advice: /^no element of window 2 could be told from another: its accessibility tree could not be read a second time\. Run the check again; / },
     { why: 'windows-changed', unplaced: /^its place is not known; this unit's own line says why$/, advice: /^no element of this unit could be told from another: a window opened or closed while the screen was judged\. Run the check again; / },
   ];
-  // two elements named row in window 2, neither placed; the raw name is one element's alone (a test tag), so that nothing but the place refuses it
+  // two elements named row in window 2, neither placed; the count says one, so that nothing but the place refuses it
   const lostRow = (elementUnplaced: AtfResult['elementUnplaced'], elementId = 7): AtfResult =>
-    ({ ...ROW(1), elementName: { name: 'my-tag', count: 1 }, elementWindow: 2, elementPlace: null, elementUnplaced, elementId });
+    ({ ...ROW(1), elementName: { name: 'row', count: 1 }, elementWindow: 2, elementPlace: null, elementUnplaced, elementId });
 
   it.each(REASONS)('an element nobody can place keeps a finding of its own, held by no baseline entry and no exception that names it: $why', async ({ why, unplaced, advice }) => {
     const two = [lostRow(why), { ...lostRow(why, 9), message: 'test input: the other' }];
-    const { before, report, unit, text } = await check(scene({ a11y: two }), entry(RULE, '[row, my-tag]'));
+    const { before, report, unit, text } = await check(scene({ a11y: two }), entry(RULE, '[row]'));
     const found = before.get(UNIT)!.findings;
     expect(found.map((f) => f.render)).toEqual([7, 9].map((n) => expect.objectContaining({ element: `window 2: row (place not known, element ${n})`, unplaced: expect.stringMatching(unplaced), exceptable: { refused: 'its place is not known' } })));
     expect(unit(UNIT)).toMatchObject({ outcome: 'fail', findings: [{}, {}] });
