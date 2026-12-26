@@ -6,7 +6,7 @@ import { ADDITIONAL_OUTPUT } from '../../src/adapters/android/emulator.js';
 import type { ProcessResult, Runner } from '../../src/adapters/android/exec.js';
 import { ReadBudget, resultFile } from '../../src/adapters/android/render-results.js';
 import { copyPlaces } from './copy-places.js';
-import { copiesLostFilesAgain } from './lost-copies.js';
+import { CHOOSE_MS, COLLECT_MS, copiesLostFilesAgain, LOST_COPIES_MS } from './lost-copies.js';
 import { tempDir } from './temp.js';
 
 const REAL = path.resolve(import.meta.dirname, '../fixtures/android/rendered/emulator-run'); // real files: see its README
@@ -50,4 +50,10 @@ describe('copiesLostFilesAgain: the steps of the contract test on a device (#258
   ])("passes where Gradle's copy lost %s by itself", async (_what, lose) => {
     expect(await contract(lose)).toMatch(/lost 3 of 10 results/);
   });
+});
+
+// review 1 of #259, finding 11: 60 s stood for two copies, each of which may take three minutes
+it('the limits of the contract test leave each copy the time it may take', () => {
+  expect(COLLECT_MS).toBeGreaterThanOrEqual(COPY_AGAIN.totalMs + 2 * CHOOSE_MS);
+  expect(LOST_COPIES_MS).toBeGreaterThan(2 * COLLECT_MS);
 });

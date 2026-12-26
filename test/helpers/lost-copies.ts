@@ -3,8 +3,15 @@
 import { globSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { expect } from 'vitest';
-import type { EmulatorRun } from '../../src/adapters/android/copy-again.js';
+import { COPY_AGAIN, type EmulatorRun } from '../../src/adapters/android/copy-again.js';
 import type { EmulatorRead } from '../../src/adapters/android/emulator.js';
+
+/** One adb call of chooseEmulator, which makes two: asked for by the contract test, less than the stage gives it. */
+export const CHOOSE_MS = 15_000;
+/** The most one collecting of the run's files takes: the device is chosen, and what is lost copied again. */
+export const COLLECT_MS = 2 * CHOOSE_MS + COPY_AGAIN.totalMs;
+/** The most copiesLostFilesAgain takes: it collects twice, and compares some hundred files each time. */
+export const LOST_COPIES_MS = 2 * COLLECT_MS + 30_000;
 
 export interface LostCopies {
   root: string;

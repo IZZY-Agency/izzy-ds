@@ -15,7 +15,7 @@ import { moduleRecordSchema, ReadBudget, type RenderUnitResult } from '../../../
 import { copyPlaces } from '../../helpers/copy-places.js';
 import { keepOutput } from '../../helpers/device-log.js';
 import { connectedFailure, deviceClasses } from '../../helpers/device-report.js';
-import { copiesLostFilesAgain } from '../../helpers/lost-copies.js';
+import { CHOOSE_MS, COLLECT_MS, copiesLostFilesAgain, LOST_COPIES_MS } from '../../helpers/lost-copies.js';
 import { keepRemoteSettingsOut } from '../../helpers/remote-settings.js';
 import { runWithin } from '../../helpers/run-within.js';
 import { stopOnDevice } from '../../helpers/stop-on-device.js';
@@ -23,6 +23,7 @@ import { tempDir } from '../../helpers/temp.js';
 
 const REPO = path.join(import.meta.dirname, '../../..');
 const EXAMPLE = path.join(REPO, 'examples/izzy');
+const GRADLE_MS = 14 * 60_000;
 const APP = 'agency.izzy.ds.example'; // the instrumentation runs in the app's process
 const MATRIX = JSON.parse(readFileSync(path.join(EXAMPLE, 'tokens-dist/android/izzy-ds-render-matrix.json'), 'utf8')) as {
   configs: { key: string; tiers: string[]; config: { locale: string } }[];
@@ -46,7 +47,7 @@ describe.runIf(process.env['IZZY_DS_ANDROID_EMULATOR'] === '1')('the kit emulato
   let copyPlace: () => string; // where a second copy from the device goes (issue #258): a new folder for each read
   /** The run's files as the rendered stage reads them, with what Gradle's copy lacks copied again from the device. */
   const collect = async (): Promise<EmulatorRun> => {
-    const device = await chooseEmulator(runProcess, process.env, REPO);
+    const device = await chooseEmulator(runProcess, process.env, REPO, CHOOSE_MS);
     if (device.kind !== 'device') throw new Error(device.detail);
     return readEmulatorRun({ run: runProcess, env: process.env, cwd: REPO, serial: device.serial }, { root: EXAMPLE, buildDir: 'android/app/build', variant: 'debug', runId: run, into: copyPlace() }, new ReadBudget());
   };
@@ -73,13 +74,13 @@ describe.runIf(process.env['IZZY_DS_ANDROID_EMULATOR'] === '1')('the kit emulato
       '-p', path.join(EXAMPLE, 'android'), '--no-daemon', '--console=plain', '--init-script', path.join(import.meta.dirname, 'device-tests.init.gradle'), ':app:connectedDebugAndroidTest',
       `${p}package=agency.izzy.ds.kit`, `${p}notClass=agency.izzy.ds.kit.IzzyDsEmulatorCapabilityTest`, `${p}izzyds.tier=nightly`, `${p}izzyds.components=Button:Card:ServicesList`, `${p}izzyds.run=${run}`,
       `-Pizzyds.run=${run}`, `-Pizzyds.out=${out}`, '-Pizzyds.record=:app:izzyDsRunRecordDebugAndroidTest', // as izzy-ds itself asks: the run's record
-    ], { cwd: REPO, timeoutMs: 14 * 60_000, afterTimeout: () => stopOnDevice([APP, `${APP}.test`]), onFailure: async (r) => connectedFailure(reports, `${r.stdout}\n${r.stderr}`, await deviceLog()) });
+    ], { cwd: REPO, timeoutMs: GRADLE_MS, afterTimeout: () => stopOnDevice([APP, `${APP}.test`]), onFailure: async (r) => connectedFailure(reports, `${r.stdout}\n${r.stderr}`, await deviceLog()) });
     copyPlace = copyPlaces(EXAMPLE, 'android/app/build'); // the build made that folder
     const got = await collect();
     for (const said of [got.noPlan, got.summary, got.note]) if (said !== null) process.stdout.write(`izzy-ds emulator copy: ${said}\n`); // Gradle's own copy lost files
     read = got.read;
     results = [...read.results.values()];
-  }, 15 * 60_000);
+  }, GRADLE_MS + 60_000 + COLLECT_MS); // a minute for what the setup does beside them
 
   // issue #178: the androidTest's own classpath, where Compose's test library asks for ATF beside the kit
   it('wrote which ATF the device tests ran with, and who asked for it', () => {
@@ -124,7 +125,7 @@ describe.runIf(process.env['IZZY_DS_ANDROID_EMULATOR'] === '1')('the kit emulato
   it('copies the files that Gradle\'s copy lacks from the device again, byte for byte', async () => {
     const connected = `android/app/build/${ADDITIONAL_OUTPUT}/debugAndroidTest/connected`;
     process.stdout.write(`izzy-ds copied again: ${await copiesLostFilesAgain({ root: EXAMPLE, connected, run, read, collect })}\n`);
-  }, 60_000);
+  }, LOST_COPIES_MS);
 
   it('every NOT_RUN does not apply, is what Compose text never gives ATF or is of an element the edge cuts, and nothing is found but the inactive labels\' contrast', () => {
     const at = (x: RenderUnitResult, a: { check: string; id: number }) => `${x.component}/${x.state}@${x.matrixKey}: ${a.check} ${a.id}`;
