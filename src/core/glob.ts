@@ -176,14 +176,30 @@ const under = (rel: string, dir: string) => dir === '' || rel === dir || rel.sta
 const prunedBy = (exclude: readonly string[]) =>
   exclude.filter((g) => g.endsWith('/**') && g.slice(0, -3).split('/').every(isLiteral) && isRepoPath(g.slice(0, -3))).map((g) => g.slice(0, -3));
 
+// A segment that matches no name with a leading dot: `**`, or one that starts with a plain character or a wildcard and
+// holds no group (`*(.)a`).
+const neverDotted = (seg: string) => seg === '**' || (/^[\w*?-]/.test(seg) && !seg.includes('('));
+
+// True when an exclude `**/<name>/**` takes out every file `glob` could find below `dir`. matchesGlob reads such an exclude
+// as every path below a folder of that name but one with a dot name after it, or before it: so `dir` has no such name on its
+// way (it takes out a plain file right in `dir`), and the segments of `glob` still to match from there match none.
+function takenOut(dir: string, glob: string, exclude: readonly string[]): boolean {
+  const names = (x: string) => x.startsWith('**/') && x.endsWith('/**') && !x.slice(3, -3).includes('/') && isLiteral(x.slice(3, -3));
+  if (dir === '' || !exclude.some((x) => names(x) && path.posix.matchesGlob(`${dir}/x`, x))) return false;
+  const g = glob.split('/');
+  const at = segmentsBelow(dir, g);
+  return at !== null && g.slice(Math.min(...at)).every(neverDotted);
+}
+
 /**
  * True when a walk of `globs` less `exclude` could find a file below the folder `dir` ('' for the root), so that not
- * reading it is a gap. An exclude rules a folder out only where the walk prunes it (`<literal>/**`); any other, such as
- * one with a wildcard before its last `**`, takes files out one by one and may keep one there (a dotfile).
+ * reading it is a gap. An exclude rules a folder out where the walk prunes it (`<literal>/**`), or where it names a folder at
+ * any depth and the glob could find no dotfile there (takenOut); any other, such as one with a wildcard before its last `**`,
+ * takes files out one by one and may keep one there (a dotfile).
  * A glob an exclude repeats word for word finds nothing; one glob inside another is not told, and counts.
  */
 export function couldReach(dir: string, globs: readonly string[], exclude: readonly string[] = []): boolean {
-  return globs.some((g) => !exclude.includes(g) && reachesBelow(dir, g)) && !prunedBy(exclude).some((d) => under(dir, d));
+  return globs.some((g) => !exclude.includes(g) && reachesBelow(dir, g) && !takenOut(dir, g, exclude)) && !prunedBy(exclude).some((d) => under(dir, d));
 }
 
 /** True when a walk of `globs` less `exclude`, with the caller's filter `keep`, would answer `file` if it is there. */

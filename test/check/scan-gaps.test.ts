@@ -15,13 +15,13 @@ const write = (root: string, rel: string, text: string) => {
 const asUser = process.platform !== 'win32' && process.getuid?.() !== 0; // chmod 000 keeps a non-root user out
 
 it.skipIf(!asUser).each([
-  ['web', (root: string) => webScan(root), 'css', '.a { color: #ff0000 }\n', 'node_modules'],
-  ['Android', scanAndroid, 'kt', 'val a = Color(0xFFFF0000)\n', 'build'],
+  ['web', (root: string) => webScan(root), 'css', '.a { color: #ff0000 }\n', ['node_modules/x']],
+  ['Android', scanAndroid, 'kt', 'val a = Color(0xFFFF0000)\n', ['build/x', 'app/build/generated']],
 ] as const)('the %s scan names a folder it could not list and a file whose name it cannot use, and reads the rest', async (_, scan, ext, text, generated) => {
   const root = realpathSync(tempDir('izzy-scan-gaps-'));
-  for (const rel of ['src/a', 'src/locked/b', 'src/o\\dd', `${generated}/x/c`]) write(root, `${rel}.${ext}`, text);
+  for (const rel of ['src/a', 'src/locked/b', 'src/o\\dd', ...generated.map((d) => `${d}/c`)]) write(root, `${rel}.${ext}`, text);
   write(root, 'src/o\\dd.txt', 'a note no scan reads\n');
-  const dirs = ['src/locked', `${generated}/x`];
+  const dirs = ['src/locked', ...generated];
   for (const d of dirs) chmodSync(path.join(root, d), 0o000);
   try {
     const { values, unsupported } = await scan(root);

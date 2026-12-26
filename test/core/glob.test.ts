@@ -470,6 +470,29 @@ describe('reachesBelow and couldReach', () => {
     expect(couldReach('src/gen/deep', ['lib/**'])).toBe(false);
     expect(couldReach('src/gen/deep', ['src/**'], ['src/gen/**'])).toBe(false);
     expect(couldReach('src/gen', ['src/**'], ['src/gen/**'])).toBe(false);
-    expect(couldReach('src/gen', ['src/**'], ['src/gen/*.ts', '**/*.ts', 'src/gen/deep/**', 'src/gen', '**/gen/**', 'src/*/**'])).toBe(true);
+    expect(couldReach('src/gen', ['src/**'], ['src/gen/*.ts', '**/*.ts', 'src/gen/deep/**', 'src/gen', '**/ge*/**', 'src/*/**'])).toBe(true);
+  });
+
+  // `**/<name>/**` takes out what is below a folder of that name but a path with a dot name, as matchesGlob reads it
+  it.each<[string, string, boolean]>([
+    ['app/build', '**/*.kt', false], ['app/build/generated/x', '**/*.kt', false], ['build', '**/res/values*/*.{xml,kt}', false],
+    ['app/build', 'app/build/?.kt', false],
+    ['app', '**/*.kt', true], ['app/rebuild', '**/*.kt', true], ['app/build.d', '**/*.kt', true],
+    ['app/build', 'app/build/.cache/*.kt', true], ['app/build', '**/.*', true], ['app/build', 'app/build/[.a]*.kt', true],
+    ['app/build', 'app/build/{.a,b}.kt', true], ['app/build', 'app/build/*(.)a.kt', true], ['app/build', 'app/build/{a,b/c}.kt', true],
+    ['app/build/.cache', 'app/build/.cache/*.kt', true], ['.idea/build', '.idea/**/*.kt', true],
+  ])('couldReach: a folder at %j, the glob %j and the exclude **/build/**', (dir, glob, reached) => {
+    expect(couldReach(dir, [glob], ['**/build/**'])).toBe(reached);
+    expect(couldReach(dir, ['nowhere/*.kt', glob], ['**/build/**'])).toBe(reached);
+  });
+
+  it('walkRepo: a folder **/<name>/** excludes is no gap, and a dotfile a glob names in one still is an answer', async () => {
+    files(['app/a.kt', 'app/build/.b.kt', 'app/build/c.kt', 'app/build/gen/d.kt']);
+    if (asUser) fs.chmodSync(path.join(root, 'app/build/gen'), 0o000);
+    try {
+      expect(await walkRepo(root, ['**/*.kt', 'app/build/.*'], ['**/build/**'])).toEqual({ files: ['app/a.kt', 'app/build/.b.kt'], links: [], gaps: [] });
+    } finally {
+      fs.chmodSync(path.join(root, 'app/build/gen'), 0o755);
+    }
   });
 });
