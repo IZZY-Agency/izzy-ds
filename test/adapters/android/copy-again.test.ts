@@ -30,7 +30,7 @@ const PLAN_OF_RESULTS = (() => {
 
 /**
  * A project whose build holds `host` of the real run's files as Gradle's copy, and an adb whose device is a folder with
- * `device` of them. `pulls` gives what each pull does before it works: a result it ends with, having copied nothing.
+ * `device` of them. `pulls` gives the results that the first pulls end with, having copied one odd file.
  */
 function scene(how: { host: string[] | null; device: string[] | null; pulls?: ProcessResult[]; wait?: ProcessResult | (() => ProcessResult); list?: ProcessResult; plan?: 'of the results'; takes?: Record<string, number> }) {
   const root = tempDir('izzy-ds-copy-');
@@ -67,7 +67,12 @@ function scene(how: { host: string[] | null; device: string[] | null; pulls?: Pr
     if (args[2] === 'pull') {
       const next = pulls.shift();
       pulled += 1;
-      if (next !== undefined) return next;
+      if (next !== undefined) {
+        // what a pull that fails leaves (adb's source: the files before the one that failed): here a file no copy may hold
+        mkdirSync(path.join(args[4]!, RUN, 'results'), { recursive: true });
+        writeFileSync(path.join(args[4]!, RUN, 'results/left-by-a-failed-pull.json'), '{');
+        return next;
+      }
       const from = local(args[3]!);
       if (!existsSync(from)) return failed(`adb: error: failed to stat remote object '${args[3]}': No such file or directory`);
       cpSync(from, path.join(args[4]!, path.basename(from)), { recursive: true }); // into a folder that exists: as a child of it
@@ -143,7 +148,10 @@ describe('readEmulatorRun: a copy from the device that is not whole (#258)', () 
   it('tries again after a pull that failed', async () => {
     const s = scene({ host: but(...GAP), device: ALL, pulls: [failed(OFFLINE), failed(OFFLINE)] });
     const got = await s.read();
-    expect(s.asked().filter((a) => a === 'pull')).toHaveLength(3);
+    const into = s.calls.filter((c) => c.args[2] === 'pull').map((c) => c.args[4]);
+    expect(new Set(into).size).toBe(3); // a folder of its own for each, so that nothing an earlier one left is read (review 1 of #259, finding 12)
+    expect(got.read.problems).toEqual([]);
+    expect(readdirSync(path.join(s.root, got.read.folder!, 'results')).sort()).toEqual(NAMES);
     expect(got.read.results.size).toBe(NAMES.length);
     expect(got.summary).toBeNull();
   });
