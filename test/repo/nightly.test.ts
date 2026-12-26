@@ -56,9 +56,15 @@ describe('nightly.yml', () => {
     for (const [name, job] of Object.entries(tests)) if (name !== 'root-tests') expect(job.container).toBeUndefined();
   });
 
+  // a schedule's ref is the default branch; a run by hand on another one proves that branch's work, and its result is read there
+  it('opens or continues an issue for the default branch alone, never for a run by hand on another branch', () => {
+    expect(report.if).toBe("${{ !cancelled() && github.ref == 'refs/heads/main' }}");
+    for (const job of Object.values(tests)) expect(job.if).toBeUndefined();
+  });
+
   it('reports after every job, red ones included, on every file they run', () => {
     expect(report.needs).toEqual(Object.keys(tests));
-    expect(report.if).toBe('${{ !cancelled() }}');
+    expect(report.if).toMatch(/^\$\{\{ !cancelled\(\) && /);
     const step = report.steps.at(-1)!;
     expect(step.run).toBe('node scripts/nightly-issues.mjs nightly');
     expect(step.env!.FILES!.trim().split(/\s+/)).toEqual(Object.values(tests).flatMap((j) => j.strategy!.matrix.file));
