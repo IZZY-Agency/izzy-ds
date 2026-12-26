@@ -34,16 +34,27 @@ export async function readTreeAndFolders(root: string): Promise<Record<string, s
   return Object.fromEntries(Object.entries(out).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
 }
 
-/** readTreeAndFolders, plus every link as `<rel>@` (value: its target as written), so one removed or led elsewhere shows (issue #232). */
-export async function readTreeFoldersAndLinks(root: string): Promise<Record<string, string>> {
-  const out = await readTreeAndFolders(root);
+export interface TreeEntry {
+  kind: 'file' | 'folder' | 'link';
+  /** A file's text, a link's target as written; '' for a folder. */
+  value: string;
+}
+/**
+ * Every file, folder and link under root by its repo-relative POSIX path (issue #232), so a link removed or led elsewhere
+ * shows, and no name can hide another entry. Folders under `.izzy-ds/` are left out, as in readTreeAndFolders.
+ */
+export async function readTreeFoldersAndLinks(root: string): Promise<Record<string, TreeEntry>> {
+  const out: [string, TreeEntry][] = [];
   async function walk(dir: string): Promise<void> {
     for (const entry of await readdir(path.join(root, dir), { withFileTypes: true })) {
       const rel = dir === '' ? entry.name : `${dir}/${entry.name}`;
-      if (entry.isDirectory()) await walk(rel);
-      else if (entry.isSymbolicLink()) out[`${rel}@`] = await readlink(path.join(root, rel));
+      if (entry.isDirectory()) {
+        if (!rel.startsWith('.izzy-ds/')) out.push([rel, { kind: 'folder', value: '' }]);
+        await walk(rel);
+      } else if (entry.isSymbolicLink()) out.push([rel, { kind: 'link', value: await readlink(path.join(root, rel)) }]);
+      else if (entry.isFile()) out.push([rel, { kind: 'file', value: await readFile(path.join(root, rel), 'utf8') }]);
     }
   }
   await walk('');
-  return Object.fromEntries(Object.entries(out).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
+  return Object.fromEntries(out.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
 }

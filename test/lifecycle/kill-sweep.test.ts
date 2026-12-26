@@ -13,7 +13,7 @@ import type { ApplyStep, Plan } from '../../src/lifecycle/plan/types.js';
 import { pendingRecordPath, userStateDir } from '../../src/lifecycle/user-dir.js';
 import { writeRepoFile } from '../support/repo.js';
 import { TODAY, applyOpts, draft, dropFixture, fakeRunner, makeFixture, planned, releaseStops, selfReadsAsDead, stopAt, type Fixture } from './helpers/apply-fixture.js';
-import { readTreeFoldersAndLinks as readTree } from './helpers/tree.js';
+import { readTreeFoldersAndLinks as readTree, type TreeEntry } from './helpers/tree.js';
 import { cliAt } from './helpers/printed.js';
 
 // The kill sweep (Task 3, review rounds 1 and 2). An apply is killed at every disk-changing call it makes, before the
@@ -51,7 +51,7 @@ const STEPS: ApplyStep[] = [
 interface Scenario {
   f: Fixture;
   plan: Plan;
-  original: Record<string, string>;
+  original: Record<string, TreeEntry>;
 }
 // What a test owns: its fixtures, dropped in afterEach whatever happened, and whether it was stopped.
 interface Own {
@@ -89,7 +89,7 @@ async function scenario(mine: Own, before: (root: string) => void = () => {}): P
   return { f, plan, original: await readTree(f.root) };
 }
 const scopeOf = (f: Fixture) => [f.root, realpathSync.native(f.root), f.home, realpathSync.native(f.home)];
-const noPlanFiles = (tree: Record<string, string>) =>
+const noPlanFiles = (tree: Record<string, TreeEntry>) =>
   Object.fromEntries(Object.entries(tree).filter(([p]) => p !== '.izzy-ds/plan.json' && p !== '.izzy-ds/plan.diff'));
 const recordOfRepo = (s: Scenario): unknown => {
   const file = pendingRecordPath(s.f.env);
@@ -119,7 +119,7 @@ async function debris(s: Scenario, kept: string | null = null): Promise<string[]
   return found;
 }
 
-async function applied(mine: Own): Promise<Record<string, string>> {
+async function applied(mine: Own): Promise<Record<string, TreeEntry>> {
   const s = await scenario(mine);
   try {
     await applyPlan(s.f.root, applyOpts(s.f, s.plan));
@@ -185,17 +185,15 @@ async function followUnfinished(s: Scenario, r: Error): Promise<boolean> {
 // A tree with owner.json's per-user folder (each fixture's own) as <state>, and that folder's identity (round 15, row 3:
 // its device and inode, and round 16, row 4, its birth time, each fixture's own) as <id>; staging's copy of the steps
 // (round 16) with its start time as <time>.
-const sameState = (s: Scenario, tree: Record<string, string>) =>
-  Object.fromEntries(
-    Object.entries(tree).map(([p, v]) => [
-      p,
-      p.endsWith('/.izzy-ds/owner.json')
-        ? v.split(realpathSync.native(path.dirname(userStateDir(s.f.env)))).join('<state>').replace(/"stateId": "\d+:\d+(:\d+)?"/, '"stateId": "<id>"')
-        : p.endsWith('/.izzy-ds/transaction.json') // round 16: staging's copy of the steps, with the time its run began
-          ? v.replace(/"startedAt": "[^"]*"/, '"startedAt": "<time>"')
-          : v,
-    ]),
-  );
+const sameState = (s: Scenario, tree: Record<string, TreeEntry>): Record<string, TreeEntry> => {
+  const same = (p: string, v: string) =>
+    p.endsWith('/.izzy-ds/owner.json')
+      ? v.split(realpathSync.native(path.dirname(userStateDir(s.f.env)))).join('<state>').replace(/"stateId": "\d+:\d+(:\d+)?"/, '"stateId": "<id>"')
+      : p.endsWith('/.izzy-ds/transaction.json') // round 16: staging's copy of the steps, with the time its run began
+        ? v.replace(/"startedAt": "[^"]*"/, '"startedAt": "<time>"')
+        : v;
+  return Object.fromEntries(Object.entries(tree).map(([p, e]) => [p, { ...e, value: same(p, e.value) }]));
+};
 
 // The expected points at STRIDE 1 (the self-check asserts the exact count): they only size each test's limit.
 const POINTS = { clean: 533, failing: 600, rollback: 140, kept: 260, adopt: 200, runStep: 300, remove: 1249 };
@@ -252,14 +250,14 @@ describe.skipIf(process.platform === 'win32')('the kill sweep', () => {
           mkdirSync(path.join(root, 'tools/claude'), { recursive: true });
           symlinkSync('tools/claude', path.join(root, '.claude'));
         });
-        expect([s.original['tools/claude/'], s.original['.claude@']]).toEqual(['<folder>', 'tools/claude']);
+        expect([s.original['tools/claude'], s.original['.claude']]).toEqual([{ kind: 'folder', value: '' }, { kind: 'link', value: 'tools/claude' }]);
         return s;
       };
       const first = await linked();
       await applyPlan(first.f.root, applyOpts(first.f, first.plan));
       const reference = await readTree(first.f.root);
       await drop(mine, first.f);
-      expect(reference['tools/claude/skills/izzy-ds/SKILL.md']).toBe('skill\n');
+      expect(reference['tools/claude/skills/izzy-ds/SKILL.md']?.value).toBe('skill\n');
       const r = await sweep(
         mine,
         `the apply through a link, then ${recover}`,
@@ -466,7 +464,7 @@ describe.skipIf(process.platform === 'win32')('the kill sweep', () => {
           said.push(messageOf(first));
           if (first instanceof Error && first.message.endsWith(`run ${cliAt(s.f.root)} apply --rollback --adopt`)) said.push(messageOf(await adoptPending(s.f.root, s.f.env).catch((e: unknown) => e)));
           const tree = await readTree(s.f.root);
-          const docs = (t: Record<string, string>) => Object.fromEntries(Object.entries(t).filter(([p]) => p.startsWith('docs/')));
+          const docs = (t: Record<string, TreeEntry>) => Object.fromEntries(Object.entries(t).filter(([p]) => p.startsWith('docs/')));
           if (applied) {
             classes.applied += 1;
             if (JSON.stringify(docs(tree)) !== JSON.stringify(docs(reference))) failures.push(`${point}: applied, but the files aren't the applied ones`);
@@ -480,7 +478,7 @@ describe.skipIf(process.platform === 'win32')('the kill sweep', () => {
           }
           if (changed && !recorded) {
             classes.unrecorded += 1;
-            if (tree['docs/x.md'] !== REFORMATTED || !said.some((m) => m.includes('docs/x.md: changed since the apply stopped; izzy-ds kept your version. The version from before the apply is '))) {
+            if (tree['docs/x.md']?.value !== REFORMATTED || !said.some((m) => m.includes('docs/x.md: changed since the apply stopped; izzy-ds kept your version. The version from before the apply is '))) {
               failures.push(`${point}: the unrecorded run-step change isn't kept and listed with its copy (${said.join(' | ')})`);
             }
             return failures;
@@ -611,7 +609,7 @@ const removeCommitted = (s: Scenario): boolean => {
   return (journal.pending ?? null) === null && journal.entries.at(-1)?.id === s.plan.digest;
 };
 // What follows a remove stopped at `point`, then --rollback or applied again: the failures.
-async function recoverRemove(s: Scenario, point: string, recover: 'rollback' | 'apply', reference: Record<string, string>): Promise<string[]> {
+async function recoverRemove(s: Scenario, point: string, recover: 'rollback' | 'apply', reference: Record<string, TreeEntry>): Promise<string[]> {
   const failures: string[] = [];
   // review 1, R16: whether the stop came after the commit (the journal names the remove applied, or the clean-up
   // deleted it), read before recovery: before it, --rollback must give back the tree as before the remove (its
@@ -633,7 +631,7 @@ async function recoverRemove(s: Scenario, point: string, recover: 'rollback' | '
   return failures;
 }
 // The tree a clean remove leaves.
-async function removedTree(mine: Own): Promise<Record<string, string>> {
+async function removedTree(mine: Own): Promise<Record<string, TreeEntry>> {
   const ref = await removeScenario(mine);
   await applyPlan(ref.f.root, removeOpts(ref));
   const reference = await readTree(ref.f.root);

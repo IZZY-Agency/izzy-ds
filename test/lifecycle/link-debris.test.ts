@@ -14,6 +14,7 @@ import { pendingRecordPath } from '../../src/lifecycle/user-dir.js';
 import { writeRepoFile } from '../support/repo.js';
 import { TODAY, applyOpts, draft, dropFixture, fakeRunner, makeFixture, planned, releaseStops, selfReadsAsDead, stopAt, type Fixture } from './helpers/apply-fixture.js';
 import { rollsBackByTheRule } from './helpers/rollback-rule.js';
+import { readTreeFoldersAndLinks } from './helpers/tree.js';
 
 const SKILL = '.claude/skills/izzy-ds/SKILL.md';
 const A = 'tools/copy-a';
@@ -693,4 +694,14 @@ describe('the rule a rollback must keep (helpers/rollback-rule.ts)', () => {
     mkdirSync(at(temp(p)));
     expect(failed(await ruled(p, () => rmdirSync(at(temp(p)))))).toContain(path.basename(temp(p)));
   });
+});
+
+it.skipIf(process.platform === 'win32')("the kill sweep's tree keeps a link `.claude` and a file `.claude@` apart", async () => {
+  await writeRepoFile(f.root, '.claude@', TEAM);
+  const before = await readTreeFoldersAndLinks(f.root);
+  expect(before['.claude']).toEqual({ kind: 'link', value: A });
+  expect(before['.claude@']).toEqual({ kind: 'file', value: TEAM });
+  expect(before[A]).toEqual({ kind: 'folder', value: '' });
+  unlinkSync(at('.claude@'));
+  expect(await readTreeFoldersAndLinks(f.root)).not.toEqual(before);
 });
