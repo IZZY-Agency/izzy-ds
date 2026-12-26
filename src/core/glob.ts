@@ -183,8 +183,7 @@ export function couldReach(dir: string, globs: readonly string[], exclude: reado
  * could match below it (couldReach); so is a matching name that is no repo path.
  */
 export async function walkRepo(root: string, globs: readonly string[], exclude: readonly string[] = [], options: WalkOptions = {}): Promise<RepoWalk> {
-  const { files, links, gaps } = await walk(root, globs, exclude, options);
-  return { files, links, gaps };
+  return walk(root, globs, exclude, options);
 }
 
 /** `walkRepo` for a caller that needs every file: any gap is a WalkGapError that names them all. */
@@ -196,21 +195,20 @@ export async function walkRepoWhole(root: string, globs: readonly string[], excl
 
 /**
  * The walk as it was before issue #121, for the callers not moved to `walkRepo` yet (test/repo/walk-gaps.test.ts lists
- * them; the list only shrinks): the files alone, a start directory that can't be read throws, and any other gap is
+ * them; the list only shrinks): the files alone, a start directory that can't be read throws at once, and any other gap is
  * dropped without a word.
  */
 export async function expandRepoGlobs(
   root: string, globs: string[], exclude: string[] = [], options: { skipNames?: readonly string[]; links?: string[] } = {},
 ): Promise<string[]> {
-  const { files, links, startError } = await walk(root, globs, exclude, options);
-  if (startError !== undefined) throw startError;
+  const { files, links } = await walk(root, globs, exclude, options, true);
   options.links?.push(...links);
   return files;
 }
 
 async function walk(
-  root: string, globs: readonly string[], exclude: readonly string[], options: WalkOptions,
-): Promise<RepoWalk & { startError?: unknown }> {
+  root: string, globs: readonly string[], exclude: readonly string[], options: WalkOptions, startThrows = false,
+): Promise<RepoWalk> {
   const skipNames = new Set(options.skipNames ?? []);
   // `<literal>/**` excludes prune their directory; the others are matched per file
   const prunedDirs = prunedBy(exclude);
@@ -218,10 +216,9 @@ async function walk(
   const skipDir = (rel: string, name: string) => name === 'node_modules' || rel === '.git' || prunedDirs.includes(rel) || skipNames.has(name);
 
   // One listing per directory per call. A directory that is gone lists nothing; so does one that can't be read, which is
-  // kept in `unlisted` for the gaps. The first failure of a start directory, or of one on the way to it, is startError.
+  // kept in `unlisted` for the gaps. With `startThrows` a start directory, or one on the way to it, throws instead.
   const listed = new Map<string, Dirent[] | null>();
   const unlisted = new Map<string, string>();
-  let startError: unknown;
   const list = async (rel: string, isStart: boolean): Promise<Dirent[] | null> => {
     if (listed.has(rel)) return listed.get(rel)!;
     let entries: Dirent[] | null = null;
@@ -230,8 +227,8 @@ async function walk(
     } catch (err) {
       const code = codeOf(err);
       if (code === 'EACCES' || code === 'EPERM') {
+        if (isStart && startThrows) throw err;
         unlisted.set(rel, code);
-        if (isStart) startError ??= err;
       } else if (code !== 'ENOENT' && code !== 'ENOTDIR') throw err;
     }
     listed.set(rel, entries);
@@ -317,7 +314,7 @@ async function walk(
     } else gaps.set(rel, { path: rel === '' ? '.' : rel, kind: 'folder', why: 'unreadable', code });
   }
   const byPath = (a: RepoGap, b: RepoGap) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
-  return { files: matched(found), links: matched(linkEntries), gaps: [...gaps.values()].sort(byPath), startError };
+  return { files: matched(found), links: matched(linkEntries), gaps: [...gaps.values()].sort(byPath) };
 }
 
 /**
