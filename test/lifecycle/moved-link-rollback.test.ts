@@ -1,7 +1,7 @@
 // Issue #224, review 1: what a rollback, `--rollback --adopt` and the folders of a create do once a linked folder leads
 // elsewhere. In every sequence the folder the link leads to now (`tools/copy-b`) is somebody else's: it is byte for byte what
 // it was. Repos, files and dates are test inputs.
-import { copyFileSync, existsSync, lstatSync, mkdirSync, promises, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, lstatSync, mkdirSync, promises, readFileSync, readdirSync, realpathSync, renameSync, rmSync, rmdirSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -560,18 +560,21 @@ const tellsApart = (one: string, other: string) => {
   return !existsSync(at(`tools/probe-${other}`));
 };
 
-it("a sibling that differs from the first folder only by its Unicode form: another place, and its file stays", async (t) => {
+it.for([
+  ['after the write', (op: string, args: readonly string[]) => op === 'rename' && inFolder(args.at(-1)!, 'new/a.md'), true],
+  ['before the apply made a folder', (op: string, args: readonly string[]) => op === 'mkdir' && path.basename(args[0]!).startsWith('.izzy-tmp-'), false],
+] as const)('a sibling that differs from the first folder only by its Unicode form, %s: another place, and its file stays', async ([, when, after], t) => {
   const [nfc, nfd] = ['caf\u00e9', 'cafe\u0301'];
   if (!tellsApart(nfc, nfd)) return t.skip('this file system takes both spellings for one name');
   mkdirSync(at(`tools/${nfc}`));
-  await writeRepoFile(f.root, `tools/${nfd}/${FILE}`, NEW);
-  linkTo(`tools/${nfc}`);
-  const p = await planned(f, draft('update', [CREATE]));
-  await stopped(p);
-  linkTo(`tools/${nfd}`);
-  const { kept } = await rolledBack(p, null, { of: { place: `tools/${nfc}/${FILE}` } });
-  expect(kept).toEqual([SKILL]);
-  expect(read(`tools/${nfd}/${FILE}`)).toBe(NEW);
+  await writeRepoFile(f.root, `tools/${nfd}/new/a.md`, NEW);
+  linkTo(`tools/${nfc}`, 'docs');
+  const p = await planned(f, draft('init', [{ kind: 'create', path: 'docs/new/a.md', contents: NEW, owner: 'project' }]));
+  expect((await stopAt(scope(), { n: 1, after }, () => applyPlan(f.root, applyOpts(f, p)), when)).stopped).toBe(true);
+  linkTo(`tools/${nfd}`, 'docs');
+  const { kept } = await rollsBackByTheRule(f, p, [{ path: 'docs/new/a.md', place: `tools/${nfc}/new/a.md`, begin: null }], () => rollbackPending(f.root, f.env));
+  expect(kept).toEqual(['docs/new/a.md']);
+  expect(read(`tools/${nfd}/new/a.md`)).toBe(NEW);
 });
 
 it('a first folder that differs from the link only by case: a linked place all the same', async (t) => {
@@ -600,5 +603,89 @@ describe('an apply stopped while it makes a folder below the link, the link wher
     await applyPlan(f.root, applyOpts(f, p));
     expect(Object.keys(tree('tools/copy-a'))).toEqual(['tools/copy-a/skills', 'tools/copy-a/skills/izzy-ds', A]);
     expect(read(A)).toBe(NEW);
+  });
+});
+
+describe('a folder below the link that the apply did not place, holding the very text the apply was to write', () => {
+  const making = (op: string, args: readonly string[]) => op === 'mkdir' && path.basename(args[0]!).startsWith('.izzy-tmp-');
+  const placing = (op: string, args: readonly string[]) => op === 'rename' && path.basename(args[0]!).startsWith('.izzy-tmp-') && inFolder(args[1]!, 'copy-a/skills');
+  /** The apply stopped right before `when`; then the team clears the temporary folder and makes the file itself. */
+  const teamFirst = async (when: typeof making) => {
+    linkTo('tools/copy-a');
+    const p = await planned(f, draft('update', [CREATE]));
+    expect((await stopAt(scope(), { n: 1, after: false }, () => applyPlan(f.root, applyOpts(f, p)), when)).stopped).toBe(true);
+    for (const e of readdirSync(at('tools/copy-a'))) rmdirSync(at(`tools/copy-a/${e}`));
+    await writeRepoFile(f.root, A, NEW);
+    return p;
+  };
+
+  it('made under its temporary name only: the file stays, and is listed', async () => {
+    const p = await teamFirst(placing);
+    const { said, kept } = await rolledBack(p, null, { made: [] });
+    expect(kept).toEqual([SKILL]);
+    expect(messageOf(said)).toContain("its folder .claude/skills isn't one izzy-ds placed there");
+    expect(read(A)).toBe(NEW);
+  });
+
+  it('the same, with its identity taken on a file system with no birth time: the file stays, and is listed', async () => {
+    const p = await teamFirst(placing);
+    // test input: the record such a file system leaves, its next folder given the removed one's inode
+    const file = pendingRecordPath(f.env);
+    const all = JSON.parse(readFileSync(file, 'utf8')) as { transactions: Record<string, { segments: Record<string, object> }> };
+    const team = lstatSync(at('tools/copy-a/skills'), { bigint: true });
+    for (const r of Object.values(all.transactions)) r.segments['.claude/skills'] = { dev: String(team.dev), ino: String(team.ino), link: false, birth: '0', placed: false };
+    writeFileSync(file, JSON.stringify(all));
+    expect((await rolledBack(p, null, { made: [] })).kept).toEqual([SKILL]);
+    expect(read(A)).toBe(NEW);
+  });
+
+  it('never made: the file stays, and its folder is listed', async () => {
+    await teamFirst(making);
+    const e = await caught(rollbackPending(f.root, f.env));
+    expect(messageOf(e)).toContain(".claude/skills: it wasn't there when the apply began, and izzy-ds has no record of making it");
+    expect(read(A)).toBe(NEW);
+    expect(await pending()).toBeNull();
+  });
+});
+
+describe('the recorded place, reached in a way izzy-ds never writes through', () => {
+  const start = async () => {
+    await writeRepoFile(f.root, A, OLD);
+    linkTo('tools/copy-a');
+    await recorded();
+    const p = await planned(f, draft('update', [CREATE]));
+    await stopped(p);
+    return p;
+  };
+
+  it("a link deeper than the agent folder: the kit's file is kept", async () => {
+    const p = await start();
+    unlinkSync(at('.claude'));
+    mkdirSync(at('.claude'));
+    linkTo('tools/copy-a/skills', '.claude/skills');
+    const { said, kept } = await rolledBack(p, OLD);
+    expect(kept).toEqual([SKILL]);
+    expect(messageOf(said)).toContain('a symlinked folder leads this kit file elsewhere');
+    expect(read(A)).toBe(NEW);
+  });
+
+  it("a record that names izzy-ds's own folder: nothing is restored there", async () => {
+    const p = await start();
+    // test input: a plan never holds such a place (finalizePlan refuses it), so the record is edited
+    const state = '.izzy-ds/cache/copy/skills/izzy-ds';
+    await writeRepoFile(f.root, `${state}/SKILL.md`, NEW);
+    const { dev, ino } = lstatSync(at(state), { bigint: true });
+    const file = pendingRecordPath(f.env);
+    const all = JSON.parse(readFileSync(file, 'utf8')) as { transactions: Record<string, { real: Record<string, object>; places: Record<string, string> }> };
+    for (const r of Object.values(all.transactions)) {
+      r.real[SKILL] = { dir: state, dev: String(dev), ino: String(ino) };
+      r.places[SKILL] = state;
+    }
+    writeFileSync(file, JSON.stringify(all));
+    linkTo('.izzy-ds/cache/copy');
+    const { said, kept } = await rolledBack(p, OLD, { of: { place: `${state}/SKILL.md` } });
+    expect(kept).toEqual([SKILL]);
+    expect(messageOf(said)).toContain('where izzy-ds restores nothing');
+    expect([read(A), read(`${state}/SKILL.md`)]).toEqual([NEW, NEW]);
   });
 });
