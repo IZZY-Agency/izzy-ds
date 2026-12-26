@@ -22,6 +22,7 @@ const JOBS: Record<string, string[]> = {
     'test/build/run-build.test.ts',
     'test/cli/check.test.ts',
     'test/cli/project-root.test.ts',
+    'test/core/glob.test.ts',
     'test/core/safe-fs.test.ts',
     'test/lifecycle/apply-round14.test.ts',
     'test/lifecycle/apply-round3.test.ts',

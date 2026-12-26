@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { isCI } from '../../src/core/env.js';
 import { couldEndWith, couldReach, expandRepoGlobs, gapProblem, reachesBelow, takesFile, walkRepo, walkRepoWhole, WalkGapError, type RepoGap } from '../../src/core/glob.js';
 import { logCost, measured } from '../helpers/cpu.js';
+import { onMac } from '../helpers/mac-only.js';
 import { tempDir } from '../helpers/temp.js';
 
 const noSymlinks = process.platform === 'win32'; // creating symlinks needs elevated rights on Windows
@@ -400,7 +401,7 @@ describe('walkRepo: gaps', () => {
   });
 
   // review 1 of #260: an access list can keep the walk from a folder's listing and from its own data, with the one around it open
-  it.skipIf(process.platform !== 'darwin' || !asUser)('names the folder itself when its own access list refuses even a look at it', async () => {
+  it.runIf(onMac() && asUser)('names the folder itself when its own access list refuses even a look at it', async () => {
     files(['src/a.ts', 'src/private/b.ts']);
     const dir = path.join(root, 'src/private');
     execFileSync('/bin/chmod', ['+a', 'everyone deny list,search,readattr', dir]);
