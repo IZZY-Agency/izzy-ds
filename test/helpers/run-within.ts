@@ -8,6 +8,7 @@ interface Within {
   env?: NodeJS.ProcessEnv;
   codes?: number[];
   afterTimeout?: () => Promise<string>;
+  onFailure?: (r: ProcessResult) => Promise<string>;
 }
 
 /**
@@ -19,9 +20,10 @@ interface Within {
  * At the deadline the process group it leads on this machine is ended: SIGTERM, then SIGKILL when it is still there a
  * second later. That is all that is promised. Gradle's single-use daemon can lead a group of its own and outlive it while it
  * shuts down, and what the process started on a device goes on there: `afterTimeout` is for that, and the sentence it gives
- * is in the message.
+ * is in the message. `onFailure` is given all of the output of a process that fails, of which the message shows the end
+ * alone, and what it gives, as what the process's own report says, comes before that end.
  */
-export async function runWithin(cmd: string, args: string[], { cwd, timeoutMs, env, codes = [0], afterTimeout }: Within): Promise<ProcessResult> {
+export async function runWithin(cmd: string, args: string[], { cwd, timeoutMs, env, codes = [0], afterTimeout, onFailure }: Within): Promise<ProcessResult> {
   const r = await runProcess(cmd, args, { cwd, timeoutMs, env });
   if (!r.timedOut && r.code !== null && codes.includes(r.code)) return r;
   const how = r.timedOut
@@ -30,5 +32,6 @@ export async function runWithin(cmd: string, args: string[], { cwd, timeoutMs, e
   const after = r.timedOut && afterTimeout !== undefined
     ? `\nafter the timeout: ${await afterTimeout().catch((e: unknown) => `failed, ${(e as Error).message}`)}`
     : '';
-  throw new Error(`${[cmd, ...args].join(' ')} ${how}${after}\nstdout: ${r.stdout.slice(-TAIL)}\nstderr: ${r.stderr.slice(-TAIL)}`);
+  const read = onFailure !== undefined ? `\n${await onFailure(r).catch((e: unknown) => `what failed could not be read: ${(e as Error).message}`)}` : '';
+  throw new Error(`${[cmd, ...args].join(' ')} ${how}${after}${read}\nstdout: ${r.stdout.slice(-TAIL)}\nstderr: ${r.stderr.slice(-TAIL)}`);
 }

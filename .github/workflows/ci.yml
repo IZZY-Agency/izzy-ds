@@ -597,6 +597,17 @@ jobs:
             examples/izzy/.izzy-ds/cache/android/run/failed-snapshots/**/*_compare.png
             examples/izzy/.izzy-ds/cache/last-report.json
           include-hidden-files: true
+      # Gradle names no failed test (#237): the device's own report, its results and its log do
+      - name: Upload the connected run's report and results
+        if: failure() && steps.check.outcome == 'failure'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: izzy-ds-android-device-report-${{ github.run_attempt }}
+          path: |
+            examples/izzy/android/app/build/reports/androidTests/connected/
+            examples/izzy/android/app/build/outputs/androidTest-results/connected/
+            examples/izzy/android/app/build/outputs/connected_android_test_additional_output/
+          include-hidden-files: true
       - name: What this run downloaded beside what the cache held
         run: |
           list="$(find ~/.gradle/caches/modules-2 ~/.gradle/wrapper ~/.m2/repository/org/robolectric ~/.cache/izzy-ds/tools -type f \( -name '*.jar' -o -name '*.aar' -o -name '*.pom' -o -name '*.module' -o -name '*.zip.ok' \) -newer .nvmrc || true)"

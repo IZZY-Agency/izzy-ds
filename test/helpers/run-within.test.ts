@@ -2,10 +2,11 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
+import type { ProcessResult } from '../../src/adapters/android/exec.js';
 import { runWithin } from './run-within.js';
 import { tempDir } from './temp.js';
 
-const node = (code: string, over: { timeoutMs?: number; codes?: number[]; afterTimeout?: () => Promise<string> } = {}) =>
+const node = (code: string, over: { timeoutMs?: number; codes?: number[]; afterTimeout?: () => Promise<string>; onFailure?: (r: ProcessResult) => Promise<string> } = {}) =>
   runWithin(process.execPath, ['-e', code], { cwd: import.meta.dirname, timeoutMs: 20_000, ...over });
 
 describe('runWithin', () => {
@@ -45,6 +46,15 @@ describe('runWithin', () => {
     await expect(node('process.exit(3)', { afterTimeout: afterTimeout(() => 'x') })).rejects.toThrow(/exited with 3/);
     await node('0', { afterTimeout: afterTimeout(() => 'x') });
     expect(calls).toHaveLength(2);
+  }, 15_000);
+
+  it('whenever it fails, and only then, it adds what the caller reads of the output, and never loses its own message', async () => {
+    const onFailure = (r: ProcessResult) => Promise.resolve(`read ${r.stdout.length} characters, code ${r.code}`);
+    // all of the output, not the end the message shows
+    await expect(node("process.stdout.write('x'.repeat(9000), () => process.exit(3))", { onFailure })).rejects.toThrow(/exited with 3\nread 9000 characters, code 3\nstdout: x/);
+    await expect(node('setTimeout(() => {}, 8000)', { timeoutMs: 300, onFailure })).rejects.toThrow(/did not end within 0\.3 s[^\n]*\nread 0 characters, code null\nstdout: /);
+    await expect(node('process.exit(3)', { onFailure: () => Promise.reject(new Error('no report')) })).rejects.toThrow(/exited with 3\nwhat failed could not be read: no report\nstdout: /);
+    await expect(node('0', { onFailure: () => Promise.reject(new Error('called')) })).resolves.toMatchObject({ code: 0 });
   }, 15_000);
 
   it('a failed process is an error with its output, unless its exit code is one the caller expects', async () => {
