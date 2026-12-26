@@ -27,7 +27,7 @@ export async function stopOnDevice(
     const seen = await shell(`pidof ${packages.join(' ')}; echo asked`);
     const lines = seen.stdout.split('\n').map((l) => l.trim()).filter((l) => l !== '');
     const answered = lines.at(-1) === 'asked';
-    left = !answered ? `adb: ${seen.stderr.trim() || 'no answer'}` : lines.length > 1 ? `process ${lines[0]} is still there` : '';
+    left = seen.cut.includes('stdout') ? "it cannot be told: adb's answer was cut" : !answered ? `adb: ${seen.stderr.trim() || 'no answer'}` : lines.length > 1 ? `process ${lines[0]} is still there` : '';
     quiet = left === '' ? quiet + 1 : 0;
     if (quiet === QUIET_CHECKS) return `${where} no process of ${names} is left`;
     await new Promise<void>((r) => setTimeout(r, everyMs));

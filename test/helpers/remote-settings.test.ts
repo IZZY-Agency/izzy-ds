@@ -34,6 +34,16 @@ describe('the settings a device takes over the network', () => {
     await expect(keepRemoteSettingsOut({ run: device('none\n').run, env: {} })).rejects.toThrow(/set_sync_disabled_for_tests.*"none"/s);
   });
 
+  it('stop the run when the answer was cut, and never print all of what was said', async () => {
+    const real = device('until_reboot\n').run;
+    const cut: Runner = async (...a) => ({ ...(await real(...a)), cut: ['stdout'] });
+    await expect(keepRemoteSettingsOut({ run: cut, env: {} })).rejects.toThrow(/cannot be told whether the device took .*until_reboot.*its answer was cut/s);
+    const long = 'x'.repeat(100_000);
+    const failure = await keepRemoteSettingsOut({ run: device(long, { code: 1, stderr: `${long}THE END` }).run, env: {} }).catch((e: Error) => e.message);
+    expect(failure).toMatch(/THE END/);
+    expect((failure as string).length).toBeLessThan(2_000);
+  });
+
   it('stop the run, with what the device said, when it knows no such switch', async () => {
     await expect(keepRemoteSettingsOut({ run: device('', { code: 255, stderr: 'Invalid command: set_sync_disabled_for_tests' }).run, env: {} })).rejects.toThrow(/Invalid command/);
   });
