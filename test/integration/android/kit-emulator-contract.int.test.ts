@@ -41,6 +41,7 @@ describe.runIf(process.env['IZZY_DS_ANDROID_EMULATOR'] === '1')('the kit emulato
   let out: string;
   let read: EmulatorRead;
   let results: RenderUnitResult[] = [];
+  let files: string[] = []; // what the run left, by its path from the run's folder
   // Gradle's own output folder of its reports: emptied before the run, so what is in it after is of this run, whatever a clock says
   const reports = path.join(EXAMPLE, 'android/app/build/outputs/androidTest-results/connected');
 
@@ -81,6 +82,7 @@ describe.runIf(process.env['IZZY_DS_ANDROID_EMULATOR'] === '1')('the kit emulato
     for (const said of [got.noPlan, got.summary, got.note]) if (said !== null) process.stdout.write(`izzy-ds emulator copy: ${said}\n`); // Gradle's own copy lost files
     read = got.read;
     results = [...read.results.values()];
+    files = globSync('**/*.json', { cwd: path.join(EXAMPLE, read.folder!) }); // now: a test below takes files of that folder away
   }, GRADLE_MS + 60_000 + COLLECT_MS); // a minute for what the setup does beside them
 
   // issue #178: the androidTest's own classpath, where Compose's test library asks for ATF beside the kit
@@ -136,7 +138,7 @@ describe.runIf(process.env['IZZY_DS_ANDROID_EMULATOR'] === '1')('the kit emulato
     const lines = held.stdout.trim().split(/\r?\n/);
     expect({ code: held.code, last: lines.at(-1), stderr: held.stderr }).toEqual({ code: 0, last: 'izzy-ds:held', stderr: '' });
     expect(lines.at(-2)).toBe('izzy-ds:empty'); // after it the files with nothing in them: none
-    expect(lines.slice(0, -2).sort()).toEqual(globSync('**/*.json', { cwd: path.join(EXAMPLE, read.folder!) }).map((name) => `./${name}`).sort());
+    expect(lines.slice(0, -2).sort()).toEqual(files.map((name) => `./${name}`).sort());
     const other = await look(`${run}-other`);
     expect({ code: other.code, said: other.stdout.trim(), stderr: other.stderr }).toEqual({ code: 0, said: 'izzy-ds:absent', stderr: '' });
   }, 2 * CHOOSE_MS + 5_000);
