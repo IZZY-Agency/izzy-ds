@@ -469,8 +469,8 @@ describe('getGraph', () => {
   it('a gap the adapter meets while it follows imports is an error of its platform, once with one of the walks', async () => {
     const gap = (p: string) => ({ path: p, kind: 'folder' as const, why: 'unreadable' as const, code: 'EACCES' });
     const { graph: g } = await build(await repo(), { web: { dependencies: null, unresolved: ['src/components/Card.tsx'], gaps: [gap('plugins/locked'), gap('plugins/locked')] } });
-    expect(g.gaps.map((x) => [x.unit.unit, x.unit.outcome, x.unit.detail, x.walked])).toEqual([
-      ['web:dependencies:unread:plugins/locked', 'error', expect.stringMatching(/^plugins\/locked can't be listed \(EACCES\), so what it holds was not checked; make the folder readable \([^)]*\), then check again$/), false],
+    expect(g.gaps.map((x) => [x.unit.unit, x.unit.outcome, x.unit.detail])).toEqual([
+      ['web:dependencies:unread:plugins/locked', 'error', expect.stringMatching(/^plugins\/locked can't be listed \(EACCES\), so what it holds was not checked; make the folder readable \([^)]*\), then check again$/)],
     ]);
     expect(g.unresolved).toContain('web');
     expect(g.closureless).toContain('web');

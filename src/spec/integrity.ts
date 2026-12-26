@@ -248,10 +248,8 @@ export function createSpecIntegrityCheck(deps: SpecCheckDeps): CoreCheck {
           if (impl !== undefined) covered.add(impl);
         }
         const { files, gaps } = await walkRepo(root, platformConfig.components, componentExcludes(platformConfig));
-        // the graph, in this same stage, names each gap its own walks met, with the components globs where they reach it too
-        const said = new Set(graph?.gaps.filter((g) => g.platform === p && g.walked).map((g) => g.gap.path));
         units.push(
-          ...gapUnits(gaps.filter((g) => !said.has(g.path)), { prefix: `${p}:spec:coverage`, scope: p, stage: 'spec', globs: `platforms.${p}.components` }),
+          ...gapUnits(gaps, { prefix: `${p}:spec:coverage`, scope: p, stage: 'spec', globs: `platforms.${p}.components` }),
           unit(
             `${p}:spec:coverage`,
             p,

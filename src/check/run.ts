@@ -51,6 +51,7 @@ import { copyIntegrityUnits } from './copy-integrity.js';
 import { canonicalJson, createDigester } from './digest.js';
 import { checkPackageDir, matchesAny } from './files.js';
 import { CLOSURE_PLATFORMS, getGraph, type DependencyGraph, type DigestExtras } from './graph.js';
+import { gapUnitId } from './gaps.js';
 import { withHint } from './hints.js';
 import { installHint } from './install-hint.js';
 import {
@@ -254,13 +255,15 @@ export async function checkRun(opts: RunCheckOptions, extras: RunCheckExtras = {
 
   // 5. Core checks: freshness, then spec.
   const ctx: SelectedCoreCheckContext = { root, config, registry, specs, tier, scope, selection: { platforms: selection, host }, run, ...(noBuilds ? { readOnly: true } : {}) };
+  // the coverage walk meets what the graph has just named: once in the stage is enough (issue #121)
+  const said = new Set(graph?.gaps.map(({ platform, gap }) => gapUnitId(`${platform}:spec:coverage`, gap)));
   for (const stage of CORE_STAGES) {
     if (!has(stage)) continue;
     for (const check of deps.coreChecks ?? registeredCoreChecks) {
       if (check.stage !== stage) continue;
       try {
         const units = [...(await check.run(ctx))];
-        results.push(...units.filter(isSelected));
+        results.push(...units.filter((u) => isSelected(u) && !said.has(u.unit)));
       } catch (err) {
         results.push(errorUnit(`core:${check.name}`, 'core', stage, messageOf(err)));
       }

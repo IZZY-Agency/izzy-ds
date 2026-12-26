@@ -151,9 +151,13 @@ describe.skipIf(!modesHold)('a source folder that cannot be listed', () => {
       const r = await locked(['plugins/locked'], () => check({ stages: ['spec'] }));
       expect(errors(r).map(([u]) => u)).toContain('web:dependencies:unread:plugins/locked');
       expect(r.evaluation.exitCode).toBe(2);
+      // the components globs reach it too: still once
+      configure({ components: ['plugins/**/*.tsx'] });
+      const both = await locked(['plugins/locked'], () => check({ stages: ['spec'] }));
+      expect(errors(both).filter(([u]) => u!.includes(':unread:'))).toEqual([['web:dependencies:unread:plugins/locked', unlisted('plugins/locked', 'platforms.web.components')]]);
     } finally {
       for (const d of ['app', 'plugins']) rmSync(path.join(root, d), { recursive: true });
-      configure({ source: ['src/**/*.css'] });
+      configure({ source: ['src/**/*.css'], components: ['src/components/**/*.tsx'] });
     }
   }, 120_000);
 });

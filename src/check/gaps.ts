@@ -35,10 +35,13 @@ export interface GapPlace {
   globs?: string;
 }
 
-/** One `error` unit per gap. A path no terminal could show is quoted in the id, as in the message. */
+/** The id of a gap's unit. A path no terminal could show is quoted in it, as in the message. */
+export const gapUnitId = (prefix: string, gap: RepoGap): string => `${prefix}:unread:${gap.why === 'name' ? JSON.stringify(gap.path) : gap.path}`;
+
+/** One `error` unit per gap. */
 export const gapUnits = (gaps: readonly RepoGap[], { prefix, scope, stage, globs }: GapPlace): CheckUnitResult[] =>
   gaps.map((g) => ({
-    unit: `${prefix}:unread:${g.why === 'name' ? JSON.stringify(g.path) : g.path}`, scope, stage, outcome: 'error', findings: [], detail: gapMessage(g, globs),
+    unit: gapUnitId(prefix, g), scope, stage, outcome: 'error', findings: [], detail: gapMessage(g, globs),
   }));
 
 /**

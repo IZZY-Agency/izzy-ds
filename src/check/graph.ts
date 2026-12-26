@@ -72,7 +72,6 @@ export interface GraphGap {
   platform: Platform;
   gap: RepoGap;
   unit: CheckUnitResult; // its `error` unit
-  walked: boolean; // met by a walk of the config's globs, so any graph of this config has it; false: only by an adapter's
 }
 
 const sortedUnique = (xs: Iterable<string>): string[] => [...new Set(xs)].sort();
@@ -250,24 +249,23 @@ async function buildGraph({ root, config, specs, prepared }: { root: string; con
 
   // What the walks could not look at, by platform and path, with the config keys that reached it. Its files are inputs
   // nobody read, so no digest covers the platform: it is unresolved, and nothing stored is reused (issue #121).
-  interface Unread { gap: RepoGap; keys: Set<string>; walked: boolean }
+  interface Unread { gap: RepoGap; keys: Set<string> }
   const unread = new Map<Platform, Map<string, Unread>>();
-  const addGap = (p: Platform, gap: RepoGap, walked: boolean, key?: string) => {
+  const addGap = (p: Platform, gap: RepoGap, key?: string) => {
     const of = unread.get(p) ?? new Map<string, Unread>();
     unread.set(p, of);
-    const at = of.get(gap.path) ?? { gap, keys: new Set<string>(), walked: false };
+    const at = of.get(gap.path) ?? { gap, keys: new Set<string>() };
     of.set(gap.path, at);
-    at.walked ||= walked;
     if (key !== undefined) at.keys.add(key);
   };
   const walked = async (p: Platform, key: string, globs: string[], exclude: string[] = []): Promise<string[]> => {
     const { files, gaps } = await walkRepo(root, globs, exclude);
-    for (const gap of gaps) addGap(p, gap, true, key);
+    for (const gap of gaps) addGap(p, gap, key);
     return files;
   };
   const walkedGlobals = async (globs: string[], exclude: string[]): Promise<string[]> => {
     const { files, gaps } = await walkRepo(root, globs, exclude);
-    for (const gap of gaps) for (const r of rules.gapRules(gap)) for (const p of r.platforms) addGap(p, gap, true, r.key);
+    for (const gap of gaps) for (const r of rules.gapRules(gap)) for (const p of r.platforms) addGap(p, gap, r.key);
     return files;
   };
 
@@ -324,16 +322,16 @@ async function buildGraph({ root, config, specs, prepared }: { root: string; con
     sourceFiles[p] = source;
     galleryFiles.set(p, galleriesOf);
     if (closure.error) errors.push(closure.error);
-    for (const gap of closure.gaps ?? []) addGap(p, gap, false);
+    for (const gap of closure.gaps ?? []) addGap(p, gap);
     const gaps = [...(unread.get(p)?.values() ?? [])].sort((a, b) => (a.gap.path < b.gap.path ? -1 : 1));
     // on every platform, prepared here or not: an attestation covers them all (runCheck leaves out what it wasn't asked)
     const pc = config.platforms[p]!;
-    for (const { gap, keys, walked: met } of gaps) {
-      // the coverage walk of the spec stage meets it too: said here, once, with its key (src/spec/integrity.ts)
+    for (const { gap, keys } of gaps) {
+      // the coverage walk of the spec stage meets it too: runCheck says it once, here, so with that key too
       const covers = gap.kind === 'file' ? matchesAny(gap.path, pc.components) && !matchesAny(gap.path, componentExcludes(pc)) : couldReach(gap.path === '.' ? '' : gap.path, pc.components, componentExcludes(pc));
-      if (met && covers) keys.add(`platforms.${p}.components`);
+      if (covers) keys.add(`platforms.${p}.components`);
       const [unit] = gapUnits([gap], { prefix: `${p}:dependencies`, scope: p, stage: 'spec', ...(keys.size > 0 ? { globs: [...keys].sort().join(' and ') } : {}) });
-      graphGaps.push({ platform: p, gap, unit: unit!, walked: met });
+      graphGaps.push({ platform: p, gap, unit: unit! });
     }
     if (gaps.length > 0 || closure.deps === null) unresolved.push(p);
     // fromEntries defines own properties, so a path such as `__proto__` is a key like any other
