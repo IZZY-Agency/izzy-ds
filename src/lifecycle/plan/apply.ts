@@ -47,6 +47,7 @@ import { canonicalJson } from '../../check/digest.js';
 import { withHint } from '../../check/hints.js';
 import { jsonValueProblem, prettyJson } from '../json.js';
 import { EXACT_VERSION, cliCommand, kitVersion, localCli, printedCli as printedCliOf } from '../package.js';
+import { printedWord } from '../shell.js';
 import {
   assertRootMayStart,
   checkUserStateFile,
@@ -2923,18 +2924,18 @@ async function installIn(root: string, plan: Plan, step: Extract<ApplyStep, { ki
   if (shell === undefined || pm === null || (await realpath(shell).catch(() => path.resolve(shell))) === realRoot) return step.command.join(' ');
   const { install, dirFlag } = PM_COMMANDS[pm];
   const folder = path.join(realRoot, ...(plan.packageDir ?? '.').split('/'));
-  return [install[0]!, dirFlag, shellWord(folder), ...install.slice(1)].join(' ');
+  return [install[0]!, dirFlag, printedWord(folder), ...install.slice(1)].join(' ');
 }
 // Issue #139: the same as an instruction. Corepack picks pnpm or Yarn from the folder the shell is in, before the manager reads
 // `--dir` or `--cwd` (prepareRun starts them in the package for that reason), so theirs says to change into the package first.
-async function installAgain(root: string, plan: Plan, step: Extract<ApplyStep, { kind: 'run' }>, again: string): Promise<string> {
+export async function installAgain(root: string, plan: Plan, step: Extract<ApplyStep, { kind: 'run' }>, again: string): Promise<string> {
   const shell = shellFolder.getStore();
   const realRoot = await realpath(root).catch(() => path.resolve(root));
   const atRoot = shell === undefined || (await realpath(shell).catch(() => path.resolve(shell))) === realRoot;
   const pm = plan.packageManager;
   const dir = plan.packageDir ?? '.';
   if (pm === null || pm === 'npm' || (atRoot && dir === '.')) return `run ${await installIn(root, plan, step)}${again}`;
-  return `change into ${shellWord(atRoot ? dir : path.join(realRoot, ...dir.split('/')))} and run ${PM_COMMANDS[pm].install.join(' ')} there`;
+  return `change into ${printedWord(atRoot ? dir : path.join(realRoot, ...dir.split('/')))} and run ${PM_COMMANDS[pm].install.join(' ')} there`;
 }
 function unfinishedRemove(journal: Journal | null): JournalEntry | null {
   const last = journal?.entries.at(-1);

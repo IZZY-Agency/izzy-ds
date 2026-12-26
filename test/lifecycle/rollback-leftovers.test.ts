@@ -7,12 +7,12 @@ import { Dir, appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, readFile
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { applyCommand } from '../../src/cli/commands/apply.js';
-import { ApplyError, adoptPending, applyPlan, applyStepAt, beginTransaction, printingFrom, rollbackPending, type ApplyOptions } from '../../src/lifecycle/plan/apply.js';
+import { ApplyError, adoptPending, applyPlan, applyStepAt, beginTransaction, installAgain, printingFrom, rollbackPending, type ApplyOptions } from '../../src/lifecycle/plan/apply.js';
 import { PLAN_NOTE_MAX } from '../../src/lifecycle/plan/plan-file.js';
 import { AGENT_ENTRIES_MAX } from '../../src/lifecycle/plan/run-leaves.js';
 import type { ApplyStep, Plan } from '../../src/lifecycle/plan/types.js';
 import { PM_COMMANDS, createRunner, type CommandRunner, type ResolvedCommand, type SplitRunner } from '../../src/lifecycle/plan/run.js';
-import { shellWord } from '../../src/lifecycle/shell.js';
+import { printedWord } from '../../src/lifecycle/shell.js';
 import { pendingRecordPath } from '../../src/lifecycle/user-dir.js';
 import { fakeIO, writeRepoFile } from '../support/repo.js';
 import { applyOpts, draft, dropFixture, fakeRunner, makeFixture, planned, releaseStops, selfReadsAsDead, stopAt, type Fixture } from './helpers/apply-fixture.js';
@@ -301,12 +301,34 @@ describe("what the commands left, after the apply's own rollback (issue #139)", 
   it('pnpm, read in a shell of another folder: the whole path, quoted for a shell', async () => {
     const plan = await nested('pnpm', 'apps/web');
     const { left } = await printingFrom(f.home, () => failed(plan, installer('apps/web')));
-    expect(left).toEqual([expect.stringContaining(`: change into ${shellWord(path.join(realpathSync.native(f.root), 'apps/web'))} and run pnpm install there`)]);
+    expect(left).toEqual([expect.stringContaining(`: change into ${printedWord(path.join(realpathSync.native(f.root), 'apps/web'))} and run pnpm install there`)]);
     pin('.', 'pnpm');
     rmSync(path.join(f.root, 'package-lock.json')); // one lockfile at the root
     const root = await planned(f, draft('init', [edit, run('pnpm', 'install'), IMPECCABLE], { packageManager: 'pnpm' }));
     const atRoot = await printingFrom(f.home, () => failed(root, installer('.')));
-    expect(atRoot.left).toEqual([expect.stringContaining(`: change into ${shellWord(realpathSync.native(f.root))} and run pnpm install there`)]);
+    expect(atRoot.left).toEqual([expect.stringContaining(`: change into ${printedWord(realpathSync.native(f.root))} and run pnpm install there`)]);
+  });
+
+  it.skipIf(process.platform === 'win32').each([
+    ['darwin', "'\\''"],
+    ['win32', "''"],
+  ])('the folder is quoted for the shell izzy-ds prints for (%s)', async (platform, quote) => {
+    const home = realpathSync.native(f.home);
+    const root = path.join(home, "it's $x");
+    mkdirSync(root);
+    const hint = async (pm: 'npm' | 'pnpm') => {
+      const step = run(pm, PM_COMMANDS[pm].dirFlag, 'apps/web', 'install') as Extract<ApplyStep, { kind: 'run' }>;
+      return installAgain(root, draft('init', [step], { packageManager: pm, packageDir: 'apps/web' }) as unknown as Plan, step, ' again');
+    };
+    const real = process.platform;
+    Object.defineProperty(process, 'platform', { value: platform });
+    try {
+      const folder = `'${home}/it${quote}s $x/apps/web'`;
+      expect(await printingFrom(home, () => hint('pnpm'))).toBe(`change into ${folder} and run pnpm install there`);
+      expect(await printingFrom(home, () => hint('npm'))).toBe(`run npm --prefix ${folder} install again`);
+    } finally {
+      Object.defineProperty(process, 'platform', { value: real });
+    }
   });
 
   it.skipIf(process.platform === 'win32')("a `*` in an Xcode project's own name is that character, not a pattern", async () => {
