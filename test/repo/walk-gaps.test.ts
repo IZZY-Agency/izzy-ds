@@ -27,7 +27,11 @@ const sources = readdirSync(path.join(root, 'src'), { recursive: true, encoding:
   .filter((f) => f !== 'src/core/glob.ts')
   .sort();
 
-/** The lines of `text` whose walkRepo call neither takes `gaps` nor has a `// gaps: <reason>` line above it. */
+/**
+ * The lines of `text` whose walkRepo call neither takes `gaps` nor has a `// gaps: <reason>` line above it. It reads the
+ * text, not the syntax: a net for a caller that never names the gaps, no proof that they are used. It does not catch gaps
+ * that are taken and dropped where the same name is read anywhere further down the file, in another function too.
+ */
 export function silentCalls(text: string): number[] {
   const lines = text.split('\n');
   return lines.flatMap((line, i) => {
