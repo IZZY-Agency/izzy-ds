@@ -79,10 +79,13 @@ export interface WalkOptions {
   // Folder names pruned at every depth during the walk, never listed: what is under one (dot entries included) is never
   // returned (PR #44 review 2, T18).
   skipNames?: readonly string[];
-  // The caller's own filter of the matched files: it decides a `name` gap too, so a file the caller never asks for
-  // (Finder's `Icon\r` under `src/**`) is no gap of its walk.
+  // The caller's own filter of the matched files: it decides a `name` gap too, so a file the caller never asks for (a
+  // note under `src/**`) is no gap of its walk.
   keep?: (file: string) => boolean;
 }
+
+// The file the macOS Finder puts in a folder with an icon of its own: the system's, never a project's, so no gap.
+const FINDER_ICON = 'Icon\r';
 
 const quoted = (p: string) => JSON.stringify(p).replaceAll('\u007f', '\\u007f');
 
@@ -276,7 +279,7 @@ async function walk(
   };
   const gaps = new Map<string, RepoGap>();
   for (const rel of found) {
-    if (isRepoPath(rel) || !matches(rel)) continue;
+    if (isRepoPath(rel) || rel.endsWith(`/${FINDER_ICON}`) || rel === FINDER_ICON || !matches(rel)) continue;
     const at = oddPart(rel);
     gaps.set(at, { path: at, kind: at === rel ? 'file' : 'folder', why: 'name' });
   }

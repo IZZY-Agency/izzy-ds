@@ -126,7 +126,7 @@ describe.skipIf(process.platform === 'win32')('a source name no repo path can ho
     configure({ source: ['src/**/*'] });
     write('src/bad\u0001name.css', '.b { color: #ff0000; }\n');
     write('src/back\\slash/bad.css', '.b { color: #ff0000; }\n');
-    write('src/Icon\r', ''); // the Finder's own file of a folder with an icon
+    write('src/note\u0001.txt', 'test input\n');
     try {
       const r = await check();
       expect(errors(r)).toEqual([
@@ -135,8 +135,21 @@ describe.skipIf(process.platform === 'win32')('a source name no repo path can ho
       ]);
       expect(r.evaluation.exitCode).toBe(2);
     } finally {
-      for (const f of ['src/bad\u0001name.css', 'src/back\\slash', 'src/Icon\r']) rmSync(path.join(root, f), { recursive: true, force: true });
+      for (const f of ['src/bad\u0001name.css', 'src/back\\slash', 'src/note\u0001.txt']) rmSync(path.join(root, f), { recursive: true, force: true });
       write('src/locked/bad.css', '/* Test input */\n.b {\n  color: #ff0000;\n}\n');
+      configure({ source: ['src/**/*.css'] });
+    }
+  }, 120_000);
+
+  it('of the Finder (`Icon\\r`), in the source and in public, fails no stage', async () => {
+    configure({ source: ['src/**'] });
+    write('src/Icon\r', '');
+    write('public/Icon\r', '');
+    try {
+      const r = await check({ stages: ['source', 'spec'] });
+      expect(errors(r).filter(([u]) => u!.includes(':unread:'))).toEqual([]);
+    } finally {
+      for (const f of ['src/Icon\r', 'public']) rmSync(path.join(root, f), { recursive: true, force: true });
       configure({ source: ['src/**/*.css'] });
     }
   }, 120_000);

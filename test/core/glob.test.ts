@@ -299,12 +299,17 @@ describe('walkRepo: gaps', () => {
   });
 
   it.skipIf(noSymlinks)("asks the caller's own filter about files, links and names", async () => {
-    files(['src/a.css', 'src/b.md', 'src/Icon\r', 'src/c\\d.css']);
+    files(['src/a.css', 'src/b.md', 'src/n\u0001.md', 'src/c\\d.css']);
     fs.symlinkSync('a.css', path.join(root, 'src/l.css'));
     fs.symlinkSync('b.md', path.join(root, 'src/l.md'));
     expect(await walkRepo(root, ['src/**'], [], { keep: (f) => f.endsWith('.css') })).toEqual({
       files: ['src/a.css'], links: ['src/l.css'], gaps: [{ path: 'src/c\\d.css', kind: 'file', why: 'name' }],
     });
+  });
+
+  it("takes the Finder's own icon file for no gap: a person can't rename it, and no project owns it", async () => {
+    files(['Icon\r', 'src/a.css', 'src/Icon\r', 'src/myIcon\r', 'src/b/Icon\r']);
+    expect(await walkRepo(root, ['**'])).toEqual({ files: ['src/a.css'], links: [], gaps: [{ path: 'src/myIcon\r', kind: 'file', why: 'name' }] });
   });
 
   it.skipIf(!asUser)('names an unreadable folder below a folder to rename by the folder to rename', async () => {
