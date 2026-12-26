@@ -1,6 +1,6 @@
 // The attestation freshness check (Plan 2 Task 14; spec §7.6). Every repo, spec, record, token value and stub here is a
 // labelled test input.
-import { chmod, rm, symlink } from 'node:fs/promises';
+import { chmod, rm, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { attestationCheck, createAttestationCheck } from '../../src/check/attest-check.js';
@@ -148,6 +148,33 @@ describe('attestation check', () => {
         detail: expect.stringMatching(new RegExp(`^the reviewed context can't be computed: ${dir} can't be listed \\(EACCES\\), .*, then check again$`)),
       }]);
     }
+  });
+
+  // review 2 of #255, finding 3: the context leaves out what a generated or translation glob matches, so a gap where every
+  // gallery file would be left out hides nothing from it
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('a gap whose every gallery file the context leaves out refuses no review', async () => {
+    const root = await makeRepo({ ...FILES, 'src/stories/Button/locked/en.json': '{}\n' });
+    const run = async (galleries: string[], translations: string[], odd?: string) => {
+      const config = (): Config => testConfig({ platforms: { web: { ...WEB, galleries, translations } }, outputs: ['web'] });
+      await recordFresh(root, { config });
+      const at = path.join(root, odd ?? 'src/stories/Button/locked');
+      await (odd === undefined ? chmod(at, 0o000) : writeFile(at, '{}\n'));
+      try {
+        return (await runCheckOf(root, { config })).units.map((u) => [u.unit, u.outcome]);
+      } finally {
+        await (odd === undefined ? chmod(at, 0o755) : rm(at));
+      }
+    };
+    const own = 'src/stories/Button/**/*.json';
+    const galleries = ['src/stories/<component>/**/*.json'];
+    expect(await run(galleries, [own])).toEqual([['core:attestation:Button', 'pass']]);
+    // one glob that no exclusion repeats, and an exclusion that only holds the glob: a file of the context may be there
+    expect(await run([...galleries, 'src/stories/<component>/**/*.tsx'], [own])).toEqual([['core:attestation:Button', 'error']]);
+    expect(await run(galleries, ['src/stories/Button/**'])).toEqual([['core:attestation:Button', 'error']]);
+    // a file's own name is judged as the context judges a file
+    const odd = 'src/stories/Button/b\\c.json';
+    expect(await run(galleries, ['src/stories/**/*.json'], odd)).toEqual([['core:attestation:Button', 'pass']]);
+    expect(await run(galleries, ['src/locales/*.json'], odd)).toEqual([['core:attestation:Button', 'error']]);
   });
 
   it('a fresh attestation passes', async () => {
