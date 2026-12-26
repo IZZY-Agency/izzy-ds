@@ -163,10 +163,16 @@ function globalRules(config: Config) {
     const dir = gap.path === '.' ? '' : gap.path;
     const hit = ({ globs, exclude }: { globs: string[]; exclude: string[] }) =>
       gap.kind === 'file' ? matchesAny(gap.path, globs) && !matchesAny(gap.path, exclude) : couldReach(dir, globs, exclude);
-    // a global stylesheet touches the platforms whose source it is, or every one, as in `touch`; one an unread folder may
-    // hold is not known to be any platform's source, so it counts for every one
-    const bySource = gap.kind === 'file' ? platforms.filter((p) => matchesAny(gap.path, config.platforms[p]!.source)) : [];
-    return [...rules, { globs: config.globalStyles, exclude: [], platforms: bySource.length > 0 ? bySource : platforms, key: 'globalStyles' }].filter(hit);
+    // a global stylesheet touches the platforms whose source it is, or every one, as in `touch`. One an unread folder may
+    // hold is known to be some platform's source only where that source repeats the glob word for word: it then touches the
+    // platforms whose source could be there, and any other glob counts for every one
+    const sourceOf = (p: Platform) => config.platforms[p]!.source;
+    const styles = config.globalStyles.map((glob) => {
+      const owned = gap.kind === 'file' || platforms.some((p) => sourceOf(p).includes(glob));
+      const bySource = owned ? platforms.filter((p) => hit({ globs: sourceOf(p), exclude: [] })) : [];
+      return { globs: [glob], exclude: [], platforms: bySource.length > 0 ? bySource : platforms, key: 'globalStyles' };
+    });
+    return [...rules, ...styles].filter(hit);
   };
   // Three walks and the web build listings find the candidates; `touch` decides. The shared gallery files come only from
   // each platform's gallery walk, so they're walked once.

@@ -449,6 +449,17 @@ describe('getGraph', () => {
     expect(await gapsWith('shared', { config: shared })).toEqual({
       errors: [error('web', 'shared'), error('ios', 'shared')], keys: ['globalStyles', 'globalStyles and platforms.ios.source'], unresolved: ['web', 'ios'],
     });
+    // review 2 of #255, finding 2: where a platform's source repeats every global style glob that reaches the folder word for
+    // word, each stylesheet there has a source, so it is an input only of the platforms whose source could be there
+    const styled = (globalStyles: string[], ios: object = {}) => ({ config: testConfig({
+      platforms: { web: { ...WEB, source: ['shared/**/*.css'] }, ios: { ...IOS, source: ['ios/**/*.swift'], ...ios } }, outputs: ['web', 'ios'], globalStyles,
+    }) });
+    await writeRepoFile(root, 'shared/theme/a.css', ':root {}\n');
+    expect(await gapsWith('shared/theme', styled(['styles/*.css', 'shared/**/*.css']))).toEqual({
+      errors: [error('web', 'shared/theme')], keys: ['globalStyles and platforms.web.source'], unresolved: ['web'],
+    });
+    expect((await gapsWith('shared/theme', styled(['shared/**/*.css', 'shared/**/*.pcss']))).unresolved).toEqual(['web', 'ios']);
+    expect((await gapsWith('shared/theme', styled(['shared/**/*.css'], { source: ['shared/**'], generated: ['shared/theme/**'] }))).unresolved).toEqual(['web', 'ios']);
     // a folder one rule excludes is not that rule's: a consumer's synced component specs are no global input, so only the
     // platform whose translations are there is unresolved
     const specs = '.izzy-ds/home/specs/components/i18n';
