@@ -18,9 +18,10 @@ import { lstat, readdir, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { z } from 'zod';
+import { scanGapText } from '../../check/gaps.js';
 import { locate, positions, type Located } from '../../check/json-locate.js';
 import { markdownText as md } from '../../core/escape.js';
-import { expandRepoGlobs } from '../../core/glob.js';
+import { walkRepo, type RepoGap } from '../../core/glob.js';
 import { OUTPUT_DIR } from '../../core/layout.js';
 import { isRepoPath, readBytesCapped, readTextSafe } from '../../core/safe-fs.js';
 import type { ImportedValue, ScanSection } from '../../core/seams.js';
@@ -35,6 +36,8 @@ export const SCAN_CHUNK = 500; // Swift files per checker `scan` run, so one run
 // mirror, the test kit, the tools package, the caches; OUTPUT_DIR: a home's generated token packages), build output and
 // dependencies.
 const SKIP_DIRS: readonly string[] = ['.izzy-ds', OUTPUT_DIR, '.build', 'DerivedData', 'Pods', 'node_modules'];
+// The files the scan reads or lists, by path: one of these whose name no repo path can hold is a gap of its walk.
+const SCANNED = /\.(?:swift|xcstrings|strings|stringsdict|xcscheme)$|(?:^|\/)(?:\.swiftlint\.yml|project\.pbxproj|contents\.xcworkspacedata)$|\.xcassets\/(?:.*\/)?[^/]*\.colorset\/Contents\.json$/s;
 const CONTEXTS = ['color', 'spacing', 'size', 'radius', 'font size'] as const;
 const NOT_IMPORTED = 'not imported';
 const MAX_ASSET_BYTES = 1024 * 1024; // a colour set's or a folder's Contents.json; Xcode writes a few hundred bytes
@@ -298,9 +301,10 @@ async function nonFileKind(root: string, file: string): Promise<string | undefin
 
 /**
  * Every colour set under an `.xcassets` folder, named through the folders that provide a namespace. `colorsets` are the
- * `*.colorset` folders found on disk, whatever they hold (review codex-1, N12); `files` and `links` are the walk's.
+ * `*.colorset` folders found on disk, whatever they hold (review codex-1, N12); `files`, `links` and `gaps` are the walk's:
+ * of a set in a folder the walk could not look at, nothing more is said.
  */
-async function scanColorsets(root: string, colorsets: string[], files: string[], links: string[]): Promise<Found & { count: number }> {
+async function scanColorsets(root: string, colorsets: string[], files: string[], links: string[], gaps: readonly RepoGap[]): Promise<Found & { count: number }> {
   const present = new Set(files);
   const linked = new Set(links);
   // folder → provides a namespace, or why its Contents.json can't be read (so the names below it are unknown, N08)
@@ -339,6 +343,7 @@ async function scanColorsets(root: string, colorsets: string[], files: string[],
     const segs = dir.split('/');
     const catalog = segs.findIndex((s) => s.endsWith('.xcassets'));
     out.count++;
+    if (gaps.some((g) => dir === g.path || dir.startsWith(`${g.path}/`))) continue; // whether it has a Contents.json is not known
     const setName = segs.at(-1)!.slice(0, -'.colorset'.length);
     const file = `${dir}/Contents.json`;
     try {
@@ -376,14 +381,13 @@ async function scanColorsets(root: string, colorsets: string[], files: string[],
 }
 
 /**
- * What the shared walker (expandRepoGlobs) leaves out without a word, found by listing the same folders again: a
- * `*.colorset` folder with no Contents.json (N12), a folder that can't be read, and a Swift file or folder whose name
- * holds a control character or a backslash, which can't be passed to a tool (N11). Like the walk, it skips SKIP_DIRS,
- * names that start with a dot (`**` doesn't match them) and links, and never reads a file.
+ * The `*.colorset` folders in the asset catalogs, one with no Contents.json too (N12): the walk answers files, so the same
+ * folders are listed again for these alone. Like the walk, it skips SKIP_DIRS, names that start with a dot (`**` doesn't
+ * match them) and links, and never reads a file. It judges nothing: a folder that can't be listed, the root too, or whose
+ * name no repo path can hold is skipped here, as the walk's gaps have named it.
  */
-interface Unlisted { colorsets: string[]; unreadable: string[]; badNames: string[] }
-async function listUnlisted(root: string): Promise<Unlisted> {
-  const out: Unlisted = { colorsets: [], unreadable: [], badNames: [] };
+async function listColorsets(root: string): Promise<string[]> {
+  const colorsets: string[] = [];
   const pending: { rel: string; inCatalog: boolean }[] = [{ rel: '', inCatalog: false }];
   while (pending.length > 0) {
     const { rel: dir, inCatalog } = pending.pop()!;
@@ -391,28 +395,17 @@ async function listUnlisted(root: string): Promise<Unlisted> {
     try {
       entries = await readdir(dir === '' ? root : path.join(root, ...dir.split('/')), { withFileTypes: true });
     } catch (err) {
-      const code = (err as NodeJS.ErrnoException).code;
-      if (dir !== '' && (code === 'EACCES' || code === 'EPERM')) out.unreadable.push(dir);
-      else if (dir === '' || (code !== 'ENOENT' && code !== 'ENOTDIR')) throw err;
+      if (!['EACCES', 'EPERM', 'ENOENT', 'ENOTDIR'].includes((err as NodeJS.ErrnoException).code ?? '')) throw err;
       continue;
     }
     for (const e of entries) {
-      if (e.name.startsWith('.') || SKIP_DIRS.includes(e.name)) continue;
       const rel = dir === '' ? e.name : `${dir}/${e.name}`;
-      const sendable = isRepoPath(rel);
-      if (e.isDirectory()) {
-        if (!sendable) out.badNames.push(rel);
-        else {
-          if (inCatalog && e.name.endsWith('.colorset')) out.colorsets.push(rel);
-          pending.push({ rel, inCatalog: inCatalog || e.name.endsWith('.xcassets') });
-        }
-      } else if (e.isFile() && e.name.endsWith('.swift') && !sendable) out.badNames.push(rel);
+      if (!e.isDirectory() || e.name.startsWith('.') || SKIP_DIRS.includes(e.name) || !isRepoPath(rel)) continue;
+      if (inCatalog && e.name.endsWith('.colorset')) colorsets.push(rel);
+      pending.push({ rel, inCatalog: inCatalog || e.name.endsWith('.xcassets') });
     }
   }
-  out.colorsets.sort(byCodePoint);
-  out.unreadable.sort(byCodePoint);
-  out.badNames.sort(byCodePoint);
-  return out;
+  return colorsets.sort(byCodePoint);
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -525,14 +518,8 @@ export async function scanIos(root: string, deps: IosDeps): Promise<ScanSection>
   // The checker is a macOS binary.
   if (deps.os !== 'darwin') return { platform: 'ios', markdown: '', values: [], unsupported: ['iOS scan needs macOS'] };
 
-  const links: string[] = [];
-  const files = await expandRepoGlobs(root, ['**', '**/.swiftlint.yml'], [], { skipNames: SKIP_DIRS, links });
-  const unlisted = await listUnlisted(root);
-  const unsupported: string[] = links.map((l) => `${l}: a symbolic link; not followed`);
-  for (const dir of unlisted.unreadable) unsupported.push(`${dir}: a folder that can't be read; what it holds is not scanned`);
-  for (const name of unlisted.badNames) {
-    unsupported.push(`${JSON.stringify(name)}: its name holds a control character or a backslash, so izzy-ds can't pass it to a tool; not scanned`);
-  }
+  const { files, links, gaps } = await walkRepo(root, ['**', '**/.swiftlint.yml'], [], { skipNames: SKIP_DIRS, keep: (f) => isRepoPath(f) || SCANNED.test(f) });
+  const unsupported: string[] = [...links.map((l) => `${l}: a symbolic link; not followed`), ...gaps.map(scanGapText)];
 
   // Xcode projects and workspaces (a workspace inside a project is the project's own), with their shared schemes.
   const containers = new Map<string, string[]>();
@@ -567,7 +554,7 @@ export async function scanIos(root: string, deps: IosDeps): Promise<ScanSection>
     }
   }
 
-  const sets = await scanColorsets(root, unlisted.colorsets, files, links);
+  const sets = await scanColorsets(root, await listColorsets(root), files, links, gaps);
 
   const swiftFiles: string[] = [];
   for (const f of files.filter((x) => x.endsWith('.swift'))) {

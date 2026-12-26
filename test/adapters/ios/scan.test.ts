@@ -382,6 +382,67 @@ describe('scanIos', () => {
     }
   });
 
+  // issue #121: one walk says what the scan could not look at, as on web and Android
+  const asUser = process.platform !== 'win32' && process.getuid?.() !== 0; // chmod keeps a non-root user out
+  const gapLines = (u: string[]) => u.filter((l) => /can't be read; what it holds|its name holds/.test(l));
+  const folder = (dir: string) => `${dir}: a folder that can't be read; what it holds is not scanned`;
+  const name = (p: string) => `${JSON.stringify(p)}: its name holds a control character or a backslash, so izzy-ds can't pass it to a tool; not scanned`;
+  const put = (root: string, rel: string, text = '// test input\n') => {
+    mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
+    writeFileSync(path.join(root, rel), text);
+  };
+
+  it.skipIf(process.platform === 'win32')('names a file the scan would read whose name it cannot use, by its topmost odd part, and no other', async () => {
+    const root = copyFixture();
+    const read = ['a\\1.swift', 'a\\2.xcstrings', 'a\\3.strings', 'a\\4.stringsdict'];
+    for (const f of [...read, 'a\\5.txt', 'a\\6.png']) put(root, `Odd/${f}`);
+    put(root, 'Odd/b\\1/deep/View.swift');
+    put(root, 'Odd/b\\2.xcodeproj/project.pbxproj');
+    put(root, 'Odd/b\\3.xcworkspace/contents.xcworkspacedata');
+    put(root, 'Odd/C.xcodeproj/xcshareddata/xcschemes/c\\1.xcscheme');
+    put(root, 'Odd/d\\1/.swiftlint.yml');
+    put(root, 'Odd/E.xcassets/e\\1/F.colorset/Contents.json', '{}');
+    put(root, 'Odd/E.xcassets/e\\2.imageset/Contents.json', '{}'); // an image set is not read
+    put(root, 'Odd/f\\1.colorset/Contents.json', '{}'); // nor is a colour set outside a catalog
+    mkdirSync(path.join(root, 'Odd/g\\1'));
+    const s = await scanIos(root, deps(checker().exec));
+    expect(gapLines(s.unsupported)).toEqual([
+      ...read.map((f) => `Odd/${f}`), 'Odd/b\\1', 'Odd/b\\2.xcodeproj', 'Odd/b\\3.xcworkspace', 'Odd/C.xcodeproj/xcshareddata/xcschemes/c\\1.xcscheme', 'Odd/d\\1', 'Odd/E.xcassets/e\\1',
+    ].sort().map(name));
+  });
+
+  it.skipIf(!asUser)('says a folder once and judges nothing in it: a locked colour set has no "no Contents.json"', async () => {
+    const root = copyFixture();
+    for (const d of ['A.colorset', 'B.colorset', 'Group/C.colorset']) put(root, `More.xcassets/${d}/Contents.json`, '{}');
+    mkdirSync(path.join(root, 'More.xcassets/Empty.colorset'));
+    const modes = { 'More.xcassets/A.colorset': 0o000, 'More.xcassets/Group': 0o644, 'App/.build': 0o000, Pods: 0o000 };
+    for (const [d, mode] of Object.entries(modes)) {
+      mkdirSync(path.join(root, d), { recursive: true });
+      chmodSync(path.join(root, d), mode);
+    }
+    try {
+      const s = await scanIos(root, deps(checker().exec));
+      expect(s.unsupported.filter((u) => u.includes('More.xcassets'))).toEqual([
+        folder('More.xcassets/A.colorset'), folder('More.xcassets/Group'),
+        expect.stringMatching(/^More\.xcassets\/B\.colorset\/Contents\.json B: /),
+        'More.xcassets/Empty.colorset Empty: no Contents.json; not imported',
+      ]);
+      expect(gapLines(s.unsupported)).toHaveLength(2);
+    } finally {
+      for (const d of Object.keys(modes)) chmodSync(path.join(root, d), 0o755);
+    }
+  });
+
+  it.skipIf(!asUser)('a project folder that cannot be listed is an entry, not a failure of the scan', async () => {
+    const root = copyFixture();
+    chmodSync(root, 0o000);
+    try {
+      expect((await scanIos(root, deps(checker().exec))).unsupported).toEqual(["the project's root folder can't be read; what it holds is not scanned"]);
+    } finally {
+      chmodSync(root, 0o755);
+    }
+  });
+
   it('N13: a failed run names its files: the reason once, then at most 20 paths', async () => {
     const root = copyFixture();
     mkdirSync(path.join(root, 'Many'));

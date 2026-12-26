@@ -8,7 +8,6 @@ import { packageRoot } from '../../src/core/package-root.js';
 
 const NOT_MOVED = [
   'src/adapters/ios/install/steps.ts',
-  'src/adapters/ios/scan.ts',
 ];
 
 const root = packageRoot();
