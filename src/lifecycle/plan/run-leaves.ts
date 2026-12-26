@@ -74,7 +74,8 @@ export function leavesOf(argv: readonly string[], at: RunAt): RunLeaves | null {
   return form === null ? null : { form, shown: escapeControls(argv.join(' ')), hooks: [], ...TABLE[form](argv, at) };
 }
 
-// Whether `rel` is on disk now; `pattern`: its `*` stands for any text (else it is part of a name, as in My*App.xcodeproj). One that can't be looked at counts as there: the person is told where to look.
+// Whether `rel` is on disk now; `pattern`: its `*` stands for any text (else it is part of a name, as in My*App.xcodeproj). One
+// that can't be looked at counts as there: the person is told where to look.
 async function isThere(root: string, rel: string, pattern: boolean): Promise<boolean> {
   try {
     if (!pattern) return (await lstat(await resolveInside(root, rel.replace(/\/$/, ''))), true);
