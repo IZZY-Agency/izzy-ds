@@ -3,14 +3,15 @@
 // Android tooling and exactly one emulator (ANDROID_SERIAL names it), so it runs only with IZZY_DS_ANDROID_EMULATOR=1.
 // The same run has device-tests/WindowTouchesTest.kt: which windows take the touches of the screen under them (#215),
 // and device-tests/ElementOrderDeviceTest.kt: which live node each element is, and their order (#214).
-import { existsSync, globSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, globSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 import { ATF_NOT_RUN_TABLE_VERSION, contrastOnInactive, notRunAtScrollableEdge, notRunDoesNotApply, notRunNotAvailable } from '../../../src/adapters/android/atf-not-run.js';
 import { readEmulatorRun, type EmulatorRun } from '../../../src/adapters/android/copy-again.js';
 import { adbCommand, chooseEmulator, type EmulatorRead } from '../../../src/adapters/android/emulator.js';
 import { runProcess } from '../../../src/adapters/android/exec.js';
 import { moduleRecordSchema, ReadBudget, type RenderUnitResult } from '../../../src/adapters/android/render-results.js';
+import { copyPlaces } from '../../helpers/copy-places.js';
 import { keepOutput } from '../../helpers/device-log.js';
 import { connectedFailure, deviceClasses } from '../../helpers/device-report.js';
 import { keepRemoteSettingsOut } from '../../helpers/remote-settings.js';
@@ -40,18 +41,13 @@ describe.runIf(process.env['IZZY_DS_ANDROID_EMULATOR'] === '1')('the kit emulato
   // Gradle's own output folder of its reports: emptied before the run, so what is in it after is of this run, whatever a clock says
   const reports = path.join(EXAMPLE, 'android/app/build/outputs/androidTest-results/connected');
 
-  // where a second copy from the device goes (issue #258): below the app's build folder, a new folder for each read
-  const copies = 'android/app/build/izzy-ds-copies';
-  let reads = 0;
+  let copyPlace: () => string; // where a second copy from the device goes (issue #258): a new folder for each read
   /** The run's files as the rendered stage reads them, with what Gradle's copy lacks copied again from the device. */
   const collect = async (): Promise<EmulatorRun> => {
     const device = await chooseEmulator(runProcess, process.env, REPO);
     if (device.kind !== 'device') throw new Error(device.detail);
-    const into = `${copies}/${++reads}`;
-    mkdirSync(path.join(EXAMPLE, into), { recursive: true });
-    return readEmulatorRun({ run: runProcess, env: process.env, cwd: REPO, serial: device.serial }, { root: EXAMPLE, buildDir: 'android/app/build', variant: 'debug', runId: run, into }, new ReadBudget());
+    return readEmulatorRun({ run: runProcess, env: process.env, cwd: REPO, serial: device.serial }, { root: EXAMPLE, buildDir: 'android/app/build', variant: 'debug', runId: run, into: copyPlace() }, new ReadBudget());
   };
-  afterAll(() => rmSync(path.join(EXAMPLE, copies), { recursive: true, force: true }));
 
   const logcat = (...args: string[]): string[] => [...(process.env['ANDROID_SERIAL'] ? ['-s', process.env['ANDROID_SERIAL']] : []), 'logcat', ...args];
   /**
@@ -76,7 +72,7 @@ describe.runIf(process.env['IZZY_DS_ANDROID_EMULATOR'] === '1')('the kit emulato
       `${p}package=agency.izzy.ds.kit`, `${p}notClass=agency.izzy.ds.kit.IzzyDsEmulatorCapabilityTest`, `${p}izzyds.tier=nightly`, `${p}izzyds.components=Button:Card:ServicesList`, `${p}izzyds.run=${run}`,
       `-Pizzyds.run=${run}`, `-Pizzyds.out=${out}`, '-Pizzyds.record=:app:izzyDsRunRecordDebugAndroidTest', // as izzy-ds itself asks: the run's record
     ], { cwd: REPO, timeoutMs: 14 * 60_000, afterTimeout: () => stopOnDevice([APP, `${APP}.test`]), onFailure: async (r) => connectedFailure(reports, `${r.stdout}\n${r.stderr}`, await deviceLog()) });
-    rmSync(path.join(EXAMPLE, copies), { recursive: true, force: true });
+    copyPlace = copyPlaces(EXAMPLE, 'android/app/build'); // the build made that folder
     const got = await collect();
     for (const said of [got.noPlan, got.summary, got.note]) if (said !== null) process.stdout.write(`izzy-ds emulator copy: ${said}\n`); // Gradle's own copy lost files
     read = got.read;
@@ -134,7 +130,7 @@ describe.runIf(process.env['IZZY_DS_ANDROID_EMULATOR'] === '1')('the kit emulato
     const same = (got: EmulatorRun) => {
       expect(got).toMatchObject({ noPlan: null, summary: null });
       expect(got.lost.size).toBe(0);
-      expect(got.read.folder!.startsWith(`${copies}/`)).toBe(true);
+      expect(got.read.folder).toContain('/from-device-');
       expect(globSync('**/*.json', { cwd: path.join(EXAMPLE, got.read.folder!) }).sort()).toEqual(names);
       for (const [name, bytes] of whole) expect(readFileSync(path.join(EXAMPLE, got.read.folder!, name)).equals(bytes), name).toBe(true);
     };
