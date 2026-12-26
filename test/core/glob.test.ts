@@ -5,7 +5,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { isCI } from '../../src/core/env.js';
-import { couldEndWith, couldReach, expandRepoGlobs, gapProblem, reachesBelow, takesFile, walkRepo, walkRepoWhole, WalkGapError, type RepoGap } from '../../src/core/glob.js';
+import { couldEndWith, couldReach, gapProblem, reachesBelow, takesFile, walkRepo, walkRepoWhole, WalkGapError, type RepoGap } from '../../src/core/glob.js';
 import { logCost, measured } from '../helpers/cpu.js';
 import { canRun, onMac } from '../helpers/mac-only.js';
 import { tempDir } from '../helpers/temp.js';
@@ -56,20 +56,23 @@ const recordingReaddir = async (fn: () => Promise<void>) =>
   (await recording('readdir', fn)).map((d) => path.relative(root, d).split(path.sep).join('/'));
 const asUser = process.platform !== 'win32' && process.getuid?.() !== 0; // chmod 000 keeps a non-root user out
 
-describe('expandRepoGlobs', () => {
+// The files alone, for the tests of what a glob matches.
+const filesOf = async (...args: Parameters<typeof walkRepo>) => (await walkRepo(...args)).files;
+
+describe('walkRepo: files', () => {
   it('finds paths with a dot segment when a glob names them', async () => {
     files(['.storybook/main.ts', '.storybook/sub/preview.tsx', '.env', 'src/.hidden/b.css', 'src/a.css']);
-    expect(await expandRepoGlobs(root, ['.storybook/**'])).toEqual(['.storybook/main.ts', '.storybook/sub/preview.tsx']);
-    expect(await expandRepoGlobs(root, ['.env'])).toEqual(['.env']);
-    expect(await expandRepoGlobs(root, ['src/.hidden/*.css'])).toEqual(['src/.hidden/b.css']);
+    expect(await filesOf(root, ['.storybook/**'])).toEqual(['.storybook/main.ts', '.storybook/sub/preview.tsx']);
+    expect(await filesOf(root, ['.env'])).toEqual(['.env']);
+    expect(await filesOf(root, ['src/.hidden/*.css'])).toEqual(['src/.hidden/b.css']);
     // a wildcard doesn't match a dot segment it doesn't name, as with fs.glob
-    expect(await expandRepoGlobs(root, ['src/**/*.css'])).toEqual(['src/a.css']);
+    expect(await filesOf(root, ['src/**/*.css'])).toEqual(['src/a.css']);
   });
 
   it.skipIf(!fs.existsSync('/etc/hosts'))('returns only in-repo matches for a glob with an absolute alternative', async () => {
     files(['src/hosts']);
     const dirs = await recordingReaddir(async () => {
-      expect(await expandRepoGlobs(root, ['{/etc,src}/hosts', '/etc/*', '../*/**'])).toEqual(['src/hosts']);
+      expect(await filesOf(root, ['{/etc,src}/hosts', '/etc/*', '../*/**'])).toEqual(['src/hosts']);
     });
     expect(dirs.length).toBeGreaterThan(0);
     for (const d of dirs) expect(d.startsWith('..') || path.isAbsolute(d), d).toBe(false);
@@ -82,7 +85,7 @@ describe('expandRepoGlobs', () => {
     fs.symlinkSync('real', path.join(root, 'alias'));
     let result: string[] = [];
     const dirs = await recordingReaddir(async () => {
-      result = await expandRepoGlobs(root, ['**', 'out/**', 'alias/**', '**/*.txt']);
+      result = await filesOf(root, ['**', 'out/**', 'alias/**', '**/*.txt']);
     });
     expect(result).toEqual(['real/a.txt']);
     expect(dirs.sort()).toEqual(['', 'real']);
@@ -92,12 +95,12 @@ describe('expandRepoGlobs', () => {
     files(['d/f.txt']);
     fs.mkdirSync(path.join(root, 'empty'));
     if (!noSymlinks) fs.symlinkSync('d/f.txt', path.join(root, 'link.txt'));
-    expect(await expandRepoGlobs(root, ['**', '*'])).toEqual(['d/f.txt']);
+    expect(await filesOf(root, ['**', '*'])).toEqual(['d/f.txt']);
   });
 
   it('returns sorted, unique repo-relative POSIX paths', async () => {
     files(['z.css', 'b/a.css', 'a.css', 'B.css', 'b/0.css']);
-    const got = await expandRepoGlobs(root, ['**/*.css', '*.css']);
+    const got = await filesOf(root, ['**/*.css', '*.css']);
     expect(got).toEqual(['B.css', 'a.css', 'b/0.css', 'b/a.css', 'z.css']);
     expect(got).toEqual([...got].sort());
   });
@@ -105,92 +108,63 @@ describe('expandRepoGlobs', () => {
   it("always excludes node_modules (at any depth) and the root's .git, and also each exclude glob", async () => {
     files(['node_modules/m/i.js', 'node_modules/.bin/x.js', 'pkg/node_modules/x/y.js', '.git/hooks/h.js', 'dist/x.js',
       'src/a.js', 'src/.git/kept.js']);
-    expect(await expandRepoGlobs(root, ['**/*.js'], ['dist/**'])).toEqual(['src/a.js']);
-    expect(await expandRepoGlobs(root, ['**/node_modules/**', 'node_modules/.bin/*', '.git/**'])).toEqual([]);
-    expect(await expandRepoGlobs(root, ['src/.git/*'])).toEqual(['src/.git/kept.js']); // only the root's .git
+    expect(await filesOf(root, ['**/*.js'], ['dist/**'])).toEqual(['src/a.js']);
+    expect(await filesOf(root, ['**/node_modules/**', 'node_modules/.bin/*', '.git/**'])).toEqual([]);
+    expect(await filesOf(root, ['src/.git/*'])).toEqual(['src/.git/kept.js']); // only the root's .git
     // the excluded directories are not even read
     const dirs = await recordingReaddir(async () => {
-      await expandRepoGlobs(root, ['**']);
+      await filesOf(root, ['**']);
     });
     expect(dirs.filter((d) => d.split('/').includes('node_modules') || d === '.git' || d.startsWith('.git/'))).toEqual([]);
   });
 
   it("leaves out the root's .git when it is a file, as in a git worktree", async () => {
     files(['.git', '.env', 'src/.git']);
-    expect(await expandRepoGlobs(root, ['.git', '.*', '**/.git'])).toEqual(['.env', 'src/.git']);
+    expect(await filesOf(root, ['.git', '.*', '**/.git'])).toEqual(['.env', 'src/.git']);
   });
 
   it("walks each glob from its literal start, once per start, and the start's ancestors are only listed", async () => {
     files(['src/components/A/a.tsx', 'src/components/A/a.css', 'src/other/b.tsx', 'lib/c.tsx', 'top.tsx']);
     let dirs = await recordingReaddir(async () => {
-      expect(await expandRepoGlobs(root, ['src/components/**/*.tsx'])).toEqual(['src/components/A/a.tsx']);
+      expect(await filesOf(root, ['src/components/**/*.tsx'])).toEqual(['src/components/A/a.tsx']);
     });
     expect(dirs.sort()).toEqual(['', 'src', 'src/components', 'src/components/A']);
     dirs = await recordingReaddir(async () => {
-      expect(await expandRepoGlobs(root, ['src/**/*.tsx', 'src/components/**/*.css', 'src/components/A/*'])).toEqual([
+      expect(await filesOf(root, ['src/**/*.tsx', 'src/components/**/*.css', 'src/components/A/*'])).toEqual([
         'src/components/A/a.css', 'src/components/A/a.tsx', 'src/other/b.tsx']);
     });
     expect(dirs.sort()).toEqual(['', 'src', 'src/components', 'src/components/A', 'src/other']); // each read once
     // a literal start segment matches exactly, as path.posix.matchesGlob matches literal segments
-    expect(await expandRepoGlobs(root, ['SRC/**/*.tsx'])).toEqual([]);
+    expect(await filesOf(root, ['SRC/**/*.tsx'])).toEqual([]);
   });
 
   it('never enters a directory an exclude names as <literal>/**, and checks other excludes per file', async () => {
     files(['src/a.ts', 'src/gen/g.ts', 'dist/d.ts', 'src/b.test.ts']);
     const dirs = await recordingReaddir(async () => {
-      expect(await expandRepoGlobs(root, ['**/*.ts'], ['dist/**', 'src/gen/**', '**/*.test.ts'])).toEqual(['src/a.ts']);
+      expect(await filesOf(root, ['**/*.ts'], ['dist/**', 'src/gen/**', '**/*.test.ts'])).toEqual(['src/a.ts']);
     });
     expect(dirs.sort()).toEqual(['', 'src']);
     // a <literal>/** exclude removes the whole folder, dot entries included, though matchesGlob alone would keep them
     files(['dist/.cache/x.ts']);
     expect(path.posix.matchesGlob('dist/.cache/x.ts', 'dist/**')).toBe(false);
-    expect(await expandRepoGlobs(root, ['**/*.ts', 'dist/.cache/*'], ['dist/**'])).toEqual(['src/a.ts', 'src/b.test.ts', 'src/gen/g.ts']);
+    expect(await filesOf(root, ['**/*.ts', 'dist/.cache/*'], ['dist/**'])).toEqual(['src/a.ts', 'src/b.test.ts', 'src/gen/g.ts']);
   });
 
   it('resolves each start directory once, not each file', async () => {
     files(Array.from({ length: 50 }, (_, i) => `src/f${i}.ts`)); // test inputs
     const real = await recording('realpath', async () => {
-      expect(await expandRepoGlobs(root, ['src/*.ts'])).toHaveLength(50);
+      expect(await filesOf(root, ['src/*.ts'])).toHaveLength(50);
     });
     expect(real.length).toBeLessThanOrEqual(2);
   });
 
-  it.skipIf(!asUser)('skips an unreadable directory below a start, and throws for a start that cannot be read', async () => {
+  it.skipIf(!asUser)('skips an unreadable directory below a start', async () => {
     files(['src/a.ts', 'src/locked/b.ts']);
     fs.chmodSync(path.join(root, 'src', 'locked'), 0o000);
     try {
-      expect(await expandRepoGlobs(root, ['src/**/*.ts'])).toEqual(['src/a.ts']);
-      const err = await expandRepoGlobs(root, ['src/locked/**']).then(() => undefined, (e: unknown) => e);
-      expect((err as NodeJS.ErrnoException).code).toBe('EACCES');
+      expect(await filesOf(root, ['src/**/*.ts'])).toEqual(['src/a.ts']);
     } finally {
       fs.chmodSync(path.join(root, 'src', 'locked'), 0o755);
-    }
-  });
-
-  it.skipIf(!asUser)('throws for an unreadable start nested inside another start', async () => {
-    files(['src/a.ts', 'src/locked/b.ts']);
-    fs.chmodSync(path.join(root, 'src', 'locked'), 0o000);
-    try {
-      const err = await expandRepoGlobs(root, ['src/**', 'src/locked/**']).then(() => undefined, (e: unknown) => e);
-      expect((err as NodeJS.ErrnoException).code).toBe('EACCES');
-    } finally {
-      fs.chmodSync(path.join(root, 'src', 'locked'), 0o755);
-    }
-  });
-
-  // review 1 of #255, finding 10: nothing after the unreadable start is read, so no later failure is thrown for it
-  it.skipIf(!asUser)('throws at an unreadable start at once, before the next start is listed', async () => {
-    files(['a/x.ts', 'b/deep/y.ts']);
-    fs.chmodSync(path.join(root, 'a'), 0o000);
-    try {
-      let err: unknown;
-      const dirs = await recordingReaddir(async () => {
-        err = await expandRepoGlobs(root, ['a/**', 'b/**']).then(() => undefined, (e: unknown) => e);
-      });
-      expect((err as NodeJS.ErrnoException).code).toBe('EACCES');
-      expect(dirs).toEqual(['', 'a']);
-    } finally {
-      fs.chmodSync(path.join(root, 'a'), 0o755);
     }
   });
 
@@ -199,7 +173,7 @@ describe('expandRepoGlobs', () => {
     const names = ['a{b}', 'ab', 'x.{ts}', 'x.ts', 'x.tsx', 'x{a,b}', 'xa', 'xb'];
     files(names);
     for (const g of ['a{b}', 'x.{ts}', 'x.{ts,tsx}', 'x\\{a,b}', 'x{a,b}', 'x.{t{s,sx}}'])
-      expect(await expandRepoGlobs(root, [g]), g).toEqual(names.filter((f) => path.posix.matchesGlob(f, g)).sort());
+      expect(await filesOf(root, [g]), g).toEqual(names.filter((f) => path.posix.matchesGlob(f, g)).sort());
   });
 
   it('expands 10 globs over 20k files in under 2 s of CPU', { timeout: 300_000 }, async () => {
@@ -217,7 +191,7 @@ describe('expandRepoGlobs', () => {
     const globs = ['src/**/*.{ts,tsx}', 'src/**/*.css', 'src/components/**/*.tsx', 'src/**/*.stories.{ts,tsx}',
       'src/i18n/**/*.json', 'locales/**/*.json', '**/*.swift', '**/src/main/**/*.kt', 'src/**/C1.stories.tsx',
       'src/**/C2.stories.tsx'];
-    const m = await measured(() => expandRepoGlobs(root, globs, ['dist/**']));
+    const m = await measured(() => filesOf(root, globs, ['dist/**']));
     logCost('glob: 10 globs over 20k files', m);
     expect(m.value).toHaveLength(rels.length - 1000 - 4500); // everything but dist and the features' .json files
     // CPU time of this thread, not wall time: other processes and a busy disk stretch wall time by any amount
@@ -226,11 +200,11 @@ describe('expandRepoGlobs', () => {
   });
 
   it('returns [] for a root that does not exist', async () => {
-    expect(await expandRepoGlobs(path.join(tmp, 'missing'), ['**'])).toEqual([]);
+    expect(await filesOf(path.join(tmp, 'missing'), ['**'])).toEqual([]);
   });
 });
 
-describe('expandRepoGlobs: options.links', () => {
+describe('walkRepo: links', () => {
   it('lists the links the globs match, apart from the files, and follows none', async () => {
     const root = tempDir('izzy-glob-links-');
     fs.mkdirSync(path.join(root, 'src/real'), { recursive: true });
@@ -238,8 +212,7 @@ describe('expandRepoGlobs: options.links', () => {
     fs.symlinkSync('real/A.swift', path.join(root, 'src/B.swift'));
     fs.symlinkSync('real', path.join(root, 'src/dir.swift'));
     fs.symlinkSync('real/A.swift', path.join(root, 'src/Gen.swift'));
-    const links: string[] = [];
-    const files = await expandRepoGlobs(root, ['src/**/*.swift'], ['src/Gen.swift'], { links });
+    const { files, links } = await walkRepo(root, ['src/**/*.swift'], ['src/Gen.swift']);
     expect(files).toEqual(['src/real/A.swift']);
     expect(links).toEqual(['src/B.swift', 'src/dir.swift']);
   });

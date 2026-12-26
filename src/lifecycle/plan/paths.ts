@@ -300,7 +300,7 @@ function exactGlob(glob: string): RegExp {
  * Windows file systems do (`.IZZY-DS/Journal.json` is the journal there); use it only where a match tightens what
  * may happen, never for a class that grants something. Without it the match is exact-case, and `glob` may use only
  * `*` within a segment and `**` as a whole segment. A `<literal>/**` or `**\/<literal>/**` glob means the whole
- * folder and the folder's own path, dot entries included, the way Plan 0's expandRepoGlobs reads a folder exclude
+ * folder and the folder's own path, dot entries included, the way walkRepo (src/core/glob.ts) reads a folder exclude
  * (matchesGlob's `**` skips dot entries, so `.izzy-ds/home/**` alone would miss `.izzy-ds/home/.impeccable/design.json`).
  */
 export function inClassGlob(p: string, glob: string, foldCase: boolean): boolean {

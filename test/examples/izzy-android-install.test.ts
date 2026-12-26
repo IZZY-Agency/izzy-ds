@@ -10,7 +10,7 @@ import { describe, expect, it } from 'vitest';
 import { androidInstallSteps } from '../../src/adapters/android/install.js';
 import { ANDROID_WORKFLOW_PATH } from '../../src/adapters/android/workflow.js';
 import { loadConfig } from '../../src/core/config.js';
-import { expandRepoGlobs } from '../../src/core/glob.js';
+import { walkRepo } from '../../src/core/glob.js';
 import { packageRoot } from '../../src/core/package-root.js';
 import { writeFileSafe } from '../../src/core/safe-fs.js';
 import type { PlanStep } from '../../src/core/seams.js';
@@ -68,7 +68,7 @@ describe('the Compose example, against the Android install steps', () => {
 
   it('the derived globs take in the components and the previews, and no other file', async () => {
     const { patch } = patchOf(await stepsOn(await loadConfig(EXAMPLE)));
-    const names = async (globs: string[]) => (await expandRepoGlobs(EXAMPLE, globs)).map((f) => path.posix.basename(f)).sort();
+    const names = async (globs: string[]) => (await walkRepo(EXAMPLE, globs)).files.map((f) => path.posix.basename(f)).sort();
     expect(await names(patch.components!)).toEqual(['DsButton.kt', 'DsCard.kt', 'DsEmptyState.kt', 'DsTextField.kt', 'DsTopBar.kt']);
     expect(await names([patch.galleries![0]!.replace('<component>', '*')])).toEqual([
       'ButtonPreviews.kt', 'CardPreviews.kt', 'EmptyStatePreviews.kt', 'NavigationPreviews.kt', 'ServicesListPreviews.kt', 'TextFieldPreviews.kt',

@@ -212,7 +212,7 @@ describe('M09: the variant', () => {
 describe('M14: the globs written into the config', () => {
   it('a folder with glob characters becomes a literal prefix the config accepts and the matcher matches only there', async () => {
     const { parseConfig } = await import('../../../src/core/config.js');
-    const { expandRepoGlobs } = await import('../../../src/core/glob.js');
+    const { walkRepo } = await import('../../../src/core/glob.js');
     const fs = await import('node:fs');
     const root = copyFixture();
     fs.mkdirSync(`${root}/client@2`);
@@ -224,7 +224,7 @@ describe('M14: the globs written into the config', () => {
     const config = androidProjectConfig({ gradleRoot: 'client@2/android', module: ':app', variant: 'debug' });
     // the merged patch goes through the full config parser, as setup's merge does
     expect(() => parseConfig(JSON.stringify({ ...config, platforms: { android: { ...config.platforms.android, ...patch } } }))).not.toThrow();
-    const matched = await expandRepoGlobs(root, patch.source!);
+    const { files: matched } = await walkRepo(root, patch.source!);
     expect(matched).toContain('client@2/android/app/src/main/kotlin/A.kt');
     expect(matched.every((f) => f.startsWith('client@2/android/app/'))).toBe(true);
   });
