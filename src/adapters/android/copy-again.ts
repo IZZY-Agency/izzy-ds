@@ -14,13 +14,13 @@ import path from 'node:path';
 import { mkdirSafe } from '../../core/safe-fs.js';
 import { ADDITIONAL_OUTPUT, adbCommand, collectEmulatorResults, type EmulatorRead } from './emulator.js';
 import type { ProcessResult, Runner } from './exec.js';
-import { BUDGET_NOTE, ReadBudget, readRunFolder, resultFile, screenshotFile } from './render-results.js';
+import { BUDGET_NOTE, ReadBudget, type ReadLimits, readRunFolder, resultFile, screenshotFile } from './render-results.js';
 
 /** Where androidx's test storage service writes on the device; the plugin above pulls the same folder. It empties it only before a run. */
 export const DEVICE_OUTPUT = '/sdcard/googletest/test_outputfiles';
 
 export interface CopyLimits {
-  totalMs: number; // the whole recovery: every wait, try and pause
+  totalMs: number; // the whole recovery: every wait, try and pause, and the reading of what was copied
   waitMs: number; // one wait for the device to be online again
   pullMs: number; // one pull
   listMs: number; // one look at what the device holds
@@ -197,16 +197,49 @@ function lookedAt(r: ProcessResult, said: string, runId: string): OnDevice {
 }
 
 /**
+ * The time of one recovery, from the first look at what Gradle's copy lacks to the end of the reading of the last copy, by a
+ * clock that nobody sets. No step starts once it is used; an adb call gets what is left of it as its limit. One that is
+ * ended at its limit is told to end, and killed a second later if it has not; the recovery does not wait for that (exec.ts).
+ */
+class RecoveryTime {
+  private readonly until: number;
+  readonly words: string;
+  constructor(totalMs: number) {
+    this.until = performance.now() + totalMs;
+    this.words = `no time was left (${seconds(totalMs)} for all of it)`;
+  }
+  left(): number {
+    return Math.max(0, this.until - performance.now());
+  }
+}
+
+/** The budget of a second copy. Its reads end with the recovery's time; once the copy is judged, only by the caps. */
+class CopyBudget extends ReadBudget {
+  private time: RecoveryTime | null;
+  constructor(limits: ReadLimits, time: RecoveryTime) {
+    super(limits);
+    this.time = time;
+  }
+  override entry(): boolean {
+    return this.time?.left() !== 0 && super.entry();
+  }
+  override allowance(): number {
+    return this.time?.left() === 0 ? 0 : super.allowance();
+  }
+  judged(): void {
+    this.time = null;
+  }
+}
+
+/**
  * Copies the run's whole folder from the device into a fresh folder below `into`, until `judge` takes a copy or the
  * tries end; every wait and try within `limits`.
  */
-async function pullAgain(device: DeviceAccess, place: EmulatorRunPlace, limits: CopyLimits, judge: (folder: string) => Promise<Judged>): Promise<Second> {
+async function pullAgain(device: DeviceAccess, place: EmulatorRunPlace, limits: CopyLimits, time: RecoveryTime, judge: (folder: string) => Promise<Judged>): Promise<Second> {
   const { root, into, runId } = place;
   const { serial } = device;
-  const deadline = Date.now() + limits.totalMs;
-  const left = () => Math.max(0, deadline - Date.now());
   const adb = async (args: string[], most: number) => {
-    const timeoutMs = Math.min(most, left());
+    const timeoutMs = Math.min(most, time.left());
     const r = await device.run(adbCommand(device.env), ['-s', serial, ...args], { cwd: device.cwd, env: device.env, timeoutMs });
     return { ...r, said: adbSaid(r, timeoutMs), timeoutMs };
   };
@@ -219,19 +252,23 @@ async function pullAgain(device: DeviceAccess, place: EmulatorRunPlace, limits: 
     return onDevice;
   };
   let tried = 0;
+  const also = (now: string) => {
+    why = [why, now].filter(Boolean).join('; then ');
+  };
   while (tried < limits.tries) {
-    if (tried > 0) await new Promise((done) => setTimeout(done, Math.min(limits.pauseMs, left())));
-    if (left() === 0) {
-      why = [why, `no time was left for ${tried === 0 ? 'a try' : 'another try'} (${seconds(limits.totalMs)} for all of it)`].filter(Boolean).join('; ');
+    if (tried > 0) await new Promise((done) => setTimeout(done, Math.min(limits.pauseMs, time.left())));
+    if (time.left() === 0) {
+      also(time.words);
       break;
     }
     const back = await adb(['wait-for-device'], limits.waitMs);
     if (back.code !== 0) {
       const words = lastWords(back.stderr);
       const now = back.timedOut ? `${serial} did not come back within ${seconds(back.timeoutMs)}${words === '' ? '' : `: ${words}`}` : `${serial} could not be waited for: ${back.said}`;
-      why = [why, now].filter(Boolean).join('; then ');
+      also(now);
       break;
     }
+    if (time.left() === 0) continue; // the loop says so
     tried += 1;
     const fresh = `${into}/from-device-${tried}`;
     try {
@@ -243,6 +280,10 @@ async function pullAgain(device: DeviceAccess, place: EmulatorRunPlace, limits: 
     const pulled = await adb(['pull', remote, path.join(root, fresh)], limits.pullMs);
     const tries = `${tried} ${tried === 1 ? 'try' : 'tries'}, the last: `;
     if (pulled.code === 0) {
+      if (time.left() === 0) {
+        why = `${tries}the copy from ${serial} could not be read`;
+        continue;
+      }
       const got = await judge(`${fresh}/${runId}`);
       if ('taken' in got) return { kind: 'copied', taken: got.taken, tries: tried };
       why = `${tries}${got.why}`;
@@ -250,7 +291,7 @@ async function pullAgain(device: DeviceAccess, place: EmulatorRunPlace, limits: 
       continue; // the device may have dropped and come back in the middle of it: the next copy may hold more
     }
     why = `${tries}${pulled.said}`;
-    if (left() === 0) continue; // the loop says so
+    if (time.left() === 0) continue;
     const looked = await adb(['shell', lookLine(runId)], limits.listMs);
     if (learn(lookedAt(looked, looked.said, runId)).kind === 'absent') break; // there is nothing to copy
   }
@@ -317,18 +358,24 @@ export async function readEmulatorRun(
   const first = await collectEmulatorResults(root, buildDir, variant, runId, budget);
   const whole: EmulatorRun = { read: first, budget, noPlan: null, lost: new Map(), summary: null, note: null };
   if (first.cut || first.olderKit || (first.folder === null && first.problems.length > 0)) return whole;
+  const time = new RecoveryTime(limits.totalMs);
   const planned = first.planned ?? new Set<string>();
   const firstItems = await itemsOf(root, first, planned, picturesOf(first));
   if (isWhole(firstItems)) return whole;
 
-  const second = await pullAgain(device, place, limits, async (folder) => {
-    const own = new ReadBudget(budget.limits);
+  const second = await pullAgain(device, place, limits, time, async (folder) => {
+    const own = new CopyBudget(budget.limits, time);
     const read: EmulatorRead = { ...(await readRunFolder(root, folder, runId, 'emulator', own)), folder };
+    if (read.cut) {
+      const why = time.left() === 0 ? `the copy from ${serial} was not read to its end` : `the copy from ${serial} was not judged: ${own.exceeded()}`;
+      return { why, onDevice: { kind: 'unknown', said: 'its copy was not read to its end' } };
+    }
     const all = new Set([...planned, ...(read.planned ?? [])]);
     const pictures = picturesOf(first, read);
     const [before, now] = [await itemsOf(root, first, all, pictures), await itemsOf(root, read, all, pictures)];
     const [gone, back] = [leadOf(before, now), leadOf(now, before)];
     if (nothing(gone) && !nothing(back)) {
+      own.judged();
       return { taken: { read, budget: own, back, items: now } };
     }
     const why = nothing(gone) ? `the copy from ${serial} holds no more than Gradle's` : `the copy from ${serial} lacked ${inWords(gone)} that Gradle's copy holds`;

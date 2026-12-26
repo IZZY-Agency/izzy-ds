@@ -1,6 +1,6 @@
 import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { COPY_AGAIN, DEVICE_OUTPUT, readEmulatorRun, type CopyLimits } from '../../../src/adapters/android/copy-again.js';
 import { ADDITIONAL_OUTPUT } from '../../../src/adapters/android/emulator.js';
 import type { ProcessResult, Runner } from '../../../src/adapters/android/exec.js';
@@ -32,7 +32,7 @@ const PLAN_OF_RESULTS = (() => {
  * A project whose build holds `host` of the real run's files as Gradle's copy, and an adb whose device is a folder with
  * `device` of them. `pulls` gives what each pull does before it works: a result it ends with, having copied nothing.
  */
-function scene(how: { host: string[] | null; device: string[] | null; pulls?: ProcessResult[]; wait?: ProcessResult | (() => ProcessResult); list?: ProcessResult; plan?: 'of the results' }) {
+function scene(how: { host: string[] | null; device: string[] | null; pulls?: ProcessResult[]; wait?: ProcessResult | (() => ProcessResult); list?: ProcessResult; plan?: 'of the results'; takes?: Record<string, number> }) {
   const root = tempDir('izzy-ds-copy-');
   const sdcard = tempDir('izzy-ds-device-');
   const onDevice = path.join(sdcard, 'googletest/test_outputfiles');
@@ -58,6 +58,10 @@ function scene(how: { host: string[] | null; device: string[] | null; pulls?: Pr
   };
   const run: Runner = async (cmd, args, opts) => {
     calls.push({ args, timeoutMs: opts.timeoutMs });
+    if (how.takes?.[args[2]!] !== undefined) {
+      const then = performance.now() + how.takes[args[2]!]!;
+      vi.spyOn(performance, 'now').mockImplementation(() => then);
+    }
     expect([cmd, args[0], args[1]]).toEqual(['adb', '-s', SERIAL]);
     if (args[2] === 'wait-for-device') return (typeof how.wait === 'function' ? how.wait() : how.wait) ?? ok();
     if (args[2] === 'pull') {
@@ -378,6 +382,53 @@ describe('readEmulatorRun: a copy from the device that is not whole (#258)', () 
     const none = scene({ host: but(...GAP), device: ALL });
     const got = await none.read({ ...FAST, totalMs: 0 });
     expect(none.calls).toEqual([]);
-    expect(got.summary).toMatch(/no time was left/);
+    expect(got.summary).toMatch(/no time was left \(0 s for all of it\)/);
+  });
+
+  // review 1 of #259, finding 9
+  describe('its time', () => {
+    let now: number; // test input: the monotonic clock, moved on by what a step is said to take
+    beforeEach(() => {
+      now = 5_000;
+      vi.spyOn(performance, 'now').mockImplementation(() => now);
+    });
+    afterEach(() => void vi.restoreAllMocks());
+    const lost = (how: Partial<Parameters<typeof scene>[0]>) => scene({ host: but(...GAP), device: ALL, ...how });
+
+    it('is not made longer by a wall clock that is set back, and no step starts once it is used', async () => {
+      let wall = 1e12;
+      vi.spyOn(Date, 'now').mockImplementation(() => (wall -= 60_000));
+      const s = lost({ pulls: [failed(OFFLINE), failed(OFFLINE), failed(OFFLINE)], takes: { 'wait-for-device': 20_000, pull: 30_000, shell: 5_000 } });
+      const got = await s.read({ ...FAST, totalMs: 75_000 });
+      expect(s.calls.map((c) => [c.args[2], c.timeoutMs])).toEqual([
+        ['wait-for-device', 60_000], ['pull', 55_000], ['shell', 10_000], ['wait-for-device', 20_000], // 55 s used, then all 75
+      ]);
+      expect(got.summary).toMatch(/device offline; then no time was left \(75 s for all of it\)/);
+      expect(got.read.folder).toBe(path.relative(s.root, s.host));
+    });
+
+    it('starts no reading of a second copy without time', async () => {
+      const late = lost({ takes: { pull: 75_000 } });
+      const none = await late.read({ ...FAST, totalMs: 75_000 });
+      expect(none.summary).toMatch(/no time was left/);
+      expect(none.read.folder).toBe(path.relative(late.root, late.host));
+    });
+
+    it('ends the reading of a second copy with it, and does not judge that copy', async () => {
+      const slow = lost({});
+      slow.afterPull(1, () => vi.spyOn(performance, 'now').mockImplementation(() => (now += 5_000))); // each look at the clock comes 5 s later
+      const got = await slow.read({ ...FAST, totalMs: 75_000 });
+      expect(got.read.folder).toBe(path.relative(slow.root, slow.host));
+      expect(got.summary).toMatch(/the copy from emulator-5554 was not read to its end; then no time was left/);
+      expect(slow.asked()).toEqual(['wait-for-device', 'pull']);
+    });
+
+    it('is over once a copy is judged: what the check reads of it later is not bounded by it', async () => {
+      const { budget, note } = await lost({}).read({ ...FAST, totalMs: 75_000 });
+      expect(note).not.toBeNull();
+      now += 1e9;
+      expect(budget.allowance()).toBeGreaterThan(0);
+      expect(budget.entry()).toBe(true);
+    });
   });
 });
