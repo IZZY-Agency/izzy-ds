@@ -302,13 +302,20 @@ describe('runStorybookA11y with a fake vitest', () => {
     expect(r.get(idOf(LIGHT))).toEqual({ findings: [] });
   }, STUCK_TEST_MS);
 
+  it('a run that ended badly says so, and that a process it started may still be running (ruling 1)', async () => {
+    const r = await settled(runStorybookA11y(project({ exit: 3, holder: holderIn(heldOutput()) }), [LIGHT], entries));
+    expect(r.get(idOf(LIGHT))).toMatchObject({ error: expect.stringMatching(/ exited with 3; a process it started may still be running \(the run's output was still open after the run had ended\): look for one that/) });
+    const quiet = await runStorybookA11y(project({ exit: 3 }), [LIGHT], entries);
+    expect(quiet.get(idOf(LIGHT))).toMatchObject({ error: expect.stringMatching(/ exited with 3$/) });
+  }, STUCK_TEST_MS);
+
   it('a helper that keeps the output open does not keep the pass waiting past its limit (issue #107)', async () => {
     const held = heldOutput();
     const limit = limitInHand();
     const pass = runStorybookA11y(project({ exit: 0, sleepMs: 60_000, holder: holderIn(held) }), [LIGHT], entries, { limits: { runMs: limit.ms, passMs: 2 * limit.ms } });
     await held.ready();
     limit.reach();
-    expect((await settled(pass)).get(idOf(LIGHT))).toMatchObject({ error: expect.stringMatching(/didn't finish in 3600.011 s$/) });
+    expect((await settled(pass)).get(idOf(LIGHT))).toMatchObject({ error: `Storybook's Vitest run (${idOf(LIGHT).split('@')[1]}) didn't finish in 3600.011 s; a process it started may still be running (the run's output was still open after the run was stopped): look for one that a setup file or a plugin starts, and end it` });
   }, STUCK_TEST_MS);
 
   it('notes the AAA tags the preview leaves out (finding 6)', async () => {

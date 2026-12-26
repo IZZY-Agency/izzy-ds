@@ -943,7 +943,8 @@ export async function runStorybookA11y(
       set(storyUnits({ stories, result, overrides, preview, config, fileOf, why }));
     } catch (err) {
       if (/both map to unit|two stories map to unit/.test(errorText(err))) throw err;
-      failAll(config, errorText(err));
+      failAll(config, withHint(errorText(err), !ran.outputHeld ? '' :
+        `a process it started may still be running (the run's output was still open after the run ${ran.timedOut ? 'was stopped' : 'had ended'}): look for one that a setup file or a plugin starts, and end it`));
     }
   }
   return out;
