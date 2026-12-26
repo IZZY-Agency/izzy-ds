@@ -97,12 +97,15 @@ const isFinderIcon = async (root: string, rel: string): Promise<boolean> =>
   path.posix.basename(rel) === 'Icon\r' && (await fsp.lstat(path.join(root, ...rel.split('/'))).then((s) => s.isFile() && s.size === 0, () => false));
 
 // The folder around `rel` ('' for the root) when that one can't be entered, or null. The walk listed it, so it could enter
-// every folder above it. It is asked for itself (`<folder>/.`), never judged by a look at `rel`, which the access list of
-// `rel` can refuse too.
+// every folder above it. It is asked for itself, whether it may be searched, never judged by a look at `rel`, which the access
+// list of `rel` can refuse too. Null where that can't be told: it is gone, a link by now, its own data can't be read, or the
+// platform has no such permission (Windows).
 async function closedAround(root: string, rel: string): Promise<string | null> {
   if (rel === '') return null;
   const around = rel.split('/').slice(0, -1).join('/');
-  const code = await fsp.lstat(`${path.join(root, ...around.split('/'))}${path.sep}.`).then(() => null, codeOf);
+  const dir = path.join(root, ...around.split('/'));
+  if (!(await fsp.lstat(dir).then((s) => s.isDirectory(), () => false))) return null;
+  const code = await fsp.access(dir, fsp.constants.X_OK).then(() => null, codeOf);
   return code === 'EACCES' || code === 'EPERM' ? around : null;
 }
 

@@ -400,16 +400,45 @@ describe('walkRepo: gaps', () => {
     expect(gapProblem(noEntry('.'))).toBe("the project's root folder can't be entered (EACCES)");
   });
 
-  // review 1 of #260: an access list can keep the walk from a folder's listing and from its own data, with the one around it open
-  it.runIf(onMac() && asUser)('names the folder itself when its own access list refuses even a look at it', async () => {
+  // An access list can keep the walk from a folder's listing and from its data with the one around it open (review 1 of
+  // #260), or keep the data of the one around it alone (review 2): the folder itself is the gap in both.
+  it.runIf(onMac() && asUser).each([
+    ['its own access list refuses a look at it', 'src/private', 'list,search,readattr'],
+    ['the access list of the one around it refuses a look, but lets the walk through', 'src', 'readattr'],
+  ])('names the folder itself when %s', async (_, denied, what) => {
     files(['src/a.ts', 'src/private/b.ts']);
-    const dir = path.join(root, 'src/private');
-    execFileSync('/bin/chmod', ['+a', 'everyone deny list,search,readattr', dir]);
+    const dir = path.join(root, denied);
+    fs.chmodSync(path.join(root, 'src/private'), 0o000);
+    execFileSync('/bin/chmod', ['+a', `everyone deny ${what}`, dir]);
     try {
       expect(() => fs.lstatSync(dir)).toThrow(/EACCES/);
-      expect((await walkRepo(root, ['src/**/*.ts'])).gaps).toEqual([{ path: 'src/private', kind: 'folder', why: 'unreadable', code: 'EACCES' }]);
+      expect((await walkRepo(root, ['**/*.ts'])).gaps).toEqual([{ path: 'src/private', kind: 'folder', why: 'unreadable', code: 'EACCES' }]);
     } finally {
       execFileSync('/bin/chmod', ['-N', dir]);
+      fs.chmodSync(path.join(root, 'src/private'), 0o755);
+    }
+  });
+
+  // the walk listed `src/x`; then a link to a closed folder takes its place, which says nothing of the folder it listed
+  it.skipIf(!asUser)('names the folder itself when the one around it is a link by then', async () => {
+    files(['src/a.ts', 'src/x/y/b.ts', 'closed/y/b.ts']);
+    const fsp = fs.promises as unknown as Record<string, (p: unknown, ...rest: unknown[]) => Promise<unknown>>;
+    const real = fsp['readdir']!;
+    fsp['readdir'] = async (p, ...rest) => {
+      if (String(p).endsWith(path.join('src', 'x', 'y'))) {
+        fs.renameSync(path.join(root, 'src/x'), path.join(root, 'was-x'));
+        fs.symlinkSync(path.join(root, 'closed'), path.join(root, 'src/x'));
+        fs.chmodSync(path.join(root, 'closed'), 0o600);
+      }
+      return real(p, ...rest);
+    };
+    syncBuiltinESMExports();
+    try {
+      expect((await walkRepo(root, ['src/**/*.ts'])).gaps).toEqual([{ path: 'src/x/y', kind: 'folder', why: 'unreadable', code: 'EACCES' }]);
+    } finally {
+      fsp['readdir'] = real;
+      syncBuiltinESMExports();
+      fs.chmodSync(path.join(root, 'closed'), 0o755);
     }
   });
 
