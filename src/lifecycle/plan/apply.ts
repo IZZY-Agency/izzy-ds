@@ -2801,18 +2801,18 @@ async function coversJournal(root: string, record: PendingRecord, journal: Journ
 // What it says comes from the journal that caused it: `lists`, whether that one holds the remove's entry, which is what
 // --rollback goes by (finished, or undone). `deleted`: what this run's clean-up had deleted before it met that journal.
 async function removeJournalChanged(root: string, id: string, lists: boolean, deleted: readonly string[] = []): Promise<PlanError> {
-  const gone = !deleted.includes(MANIFEST_PATH) && (await stateDigest(root, MANIFEST_PATH)) === null ? `; ${MANIFEST_PATH} was gone already` : '';
-  const files = `${gone}${deleted.length === 0 ? '' : `; this run had deleted ${deleted.join(' and ')}`}`;
+  const gone = !deleted.includes(MANIFEST_PATH) && (await stateDigest(root, MANIFEST_PATH)) === null ? `${MANIFEST_PATH} was gone already` : '';
+  const files = deleted.length === 0 ? '' : `this run had deleted ${deleted.join(' and ')}`;
   const [failure, way] = lists
     ? [
-        `the remove ${id} was applied, but ${JOURNAL_PATH} changed since, ${SOMETHING_ELSE}, so izzy-ds left it as it is${files}`,
+        `the remove ${id} was applied, but ${JOURNAL_PATH} changed since, ${SOMETHING_ELSE}, so izzy-ds left it as it is`,
         `which finishes the remove. It leaves ${JOURNAL_PATH} as it is and says what is left to do`,
       ]
     : [
-        `the clean-up of the remove ${id} stopped, because ${JOURNAL_PATH} changed meanwhile, ${SOMETHING_ELSE}, and doesn't list that remove; izzy-ds left it as it is${files}`,
+        `the clean-up of the remove ${id} stopped, because ${JOURNAL_PATH} changed meanwhile, ${SOMETHING_ELSE}, and doesn't list that remove; izzy-ds left it as it is`,
         `which undoes the remove as far as its copies are there. It leaves ${JOURNAL_PATH} as it is and lists what it couldn't put back`,
       ];
-  return new PlanError('pending', withHint(failure, `run ${cli()} apply --rollback, ${way}`));
+  return new PlanError('pending', withHint(withHint(withHint(failure, gone), files), `run ${cli()} apply --rollback, ${way}`));
 }
 // Whether the journal's bytes list `id` as applied; ones that can't be read as a journal list nothing.
 function listsEntry(journal: Bytes | null, id: string): boolean {

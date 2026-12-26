@@ -207,7 +207,7 @@ describe.skipIf(!posix)("row 2 (E1/V3a): this user's record of another transacti
     expect(last(one)).toBe(
       [
         `izzy-ds apply: ${stagingDir(other)} holds copies from an apply that no record of this user's claims; if no izzy-ds run (here, in a container or on another machine) has it pending, run ${way}`,
-        `izzy-ds apply: ${JOURNAL_PATH} records an apply in progress (${plan.digest}) that uid ${process.getuid!()} began, with its record in ${realpathSync(path.dirname(file))}, which no longer holds it; ` +
+        `izzy-ds apply: ${JOURNAL_PATH} records an apply in progress (${plan.digest}) that uid ${process.getuid!()} began, with its record in ${realpathSync.native(path.dirname(file))}, which no longer holds it; ` +
           'izzy-ds finishes a transaction only as the uid that began it, from that record, so nothing was changed: if izzy-ds ran in a container or on another machine, finish it there; ' +
           `if that run, container or machine is gone for good, run ${way}`,
         "izzy-ds apply: the rollback finished, but izzy-ds kept what it couldn't safely undo: docs/new/a.md: izzy-ds can't tell whether the apply wrote it or someone else did (the checkpoint of the " +
