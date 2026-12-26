@@ -319,12 +319,33 @@ class IzzyDsModesTest : KitFixtureTest() {
             return File(out, "a1/module.json").readText().trim().substringAfter(",\"buildDir\":").substringAfter(",").removeSuffix("}")
         }
         val jvm = "-Pizzyds.run=a1"
-        // a run whose tests run with the newer one, not only the record's task
+        // a run whose tests run with the newer one, not only the record's task: a test of the app says where an ATF class it
+        // loads comes from, which is the artifact of the version the record names
+        File(app, "src/test/kotlin/agency/izzy/ds/fixture/AtfOriginTest.kt").writeText(
+            """
+            package agency.izzy.ds.fixture
+
+            import org.junit.Assert.assertTrue
+            import org.junit.Test
+
+            // test input: written into the fixture by IzzyDsModesTest
+            class AtfOriginTest {
+                @Test
+                fun atfIsLoadedFromTheLabelledArtifact() {
+                    val loaded = Class.forName("$ATF_CLASS", false, javaClass.classLoader)
+                    val origin = loaded.protectionDomain!!.codeSource.location.path
+                    java.io.File("atf-origin.txt").writeText(origin)
+                    assertTrue(origin, "${ATF.substringAfter(':')}-$OTHER_ATF" in origin)
+                }
+            }
+            """.trimIndent(),
+        )
         build(
-            app, ":testDebugUnitTest", "--tests", SEEN_TEST, jvm, "-Pizzyds.out=${out.path}", "-PfixtureAtf=library",
-            "-Pizzyds.record=:izzyDsRunRecordDebugUnitTest",
+            app, ":testDebugUnitTest", "--tests", SEEN_TEST, "--tests", "agency.izzy.ds.fixture.AtfOriginTest", jvm,
+            "-Pizzyds.out=${out.path}", "-PfixtureAtf=library", "-Pizzyds.record=:izzyDsRunRecordDebugUnitTest",
         )
         assertTrue(File(out, "a1/module.json").readText(), File(out, "a1/module.json").readText().trim().endsWith(",${atf(OTHER_ATF, "test.input:atf-user:1.0")}}"))
+        println("izzy-ds ATF loaded from " + File(app, "atf-origin.txt").readText())
 
         val unit = ":izzyDsRunRecordDebugUnitTest"
         assertEquals(atf("4.1.1", "project :"), record(unit, null, jvm))
@@ -477,6 +498,7 @@ class IzzyDsModesTest : KitFixtureTest() {
     private companion object {
         const val ATF = "com.google.android.apps.common.testing.accessibility.framework:accessibility-test-framework"
         const val OTHER_ATF = "4.1.2-test-input"
+        const val ATF_CLASS = "com.google.android.apps.common.testing.accessibility.framework.AccessibilityCheckPreset"
 
         /** What the POM of ATF 4.1.1 depends on, as it says it. */
         val ATF_DEPENDENCIES = arrayOf(
