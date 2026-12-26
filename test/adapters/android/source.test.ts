@@ -1159,6 +1159,24 @@ describe('runAndroidSource: copy tells in string resources', () => {
     }
   });
 
+  // issue #121: macOS may list a folder in another Unicode form than git names a changed file in
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('at edit, a changed file in a folder that cannot be listed is an error in either Unicode form of its name', async () => {
+    const [onDisk, named] = ['app/src/main/kotlin/E\u0301cran', 'app/src/main/kotlin/\u00c9cran'];
+    write(`${onDisk}/A.kt`, KT);
+    roles();
+    const cfg = copyCfg();
+    cfg.platforms.android!.translations = [];
+    chmodSync(path.join(root, onDisk), 0o000);
+    try {
+      const edit = async (file: string) =>
+        (await runAndroidSource(ctx({ cfg, tier: 'edit', scope: { all: false, files: [file], components: [] } }), deps(fake().run))).map((u) => [u.unit, u.outcome]);
+      for (const dir of [onDisk, named]) expect(await edit(`${dir}/A.kt`)).toEqual([[`android:source:unread:${onDisk}`, 'error']]);
+      expect(await edit(`${named}/A.md`)).toEqual([]);
+    } finally {
+      chmodSync(path.join(root, onDisk), 0o755);
+    }
+  });
+
   // review 2 of #255, finding 1: the scope can't hold these names, so the run hands them over beside it (AdapterContext.rejected)
   it.skipIf(process.platform === 'win32')('at edit, a changed file whose name no path can hold is an error where the source or the copy rules would read it', async () => {
     strings();

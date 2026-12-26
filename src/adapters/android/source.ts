@@ -37,7 +37,7 @@ import { makeScratchDir, mkdirSafe, readBytesCapped, readTextSafe, removeTreeSaf
 import type { CheckUnitResult, Finding } from '../../core/types.js';
 import { cliCommand } from '../../lifecycle/package.js';
 import { trustRecord, verifyTrust } from '../../lifecycle/trust/store.js';
-import { gapsInScope, gapUnits } from '../../check/gaps.js';
+import { gapsInScope, unreadUnits } from '../../check/gaps.js';
 import { copyUnits } from './copy.js';
 import { renderDetektYaml } from './detekt-config.js';
 import type { Runner } from './exec.js';
@@ -929,17 +929,5 @@ export async function runAndroidSource(ctx: AdapterContext<AndroidOptions>, deps
     units.push(errorUnit('android:source:paths', `a tool reported locations that are not files of this repository, so their findings could not be placed:\n${paths.join('\n')}`));
   }
   const copy = await copyUnits(ctx);
-  return [...unreadUnits(gaps, copy.gaps), ...units, ...copy.units];
-}
-
-// One unit per folder or name in this stage: where the source and the copy walk both met it, the source unit, which names
-// both config keys.
-function unreadUnits(source: readonly RepoGap[], copy: readonly RepoGap[]): CheckUnitResult[] {
-  const met = (gaps: readonly RepoGap[]) => (g: RepoGap) => gaps.some((o) => o.path === g.path);
-  const place = { scope: 'android', stage: 'source' } as const;
-  const [ownKey, copyKey] = ['platforms.android.source', 'platforms.android.translations'];
-  return [
-    ...source.flatMap((g) => gapUnits([g], { ...place, prefix: 'android:source', globs: met(copy)(g) ? `${ownKey} and ${copyKey}` : ownKey })),
-    ...gapUnits(copy.filter((g) => !met(source)(g)), { ...place, prefix: 'android:source:copy', globs: copyKey }),
-  ];
+  return [...unreadUnits('android', gaps, copy.gaps), ...units, ...copy.units];
 }

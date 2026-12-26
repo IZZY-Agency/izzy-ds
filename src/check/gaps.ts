@@ -59,12 +59,35 @@ export const gapUnits = (gaps: readonly RepoGap[], { prefix, scope, stage, globs
   }));
 
 /**
+ * The gaps of a native platform's source stage, whose files come from two walks, `source` and `translations`: one unit
+ * per folder or name in the stage. Where both walks met it, it is the source walk's, and names both config keys.
+ */
+export function unreadUnits(platform: 'ios' | 'android', source: readonly RepoGap[], copy: readonly RepoGap[]): CheckUnitResult[] {
+  const met = (gaps: readonly RepoGap[]) => (g: RepoGap) => gaps.some((o) => o.path === g.path);
+  const place = { scope: platform, stage: 'source' } as const;
+  const [ownKey, copyKey] = [`platforms.${platform}.source`, `platforms.${platform}.translations`];
+  return [
+    ...source.flatMap((g) => gapUnits([g], { ...place, prefix: `${platform}:source`, globs: met(copy)(g) ? `${ownKey} and ${copyKey}` : ownKey })),
+    ...gapUnits(copy.filter((g) => !met(source)(g)), { ...place, prefix: `${platform}:source:copy`, globs: copyKey }),
+  ];
+}
+
+const nfc = (p: string) => p.normalize('NFC');
+
+/**
  * The gaps a scoped run answers for: those a file of the scope lies in (or is), of the files `takes` says the walk takes
  * (takesFile). `rejected` are the run's changed paths the scope can't hold (AdapterContext.rejected), judged the same way.
  * The whole scope answers for every gap.
+ * Paths are compared in NFC: a file system may list a name in another Unicode form than git gives it (macOS finds the file
+ * by either), and `takes` is asked for both spellings of the way to the file, as the globs may hold either.
  */
 export function gapsInScope(gaps: readonly RepoGap[], scope: CheckScope, takes: (file: string) => boolean, rejected: readonly string[] = []): RepoGap[] {
   if (scope.all) return [...gaps];
-  const files = [...scope.files, ...rejected].filter(takes);
-  return gaps.filter((g) => g.path === '.' ? files.length > 0 : files.some((f) => f === g.path || f.startsWith(`${g.path}/`)));
+  const files = [...scope.files, ...rejected];
+  return gaps.filter((g) => files.some((f) => {
+    if (g.path === '.') return takes(f);
+    if (nfc(f) !== nfc(g.path) && !nfc(f).startsWith(`${nfc(g.path)}/`)) return false;
+    const asListed = [g.path, ...f.split('/').slice(g.path.split('/').length)].join('/');
+    return takes(f) || takes(asListed);
+  }));
 }

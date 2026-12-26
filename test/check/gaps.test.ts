@@ -75,3 +75,17 @@ it('gapsInScope: every gap for the whole scope; for files, only a gap one of the
   expect(gapsInScope(gaps, files(), all, ['src/b\u0001.css', 'src/locked/c\u0001.css'])).toEqual([gaps[0], gaps[2]]);
   expect(gapsInScope(gaps, files(), (f) => !f.includes('b\u0001'), ['src/b\u0001.css'])).toEqual([]);
 });
+
+// issue #121: macOS may list a name in another Unicode form than git gives it, and both are one file there
+it('gapsInScope: a path in either Unicode form is the same path', () => {
+  const [composed, split] = ['src/\u00c9cran', 'src/E\u0301cran'];
+  const scope = (...files: string[]) => ({ all: false as const, files, components: [] });
+  for (const [onDisk, named] of [[composed, split], [split, composed]] as const) {
+    expect(gapsInScope([folder(onDisk)], scope(`${named}/A.swift`), () => true)).toEqual([folder(onDisk)]);
+    expect(gapsInScope([odd(`${onDisk}\u0001.css`)], scope(), () => true, [`${named}\u0001.css`])).toHaveLength(1);
+    expect(gapsInScope([folder(onDisk)], scope(`${named}s/A.swift`), () => true)).toEqual([]);
+    // the globs may hold the folder in either form
+    for (const g of [onDisk, named]) expect(gapsInScope([folder(onDisk)], scope(`${named}/A.swift`), (f) => f.startsWith(`${g}/`))).toHaveLength(1);
+    expect(gapsInScope([folder(onDisk)], scope(`${named}/A.md`), (f) => f.endsWith('.swift'))).toEqual([]);
+  }
+});
