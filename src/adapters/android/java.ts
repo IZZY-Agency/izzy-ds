@@ -7,7 +7,7 @@ import { accessSync, constants, lstatSync, realpathSync, statSync } from 'node:f
 import path from 'node:path';
 import { loadCompat } from '../../core/compat.js';
 import { ANDROID_EXTERNAL_TOOLS } from './tools.js';
-import type { Runner } from './exec.js';
+import { KEPT, type Runner } from './exec.js';
 import type { AndroidOptions } from './options.js';
 
 export interface JavaInfo {
@@ -107,6 +107,7 @@ export async function probeJava(candidate: JavaCandidate, env: NodeJS.ProcessEnv
   }
   if (result.timedOut) return { problem: `${bin} -version timed out` };
   if (result.code !== 0) return { problem: `${bin} -version failed: ${result.stderr.trim().slice(0, 200)}` };
+  if (result.cut.includes('stderr')) return { problem: `${bin} -version printed more than ${KEPT}, so its banner is not read; run it by hand to see what it prints` };
   const major = javaMajorFromBanner(result.stderr);
   if (major === null) return { problem: `cannot read a Java version from the banner of ${bin} -version` };
   if (String(major) !== pinned) {

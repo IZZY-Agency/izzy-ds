@@ -13,7 +13,7 @@ const REAL = path.resolve(import.meta.dirname, '../fixtures/android/rendered/emu
 const RUN = '62b1c6ed-6230-b2fe9649';
 const PLAN = readdirSync(REAL).find((n) => n.startsWith('planned-'))!;
 const CONNECTED = `app/build/${ADDITIONAL_OUTPUT}/debugAndroidTest/connected`;
-const ok: ProcessResult = { code: 0, stdout: '', stderr: '', timedOut: false };
+const ok: ProcessResult = { code: 0, stdout: '', stderr: '', timedOut: false, cut: [] };
 
 /** A build whose copy of the run lost what `lose` takes, before the contract test reads it, and a device that holds it whole. */
 async function contract(lose: (host: string) => void, meanwhile: (host: string) => void = () => undefined): Promise<string> {

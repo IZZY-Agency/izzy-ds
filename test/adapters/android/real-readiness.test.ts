@@ -23,7 +23,7 @@ function runner(major: number): { run: Runner; calls: string[][] } {
   const calls: string[][] = [];
   const run: Runner = async (_cmd, args) => {
     calls.push(args);
-    return { code: 0, stdout: '', stderr: banner(major), timedOut: false };
+    return { code: 0, stdout: '', stderr: banner(major), timedOut: false, cut: [] };
   };
   return { run, calls };
 }

@@ -8,7 +8,7 @@ function device(mode: string, set: { code: number; stderr: string } = { code: 0,
   const asked: string[] = [];
   const run: Runner = async (cmd, args) => {
     asked.push([cmd, ...args].join(' '));
-    return args.includes('get_sync_disabled_for_tests') ? { code: 0, stdout: mode, stderr: '', timedOut: false } : { ...set, stdout: '', timedOut: false };
+    return args.includes('get_sync_disabled_for_tests') ? { code: 0, stdout: mode, stderr: '', timedOut: false, cut: [] } : { ...set, stdout: '', timedOut: false, cut: [] };
   };
   return { run, asked };
 }

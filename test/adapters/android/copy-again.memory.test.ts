@@ -38,7 +38,7 @@ it('keeps nothing of a copy that is not taken: at most two copies are held at on
   cpSync(REAL, host, { recursive: true });
   rmSync(path.join(host, 'results', FIRST!));
   const held: number[] = []; // how many copies are there when each wait begins
-  const ok: ProcessResult = { code: 0, stdout: '', stderr: '', timedOut: false };
+  const ok: ProcessResult = { code: 0, stdout: '', stderr: '', timedOut: false, cut: [] };
   const run: Runner = async (_cmd, args) => {
     if (args[2] === 'wait-for-device') {
       await new Promise((done) => setImmediate(done));

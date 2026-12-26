@@ -6,6 +6,7 @@ export interface ProcessResult {
   stdout: string;
   stderr: string;
   timedOut: boolean;
+  cut: readonly ('stdout' | 'stderr')[]; // the streams that passed MAX_OUTPUT: their middle is missing, so they are not to be parsed
 }
 export type Runner = (
   cmd: string,
@@ -14,6 +15,7 @@ export type Runner = (
 ) => Promise<ProcessResult>;
 
 export const MAX_OUTPUT = 16 * 1024 * 1024; // bytes kept per stream, so a runaway tool can't exhaust memory
+export const KEPT = `the ${MAX_OUTPUT / (1024 * 1024)} MiB izzy-ds keeps`;
 const GRACE_MS = 1000;
 
 const isContinuation = (b: number | undefined) => b !== undefined && (b & 0xc0) === 0x80;
@@ -74,6 +76,10 @@ export class OutputCapture {
     }
   }
 
+  get cut(): boolean {
+    return this.dropped > 0;
+  }
+
   text(): string {
     const head = Buffer.concat(this.head);
     const tail = Buffer.concat(this.tail);
@@ -90,7 +96,9 @@ export class OutputCapture {
 // by the process guard (src/core/process-guard.ts), so its whole tree ends with it, on a timeout, and when
 // izzy-ds is stopped: a process group on POSIX, `taskkill /T /F` on Windows (Gradle and detekt fork JVMs). The deadline
 // settles the result by itself, whether or not the pipes close (a descendant may hold them open), and a timeout outranks
-// any exit code. A spawn failure (missing binary) resolves with code null and the error text in stderr.
+// any exit code. A tool that prints more than MAX_OUTPUT runs on (a noisy build can still succeed, and its report is a
+// file), and `cut` names the streams that lack their middle. A spawn failure (missing binary) resolves with code null and
+// the error text in stderr.
 export const runProcess: Runner = (cmd, args, opts) =>
   new Promise((resolve) => {
     const posix = process.platform !== 'win32';
@@ -98,7 +106,7 @@ export const runProcess: Runner = (cmd, args, opts) =>
     try {
       child = spawn(cmd, args, { cwd: opts.cwd, env: opts.env, shell: false, detached: posix, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
     } catch (err) {
-      resolve({ code: null, stdout: '', stderr: (err as Error).message, timedOut: false });
+      resolve({ code: null, stdout: '', stderr: (err as Error).message, timedOut: false, cut: [] });
       return;
     }
     track(child);
@@ -112,7 +120,8 @@ export const runProcess: Runner = (cmd, args, opts) =>
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      resolve({ code: timedOut ? null : code, stdout: stdout.text(), stderr: stderr.text() + extra, timedOut });
+      const cut = [...(stdout.cut ? ['stdout' as const] : []), ...(stderr.cut ? ['stderr' as const] : [])];
+      resolve({ code: timedOut ? null : code, stdout: stdout.text(), stderr: stderr.text() + extra, timedOut, cut });
     };
     const timer = setTimeout(() => {
       timedOut = true;

@@ -65,8 +65,8 @@ async function edit(): Promise<{ results: [string, string][]; calls: string[][] 
   const calls: string[][] = [];
   const run: Runner = async (cmd, args) => {
     calls.push([path.basename(cmd), ...args]);
-    if (args[0] === '-version') return { code: 0, stdout: '', stderr: 'openjdk version "21.0.5" 2024-10-15\n', timedOut: false };
-    return { code: 1, stdout: '', stderr: 'test input: nothing else is started here', timedOut: false };
+    if (args[0] === '-version') return { code: 0, stdout: '', stderr: 'openjdk version "21.0.5" 2024-10-15\n', timedOut: false, cut: [] };
+    return { code: 1, stdout: '', stderr: 'test input: nothing else is started here', timedOut: false, cut: [] };
   };
   const env = { IZZY_DS_CACHE_DIR: cache, IZZY_DS_JAVA_HOME: jdk, PATH: '' };
   const trusted = async () => false;

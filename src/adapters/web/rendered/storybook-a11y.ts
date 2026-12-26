@@ -10,7 +10,6 @@ import type { Finding, RenderConfig } from '../../../core/types.js';
 import { withHint } from '../../../check/hints.js';
 import { renderedUnitId } from '../../../check/units.js';
 import type { WebOptions } from '../options.js';
-import { terminateGroup } from '../../../core/process-guard.js';
 import { lineOf, lineStarts } from '../source/lines.js';
 import type { Suppression } from '../source/suppressions.js';
 import { isNode, parseScript, type Node, type ScriptComment } from '../source/templates/jsx.js';
@@ -915,22 +914,15 @@ export async function runStorybookA11y(
       ...(viteConfigPath === undefined ? {} : { viteConfig: viteConfigPath }),
     }));
     const limit = Math.min(runMs, left);
-    let timedOut = false;
-    let timer: NodeJS.Timeout | undefined;
     const ran = await spawnRunner(
       [process.execPath, vitest, 'run', '--config', path.join(ctx.root, configFile), '--reporter=json', `--outputFile=${path.join(ctx.root, reportFile)}`],
       dir,
       { STORYBOOK_DISABLE_TELEMETRY: '1' },
       RUN_GRACE_MS,
-      (child) => {
-        timer = setTimeout(() => {
-          timedOut = true;
-          void terminateGroup(child, RUN_GRACE_MS);
-        }, limit);
-      },
-    ).finally(() => clearTimeout(timer));
+      limit,
+    );
     try {
-      if (timedOut) {
+      if (ran.timedOut) {
         throw new Error(limit < runMs ? `${why} was stopped at the Storybook pass's deadline (${passMs / 1000} s for every run)` : `${why} didn't finish in ${runMs / 1000} s`);
       }
       if (ran.code !== 0 && ran.code !== 1) {

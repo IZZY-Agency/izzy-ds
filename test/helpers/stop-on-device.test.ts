@@ -4,7 +4,7 @@ import type { ProcessResult } from '../../src/adapters/android/exec.js';
 import { stopOnDevice } from './stop-on-device.js';
 
 const APP = 'agency.izzy.ds.example';
-const said = (stdout: string, over: Partial<ProcessResult> = {}): ProcessResult => ({ code: 0, stdout, stderr: '', timedOut: false, ...over });
+const said = (stdout: string, over: Partial<ProcessResult> = {}): ProcessResult => ({ code: 0, stdout, stderr: '', timedOut: false, cut: [], ...over });
 
 /** An adb whose device answers `pidof` with the next of [pids] (the last one again and again), and what it was asked. */
 function device(pids: string[]) {

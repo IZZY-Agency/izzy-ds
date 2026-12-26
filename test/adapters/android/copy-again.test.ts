@@ -18,8 +18,8 @@ const CONNECTED = `app/build/${ADDITIONAL_OUTPUT}/debugAndroidTest/connected`;
 const INTO = '.izzy-ds/cache/android/rendered/r1';
 const FAST: CopyLimits = { ...COPY_AGAIN, pauseMs: 0 };
 
-const ok = (stdout = ''): ProcessResult => ({ code: 0, stdout, stderr: '', timedOut: false });
-const failed = (stderr: string): ProcessResult => ({ code: 1, stdout: '', stderr, timedOut: false });
+const ok = (stdout = ''): ProcessResult => ({ code: 0, stdout, stderr: '', timedOut: false, cut: [] });
+const failed = (stderr: string): ProcessResult => ({ code: 1, stdout: '', stderr, timedOut: false, cut: [] });
 const OFFLINE = 'adb: error: failed to get feature set: device offline'; // test input: adb's words for a connection that dropped
 
 /** Test input: the real plan with only the units whose real results are here. */
@@ -185,7 +185,7 @@ describe('readEmulatorRun: a copy from the device that is not whole (#258)', () 
   });
 
   it('says so when the device can no longer be asked, and does not try a device that is gone twice', async () => {
-    const s = scene({ host: but(...GAP), device: ALL, wait: { code: null, stdout: '', stderr: '', timedOut: true } });
+    const s = scene({ host: but(...GAP), device: ALL, wait: { code: null, stdout: '', stderr: '', timedOut: true, cut: [] } });
     const got = await s.read();
     expect(s.asked()).toEqual(['wait-for-device']);
     expect(got.summary).toMatch(/emulator-5554 did not come back within 60 s/);
@@ -287,6 +287,14 @@ describe('readEmulatorRun: a copy from the device that is not whole (#258)', () 
     for (const why of unasked.lost.values()) expect(why).toMatch(/did not reach the host, and whether the device holds it is not known/);
   });
 
+  it('a list of the device\'s files that was cut says nothing of what it holds (issue #107)', async () => {
+    const some = `./${PLAN}\nizzy-ds:empty\nizzy-ds:held\n`; // test input: what is left of a list without its middle
+    const got = await scene({ host: but(...GAP), device: ALL, pulls: [failed(OFFLINE), failed(OFFLINE), failed(OFFLINE)], list: [{ ...ok(some), cut: ['stdout'] }] }).read();
+    expect(got.summary).toMatch(/what emulator-5554 holds of the run is not known: its list of files is longer than the 16 MiB izzy-ds keeps/);
+    expect(got.lost.size).toBeGreaterThan(0);
+    for (const why of got.lost.values()) expect(why).toMatch(/whether the device holds it is not known/);
+  });
+
   // review 1 of #259, finding 7
   const GONE = [failed(OFFLINE), failed(OFFLINE), failed(OFFLINE)];
   it('without a plan it says what is missing and what the device holds, and never whether the tests ran', async () => {
@@ -327,7 +335,7 @@ describe('readEmulatorRun: a copy from the device that is not whole (#258)', () 
   });
 
   it('keeps what adb said, also of a wait that did not end and of the try before it, and not without end', async () => {
-    const waits = [ok(), { code: null, stdout: '', stderr: 'error: protocol fault', timedOut: true }]; // test inputs
+    const waits = [ok(), { code: null, stdout: '', stderr: 'error: protocol fault', timedOut: true, cut: [] }]; // test inputs
     const got = await scene({ host: but(...GAP), device: ALL, pulls: GONE, wait: () => waits.shift()! }).read();
     expect(got.summary).toMatch(/did not come back within 60 s: error: protocol fault/);
     expect(got.summary).toContain(OFFLINE);
