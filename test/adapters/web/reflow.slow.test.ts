@@ -96,27 +96,27 @@ describe.concurrent('the reflow check on the example', () => {
   });
 
   it('fails a page that scrolls sideways, naming the outermost element past the edge', async () => {
-    const nav = (await reflowAt('Navigation', 'no-wrap')).reflow!;
-    expect(nav).toEqual([{ element: `${HEADER} > nav:nth-of-type(1)`, by: expect.any(Number), why: 'scrolls' }]);
-    expect(nav[0]!.by).toBeGreaterThan(100);
+    expect((await reflowAt('Navigation', 'no-wrap')).reflow).toEqual([{ element: `${HEADER} > nav:nth-of-type(1)`, by: near(203), why: 'scrolls' }]);
     expect((await reflowAt('Card', 'fixed-width')).reflow).toEqual([{ element: CARD, by: 184, why: 'scrolls' }]);
   });
 
-  it.each(['no-wrap-body-hidden', 'no-wrap-page-clip', 'no-wrap-wrapper-hidden', 'contain-paint', 'fixed-bar'])('fails links that nothing brings into view: %s', async (state) => {
-    const faults = (await reflowAt('Navigation', state)).reflow!;
-    expect(faults).toEqual([{ element: `${HEADER} > nav:nth-of-type(1)`, by: expect.any(Number), why: 'cut', text: expect.any(String) }]);
-    expect(faults[0]!.by).toBeGreaterThan(100);
+  it.each([
+    ['no-wrap-body-hidden', 191], ['no-wrap-page-clip', 191], ['no-wrap-wrapper-hidden', 191], ['contain-paint', 191], ['fixed-bar', 167],
+  ])('fails links that nothing brings into view: %s', async (state, by) => {
+    expect((await reflowAt('Navigation', state)).reflow).toEqual([{ element: `${HEADER} > nav:nth-of-type(1)`, by: near(by), why: 'cut', text: 'CONTACT US' }]);
   });
 
   it('fails content that runs off the start edge, where no scrolling goes', async () => {
-    const faults = (await reflowAt('Navigation', 'end-aligned')).reflow!;
-    expect(faults.length).toBeGreaterThan(0);
-    expect(faults.every((f) => f.why === 'cut')).toBe(true);
+    expect((await reflowAt('Navigation', 'end-aligned')).reflow).toEqual([
+      { element: `${HEADER} > a:nth-of-type(1)`, by: near(203), why: 'cut', text: 'izzy.agency home' },
+      { element: `${HEADER} > nav:nth-of-type(1)`, by: near(163), why: 'cut', text: 'CAPABILITIES' },
+    ]);
   });
 
-  it.each([['fixed-height', 'p'], ['ellipsis', 'h2']])('fails text of the Card that is whole at 1280 px and cut at 320 px: %s', async (state, tag) => {
-    const faults = (await reflowAt('Card', state)).reflow!;
-    expect(faults).toEqual([{ element: `${CARD} > ${tag}:nth-of-type(1)`, by: expect.any(Number), why: 'cut', text: expect.any(String) }]);
+  it.each([
+    ['fixed-height', 'p', 46, 'Everyone has a license. Nobody works differently.'], ['ellipsis', 'h2', 44, 'Corporate AI Training'],
+  ])('fails text of the Card that is whole at 1280 px and cut at 320 px: %s', async (state, tag, by, text) => {
+    expect((await reflowAt('Card', state)).reflow).toEqual([{ element: `${CARD} > ${tag}:nth-of-type(1)`, by: near(by), why: 'cut', text }]);
   });
 
   it('fails a text whose element has no box of its own (display: contents)', async () => {
@@ -124,10 +124,10 @@ describe.concurrent('the reflow check on the example', () => {
   });
 
   it('finds the same link at both widths when the list gains an item before it', async () => {
-    for (const [state, first] of [['no-wrap-links', 2], ['extra-item', 3]] as const) {
+    for (const [state, first, by] of [['no-wrap-links', 2, [10, 107, 168, 237]], ['extra-item', 3, [112, 208, 269, 338]]] as const) {
       const faults = (await reflowAt('Navigation', state)).reflow!;
-      expect(faults.map((f) => [f.element.slice(-'li:nth-of-type(n)'.length), f.why, f.text])).toEqual(
-        ['CASE STUDIES', 'PRODUCTS', 'BLOG', 'ABOUT'].map((text, i) => [`li:nth-of-type(${first + i})`, 'cut', text]));
+      expect(faults.map((f) => [f.element.slice(-'li:nth-of-type(n)'.length), f.why, f.text, f.by])).toEqual(
+        ['CASE STUDIES', 'PRODUCTS', 'BLOG', 'ABOUT'].map((text, i) => [`li:nth-of-type(${first + i})`, 'cut', text, near(by[i]!)]));
     }
   });
 
@@ -148,7 +148,7 @@ describe.concurrent('the reflow check on the example', () => {
   });
 
   it('fails a control without text, by its accessible name', async () => {
-    expect((await reflowAt('Navigation', 'logo-cut')).reflow).toEqual([{ element: `${HEADER} > a:nth-of-type(1)`, by: expect.any(Number), why: 'cut', text: 'izzy.agency home' }]);
+    expect((await reflowAt('Navigation', 'logo-cut')).reflow).toEqual([{ element: `${HEADER} > a:nth-of-type(1)`, by: near(103), why: 'cut', text: 'izzy.agency home' }]);
   });
 
   it.each([
