@@ -4,7 +4,7 @@
 // Slow-tier file: it needs the example installed (`npm ci --prefix examples/izzy/web`) and Chromium.
 import { cpSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { chromium, type Browser } from '@playwright/test';
+import { chromium, type Browser, type Page } from '@playwright/test';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { RenderConfig } from '../../../src/core/types.js';
 import { renderedUnitId } from '../../../src/check/units.js';
@@ -94,8 +94,41 @@ async function reflowAt(component: string, state: string): Promise<UnitOutcome> 
   const plan: RenderPlan = { v: 1, root: site, results: 'results', a11yTags: [], units: [unit] };
   return renderUnit(browser, unit, plan, { timeout: 0, snapshotPath: () => path.join(site, 'unused.png') }, false, Date.now());
 }
-/** `px` give or take what another machine's text rendering may move. */
-const near = (px: number, give = 6): number => expect.closeTo(px, -Math.log10(2 * give)) as number;
+type Side = 'left' | 'right' | 'top' | 'bottom';
+/**
+ * What the check must report, measured in the page itself with none of the check's code, since a text's width differs from
+ * one machine to the next: how far the box of `what` (`text`: the text in it) goes past the `side` of the box, inside the
+ * border, of `edge`; past the page's sides without one. The report is that number rounded, so half a pixel is all it may differ by.
+ */
+async function past(page: Page, what: string, side: Side, edge: string | null = null, text = true): Promise<number> {
+  const px = await page.evaluate(([what, side, edge, text]) => {
+    const one = (selector: string): HTMLElement => {
+      const all = document.querySelectorAll<HTMLElement>(selector);
+      if (all.length !== 1) throw new Error(`${all.length} elements match ${selector}`);
+      return all[0]!;
+    };
+    const range = document.createRange();
+    range.selectNodeContents(one(what));
+    const box = (text ? range : one(what)).getBoundingClientRect();
+    if (edge === null) return side === 'left' ? -box.left : box.right - innerWidth;
+    const e = one(edge);
+    const [left, top] = [e.getBoundingClientRect().left + e.clientLeft, e.getBoundingClientRect().top + e.clientTop];
+    return { left: left - box.left, right: box.right - left - e.clientWidth, top: top - box.top, bottom: box.bottom - top - e.clientHeight }[side];
+  }, [what, side, edge, text] as const);
+  expect(px, `${what} is not past the ${side} edge`).toBeGreaterThan(1);
+  return expect.closeTo(px, -Math.log10(2 * 0.51)) as number;
+}
+/** `past` in a state's page, at the width where the check judges it. */
+async function pastIn(component: string, state: string, ...measured: [what: string, side: Side, edge?: string | null, text?: boolean]): Promise<number> {
+  const page = await browser.newPage({ viewport: { width: 320, height: 256 }, colorScheme: 'dark', reducedMotion: 'reduce' });
+  try {
+    await page.goto(`${server.url}/${STATES}/${component}/${state}/?brand=izzy&theme=dark&dir=ltr`);
+    await page.evaluate(() => document.fonts.ready.then(() => undefined));
+    return await past(page, ...measured);
+  } finally {
+    await page.close();
+  }
+}
 const HEADER = 'body > div:nth-of-type(1) > header:nth-of-type(1)';
 const CARD = 'body > div:nth-of-type(1) > article:nth-of-type(1)';
 
@@ -107,38 +140,39 @@ describe.concurrent('the reflow check on the example', () => {
   });
 
   it('fails a page that scrolls sideways, naming the outermost element past the edge', async () => {
-    expect((await reflowAt('Navigation', 'no-wrap')).reflow).toEqual([{ element: `${HEADER} > nav:nth-of-type(1)`, by: near(203), why: 'scrolls' }]);
+    expect((await reflowAt('Navigation', 'no-wrap')).reflow).toEqual([{ element: `${HEADER} > nav:nth-of-type(1)`, by: await pastIn('Navigation', 'no-wrap', 'nav', 'right', null, false), why: 'scrolls' }]);
     expect((await reflowAt('Card', 'fixed-width')).reflow).toEqual([{ element: CARD, by: 184, why: 'scrolls' }]);
   });
 
   it.each([
-    ['no-wrap-body-hidden', 191], ['no-wrap-page-clip', 191], ['no-wrap-wrapper-hidden', 191], ['contain-paint', 191], ['contain-paint-body', 191], ['contain-paint-html', 191], ['fixed-bar', 167],
-  ])('fails links that nothing brings into view: %s', async (state, by) => {
-    expect((await reflowAt('Navigation', state)).reflow).toEqual([{ element: `${HEADER} > nav:nth-of-type(1)`, by: near(by), why: 'cut', text: 'CONTACT US' }]);
+    ['no-wrap-body-hidden'], ['no-wrap-page-clip'], ['no-wrap-wrapper-hidden', '.frame'], ['contain-paint', '.frame'], ['contain-paint-body'], ['contain-paint-html'], ['fixed-bar'],
+  ])('fails links that nothing brings into view: %s', async (state, edge?: string) => {
+    expect((await reflowAt('Navigation', state)).reflow).toEqual([{ element: `${HEADER} > nav:nth-of-type(1)`, by: await pastIn('Navigation', state, '.contact', 'right', edge), why: 'cut', text: 'CONTACT US' }]);
   });
 
   it('fails content that runs off the start edge, where no scrolling goes', async () => {
     expect((await reflowAt('Navigation', 'end-aligned')).reflow).toEqual([
-      { element: `${HEADER} > a:nth-of-type(1)`, by: near(203), why: 'cut', text: 'izzy.agency home' },
-      { element: `${HEADER} > nav:nth-of-type(1)`, by: near(163), why: 'cut', text: 'CAPABILITIES' },
+      { element: `${HEADER} > a:nth-of-type(1)`, by: await pastIn('Navigation', 'end-aligned', '.logo', 'left', null, false), why: 'cut', text: 'izzy.agency home' },
+      { element: `${HEADER} > nav:nth-of-type(1)`, by: await pastIn('Navigation', 'end-aligned', '.links li:first-child a', 'left'), why: 'cut', text: 'CAPABILITIES' },
     ]);
   });
 
-  it.each([
-    ['fixed-height', 'p', 46, 'Everyone has a license. Nobody works differently.'], ['ellipsis', 'h2', 44, 'Corporate AI Training'],
-  ])('fails text of the Card that is whole at 1280 px and cut at 320 px: %s', async (state, tag, by, text) => {
-    expect((await reflowAt('Card', state)).reflow).toEqual([{ element: `${CARD} > ${tag}:nth-of-type(1)`, by: near(by), why: 'cut', text }]);
+  it.each<[string, string, string, Side, string]>([
+    ['fixed-height', 'p', '.subtitle', 'bottom', 'Everyone has a license. Nobody works differently.'], ['ellipsis', 'h2', '.title', 'right', 'Corporate AI Training'],
+  ])('fails text of the Card that is whole at 1280 px and cut at 320 px: %s', async (state, tag, own, side, text) => {
+    expect((await reflowAt('Card', state)).reflow).toEqual([{ element: `${CARD} > ${tag}:nth-of-type(1)`, by: await pastIn('Card', state, own, side, own), why: 'cut', text }]);
   });
 
   it('fails a text whose element has no box of its own (display: contents)', async () => {
-    expect((await reflowAt('Card', 'contents-wrapper')).reflow).toEqual([{ element: `${CARD} > h2:nth-of-type(1)`, by: near(100), why: 'cut', text: 'Corporate AI Training' }]);
+    expect((await reflowAt('Card', 'contents-wrapper')).reflow).toEqual([{ element: `${CARD} > h2:nth-of-type(1)`, by: await pastIn('Card', 'contents-wrapper', '.title', 'right', '.card'), why: 'cut', text: 'Corporate AI Training' }]);
   });
 
   it('finds the same link at both widths when the list gains an item before it', async () => {
-    for (const [state, first, by] of [['no-wrap-links', 2, [10, 107, 168, 237]], ['extra-item', 3, [112, 208, 269, 338]]] as const) {
+    for (const [state, first] of [['no-wrap-links', 2], ['extra-item', 3]] as const) {
+      const by = await Promise.all([0, 1, 2, 3].map((i) => pastIn('Navigation', state, `.links li:nth-of-type(${first + i}) a`, 'right', '.links')));
       const faults = (await reflowAt('Navigation', state)).reflow!;
       expect(faults.map((f) => [f.element.slice(-'li:nth-of-type(n)'.length), f.why, f.text, f.by])).toEqual(
-        ['CASE STUDIES', 'PRODUCTS', 'BLOG', 'ABOUT'].map((text, i) => [`li:nth-of-type(${first + i})`, 'cut', text, near(by[i]!, 6 + 3 * i)])); // each text before it adds its own difference
+        ['CASE STUDIES', 'PRODUCTS', 'BLOG', 'ABOUT'].map((text, i) => [`li:nth-of-type(${first + i})`, 'cut', text, by[i]]));
     }
   });
 
@@ -150,23 +184,23 @@ describe.concurrent('the reflow check on the example', () => {
   });
 
   it('fails a text that is cut off at 320 px and has nothing to compare it with at 1280 px, in words of its own', async () => {
-    expect((await reflowAt('Card', 'other-title')).reflow).toEqual([{ element: `${CARD} > h4:nth-of-type(1)`, by: near(44), why: 'unmatched', text: 'Corporate AI Training' }]);
-    expect((await reflowAt('Navigation', 'narrow-half-out')).reflow).toEqual([{ element: `${HEADER} > nav:nth-of-type(1) > a:nth-of-type(1)`, by: near(40, 12), why: 'unmatched', text: 'CONTACT US' }]);
+    expect((await reflowAt('Card', 'other-title')).reflow).toEqual([{ element: `${CARD} > h4:nth-of-type(1)`, by: await pastIn('Card', 'other-title', '.title', 'right', '.title'), why: 'unmatched', text: 'Corporate AI Training' }]);
+    expect((await reflowAt('Navigation', 'narrow-half-out')).reflow).toEqual([{ element: `${HEADER} > nav:nth-of-type(1) > a:nth-of-type(1)`, by: await pastIn('Navigation', 'narrow-half-out', '.contact', 'right'), why: 'unmatched', text: 'CONTACT US' }]);
   });
 
   it('counts a loss above or below only inside a box that hides it: the 256 px of the page alone fail nothing', async () => {
-    expect((await reflowAt('Card', 'fixed-panel')).reflow).toEqual([{ element: `${CARD} > a:nth-of-type(1)`, by: near(13), why: 'cut', text: 'VIEW DETAILS' }]);
+    expect((await reflowAt('Card', 'fixed-panel')).reflow).toEqual([{ element: `${CARD} > a:nth-of-type(1)`, by: await pastIn('Card', 'fixed-panel', '.card > a', 'bottom', '.card'), why: 'cut', text: 'VIEW DETAILS' }]);
     const o = await reflowAt('Card', 'fixed-notice');
     expect([o.error, o.reflow]).toEqual([undefined, []]);
   });
 
   it('fails what lies before the start of the region that scrolls it', async () => {
-    expect((await reflowAt('Navigation', 'scroll-region-end')).reflow).toEqual([{ element: `${HEADER} > nav:nth-of-type(1) > ul:nth-of-type(1)`, by: near(460, 12), why: 'cut', text: 'CAPABILITIES' }]);
-    expect((await reflowAt('Navigation', 'scroll-down-above')).reflow).toEqual([{ element: `${HEADER} > nav:nth-of-type(1) > ul:nth-of-type(1)`, by: near(116), why: 'cut', text: 'CAPABILITIES' }]);
+    expect((await reflowAt('Navigation', 'scroll-region-end')).reflow).toEqual([{ element: `${HEADER} > nav:nth-of-type(1) > ul:nth-of-type(1)`, by: await pastIn('Navigation', 'scroll-region-end', '.links li:first-child a', 'left', 'nav'), why: 'cut', text: 'CAPABILITIES' }]);
+    expect((await reflowAt('Navigation', 'scroll-down-above')).reflow).toEqual([{ element: `${HEADER} > nav:nth-of-type(1) > ul:nth-of-type(1)`, by: await pastIn('Navigation', 'scroll-down-above', '.links li:first-child a', 'top', 'nav'), why: 'cut', text: 'CAPABILITIES' }]);
   });
 
   it.each(['logo-cut', 'logo-cut-hidden', 'logo-cut-title', 'logo-cut-glyph'])('fails a control that draws no text to read, by its accessible name: %s', async (state) => {
-    expect((await reflowAt('Navigation', state)).reflow).toEqual([{ element: `${HEADER} > a:nth-of-type(1)`, by: near(103), why: 'cut', text: 'izzy.agency home' }]);
+    expect((await reflowAt('Navigation', state)).reflow).toEqual([{ element: `${HEADER} > a:nth-of-type(1)`, by: await pastIn('Navigation', state, '.logo', 'right', null, false), why: 'cut', text: 'izzy.agency home' }]);
   });
 
   it.each([
@@ -237,7 +271,7 @@ describe.concurrent('a page whose layout does not settle', () => {
   });
   it('is not one where a text changes and nothing is lost by it', async () => {
     const o = await reflowAt('Card', 'clock');
-    expect([o.error, o.reflow]).toEqual([undefined, [{ element: `${CARD} > h2:nth-of-type(1)`, by: near(44), why: 'cut', text: 'Corporate AI Training' }]]);
+    expect([o.error, o.reflow]).toEqual([undefined, [{ element: `${CARD} > h2:nth-of-type(1)`, by: await pastIn('Card', 'clock', '.title', 'right', '.title'), why: 'cut', text: 'Corporate AI Training' }]]);
   });
 });
 
@@ -251,15 +285,16 @@ describe.concurrent('a page that runs right to left by its style sheet', () => {
 
 describe.concurrent('contentAt', () => {
   // Test inputs: minimal pages, 320 px wide, for what the example has no component for.
-  const at = async (body: string, chrome: string | null = null) => {
+  const on = async <T>(body: string, use: (page: Page) => Promise<T>): Promise<T> => {
     const page = await browser.newPage({ viewport: { width: 320, height: 256 } });
     try {
       await page.setContent(`<!doctype html><title>Test input</title><style>body{margin:0;font:16px/1 sans-serif}</style>${body}`);
-      return await page.evaluate(contentAt, chrome);
+      return await use(page);
     } finally {
       await page.close();
     }
   };
+  const at = (body: string, chrome: string | null = null) => on(body, (page) => page.evaluate(contentAt, chrome));
   const CUT = '<div style="width:60px;overflow:hidden;white-space:nowrap">Test input text that is cut</div>';
 
   it('names what makes the page scroll, not what a region or a fixed element holds', async () => {
@@ -311,8 +346,9 @@ describe.concurrent('contentAt', () => {
     expect((await at(box(321))).scrolls).toEqual([{ element: `${div}(1)`, by: 1 }]);
     expect((await at(box(321) + box(400))).scrolls).toEqual([{ element: `${div}(1)`, by: 1 }, { element: `${div}(2)`, by: 80 }]);
     expect((await at(box(325, box(325) + box(400)))).scrolls).toEqual([{ element: `${div}(1)`, by: 5 }, { element: `${div}(1) > div:nth-of-type(2)`, by: 80 }]);
-    // a text wider than its element, its width almost all letter spacing, which no font changes
-    expect((await at(`<p style="margin:0;width:300px;font:1px/1 monospace;letter-spacing:9px">${'x'.repeat(60)}</p>`)).scrolls).toEqual([{ element: 'body > p:nth-of-type(1)', by: near(253, 8) }]);
+    // a text wider than its element
+    const text = `<p style="margin:0;width:300px;white-space:nowrap">${'x'.repeat(100)}</p>`;
+    expect((await at(text)).scrolls).toEqual([{ element: 'body > p:nth-of-type(1)', by: await on(text, (page) => past(page, 'p', 'right')) }]);
   });
 
   it('keeps an overflow that no element accounts for as a finding of the page itself', async () => {
