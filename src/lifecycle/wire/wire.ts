@@ -23,6 +23,7 @@ import { STATE_IGNORE_MARKER, gitignoreBlock, gitignoreStep } from './gitignore.
 import { SKILL_DIRS, skillSteps } from './skill.js';
 import { isMissing } from '../errno.js';
 import { shellWord } from '../shell.js';
+import { PREFIX_FLAG, PREFIX_SENTENCE, needsPrefix } from '../prefix.js';
 import { scaffoldFlagPlaceholders } from '../scaffold-flags.js';
 import { adoptNextSteps } from '../adopt/phases.js';
 import { unscannablePlatforms } from '../adopt/scan.js';
@@ -124,12 +125,14 @@ export async function planWire(root: string, command: 'init' | 'adopt', opts: Wi
   const platforms = chosen === null ? '' : ` --platforms ${chosen === '' ? "''" : /^[a-z]+(?:,[a-z]+)*$/.test(chosen) ? chosen : shellWord(chosen)}`;
   const carried = `${packageDir === '.' ? '' : ` --package-dir ${packageDir}`} --agents ${[...new Set(agents)].join(',')}${platforms}`;
   const scaffold = `${cli} init --scaffold${carried}`;
+  // issue #140: setup refuses to derive a prefix for a token source with none on record, so the line names the flag here
+  const prefix = await needsPrefix(root);
   // adopt's next steps come from its phase table (Task 13, review D07/D08)
-  const next = command === 'adopt' ? adoptNextSteps(cli, carried, await unscannablePlatforms(root, deps.adapters)) : [
+  const next = command === 'adopt' ? adoptNextSteps(cli, carried, await unscannablePlatforms(root, deps.adapters), prefix) : [
     'Run /impeccable init to write PRODUCT.md (platforms, locales, accessibility level). Skip this in a consumer repository: PRODUCT.md comes from its home.',
     `Set up the brand: keep an existing tokens/ source, or write .izzy-ds/adoption/proposal.json and run ${cli} init --page for the developer to approve.`,
     // every flag init --scaffold requires, from its one list (guide finding 2): the line never hides one behind dots
-    `Then run ${scaffold} ${scaffoldFlagPlaceholders()}, with the locales, the source locale and the accessibility level PRODUCT.md records, and the role: home for the repository that holds the design system, consumer for one that uses a home's (it adds --home <url>#<ref>), both for one that is both (see the izzy-ds skill's init playbook).`,
+    `Then run ${scaffold} ${scaffoldFlagPlaceholders()}${prefix ? ` ${PREFIX_FLAG}` : ''}, with the locales, the source locale and the accessibility level PRODUCT.md records, and the role: home for the repository that holds the design system, consumer for one that uses a home's (it adds --home <url>#<ref>), both for one that is both (see the izzy-ds skill's init playbook).${prefix ? ` ${PREFIX_SENTENCE}` : ''}`,
   ];
   const block = await agentsBlock(deps.pkgRoot);
   const kitBlocks: Record<string, string> = {
