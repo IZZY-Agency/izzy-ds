@@ -6,7 +6,7 @@ import { readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { EXAMPLE, webCopy } from '../support/example-copy.js';
-import { besideCheckout, buildExample, EXAMPLE_APP } from '../support/example-site.js';
+import { exampleFolder, buildExample, EXAMPLE_APP } from '../support/example-site.js';
 import { cssProblems, pageProblems, provenWeb } from '../support/page-copy.js';
 import { readFixture } from '../support/site-copy.js';
 
@@ -21,14 +21,14 @@ const catalog = (locale: string) => JSON.parse(readFileSync(path.join(app, `src/
 const site = JSON.parse(readFileSync(path.join(app, 'src/content/site.json'), 'utf8')) as { copyrightYear: string };
 
 beforeAll(async () => {
-  out = besideCheckout('izzy-ds-example-site-');
-  based = besideCheckout('izzy-ds-example-site-based-');
+  out = exampleFolder('izzy-ds-example-site-');
+  based = exampleFolder('izzy-ds-example-site-based-');
   // test input: the example's own config with a deployment base and the strict slash policy; --config is relative to
   // the project root (Astro CLI reference)
   const config = path.join(based, 'astro.config.mjs');
   writeFileSync(config, `import config from ${JSON.stringify(path.join(app, 'astro.config.mjs'))};\nexport default { ...config, base: '/demo', trailingSlash: 'never' };\n`);
-  await buildExample(['--outDir', out]);
-  await buildExample(['--config', path.relative(app, config), '--outDir', path.join(based, 'dist')], true);
+  await buildExample(out);
+  await buildExample(path.join(based, 'dist'), ['--config', path.relative(app, config)], true);
   based = path.join(based, 'dist');
 });
 afterAll(() => {

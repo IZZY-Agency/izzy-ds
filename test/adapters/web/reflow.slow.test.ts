@@ -13,7 +13,7 @@ import type { Running } from '../../../src/adapters/web/rendered/server.js';
 import { contentAt } from '../../../src/adapters/web/rendered/cut-content.js';
 import { serveStatic } from '../../../src/adapters/web/rendered/static-server.js';
 import { renderUnit } from '../../../src/adapters/web/rendered/suite.js';
-import { besideCheckout, buildExample } from '../../support/example-site.js';
+import { exampleFolder, buildExample } from '../../support/example-site.js';
 
 vi.setConfig({ testTimeout: 30_000, hookTimeout: 180_000 });
 
@@ -26,8 +26,8 @@ let server: Running;
 let site: string;
 let states: { component: string; state: string }[];
 beforeAll(async () => {
-  site = besideCheckout('izzy-ds-reflow-site-');
-  await buildExample(['--outDir', site]);
+  site = exampleFolder('izzy-ds-reflow-site-');
+  await buildExample(site);
   states = readdirSync(path.join(site, STATES)).flatMap((component) => readdirSync(path.join(site, STATES, component)).map((state) => ({ component, state })));
   for (const file of readdirSync(FIXTURES)) {
     const [component, name] = file.split('.') as [string, string];
