@@ -12,7 +12,6 @@ import { isMissing } from '../errno.js';
 import { IMPECCABLE_LEAVES, IMPECCABLE_RELEASES, installOf, registersImpeccable } from '../impeccable.js';
 import { escapeControls } from './diff.js';
 import { ONLY_WRITE, onlyDeletePaths, type RunForm } from './run.js';
-import { PLAN_PATH } from './types.js';
 
 /** The plan's facts an entry needs: `lockfile` is the one its install rewrites, whose folder a workspace installs into. */
 export interface RunAt {
@@ -108,19 +107,22 @@ async function hooksIn(root: string, rel: string): Promise<'registered' | 'none'
     return isMissing(e) ? 'none' : 'unknown';
   }
 }
+
 /** How far a command got: it ended with exit 0; this run started it and it didn't; or a stop left no word of whether it began. */
 export type RunReached = 'ran' | 'began' | 'maybe';
 const REACHED: Record<RunReached, string> = { ran: 'ran', began: 'began', maybe: 'may have run' };
 const LOOK = 'look at git status, ignored files too';
 
-/** The general line, for a command whose own can't be worked out; 'no plan': because plan.json isn't this apply's any more. */
+/** The general line, for a command whose own can't be worked out; 'no plan': plan.json isn't this
+ * apply's, or can't be read. */
 export const unknownRunLine = (index: number, reached: RunReached, why?: 'no plan'): string =>
-  withHint(`the apply ${REACHED[reached]} a command at step ${index + 1}, and izzy-ds can't tell what it left${why === undefined ? '' : `, because ${PLAN_PATH} no longer holds this apply's plan`}`, LOOK);
+  withHint(`the apply ${REACHED[reached]} a command at step ${index + 1}, and izzy-ds can't tell what it left${why === undefined ? '' : ": it could not read the stopped apply's plan for these notes"}`, LOOK);
 
 /**
  * What a rolled-back apply says of step `index`'s command, as one sentence, or null when nothing it is known to leave is on
- * disk (a build that doesn't say what it writes always gets one). `restores` says whether the rollback answers for a path itself (it restored or listed it); `lockfile` whether it
- * put the lockfile back, or kept and listed the team's changed one; `install` says how the reader runs the install again.
+ * disk (a build that doesn't say what it writes always gets one). `restores` says whether the rollback answers for a path
+ * itself (it restored or listed it); `lockfile` whether it put the lockfile back, or kept and listed the team's changed one;
+ * `install` says how the reader runs the install again.
  */
 export async function runLeftLine(
   root: string,

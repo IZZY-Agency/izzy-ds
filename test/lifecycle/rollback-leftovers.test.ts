@@ -105,7 +105,7 @@ async function rolledBack(how = rollbackPending): Promise<{ restored: string[]; 
   return { restored: await how(f.root, f.env, { left: (s) => void left.push(s) }), left };
 }
 
-const GENERAL = "the apply may have run a command at step 2, and izzy-ds can't tell what it left, because .izzy-ds/plan.json no longer holds this apply's plan; look at git status, ignored files too";
+const GENERAL = "the apply may have run a command at step 2, and izzy-ds can't tell what it left: it could not read the stopped apply's plan for these notes; look at git status, ignored files too";
 const LEAD = "the apply was stopped, and izzy-ds doesn't know how far it got"; // said once, before the lines of a stopped apply
 const CMD = 'npx impeccable@4.7.0 install -y --providers=claude,codex --scope=project';
 const HOOK_FILES = '.claude/settings.local.json and .codex/hooks.json';
