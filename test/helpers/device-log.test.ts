@@ -12,7 +12,16 @@ describe('the output of a program, kept in a file', () => {
   it('is whole when it is longer than what runProcess keeps, and its end is given', async () => {
     const file = path.join(tempDir('izzy-ds-device-log-'), 'made', 'log.txt');
     const lines = Math.ceil((MAX_OUTPUT * 1.25) / 100);
-    const end = await keepOutput(process.execPath, node(`let i = 0; (function go() { while (i < ${lines}) if (!process.stdout.write(String(i++).padEnd(99, '.') + '\\n')) return process.stdout.once('drain', go); })()`), { file, timeoutMs: 30_000 });
+    // a thousand lines a write: one write a line took longer than a test may on a busy computer
+    const program = `const line = (i) => String(i).padEnd(99, '.') + '\\n'; let i = 0;
+      (function go() {
+        while (i < ${lines}) {
+          let text = '';
+          for (const until = Math.min(i + 1000, ${lines}); i < until; i++) text += line(i);
+          if (!process.stdout.write(text)) return process.stdout.once('drain', go);
+        }
+      })()`;
+    const end = await keepOutput(process.execPath, node(program), { file, timeoutMs: 30_000 });
     expect(statSync(file).size).toBe(lines * 100);
     const kept = readFileSync(file, 'utf8').split('\n');
     expect(kept.findIndex((l, i) => i < lines && Number.parseInt(l, 10) !== i)).toBe(-1);
