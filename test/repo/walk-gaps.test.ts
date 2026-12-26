@@ -6,9 +6,7 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { packageRoot } from '../../src/core/package-root.js';
 
-const NOT_MOVED = [
-  'src/adapters/ios/install/steps.ts',
-];
+const NOT_MOVED: string[] = [];
 
 const root = packageRoot();
 const sources = readdirSync(path.join(root, 'src'), { recursive: true, encoding: 'utf8' })

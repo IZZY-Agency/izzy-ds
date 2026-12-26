@@ -9,7 +9,9 @@ import { XMLParser, XMLValidator } from 'fast-xml-parser';
 import { isDeepStrictEqual } from 'node:util';
 import { isMap, parseAllDocuments } from 'yaml';
 import type { Config, PlatformConfig } from '../../../core/config.js';
-import { expandRepoGlobs, literalGlobPrefix } from '../../../core/glob.js';
+import { gapRemedy } from '../../../check/gaps.js';
+import { withHint } from '../../../check/hints.js';
+import { gapProblem, literalGlobPrefix, walkRepo, type RepoGap } from '../../../core/glob.js';
 import { invisibleCodePoint } from '../../../core/invisible.js';
 import { loadNativeManifest } from '../../../core/native.js';
 import { readBytesCapped, readBytesSafe, resolveInside, sha256 } from '../../../core/safe-fs.js';
@@ -76,11 +78,11 @@ async function readText(root: string, rel: string, maxBytes: number, advice: str
   }
 }
 
-async function findProjects(root: string): Promise<string[]> {
-  const links: string[] = [];
-  const files = await expandRepoGlobs(root, ['**/*.xcodeproj', '**/*.xcodeproj/project.pbxproj'], [], { skipNames: SKIP, links });
+/** The Xcode projects outside SKIP, and where the search could not look (issue #121). */
+async function findProjects(root: string): Promise<{ projects: string[]; gaps: RepoGap[] }> {
+  const { files, links, gaps } = await walkRepo(root, ['**/*.xcodeproj', '**/*.xcodeproj/project.pbxproj'], [], { skipNames: SKIP });
   if (links.length > 0) throw new IosInstallError(links[0], `is a link; izzy-ds reads only a project inside the repository that is not reached through a link: set ${OPT}.project to the app's project`, PROJECT_OPTION);
-  return files.filter((f) => f.endsWith('.xcodeproj/project.pbxproj')).map((f) => f.slice(0, -'/project.pbxproj'.length));
+  return { projects: files.filter((f) => f.endsWith('.xcodeproj/project.pbxproj')).map((f) => f.slice(0, -'/project.pbxproj'.length)), gaps };
 }
 
 async function readProject(root: string, project: string, byHand: string): Promise<Pbx> {
@@ -252,15 +254,21 @@ export async function deriveIosConfig(root: string, config: Pick<Config, 'role'>
   refuseInvisible('workspace', text('workspace'));
 
   let project = text('project');
+  // where the search for the project could not look: it goes on when it found one, and says each place
+  let unsearched: string[] = [];
   if (project === undefined) {
+    const { projects, gaps } = await findProjects(root);
     const found: { project: string; pbx: Pbx }[] = [];
-    for (const p of await findProjects(root)) {
+    for (const p of projects) {
       const pbx = await readProject(root, p, unreadByHand);
       if (iosAppTargets(pbx).length > 0) found.push({ project: p, pbx });
     }
-    if (found.length !== 1) {
-      throw refuse(found.length === 0 ? 'no Xcode project outside .izzy-ds, Pods, node_modules and .build has an iOS application target' : `several Xcode projects have an iOS application target (${found.map((f) => f.project).join(', ')})`, found.length === 0 ? PROJECT_OPTION : verified('project', found[0]!.project));
+    const elsewhere = gaps.length === 0 ? '' : `, and izzy-ds could not look everywhere (${gaps.map((g) => `${gapProblem(g)}: ${gapRemedy(g)}`).join('; ')})`;
+    if (found.length === 0) {
+      throw refuse(gaps.length === 0 ? 'no Xcode project outside .izzy-ds, Pods, node_modules and .build has an iOS application target' : `no Xcode project with an iOS application target was found${elsewhere}`, PROJECT_OPTION);
     }
+    if (found.length > 1) throw refuse(`several Xcode projects have an iOS application target (${found.map((f) => f.project).join(', ')})${elsewhere}`, verified('project', found[0]!.project));
+    unsearched = gaps.map((g) => withHint(`${gapProblem(g)}, so izzy-ds could not look for an Xcode project there and took ${found[0]!.project}`, `if the app's project is there, ${gapRemedy(g)} and set ${OPT}.project to it`));
     project = found[0]!.project;
   }
   refuseInvisible('project', project);
@@ -332,7 +340,8 @@ export async function deriveIosConfig(root: string, config: Pick<Config, 'role'>
   // a local package the project links by a folder reference (older Xcode: its product dependency names no package) isn't
   // read: the developer is told which, and where to add it, when the lists are filled here (R17)
   const byFolder = Object.keys(patch).includes('source') ? folderLinkedProducts(pbx) : [];
-  const next = byFolder.length === 0 ? [] : [
+  const next = byFolder.length === 0 ? unsearched : [
+    ...unsearched,
     `${project} links ${byFolder.map((p) => JSON.stringify(p)).join(', ')} from local Swift packages by a folder reference, which izzy-ds doesn't read, so their files aren't checked: if they hold this app's code, add each package folder's \`<folder>/**/*.swift\` to platforms.ios.source and \`<folder>/**/*.xcstrings\` to platforms.ios.translations`,
   ];
   return { options: (valid ? given : derived) as IosOptions, appTargetId, entryFile, registryMentions, patch, next };
@@ -466,9 +475,11 @@ export async function iosInstallSteps(ctx: InstallContext, deps: IosDeps): Promi
 }
 
 /** What the check will find to launch a tool for, as its gate and its source stage look for it: the job's limit counts it. */
-export async function checkedFiles(root: string, globs: { source: string[]; generated: string[]; translations: string[] }): Promise<CheckedFiles> {
-  const sources = await expandRepoGlobs(root, globs.source, globs.generated, { skipNames: NEVER_SOURCE_DIRS });
-  return { catalogs: (await catalogFiles(root, globs.translations)).files.length, swiftFiles: sources.filter((f) => f.endsWith('.swift')).length };
+export async function checkedFiles(root: string, globs: { source: string[]; generated: string[]; translations: string[] }): Promise<CheckedFiles & { gaps: RepoGap[] }> {
+  const { files: sources, gaps: unread } = await walkRepo(root, globs.source, globs.generated, { skipNames: NEVER_SOURCE_DIRS, keep: (f) => f.endsWith('.swift') });
+  const catalogs = await catalogFiles(root, globs.translations);
+  const gaps = [...unread, ...catalogs.gaps.filter((g) => !unread.some((o) => o.path === g.path))]; // each place once
+  return { catalogs: catalogs.files.length, swiftFiles: sources.length, gaps };
 }
 
 async function allSteps(ctx: InstallContext, deps: IosDeps): Promise<PlanStep[]> {
@@ -484,14 +495,20 @@ async function allSteps(ctx: InstallContext, deps: IosDeps): Promise<PlanStep[]>
     steps.push({ kind: 'create', path: rel, contents, owner: 'kit', ...(source === undefined ? {} : { source }) });
   };
 
+  // what the check will find, for the CI job's limit (step 8): what could not be looked at is a next line
+  const globs = (k: 'source' | 'generated' | 'translations') => ((current?.[k] ?? []).length > 0 ? current![k]! : derived.patch[k] ?? []);
+  const files = await checkedFiles(root, { source: globs('source'), generated: globs('generated'), translations: globs('translations') });
   // 0. the config, and the next lines: last, the String Catalog gate's resolve for this Mac (#147), with its Xcode when
   // one is found (step 10 refuses a plan without one)
   const developerDir = deps.os === 'darwin' ? await resolveDeveloperDir(options, deps).catch((err: unknown) => {
     if (err instanceof IosToolError) return undefined;
     throw err;
   }) : undefined;
-  const next = [...derived.next, ...(developerDir === undefined ? [] : [catalogNext(developerDir, options)])];
-  if (Object.keys(derived.patch).length > 0) steps.push({ kind: 'set-platform-config', platform: 'ios', patch: derived.patch, ...(next.length > 0 ? { next } : {}) });
+  const unread = files.gaps.map((g) => withHint(`${gapProblem(g)}, so the time limit of the CI job in ${IOS_WORKFLOW_PATH} does not count the files there`, `${gapRemedy(g)}, then plan again`));
+  const patched = Object.keys(derived.patch).length > 0;
+  const next = [...derived.next, ...unread, ...(patched && developerDir !== undefined ? [catalogNext(developerDir, options)] : [])];
+  // an empty patch with something to say goes out too: the planner drops the step and keeps its lines
+  if (patched || next.length > 0) steps.push({ kind: 'set-platform-config', platform: 'ios', patch: derived.patch, ...(next.length > 0 ? { next } : {}) });
   // 1. the test kit
   for (const [key, text] of await kitFiles(deps.pkgRoot)) createKit(`${options.testKit}/${key.slice(KIT_PREFIX.length)}`, text, key);
   // 2. the tools package that pins SwiftLint
@@ -555,8 +572,6 @@ async function allSteps(ctx: InstallContext, deps: IosDeps): Promise<PlanStep[]>
   const entry = await entryEdit(root, options, [derived.entryFile], deps);
   if (entry !== null) steps.push(entry);
   // 8. the CI workflow
-  const globs = (k: 'source' | 'generated' | 'translations') => ((current?.[k] ?? []).length > 0 ? current![k]! : derived.patch[k] ?? []);
-  const files = await checkedFiles(root, { source: globs('source'), generated: globs('generated'), translations: globs('translations') });
   createKit(IOS_WORKFLOW_PATH, iosWorkflowYaml(ctx.packageManager, config.packageDir, options, files));
   // 9. the ignore rules: SwiftPM's build folders (.izzy-ds/cache/ is already ignored by the kit's own block)
   const ignore = (await disk('.gitignore')) ?? '';
