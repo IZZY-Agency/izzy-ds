@@ -194,7 +194,7 @@ describe('the link moved after the stop, to a folder that holds the same names',
       };
       const dir = real(path.dirname(p));
       const end = (ITSELF.includes(op) ? null : real(p)) ?? (dir === null ? null : path.join(dir, path.basename(p)));
-      return end === null ? '..' : path.relative(realpathSync.native(at(B)), end) || '.';
+      return end === null ? '..' : path.relative(realpathSync.native(at(B)), end).split(path.sep).join('/') || '.';
     };
     for (const [op, call] of real) {
       fsp[op] = (...args) => {
@@ -213,8 +213,10 @@ describe('the link moved after the stop, to a folder that holds the same names',
   };
   // Every look the rollback takes at copy-b (`.`: the folder itself), repeats included: only where the path leads now, to see
   // that the link moved. All are among the nine the code from before issue #232's fix (1bc5bcf6) makes: its rollback was run
-  // in this case, and its lookups were listed
-  const LOOKUPS = ['lstat skills', 'lstat skills/izzy-ds', 'lstat skills/izzy-ds', 'realpath .', 'realpath skills/izzy-ds'];
+  // in this case, and its lookups were listed. The first two are the check of who owns the made folders (`ownState`), which
+  // Windows has none of; the other three are the restore's look at where the path leads now (`placeAt`, `linkNote`)
+  const OWNERS = process.platform === 'win32' ? [] : ['lstat skills', 'lstat skills/izzy-ds'];
+  const LOOKUPS = [...OWNERS, 'lstat skills/izzy-ds', 'realpath .', 'realpath skills/izzy-ds'];
   /** copy-b: the folders, a file at the same path, and files under the very temporary names of the apply (test input). */
   const moved = async (p: Plan) => {
     for (const rel of ['skills/izzy-ds/SKILL.md', `skills/izzy-ds/${path.basename(temp(p))}`]) await writeRepoFile(f.root, `${B}/${rel}`, NEW);
