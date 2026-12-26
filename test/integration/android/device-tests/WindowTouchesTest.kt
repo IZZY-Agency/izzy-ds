@@ -5,6 +5,7 @@ import agency.izzy.ds.kit.touchableRegionOf
 import android.graphics.Rect
 import android.graphics.Region
 import android.os.Build
+import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.view.InputDevice
 import android.view.InputEvent
@@ -42,6 +43,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -140,6 +142,32 @@ class WindowTouchesTest {
         }
     }
 
+    private fun shell(command: String): String =
+        ParcelFileDescriptor.AutoCloseInputStream(InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand(command)).bufferedReader().use { it.readText() }
+
+    /** The window of the whole device that has the focus, in the window manager's words. */
+    private fun focused(): String = shell("dumpsys window displays").lineSequence().firstOrNull { "mCurrentFocus=" in it }?.substringAfter("mCurrentFocus=")?.trim() ?: "no window"
+
+    /**
+     * Waits until the screen has the focus. The system's error dialog of another app keeps it from every screen until someone
+     * closes it: CI's emulator gets one when its launcher is sent a key before it has a window (issue #237). Such a dialog is
+     * closed, which ends an app that does not respond; one about this app stays, and fails the test. The shell sends the
+     * broadcast, which since Android 12 an app may not, but the shell holds the permission for it (packages/Shell of API 35).
+     */
+    private fun waitForTheScreensFocus(before: String) {
+        val holder = focused()
+        val other = Regex("Application (?:Not Responding|Error): ([\\w.:]+)").find(holder)?.groupValues?.get(1)
+        if (other != null && !other.startsWith(compose.activity.packageName)) {
+            println("izzy-ds focus: closing the system's dialog \"$holder\"")
+            shell("am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS")
+        }
+        try {
+            compose.waitUntil("the screen has the focus before $before", 10_000) { onUi { compose.activity.window.decorView.hasWindowFocus() } }
+        } catch (e: ComposeTimeoutException) {
+            throw AssertionError("the screen did not get the focus before $before; ${focused()} has it", e)
+        }
+    }
+
     /** Waits until the window of [case] is on the screen, stands still and has the focus it asks for, and gives its frame. */
     private fun settled(case: Case): Pair<View, Rect> {
         var last = Rect()
@@ -186,7 +214,7 @@ class WindowTouchesTest {
         compose.waitForIdle()
         val seen = cases.map { case ->
             onUi { window = null; above = null }
-            compose.waitUntil("the screen has the focus before ${case.name}", 10_000) { onUi { compose.activity.window.decorView.hasWindowFocus() } }
+            waitForTheScreensFocus(case.name)
             onUi { focus.requestFocus(); above = case.content }
             compose.waitForIdle()
             val (view, frame) = settled(case)
