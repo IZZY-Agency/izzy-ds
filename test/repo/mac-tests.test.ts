@@ -102,6 +102,7 @@ const NAMES_THE_PLATFORM: Record<string, string[]> = {
     'test/lifecycle/apply-round13.test.ts',
     'test/lifecycle/apply-round15.test.ts',
     'test/lifecycle/init.test.ts',
+    'test/lifecycle/rollback-leftovers.test.ts',
     'test/spec/allowlist.test.ts',
     'test/spec/integrity.test.ts',
   ],
