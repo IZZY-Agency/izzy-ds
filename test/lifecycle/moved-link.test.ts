@@ -140,7 +140,7 @@ describe.each(CASES)('$name through a link that is moved', ({ link, file, before
     expect([read(a), read(b)]).toEqual([before, after]);
   });
 
-  it('while an apply is stopped before its write: the resume is stale, and a rollback touches neither copy', async () => {
+  it("while an apply is stopped before its write: the resume is stale, and a rollback changes nothing in either copy but the apply's own temporary file at the place the plan was made for", async () => {
     await stopped({ after: false });
     move();
     const e = await caught(applyPlan(f.root, applyOpts(f, p)));
