@@ -401,7 +401,7 @@ async function assertNoCommitConversion(root: string, rels: readonly string[], e
   const found: { rel: string; attr: string; value: string }[] = [];
   for (const [i, { rel, attr }] of asked.entries()) {
     const value = fields[i * 3 + 2]!;
-    if (fields[i * 3] !== rel || fields[i * 3 + 1] !== attr || value === '') throw unreadable('check-attr', fields.slice(i * 3, i * 3 + 3).join(' '));
+    if (fields[i * 3] !== rel || fields[i * 3 + 1] !== attr) throw unreadable('check-attr', fields.slice(i * 3, i * 3 + 3).join(' '));
     if (value === 'unspecified' || value === 'unset') continue;
     if (attr === 'ident' && !expandedIds.has(rel)) continue; // nothing in it for ident to collapse
     found.push({ rel, attr, value });

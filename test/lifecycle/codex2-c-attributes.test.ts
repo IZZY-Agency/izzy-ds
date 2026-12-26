@@ -475,6 +475,18 @@ describe("a home file git's index holds with other bytes (issue #262)", { timeou
     expect(await run(linked, { GIT_DIR: path.join(linked, '.git') })).toBe('built');
   });
 
+  // Review 2 of #268, finding 3
+  it('an attribute with an empty value is a whole answer, judged as that attribute', async () => {
+    const home = await copyFixture('basic');
+    write(home, 'PRODUCT.md', '# Product (test input)\n');
+    write(home, '.gitattributes', 'PRODUCT.md ident=\n');
+    initRepo(home);
+    await build(home);
+    expect(await releaseAndSync(home)).toEqual([0, []]);
+    write(home, '.gitattributes', 'PRODUCT.md filter=\n');
+    expect(await refused(home)).toMatch(/^PRODUCT\.md has the git attribute filter=, /);
+  });
+
   it.skipIf(process.platform === 'win32')('an answer of git that is not whole is refused, never believed', async () => {
     const real = execFileSync('/bin/sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
     const pathBefore = process.env.PATH!;
