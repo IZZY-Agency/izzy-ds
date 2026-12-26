@@ -2065,7 +2065,7 @@ describe('a rendered finding a spec excepts (#173)', () => {
     { why: 'a JVM run that failed', s: scene(undefined, { jvmExit: 1 }), says: /the JVM render run failed/, kept: false },
     { why: 'a planned unit without a result', s: scene(undefined, { emu: { units: units.filter((u) => !isIt(u)), planned: units } }), says: /planned it, but the device holds no result for it/, kept: false, deps: { copyAgain: { ...COPY_AGAIN, pauseMs: 0 } } },
     { why: 'a result nobody planned', s: scene(undefined, { emu: { units: having({ a11y: [SMALL] }), planned: units.filter((u) => !isIt(u)) } }), says: /without planning it/, kept: false },
-    { why: 'a second result file for the unit', s: scene(undefined, { emuExtra: twice }), says: /not where the kit writes this unit's result/, kept: false },
+    { why: 'a second result file for the unit', s: scene(undefined, { emuExtra: twice }), says: /not where the kit writes this unit's result/, kept: false, deps: { copyAgain: { ...COPY_AGAIN, pauseMs: 0 } } },
     { why: 'a run cut by its read budget', s: scene(undefined, { onConnected: cut }), says: /read budget stopped the scan of the emulator run/, kept: false, deps: { limits } },
   ])('never passes with another reason not to: $why', async ({ s, says, kept, deps }) => {
     const { report, unit, text, before } = await check(s, undefined, { ...(deps === undefined ? {} : { deps }) });

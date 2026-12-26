@@ -93,8 +93,7 @@ export class ReadBudget {
     return out.length === 0 ? null : `the run's files passed izzy-ds's read budget: ${out.join('; ')}; what was not read is an error for its units`;
   }
 }
-/** What stands in the place of a unit's problem text once a cap on them is passed. */
-export const BUDGET_NOTE = 'one of more problems than izzy-ds keeps for a run';
+const BUDGET_NOTE = 'one of more problems than izzy-ds keeps for a run';
 const MAX_DEPTH = 8;
 const text = z.string().min(1);
 /**

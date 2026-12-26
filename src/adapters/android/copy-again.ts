@@ -9,12 +9,12 @@
 //
 // Relied on, from adb's source (client/file_sync_client.cpp): `adb pull <folder> <existing folder>` puts the first inside
 // the second, ends at the first file that fails, with an exit code that is not 0, and removes that file from the host.
-import { lstat } from 'node:fs/promises';
+import { lstat, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { mkdirSafe } from '../../core/safe-fs.js';
 import { ADDITIONAL_OUTPUT, adbCommand, collectEmulatorResults, type EmulatorRead } from './emulator.js';
 import type { ProcessResult, Runner } from './exec.js';
-import { BUDGET_NOTE, ReadBudget, type ReadLimits, readRunFolder, resultFile, screenshotSize } from './render-results.js';
+import { ReadBudget, type ReadLimits, readRunFolder, resultFile, screenshotSize } from './render-results.js';
 
 /** Where androidx's test storage service writes on the device; the plugin above pulls the same folder. It empties it only before a run. */
 export const DEVICE_OUTPUT = '/sdcard/googletest/test_outputfiles';
@@ -64,60 +64,47 @@ export interface EmulatorRun {
   note: string | null;
 }
 
-/** `valid`: believed; `refused`: a file is there that is not (cut short, of another run); `missing`: none is there. */
+/** A planned result: `valid`, the reader accepted it; `refused`, its file is there and was not accepted; `missing`, it is not there. */
 type State = 'valid' | 'refused' | 'missing';
 
 /**
- * What a copy has of the planned items: the plan, each planned result (by unitKey) and each picture a result names (by the
- * unitKey of that result). Any other file is no planned item: the reader says of it what it says, for the copy that is
- * judged, and it neither starts a second copy nor counts for one.
+ * What a copy has of the planned items, by what the strict reader accepted: the plan, a result for each of its units, and the
+ * picture each of those results names. Whatever else lies in a copy (a result of no planned unit, a plan of another run) is
+ * what the reader says of the copy that is judged: it starts no second copy and counts for none. Only `valid` is compared;
+ * `refused` and `missing` differ in the words alone.
  */
 interface Items {
-  plan: State;
-  results: Map<string, State>;
+  plan: boolean;
+  results: Map<string, State>; // by unitKey
   pictures: Map<string, number>; // its size, 0 for none: what is in it is read once, by the check, in the copy that is judged
 }
 
 const ownFile = (key: string) => resultFile(...(JSON.parse(key) as [string, string, string]));
 const isThere = async (root: string, rel: string) => (await lstat(path.join(root, rel)).catch(() => null))?.isFile() ?? false;
 
-/** `planned`: the units to look for, those of `read`'s own plan among them; `pictures`: the picture each result names, by unitKey. */
-async function itemsOf(root: string, read: EmulatorRead, planned: ReadonlySet<string>, pictures: ReadonlyMap<string, string>): Promise<Items> {
-  // the reader's words on a file begin with its path in the run's folder
-  const about = (file: string, texts: readonly string[] = []) => texts.some((t) => t.startsWith(`${file}: `));
-  const refusedPlan = read.problems.some((t) => /^planned-[^/]*\.json: /.test(t));
-  const wholePlan = read.planned !== null && [...planned].every((key) => read.planned?.has(key));
-  const out: Items = { plan: wholePlan && !refusedPlan ? 'valid' : read.planned !== null || refusedPlan ? 'refused' : 'missing', results: new Map(), pictures: new Map() };
-  for (const key of planned) {
-    let state: State = 'valid';
-    if (!read.results.has(key)) {
-      const file = ownFile(key);
-      const others = read.unitProblems.get(key);
-      if (read.folder === null || !(await isThere(root, `${read.folder}/${file}`))) state = 'missing';
-      // the unit is refused for a stray file that names it, and nothing is said of its own: that one was read and is good
-      else if (others === undefined || others.includes(BUDGET_NOTE) || about(file, others) || about(file, read.problems)) state = 'refused';
-    }
-    out.results.set(key, state);
+async function itemsOf(root: string, read: EmulatorRead): Promise<Items> {
+  const out: Items = { plan: read.planned !== null, results: new Map(), pictures: new Map() };
+  for (const key of read.planned ?? []) {
+    const result = read.results.get(key);
+    out.results.set(key, result !== undefined ? 'valid' : (await isThere(root, `${read.folder}/${ownFile(key)}`)) ? 'refused' : 'missing');
+    if (result !== undefined && result.screenshot !== null) out.pictures.set(key, await screenshotSize(root, read.folder!, result.screenshot.path));
   }
-  for (const [key, picture] of pictures) out.pictures.set(key, read.folder === null ? 0 : await screenshotSize(root, read.folder, picture));
   return out;
 }
 
-const picturesOf = (...reads: EmulatorRead[]) =>
-  new Map(reads.flatMap((read) => [...read.results].flatMap(([key, r]) => (r.screenshot === null ? [] : [[key, r.screenshot.path] as const]))));
 const noPicture = (items: Items) => [...items.pictures].filter(([, size]) => size === 0).map(([key]) => key);
-const isWhole = (items: Items) => items.plan === 'valid' && [...items.results.values()].every((state) => state === 'valid') && noPicture(items).length === 0;
+const isWhole = (items: Items) => items.plan && [...items.results.values()].every((state) => state === 'valid') && noPicture(items).length === 0;
 
-/** What `one` holds valid and `other` does not; a picture that is shorter in `other` was cut short there. */
+/** What `one` holds valid and `other` does not. A picture goes with its result; one that is shorter in `other` was cut short there. */
 interface Lead {
   plan: boolean;
   results: string[];
   pictures: string[];
 }
 const leadOf = (one: Items, other: Items): Lead => ({
-  plan: one.plan === 'valid' && other.plan !== 'valid',
+  plan: one.plan && !other.plan,
   results: [...one.results].filter(([key, state]) => state === 'valid' && other.results.get(key) !== 'valid').map(([key]) => key),
-  pictures: [...one.pictures].filter(([key, size]) => size > (other.pictures.get(key) ?? 0)).map(([key]) => key),
+  pictures: [...one.pictures].filter(([key, size]) => other.results.get(key) === 'valid' && size > (other.pictures.get(key) ?? 0)).map(([key]) => key),
 });
 const nothing = (lead: Lead) => !lead.plan && lead.results.length === 0 && lead.pictures.length === 0;
 const count = (n: number, what: string) => `${n} ${what}${n === 1 ? '' : 's'}`;
@@ -153,13 +140,15 @@ type Second = { kind: 'copied'; taken: Taken; tries: number } | { kind: 'failed'
 
 /** What is known of the run's folder on the device. Only its own answer makes it `absent`. */
 type OnDevice =
-  // whether it has a plan, a unit's result and the picture that result names: a file in its place, whatever is in it
-  | { kind: 'held'; plan: boolean; result: (key: string) => boolean; picture: (key: string, reported: string) => boolean }
+  | { kind: 'held'; files: ReadonlySet<string> } // the files that lie there, whatever is in them, by their path from the run's folder
   | { kind: 'absent' }
   | { kind: 'unreadable'; said: string } // something is in its place, or above it, that the device's shell cannot read
   | { kind: 'unknown'; said: string }; // the device gave no answer
+const PLAN_FILE = /^planned-[^/]*\.json$/;
+/** The path of a picture from the run's folder, as a result names it: from there already, or whole. */
+const pictureFile = (reported: string, runId: string) => path.posix.normalize(reported.split(`/izzy-ds/${runId}/`).at(-1)!);
 const inWordsOf = (serial: string, on: OnDevice): string => {
-  if (on.kind === 'held') return `${serial} holds the run's folder, ${on.plan ? 'with its' : 'without a'} plan`;
+  if (on.kind === 'held') return `${serial} holds the run's folder, ${[...on.files].some((f) => PLAN_FILE.test(f)) ? 'with its' : 'without a'} plan`;
   if (on.kind === 'absent') return `${serial} holds no folder of this run`;
   return on.kind === 'unreadable' ? `what ${serial} holds of the run could not be read: ${on.said}` : `what ${serial} holds of the run is not known: ${on.said}`;
 };
@@ -175,17 +164,12 @@ export const lookLine = (runId: string): string =>
   + 'if [ ! -e "$d/$n" ] && [ ! -L "$d/$n" ]; then echo izzy-ds:absent; exit 0; fi; d="$d/$n"; done; '
   + 'if cd "$d" && find . -type f; then echo izzy-ds:held; else echo izzy-ds:unreadable; fi';
 
-function lookedAt(r: ProcessResult, said: string, runId: string): OnDevice {
+function lookedAt(r: ProcessResult, said: string): OnDevice {
   const lines = r.code === 0 ? r.stdout.trim().split(/\r?\n/) : [];
   const files = new Set(lines.map((line) => line.replace(/^\.\//, '')));
   switch (lines.at(-1)) {
     case 'izzy-ds:held':
-      return {
-        kind: 'held',
-        plan: [...files].some((f) => /^planned-[^/]*\.json$/.test(f)),
-        result: (key) => files.has(ownFile(key)),
-        picture: (_key, reported) => files.has(path.posix.normalize(reported.split(`/izzy-ds/${runId}/`).at(-1)!)), // from the run's folder, or whole
-      };
+      return { kind: 'held', files };
     case 'izzy-ds:absent':
       return { kind: 'absent' };
     case 'izzy-ds:unreadable':
@@ -300,7 +284,7 @@ async function pullAgain(device: DeviceAccess, place: EmulatorRunPlace, limits: 
     why = `${tries}${pulled.said}`;
     if (time.left() === 0) continue;
     const looked = await adb(['shell', lookLine(runId)], limits.listMs);
-    if (learn(lookedAt(looked, looked.said, runId)).kind === 'absent') break; // there is nothing to copy
+    if (learn(lookedAt(looked, looked.said)).kind === 'absent') break; // there is nothing to copy
   }
   return { kind: 'failed', why, onDevice };
 }
@@ -332,7 +316,6 @@ function countsOf(items: Items): string {
   const pictures = noPicture(items).length;
   const clauses = [`of ${items.results.size} planned results ${results}`];
   if (pictures > 0) clauses.push(pictures === 1 ? '1 picture that a result names is missing' : `${pictures} pictures that results name are missing`);
-  if (items.plan !== 'valid') clauses.push('a file of the plan cannot be read');
   return clauses.join('; ');
 }
 
@@ -368,9 +351,12 @@ export async function readEmulatorRun(
   const whole: EmulatorRun = { read: first, budget, noPlan: null, lost: new Map(), summary: null, note: null };
   if (first.cut || first.olderKit || (first.folder === null && first.problems.length > 0)) return whole;
   const time = new RecoveryTime(limits.totalMs);
-  const planned = first.planned ?? new Set<string>();
-  const firstItems = await itemsOf(root, first, planned, picturesOf(first));
+  const firstItems = await itemsOf(root, first);
   if (isWhole(firstItems)) return whole;
+  const missing = inState(firstItems.results, 'missing');
+  const refused = inState(firstItems.results, 'refused');
+  const pictures = noPicture(firstItems);
+  const pictureOf = (key: string) => first.results.get(key)!.screenshot!.path;
 
   const second = await pullAgain(device, place, limits, time, async (folder) => {
     const own = new CopyBudget(budget.limits, time);
@@ -379,16 +365,20 @@ export async function readEmulatorRun(
       const why = time.left() === 0 ? `the copy from ${serial} was not read to its end` : `the copy from ${serial} was not judged: ${own.exceeded()}`;
       return { why, onDevice: { kind: 'unknown', said: 'its copy was not read to its end' } };
     }
-    const all = new Set([...planned, ...(read.planned ?? [])]);
-    const pictures = picturesOf(first, read);
-    const [before, now] = [await itemsOf(root, first, all, pictures), await itemsOf(root, read, all, pictures)];
-    const [gone, back] = [leadOf(before, now), leadOf(now, before)];
+    const now = await itemsOf(root, read);
+    const gone = leadOf(firstItems, now); // none without a plan: no result of Gradle's copy answers for a unit then
+    // the words name what this copy brought back: results that Gradle's copy holds without a plan had arrived
+    const back = { ...leadOf(now, first.planned === null ? await itemsOf(root, { ...first, planned: read.planned }) : firstItems), plan: now.plan && !firstItems.plan };
     if (read.planned !== null && nothing(gone) && !nothing(back)) {
       own.judged();
       return { taken: { read, planned: read.planned, budget: own, back, items: now } };
     }
     const why = read.planned === null ? `the copy from ${serial} holds no plan that can be read` : nothing(gone) ? `the copy from ${serial} holds no more than Gradle's` : `the copy from ${serial} lacked ${inWords(gone)} that Gradle's copy holds`;
-    return { why, onDevice: { kind: 'held', plan: now.plan !== 'missing', result: (key) => now.results.get(key) !== 'missing', picture: (key) => now.pictures.get(key) !== 0 } };
+    // of what Gradle's copy lacks, which files this one has: they lie on the device
+    const files = new Set((await readdir(path.join(root, folder)).catch(() => [])).filter((name) => PLAN_FILE.test(name)));
+    for (const key of [...missing, ...refused]) if (await isThere(root, `${folder}/${ownFile(key)}`)) files.add(ownFile(key));
+    for (const key of pictures) if ((await screenshotSize(root, folder, pictureOf(key))) > 0) files.add(pictureFile(pictureOf(key), runId));
+    return { why, onDevice: { kind: 'held', files } };
   });
   const reached = `${buildDir}/${ADDITIONAL_OUTPUT}/${variant}AndroidTest/connected`;
   const again = `Run the check again; if it comes back, look at the connection to ${serial}`;
@@ -410,11 +400,8 @@ export async function readEmulatorRun(
   /** What the device's answer says of one item; an absent folder holds none. */
   const ask = (holds: (on: OnDevice & { kind: 'held' }) => boolean): Has =>
     onDevice.kind === 'held' ? (holds(onDevice) ? 'yes' : 'no') : onDevice.kind === 'absent' ? 'no' : 'unknown';
-  const hasResult = (key: string) => ask((on) => on.result(key));
-  const hasPicture = (key: string) => ask((on) => on.picture(key, first.results.get(key)!.screenshot!.path));
-  const missing = inState(firstItems.results, 'missing');
-  const refused = inState(firstItems.results, 'refused');
-  const pictures = noPicture(firstItems);
+  const hasResult = (key: string) => ask((on) => on.files.has(ownFile(key)));
+  const hasPicture = (key: string) => ask((on) => on.files.has(pictureFile(pictureOf(key), runId)));
   const said = onDevice.kind === 'held'
     ? [heldOf(serial, missing, 'missing result', hasResult, true), heldOf(serial, refused, 'result', hasResult, false, ' that cannot be read or is refused'), heldOf(serial, pictures, 'missing picture', hasPicture, true)].filter(Boolean).join(' ')
     : `As for the device, ${device_}.`;

@@ -228,11 +228,10 @@ describe('readEmulatorRun: a copy from the device that is not whole (#258)', () 
     const got = await s.read();
     expect(s.calls).toEqual([]);
     expect(got.read.problems).toEqual([expect.stringMatching(/^results\/odd\.json: not valid JSON/)]);
-    // a stray that names a planned unit: the reader refuses the unit, but its own result is here, whole
+    // a stray that names a planned unit: the reader accepts no result for that unit, so it is one that is lacking
     const twice = scene({ host: ALL, device: ALL, plan: 'of the results' });
     cpSync(path.join(twice.host, GAP[0]!), path.join(twice.host, 'results/second.json'));
-    expect((await twice.read()).read.unitProblems.size).toBe(1);
-    expect(twice.calls).toEqual([]);
+    expect((await twice.read()).read).toMatchObject({ problems: [], unitProblems: new Map(), folder: expect.stringContaining('/from-device-1/') });
     // and beside a lost result: the second copy is judged, which has none of it
     const both = scene({ host: but(...GAP), device: ALL, plan: 'of the results' });
     writeFileSync(path.join(both.host, 'results/odd.json'), '{');
@@ -472,6 +471,42 @@ describe('readEmulatorRun: a copy from the device that is not whole (#258)', () 
       const got = await s.read(FAST, new ReadBudget({ ...RUN_LIMITS, entries }));
       expect(got.note).toMatch(/lost 1 of 10 results/);
     });
+  });
+
+  // review 2 of #259, findings 1, 6 and 7: what is compared is what the strict reader accepted, never a file at a place or a problem text
+  it('does not take a copy in which a stray file makes the reader refuse a result that Gradle\'s copy holds', async () => {
+    const s = scene({ host: but(...GAP), device: ALL });
+    const [kept] = NAMES;
+    cpSync(path.join(s.onDevice, RUN, 'results', kept!), path.join(s.onDevice, RUN, 'results/second.json')); // its own file is whole beside it
+    const got = await s.read();
+    expect(got.read.folder).toBe(path.relative(s.root, s.host));
+    expect(got.read.results.size).toBe(NAMES.length - GAP.length);
+    expect(got.summary).toMatch(/lacked 1 result that Gradle's copy holds/);
+  });
+
+  it('asks nothing of the device for a plan of another run beside a whole copy', async () => {
+    const s = scene({ host: ALL, device: ALL, plan: 'of the results' });
+    writeFileSync(path.join(s.host, 'planned-other.json'), readFileSync(path.join(s.host, PLAN), 'utf8').replace(RUN, 'other-run')); // test input
+    const got = await s.read();
+    expect(s.calls).toEqual([]);
+    expect(got.read.problems).toEqual([expect.stringMatching(/^planned-other\.json: written by run "other-run"/)]);
+  });
+
+  it('asks nothing of the device for a result that no plan names, and counts none as more', async () => {
+    const unplanned = (dir: string) => { // test input: the plan without the unit of GAP[0], whose result stays
+      const plan = JSON.parse(PLAN_OF_RESULTS) as { planned: { component: string; state: string; matrixKey: string }[] };
+      writeFileSync(path.join(dir, PLAN), JSON.stringify({ ...plan, planned: plan.planned.filter((u) => resultFile(u.component, u.state, u.matrixKey) !== GAP[0]) }));
+    };
+    const s = scene({ host: ALL, device: ALL });
+    unplanned(s.host);
+    withPicture(s.host, GAP[0]!); // and it lacks its picture
+    const got = await s.read();
+    expect(s.calls).toEqual([]);
+    expect(got).toMatchObject({ summary: null, note: null });
+
+    const more = scene({ host: but(GAP[0]!, GAP[1]!), device: but(GAP[1]!) });
+    for (const dir of [more.host, path.join(more.onDevice, RUN)]) unplanned(dir);
+    expect((await more.read()).read.folder).toBe(path.relative(more.root, more.host));
   });
 
   // review 2 of #259, finding 3: the size of a plan that nobody read was asked for
