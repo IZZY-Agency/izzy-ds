@@ -7,7 +7,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { sha256 } from '../../src/core/safe-fs.js';
-import { ApplyError, adoptPending, applyPlan, assertMayPlan, finishStoppedRemove, rollbackPending, tempNameFor } from '../../src/lifecycle/plan/apply.js';
+import { ApplyError, adoptPending, applyPlan, assertMayPlan, finishStoppedRemove, pendingRefusal, rollbackPending, tempNameFor } from '../../src/lifecycle/plan/apply.js';
 import { JOURNAL_PATH, journalText, loadJournal, type Journal } from '../../src/lifecycle/plan/journal.js';
 import { draftedState } from '../../src/lifecycle/plan/plan-file.js';
 import { MANIFEST_PATH, saveManifest } from '../../src/lifecycle/plan/manifest.js';
@@ -538,10 +538,10 @@ describe('a journal changed after a remove was applied', { timeout: SLOW }, () =
     expect(manifest).not.toBeNull();
     const theirs = checkOut({ entries: WAYS[way](now().entries) });
     expect(message(await caught(run()))).toBe(REFUSED(plan.digest));
-    if (way === 'an entry before it') {
-      expect(message(await caught(finishStoppedRemove(f.root, { env: f.env })))).toBe(REFUSED(plan.digest));
-      expect(message(await caught(assertMayPlan(f.root, f.env)))).toBe(REFUSED(plan.digest));
-    }
+    if (way === 'an entry before it') expect(message(await caught(finishStoppedRemove(f.root, { env: f.env })))).toBe(REFUSED(plan.digest));
+    // review 1, finding 16: a planning run and doctor, whatever entry is last
+    expect(message(await caught(assertMayPlan(f.root, f.env)))).toBe(REFUSED(plan.digest));
+    expect(message(await pendingRefusal(f.root, f.env, cliAt(f.root)))).toBe(REFUSED(plan.digest));
     expect([text(JOURNAL_PATH), text(MANIFEST_PATH)]).toEqual([theirs, manifest]);
     expect(text(backupPath(plan.digest, KIT))).toBe('old\n');
     // the manifest changed with it: still the journal's refusal, since --rollback then finishes in one run

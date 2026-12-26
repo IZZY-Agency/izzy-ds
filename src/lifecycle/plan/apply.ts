@@ -1064,13 +1064,15 @@ async function recordHere(root: string, env: NodeJS.ProcessEnv): Promise<{ recor
 //   answer builds (`decision`, which adoptPending reads; `id`: its digest). `own` (issue #234): this run's own unfinished
 //   transaction, which a journal checked out since no longer names; --rollback finishes that one first;
 // - `mine`: this run's own, held by the journal (`journal`) or by its per-user record alone (`record`, round 13, row 3;
-//   `marked`: a rollback under way);
+//   `marked`: a rollback under way), or a remove it committed whose journal something else changed since (`removal`, issue #234:
+//   whatever entry that journal ends with);
 // - null: none. A staging folder that is kept, or of a plan the journal lists as applied, holds nothing pending; one with no
 //   owner.json never blocks (the sweep names it, with --adopt).
 type Pending =
   | { other: PlanError; decision?: Exclude<Decision, { kind: 'me' }>; id?: string; owner?: Owner; subject?: 'journal' | 'staging'; own?: PendingRecord }
   | { mine: string; held: 'journal' }
-  | { mine: string; held: 'record'; marked: boolean };
+  | { mine: string; held: 'record'; marked: boolean }
+  | { mine: string; held: 'removal' };
 async function pendingHere(root: string, env: NodeJS.ProcessEnv, planning = false): Promise<Pending | null> {
   const read = await journalNow(root);
   const me = await whoAmI(env);
@@ -1095,6 +1097,7 @@ async function pendingHere(root: string, env: NodeJS.ProcessEnv, planning = fals
   // round 14, row 5: this run's own record outranks any owner.json: the transaction it holds is this run's (Codex A2-5:
   // unless the record itself says it finished, as the journal lists)
   if (record !== null && !(journal != null && completedIn(record, journal)) && !(await removalLeft(root, record))) return { mine: record.id, held: 'record', marked: isMarked(record) };
+  if (record !== null && journal !== null && completedIn(record, journal) && removalJournalMoved(record, await stateDigest(root, JOURNAL_PATH))) return { mine: record.id, held: 'removal' };
   if (me === null) return null;
   const realRoot = await realpath(root).catch(() => null);
   if (realRoot === null || !(await realFolder(realRoot, '.izzy-ds')) || !(await realFolder(realRoot, STAGING_ROOT))) return null;
@@ -1174,10 +1177,11 @@ export async function assertApplyMayStart(root: string, env: NodeJS.ProcessEnv =
 
 const unfinishedOwn = (r: PendingRecord) => (isMarked(r) ? rollbackUnfinished(r.id) : stoppedApply(r.id));
 // The refusal a planning run gives for what pendingHere found, or null when nothing is pending.
-function refusalFor(found: Pending | null): PlanError | null {
+async function refusalFor(root: string, found: Pending | null): Promise<PlanError | null> {
   if (found === null) return null;
   if ('other' in found) return found.own === undefined ? found.other : unfinishedOwn(found.own);
   if (found.held === 'journal') return new PlanError('pending', `an interrupted apply (${found.mine}) is pending; run ${cli()} apply --rollback`);
+  if (found.held === 'removal') return removeJournalChanged(root, found.mine);
   return found.marked ? rollbackUnfinished(found.mine) : stoppedApply(found.mine);
 }
 
@@ -1219,7 +1223,7 @@ export async function assertMayPlan(root: string, env: NodeJS.ProcessEnv = proce
 // planner's throws on a journal that does not load, doctor's gives null) and `record`, this user's record of this repo
 // (the planner's ownRecord, as finishRemove reads it; doctor's recordHere, which makes no per-user folder).
 async function planningRefusal(root: string, env: NodeJS.ProcessEnv, journal: () => Promise<Journal | null>, record: () => Promise<PendingRecord | null>): Promise<PlanError | null> {
-  const refusal = refusalFor(await pendingHere(root, env, true));
+  const refusal = await refusalFor(root, await pendingHere(root, env, true));
   if (refusal !== null) return refusal;
   // Task 16: a remove stopped in its clean-up is finished by the next apply before anything is planned over it
   // R01: one this user's record proves; any other journal ending in a remove is refused, never acted on
@@ -1227,7 +1231,7 @@ async function planningRefusal(root: string, env: NodeJS.ProcessEnv, journal: ()
   if (unfinished === null) return null;
   const proven = await removalRecord(unfinished, record);
   if (proven === null) return removeUnproven(root, unfinished.id);
-  return removalJournalMoved(proven, await stateDigest(root, JOURNAL_PATH)) ? await removeJournalChanged(root, unfinished.id) : removeUnfinished(unfinished.id);
+  return removeUnfinished(unfinished.id);
 }
 async function mayPlan(root: string, env: NodeJS.ProcessEnv): Promise<void> {
   const refusal = await planningRefusal(root, env, () => loadJournal(root), () => ownRecord(root, env));
