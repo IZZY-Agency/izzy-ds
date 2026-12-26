@@ -55,43 +55,187 @@ function suffixesOf(glob: string): string[] {
   return [(isLiteral(last) ? last : literalTail(last)).toLowerCase()];
 }
 
-export interface GlobOptions {
+/**
+ * What a walk could not look at (issue #121), below or on the way to where one of its globs could match:
+ * - `unreadable`: a folder that can't be listed (`code`: EACCES or EPERM), a glob's start folder included;
+ * - `name`: a file, or the topmost folder on its way, whose name `isRepoPath` rejects (a control character, a backslash,
+ *   a Windows drive prefix), so no tool can be given the path and no result can store it.
+ * `path` is repo-relative, '.' for the root. The walk only says it; what it means is each caller's decision.
+ */
+export interface RepoGap {
+  path: string;
+  kind: 'folder' | 'file';
+  why: 'unreadable' | 'name';
+  code?: string;
+}
+
+export interface RepoWalk {
+  files: string[]; // regular files, sorted
+  links: string[]; // the symbolic links the globs match, sorted: never followed, never among `files`
+  gaps: RepoGap[]; // sorted by path
+}
+
+export interface WalkOptions {
   // Folder names pruned at every depth during the walk, never listed: what is under one (dot entries included) is never
   // returned (PR #44 review 2, T18).
   skipNames?: readonly string[];
-  // When given, the symbolic links the globs match (and no exclude removes) are pushed here, sorted: never followed,
-  // never among the files returned, so a caller can say it did not check them.
-  links?: string[];
+  // The caller's own filter of the matched files: it decides a `name` gap too, so a file the caller never asks for (a
+  // note under `src/**`) is no gap of its walk.
+  keep?: (file: string) => boolean;
+  // With `keep`: true when it rejects every file right in this folder, so a folder no glob reaches deeper in is no gap.
+  rejectsIn?: (dir: string) => boolean;
+}
+
+// The file the macOS Finder puts in a folder with an icon of its own: the system's, never a project's, so no gap. It holds
+// no data (the icon is in its resource fork, and git keeps it empty on every host); one with content is somebody's file.
+const isFinderIcon = async (root: string, rel: string): Promise<boolean> =>
+  path.posix.basename(rel) === 'Icon\r' && (await fsp.lstat(path.join(root, ...rel.split('/'))).then((s) => s.isFile() && s.size === 0, () => false));
+
+const quoted = (p: string) => JSON.stringify(p).replaceAll('\u007f', '\\u007f');
+
+/** What is wrong at a gap, without what follows from it or what to do: `src/a can't be listed (EACCES)`. */
+export function gapProblem(gap: RepoGap): string {
+  if (gap.why === 'unreadable') return `${gap.path === '.' ? "the project's root folder" : gap.path} can't be listed (${gap.code})`;
+  if (/[\u0000-\u001f\u007f]/.test(gap.path)) return `${quoted(gap.path)} has a control character in its name`;
+  if (gap.path.includes('\\')) return `${quoted(gap.path)} has a backslash in its name`;
+  return `${quoted(gap.path)} has a name that starts like a Windows drive`;
+}
+
+/** walkRepoWhole's refusal: every gap, for the caller to word with what to do about it. */
+export class WalkGapError extends Error {
+  readonly gaps: readonly RepoGap[];
+  constructor(gaps: readonly RepoGap[]) {
+    super(gaps.map(gapProblem).join(', '));
+    this.name = 'WalkGapError';
+    this.gaps = gaps;
+  }
+}
+
+// `{`, `(` and `[` each closed in `seg`: a group that spans a `/` leaves its segments unbalanced.
+const balanced = (seg: string) => ['{}', '()', '[]'].every(([open, close]) => seg.split(open!).length === seg.split(close!).length);
+
+// The segments of `glob` that could match right below the folder `dir`, by index; null when its segments can't be told
+// apart (a `\`, a group across `/`, a brace holding `**`). `**` spans folders whose name has no leading dot, as
+// matchesGlob reads it.
+function segmentsBelow(dir: string, g: readonly string[]): number[] | null {
+  const glob = g.join('/');
+  if (glob.includes('\\') || g.some((s) => !balanced(s) || (s !== '**' && s.includes('**') && /[{(]/.test(s)))) return null;
+  const d = dir === '' ? [] : dir.split('/');
+  // the glob positions reachable after each folder: a set, so many `**` cost no more than segments times positions
+  let at = new Set([0]);
+  const skipStars = (set: Set<number>) => {
+    for (const j of set) if (g[j] === '**') set.add(j + 1); // a Set visits what is added while it is walked
+    return set;
+  };
+  skipStars(at);
+  for (const name of d) {
+    const next = new Set<number>();
+    for (const j of at) {
+      if (j >= g.length) continue;
+      if (g[j] === '**') {
+        if (!name.startsWith('.')) next.add(j);
+      } else if (path.posix.matchesGlob(name, g[j]!)) next.add(j + 1);
+    }
+    at = skipStars(next);
+  }
+  return [...at].filter((j) => j < g.length);
+}
+
+/**
+ * True when a file somewhere below the folder `dir` ('' for the root) could match `glob`. A glob whose segments can't be
+ * told apart could match anywhere; one that ends in `/` names folders only, so no file.
+ */
+export function reachesBelow(dir: string, glob: string): boolean {
+  if (glob.endsWith('/')) return false;
+  const at = segmentsBelow(dir, glob.split('/'));
+  return at === null || at.length > 0;
+}
+
+// True when `glob` could match a file in a folder below `dir`, not only one right in it.
+function reachesDeeper(dir: string, glob: string): boolean {
+  const g = glob.split('/');
+  const at = segmentsBelow(dir, g);
+  return at === null || at.some((j) => j < g.length - 1 || g[j] === '**');
+}
+
+const under = (rel: string, dir: string) => dir === '' || rel === dir || rel.startsWith(`${dir}/`);
+
+// The folders the excludes of the form `<literal>/**` name: the walk never enters one.
+const prunedBy = (exclude: readonly string[]) =>
+  exclude.filter((g) => g.endsWith('/**') && g.slice(0, -3).split('/').every(isLiteral) && isRepoPath(g.slice(0, -3))).map((g) => g.slice(0, -3));
+
+/**
+ * True when a walk of `globs` less `exclude` could find a file below the folder `dir` ('' for the root), so that not
+ * reading it is a gap. An exclude rules a folder out only where the walk prunes it (`<literal>/**`); any other, such as
+ * one with a wildcard before its last `**`, takes files out one by one and may keep one there (a dotfile).
+ * A glob an exclude repeats word for word finds nothing; one glob inside another is not told, and counts.
+ */
+export function couldReach(dir: string, globs: readonly string[], exclude: readonly string[] = []): boolean {
+  return globs.some((g) => !exclude.includes(g) && reachesBelow(dir, g)) && !prunedBy(exclude).some((d) => under(dir, d));
+}
+
+/** True when a walk of `globs` less `exclude`, with the caller's filter `keep`, would answer `file` if it is there. */
+export function takesFile(file: string, globs: readonly string[], exclude: readonly string[] = [], keep: (file: string) => boolean = () => true): boolean {
+  const matches = (g: string) => path.posix.matchesGlob(file, g);
+  return globs.some(matches) && !exclude.some(matches) && !prunedBy(exclude).some((d) => under(file, d)) && keep(file);
 }
 
 /**
  * The repo's regular files that match one of `globs` and none of `exclude` (`path.posix.matchesGlob`), as sorted
  * repo-relative POSIX paths. Excludes win over includes. An exclude of the form `<literal>/**` removes that whole
  * directory, dot entries included (`dist/**` also removes `dist/.cache/x`, which matchesGlob alone would keep):
- * excluding a folder means the folder. `node_modules` and the root's `.git` are always left out. A start directory
- * that can't be read throws, however the walk reaches it (a start nested in another start too); any other directory
- * that can't be read (EACCES, EPERM), or is gone, is skipped.
+ * excluding a folder means the folder. `node_modules` and the root's `.git` are always left out. A directory that is
+ * gone is skipped. One that can't be read (EACCES, EPERM), a glob's start directory too, is a gap when one of the globs
+ * could match below it (couldReach); so is a matching name that is no repo path.
  */
-export async function expandRepoGlobs(root: string, globs: string[], exclude: string[] = [], options: GlobOptions = {}): Promise<string[]> {
+export async function walkRepo(root: string, globs: readonly string[], exclude: readonly string[] = [], options: WalkOptions = {}): Promise<RepoWalk> {
+  return walk(root, globs, exclude, options);
+}
+
+/** `walkRepo` for a caller that needs every file: any gap is a WalkGapError that names them all. */
+export async function walkRepoWhole(root: string, globs: readonly string[], exclude: readonly string[] = [], options: WalkOptions = {}): Promise<Omit<RepoWalk, 'gaps'>> {
+  const { files, links, gaps } = await walk(root, globs, exclude, options);
+  if (gaps.length > 0) throw new WalkGapError(gaps);
+  return { files, links };
+}
+
+/**
+ * The walk as it was before issue #121, for the callers not moved to `walkRepo` yet (test/repo/walk-gaps.test.ts lists
+ * them; the list only shrinks): the files alone, a start directory that can't be read throws at once, and any other gap is
+ * dropped without a word.
+ */
+export async function expandRepoGlobs(
+  root: string, globs: string[], exclude: string[] = [], options: { skipNames?: readonly string[]; links?: string[] } = {},
+): Promise<string[]> {
+  const { files, links } = await walk(root, globs, exclude, options, true);
+  options.links?.push(...links);
+  return files;
+}
+
+async function walk(
+  root: string, globs: readonly string[], exclude: readonly string[], options: WalkOptions, startThrows = false,
+): Promise<RepoWalk> {
   const skipNames = new Set(options.skipNames ?? []);
   // `<literal>/**` excludes prune their directory; the others are matched per file
-  const prunedDirs = exclude.filter((g) => g.endsWith('/**') && g.slice(0, -3).split('/').every(isLiteral) && isRepoPath(g.slice(0, -3)))
-    .map((g) => g.slice(0, -3));
+  const prunedDirs = prunedBy(exclude);
   const matchedExcludes = exclude.filter((g) => !(g.endsWith('/**') && prunedDirs.includes(g.slice(0, -3))));
   const skipDir = (rel: string, name: string) => name === 'node_modules' || rel === '.git' || prunedDirs.includes(rel) || skipNames.has(name);
 
-  // One listing per directory per call. A failure throws for a start directory and the ones on the way to it, and is
-  // skipped below a start when the directory is unreadable or gone.
+  // One listing per directory per call. A directory that is gone lists nothing; so does one that can't be read, which is
+  // kept in `unlisted` for the gaps. With `startThrows` a start directory, or one on the way to it, throws instead.
   const listed = new Map<string, Dirent[] | null>();
-  const list = async (rel: string, mustRead: boolean): Promise<Dirent[] | null> => {
+  const unlisted = new Map<string, string>();
+  const list = async (rel: string, isStart: boolean): Promise<Dirent[] | null> => {
     if (listed.has(rel)) return listed.get(rel)!;
-    let entries: Dirent[] | null;
+    let entries: Dirent[] | null = null;
     try {
       entries = await fsp.readdir(rel === '' ? root : path.join(root, ...rel.split('/')), { withFileTypes: true });
     } catch (err) {
       const code = codeOf(err);
-      if (code === 'ENOENT' || code === 'ENOTDIR' || (!mustRead && (code === 'EACCES' || code === 'EPERM'))) entries = null;
-      else throw err;
+      if (code === 'EACCES' || code === 'EPERM') {
+        if (isStart && startThrows) throw err;
+        unlisted.set(rel, code);
+      } else if (code !== 'ENOENT' && code !== 'ENOTDIR') throw err;
     }
     listed.set(rel, entries);
     return entries;
@@ -109,39 +253,41 @@ export async function expandRepoGlobs(root: string, globs: string[], exclude: st
   };
 
   const plans: { glob: string; start: string; suffixes: string[] }[] = [];
+  const contained: string[] = []; // the globs whose start is a repo path: the ones a folder can be a gap of
   for (const glob of globs) {
     const start = startOf(glob);
-    if (start !== null && (await isRealDir(start))) plans.push({ glob, start, suffixes: suffixesOf(glob) });
+    if (start === null) continue;
+    contained.push(glob);
+    if (await isRealDir(start)) plans.push({ glob, start, suffixes: suffixesOf(glob) });
   }
-  const under = (rel: string, dir: string) => dir === '' || rel === dir || rel.startsWith(`${dir}/`);
   const starts = [...new Set(plans.map((p) => p.start))];
   const startSet = new Set(starts);
   const walkFrom = starts.filter((s) => !starts.some((o) => o !== s && under(s, o)));
 
-  const files: string[] = [];
+  const found: string[] = [];
   const linkEntries: string[] = [];
-  const walk = async (dir: string, isStart: boolean): Promise<void> => {
+  const visit = async (dir: string, isStart: boolean): Promise<void> => {
     for (const e of (await list(dir, isStart)) ?? []) {
       const rel = dir === '' ? e.name : `${dir}/${e.name}`;
       if (rel === '.git') continue; // the root's .git, a directory or (in a worktree) a file
       if (e.isDirectory()) {
-        if (!skipDir(rel, e.name)) await walk(rel, startSet.has(rel)); // a nested start still throws when unreadable
+        if (!skipDir(rel, e.name)) await visit(rel, startSet.has(rel)); // a nested start is still a start
       } else if (e.isFile()) {
-        files.push(rel); // a symlink is neither: never followed, never returned
+        found.push(rel); // a symlink is neither: never followed, never returned
       } else if (e.isSymbolicLink()) {
         linkEntries.push(rel);
       }
     }
   };
   for (const start of walkFrom) {
-    if (!(await list(start, true))) continue; // a missing root
+    if (!(await list(start, true))) continue; // a missing root, or a start that can't be read
     try {
       await resolveInside(root, start === '' ? '.' : start);
     } catch (err) {
       if (err instanceof UnsafePathError) continue;
       throw err;
     }
-    await walk(start, true);
+    await visit(start, true);
   }
 
   const passes = (rel: string, g: string, suffixes: string[]) => {
@@ -149,18 +295,32 @@ export async function expandRepoGlobs(root: string, globs: string[], exclude: st
     return suffixes.some((s) => name.endsWith(s)) && path.posix.matchesGlob(rel, g);
   };
   const excludePlans = matchedExcludes.map((g) => ({ g, suffixes: suffixesOf(g) }));
-  const matched = (list: string[]): string[] => {
-    const out = new Set<string>();
-    for (const rel of list) {
-      if (!isRepoPath(rel)) continue;
-      if (!plans.some((p) => under(rel, p.start) && passes(rel, p.glob, p.suffixes))) continue;
-      if (excludePlans.some((x) => passes(rel, x.g, x.suffixes))) continue;
-      out.add(rel);
-    }
-    return [...out].sort();
+  const matches = (rel: string) =>
+    plans.some((p) => under(rel, p.start) && passes(rel, p.glob, p.suffixes)) &&
+    !excludePlans.some((x) => passes(rel, x.g, x.suffixes)) &&
+    (options.keep === undefined || options.keep(rel));
+  const matched = (list: string[]): string[] => [...new Set(list.filter((rel) => isRepoPath(rel) && matches(rel)))].sort();
+
+  // The topmost part of a path that is no repo path: itself, or the folder a person renames.
+  const oddPart = (rel: string) => {
+    const segs = rel.split('/');
+    return segs.map((_, i) => segs.slice(0, i + 1).join('/')).find((p) => !isRepoPath(p))!;
   };
-  options.links?.push(...matched(linkEntries));
-  return matched(files);
+  const gaps = new Map<string, RepoGap>();
+  for (const rel of found) {
+    if (isRepoPath(rel) || !matches(rel) || (await isFinderIcon(root, rel))) continue;
+    const at = oddPart(rel);
+    gaps.set(at, { path: at, kind: at === rel ? 'file' : 'folder', why: 'name' });
+  }
+  for (const [rel, code] of unlisted) {
+    if (!couldReach(rel, contained, exclude) || (options.rejectsIn?.(rel) && !contained.some((g) => reachesDeeper(rel, g)))) continue;
+    if (rel !== '' && !isRepoPath(rel)) {
+      const at = oddPart(rel); // renamed first, then read
+      gaps.set(at, { path: at, kind: 'folder', why: 'name' });
+    } else gaps.set(rel, { path: rel === '' ? '.' : rel, kind: 'folder', why: 'unreadable', code });
+  }
+  const byPath = (a: RepoGap, b: RepoGap) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
+  return { files: matched(found), links: matched(linkEntries), gaps: [...gaps.values()].sort(byPath) };
 }
 
 /**

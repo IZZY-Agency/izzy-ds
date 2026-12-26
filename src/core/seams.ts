@@ -184,6 +184,9 @@ export interface RunCheckOptions {
   root: string;
   tier: Tier;
   scope: CheckScope;
+  // the changed paths git listed that no repo path can hold (a control character, a backslash, a Windows drive prefix), so
+  // `scope` leaves them out: at `edit`, one that a source stage would check is an error there (issue #121)
+  rejected?: readonly string[];
   stages?: Stage[];
   // omitted = every configured platform; [] = core only. Filters adapters, compat checks,
   // per-platform spec units and active policy scopes (CLI: --platform <p...> / --core-only)

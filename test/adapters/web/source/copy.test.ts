@@ -240,6 +240,16 @@ describe('copyUnits', () => {
     }]);
   });
 
+  // review 2 of #255, finding 1: a scope can't hold such a path, so the run hands a changed one over beside it
+  it('at edit, a changed catalog that is no repo path is that error, and one that did not change is not', async () => {
+    const root = await repo({ [EN]: json({ a: 'Hi' }) });
+    const ctx = ctxOf(root, { catalogs: [{ path: 'src/i18n/\u0001{locale}.json' }], scope: { all: false, files: [], components: [] } });
+    expect(await copyUnits(ctx)).toEqual([]);
+    const [unit, ...more] = await copyUnits({ ...ctx, rejected: ['src/i18n/\u0001fr.json'] });
+    expect([unit!.unit, unit!.outcome, more]).toEqual(['web:source:copy', 'error', []]);
+    expect(unit!.detail).toMatch(/: "src\/i18n\/\\u0001fr\.json"$/);
+  });
+
   // PR #16 row 1: catalogs are told apart by the file each spelling reaches (its device and inode), never by the
   // spelling: a case-insensitive disk (macOS, Windows) opens src/I18N/en.json as src/i18n/en.json, Linux opens nothing.
   const UPPER = 'src/I18N/en.json';

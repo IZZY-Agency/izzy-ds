@@ -1112,6 +1112,88 @@ describe('runAndroidSource: copy tells in string resources', () => {
     expect(byUnit(units, `android:source:copy:${RES}/values-ar-rXB/strings.xml`)).toBeUndefined();
   });
 
+  // issue #121: before, a folder no one could list was no unit at all
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('a source or translations folder that cannot be listed is an error that names it; at edit, only for a file in it', async () => {
+    strings();
+    write('app/src/main/kotlin/demo/Screen.kt', KT);
+    write('app/src/main/kotlin/locked/Bad.kt', KT);
+    write('data/db/pages', 'test input\n');
+    roles();
+    const dirs = ['app/src/main/kotlin/locked', `${RES}/values-fr`, 'data/db'];
+    for (const d of dirs) chmodSync(path.join(root, d), 0o000);
+    try {
+      const errorsOf = async (scope: CheckScope) =>
+        (await runAndroidSource(ctx({ cfg: copyCfg(), scope }), deps(fake().run))).filter((u) => u.unit.includes(':unread:')).map((u) => [u.unit, u.outcome, u.detail]);
+      const words = (dir: string, globs: string) =>
+        `${dir} can't be listed (EACCES), so what it holds was not checked; make the folder readable (run chmod u+rx ${dir} from the repository root) or narrow ${globs}, then check again`;
+      expect(await errorsOf({ all: true })).toEqual([
+        ['android:source:unread:app/src/main/kotlin/locked', 'error', words(dirs[0]!, 'platforms.android.source')],
+        [`android:source:copy:unread:${RES}/values-fr`, 'error', words(dirs[1]!, 'platforms.android.translations')],
+      ]);
+      const edit = (file: string) => errorsOf({ all: false, files: [file], components: [] });
+      expect(await edit('app/src/main/kotlin/demo/Screen.kt')).toEqual([]);
+      expect((await edit('app/src/main/kotlin/locked/Bad.kt')).map(([u]) => u)).toEqual(['android:source:unread:app/src/main/kotlin/locked']);
+      expect(await edit('app/src/main/kotlin/locked/notes.md')).toEqual([]); // no file the source globs take
+    } finally {
+      for (const d of dirs) chmodSync(path.join(root, d), 0o755);
+    }
+  });
+
+  // review 2 of #255, finding 5: the source and the copy walk meet the same folder in one stage
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('a folder both the source and the translation globs reach is said once, with both keys', async () => {
+    strings();
+    write('app/i18n/values-fr/strings.xml', '<resources/>');
+    const cfg = copyCfg();
+    cfg.platforms.android!.source = [`${RES}/**/*.xml`];
+    cfg.platforms.android!.translations = [`${RES}/values*/*.xml`, 'app/i18n/values*/*.xml'];
+    const dirs = [`${RES}/values-fr`, 'app/i18n/values-fr'];
+    for (const d of dirs) chmodSync(path.join(root, d), 0o000);
+    try {
+      const units = (await runAndroidSource(ctx({ cfg }), deps(fake().run))).filter((u) => u.unit.includes(':unread:'));
+      expect(units.map((u) => [u.unit, / or narrow (.*), then/.exec(u.detail!)?.[1]])).toEqual([
+        [`android:source:unread:${dirs[0]}`, 'platforms.android.source and platforms.android.translations'],
+        [`android:source:copy:unread:${dirs[1]}`, 'platforms.android.translations'],
+      ]);
+    } finally {
+      for (const d of dirs) chmodSync(path.join(root, d), 0o755);
+    }
+  });
+
+  // review 2 of #255, finding 1: the scope can't hold these names, so the run hands them over beside it (AdapterContext.rejected)
+  it.skipIf(process.platform === 'win32')('at edit, a changed file whose name no path can hold is an error where the source or the copy rules would read it', async () => {
+    strings();
+    const names = { kt: 'app/src/main/kotlin/demo/o\\dd.kt', md: 'app/src/main/kotlin/demo/o\\dd.md', xml: `${RES}/values-fr/strings_o\\dd.xml`, pseudo: `${RES}/values-en-rXA/strings_o\\dd.xml` };
+    for (const f of Object.values(names)) write(f, KT);
+    roles();
+    const cfg = copyCfg();
+    const edit = async (...rejected: string[]) =>
+      (await runAndroidSource({ ...ctx({ cfg, tier: 'edit', scope: { all: false, files: [], components: [] } }), rejected }, deps(fake().run))).map((u) => [u.unit, u.outcome]);
+    expect(await edit()).toEqual([]);
+    expect(await edit(names.kt)).toEqual([[`android:source:unread:${JSON.stringify(names.kt)}`, 'error']]);
+    expect(await edit(names.xml)).toEqual([[`android:source:copy:unread:${JSON.stringify(names.xml)}`, 'error']]);
+    expect(await edit(names.md, names.pseudo)).toEqual([]);
+    write(`${RES}/values/strings_o\\dd.xml`, KT); // one that did not change is not this edit's
+    expect((await edit(names.xml)).map(([u]) => u)).toEqual([`android:source:copy:unread:${JSON.stringify(names.xml)}`]);
+  });
+
+  // review 1 of #255, finding 7: nothing in a pseudo-locale folder is read, so nothing in it can be missed
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('a pseudo-locale folder gives no gap, for a name in it or when it cannot be listed', async () => {
+    strings();
+    write(`${RES}/values-en-rXA/odd\u0001.xml`, '<resources/>');
+    chmodSync(path.join(root, RES, 'values-ar-rXB'), 0o000);
+    try {
+      const unread = async (translations: string[]) => {
+        const cfg = copyCfg();
+        cfg.platforms.android!.translations = translations;
+        return (await runAndroidSource(ctx({ cfg }), deps(fake().run))).map((u) => u.unit).filter((u) => u.startsWith('android:source:copy:unread:'));
+      };
+      expect(await unread([`${RES}/values*/*.xml`])).toEqual([]);
+      expect(await unread([`${RES}/**/*.xml`])).toEqual([`android:source:copy:unread:${RES}/values-ar-rXB`]); // a folder below it may be no pseudo-locale
+    } finally {
+      chmodSync(path.join(root, RES, 'values-ar-rXB'), 0o755);
+    }
+  });
+
   it('R14: at edit, a scope holding only a strings.xml checks its copy and starts no tool', async () => {
     strings();
     const run = fake();

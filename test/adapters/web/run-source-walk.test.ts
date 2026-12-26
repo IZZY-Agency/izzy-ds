@@ -7,7 +7,7 @@ import { loadRegistry } from '../../../src/core/registry.js';
 import { webOptionsSchema } from '../../../src/adapters/web/options.js';
 import { runSource } from '../../../src/adapters/web/source/run-source.js';
 
-// Every walk of the repo goes through expandRepoGlobs; this counts the walks a run makes of the source globs.
+// Every walk of the repo goes through walkRepo; this counts the walks a run makes of the source globs.
 vi.mock('../../../src/core/glob.js', { spy: true });
 
 // test/fixtures/web-source is a test input (see its README.md).
@@ -23,9 +23,9 @@ describe('runSource', () => {
       root: fixture, config, options: webOptionsSchema.parse(config.platforms.web?.options ?? {}), registry: await loadRegistry(fixture),
       specs: [], tier: 'pr' as const, scope,
     };
-    vi.mocked(glob.expandRepoGlobs).mockClear();
+    vi.mocked(glob.walkRepo).mockClear();
     await runSource(ctx);
-    const sourceWalks = vi.mocked(glob.expandRepoGlobs).mock.calls.filter(([, globs]) => JSON.stringify(globs) === JSON.stringify(config.platforms.web!.source));
+    const sourceWalks = vi.mocked(glob.walkRepo).mock.calls.filter(([, globs]) => JSON.stringify(globs) === JSON.stringify(config.platforms.web!.source));
     expect(sourceWalks).toHaveLength(1);
   }, 60_000);
 });

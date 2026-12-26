@@ -1,6 +1,7 @@
-import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import type { RepoGap } from '../../../src/core/glob.js';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { importsOf, webDependencies } from '../../../src/adapters/web/graph.js';
 import { classifyProject, type WebProject } from '../../../src/adapters/web/project.js';
@@ -35,6 +36,24 @@ describe('webDependencies on the fixture', () => {
   });
   it('expands import.meta.glob', async () => {
     expect(await deps('src/glob.ts')).toEqual({ 'src/glob.ts': ['src/parts/x.ts'] });
+  });
+  // issue #121: what the bundler would find in it is unknown, as for a glob the walk refuses
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('returns null, and names the file, for an import.meta.glob over a folder that cannot be listed', async () => {
+    const root = tempDir('izzy-ds-graph-unread-');
+    await mkdir(path.join(root, 'src/parts/locked'), { recursive: true });
+    await writeFile(path.join(root, 'src/glob.ts'), "export const parts = import.meta.glob('./parts/**/*.ts');\n"); // test input
+    await writeFile(path.join(root, 'src/parts/x.ts'), 'export {};\n');
+    const named: string[] = [];
+    const gaps: RepoGap[] = [];
+    await chmod(path.join(root, 'src/parts/locked'), 0o000);
+    try {
+      expect(await webDependencies(ctxOf(root), ['src/glob.ts'], (f) => named.push(f), (g) => gaps.push(g))).toBeNull();
+    } finally {
+      await chmod(path.join(root, 'src/parts/locked'), 0o755);
+    }
+    expect(named).toEqual(['src/glob.ts']);
+    expect(gaps).toEqual([{ path: 'src/parts/locked', kind: 'folder', why: 'unreadable', code: 'EACCES' }]);
+    expect(await webDependencies(ctxOf(root), ['src/glob.ts'])).toEqual({ 'src/glob.ts': ['src/parts/x.ts'] });
   });
   it('terminates on cycles and leaves a file out of its own closure', async () => {
     expect(await deps('src/cycle-a.ts', 'src/cycle-b.ts')).toEqual({

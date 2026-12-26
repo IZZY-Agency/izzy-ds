@@ -4,7 +4,7 @@
 // review ran (src/check/attest.ts says what it does prove).
 import type { Command } from 'commander';
 import { adapters as registeredAdapters } from '../../adapters/index.js';
-import { AttestationError, computeContext, reviewPath, serializeAttestation, unverifiedClosures, validateCommands, type Attestation } from '../../check/attest.js';
+import { AttestationError, computeContext, reviewPath, serializeAttestation, unreadContext, unverifiedClosures, validateCommands, type Attestation } from '../../check/attest.js';
 import { canonicalJson, createDigester } from '../../check/digest.js';
 import { exceptionsOf, judgeValidity } from '../../check/rendered-exceptions.js';
 import { getGraph } from '../../check/graph.js';
@@ -107,6 +107,8 @@ export async function attestCommand(specName: string, opts: AttestCliOptions, io
     // a platform that resolves import closures but left this one unresolved: the reviewed files are unknown (A02)
     const unverified = unverifiedClosures(graph, platforms, { ready, errors });
     if (unverified.length > 0) return fail(`${unverified.join('; ')}; the reviewed context can't be computed`);
+    const unread = [...new Set(unreadContext(graph, spec, platforms))];
+    if (unread.length > 0) return fail(`the reviewed context can't be computed: ${unread.join('; ')}`);
 
     const resolved = await resolvers[0]!(root, config);
     const context = await computeContext({ root, config, spec, specs: loaded.specs, graph, resolved, digester: createDigester(root) });

@@ -9,6 +9,7 @@ import { sha256 } from '../../src/core/safe-fs.js';
 import { ApplyError, adoptPending, applyPlan, rollbackPending, tempNameFor } from '../../src/lifecycle/plan/apply.js';
 import { loadJournal } from '../../src/lifecycle/plan/journal.js';
 import { loadManifest, saveManifest } from '../../src/lifecycle/plan/manifest.js';
+import { backupPath, stagingDir } from '../../src/lifecycle/plan/paths.js';
 import type { ApplyStep, Plan } from '../../src/lifecycle/plan/types.js';
 import { pendingRecordPath } from '../../src/lifecycle/user-dir.js';
 import { writeRepoFile } from '../support/repo.js';
@@ -95,6 +96,7 @@ const editRecord = (edit: (r: { segments: Record<string, object> }) => void) => 
 };
 const makingFolder: When = (op, args) => op === 'mkdir' && path.basename(args[0]!).startsWith('.izzy-tmp-');
 const placingFolder: When = (op, args) => op === 'rename' && path.basename(args[0]!).startsWith('.izzy-tmp-') && path.basename(args[1]!) === 'skills';
+const placingInner: When = (op, args) => op === 'rename' && path.basename(args[0]!).startsWith('.izzy-tmp-') && path.basename(args[1]!) === 'izzy-ds';
 const tempFolder = (p: Plan, rel: string) => `${A}/${path.posix.join(path.posix.dirname(rel), tempNameFor(p.digest, 'dir', `.claude/${rel}`))}`;
 /** Every entry a rollback that finished lists, whole and in its order; the one of SKILL.md, whose words are issue #224's, by its path. */
 const entries = (said: unknown): string[] => {
@@ -106,6 +108,7 @@ const entries = (said: unknown): string[] => {
 const LEFT = '; izzy-ds left it as it is';
 const NOT_LOOKED = `; a link is on that path now, so izzy-ds didn't look there: check where the folder went before you delete anything${LEFT}`;
 const NOT_SEEN = `; izzy-ds can't look there (EACCES), so it doesn't know whether what is there is the folder the apply made: check that before you delete anything${LEFT}`;
+const CHECK = 'look into it once you can, and delete it once it is empty';
 const toUndo = (dir: string) => `. To undo it in the folder the apply worked in, delete ${dir}, if the apply created it`;
 const holds = (rel: string) => `.claude/${rel}: the apply made it in ${A}/${rel}, and it isn't empty; delete it once it is${LEFT}`;
 
@@ -425,12 +428,16 @@ describe('a leftover that is named', () => {
       expect(Object.keys(tree(A))).toEqual([...MADE, temp(p)]);
     });
 
-    it('an empty folder with no link on its path: unsaid, as before', async () => {
+    it('an empty folder with no link on its path: named too', async () => {
       unlinkSync(at('.claude'));
       mkdirSync(at('.claude'));
       const p = await planned(f, draft('update', [CREATE]));
       await stopped(p, renaming(p), true);
-      await locked('.claude', async () => expect(await caught(rollbackPending(f.root, f.env))).toEqual([SKILL]));
+      await locked('.claude', async () => {
+        const said = await caught(rollbackPending(f.root, f.env));
+        expect({ lists: entries(said), restored: (said as ApplyError).restored }).toEqual({ lists: [`.claude/skills: the apply made it in .claude/skills, and it couldn't be removed; delete it${LEFT}`], restored: [SKILL] });
+      });
+      expect((await loadJournal(f.root)).pending).toBeNull();
       expect(Object.keys(tree('.claude'))).toEqual(['.claude/skills']);
     });
 
@@ -513,7 +520,7 @@ describe('a leftover that is named', () => {
         const p = await planned(f, draft('update', [CREATE]));
         await stopped(p, makingFolder, true, 2);
         const { said } = await rolledBack(p, () => shut());
-        const maybe = (what: string, rel: string) => `${rel}: a temporary ${what} of the apply may be there, and izzy-ds can't look (EACCES); delete it if it is${LEFT}`;
+        const maybe = (what: 'file' | 'folder', rel: string) => `${rel}: a temporary ${what} of the apply may be there, and izzy-ds can't look (EACCES); ${what === 'file' ? 'delete it if it is' : CHECK}${LEFT}`;
         expect(entries(said)).toEqual([
           SKILL,
           maybe('file', temp(p)),
@@ -521,6 +528,25 @@ describe('a leftover that is named', () => {
           `.claude/skills: the apply made it in ${MADE[0]}, and it can't be read (EACCES); look into it, and delete it if it is empty${LEFT}`,
         ]);
         expect(Object.keys(tree(A))).toEqual([MADE[0], tempFolder(p, 'skills/izzy-ds')]);
+      });
+
+      it.each([
+        ['written', () => written()],
+        ['stopped before its write', () => killed()],
+      ])('another folder in its place, that can not be searched, the file %s: whether it is there is not known, so it is listed with the rest', async (_, stop) => {
+        const p = await stop();
+        renameSync(at(MADE[1]!), at('tools/away'));
+        mkdirSync(at(MADE[1]!), { mode: 0o000 });
+        const said = await caught(rollbackPending(f.root, f.env));
+        chmodSync(at(MADE[1]!), 0o755);
+        expect(entries(said)).toEqual([
+          SKILL,
+          `${temp(p)}: a temporary file of the apply may be there, and izzy-ds can't look (EACCES); delete it if it is${LEFT}`,
+          `.claude/skills/izzy-ds: it isn't the folder the apply created${LEFT}`,
+          holds('skills'),
+        ]);
+        expect(messageOf(said)).toContain(`${SKILL}: its folder .claude/skills/izzy-ds isn't the one the apply created`);
+        expect((await loadJournal(f.root)).pending).toBeNull();
       });
 
       it('the same, one recorded and not marked placed: what is known of it is said', async () => {
@@ -560,17 +586,17 @@ describe('a leftover that is named', () => {
 
 describe('a stop around the save of a folder\'s identity: below a link the rollback does what it does without one (finding 3)', () => {
   // the last two: what the rollback lists below a link, and with none ([]: it finished and listed nothing). What stays on
-  // disk is the same; below a link a temporary folder that stays is listed, and SKILL.md is where its folder isn't known for
-  // the apply's (issue #224 asks for its place before its bytes)
+  // disk is the same; below a link a temporary folder that stays is listed. SKILL.md's folder was never marked placed, so the
+  // apply never reached its write, and nothing is said of it (issue #246)
   const TEMP = `${A}/.izzy-tmp: it is a temporary folder of the apply, and it couldn't be removed; delete it once it is empty${LEFT}`;
   const NEVER = `.claude/skills: izzy-ds never placed it there${LEFT}`;
   const STATES: [string, When, boolean, (dir: string) => void, string[], string[]][] = [
     ['before the identity is saved', makingFolder, true, () => {}, [], []],
-    ["before the identity is saved, a team's file put in the folder", makingFolder, true, (dir) => writeFileSync(at(`${dir}/${readdirSync(at(dir))[0]}/team.md`), TEAM), [TEMP], []],
+    ["before the identity is saved, a team's file put in the folder", makingFolder, true, (dir) => writeFileSync(at(`${dir}/${readdirSync(at(dir))[0]}/team.md`), TEAM), [TEMP], [TEMP]],
     ['after it, before the folder is in its place', placingFolder, false, () => {}, [], []],
     ['after it is in its place, before that is saved', placingFolder, true, () => {}, [], []],
-    ['the same, on a file system with no birth time', placingFolder, true, () => editRecord((r) => (r.segments['.claude/skills'] = { ...r.segments['.claude/skills'], birth: '0' })), [SKILL], []],
-    ["the same, a team's folder in its place", placingFolder, true, (dir) => (renameSync(at(`${dir}/skills`), at('tools/away')), mkdirSync(at(`${dir}/skills`))), [SKILL, NEVER], [NEVER]],
+    ['the same, on a file system with no birth time', placingFolder, true, () => editRecord((r) => (r.segments['.claude/skills'] = { ...r.segments['.claude/skills'], birth: '0' })), [], []],
+    ["the same, a team's folder in its place", placingFolder, true, (dir) => (renameSync(at(`${dir}/skills`), at('tools/away')), mkdirSync(at(`${dir}/skills`))), [NEVER], [NEVER]],
   ];
 
   it.each(STATES)('%s', async (_, when, after, then, linked, unlinked) => {
@@ -586,13 +612,462 @@ describe('a stop around the save of a folder\'s identity: below a link the rollb
       then(dir);
       const said = await caught(rollbackPending(f.root, f.env));
       expect((await loadJournal(f.root)).pending).toBeNull();
-      const plain = (text: string) => text.replaceAll(/\.izzy-tmp-[0-9a-f]{16}/g, '.izzy-tmp'); // the two plans' names differ
+      const plain = (text: string) => text.replaceAll(/\.izzy-tmp-[0-9a-f]{16}/g, '.izzy-tmp').replace(/^\.claude\/\.izzy-tmp:/, `${A}/.izzy-tmp:`); // the two plans' names differ, and so does the place
       const lists = dir === A ? linked : unlinked;
       if (lists.length === 0) expect(said).toEqual([]); // no file restored either
       else expect({ lists: entries(said).map(plain), restored: (said as ApplyError).restored }).toEqual({ lists, restored: [] });
       left.push(Object.keys(tree(dir)).map((rel) => plain(rel.slice(dir.length))));
     }
     expect(left[0]).toEqual(left[1]);
+  });
+});
+
+describe('a file the apply created that is not there, the link where it was (issue #246)', () => {
+  const NO_BIRTH = () => editRecord((r) => (r.segments['.claude/skills'] = { ...r.segments['.claude/skills'], birth: '0' })); // test input: a file system that keeps no birth time
+
+  it('through the CLI: a rollback that kept nothing says so, and exits 0', async () => {
+    const p = await planned(f, draft('update', [CREATE]));
+    await stopped(p, placingFolder, true);
+    NO_BIRTH();
+    expect(await cli()).toEqual({ code: 0, said: 'izzy-ds apply --rollback: restored 0 files\n' });
+    expect(tree(A)).toEqual({});
+  });
+
+  it.each([
+    ['is gone', () => renameSync(at(MADE[1]!), at('tools/away')), `its folder ${MADE[1]} is gone`],
+    ['is another one', () => (renameSync(at(MADE[1]!), at('tools/away')), mkdirSync(at(MADE[1]!))), "its folder .claude/skills/izzy-ds isn't the one the apply created"],
+  ])('written, and the folder the apply made for it %s since: the file may have gone with it, so it is listed', async (_, then, why) => {
+    const p = await written();
+    then();
+    const { said, kept } = await rolledBack(p);
+    expect(kept).toEqual([SKILL]);
+    expect(messageOf(said)).toContain(`${SKILL}: ${why}`);
+    expect(readFileSync(at('tools/away/SKILL.md'), 'utf8')).toBe(NEW);
+  });
+
+  // a known gap (issue #251): the record keeps a folder's last identity alone, so nothing tells that there was a first one with
+  // the file in it. Before issue #246's fix the rollback printed SKILL.md's line here
+  it('written, its folder moved away with it, and a resumed apply stopped before the folder it made again is in its place: nothing is said of the file', async () => {
+    const segment = () => {
+      const all = JSON.parse(readFileSync(pendingRecordPath(f.env), 'utf8')) as { transactions: Record<string, { segments: Record<string, { ino: string; placed?: boolean }> }> };
+      return Object.values(all.transactions)[0]!.segments['.claude/skills/izzy-ds']!;
+    };
+    const p = await written();
+    const first = segment();
+    expect(first.placed).toBe(true);
+    renameSync(at(MADE[1]!), at('tools/away'));
+    await stopped(p, placingInner, false);
+    expect(segment()).toMatchObject({ placed: false });
+    expect(segment().ino).not.toBe(first.ino);
+    mkdirSync(at(MADE[1]!));
+    const { code, said } = await cli();
+    expect(code).toBe(2);
+    expect((await loadJournal(f.root)).pending).toBeNull();
+    expect(entries(said)).toEqual([`.claude/skills/izzy-ds: izzy-ds never placed it there${LEFT}`, holds('skills')]);
+    expect(readFileSync(at('tools/away/SKILL.md'), 'utf8')).toBe(NEW);
+  });
+
+  it('an apply whose command renames the first folder and fails: its own rollback could not take the file back, so --rollback still lists it', async () => {
+    const p = await planned(f, draft('update', [CREATE, INSTALL], { packageManager: 'npm' }));
+    const { runner } = fakeRunner(() => (renameSync(at(A), at('tools/copy-c')), mkdirSync(at(A)), 1));
+    const said = messageOf(await caught(applyPlan(f.root, applyOpts(f, p, { runner }))));
+    expect(said).toContain(`couldn't restore ${SKILL}: its folder ${MADE[0]} is gone`);
+    expect((await rolledBack(p, undefined, [])).kept).toEqual([SKILL]);
+    expect(readFileSync(at('tools/copy-c/skills/izzy-ds/SKILL.md'), 'utf8')).toBe(NEW);
+  });
+
+  // the apply's own rollback deletes SKILL.md and its folders, and can't finish: the command put another folder in the place of `other`
+  const OTHERS = '.claude/other/c.md';
+  const unfinished = async () => {
+    const p = await planned(f, draft('update', [CREATE, { ...CREATE, path: OTHERS } as ApplyStep, INSTALL], { packageManager: 'npm' }));
+    const swap = () => (renameSync(at(`${A}/other`), at('tools/away')), mkdirSync(at(`${A}/other`)), 1);
+    return { p, run: () => applyPlan(f.root, applyOpts(f, p, { runner: fakeRunner(swap).runner })) };
+  };
+  const OTHER_LINES = [`.claude/other: it isn't the folder the apply created${LEFT}`];
+  const later = async (p: Plan) => {
+    const paths = [{ path: SKILL, place: FILE, begin: null }, { path: OTHERS, place: `${A}/other/c.md`, begin: null }];
+    const { said, kept } = await rollsBackByTheRule(f, p, paths, () => rollbackPending(f.root, f.env), [...MADE, `${A}/other`]);
+    return { kept, folders: messageOf(said).split(/\. (?=\.claude\/)/).filter((l) => /^\.claude\/(other|skills)(\/izzy-ds)?: /.test(l)).map((l) => l.replace(/\.$/, '')) };
+  };
+
+  it.each([
+    ['nothing in their place', () => {}, `its folder ${MADE[1]} is gone`],
+    ["the team's own in their place", () => mkdirSync(at(MADE[1]!), { recursive: true }), "its folder .claude/skills/izzy-ds isn't the one the apply created"],
+  ])("an apply whose command moves the file's folder away and fails: its own rollback removes the empty folder above it, and --rollback still lists the file, %s", async (_, then, why) => {
+    const p = await planned(f, draft('update', [CREATE, INSTALL], { packageManager: 'npm' }));
+    const { runner } = fakeRunner(() => (renameSync(at(MADE[1]!), at('tools/away')), 1));
+    const said = messageOf(await caught(applyPlan(f.root, applyOpts(f, p, { runner }))));
+    expect(said).toContain(`couldn't restore ${SKILL}: its folder ${MADE[1]} is gone`);
+    expect(tree(A)).toEqual({});
+    then();
+    const later = await rolledBack(p);
+    expect(later.kept).toEqual([SKILL]);
+    expect(messageOf(later.said)).toContain(`${SKILL}: ${why}`);
+    expect(readFileSync(at('tools/away/SKILL.md'), 'utf8')).toBe(NEW);
+  });
+
+  const makingInner: When = (op, args) => op === 'mkdir' && path.basename(args[0]!).startsWith('.izzy-tmp-') && path.basename(path.dirname(args[0]!)) === 'skills';
+  it.each([
+    ['the folder inside it was put in its place', placingInner],
+    ['the folder inside it was made', makingInner],
+  ])('never written, stopped before %s, and the first folder deleted since: nothing is said', async (_, when) => {
+    const p = await planned(f, draft('update', [CREATE]));
+    await stopped(p, when, false);
+    expect(Object.keys(tree(A))[0]).toBe(MADE[0]);
+    rmSync(at(MADE[0]!), { recursive: true });
+    expect((await rolledBack(p)).said).toEqual([]);
+  });
+
+  /** The link by both its spellings: one entry on a disk that folds case, and a second link where it tells them apart. */
+  const spellTwoWays = () => existsSync(at('.Claude')) || linkTo(A, '.Claude');
+  // two paths of the plan, stopped right after the write of `last`; then their folder is moved away
+  const spelled = async (paths: readonly string[], last: string) => {
+    const p = await planned(f, draft('update', paths.map((rel) => ({ ...CREATE, path: rel }) as ApplyStep)));
+    await stopped(p, (op, args) => op === 'rename' && path.basename(args[1]!) === last, true);
+    renameSync(at(`${A}/skills`), at('tools/away'));
+    return messageOf(await caught(rollbackPending(f.root, f.env)));
+  };
+  it('written into a folder made for a path that spells the link another way, and gone since: listed too', async () => {
+    spellTwoWays();
+    const said = await spelled(['.claude/skills/a.md', '.Claude/skills/b.md'], 'b.md');
+    expect(readdirSync(at('tools/away')).sort()).toEqual(['a.md', 'b.md']);
+    for (const rel of ['.claude/skills/a.md', '.Claude/skills/b.md']) expect(said).toContain(`${rel}: its folder ${A}/skills is gone`);
+  });
+
+  it('never written, and only a folder with another spelling was made, for another file: nothing is said', async () => {
+    const said = await spelled(['.claude/skills/a.md', '.claude/Skills/b.md'], 'a.md');
+    expect(said).toContain(`.claude/skills/a.md: its folder ${A}/skills is gone`);
+    expect(said).not.toContain('b.md');
+  });
+
+  it('deleted by the apply\'s own rollback, which could not finish: the later --rollback says nothing of it', async () => {
+    const { p, run } = await unfinished();
+    expect(messageOf(await caught(run()))).toContain(`it restored ${SKILL} but couldn't restore ${OTHERS}: `);
+    expect(Object.keys(tree(A))).toEqual([`${A}/other`]);
+    expect(await later(p)).toEqual({ kept: [OTHERS], folders: OTHER_LINES });
+  });
+
+  it("the same, the team's file in one of the folders: the apply's own rollback left that one, and it is still known for the apply's", async () => {
+    const p = await planned(f, draft('update', [CREATE, { ...CREATE, path: OTHERS } as ApplyStep, INSTALL], { packageManager: 'npm' }));
+    const { runner } = fakeRunner(() => (writeFileSync(at(`${MADE[0]}/team.md`), TEAM), renameSync(at(`${A}/other`), at('tools/away')), mkdirSync(at(`${A}/other`)), 1));
+    await caught(applyPlan(f.root, applyOpts(f, p, { runner })));
+    expect(Object.keys(tree(A))).toEqual([`${A}/other`, MADE[0], `${MADE[0]}/team.md`]);
+    expect((await later(p)).folders).toEqual(OTHER_LINES);
+  });
+
+  it.for([
+    ['.claude/skills/a.md', '.Claude/skills/b.md'],
+    ['.Claude/skills/a.md', '.claude/skills/b.md'],
+  ])('the same, one folder made for %s and %s, which spell the link two ways: nothing is said of either', async ([first, second]) => {
+    spellTwoWays();
+    const p = await planned(f, draft('update', [...[first!, second!, OTHERS].map((rel) => ({ ...CREATE, path: rel }) as ApplyStep), INSTALL], { packageManager: 'npm' }));
+    const { runner } = fakeRunner(() => (renameSync(at(`${A}/other`), at('tools/away')), mkdirSync(at(`${A}/other`)), 1));
+    await caught(applyPlan(f.root, applyOpts(f, p, { runner })));
+    expect(Object.keys(tree(A))).toEqual([`${A}/other`]);
+    const said = messageOf(await caught(rollbackPending(f.root, f.env)));
+    expect(said).toContain(`${OTHERS}: `);
+    expect(said).not.toMatch(/skills/);
+  });
+
+  it('the same, a folder made in the place of the deleted one since: izzy-ds has no record of making that one', async () => {
+    const { p, run } = await unfinished();
+    await caught(run());
+    mkdirSync(at(MADE[0]!));
+    expect(await later(p)).toEqual({ kept: [OTHERS], folders: [...OTHER_LINES, `.claude/skills: it wasn't there when the apply began, and izzy-ds has no record of making it${LEFT}`] });
+    expect(existsSync(at(MADE[0]!))).toBe(true);
+  });
+
+  it.each([
+    ['before', false, [SKILL, OTHERS]],
+    ['after', true, [OTHERS]],
+  ])('the same, killed right %s the record without those folders is saved: SKILL.md is listed until then', async (_, after, kept) => {
+    const { p, run } = await unfinished();
+    const dir = path.dirname(pendingRecordPath(f.env));
+    const record = path.join(path.basename(dir), path.basename(pendingRecordPath(f.env)));
+    // the first save of the record once the first rollback removed both folders: its rename into place, not the one before it in
+    // the lock folder
+    const saving: When = (op, args) => op === 'rename' && args[1]!.endsWith(`${path.sep}${record}`) && !existsSync(at(MADE[0]!)) && existsSync(at('tools/away'));
+    expect((await stopAt([f.root, dir].flatMap((d) => [d, realpathSync.native(d)]), { n: 1, after }, run, saving)).stopped).toBe(true);
+    expect((await later(p)).kept).toEqual(kept);
+  });
+
+  it('written, and deleted since from the same folder: nothing is said', async () => {
+    const p = await written();
+    unlinkSync(at(FILE));
+    expect((await rolledBack(p)).said).toEqual([]);
+    expect(tree(A)).toEqual({});
+  });
+
+  it.each([
+    ['another folder in its place', () => (renameSync(at(MADE[1]!), at('tools/away')), mkdirSync(at(MADE[1]!)))],
+    ['a folder izzy-ds can not tell for its own', () => editRecord((r) => (r.segments['.claude/skills/izzy-ds'] = { ...r.segments['.claude/skills/izzy-ds'], placed: false, birth: '0' }))],
+  ])('one that is there, in %s, is kept and listed as before', async (_, then) => {
+    const p = await written();
+    then();
+    writeFileSync(at(FILE), NEW);
+    expect(entries((await rolledBack(p)).said)[0]).toBe(SKILL);
+    expect(readFileSync(at(FILE), 'utf8')).toBe(NEW);
+  });
+
+  // the record holds the identity of the folder a file is in when that folder was there before the apply
+  it.each([
+    ['the same: nothing is said', () => unlinkSync(at(`${A}/docs/x.md`)), null],
+    ['another one now: the file may be in the first, so it is listed', () => (renameSync(at(`${A}/docs`), at('tools/away')), mkdirSync(at(`${A}/docs`))), "isn't the one that was there when the apply began"],
+    ['gone: listed too', () => renameSync(at(`${A}/docs`), at('tools/away')), 'is gone'],
+  ])('written into a folder that was there before the apply, %s', async (_, then, why) => {
+    mkdirSync(at(`${A}/docs`));
+    const p = await planned(f, draft('update', [{ kind: 'create', path: '.claude/docs/x.md', contents: NEW, owner: 'kit' }]));
+    await stopped(p, (op, args) => op === 'rename' && path.basename(args[1]!) === 'x.md', true);
+    then();
+    const { said, kept } = await rollsBackByTheRule(f, p, [{ path: '.claude/docs/x.md', place: `${A}/docs/x.md`, begin: null }], () => rollbackPending(f.root, f.env));
+    expect(kept).toEqual(why === null ? [] : ['.claude/docs/x.md']);
+    if (why === null) expect(said).toEqual([]);
+    else expect(messageOf(said)).toContain(`its folder ${A}/docs ${why}`);
+  });
+
+  it.skipIf(process.platform === 'win32').each([
+    ['a link that leads nowhere at its name', () => symlinkSync('nowhere', at(FILE))],
+    ...(process.getuid?.() === 0 ? [] : [['its folder closed to izzy-ds, so that it can not tell', () => chmodSync(at(MADE[1]!), 0o000)] as [string, () => void]]), // root may look anywhere
+  ])("never written, the team's folders in their place, %s: listed as before", async (_, then) => {
+    const p = await planned(f, draft('update', [CREATE]));
+    await stopped(p, placingFolder, true);
+    renameSync(at(MADE[0]!), at('tools/away'));
+    mkdirSync(at(MADE[1]!), { recursive: true });
+    then();
+    const said = await caught(rollbackPending(f.root, f.env));
+    chmodSync(at(MADE[1]!), 0o755);
+    expect(messageOf(said)).toContain(`${SKILL}: its folder .claude/skills isn't one izzy-ds placed there`);
+    expect((await loadJournal(f.root)).pending).toBeNull();
+  });
+
+  it('one that was there before the apply, and was deleted since: listed, with its copy', async () => {
+    await writeRepoFile(f.root, FILE, OLD);
+    const m = await loadManifest(f.root);
+    await saveManifest(f.root, { ...m, files: { ...m.files, [SKILL]: { digest: sha256(OLD), source: null } } });
+    const p = await planned(f, draft('update', [CREATE]));
+    await stopped(p, renaming(p), true);
+    unlinkSync(at(FILE));
+    const said = await caught(rollbackPending(f.root, f.env));
+    expect(messageOf(said)).toContain(`${SKILL}: changed since the apply stopped; izzy-ds kept your version. The version from before the apply is ${backupPath(p.digest, SKILL)}`);
+    expect(readFileSync(at(backupPath(p.digest, SKILL)), 'utf8')).toBe(OLD);
+  });
+});
+
+// root may look anywhere, and Windows keeps no such mode
+describe.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('with no link on the path, a folder that can not be looked into (issue #245)', () => {
+  const DIR = '.claude/skills';
+  const OTHER: ApplyStep = { kind: 'create', path: 'docs/a.md', contents: NEW, owner: 'kit' };
+  const tempAt = (p: Plan) => `${DIR}/izzy-ds/${path.basename(temp(p))}`;
+  const maybe = (what: 'file' | 'folder', rel: string) => `${rel}: a temporary ${what} of the apply may be there, and izzy-ds can't look (EACCES); ${what === 'file' ? 'delete it if it is' : CHECK}${LEFT}`;
+  const unseen = (rel: string) => `${rel}: the apply made it in ${rel}${NOT_SEEN}`;
+  const shutIn = (rel: string) => `${rel}: the apply made it in ${rel}, and it can't be read (EACCES); look into it, and delete it if it is empty${LEFT}`;
+  const full = (rel: string) => `${rel}: the apply made it in ${rel}, and it isn't empty; delete it once it is${LEFT}`;
+  beforeEach(() => {
+    unlinkSync(at('.claude'));
+    mkdirSync(at('.claude'));
+  });
+  /** What `run` said while nobody could look into `dir`; it is over, whatever it kept. */
+  const shut = async (dir: string, mode = 0o000, run: () => Promise<unknown> = () => rollbackPending(f.root, f.env)) => {
+    chmodSync(at(dir), mode);
+    const said = await caught(run()).finally(() => chmodSync(at(dir), 0o755));
+    expect((await loadJournal(f.root)).pending).toBeNull();
+    return said;
+  };
+  const listed = (said: unknown) => entries(said).map((e) => (e.startsWith(`${SKILL}: `) ? SKILL : e));
+
+  it('killed before the rename: the temporary file and both folders are named, and the rest is restored', async () => {
+    const p = await planned(f, draft('update', [OTHER, CREATE]));
+    await stopped(p, renaming(p), false);
+    const said = await shut(DIR);
+    expect({ lists: listed(said), restored: (said as ApplyError).restored }).toEqual({
+      lists: [SKILL, maybe('file', tempAt(p)), unseen(`${DIR}/izzy-ds`), shutIn(DIR)],
+      restored: ['docs/a.md'],
+    });
+    expect(Object.keys(tree('.claude'))).toEqual([DIR, `${DIR}/izzy-ds`, tempAt(p)]);
+    expect(existsSync(at('docs'))).toBe(false);
+  });
+
+  it('the same through the CLI: it does not say that all is well', async () => {
+    const p = await planned(f, draft('update', [CREATE]));
+    await stopped(p, renaming(p), false);
+    let code = 0;
+    const said = await shut(DIR, 0o000, async () => {
+      const r = await cli();
+      code = r.code;
+      return r.said;
+    });
+    expect(code).toBe(2);
+    expect(listed(said)).toEqual([SKILL, maybe('file', tempAt(p)), unseen(`${DIR}/izzy-ds`), shutIn(DIR)]);
+  });
+
+  it('killed while a folder in it had its temporary name: that is named', async () => {
+    const p = await planned(f, draft('update', [CREATE]));
+    await stopped(p, makingFolder, true, 2);
+    const inner = `${DIR}/${tempNameFor(p.digest, 'dir', `${DIR}/izzy-ds`)}`;
+    expect(listed(await shut(DIR))).toEqual([SKILL, maybe('file', tempAt(p)), maybe('folder', inner), shutIn(DIR)]);
+    expect(Object.keys(tree('.claude'))).toEqual([DIR, inner]);
+  });
+
+  it('the same with --adopt: no record says whether it made them, and they are named all the same', async () => {
+    const p = await planned(f, draft('update', [CREATE]));
+    await stopped(p, renaming(p), false);
+    rmSync(pendingRecordPath(f.env));
+    const inner = `${DIR}/${tempNameFor(p.digest, 'dir', `${DIR}/izzy-ds`)}`;
+    expect(listed(await shut(DIR, 0o000, () => adoptPending(f.root, f.env)))).toEqual([
+      SKILL,
+      maybe('file', tempAt(p)),
+      maybe('folder', inner),
+      `${DIR}/izzy-ds: the plan needed it in ${DIR}/izzy-ds, and izzy-ds has no record of making it${NOT_SEEN}`,
+      `${DIR}: it wasn't there when the apply began, and izzy-ds has no record of making it; it can't be read (EACCES)${LEFT}`,
+    ]);
+  });
+
+  it('the inner folder: the one above it is named for what it holds', async () => {
+    const p = await planned(f, draft('update', [CREATE]));
+    await stopped(p, renaming(p), false);
+    expect(listed(await shut(`${DIR}/izzy-ds`))).toEqual([SKILL, maybe('file', tempAt(p)), shutIn(`${DIR}/izzy-ds`), full(DIR)]);
+  });
+
+  it("one that was there before the apply: the folder isn't the apply's, so only what may be in it is named", async () => {
+    mkdirSync(at(`${DIR}/izzy-ds`), { recursive: true });
+    const p = await planned(f, draft('update', [CREATE]));
+    await stopped(p, renaming(p), false);
+    expect(listed(await shut(DIR))).toEqual([SKILL, maybe('file', tempAt(p))]);
+  });
+
+  it('a file the plan only read there: nothing of the apply can be beside it, and nothing is said', async () => {
+    await writeRepoFile(f.root, 'locked/read.md', TEAM);
+    const p = await planned(f, draft('update', [OTHER], { reads: ['locked/read.md'] }));
+    await stopped(p, (op, args) => op === 'rename' && path.basename(args[1]!) === 'a.md', true);
+    expect(await shut('locked')).toEqual(['docs/a.md']);
+  });
+
+  it.each([
+    ['', () => rollbackPending(f.root, f.env), 'locked'],
+    [', below a link', () => rollbackPending(f.root, f.env), '.claude'],
+    [', with --adopt', () => (rmSync(pendingRecordPath(f.env)), adoptPending(f.root, f.env)), 'locked'],
+  ])('one the plan read and found absent, its folder too%s: no step could make a temporary file or folder there, and none is named', async (_, run, dir) => {
+    mkdirSync(at('locked'));
+    if (dir === '.claude') {
+      rmdirSync(at('.claude'));
+      linkTo('locked');
+    }
+    const p = await planned(f, draft('update', [OTHER], { reads: [`${dir}/gone/read.md`] }));
+    await stopped(p, (op, args) => op === 'rename' && path.basename(args[1]!) === 'a.md', true);
+    const said = await shut('locked', 0o000, run);
+    expect(said instanceof Error ? said.message : '').not.toMatch(/temporary|the plan needed it/);
+    expect(existsSync(at('docs'))).toBe(false);
+  });
+
+  it('the same, changed by a command of the plan: the rollback writes it back, so its temporary file may be there', async () => {
+    await writeRepoFile(f.root, 'locked/read.md', TEAM);
+    const p = await planned(f, draft('update', [INSTALL, OTHER], { reads: ['package-lock.json', 'locked/read.md'], packageManager: 'npm' }));
+    const { runner } = fakeRunner(() => (writeFileSync(at('locked/read.md'), NEW), 0));
+    const when: When = (op, args) => op === 'rename' && path.basename(args[1]!) === 'a.md';
+    expect((await stopAt([f.root, realpathSync.native(f.root)], { n: 1, after: true }, () => applyPlan(f.root, applyOpts(f, p, { runner })), when)).stopped).toBe(true);
+    const said = await shut('locked');
+    expect(messageOf(said)).toContain('locked/read.md: ');
+    expect(messageOf(said)).toContain(maybe('file', `locked/${tempNameFor(p.digest, 'file', 'locked/read.md')}`));
+    expect((said as ApplyError).restored).toEqual(['docs/a.md']);
+  });
+
+  it('the same, killed while the rollback wrote it back, and put back by hand since: nothing is left to restore, and the temporary file is still named', async () => {
+    await writeRepoFile(f.root, 'locked/read.md', TEAM);
+    const p = await planned(f, draft('update', [INSTALL, OTHER], { reads: ['package-lock.json', 'locked/read.md'], packageManager: 'npm' }));
+    const { runner } = fakeRunner(() => (writeFileSync(at('locked/read.md'), NEW), 0));
+    const scope = [f.root, realpathSync.native(f.root)];
+    expect((await stopAt(scope, { n: 1, after: true }, () => applyPlan(f.root, applyOpts(f, p, { runner })), (op, args) => op === 'rename' && path.basename(args[1]!) === 'a.md')).stopped).toBe(true);
+    const left = `locked/${tempNameFor(p.digest, 'file', 'locked/read.md')}`;
+    expect((await stopAt(scope, { n: 1, after: false }, () => rollbackPending(f.root, f.env), (op, args) => op === 'rename' && path.basename(args[0]!) === path.basename(left))).stopped).toBe(true);
+    writeFileSync(at('locked/read.md'), TEAM);
+    const said = messageOf(await shut('locked', 0o555));
+    expect(said).toContain(`${left}: it is a temporary file of the apply, and it couldn't be removed; delete it${LEFT}`);
+    expect(said).not.toContain('locked/read.md: ');
+  });
+
+  it("a lockfile an install changed, its results never saved, and the apply's own rollback killed while it wrote it back: its temporary file is named", async () => {
+    const LOCK = 'web/package-lock.json';
+    await writeRepoFile(f.root, 'web/package.json', '{}\n');
+    const p = await planned(f, draft('update', [{ ...INSTALL, command: ['npm', '--prefix', 'web', 'install'] } as ApplyStep, OTHER], { packageManager: 'npm', packageDir: 'web' }));
+    const began = readFileSync(at(LOCK), 'utf8');
+    const now = began.replace(/\n?$/, '\n\n');
+    const staging = path.dirname(at(backupPath(p.digest, '.izzy-ds/transaction.json'))); // the results are saved here first
+    const { runner } = fakeRunner(() => (writeFileSync(at(LOCK), now), chmodSync(staging, 0o555), 0));
+    const when: When = (op, args) => op === 'rename' && args[1]!.split(path.sep).slice(-3).join('/') === `${path.basename(f.root)}/${LOCK}`;
+    const run = stopAt([f.root, realpathSync.native(f.root)], { n: 1, after: false }, () => applyPlan(f.root, applyOpts(f, p, { runner })), when);
+    expect((await run.finally(() => chmodSync(staging, 0o755))).stopped).toBe(true);
+    const left = `web/${tempNameFor(p.digest, 'file', LOCK)}`;
+    expect(tree('web')).toMatchObject({ [left]: began, [LOCK]: now });
+    const { transactions } = JSON.parse(readFileSync(pendingRecordPath(f.env), 'utf8')) as { transactions: Record<string, { byStep: object }> };
+    expect(Object.values(transactions)[0]!.byStep).not.toHaveProperty([LOCK]);
+    const said = await shut('web');
+    expect(messageOf(said)).toMatch(/what it couldn't safely undo: web\/package-lock\.json: /);
+    expect(messageOf(said)).toContain(`. ${maybe('file', left)}. Delete ${stagingDir(p.digest)} once`);
+    expect((said as ApplyError).restored).toEqual([]);
+  });
+
+  it("a folder the apply made that can be searched but not read, the team's file in it: named, since what it holds can't be seen", async () => {
+    const p = await planned(f, draft('update', [CREATE]));
+    await stopped(p, renaming(p), false);
+    await writeRepoFile(f.root, `${DIR}/izzy-ds/team.md`, TEAM);
+    expect(listed(await shut(`${DIR}/izzy-ds`, 0o300))).toEqual([shutIn(`${DIR}/izzy-ds`), full(DIR)]);
+    expect(existsSync(at(tempAt(p)))).toBe(false);
+  });
+
+  it('a folder the apply made, moved and linked to since: nothing is read through the link', async () => {
+    const p = await planned(f, draft('update', [CREATE]));
+    await stopped(p, renaming(p), false);
+    renameSync(at(DIR), at('tools/away'));
+    linkTo('tools/away', DIR);
+    const list = listed(await shut('tools/away/izzy-ds'));
+    expect(list.filter((l) => l.includes('EACCES'))).toEqual([]);
+    expect(Object.keys(tree('tools/away'))).toEqual(['tools/away/izzy-ds', `tools/away/izzy-ds/${path.basename(temp(p))}`]);
+  });
+
+  it('a temporary file that is seen and can not be removed: named, with the folders that hold it', async () => {
+    const p = await planned(f, draft('update', [CREATE]));
+    await stopped(p, renaming(p), false);
+    const before = tree('.claude');
+    expect(listed(await shut(`${DIR}/izzy-ds`, 0o555))).toEqual([`${tempAt(p)}: it is a temporary file of the apply, and it couldn't be removed; delete it${LEFT}`, full(`${DIR}/izzy-ds`), full(DIR)]);
+    expect(tree('.claude')).toEqual(before);
+  });
+
+  it('a temporary folder: the same', async () => {
+    const p = await planned(f, draft('update', [CREATE]));
+    await stopped(p, makingFolder, true, 2);
+    const before = tree('.claude');
+    const inner = `${DIR}/${tempNameFor(p.digest, 'dir', `${DIR}/izzy-ds`)}`;
+    expect(listed(await shut(DIR, 0o555))).toEqual([`${inner}: it is a temporary folder of the apply, and it couldn't be removed; delete it once it is empty${LEFT}`, full(DIR)]);
+    expect(tree('.claude')).toEqual(before);
+  });
+
+  it("a folder the apply made that holds a file the team changed: the file's own line is all", async () => {
+    const p = await planned(f, draft('update', [CREATE]));
+    await stopped(p, renaming(p), true);
+    writeFileSync(at(SKILL), TEAM);
+    expect(messageOf(await caught(rollbackPending(f.root, f.env)))).not.toContain('the apply made it');
+    expect(readFileSync(at(SKILL), 'utf8')).toBe(TEAM);
+    expect(p.steps).toHaveLength(1);
+  });
+
+  it("nothing to look at, and the team's own file: unsaid", async () => {
+    const p = await planned(f, draft('update', [CREATE]));
+    await stopped(p, renaming(p), false);
+    rmSync(at(`${DIR}/izzy-ds`), { recursive: true });
+    await writeRepoFile(f.root, `${DIR}/team.md`, TEAM);
+    expect(await caught(rollbackPending(f.root, f.env))).toEqual([]);
+    expect((await loadJournal(f.root)).pending).toBeNull();
+    expect(tree('.claude')).toEqual({ [DIR]: null, [`${DIR}/team.md`]: TEAM });
+  });
+
+  it('an apply whose command fails while it is so: its own rollback names them and is not finished; --rollback, once it can look, finishes it', async () => {
+    const p = await planned(f, draft('update', [CREATE, INSTALL], { packageManager: 'npm' }));
+    const { runner } = fakeRunner(() => (chmodSync(at(DIR), 0o000), 1));
+    const said = await caught(applyPlan(f.root, applyOpts(f, p, { runner }))).finally(() => chmodSync(at(DIR), 0o755));
+    for (const line of [maybe('file', tempAt(p)), unseen(`${DIR}/izzy-ds`), shutIn(DIR)]) expect(messageOf(said)).toContain(line);
+    expect((await loadJournal(f.root)).pending).not.toBeNull();
+    expect(await caught(rollbackPending(f.root, f.env))).toEqual([SKILL]);
+    expect(tree('.claude')).toEqual({});
   });
 });
 

@@ -11,7 +11,7 @@ import {
 import { prepareAdapters } from '../../src/check/prepare.js';
 import { unverifiedClosures } from '../../src/check/attest.js';
 import type { Config } from '../../src/core/config.js';
-import { expandRepoGlobs } from '../../src/core/glob.js';
+import { walkRepo } from '../../src/core/glob.js';
 import { UnsafePathError } from '../../src/core/safe-fs.js';
 import type { Spec } from '../../src/core/seams.js';
 import type { Platform } from '../../src/core/types.js';
@@ -399,9 +399,9 @@ describe('getGraph', () => {
   it('expands the gallery globs once per call, however many components there are', async () => {
     const root = await repo();
     const walks = async (specs: Spec[]) => {
-      vi.mocked(expandRepoGlobs).mockClear();
+      vi.mocked(walkRepo).mockClear();
       await build(root, { specs });
-      return vi.mocked(expandRepoGlobs).mock.calls;
+      return vi.mocked(walkRepo).mock.calls;
     };
     const extra = Array.from({ length: 25 }, (_, i) =>
       testSpec({ name: `Extra${i}`, platforms: ['web', 'ios'], implementations: both(`components/Extra${i}.tsx`, `Extra${i}.swift`), file: `specs/components/extra${i}.md` }),
@@ -414,6 +414,78 @@ describe('getGraph', () => {
     // the shared gallery globs too: once, in the gallery walk, not again with the other configured globals
     expect(many.filter(([, globs]) => globs.includes('src/gallery/index.ts'))).toHaveLength(1);
     expect(many.filter(([, globs]) => globs.includes('.storybook/**'))).toHaveLength(1);
+  });
+
+  // issue #121: files nobody could list are inputs no digest covers
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('a folder of its inputs that cannot be listed: one error per platform it is an input of, which is unresolved', async () => {
+    const root = await repo({ 'data/db/pages': 'test input\n' });
+    const gapsWith = async (dir: string, o: BuildOptions = {}) => {
+      fs.chmodSync(path.join(root, dir), 0o000);
+      try {
+        const { graph: g } = await build(root, { ios: { dependencies: {} }, ...o });
+        expect(g.errors).toEqual([]); // a gap is its own list: only a closure that failed is an error of the graph
+        const units = g.gaps.map((x) => x.unit);
+        return { errors: units.map((e) => [e.unit, e.scope, e.stage, e.outcome]), keys: units.map((e) => / or narrow (.*), then/.exec(e.detail!)?.[1]), unresolved: g.unresolved };
+      } finally {
+        fs.chmodSync(path.join(root, dir), 0o755);
+      }
+    };
+    const error = (p: Platform, dir: string) => [`${p}:dependencies:unread:${dir}`, p, 'spec', 'error'];
+    // the source and the gallery globs both reach it: one error, both keys
+    expect(await gapsWith('src/components')).toEqual({
+      errors: [error('web', 'src/components')], keys: ['platforms.web.components and platforms.web.galleries and platforms.web.source'], unresolved: ['web'],
+    });
+    expect(await gapsWith('src/locales')).toEqual({ errors: [error('web', 'src/locales')], keys: ['platforms.web.source and platforms.web.translations'], unresolved: ['web'] });
+    expect(await gapsWith('public/fonts')).toEqual({ errors: [error('web', 'public/fonts')], keys: [undefined], unresolved: ['web'] });
+    expect(await gapsWith('styles')).toEqual({ errors: [error('web', 'styles'), error('ios', 'styles')], keys: ['globalStyles', 'globalStyles'], unresolved: ['web', 'ios'] });
+    expect(await gapsWith('specs/foundations')).toEqual({ errors: [error('web', 'specs/foundations'), error('ios', 'specs/foundations')], keys: [undefined, undefined], unresolved: ['web', 'ios'] });
+    // review 1 of #255, finding 3: a global stylesheet there may be no platform's source, so an input of every one, also
+    // where one platform's source could be there too
+    expect((await gapsWith('src/styles')).unresolved).toEqual(['web', 'ios']);
+    const shared = testConfig({
+      platforms: { web: { ...WEB, source: ['web/src/**'] }, ios: { ...IOS, source: ['shared/**/*.swift'] } }, outputs: ['web', 'ios'], globalStyles: ['shared/**/*.css'],
+    });
+    await writeRepoFile(root, 'shared/theme.css', ':root {}\n');
+    expect(await gapsWith('shared', { config: shared })).toEqual({
+      errors: [error('web', 'shared'), error('ios', 'shared')], keys: ['globalStyles', 'globalStyles and platforms.ios.source'], unresolved: ['web', 'ios'],
+    });
+    // review 2 of #255, finding 2: where a platform's source repeats every global style glob that reaches the folder word for
+    // word, each stylesheet there has a source, so it is an input only of the platforms whose source could be there
+    const styled = (globalStyles: string[], ios: object = {}) => ({ config: testConfig({
+      platforms: { web: { ...WEB, source: ['shared/**/*.css'] }, ios: { ...IOS, source: ['ios/**/*.swift'], ...ios } }, outputs: ['web', 'ios'], globalStyles,
+    }) });
+    await writeRepoFile(root, 'shared/theme/a.css', ':root {}\n');
+    expect(await gapsWith('shared/theme', styled(['styles/*.css', 'shared/**/*.css']))).toEqual({
+      errors: [error('web', 'shared/theme')], keys: ['globalStyles and platforms.web.source'], unresolved: ['web'],
+    });
+    expect((await gapsWith('shared/theme', styled(['shared/**/*.css', 'shared/**/*.pcss']))).unresolved).toEqual(['web', 'ios']);
+    expect((await gapsWith('shared/theme', styled(['shared/**/*.css'], { source: ['shared/**'], generated: ['shared/theme/**'] }))).unresolved).toEqual(['web', 'ios']);
+    // a folder one rule excludes is not that rule's: a consumer's synced component specs are no global input, so only the
+    // platform whose translations are there is unresolved
+    const specs = '.izzy-ds/home/specs/components/i18n';
+    await writeRepoFile(root, `${specs}/en.json`, '{}\n');
+    const consumer = testConfig({
+      role: 'consumer', home: HOME_PIN, platforms: { web: { ...WEB, translations: [`${specs}/*.json`] }, ios: IOS }, outputs: [], globalStyles: [],
+    });
+    expect((await gapsWith(specs, { config: consumer })).unresolved).toEqual(['web']);
+    // no input of any platform, and generated output, are no gap
+    for (const dir of ['data/db', 'src/generated']) expect(await gapsWith(dir), dir).toEqual({ errors: [], keys: [], unresolved: [] });
+    // a platform this host or run does not prepare is named too: an attestation covers it
+    expect(await gapsWith('ios/Gallery', { ios: { dependencies: null, hosts: ['darwin'] }, host: 'linux' })).toEqual({
+      errors: [error('ios', 'ios/Gallery')], keys: ['platforms.ios.galleries and platforms.ios.source'], unresolved: ['ios'],
+    });
+  });
+
+  // review 1 of #255, finding 4: the closure is null, and what the adapter could not look at is an error too
+  it('a gap the adapter meets while it follows imports is an error of its platform, once with one of the walks', async () => {
+    const gap = (p: string) => ({ path: p, kind: 'folder' as const, why: 'unreadable' as const, code: 'EACCES' });
+    const { graph: g } = await build(await repo(), { web: { dependencies: null, unresolved: ['src/components/Card.tsx'], gaps: [gap('plugins/locked'), gap('plugins/locked')] } });
+    expect(g.gaps.map((x) => [x.unit.unit, x.unit.outcome, x.unit.detail])).toEqual([
+      ['web:dependencies:unread:plugins/locked', 'error', expect.stringMatching(/^plugins\/locked can't be listed \(EACCES\), so what it holds was not checked; make the folder readable \([^)]*\), then check again$/)],
+    ]);
+    expect(g.unresolved).toContain('web');
+    expect(g.closureless).toContain('web');
+    expect(g.unresolvedFiles.web).toEqual(['src/components/Card.tsx']);
   });
 
   it('CLOSURE_PLATFORMS is web (v1): the platforms whose adapters resolve import closures', () => {

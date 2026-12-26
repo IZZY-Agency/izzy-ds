@@ -16,6 +16,8 @@
 // - android:source:suppressions:<file>: the suppression markers of a file no detekt unit reports (an XML file, or a
 //   Kotlin file whose detekt run didn't complete), `fail` only.
 // - android:source:copy:<file>: copy.ts.
+// - android:source:unread:<path>, or android:source:copy:unread:<path> where only the copy rules' walk met it: `error`, a
+//   folder that could not be listed, or a name no path can hold.
 // In a run that writes nothing into the project (AdapterContext.readOnly: `doctor`, issue #172) no Gradle build starts, so
 // the Lint invocation is `not-run` with `requires: 'build'`; detekt needs no build and judges as ever, its run folder in
 // the system temp folder.
@@ -29,12 +31,13 @@ import { z } from 'zod';
 import { reportedToAbsolute, resolveToolPath } from '../../check/tool-paths.js';
 import type { AdapterContext } from '../../core/adapter.js';
 import { loadCompat } from '../../core/compat.js';
-import { expandRepoGlobs } from '../../core/glob.js';
+import { takesFile, walkRepo, type RepoGap } from '../../core/glob.js';
 import { NativeIntegrityError } from '../../core/native.js';
 import { makeScratchDir, mkdirSafe, readBytesCapped, readTextSafe, removeTreeSafe, resolveInside, sha256, writeFileSafe } from '../../core/safe-fs.js';
 import type { CheckUnitResult, Finding } from '../../core/types.js';
 import { cliCommand } from '../../lifecycle/package.js';
 import { trustRecord, verifyTrust } from '../../lifecycle/trust/store.js';
+import { gapsInScope, gapUnits } from '../../check/gaps.js';
 import { copyUnits } from './copy.js';
 import { renderDetektYaml } from './detekt-config.js';
 import type { Runner } from './exec.js';
@@ -156,12 +159,17 @@ export function trustedByStore(root: string, env: NodeJS.ProcessEnv): (candidate
 // can edit that list, so it must not be able to take a user's file out of the checks (as src/adapters/web/source/files.ts).
 const notChecked = (ctx: AdapterContext<AndroidOptions>) => [...(ctx.config.platforms.android?.generated ?? []), '.izzy-ds/**', `${androidDistDir(ctx.config)}/**`];
 
-/** The files in scope: `platforms.android.source`, less `generated`, the kit's folder and the kit's own output folder. */
-async function sourceFiles(ctx: AdapterContext<AndroidOptions>): Promise<string[]> {
-  const whole = await expandRepoGlobs(ctx.root, ctx.config.platforms.android?.source ?? [], notChecked(ctx));
-  if (ctx.scope.all) return whole;
+/**
+ * The files in scope: `platforms.android.source`, less `generated`, the kit's folder and the kit's own output folder, and
+ * what the walk could not look at.
+ */
+async function sourceFiles(ctx: AdapterContext<AndroidOptions>): Promise<{ files: string[]; gaps: RepoGap[] }> {
+  const globs = ctx.config.platforms.android?.source ?? [];
+  const keep = (f: string) => isKotlin(f) || f.endsWith('.xml');
+  const { files: whole, gaps } = await walkRepo(ctx.root, globs, notChecked(ctx), { keep });
+  if (ctx.scope.all) return { files: whole, gaps };
   const scoped = new Set(ctx.scope.files);
-  return whole.filter((f) => scoped.has(f));
+  return { files: whole.filter((f) => scoped.has(f)), gaps: gapsInScope(gaps, ctx.scope, (f) => takesFile(f, globs, notChecked(ctx), keep), ctx.rejected) };
 }
 
 type Java = { bin: string; home: string } | { problem: string };
@@ -824,7 +832,10 @@ async function lintUnits(stage: Stage): Promise<CheckUnitResult[]> {
   // the project's to fix (the same folders sourceFiles leaves out), so its issues are left out (real run, Task 11)
   const ours = [`${androidDistDir(ctx.config)}/`, '.izzy-ds/'];
   const p = ctx.config.platforms.android;
-  const globbed = new Set(await expandRepoGlobs(ctx.root, [...(p?.source ?? []), ...(p?.translations ?? [])], notChecked(ctx)));
+  // gaps: the source files and the copy units of this same run walked these globs before and named each gap; here they only
+  // place Lint's findings. A folder whose mode changes between the two walks is not told (review 1 of #255, finding 13)
+  const { files: underGlobs } = await walkRepo(ctx.root, [...(p?.source ?? []), ...(p?.translations ?? [])], notChecked(ctx));
+  const globbed = new Set(underGlobs);
   // The module a file is named by: the folder before `/src/`
   const moduleOf = (f: string) => {
     const at = f.startsWith('src/') ? 0 : f.indexOf('/src/');
@@ -871,7 +882,7 @@ async function lintUnits(stage: Stage): Promise<CheckUnitResult[]> {
 
 /** The source stage (see the header). */
 export async function runAndroidSource(ctx: AdapterContext<AndroidOptions>, deps: SourceDeps): Promise<CheckUnitResult[]> {
-  const files = await sourceFiles(ctx);
+  const { files, gaps } = await sourceFiles(ctx);
   const kotlin = files.filter(isKotlin);
   const xml = files.filter((f) => f.endsWith('.xml'));
   const units: CheckUnitResult[] = [];
@@ -917,6 +928,18 @@ export async function runAndroidSource(ctx: AdapterContext<AndroidOptions>, deps
   if (paths.length > 0) {
     units.push(errorUnit('android:source:paths', `a tool reported locations that are not files of this repository, so their findings could not be placed:\n${paths.join('\n')}`));
   }
-  units.push(...(await copyUnits(ctx)));
-  return units;
+  const copy = await copyUnits(ctx);
+  return [...unreadUnits(gaps, copy.gaps), ...units, ...copy.units];
+}
+
+// One unit per folder or name in this stage: where the source and the copy walk both met it, the source unit, which names
+// both config keys.
+function unreadUnits(source: readonly RepoGap[], copy: readonly RepoGap[]): CheckUnitResult[] {
+  const met = (gaps: readonly RepoGap[]) => (g: RepoGap) => gaps.some((o) => o.path === g.path);
+  const place = { scope: 'android', stage: 'source' } as const;
+  const [ownKey, copyKey] = ['platforms.android.source', 'platforms.android.translations'];
+  return [
+    ...source.flatMap((g) => gapUnits([g], { ...place, prefix: 'android:source', globs: met(copy)(g) ? `${ownKey} and ${copyKey}` : ownKey })),
+    ...gapUnits(copy.filter((g) => !met(source)(g)), { ...place, prefix: 'android:source:copy', globs: copyKey }),
+  ];
 }

@@ -1,4 +1,5 @@
 // Test double for Adapter; every value in it is a labelled test input.
+import type { RepoGap } from '../../src/core/glob.js';
 import { z } from 'zod';
 import type { Adapter } from '../../src/core/adapter.js';
 import type { CheckScope } from '../../src/core/seams.js';
@@ -9,6 +10,7 @@ export interface StubInit {
   tokenUsage?: Record<string, string[]> | Error;
   dependencies?: Record<string, string[]> | null | Error;
   unresolved?: string[]; // the files it reports with a null dependencies()
+  gaps?: RepoGap[]; // what it could not look at, reported with a null dependencies()
   toolVersions?: Record<string, string | null> | Error;
   hosts?: NodeJS.Platform[];
   sourceReadsTranslations?: true;
@@ -49,11 +51,12 @@ export function stubAdapter(platform: Platform, init: StubInit = {}): StubAdapte
       if (init.tokenUsage instanceof Error) throw init.tokenUsage;
       return init.tokenUsage ? restrict(init.tokenUsage, files) : {};
     },
-    async dependencies(_ctx, files, onUnresolved) {
+    async dependencies(_ctx, files, onUnresolved, onGap) {
       calls.push({ method: 'dependencies', files });
       if (init.dependencies instanceof Error) throw init.dependencies;
       if (init.dependencies === null) {
         for (const file of init.unresolved ?? []) onUnresolved?.(file);
+        for (const gap of init.gaps ?? []) onGap?.(gap);
         return null;
       }
       return init.dependencies ? restrict(init.dependencies, files) : {};

@@ -538,7 +538,7 @@ export async function tailwindUnits(ctx: AdapterContext<WebOptions>): Promise<Ch
   const prepared = await prepareTailwind(ctx, { project: first.project, whole: first.whole, texts, parses, entry: first.tailwindEntry });
   if (prepared.final !== undefined) return prepared.final;
   const r = { ...first, ...(await withResolvedStylesheets(ctx, { ...first, texts, parses }, prepared.added)) };
-  const files = narrow(r.whole, ctx.scope);
+  const files = narrow(r.whole, ctx);
   const facts = mergedFacts(prepared.build!, r.scope);
   const reported: Finding[] = [];
   for (const file of [...files.markup, ...files.scripts]) {

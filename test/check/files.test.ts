@@ -3,7 +3,8 @@ import { mkdir, rm, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { canonicalJson, createDigester } from '../../src/check/digest.js';
-import { COMPONENT_PLACEHOLDER, expandGlobs, fold, galleryGlobs, matchesAny } from '../../src/check/files.js';
+import { COMPONENT_PLACEHOLDER, fold, galleryGlobs, matchesAny } from '../../src/check/files.js';
+import { walkRepo } from '../../src/core/glob.js';
 import { readBytesSafe, sha256, UnsafePathError } from '../../src/core/safe-fs.js';
 import { tempDir } from '../helpers/temp.js';
 
@@ -32,7 +33,9 @@ async function files(entries: Record<string, string | Uint8Array>, base = root):
   }
 }
 
-describe('expandGlobs', () => {
+describe('walkRepo, the graph\'s expansion', () => {
+  const expandGlobs = async (at: string, globs: string[], exclude: string[] = []) => (await walkRepo(at, globs, exclude)).files;
+
   it('returns sorted POSIX file paths and never directories', async () => {
     await files({ 'src/b.tsx': 'b', 'src/a/c.tsx': 'c', 'src/dir.tsx/readme.md': 'not a tsx file', 'src/a/d.css': 'd' });
     expect(await expandGlobs(root, ['src/**/*.tsx'])).toEqual(['src/a/c.tsx', 'src/b.tsx']);
