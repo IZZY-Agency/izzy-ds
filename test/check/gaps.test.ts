@@ -1,0 +1,52 @@
+// The words and units of a walk's gaps (issue #121). Paths below are test inputs.
+import { describe, expect, it } from 'vitest';
+import { gapMessage, gapsInScope, gapUnits } from '../../src/check/gaps.js';
+import type { RepoGap } from '../../src/core/glob.js';
+
+const folder = (path: string, code = 'EACCES'): RepoGap => ({ path, kind: 'folder', why: 'unreadable', code });
+const odd = (path: string, kind: 'file' | 'folder' = 'file'): RepoGap => ({ path, kind, why: 'name' });
+
+describe('gapMessage', () => {
+  it('names the folder, the code and what to do, never what the folder may hold', () => {
+    expect(gapMessage(folder('src/locked'), 'platforms.web.source', 'darwin')).toBe(
+      "src/locked can't be listed (EACCES), so what it holds was not checked; make the folder readable (chmod u+rx src/locked) or narrow platforms.web.source, then check again",
+    );
+    expect(gapMessage(folder("my app/it's"), undefined, 'linux')).toBe(
+      "my app/it's can't be listed (EACCES), so what it holds was not checked; make the folder readable (chmod u+rx 'my app/it'\\''s'), then check again",
+    );
+    expect(gapMessage(folder('.'), undefined, 'linux')).toBe(
+      "the project's root folder can't be listed (EACCES), so what it holds was not checked; make the folder readable (chmod u+rx .), then check again",
+    );
+  });
+
+  it('gives no chmod where no mode refused: on Windows, and for EPERM', () => {
+    for (const m of [gapMessage(folder('src/a'), undefined, 'win32'), gapMessage(folder('src/a', 'EPERM'), undefined, 'darwin')]) {
+      expect(m).toMatch(/^src\/a can't be listed \(E(?:ACCES|PERM)\), so what it holds was not checked; make the folder readable, then check again$/);
+    }
+  });
+
+  it('asks for a new name for a name no path can hold', () => {
+    expect(gapMessage(odd('src/bad\u0001name.css'), 'platforms.web.source')).toBe(
+      '"src/bad\\u0001name.css" has a control character in its name, so izzy-ds can\'t check it; rename it, then check again',
+    );
+    expect(gapMessage(odd('src/a\\b', 'folder'))).toBe('"src/a\\\\b" has a backslash in its name, so izzy-ds can\'t check what it holds; rename it, then check again');
+  });
+});
+
+it('gapUnits: one error unit per gap, an odd name quoted in the id', () => {
+  const units = gapUnits([folder('src/locked'), odd('src/b\u0001.css')], { prefix: 'web:source', scope: 'web', stage: 'source' });
+  expect(units.map((u) => [u.unit, u.outcome, u.scope, u.stage, u.findings])).toEqual([
+    ['web:source:unread:src/locked', 'error', 'web', 'source', []],
+    ['web:source:unread:"src/b\\u0001.css"', 'error', 'web', 'source', []],
+  ]);
+});
+
+it('gapsInScope: every gap for the whole scope; for files, only a gap one of them lies in', () => {
+  const gaps = [folder('src/locked'), folder('src/lock'), odd('src/b\u0001.css')];
+  const files = (...f: string[]) => ({ all: false as const, files: f, components: [] });
+  expect(gapsInScope(gaps, { all: true })).toEqual(gaps);
+  expect(gapsInScope(gaps, files('src/a.css', 'src/locked/deep/b.css'))).toEqual([gaps[0]]);
+  expect(gapsInScope(gaps, files('src/a.css'))).toEqual([]);
+  expect(gapsInScope([folder('.')], files('src/a.css'))).toEqual([folder('.')]);
+  expect(gapsInScope([folder('.')], files())).toEqual([]);
+});

@@ -1,0 +1,47 @@
+// What a check says of a gap of its walk (issue #121): the walker (src/core/glob.ts) answers what it could not look at,
+// and this module holds the one place where a gap becomes a unit and its words, so another answer is a change here.
+// A check never passes what it could not look at: each gap is an `error` unit, `<prefix>:unread:<path>`.
+import { gapProblem, type RepoGap } from '../core/glob.js';
+import type { CheckScope } from '../core/seams.js';
+import type { CheckUnitResult, Platform, Stage } from '../core/types.js';
+import { shellWord } from '../lifecycle/shell.js';
+import { withHint } from './hints.js';
+
+/**
+ * What a person does about a gap. The chmod command only where a mode is what refused (EACCES, not on Windows; EPERM is
+ * the system's own refusal, which no mode lifts).
+ */
+export function gapRemedy(gap: RepoGap, platform: NodeJS.Platform = process.platform): string {
+  if (gap.why === 'name') return 'rename it';
+  return `make the folder readable${gap.code === 'EACCES' && platform !== 'win32' ? ` (chmod u+rx ${shellWord(gap.path)})` : ''}`;
+}
+
+/** `src/a can't be listed (EACCES), so what it holds was not checked; make the folder readable (…) or narrow <globs>, then check again`. */
+export function gapMessage(gap: RepoGap, globs?: string, platform: NodeJS.Platform = process.platform): string {
+  const what =
+    gap.why === 'unreadable' ? ', so what it holds was not checked'
+    : gap.kind === 'folder' ? ", so izzy-ds can't check what it holds"
+    : ", so izzy-ds can't check it";
+  const narrow = gap.why === 'unreadable' && globs !== undefined ? ` or narrow ${globs}` : '';
+  return withHint(`${gapProblem(gap)}${what}`, `${gapRemedy(gap, platform)}${narrow}, then check again`);
+}
+
+/** Where a gap's unit goes, and `globs`: the config keys whose globs reached it, for the message. */
+export interface GapPlace {
+  prefix: string;
+  scope: Platform | 'core';
+  stage: Stage;
+  globs?: string;
+}
+
+/** One `error` unit per gap. A path no terminal could show is quoted in the id, as in the message. */
+export const gapUnits = (gaps: readonly RepoGap[], { prefix, scope, stage, globs }: GapPlace): CheckUnitResult[] =>
+  gaps.map((g) => ({
+    unit: `${prefix}:unread:${g.why === 'name' ? JSON.stringify(g.path) : g.path}`, scope, stage, outcome: 'error', findings: [], detail: gapMessage(g, globs),
+  }));
+
+/** The gaps a scoped run answers for: those a file of the scope lies in (or is). The whole scope answers for every gap. */
+export function gapsInScope(gaps: readonly RepoGap[], scope: CheckScope): RepoGap[] {
+  if (scope.all) return [...gaps];
+  return gaps.filter((g) => g.path === '.' ? scope.files.length > 0 : scope.files.some((f) => f === g.path || f.startsWith(`${g.path}/`)));
+}

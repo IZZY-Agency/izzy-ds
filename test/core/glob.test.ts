@@ -4,7 +4,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { isCI } from '../../src/core/env.js';
-import { expandRepoGlobs } from '../../src/core/glob.js';
+import { excludesFolder, expandRepoGlobs, gapProblem, reachesBelow, walkRepo, walkRepoWhole, WalkGapError } from '../../src/core/glob.js';
 import { logCost, measured } from '../helpers/cpu.js';
 import { tempDir } from '../helpers/temp.js';
 
@@ -224,5 +224,141 @@ describe('expandRepoGlobs: options.links', () => {
     const files = await expandRepoGlobs(root, ['src/**/*.swift'], ['src/Gen.swift'], { links });
     expect(files).toEqual(['src/real/A.swift']);
     expect(links).toEqual(['src/B.swift', 'src/dir.swift']);
+  });
+});
+
+// Issue #121: what the walk could not look at is part of its answer.
+describe('walkRepo: gaps', () => {
+  const unreadable = (p: string) => ({ path: p, kind: 'folder', why: 'unreadable', code: 'EACCES' });
+  // Runs `fn` with these folders at chmod 000.
+  const locked = async <T>(dirs: string[], fn: () => Promise<T>): Promise<T> => {
+    for (const d of dirs) fs.chmodSync(path.join(root, d), 0o000);
+    try {
+      return await fn();
+    } finally {
+      for (const d of dirs.toReversed()) fs.chmodSync(path.join(root, d), 0o755);
+    }
+  };
+
+  it('answers the files, the links and no gap for a tree it could read', async () => {
+    files(['src/a.ts', 'src/b/c.ts', 'src/d.css']);
+    if (!noSymlinks) fs.symlinkSync('a.ts', path.join(root, 'src/l.ts'));
+    expect(await walkRepo(root, ['src/**/*.ts'])).toEqual({ files: ['src/a.ts', 'src/b/c.ts'], links: noSymlinks ? [] : ['src/l.ts'], gaps: [] });
+    expect(await walkRepo(path.join(tmp, 'missing'), ['**'])).toEqual({ files: [], links: [], gaps: [] });
+  });
+
+  it.skipIf(!asUser)('names a folder below a start that it could not list, once, beside the files it found', async () => {
+    files(['src/a.ts', 'src/locked/b.ts']);
+    await locked(['src/locked'], async () => {
+      expect(await walkRepo(root, ['src/**/*.ts', 'src/**/*.css', '**/*.ts'])).toEqual({ files: ['src/a.ts'], links: [], gaps: [unreadable('src/locked')] });
+    });
+  });
+
+  it.skipIf(!asUser)('names a start folder, a nested start, a folder on the way to a start, and the root, and never throws', async () => {
+    files(['src/a.ts', 'src/locked/b.ts', 'src/locked/deep/c.ts', 'lib/d.ts']);
+    await locked(['src/locked'], async () => {
+      expect(await walkRepo(root, ['src/locked/**', 'lib/*.ts'])).toEqual({ files: ['lib/d.ts'], links: [], gaps: [unreadable('src/locked')] });
+      expect((await walkRepo(root, ['src/**', 'src/locked/**'])).gaps).toEqual([unreadable('src/locked')]);
+      expect((await walkRepo(root, ['src/locked/deep/*.ts'])).gaps).toEqual([unreadable('src/locked')]);
+    });
+    await locked(['.'], async () => {
+      expect(await walkRepo(root, ['src/**'])).toEqual({ files: [], links: [], gaps: [unreadable('.')] });
+    });
+  });
+
+  it.skipIf(!asUser)('leaves out a folder no glob could match in, one an exclude takes out, and one it never enters', async () => {
+    files(['src/a.ts', 'src/x/b.ts', 'src/gen/c.ts', 'src/.cache/d.ts', 'data/db/e', 'dist/f.ts', 'src/node_modules/g.ts', 'src/skip/h.ts']);
+    const dirs = ['src/x', 'src/gen', 'src/.cache', 'data/db', 'dist', 'src/node_modules', 'src/skip'];
+    await locked(dirs, async () => {
+      const gapsOf = async (globs: string[], exclude: string[] = []) => (await walkRepo(root, globs, exclude, { skipNames: ['skip'] })).gaps.map((g) => g.path);
+      expect(await gapsOf(['src/*.ts'])).toEqual([]);
+      expect(await gapsOf(['src/**/*.ts'], ['**/gen/**'])).toEqual(['src/x']);
+      expect(await gapsOf(['src/**/*.ts'], ['**'])).toEqual([]);
+      expect(await gapsOf(['src/.cache/*.ts', 'src/{x,y}/*.ts'])).toEqual(['src/.cache', 'src/x']);
+      // a root-wide glob could match in every folder of the project
+      expect(await gapsOf(['**/*.ts'], ['dist/**'])).toEqual(['data/db', 'src/gen', 'src/x']);
+    });
+  });
+
+  it.skipIf(noSymlinks)('names a matching file whose name is no repo path, or the topmost folder of that name on its way', async () => {
+    files(['src/a.css', 'src/b\u0001.css', 'src/c\\d.css', 'src/Icon\r', 'src/e\\f/g/h.css', 'src/e\\f/i.css', 'src/j\\k/l.txt', 'm:n.css', 'src/gen/o\\p.css']);
+    const got = await walkRepo(root, ['**/*.css'], ['src/gen/**']);
+    expect(got.files).toEqual(['src/a.css']);
+    expect(got.gaps).toEqual([
+      { path: 'm:n.css', kind: 'file', why: 'name' },
+      { path: 'src/b\u0001.css', kind: 'file', why: 'name' },
+      { path: 'src/c\\d.css', kind: 'file', why: 'name' },
+      { path: 'src/e\\f', kind: 'folder', why: 'name' },
+    ]);
+    expect(got.gaps.map(gapProblem)).toEqual([
+      '"m:n.css" has a name that starts like a Windows drive',
+      '"src/b\\u0001.css" has a control character in its name',
+      '"src/c\\\\d.css" has a backslash in its name',
+      '"src/e\\\\f" has a backslash in its name',
+    ]);
+  });
+
+  it.skipIf(noSymlinks)("asks the caller's own filter about files, links and names", async () => {
+    files(['src/a.css', 'src/b.md', 'src/Icon\r', 'src/c\\d.css']);
+    fs.symlinkSync('a.css', path.join(root, 'src/l.css'));
+    fs.symlinkSync('b.md', path.join(root, 'src/l.md'));
+    expect(await walkRepo(root, ['src/**'], [], { keep: (f) => f.endsWith('.css') })).toEqual({
+      files: ['src/a.css'], links: ['src/l.css'], gaps: [{ path: 'src/c\\d.css', kind: 'file', why: 'name' }],
+    });
+  });
+
+  it.skipIf(!asUser)('names an unreadable folder below a folder to rename by the folder to rename', async () => {
+    files(['src/a\\b/locked/c.css']);
+    await locked(['src/a\\b/locked'], async () => {
+      expect((await walkRepo(root, ['src/**/*.css'])).gaps).toEqual([{ path: 'src/a\\b', kind: 'folder', why: 'name' }]);
+    });
+  });
+
+  it('walkRepoWhole: the files when there is no gap', async () => {
+    files(['src/a.ts']);
+    expect(await walkRepoWhole(root, ['src/**'])).toEqual({ files: ['src/a.ts'], links: [] });
+  });
+
+  it.skipIf(!asUser)('walkRepoWhole: one typed error that names every gap, a start folder too', async () => {
+    files(['src/a.ts', 'src/locked/b.ts', 'src/c\\d.ts', 'lib/e.ts']);
+    await locked(['src/locked', 'lib'], async () => {
+      const err = await walkRepoWhole(root, ['src/**', 'lib/**']).then(() => undefined, (e: unknown) => e);
+      expect(err).toBeInstanceOf(WalkGapError);
+      expect((err as WalkGapError).gaps.map((g) => g.path)).toEqual(['lib', 'src/c\\d.ts', 'src/locked']);
+      expect((err as WalkGapError).message).toBe("lib can't be listed (EACCES), \"src/c\\\\d.ts\" has a backslash in its name, src/locked can't be listed (EACCES)");
+    });
+  });
+});
+
+describe('reachesBelow and excludesFolder', () => {
+  it.each([
+    ['', '*.ts', true], ['src', 'src/**/*.ts', true], ['src', 'src/*.ts', true], ['src/a', 'src/*.ts', false], ['src/a', 'src/*/x.ts', true],
+    ['src/a/b', 'src/*/x.ts', false], ['src/a/b', 'src/**/x.ts', true], ['src/.a', 'src/**/x.ts', false], ['src/.a', 'src/.*/x.ts', true],
+    ['src/a/b/c', 'src/**/b/*/x.ts', true], ['src/a/b/c/d', 'src/**/b/*/x.ts', true], ['lib', 'src/**', false], ['src', 'src', false],
+    // a glob whose segments can't be told apart counts every folder
+    ['data/db', 'src/{a/b,c}/*.ts', true], ['data/db', 'src/a\\*b.ts', true], ['data/db/x', '{**,src}/a.ts', true],
+  ])('reachesBelow(%j, %j) is %s', (dir, glob, want) => {
+    expect(reachesBelow(dir, glob)).toBe(want);
+  });
+
+  it('agrees with matchesGlob: a folder of a matching file is always reached', () => {
+    // test inputs: globs of the shapes a config holds, and files at several depths
+    const globs = ['**', '**/*.ts', 'a/**/c/*.ts', 'a/*/c/x.ts', '{a,b}/**/*.ts', 'a/b*/**', '**/c/**/x.ts', 'a/.d/**', '[ab]/**/x.ts', 'a/{b/c,d}/x.ts', '@(a|b)/c/x.ts'];
+    const paths = ['x.ts', 'a/x.ts', 'a/b/x.ts', 'a/b/c/x.ts', 'a/b/c/d/x.ts', 'b/c/x.ts', 'a/.d/x.ts', 'a/d/x.ts', 'c/x.ts'];
+    let hits = 0;
+    for (const g of globs) for (const p of paths) {
+      if (!path.posix.matchesGlob(p, g)) continue;
+      hits++;
+      const segs = p.split('/');
+      for (let i = 0; i < segs.length; i++) expect(reachesBelow(segs.slice(0, i).join('/'), g), `${segs.slice(0, i).join('/')} for ${g}`).toBe(true);
+    }
+    expect(hits).toBeGreaterThan(20);
+  });
+
+  it('excludesFolder: a folder glob on the folder or above it, never a file glob', () => {
+    expect(excludesFolder('src/gen/deep', ['**/gen/**'])).toBe(true);
+    expect(excludesFolder('src/gen', ['src/gen/**'])).toBe(true);
+    expect(excludesFolder('src', ['**'])).toBe(true);
+    expect(excludesFolder('src/gen', ['src/gen/*.ts', '**/*.ts', 'src/gen/deep/**', 'src/gen'])).toBe(false);
   });
 });
