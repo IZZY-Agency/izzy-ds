@@ -576,12 +576,14 @@ export interface ModuleRecord {
   atf?: RunAtf; // absent from a kit older than #178
 }
 // The refusal prints the version and who asked for it, so neither may be a file's path (#178): a version, Maven
-// coordinates, or a Gradle project path. A project's name may hold a space (Gradle 9.7.1 takes it), a path's part never
-// a separator.
-const atfVersion = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.+-]*$/);
+// coordinates, or a Gradle project path. A version is spelled in any way without a path's separator, a colon, white space
+// (a line or paragraph separator is some) or a control character: a legitimate build is never refused for one. A
+// project's name may hold a space (Gradle 9.7.1 takes it).
+const VERSION = String.raw`[^/\\:\s\p{Cc}]+`;
+const atfVersion = z.string().regex(new RegExp(`^${VERSION}$`, 'u'));
 const atfRequester = z.union([
-  z.string().regex(/^[A-Za-z0-9_.-]+:[A-Za-z0-9_.-]+:[A-Za-z0-9][A-Za-z0-9_.+-]*$/),
-  z.string().regex(/^project (?::|(?::[^:/\\<>"?*|\p{Cc}]+)+)$/u),
+  z.string().regex(new RegExp(`^[A-Za-z0-9_.-]+:[A-Za-z0-9_.-]+:${VERSION}$`, 'u')),
+  z.string().regex(/^project (?::|(?::[^:/\\<>"?*|\p{Cc}\u2028\u2029]+)+)$/u),
 ]);
 export const moduleRecordSchema = z.strictObject({
   version: z.literal(1),

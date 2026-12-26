@@ -2348,7 +2348,8 @@ describe('a rendered finding a spec excepts (#173)', () => {
   // where no dependency asks, the command that shows what sets the version; IzzyDsModesTest runs it in a forced fixture
   const unasked = (module: string, configuration: string, run: string) =>
     `which no dependency asks for by that number, so a version range or a rule of the build sets it: \`./gradlew ${module}:dependencyInsight --configuration ${configuration} --dependency accessibility-test-framework ${run}\`, run in the Gradle project's folder, shows which`;
-  const DEVICE_RUN = '-Pandroid.testInstrumentationRunnerArguments.izzyds.run=why';
+  // both properties, as the connected invocation passes them: a build's rule may hang on either
+  const DEVICE_RUN = '-Pandroid.testInstrumentationRunnerArguments.izzyds.run=why -Pizzyds.run=why';
 
   it("results of another ATF than the table's are not judged at all: the run says once which it was, who asked for it and what to do", async () => {
     const inCi = scene(undefined, { emuRecord: { atf: LIBRARY } });
@@ -2372,8 +2373,10 @@ describe('a rendered finding a spec excepts (#173)', () => {
     expect(await said({ version: OTHER, requestedBy: names.slice(0, 3) })).toEqual([refusal('emulator', 'asked for by com.example:a:1, com.example:b:2, com.example:c:3')]);
     expect(await said({ version: OTHER, requestedBy: names })).toEqual([refusal('emulator', 'asked for by com.example:a:1, com.example:b:2, com.example:c:3 and 2 more')]);
     expect(await said({ version: OTHER, requestedBy: [] })).toEqual([refusal('emulator', unasked(':app', 'debugAndroidTestRuntimeClasspath', DEVICE_RUN))]);
-    // a project's name may hold a character that turns the line around: it is written out
-    expect(await said({ version: OTHER, requestedBy: ['project :a\u202E'] })).toEqual([refusal('emulator', 'asked for by project :a\\u{202E}')]);
+    // a project's name and a version may hold a character that turns the line around: it is written out
+    expect(await said({ version: `${OTHER}\u202E`, requestedBy: ['project :a\u202E'] })).toEqual([
+      refusal('emulator', 'asked for by project :a\\u{202E}').replaceAll(OTHER, `${OTHER}\\u{202E}`),
+    ]);
     expect(await said({ version: null, requestedBy: [] })).toEqual([
       "the emulator run does not say which version of Google's Accessibility Test Framework (ATF) it used: Gradle found no com.google.android.apps.common.testing.accessibility.framework:accessibility-test-framework on its classpath. " +
       "izzy-ds reads ATF's results by a table made from version 4.1.1, so it judges nothing of this run. If this project's build excludes or replaces that library, take that out",
@@ -2390,8 +2393,11 @@ describe('a rendered finding a spec excepts (#173)', () => {
   });
 
   it("an older ATF is refused as a newer one is, and the table's own changes nothing", async () => {
-    const [plain, same, older] = await Promise.all([undefined, { atf: ATF }, { atf: { ...ATF, version: '4.1.0' } }].map((emuRecord) => check(scene(undefined, emuRecord === undefined ? {} : { emuRecord }))));
+    // a requester's version is spelled as Gradle takes it, and is no reason to refuse the run
+    const spelled = { ...ATF, requestedBy: ['com.example:lib:1.2.0~rc1'] };
+    const [plain, same, older, odd] = await Promise.all([undefined, { atf: ATF }, { atf: { ...ATF, version: '4.1.0' } }, { atf: spelled }].map((emuRecord) => check(scene(undefined, emuRecord === undefined ? {} : { emuRecord }))));
     expect([...same!.before]).toEqual([...plain!.before]);
+    expect([...odd!.before]).toEqual([...plain!.before]);
     expect(plain!.before.get(UNIT)!.outcome).toBe('fail');
     expect([...older!.before.values()].map((u) => [u.unit, u.outcome])).toEqual([[EMULATOR_UNIT, 'error']]);
   });

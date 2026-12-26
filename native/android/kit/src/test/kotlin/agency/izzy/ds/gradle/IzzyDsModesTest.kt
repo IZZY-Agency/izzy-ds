@@ -369,7 +369,7 @@ class IzzyDsModesTest : KitFixtureTest() {
         // the kit adds its ATF in a run only, so without the run property the command finds nothing
         val plain = insight("debugUnitTestRuntimeClasspath")
         assertFalse(plain, "$ATF:" in plain)
-        val onDevice = insight("debugAndroidTestRuntimeClasspath", "$EMULATOR_RUN=why")
+        val onDevice = insight("debugAndroidTestRuntimeClasspath", "$EMULATOR_RUN=why", "-Pizzyds.run=why")
         assertTrue(onDevice, "$ATF:4.1.1" in onDevice)
         assertEquals(atf(null), record(unit, "none", jvm))
 
@@ -418,12 +418,16 @@ class IzzyDsModesTest : KitFixtureTest() {
         val paid = ":izzyDsRunRecordPaidDebugAndroidTest"
         build(app, paid, "-Pizzyds.run=f1", "$EMULATOR_RUN=f1", "-Pizzyds.out=${out.path}", "-Pizzyds.record=$paid")
         assertTrue(record(), record().endsWith(",$other}"))
-        // another variant's tests in the same invocation, after the named one's: the record stays the named variant's
-        build(
+        // another variant's tests in the same invocation, after the named one's: the record stays the named variant's. A run
+        // of its own, so that no earlier task's record is read for it
+        val named = ":izzyDsRunRecordPaidDebugUnitTest"
+        val both = build(
             app, ":testPaidDebugUnitTest", "--tests", SEEN_TEST, ":testFreeDebugUnitTest", "--tests", SEEN_TEST,
-            "-Pizzyds.run=f1", "-Pizzyds.out=${out.path}", "-Pizzyds.record=:izzyDsRunRecordPaidDebugUnitTest",
+            "-Pizzyds.run=f2", "-Pizzyds.out=${out.path}", "-Pizzyds.record=$named",
         )
-        assertTrue(record(), record().endsWith(",$other}"))
+        assertEquals(listOf(named), both.tasks.map { it.path }.filter { "RunRecord" in it })
+        val kept = File(out, "f2/module.json").readText().trim()
+        assertTrue(kept, kept.endsWith(",$other}"))
     }
 
     // Every record task writes the one <out>/<run>/module.json, and a project's convention can run the other engine's tests

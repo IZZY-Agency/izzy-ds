@@ -602,17 +602,20 @@ describe('the run record names existing folders of the repository, resolved as r
       return readModuleRecord(root, 'run', 'r1', ':app');
     };
     const example = 'androidx.compose.ui:ui-test-junit4-accessibility-android:1.12.1';
-    for (const requester of [example, 'project :app', 'project :', 'project :included:lib', 'project :my lib', 'com.google.guava:guava:31.0.1-android']) {
+    // Gradle and Maven take other punctuation in a version than these two know of: a legitimate build is never refused for it
+    for (const requester of [example, 'project :app', 'project :', 'project :included:lib', 'project :my lib', 'com.google.guava:guava:31.0.1-android', 'com.example:lib:1.2.0~rc1', 'com.example:lib:1.0(2)!final']) {
       expect(await read('4.1.2-test-input', requester), requester).toMatchObject({ ok: true, atf: { version: '4.1.2-test-input', requestedBy: [requester] } });
     }
+    expect(await read('4.1.2~rc1', example)).toMatchObject({ ok: true, atf: { version: '4.1.2~rc1' } });
     const malformed = { ok: false, missing: false, detail: expect.stringMatching(/not an izzy-ds run record of version 1/) };
-    for (const version of ['', '/tmp/atf.aar', 'C:\\libs\\atf.aar', '..\\atf.aar', 'libs/atf.aar', '4.1.1 beta', '4.1.1\n', ' 4.1.1']) {
+    for (const version of ['', '/tmp/atf.aar', 'C:\\libs\\atf.aar', '..\\atf.aar', 'libs/atf.aar', '4.1.1 beta', '4.1.1\n', ' 4.1.1', 'a:4.1.1', '4.1.1\u0007', '4.1.1\u00a0', '4.1.1\u2028', '4.1.1\u2029']) {
       expect(await read(version, example), JSON.stringify(version)).toMatchObject(malformed);
     }
     for (const requester of [
       '', '/tmp/lib.jar', 'C:\\libs\\lib.jar', 'libs/lib.jar', 'file:/tmp/lib.jar', 'com.example:lib', 'com.example:lib:/tmp/lib.jar',
       'com.example:my lib:1.0', 'com.example:lib:1.0 ', 'project /tmp/app', 'project C:\\app', 'project app', 'project :a/b', 'project :a\\b',
-      'project ::a', 'project :a:', 'project :a\nb', 'project :app /tmp', example + '\n',
+      'project ::a', 'project :a:', 'project :a\nb', 'project :app /tmp', example + '\n', 'project :a\u2028b', 'project :a\u2029b',
+      'com.example:lib:1.0\u2028', 'com.example:lib:1.0\u2029',
     ]) {
       expect(await read('4.1.1', requester), JSON.stringify(requester)).toMatchObject(malformed);
     }

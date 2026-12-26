@@ -43,12 +43,13 @@ export function atfRefusal(engine: 'JVM' | 'emulator', atf: RunAtf, ran: { modul
     return `the ${engine} run does not say which version of ${framework} it used: Gradle found no ${ATF_MODULE} on its classpath. ${judged} ` +
       `If this project's build excludes or replaces that library, take that out`;
   }
-  const { version } = atf; // the record's reader takes a version's characters only (render-results.ts)
+  const version = escapeControls(atf.version);
   const more = atf.requestedBy.length - NAMED;
   // The kit adds its ATF to the tests' classpath in a run only (IzzyDsAndroidPlugin), so the command names a run
+  // and passes what the adapter's own invocation of that engine passes of it: a build's rule may hang on either property
   const [component, run] = engine === 'JVM'
     ? ['UnitTest', '-Pizzyds.run=why']
-    : ['AndroidTest', '-Pandroid.testInstrumentationRunnerArguments.izzyds.run=why'];
+    : ['AndroidTest', '-Pandroid.testInstrumentationRunnerArguments.izzyds.run=why -Pizzyds.run=why'];
   const insight = `./gradlew ${ran.module}:dependencyInsight --configuration ${ran.variant}${component}RuntimeClasspath --dependency accessibility-test-framework ${run}`;
   const asked = atf.requestedBy.length === 0
     ? `which no dependency asks for by that number, so a version range or a rule of the build sets it: \`${insight}\`, run in the Gradle project's folder, shows which`
