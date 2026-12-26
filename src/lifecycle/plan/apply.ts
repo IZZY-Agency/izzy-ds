@@ -83,7 +83,7 @@ import { digestInPlace, expectsEntry, holdsEntry, isPlaced, moved, placeIn, reco
 import { draftedMoved, readPlan, readPlanForNote } from './plan-file.js';
 import { PlatformPatchError, mergePlatformPatch } from './platform-patch.js';
 import { assertInstallTarget, type ApprovedLockfile } from '../detect.js';
-import { PM_COMMANDS, assertNoCommittedNodeModules, assertRunAllowed, createRunner, runPathArgs, splitOf, type CommandRunner } from './run.js';
+import { PM_COMMANDS, assertNoCommittedNodeModules, assertRunAllowed, createRunner, runPathArgs, splitOf, type CommandOutcome, type CommandRunner } from './run.js';
 import { formOf, runLeftLine, unknownRunLine, type RunReached } from './run-leaves.js';
 import { PLAN_DIFF_PATH, PLAN_PATH, PlanError, type ApplyStep, type Plan } from './types.js';
 import { codeOf, isMissing, pathExists } from '../errno.js';
@@ -3377,6 +3377,7 @@ function approvedLockfile(plan: Plan, record: PendingRecord): ApprovedLockfile {
   return { path: lockfile, digests: [...new Set(digests)] };
 }
 
+class NotStarted extends Error {} // a command no child was started for (issue #139)
 async function prepareRun(ctx: Context, step: RunStep, record: PendingRecord): Promise<{ recheck: () => Promise<void>; start: () => Promise<void> }> {
   assertRunAllowed(step.command, ctx.compat, ctx.plan.packageManager, ctx.plan.packageDir, ctx.plan.command);
   await assertPlanAllowed(ctx.root, ctx.plan.command, [step], ctx.journal, ctx.links);
@@ -3416,10 +3417,13 @@ async function prepareRun(ctx: Context, step: RunStep, record: PendingRecord): P
     },
     start: async () => {
       // the first statement: the child is forked before anything is awaited (SplitRunner.spawn)
-      const { code, stderr } = await (split === null ? ctx.runner(argv, { cwd, repo }) : split.spawn(resolved!));
+      const outcome: CommandOutcome = await (split === null ? ctx.runner(argv, { cwd, repo }) : split.spawn(resolved!));
+      const { code, stderr } = outcome;
       if (code !== 0) {
         const tail = stderr.trim().slice(-2000);
-        throw new Error(`${step.command.join(' ')} exited with code ${code}${tail === '' ? '' : `: ${tail}`}`);
+        const failure = `${step.command.join(' ')} exited with code ${code}${tail === '' ? '' : `: ${tail}`}`;
+        // a lookup that found no program is an outcome already, and its spawn forks nothing
+        throw (resolved !== null && !('file' in resolved)) || outcome.started === false ? new NotStarted(failure) : new Error(failure);
       }
     },
   };
@@ -4592,6 +4596,7 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
   const previouslyDone = done.size;
   const before = resuming ? await reachedBeforeStop(root, record, disk, env) : new Map<number, RunReached>(); // issue #139: the stopped run's commands
   const ran: string[][] = [];
+  const unstarted = new Set<number>(); // issue #139: of `launched`, those no child was started for
   const launched = new Set<number>(); // Z13: the run steps this process launched (every check before the start passed)
   let index: number | null = null;
   const final = new Map<string, Bytes | null>();
@@ -4635,6 +4640,7 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
         try {
           await launch.start(); // re-run on resume: only idempotent installs are allowed
         } catch (e) {
+          if (e instanceof NotStarted) unstarted.add(i);
           const failed = record;
           record = await known(failed)
             .then((changes) => recordRunResults(root, failed, env, changes, i))
@@ -4730,7 +4736,7 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
     const commands = new Map(
       plan.steps.flatMap((st, i): [number, RunReached][] => {
         if (st.kind !== 'run' || (plan.command === 'remove' && formOf(st.command) === 'install')) return []; // a remove's install: `reinstall` below
-        const how = done.has(i) ? 'ran' : launched.has(i) ? 'began' : before.get(i);
+        const how = done.has(i) ? 'ran' : launched.has(i) && !unstarted.has(i) ? 'began' : before.get(i);
         return how === undefined ? [] : [[i, how]];
       }),
     );

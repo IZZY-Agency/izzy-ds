@@ -33,6 +33,7 @@ export type CommandRunner = (argv: string[], opts: { cwd: string; repo?: string 
 export interface CommandOutcome {
   code: number;
   stderr: string;
+  started?: boolean; // false: the spawn itself failed, so no child ran (issue #139)
 }
 /**
  * A command resolved for its spawn (Codex re-check 3, S3-3): the real path of the program, its arguments, folder and
@@ -428,7 +429,7 @@ function spawnOnce(file: string, args: string[], cwd: string, env: NodeJS.Proces
     child.stderr?.on('data', (chunk: string) => {
       stderr = (stderr + chunk).slice(-STDERR_KEPT);
     });
-    child.on('error', (e) => resolve({ code: 127, stderr: `${stderr}could not run ${file}: ${e.message}` }));
+    child.on('error', (e) => resolve({ code: 127, stderr: `${stderr}could not run ${file}: ${e.message}`, ...(child.pid === undefined ? { started: false } : {}) }));
     child.on('close', (code, signal) => resolve({ code: code ?? (signal ? 128 : 1), stderr }));
   });
 }

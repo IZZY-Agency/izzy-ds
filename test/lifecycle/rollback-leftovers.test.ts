@@ -10,6 +10,7 @@ import { applyCommand } from '../../src/cli/commands/apply.js';
 import { ApplyError, adoptPending, applyPlan, applyStepAt, beginTransaction, rollbackPending } from '../../src/lifecycle/plan/apply.js';
 import { PLAN_NOTE_MAX } from '../../src/lifecycle/plan/plan-file.js';
 import type { ApplyStep, Plan } from '../../src/lifecycle/plan/types.js';
+import { createRunner, type CommandRunner, type ResolvedCommand, type SplitRunner } from '../../src/lifecycle/plan/run.js';
 import { pendingRecordPath } from '../../src/lifecycle/user-dir.js';
 import { fakeIO, writeRepoFile } from '../support/repo.js';
 import { applyOpts, draft, dropFixture, fakeRunner, makeFixture, planned, releaseStops, selfReadsAsDead, stopAt, type Fixture } from './helpers/apply-fixture.js';
@@ -148,6 +149,28 @@ describe("what the commands left, after the apply's own rollback (issue #139)", 
     expect(left).toEqual([
       `step 2 ran ${CMD}, and the rollback doesn't undo what it wrote; impeccable's hooks are registered in .claude/settings.local.json, and your agent tools go on running them${NO_UNINSTALL}take only impeccable's hooks out of .claude/settings.local.json`,
     ]);
+  });
+
+  // a runner in the two parts the real one has; `resolved` is what npx's lookup gives, and its spawn is the real one
+  const realSpawn = (resolved: ResolvedCommand) =>
+    Object.assign(fakeRunner().runner, { resolve: () => Promise.resolve(resolved), spawn: (createRunner() as CommandRunner & SplitRunner).spawn });
+  const NOT_FOUND = { code: 127, stderr: 'npx was not found on PATH (outside the repo)' };
+  it.each<[string, (cwd: string) => ResolvedCommand, string[]]>([
+    ['not on PATH: it never began', () => NOT_FOUND, []],
+    ['its file gone before the start: it never began', (cwd) => ({ file: path.join(cwd, 'no-such-program'), args: [], cwd, env: {} }), []],
+    ['started, exit 3: it began', (cwd) => ({ file: process.execPath, args: ['-e', 'process.exit(3)'], cwd, env: {} }), [`step 2 began ${CMD}`]],
+  ])('an impeccable that was there before, and npx %s', async (_name, resolved, lines) => {
+    WRITES.npx!();
+    const { message, left } = await failed(await web([edit, IMPECCABLE]), { calls: [], runner: realSpawn(resolved(f.root)) });
+    expect(message).toContain('step 2 failed: npx impeccable@4.7.0');
+    expect(left.map((s) => s.slice(0, s.indexOf(', and the rollback')))).toEqual(lines);
+  });
+
+  it('a resumed apply whose command can not be started: the stopped run may still have run it', async () => {
+    const plan = await web();
+    await killed(plan, 1);
+    const { left } = await failed(plan, { calls: [], runner: realSpawn(NOT_FOUND) });
+    expect(left).toEqual([expect.stringMatching(/^step 2 may have run npx /)]);
   });
 
   it('a hook file that holds nothing of impeccable is never named', async () => {
