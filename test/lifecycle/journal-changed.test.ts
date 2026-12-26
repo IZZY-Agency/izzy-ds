@@ -2,7 +2,7 @@
 // never overwritten: the apply ends and says so, and `apply --rollback` finishes from this user's record, keeps the journal
 // and names it. What the transaction counts as its own is the journal it read, and each one it wrote.
 // Repos, kit texts and journal entries are test inputs.
-import { existsSync, promises, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, promises, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -604,6 +604,59 @@ describe('whose transaction, and what was done of it, with a changed journal', {
     expect(message(await caught(rollback()))).toContain(`${KIT}: changed since the apply stopped; izzy-ds kept your version. The version from before the apply is ${backupPath(plan.digest, KIT)}`);
     expect([text(KIT), text(JOURNAL_PATH), text(backupPath(plan.digest, KIT))]).toEqual(['theirs\n', null, 'old\n']);
     expect(recordLeft()).toBeUndefined();
+  });
+
+  // review 2, finding 2
+  it.each([
+    ['fails', false],
+    ['succeeds', false],
+    ['succeeds', true],
+  ])('a file that a checkout during the command brought, at a path the apply wrote (the command %s; the journal put back after it: %s): not the command\'s, so never written over', async (how, back) => {
+    const plan = await make(create, install);
+    let journal = '';
+    let begun = '';
+    const { runner } = fakeRunner(() => {
+      begun = text(JOURNAL_PATH)!;
+      journal = checkOut();
+      writeFileSync(at(KIT), 'theirs\n');
+      return how === 'fails' ? 1 : 0;
+    });
+    const run = () => applyPlan(f.root, applyOpts(f, plan, { runner }));
+    // put back once the command's step is recorded done
+    const err = back ? await acting(run, (op, a) => begun !== '' && op === 'rename' && a.at(-1)!.endsWith('manifest.json') && !a.at(-1)!.includes('staging'), () => writeFileSync(at(JOURNAL_PATH), (journal = begun))) : await caught(run());
+    expect(text(KIT)).toBe('theirs\n');
+    expect(err).toBeInstanceOf(ApplyError);
+    expect(message(err)).toContain(`${KIT}: it doesn't hold what this apply wrote`);
+    expect(text(JOURNAL_PATH)).toBe(journal);
+    expect(message(await caught(rollback()))).toContain(`${KIT}: changed since the apply stopped; izzy-ds kept your version. The version from before the apply is ${backupPath(plan.digest, KIT)}`);
+    expect([text(KIT), text(JOURNAL_PATH), text(backupPath(plan.digest, KIT))]).toEqual(['theirs\n', back ? null : journal, 'old\n']);
+    expect(recordLeft()).toBeUndefined();
+  });
+  it('stopped right after such a command: the same', async () => {
+    const plan = await make(create, install);
+    let theirs = '';
+    const { runner } = fakeRunner(() => {
+      theirs = checkOut();
+      writeFileSync(at(KIT), 'theirs\n');
+      return 0;
+    });
+    const saved: Op = (op, a) => theirs !== '' && op === 'rename' && a.at(-1)!.endsWith('manifest.json') && !a.at(-1)!.includes('staging');
+    expect((await stopAt(scope(), { n: 1, after: false }, () => applyPlan(f.root, applyOpts(f, plan, { runner })), saved)).stopped).toBe(true);
+    expect(message(await caught(rollback()))).toContain(`${KIT}: changed since the apply stopped; izzy-ds kept your version. The version from before the apply is ${backupPath(plan.digest, KIT)}`);
+    expect([text(KIT), text(JOURNAL_PATH)]).toEqual(['theirs\n', theirs]);
+  });
+  it('no checkout: what a failed command changed is put back with the rest, and the whole tree is as before the apply', async () => {
+    const plan = await make(create, install);
+    const tree = () => Object.fromEntries((readdirSync(f.root, { recursive: true, encoding: 'utf8' }) as string[]).filter((n) => statSync(path.join(f.root, n)).isFile()).sort().map((n) => [n, readFileSync(path.join(f.root, n), 'utf8')]));
+    const before = tree();
+    const { runner } = fakeRunner(() => {
+      writeFileSync(at(KIT), 'by the command\n');
+      writeFileSync(at('package-lock.json'), '{}\n');
+      return 1;
+    });
+    expect(message(await caught(applyPlan(f.root, applyOpts(f, plan, { runner }))))).toBe(`step 2 failed: npm install exited with code 1; the plan was rolled back (restored ${KIT}, package-lock.json)`);
+    expect(tree()).toEqual(before);
+    nothingLeft();
   });
 
   // finding 9

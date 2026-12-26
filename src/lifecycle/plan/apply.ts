@@ -4345,6 +4345,7 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
   // (then any path may hold its change, and the in-process rollback reverts as before)
   const wrote = new Set<string>();
   let unrecordedRun = false;
+  let moved = false as boolean; // issue #234: a command ended with another journal in place than the apply's own (met once, so for good)
   try {
     // 5. each step not yet done, recorded done after it
     for (const [i, step] of plan.steps.entries()) {
@@ -4368,6 +4369,10 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
         // the guard off (any path may hold the command's change), as an unrecorded run did
         const known = async (current: PendingRecord) => {
           const changes = await runChanges(root, before, current, i);
+          // issue #234: with the journal replaced meanwhile (read after the files), what changed may be a checkout's as well as
+          // the command's: none of it is recorded as the apply's own, so a rollback keeps and lists it
+          moved ||= await journalStill(root, disk)().then(() => false, () => true);
+          if (moved) return { ...changes, now: [] };
           for (const [p] of changes.now) wrote.add(p);
           if (changes.complete) unrecordedRun = false;
           return changes;
@@ -4454,6 +4459,7 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
     record = await markCompleted(root, record, env, entry, removing); // Codex A2-5: the per-user evidence first, then the journal
     await assertReadsHold(root, plan); // S4-5: and again at the commit boundary, right before the journal names it applied
     await assertTargetsHold(root, plan); // issue #207: a refusal here takes the saved manifest back
+    if (moved) throw new JournalChanged(); // issue #234: even when the apply's own is back in place
     disk = await writeJournal(root, next, record.id, disk, manifestStill(root, saved, MANIFEST_CHANGED)); // issue #223
     journal = next;
   } catch (err) {
@@ -4466,7 +4472,7 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
     if (current !== null && current.id === record.id) record = await stepsResults(root, current).catch(() => current);
     let outcome: Restored;
     try {
-      outcome = await rollBack(root, record, disk, env, false, unrecordedRun ? undefined : wrote, err instanceof JournalChanged); // in-process: it saw every write; the staged manifest too (review M-1)
+      outcome = await rollBack(root, record, disk, env, false, unrecordedRun ? undefined : wrote, moved || err instanceof JournalChanged); // in-process: it saw every write; the staged manifest too (review M-1)
     } catch (again) {
       if (again instanceof ApplyError && again.message.startsWith('rolling back finished')) {
         throw new ApplyError(`${failed} failed: ${why}; ${again.message}`, { stepIndex: index, restored: again.restored, ran });
