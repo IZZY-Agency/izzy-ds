@@ -143,9 +143,10 @@ function segmentsBelow(dir: string, g: readonly string[]): number[] | null {
 
 /**
  * True when a file somewhere below the folder `dir` ('' for the root) could match `glob`. A glob whose segments can't be
- * told apart could match anywhere.
+ * told apart could match anywhere; one that ends in `/` names folders only, so no file.
  */
 export function reachesBelow(dir: string, glob: string): boolean {
+  if (glob.endsWith('/')) return false;
   const at = segmentsBelow(dir, glob.split('/'));
   return at === null || at.length > 0;
 }
