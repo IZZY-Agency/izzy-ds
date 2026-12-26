@@ -1,0 +1,4 @@
+/* test input: Navigation that doesn't wrap and is cut off, its links made invisible at a narrow width */
+.navigation, .navigation nav, .navigation ul { flex-wrap: nowrap !important; }
+.frame { overflow: hidden; }
+@media (width < 640px) { .navigation nav { visibility: hidden; } }

@@ -1,0 +1,3 @@
+/* test input: Navigation that doesn't wrap and is aligned to its end, so it runs off the start edge */
+.navigation, .navigation nav, .navigation ul { flex-wrap: nowrap !important; }
+.navigation { justify-content: flex-end !important; }

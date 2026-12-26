@@ -1,0 +1,2 @@
+/* test input: the example's Card, wider than a narrow screen */
+.card { inline-size: 480px; }

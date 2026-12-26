@@ -1,0 +1,3 @@
+/* test input: Navigation that doesn't wrap, on a page that clips the overflow */
+.navigation, .navigation nav, .navigation ul { flex-wrap: nowrap !important; }
+html, body { overflow-x: clip; }

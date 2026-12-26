@@ -69,6 +69,21 @@ describe('planUnits', () => {
   });
 });
 
+describe('planUnits with the default looks', () => {
+  it('adds one reflow unit per entry and route and look, beside the matrix, and none without looks (issue #125)', async () => {
+    const ctx = await ctxOf('pr');
+    const themes = { ...HC_PROJECTION, appearances: ['dark', 'light'], projection: { brand: 'fx', appearance: 'dark' } };
+    const configs = renderMatrix(themes, ctx.config, 'en-XA', 'pr');
+    const plan = (looks: RenderConfig[]) => planUnits(ctx, themes, configs, [{ component: 'Button', state: 'default' }], ['/{locale}/list/'], BASE, looks).units;
+    const extra = plan([DARK_EN]).filter((u) => !plan([]).some((v) => v.id === u.id));
+    expect(extra.map((u) => [u.id, u.checks, u.screenshot, u.config])).toEqual([
+      [renderedUnitId('web', 'Button', 'default', DARK_EN, 'reflow'), ['reflow'], '', DARK_EN],
+      ['web:rendered:route:/{locale}/list/@fx,dark,ltr,default,en#reflow', ['reflow'], '', DARK_EN],
+    ]);
+    expect(extra.map((u) => u.url)).toEqual(plan([]).filter((u) => u.config.appearance === 'dark' && u.config.locale === 'en' && u.config.textSize === 'default').map((u) => u.url));
+  });
+});
+
 describe('unitResults', () => {
   it("adds the motion pass's notes to the detail and leaves the outcome as the findings make it", () => {
     const u = unitWith(['visual', 'motion']);

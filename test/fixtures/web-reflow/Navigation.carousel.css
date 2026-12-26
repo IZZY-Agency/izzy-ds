@@ -1,0 +1,3 @@
+/* test input: Navigation whose links are slides, one visible at a time, at every width */
+.links { flex-wrap: nowrap !important; overflow: hidden; inline-size: 150px; }
+.links li { flex: 0 0 100%; }

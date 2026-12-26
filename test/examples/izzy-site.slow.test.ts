@@ -2,21 +2,17 @@
 // had no build or server before this file; this one builds the app once, with the example's own Astro, into a
 // temporary folder beside the checkout, and asserts on the written files.
 // Slow-tier file: it needs the example installed (`npm ci --prefix examples/izzy/web`), as izzy-app.slow.test.ts does.
-import { execFile } from 'node:child_process';
-import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { promisify } from 'node:util';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { packageRoot } from '../../src/core/package-root.js';
-import { tempDir } from '../helpers/temp.js';
 import { EXAMPLE, webCopy } from '../support/example-copy.js';
+import { besideCheckout, buildExample, EXAMPLE_APP } from '../support/example-site.js';
 import { cssProblems, pageProblems, provenWeb } from '../support/page-copy.js';
 import { readFixture } from '../support/site-copy.js';
 
-const run = promisify(execFile);
 vi.setConfig({ testTimeout: 30_000, hookTimeout: 240_000 });
 
-const app = path.join(packageRoot(), 'examples/izzy/web');
+const app = EXAMPLE_APP;
 let out: string;
 let based: string; // the same app with a base path, no trailing slash and the pseudo-locale (review E05)
 const page = (p: string, dir = out) => readFileSync(path.join(dir, p), 'utf8');
@@ -25,25 +21,14 @@ const catalog = (locale: string) => JSON.parse(readFileSync(path.join(app, `src/
 const site = JSON.parse(readFileSync(path.join(app, 'src/content/site.json'), 'utf8')) as { copyrightYear: string };
 
 beforeAll(async () => {
-  // beside the checkout, not in the OS temp folder: Astro moves its prerendered assets into the output folder with a
-  // rename, which fails across devices (EXDEV), and a CI container's /tmp is another device than its workspace
-  const beside = path.join(packageRoot(), 'node_modules', '.cache', 'izzy-ds-tests');
-  mkdirSync(beside, { recursive: true });
-  out = tempDir('izzy-ds-example-site-', beside);
-  based = tempDir('izzy-ds-example-site-based-', beside);
-  // the build runs as a developer's would: without the pseudo flag and without the variables vitest sets for its own
-  // Vite (BASE_URL among them, which would override the config's base in the child build)
-  const vitestVars = new Set(['IZZY_DS_PSEUDO', 'BASE_URL', 'MODE', 'DEV', 'PROD', 'SSR', 'NODE_ENV', 'TEST']);
-  const rest = Object.fromEntries(Object.entries(process.env).filter(([k]) => !vitestVars.has(k) && !k.startsWith('VITEST')));
-  const env = { ...rest, ASTRO_TELEMETRY_DISABLED: '1' };
-  const astro = (args: string[], pseudo: boolean) =>
-    run(process.execPath, ['node_modules/astro/bin/astro.mjs', 'build', ...args], { cwd: app, env: pseudo ? { ...env, IZZY_DS_PSEUDO: '1' } : env, timeout: 110_000 });
+  out = besideCheckout('izzy-ds-example-site-');
+  based = besideCheckout('izzy-ds-example-site-based-');
   // test input: the example's own config with a deployment base and the strict slash policy; --config is relative to
   // the project root (Astro CLI reference)
   const config = path.join(based, 'astro.config.mjs');
   writeFileSync(config, `import config from ${JSON.stringify(path.join(app, 'astro.config.mjs'))};\nexport default { ...config, base: '/demo', trailingSlash: 'never' };\n`);
-  await astro(['--outDir', out], false);
-  await astro(['--config', path.relative(app, config), '--outDir', path.join(based, 'dist')], true);
+  await buildExample(['--outDir', out]);
+  await buildExample(['--config', path.relative(app, config), '--outDir', path.join(based, 'dist')], true);
   based = path.join(based, 'dist');
 });
 afterAll(() => {

@@ -43,6 +43,26 @@ export function renderMatrix(themes: ThemesManifest, config: Config, pseudoLocal
 }
 
 /**
+ * The default look of each brand the tier renders: its default appearance, left to right, default text size, the source
+ * locale. The one list of the renderings that check something else than the matrix does, each a page visit and a unit of
+ * its own (`#reflow`, issue #125), for every component state and route.
+ */
+export function defaultLooks(themes: ThemesManifest, config: Config, tier: Tier): RenderConfig[] {
+  if (tier === 'edit') return [];
+  return (tier === 'nightly' ? themes.brands : [themes.default.brand]).map((brand) => (
+    { brand, appearance: themes.default.appearance, direction: 'ltr', textSize: 'default', locale: config.sourceLocale }));
+}
+
+/**
+ * The reflow check's viewports. `narrow` is what WCAG 1.4.10 names: 320 CSS px wide, a 1280 px wide window at 400% zoom,
+ * and 256 high, 1024 px at 400%. `wide` is the matrix's own, which it compares with.
+ */
+export const REFLOW_VIEWPORTS = {
+  narrow: { width: 320, height: 256, deviceScaleFactor: 1 },
+  wide: { width: 1280, height: 800, deviceScaleFactor: 1 },
+} as const;
+
+/**
  * The viewport of one rendering. `largest` is a 200% page zoom (WCAG 1.4.4): it halves the CSS viewport and doubles
  * the device scale factor.
  */

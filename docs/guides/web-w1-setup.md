@@ -787,7 +787,7 @@ What each stage checks:
 | `freshness` | the committed generated files match what `izzy-ds build` would write now |
 | `spec` | the token source, the token tests, contrast in every brand and appearance, and the specs |
 | `source` | each source file with stylelint and the izzy-ds rules, the template and JSX scanner, ESLint's accessibility pack, and impeccable |
-| `rendered` | each gallery state and route in Playwright's Chromium: axe, the pseudo-locale pass, looping animations, screenshots (compared on linux only) and impeccable at the DESIGN.md look |
+| `rendered` | each gallery state and route in Playwright's Chromium: axe, the pseudo-locale pass, looping animations, reflow at 320 px, screenshots (compared on linux only) and impeccable at the DESIGN.md look |
 
 Add `--json` for the full report, with every unit and finding.
 
@@ -961,6 +961,13 @@ EXCEPT   web/axe/color-contrast  web Card/default  matched 1 finding  [rendered-
 
 The summary line then reads `1 suppressed (1 by exception)`. Every run with the spec or rendered stage prints one `EXCEPT` line per exception; a run with neither (the edit hook, `--stage source`) prints none, since it renders nothing an exception could cover. A `pr` run that renders nothing the exception covers prints it `not-judged`. Only a nightly run can show that an exception matches nothing any more: it then reports a `web/rendered-exception-unmatched` finding, which fails its unit. Like any new finding, that exits 1 at `baseline` and `strict` and is only reported (exit 0) at `observe`; see the enforcement levels, design §7.1. An expired, refused or unverified exception (missing evidence) doesn't apply, and its finding counts the same way. Every field, status and limit is in the design, §7.5 "Rendered exceptions".
 
+`web/reflow` (WCAG 1.4.10) can be excepted in the same way. It opens each state and route once more at 320 CSS px wide, in the default look, and fails in two cases:
+
+- **The page scrolls sideways.** The finding names the outermost element past the page's edge. Let it wrap or shrink. WCAG exempts only the part of a page that needs two dimensions (a table, a map, code): put that part in a region that scrolls by itself (`overflow-x: auto`), and it passes with no exception.
+- **A text or a control is cut off** at 320 px and whole at 1280, because a box or the page hides its overflow, or because it runs off an edge no scrolling reaches. Hiding the overflow of a page that is too wide doesn't make it pass. What is cut off at both widths (a skip link, a closed drawer, the next slide of a carousel) is taken as hidden on purpose, and so is what is `inert`, `aria-hidden`, or in a box of 1 px.
+
+An exception is for content the page shows another way, such as links that move into a drawer with a button at a narrow width, or a title cut by an ellipsis whose full text is one click away. It needs what every exception needs: the states, the configurations, the element as the finding prints it, a reason that says where the content is, and evidence. A route has no spec, so its finding goes to the baseline: `check --accept <id> --reason '<who decided>: <why>'`. Not judged: content in a shadow root (the unit's detail says so when there is any), and whether content that is not rendered at 320 px at all can be reached some other way.
+
 ### Exit codes
 
 | Exit | Meaning |
@@ -1131,7 +1138,7 @@ ERROR    web:source:eslint:shared/Badge.tsx  outside packageDir app: ESLint runs
 
 ## Known limits
 
-- **The rendered checks need a gallery and a browser.** Accessibility in the browser, the pseudo-locale pass for hard-coded strings, looping animations and screenshots run only when `platforms.web.options.rendered` is set, a spec lists web, the gallery shows its states and Playwright's Chromium is installed; otherwise `izzy-ds check --stage rendered` reports a `NOT-RUN` unit that says which. Screenshots compare on linux only (the pinned Playwright image); record them there with `izzy-ds web update-screenshots`.
+- **The rendered checks need a gallery and a browser.** Accessibility in the browser, the pseudo-locale pass for hard-coded strings, looping animations, reflow and screenshots run only when `platforms.web.options.rendered` is set, a spec lists web, the gallery shows its states and Playwright's Chromium is installed; otherwise `izzy-ds check --stage rendered` reports a `NOT-RUN` unit that says which. Screenshots compare on linux only (the pinned Playwright image); record them there with `izzy-ds web update-screenshots`.
 - **`doctor` reports and fixes nothing.** `izzy-ds doctor` lists what is stale, missing or out of date and how ready each platform is for the next level; each problem names the command that fixes it. Without `--rendered` izzy-ds starts no project build and writes nothing of its own into the project; code the project supplies to its own compiler (a Tailwind plugin) can still have effects. A source check that needs a build (only Android and iOS have such checks) is listed as not verified. With `--rendered` it runs the rendered stage as `check` does, so the project's rendered build writes its own output and the stage its run folders in the ignored `.izzy-ds/cache/`, while `doctor` itself writes no config, baseline or last report. A missing config is reported with the `init` command that sets the project up.
 - **CSS-in-JS isn't checked** (spec §7.1a): styled-components, Emotion, Stitches, Linaria, goober, styled-jsx, vanilla-extract and Panda CSS. The example app uses none, and this guide doesn't cover one. If you add one, its styles are not checked, and W1 doesn't warn you.
 - **Unsupported files are errors**, not skips: `.mdx` markup, and `.sass`, `.styl` and `.sss` stylesheets. Keep them out of `source`.
@@ -1163,6 +1170,6 @@ npm ci
 
 W2 builds the rest of Plan 4 and the setup command from Plan 3. Three parts are built:
 
-- the rendered stage: axe accessibility checks on each component state, through Playwright on a states page or through Storybook's accessibility addon; the pseudo-locale pass that finds hard-coded strings in the rendered output; and screenshots, with `izzy-ds web update-screenshots`;
+- the rendered stage: axe accessibility checks on each component state, through Playwright on a states page or through Storybook's accessibility addon; the pseudo-locale pass that finds hard-coded strings in the rendered output; reflow at 320 px (`web/reflow`); and screenshots, with `izzy-ds web update-screenshots`;
 - `izzy-ds init`, which plans and writes the files this guide makes by hand: the config, the tool installs, the editor configs, a states page or Storybook decorator, and the CI workflow. Its install steps also set `platforms.web.options.rendered`, so the rendered stage has its gallery and tools. [Get started on a web project with izzy-ds init](web-getting-started.md) follows it.
 - the web adoption scan: `izzy-ds adopt` with no flags writes only `.izzy-ds/adoption-report.md`, and `izzy-ds adopt --propose` proposes tokens from the values it finds.
