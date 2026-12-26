@@ -2229,23 +2229,24 @@ async function removeDebris(root: string, record: PendingRecord, folders: boolea
 // removed for gone with a file (absentBelow). Killed after this save, a gone folder says nothing, and one still there is
 // proven by its birth time, taken here as it is now (samePlaced lets it move back), and removed. Returns whether it saved any.
 // Only folders that are about to go: empty, or holding others of them alone. With no birth time one that holds the team's file
-// would read as never placed. And none with one of `unsettled` below it, by its place, whichever way it is spelled: that file may
-// have gone with a folder somebody moved, and its line needs the folder above it to stay recorded as placed.
+// would read as never placed; so would one that can't be read, which is marked only where its birth time tells it apart.
+// A file that went with a folder somebody moved keeps its line though the folder above is marked: its own is still recorded as
+// placed (absentBelow). So the folder that one of `unsettled` is in, the paths this rollback kept or couldn't put back, isn't marked.
 async function markGoing(root: string, record: PendingRecord, env: NodeJS.ProcessEnv, unsettled: readonly string[]): Promise<boolean> {
   const places = folderPlaces(record);
   const realRoot = await resolveInside(root, '.');
-  const files = unsettled.map((p) => linkedPlace(record, p) ?? p);
+  const holding = new Set(unsettled.map((p) => parentOf(linkedPlace(record, p) ?? p)));
   const going = new Set<string>(); // by place: the deepest come first, so what a folder holds was looked at before it
   const marks: Record<string, SegmentId> = {};
   for (const rel of (record.folders ?? []).filter((r) => places.has(r))) {
     const dir = places.get(rel)!;
-    if (files.some((f) => f.startsWith(`${dir}/`))) continue;
+    if (holding.has(dir)) continue;
     const abs = path.join(realRoot, ...dir.split('/'));
     const now = await lstat(abs, { bigint: true }).then(idOf, () => null);
     const match = now === null ? null : recordedMatch(record, rel, now);
     if (now === null || !(match === 'same' || match === 'proven' || match === 'unproven')) continue;
     const entries = await readdir(abs).catch(() => null);
-    if (entries === null || entries.length !== [...going].filter((d) => parentOf(d) === dir).length) continue;
+    if (entries === null ? !known(now.birth) : entries.length !== [...going].filter((d) => parentOf(d) === dir).length) continue;
     going.add(dir);
     if (match === 'same') marks[rel] = { ...now, placed: false };
   }
