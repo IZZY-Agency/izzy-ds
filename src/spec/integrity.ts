@@ -6,7 +6,7 @@ import { adapters } from '../adapters/index.js';
 import type { Adapter } from '../core/adapter.js';
 import { CLOSURE_PLATFORMS, getGraph, type DependencyGraph } from '../check/graph.js';
 import { componentExcludes } from '../check/files.js';
-import { gapsInScope, gapUnits } from '../check/gaps.js';
+import { gapUnits } from '../check/gaps.js';
 import { walkRepo } from '../core/glob.js';
 import { offHostUnit, prepareAdapters, selectionOf } from '../check/prepare.js';
 import { homeLayout } from '../core/layout.js';
@@ -207,9 +207,11 @@ export function createSpecIntegrityCheck(deps: SpecCheckDeps): CoreCheck {
             }
             const files = [...new Set([...ownedOf.values()].flat())].sort(compare);
             let usage: Record<string, string[]> | null = null;
+            // files whose uses are not known (issue #121): nothing of a spec that owns one is stale, and a check unit names the folder
+            const unread = new Set<string>();
             if (files.length > 0) {
               try {
-                usage = await pa.adapter.tokenUsage(pa.ctx, files);
+                usage = await pa.adapter.tokenUsage(pa.ctx, files, (file) => unread.add(file));
               } catch (err) {
                 units.push({ unit: `${p}:spec:token-usage`, scope: p, stage: 'spec', outcome: 'error', findings: [], detail: messageOf(err) });
               }
@@ -218,11 +220,6 @@ export function createSpecIntegrityCheck(deps: SpecCheckDeps): CoreCheck {
             // used by a helper the spec owns would look unused, so stale is withheld; not-allowed stays (a smaller
             // owned set can't make it wrong).
             const complete = graph !== undefined && !(CLOSURE_PLATFORMS.includes(p) && graph.unresolved.includes(p));
-            // An owned file with no usage entry that lies where a walk could not look was not read: what it uses is not
-            // known, so nothing of its spec is stale. The graph's unit names the folder (issue #121).
-            const unread = (graph?.gaps ?? []).filter((g) => g.platform === p).map((g) => g.gap);
-            const unseen = (file: string): boolean =>
-              usage !== null && !Object.hasOwn(usage, file) && gapsInScope(root, unread, { all: false, files: [file], components: [] }, () => true).length > 0;
             if (usage) {
               for (const e of perSpec) {
                 const owned = ownedOf.get(e.spec.name);
@@ -235,7 +232,7 @@ export function createSpecIntegrityCheck(deps: SpecCheckDeps): CoreCheck {
                     message: `${n.file} uses ${n.token}, which tokens.${p} in ${e.spec.file} does not list`,
                   });
                 }
-                for (const token of complete && !owned.some(unseen) ? stale : []) {
+                for (const token of complete && !owned.some((f) => unread.has(f)) ? stale : []) {
                   e.findings.push({
                     rule: `${p}/spec-token-stale`, scope: p, stage: 'spec', file: e.spec.file, snippet: token, symbol: `tokens.${p}`,
                     message: `${e.spec.name} lists ${token} for ${p}, but no ${p} file it owns uses it`,

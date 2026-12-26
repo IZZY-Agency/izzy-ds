@@ -46,7 +46,9 @@ export interface Adapter<O = unknown> {
   // run's tier, for an adapter whose tools are found differently at one (iOS's developer dir at edit); undefined = unknown
   toolVersions(root: string, stages?: readonly Stage[], tier?: Tier): Promise<Record<string, string | null>>;
   run(ctx: AdapterContext<O>, stage: 'source' | 'rendered'): Promise<CheckUnitResult[]>;
-  tokenUsage(ctx: AdapterContext<O>, files: string[]): Promise<Record<string, string[]>>; // file -> registry token names referenced
+  // file -> registry token names referenced. `onUnread`: called for each of `files` it would have read and could not, as the
+  // file lies in a folder its own walk could not list, so what that file uses is not known (issue #121)
+  tokenUsage(ctx: AdapterContext<O>, files: string[], onUnread?: (file: string) => void): Promise<Record<string, string[]>>;
   // file -> import closure; null = can't resolve (spec §7.1). Before a null, `onUnresolved` is told each file whose
   // imports couldn't be followed (repo paths), so that a refusal can name them; an adapter that can't say tells none.
   // `onGap` is told what a walk of the adapter's own (an import glob's) could not look at.

@@ -9,7 +9,7 @@ import type { Adapter } from '../../src/core/adapter.js';
 import type { Config } from '../../src/core/config.js';
 import type { Spec } from '../../src/core/seams.js';
 import type { CheckUnitResult, Platform } from '../../src/core/types.js';
-import { iosTokenUsage } from '../../src/adapters/ios/source/token-usage.js';
+import { createIosAdapter } from '../../src/adapters/ios/index.js';
 import { checkAllowlist, ownedFiles } from '../../src/spec/allowlist.js';
 import { createSpecIntegrityCheck } from '../../src/spec/integrity.js';
 import { checkerAnswer, ctx as iosCtx, deps as iosDeps, tools } from '../adapters/ios/source/support.js';
@@ -189,7 +189,7 @@ describe('per-platform token allowlist', () => {
     const [locked, read] = ['ios/Locked/Button.swift', 'ios/App/Icon.swift'];
     const ios = stubAdapter('ios', { dependencies: null });
     const { exec } = tools({ checker: checkerAnswer((req) => ({ usage: Object.fromEntries(req.files.map((f) => [f, []])) })) });
-    ios.tokenUsage = (c, files) => iosTokenUsage(iosCtx(c.root), files, iosDeps(exec));
+    ios.tokenUsage = (c, files, onUnread) => createIosAdapter(() => iosDeps(exec)).tokenUsage(iosCtx(c.root), files, onUnread);
     const setup = (): Setup => ({ // its own config each time: the graph is kept by it
       files: [locked, read],
       specs: [['Button', locked], ['Icon', read]].map(([name, file]) => testSpec({ name: name!, platforms: ['ios'], tokens: { ios: ['radius.control'] }, implementations: { ios: file! } })),
@@ -202,6 +202,31 @@ describe('per-platform token allowlist', () => {
     expect(stale((await run(setup())).units)).toEqual([found, found]);
     expect(stale((await run({ ...setup(), unlisted: ['ios/Locked'] })).units)).toEqual([[], found]);
     expect(stale((await run({ ...setup(), unlisted: ['ios'] })).units)).toEqual([[], []]);
+  });
+
+  // review 2 of #273, finding 5: only a gap of the usage walk itself, over a file it would have taken, leaves usage unknown
+  it.skipIf(!asUser)('iOS, an implementation the source globs do not reach: stale as before, whatever another walk could not list', async () => {
+    const file = 'ios/Copy/Button.swift';
+    const stale = async (source: string[], translations: string[], unlisted: string[]) => {
+      const ios = stubAdapter('ios', { dependencies: null });
+      ios.tokenUsage = (c, files, onUnread) => createIosAdapter(() => iosDeps(tools().exec)).tokenUsage(iosCtx(c.root, { source, translations }), files, onUnread);
+      const { units } = await run({
+        files: [file, 'ios/App/A.swift'],
+        specs: [testSpec({ name: 'Button', platforms: ['ios'], tokens: { ios: ['radius.control'] }, implementations: { ios: file } })],
+        adapters: [ios],
+        config: testConfig({ platforms: { ios: { ...IOS, source, translations, components: [], galleries: ['ios/Copy/*Gallery.swift'] } }, outputs: ['ios'] }),
+        selection: { platforms: ['ios'], host: 'darwin' },
+        unlisted,
+      });
+      return unitOf(units, 'ios:spec:Button').findings.map((f) => f.rule);
+    };
+    const found = ['ios/spec-token-stale'];
+    const [app, copy] = [['ios/App/**/*.swift'], ['ios/Copy/**/*.xcstrings']];
+    expect(await stale(app, copy, [])).toEqual(found);
+    expect(await stale(app, copy, ['ios/Copy'])).toEqual(found);
+    expect(await stale(app, copy, ['ios/App'])).toEqual(found);
+    expect(await stale(['ios/**/*View.swift'], copy, ['ios/Copy'])).toEqual(found); // the walk met the folder, for other files
+    expect(await stale(['ios/**/*.swift'], copy, ['ios/Copy'])).toEqual([]);
   });
 
   it.skipIf(!asUser)('a file that was read by its path keeps its stale tokens, though its folder cannot be listed', async () => {

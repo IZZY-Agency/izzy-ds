@@ -41,20 +41,22 @@ export interface IosSourceFiles {
   links: string[];
   // what the walk could not look at and this run answers for (issue #121): the stage gives each its unit
   gaps: RepoGap[];
+  takes: (file: string) => boolean; // whether the walk takes a file of this path
 }
 
-/** All four sorted. */
+/** The lists sorted. */
 export async function iosSourceFiles(ctx: AdapterContext<IosOptions>): Promise<IosSourceFiles> {
   const platform = ctx.config.platforms.ios;
   const source = platform?.source ?? [];
-  if (source.length === 0) return { all: [], inScope: [], links: [], gaps: [] };
+  if (source.length === 0) return { all: [], inScope: [], links: [], gaps: [], takes: () => false };
   const registryRoot = homeLayout(ctx.config).registryRoot;
   const emitted = new Set((ctx.registry.generated?.ios ?? []).map((p) => path.posix.normalize(path.posix.join(registryRoot, p))));
   const generated = platform?.generated ?? [];
   // `node_modules` too: the walk never enters one, and a scoped name is judged by this filter alone
   const isSource = (f: string) => f.endsWith('.swift') && !emitted.has(f) && !f.split('/').some((seg) => NEVER_SOURCE_DIRS.includes(seg) || seg === 'node_modules');
   const { files: all, links: globLinks, gaps } = await walkRepo(ctx.root, source, generated, { skipNames: NEVER_SOURCE_DIRS, keep: isSource });
-  if (ctx.scope.all) return { all, inScope: all, links: globLinks, gaps };
+  const takes = (f: string) => takesFile(f, source, generated, isSource);
+  if (ctx.scope.all) return { all, inScope: all, links: globLinks, gaps, takes };
   const wanted = new Set(ctx.scope.files.map(pathKey));
   const inScope = all.filter((f) => wanted.has(pathKey(f)));
   const links = new Set(globLinks.filter((f) => wanted.has(pathKey(f))));
@@ -64,6 +66,6 @@ export async function iosSourceFiles(ctx: AdapterContext<IosOptions>): Promise<I
     const matches = source.some((g) => path.posix.matchesGlob(name, g)) && !generated.some((g) => path.posix.matchesGlob(name, g));
     if (isRepoPath(name) && isSource(name) && matches && !known.has(pathKey(name)) && (await throughLink(ctx.root, name))) links.add(name);
   }
-  const met = gapsInScope(ctx.root, gaps, ctx.scope, (f) => takesFile(f, source, generated, isSource), ctx.rejected);
-  return { all, inScope, links: [...links].sort(), gaps: met };
+  const met = gapsInScope(ctx.root, gaps, ctx.scope, takes, ctx.rejected);
+  return { all, inScope, links: [...links].sort(), gaps: met, takes };
 }
