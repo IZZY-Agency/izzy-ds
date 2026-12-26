@@ -286,11 +286,12 @@ export const homeArtifactGenerator: Generator = {
         throw new ArtifactError(rel, `${who} produced ${JSON.stringify(rel)}, which a home artifact can't hold: only data files (${ALLOWED_EXTENSIONS.join(' ')}) at plain paths`);
       }
       // A4-10: a consumer verifies the bytes git committed, and git may change line endings on commit (core.autocrlf, a
-      // `text` attribute), so a file holding a CR is published only once its checkout is LF, the bytes the commit holds
+      // `text` attribute), so a file holding a CR is published only once its checkout is LF, the bytes the commit holds. The
+      // way out names no git command: a checkout leaves a file git add --renormalize recorded, and git leaves a lone CR
       if ((typeof bytes === 'string' ? bytes.includes('\r') : bytes.includes(0x0d))) {
         throw new ArtifactError(
           rel,
-          `${rel} has CR (\\r) line endings in the working tree, and git may commit other bytes than the ones izzy-ds hashes, so every consumer would refuse the release; check it out with LF: add "${rel} text eol=lf" (or "* text eol=lf") to .gitattributes, run git add --renormalize . and check the file out again, then build`,
+          `${rel} has CR (\\r) line endings in the working tree, and git may commit other bytes than the ones izzy-ds hashes, so every consumer would refuse the release; add "${rel} text eol=lf" to .gitattributes, so git checks it out with LF, save the file with LF line endings, then build`,
         );
       }
       // A4-11: the consumer's own rules, so a release no consumer can install is refused here, naming the path: the one

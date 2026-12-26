@@ -287,6 +287,58 @@ describe("a home file git's index holds with other bytes (issue #262)", { timeou
   // the commands a refusal prints, as the shell runs them
   const printed = (message: string): string[] => [...message.matchAll(/(?:run|then) (git --literal-pathspecs add .+?)(?=, then |, or )/g)].map((m) => m[1]!);
 
+  // Review of #268, finding 10: a checkout leaves the file as it is once git add --renormalize recorded it, and git leaves
+  // a lone CR alone, so the way out is the file itself; each start is a state a home reaches
+  it('the CR refusal says what repairs the file, from every state it can be in', async () => {
+    const starts: Record<string, (home: string) => void> = {
+      'LF in git, CRLF from core.autocrlf': (home) => {
+        write(home, 'PRODUCT.md', '# Product (test input)\n\nline\n');
+        initRepo(home);
+        git(home, 'config', 'core.autocrlf', 'true');
+        fs.rmSync(path.join(home, 'PRODUCT.md'));
+        git(home, 'checkout', '--', 'PRODUCT.md');
+        settle(home, 'PRODUCT.md');
+      },
+      'CRLF in git': (home) => {
+        write(home, 'PRODUCT.md', '# Product (test input)\r\n\r\nline\r\n');
+        initRepo(home);
+        settle(home, 'PRODUCT.md');
+      },
+      'CRLF with an edit not added': (home) => {
+        write(home, 'PRODUCT.md', '# Product (test input)\r\n');
+        initRepo(home);
+        write(home, 'PRODUCT.md', '# Product (test input)\r\n\r\nline\r\n');
+      },
+      untracked: (home) => {
+        initRepo(home);
+        write(home, 'PRODUCT.md', '# Product (test input)\r\n\r\nline\r\n');
+      },
+      'a lone CR': (home) => {
+        write(home, 'PRODUCT.md', '# Product (test input)\n\rline\n');
+        initRepo(home);
+        settle(home, 'PRODUCT.md');
+      },
+    };
+    for (const [name, start] of Object.entries(starts)) {
+      const home = await copyFixture('basic');
+      start(home);
+      const file = path.join(home, 'PRODUCT.md');
+      expect(fs.readFileSync(file, 'utf8'), name).toContain('\r');
+      expect(await refused(home), name).toBe(
+        'PRODUCT.md has CR (\\r) line endings in the working tree, and git may commit other bytes than the ones izzy-ds hashes, so every consumer would refuse the release; add "PRODUCT.md text eol=lf" to .gitattributes, so git checks it out with LF, save the file with LF line endings, then build',
+      );
+      write(home, '.gitattributes', 'PRODUCT.md text eol=lf\n');
+      fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace(/\r\n?/g, '\n'));
+      const lf = '# Product (test input)\n\nline\n';
+      expect(fs.readFileSync(file, 'utf8'), name).toBe(lf);
+      await build(home);
+      expect(await releaseAndSync(home), name).toEqual([0, []]);
+      const clone = path.join(tempDir('izzy-ds-clone-'), 'home');
+      git(home, '-c', 'core.autocrlf=true', 'clone', '-q', home, clone);
+      expect(fs.readFileSync(path.join(clone, 'PRODUCT.md'), 'utf8'), name).toBe(lf);
+    }
+  });
+
   // Review of #268, finding 9: .git/info/attributes wins over .gitattributes, which wins over core.attributesFile
   it.skipIf(process.platform === 'win32')("the attribute refusal's way out holds wherever the attribute is set", async () => {
     for (const where of ['.gitattributes', '.git/info/attributes', 'core.attributesFile']) {
