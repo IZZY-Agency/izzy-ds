@@ -969,7 +969,7 @@ The summary line then reads `1 suppressed (1 by exception)`. Every run with the 
 
 An exception is for content the page shows another way, such as links that move into a drawer with a button at a narrow width, or a title cut by an ellipsis whose full text is one click away. It needs what every exception needs: the states, the configurations, the element as the finding prints it, a reason that says where the content is, and evidence. A route has no spec, so its finding goes to the baseline: `check --accept <id> --reason '<who decided>: <why>'`.
 
-The unit is an error, not a pass, when the page can't be judged: it throws an uncaught error, a script still moves its layout after 3 seconds, its CSS turns it right to left while `<html dir>` says left to right, or it has more than 20,000 elements.
+The unit is an error, not a pass, when the page can't be judged: it throws an uncaught error, a script still moves its layout after 3 seconds, its CSS turns it right to left while `<html dir>` says left to right, or it is too large to measure (more than 20,000 elements, 20,000 text nodes, 50,000 lines of text, or 20,000 texts and controls).
 
 #### What `web/reflow` does not judge
 

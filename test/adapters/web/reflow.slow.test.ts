@@ -77,6 +77,7 @@ beforeAll(async () => {
   // a page that changes what the measurement uses, and one too large to measure
   variant('Card', 'ellipsis', 'odd-numbers', '</body>', '<script>Math.round = () => NaN;</script></body>');
   variant('Card', 'default', 'huge', '</body>', "<script>for (let i = 0; i < 20001; i += 1) document.body.append(document.createElement('i'));</script></body>");
+  variant('Card', 'default', 'huge-text', '</body>', "<script>const p = document.querySelector('.subtitle'); p.style.cssText = 'inline-size: 1px; word-break: break-all'; p.textContent = 'x'.repeat(501); for (let i = 0; i < 99; i += 1) p.after(p.cloneNode(true));</script></body>");
   server = await serveStatic(site);
   browser = await chromium.launch();
 });
@@ -220,7 +221,8 @@ describe.concurrent('what only the narrow page has, wholly out of view', () => {
 describe.concurrent('what the page answers', () => {
   it.each([
     ['odd-numbers', /^the page's answer to the reflow measurement can't be read, so nothing was checked: cut\.0\.by: /],
-    ['huge', /^the page has more than 20000 elements, more than the reflow check measures$/],
+    ['huge', /^the page has more than 20000 elements, more than the reflow check measures, so nothing was checked$/],
+    ['huge-text', /^the page has more than 50000 lines of text, more than the reflow check measures, so nothing was checked$/],
   ])('is an error when it is no measurement: %s', async (state, error) => {
     const o = await reflowAt('Card', state);
     expect([o.reflow, o.error]).toEqual([undefined, expect.stringMatching(error)]);
@@ -287,9 +289,18 @@ describe.concurrent('contentAt', () => {
     expect(await gone('<div style="height:20px;overflow:hidden"><p style="margin:17px 0 0">Test input</p></div>')).toEqual([true]);
   });
 
-  it('walks no page above its bound', async () => {
-    const c = await at(`<p>Test input</p>${'<i></i>'.repeat(20_000)}`);
-    expect([c.complete, c.whole, c.cut]).toEqual([false, [], []]);
+  it('stops at each of its bounds, says which, and answers nothing else', async () => {
+    const lines = (n: number) => `<p style="margin:0;width:1px;word-break:break-all">${'x'.repeat(n)}</p>`;
+    const over = async (body: string) => {
+      const c = await at(body);
+      return [c.incomplete, c.scrolls.length + c.whole.length + c.cut.length];
+    };
+    expect(await over(`<p>Test input</p>${'<i></i>'.repeat(20_000)}`)).toEqual([{ what: 'elements', most: 20_000 }, 0]);
+    expect(await over('x<!---->'.repeat(20_001))).toEqual([{ what: 'text nodes', most: 20_000 }, 0]);
+    expect(await over(lines(25_001) + lines(25_000))).toEqual([{ what: 'lines of text', most: 50_000 }, 0]);
+    expect(await over('<input>'.repeat(10_001) + 'x<!---->'.repeat(10_000))).toEqual([{ what: 'texts and controls', most: 20_000 }, 0]);
+    // at the bound, not over it: each text is read once, though the page scrolls sideways and asks for its lines again
+    expect(await over(`${lines(25_000) + lines(25_000)}<div style="width:900px;height:9px"></div>`)).toEqual([null, 3]);
   });
 
   it('names each element past the edge from one pixel on, whatever else goes farther', async () => {

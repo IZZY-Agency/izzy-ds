@@ -23,6 +23,8 @@ export interface Unjudged {
   shape: number; // a clip-path or a mask: what it holds is neither cut nor whole
   frame: number; // an embedded page, not looked into
 }
+/** What contentAt takes only so many of, on one page. */
+export const BUDGETS = ['elements', 'text nodes', 'lines of text', 'texts and controls'] as const;
 export interface PageContent {
   /**
    * What makes the page scroll sideways, and by how many CSS px (rounded): each outermost element past its right edge, an
@@ -32,7 +34,7 @@ export interface PageContent {
   cut: CutItem[];
   whole: ContentItem[]; // what is entirely in view, or can be scrolled into it
   unjudged: Unjudged;
-  complete: boolean; // false: the page has more elements than contentAt walks, and the rest is empty
+  incomplete: { what: (typeof BUDGETS)[number]; most: number } | null; // the bound the walk stopped at; the rest is then empty
 }
 
 const text = (most: number) => z.string().max(most);
@@ -43,7 +45,7 @@ const CONTENT = z.strictObject({
   cut: z.array(z.strictObject({ ...ITEM, element: text(10_000), by: px, gone: z.boolean() })).max(40_000),
   whole: z.array(z.strictObject(ITEM)).max(40_000),
   unjudged: z.strictObject({ shadow: px, shape: px, frame: px }),
-  complete: z.boolean(),
+  incomplete: z.strictObject({ what: z.enum(BUDGETS), most: px }).nullable(),
 }) satisfies z.ZodType<PageContent>;
 
 /** What `contentAt` answered, checked before anything is decided on it; throws when it is no whole measurement. */
@@ -53,7 +55,8 @@ export function readPageContent(answer: unknown): PageContent {
     const { path, message } = read.error.issues[0]!;
     throw new Error(`the page's answer to the reflow measurement can't be read, so nothing was checked: ${path.join('.')}: ${message}`);
   }
-  if (!read.data.complete) throw new Error('the page has more than 20000 elements, more than the reflow check measures');
+  const over = read.data.incomplete;
+  if (over !== null) throw new Error(`the page has more than ${over.most} ${over.what}, more than the reflow check measures, so nothing was checked`);
   return read.data;
 }
 
@@ -73,7 +76,16 @@ export function contentAt(chrome: string | null = null): PageContent {
   interface Box { left: number; top: number; right: number; bottom: number }
   type Side = keyof Box;
   const SLACK = 0.5;
-  const MOST = 20_000; // elements walked; readPageContent's message names it
+  // the walk stops when one of them runs out: a page that is too large is an error, not a long wait or a pass
+  const MOST: Record<(typeof BUDGETS)[number], number> = { elements: 20_000, 'text nodes': 20_000, 'lines of text': 50_000, 'texts and controls': 20_000 };
+  const used = { elements: 0, 'text nodes': 0, 'lines of text': 0, 'texts and controls': 0 };
+  let over: (typeof BUDGETS)[number] | null = null;
+  const spend = (what: (typeof BUDGETS)[number], n = 1) => {
+    used[what] += n;
+    if (used[what] <= MOST[what]) return;
+    over = what;
+    throw new Error(what); // ends the walk; caught at its end
+  };
   const SKIPPED = 'script, style, template, noscript, [inert], [aria-hidden="true" i]';
   const FRAME = 'iframe, frame, object, embed';
   const FIELD = 'input, select, textarea'; // judged by its box: its text is its value or its options
@@ -105,12 +117,18 @@ export function contentAt(chrome: string | null = null): PageContent {
     ];
     return from.map(clean).find((s) => s !== '') ?? '';
   };
+  const nth = new Map<Element, number>(); // counted once for all children of a parent, which may be thousands
   const pathOf = (el: Element): string => {
     const parts: string[] = [];
     for (let cur: Element | null = el; cur !== null && cur !== document.body; cur = cur.parentElement) {
-      let n = 1;
-      for (let sib = cur.previousElementSibling; sib !== null; sib = sib.previousElementSibling) if (sib.localName === cur.localName) n += 1;
-      parts.unshift(`${cur.localName}:nth-of-type(${n})`);
+      if (!nth.has(cur)) {
+        const seen = new Map<string, number>();
+        for (const sib of cur.parentElement?.children ?? [cur]) {
+          seen.set(sib.localName, (seen.get(sib.localName) ?? 0) + 1);
+          nth.set(sib, seen.get(sib.localName)!);
+        }
+      }
+      parts.unshift(`${cur.localName}:nth-of-type(${nth.get(cur)})`);
     }
     return ['body', ...parts].join(' > ');
   };
@@ -132,15 +150,24 @@ export function contentAt(chrome: string | null = null): PageContent {
     { side: 'top', by: edge.top - box.top }, { side: 'bottom', by: box.bottom - edge.bottom },
   ];
 
-  // the box of a text's lines; null when it draws none
+  // the box of a text's lines, read once for each text; null when it draws none
+  const boxes = new Map<Node, Box | null>();
   const drawnBox = (text: Node): Box | null => {
+    const known = boxes.get(text);
+    if (known !== undefined) return known;
+    spend('text nodes');
     const range = document.createRange();
     range.selectNodeContents(text);
-    const lines = Array.from(range.getClientRects()).filter((r) => r.width > 0 && r.height > 0);
-    return lines.length === 0 ? null : {
-      left: Math.min(...lines.map((r) => r.left)), top: Math.min(...lines.map((r) => r.top)),
-      right: Math.max(...lines.map((r) => r.right)), bottom: Math.max(...lines.map((r) => r.bottom)),
-    };
+    const lines = range.getClientRects();
+    spend('lines of text', lines.length);
+    let box: Box | null = null;
+    for (const r of lines) {
+      if (r.width === 0 || r.height === 0) continue;
+      box = box === null ? { left: r.left, top: r.top, right: r.right, bottom: r.bottom }
+        : { left: Math.min(box.left, r.left), top: Math.min(box.top, r.top), right: Math.max(box.right, r.right), bottom: Math.max(box.bottom, r.bottom) };
+    }
+    boxes.set(text, box);
+    return box;
   };
 
   type Verdict = 'hidden' | 'whole' | { by: number; side: Side; edge: Box; hider: Element | null; gone: boolean };
@@ -208,8 +235,7 @@ export function contentAt(chrome: string | null = null): PageContent {
     return out;
   };
 
-  const out: PageContent = { scrolls: [], cut: [], whole: [], unjudged: { shadow: 0, shape: 0, frame: 0 }, complete: document.body.getElementsByTagName('*').length <= MOST };
-  if (!out.complete) return out;
+  const out: PageContent = { scrolls: [], cut: [], whole: [], unjudged: { shadow: 0, shape: 0, frame: 0 }, incomplete: null };
   const cutsShape = (style: CSSStyleDeclaration) => style.clipPath !== 'none' || style.maskImage !== 'none';
   const shaped = new Set<Element>(); // with a clip-path or a mask, around content that is therefore not judged
   // `shape`: the outermost such element the item is in. False when the item is hidden on purpose, or not judged
@@ -217,6 +243,7 @@ export function contentAt(chrome: string | null = null): PageContent {
     const v = judge(el, box, tall, whole);
     if (v !== 'hidden' && shape !== null) shaped.add(shape);
     if (v === 'hidden' || shape !== null) return false;
+    spend('texts and controls');
     const item = { ...what, id: idOf(el).slice(0, 200), kind: what.kind.slice(0, 200), name: what.name.slice(0, 200) };
     if (v === 'whole') out.whole.push(item);
     else out.cut.push({ ...item, element: pathOf(culprit(el, v)), by: Math.round(v.by), gone: v.gone });
@@ -251,26 +278,32 @@ export function contentAt(chrome: string | null = null): PageContent {
     }
     return drawsText;
   };
-  visit(document.body, cutsShape(htmlStyle) ? html : null);
-  out.unjudged.shape = shaped.size;
+  try {
+    spend('elements', document.body.getElementsByTagName('*').length);
+    visit(document.body, cutsShape(htmlStyle) ? html : null);
+    out.unjudged.shape = shaped.size;
 
-  const by = html.scrollWidth - page.width;
-  if (by > SLACK && !hides(pageStyle.overflowX)) {
-    let farthest = 0;
-    // `beyond`: how far the elements around this one already go
-    const widest = (el: Element, beyond: number): void => {
-      const style = getComputedStyle(el);
-      if (style.display === 'none' || style.position === 'fixed') return; // a fixed element never makes the page scroll
-      const open = !clips(el, style.display) || (style.overflowX === 'visible' && !paints(style));
-      const texts = open ? Array.from(el.childNodes).filter((n) => n.nodeType === Node.TEXT_NODE).map(drawnBox) : [];
-      const own = Math.max(...[el.getBoundingClientRect(), ...texts].map((b) => (b === null || b.right === b.left ? 0 : b.right - page.width)));
-      const further = own > beyond + SLACK;
-      if (further) out.scrolls.push({ element: pathOf(el), by: Math.round(own) });
-      farthest = Math.max(farthest, own);
-      if (open) for (const child of el.children) widest(child, further ? own : beyond);
-    };
-    widest(document.body, 0);
-    if (by - farthest > SLACK) out.scrolls.push({ element: 'html', by });
+    const by = html.scrollWidth - page.width;
+    if (by > SLACK && !hides(pageStyle.overflowX)) {
+      let farthest = 0;
+      // `beyond`: how far the elements around this one already go
+      const widest = (el: Element, beyond: number): void => {
+        const style = getComputedStyle(el);
+        if (style.display === 'none' || style.position === 'fixed') return; // a fixed element never makes the page scroll
+        const open = !clips(el, style.display) || (style.overflowX === 'visible' && !paints(style));
+        const texts = open ? Array.from(el.childNodes).filter((n) => n.nodeType === Node.TEXT_NODE).map(drawnBox) : [];
+        const own = Math.max(...[el.getBoundingClientRect(), ...texts].map((b) => (b === null || b.right === b.left ? 0 : b.right - page.width)));
+        const further = own > beyond + SLACK;
+        if (further) out.scrolls.push({ element: pathOf(el), by: Math.round(own) });
+        farthest = Math.max(farthest, own);
+        if (open) for (const child of el.children) widest(child, further ? own : beyond);
+      };
+      widest(document.body, 0);
+      if (by - farthest > SLACK) out.scrolls.push({ element: 'html', by });
+    }
+  } catch (err) {
+    if (over === null) throw err;
+    return { scrolls: [], cut: [], whole: [], unjudged: { shadow: 0, shape: 0, frame: 0 }, incomplete: { what: over, most: MOST[over] } };
   }
   return out;
 }

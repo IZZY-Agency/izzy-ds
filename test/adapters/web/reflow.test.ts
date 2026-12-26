@@ -25,7 +25,7 @@ describe('defaultLooks', () => {
   });
 });
 
-const content = (c: Partial<PageContent>): PageContent => ({ scrolls: [], cut: [], whole: [], unjudged: { shadow: 0, shape: 0, frame: 0 }, complete: true, ...c });
+const content = (c: Partial<PageContent>): PageContent => ({ scrolls: [], cut: [], whole: [], unjudged: { shadow: 0, shape: 0, frame: 0 }, incomplete: null, ...c });
 const item = (name: string, more: Partial<ContentItem> = {}): ContentItem => ({ id: '', kind: 'a', name, place: name, ...more });
 const cut = (name: string, element: string, by: number, more: Partial<ContentItem> = {}) => ({ ...item(name, more), element, by, gone: false });
 
@@ -46,7 +46,9 @@ describe('readPageContent', () => {
   });
 
   it('refuses a measurement that stopped before the end of the page', () => {
-    expect(() => readPageContent(content({ complete: false }))).toThrow('the page has more than 20000 elements, more than the reflow check measures');
+    for (const what of ['elements', 'text nodes', 'lines of text', 'texts and controls'] as const) {
+      expect(() => readPageContent(content({ incomplete: { what, most: 5 } }))).toThrow(`the page has more than 5 ${what}, more than the reflow check measures, so nothing was checked`);
+    }
   });
 });
 
