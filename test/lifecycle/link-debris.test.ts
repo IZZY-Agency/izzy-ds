@@ -734,6 +734,20 @@ describe('a file the apply created that is not there, the link where it was (iss
     expect((await later(p)).folders).toEqual(OTHER_LINES);
   });
 
+  it.for([
+    ['.claude/skills/a.md', '.Claude/skills/b.md'],
+    ['.Claude/skills/a.md', '.claude/skills/b.md'],
+  ])('the same, one folder made for %s and %s, which spell the link two ways: nothing is said of either', async ([first, second], ctx) => {
+    ctx.skip(!existsSync(at('.CLAUDE')), 'this disk tells the two spellings apart');
+    const p = await planned(f, draft('update', [...[first!, second!, OTHERS].map((rel) => ({ ...CREATE, path: rel }) as ApplyStep), INSTALL], { packageManager: 'npm' }));
+    const { runner } = fakeRunner(() => (renameSync(at(`${A}/other`), at('tools/away')), mkdirSync(at(`${A}/other`)), 1));
+    await caught(applyPlan(f.root, applyOpts(f, p, { runner })));
+    expect(Object.keys(tree(A))).toEqual([`${A}/other`]);
+    const said = messageOf(await caught(rollbackPending(f.root, f.env)));
+    expect(said).toContain(`${OTHERS}: `);
+    expect(said).not.toMatch(/skills/);
+  });
+
   it('the same, a folder made in the place of the deleted one since: izzy-ds has no record of making that one', async () => {
     const { p, run } = await unfinished();
     await caught(run());

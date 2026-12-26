@@ -2376,14 +2376,16 @@ async function absentBelow(root: string, record: PendingRecord, p: string, at: s
   }
   return 'as it was';
 }
-// The record of the folder `rel`, below a link: its own, or that of another spelling (`foldsTo`) with the same place, which a disk
+// Whether `a` and `b` are one folder below a link: one path, or two spellings of it (`foldsTo`) with the same place, which a disk
 // that opens both as one gives a link spelled two ways (`.claude`, `.Claude`). A folder below the link that is spelled two ways
 // has two places, and no step writes through the other's (targetRefusal).
+const onePlace = (places: ReadonlyMap<string, string>, a: string, b: string): boolean => a === b || (foldsTo(a, b) && places.has(a) && places.get(a) === places.get(b));
+// The record of the folder `rel`: its own, or that of its other spelling.
 function recordOfFolder(record: PendingRecord, rel: string): SegmentId | undefined {
   const segments = record.segments ?? {};
   if (Object.hasOwn(segments, rel)) return segments[rel];
   const places = folderPlaces(record);
-  return Object.entries(segments).find(([other]) => foldsTo(other, rel) && places.get(other) === places.get(rel))?.[1];
+  return Object.entries(segments).find(([other]) => onePlace(places, other, rel))?.[1];
 }
 
 // Issue #224: whether `p` still leads to the folder it was in when the transaction began, without a look at `p` itself:
@@ -2674,7 +2676,8 @@ async function markRecord(root: string, record: PendingRecord, env: NodeJS.Proce
 
 // The record without the identities of `gone`, saved as every update of it.
 async function forgetFolders(root: string, record: PendingRecord, env: NodeJS.ProcessEnv, gone: readonly string[]): Promise<void> {
-  const segments = Object.fromEntries(Object.entries(record.segments ?? {}).filter(([rel]) => !gone.includes(rel)));
+  const places = folderPlaces(record); // the sweep names a folder by one of its spellings, and the record may hold the other
+  const segments = Object.fromEntries(Object.entries(record.segments ?? {}).filter(([rel]) => !gone.some((g) => onePlace(places, g, rel))));
   await updateRecords(root, env, (all, realRoot) => {
     if (all.get(realRoot)?.id === record.id) all.set(realRoot, { ...record, segments });
   });
