@@ -8,7 +8,7 @@ import type { Registry } from '../../../src/core/registry.js';
 import type { CheckScope, Spec } from '../../../src/core/seams.js';
 import type { CheckUnitResult, Tier } from '../../../src/core/types.js';
 import { updateBaseline } from '../../../src/check/baseline-ops.js';
-import { BaselineError, fingerprintAll, saveBaseline, withAccepted, type Baseline } from '../../../src/check/baseline.js';
+import { BaselineError, fingerprintAll, loadBaseline, saveBaseline, withAccepted, type Baseline } from '../../../src/check/baseline.js';
 import { formatHuman } from '../../../src/check/format.js';
 import { runCheck } from '../../../src/check/run.js';
 import { renderedUnitId } from '../../../src/check/units.js';
@@ -2230,7 +2230,9 @@ describe('a rendered finding a spec excepts (#173)', () => {
     expect(report.findings.map((f) => [f.rule, f.render?.element, f.baselined])).toEqual(expect.arrayContaining([[RULE, 'alone', false]]));
     expect(report.findings.filter((f) => f.baselined || f.render?.element !== 'alone')).toEqual([]);
     expect(report.evaluation.exitCode).toBe(1);
+    expect(elements((await loadBaseline(root)).entries).sort()).toEqual([...old].sort());
     expect(elements(await updateBaseline(root, report))).toEqual(old);
+    expect((await loadBaseline(root)).entries).toEqual([]); // the file, not only what the update says of it
     // and the results of the kit before it are not judged beside that baseline: they ask for an update
     expect((await check(scene({ a11y: saved<AtfResult[]>('before') }), entry(RULE, '[nothing]'), { baseline })).text).toMatch(/older than this izzy-ds; run .* update/);
   });
