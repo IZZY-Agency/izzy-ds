@@ -552,6 +552,8 @@ async function foldersLeft(root: string, record: PendingRecord, kept: readonly K
       if (!at.st.isDirectory()) return null; // lstat: a link is none
     }
   };
+  // a link on the way to `rel`, or at `rel` itself: what is there now is not in that place
+  const behindLink = async (rel: string) => (await symlinkOnPath(root, rel).catch(() => false)) || (await lstat(path.join(realRoot, ...rel.split('/'))).catch(() => null))?.isSymbolicLink() === true;
   const named: string[] = []; // the listed things that are there: a folder of the apply's that holds one is listed too
   const list = (rel: string, place: string | undefined, why: string, at?: string) => {
     out.push({ path: rel, why, ...(at === undefined ? {} : { at }) });
@@ -572,7 +574,7 @@ async function foldersLeft(root: string, record: PendingRecord, kept: readonly K
   for (const rel of record.folders ?? []) {
     const place = places.get(rel);
     const own = record.segments !== undefined && Object.hasOwn(record.segments, rel) ? record.segments[rel] : undefined;
-    if (place !== undefined && (own !== undefined || record.adopted === true) && (await symlinkOnPath(root, place).catch(() => false))) {
+    if (place !== undefined && (own !== undefined || record.adopted === true) && (await behindLink(place))) {
       // one recorded and not marked placed was made under its temporary name, and may never have got its own
       const made =
         own === undefined

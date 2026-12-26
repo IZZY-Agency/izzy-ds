@@ -324,6 +324,23 @@ describe('a leftover that is named', () => {
     expect(entries(said)).toEqual([SKILL, ...['skills/izzy-ds', 'skills'].map((rel) => `.claude/${rel}: the plan needed it in ${A}/${rel}, and izzy-ds has no record of making it${NOT_LOOKED}`)]);
   });
 
+  it.each([
+    ['the link where it was', false, false],
+    ['the link moved', true, false],
+    ['the link moved, with --adopt', true, true],
+  ])('a link in the place of a folder the apply made, %s: the same line as for a link above it', async (_, move, adopt) => {
+    const p = await killed();
+    if (adopt) rmSync(pendingRecordPath(f.env));
+    renameSync(at(MADE[0]!), at('tools/away'));
+    mkdirSync(at('tools/other'));
+    linkTo('tools/other', MADE[0]);
+    if (move) linkTo(B);
+    const { said } = await rolledBack(p, adopt ? () => adoptPending(f.root, f.env) : undefined, []);
+    const known = (rel: string) => (adopt ? `the plan needed it in ${A}/${rel}, and izzy-ds has no record of making it` : `the apply made it in ${A}/${rel}`);
+    expect(entries(said)).toEqual([SKILL, ...['skills/izzy-ds', 'skills'].map((rel) => `.claude/${rel}: ${known(rel)}${NOT_LOOKED}`)]);
+    expect([Object.keys(tree('tools/away')), tree('tools/other')]).toEqual([['tools/away/izzy-ds', `tools/away/izzy-ds/${path.basename(temp(p))}`], {}]);
+  });
+
   it('the first folder is gone: nothing is there to remove, and no folder is named', async () => {
     const p = await killed();
     renameSync(at(A), at('tools/copy-c'));
