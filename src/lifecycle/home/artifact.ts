@@ -412,12 +412,12 @@ async function assertNoCommitConversion(root: string, rels: readonly string[], e
   );
 }
 
-// What git prints for one question about the home's files (paths are literal, never patterns), or null outside a git
-// repository; any other failure refuses the build.
+// What git prints for one question about the home's files (remoteGit: a path is literal, never a pattern), or null
+// outside a git repository; any other failure refuses the build.
 async function askGit(root: string, command: string, args: readonly string[], what: string, input?: Uint8Array): Promise<string | null> {
   let run: { code: number; stdout: Uint8Array; stderr: string };
   try {
-    run = await remoteGit(['--literal-pathspecs', command, ...args], { cwd: root, ...(input === undefined ? {} : { input }) });
+    run = await remoteGit([command, ...args], { cwd: root, ...(input === undefined ? {} : { input }) });
   } catch (err) {
     throw new ArtifactError(ARTIFACT_PATH, `git can't say ${what} (${err instanceof Error ? err.message : String(err)}); build again once git runs`);
   }

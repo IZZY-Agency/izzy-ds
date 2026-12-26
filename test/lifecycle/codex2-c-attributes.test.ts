@@ -206,6 +206,19 @@ describe("a home file git's index holds with other bytes (issue #262)", { timeou
     expect(await releaseAndSync(home)).toEqual([0, []]);
   });
 
+  it('a correct home builds whatever pathspec variables the environment has, and a stale one is still refused', async () => {
+    const home = await copyFixture('basic');
+    write(home, 'PRODUCT.md', '# Product (test input)\n');
+    initRepo(home);
+    const stale = await unfilteredHome('PRODUCT.md');
+    for (const name of ['GIT_ICASE_PATHSPECS', 'GIT_GLOB_PATHSPECS', 'GIT_NOGLOB_PATHSPECS']) {
+      vi.stubEnv(name, '1');
+      expect(await refused(home), name).toBe('built');
+      expect(await refused(stale), name).toBe(refusal('PRODUCT.md'));
+      vi.stubEnv(name, undefined);
+    }
+  });
+
   it('a home in no git repository builds: there is no commit to differ from', async () => {
     const home = await copyFixture('basic');
     vi.stubEnv('GIT_CEILING_DIRECTORIES', path.dirname(home));

@@ -227,7 +227,9 @@ function subcommandOf(args: readonly string[]): string {
 export type RemoteProtocol = 'file' | 'https';
 
 // What remoteGitEnv sets, whatever the environment has (each name compared upper-cased: Windows ignores case).
-const REMOTE_SET = ['GIT_NO_LAZY_FETCH', 'GIT_TERMINAL_PROMPT', 'GCM_INTERACTIVE', 'GIT_ALLOW_PROTOCOL'];
+const REMOTE_SET = ['GIT_NO_LAZY_FETCH', 'GIT_TERMINAL_PROMPT', 'GCM_INTERACTIVE', 'GIT_ALLOW_PROTOCOL', 'GIT_LITERAL_PATHSPECS'];
+// The other pathspec variables: git refuses a call that has one of them beside GIT_LITERAL_PATHSPECS (review of #268).
+const OTHER_PATHSPECS = ['GIT_ICASE_PATHSPECS', 'GIT_GLOB_PATHSPECS', 'GIT_NOGLOB_PATHSPECS'];
 
 /**
  * The environment of a remote git call: `base` without the repository-selecting GIT_* variables (discoveryEnv), with
@@ -236,11 +238,12 @@ const REMOTE_SET = ['GIT_NO_LAZY_FETCH', 'GIT_TERMINAL_PROMPT', 'GCM_INTERACTIVE
  * Credential Manager (Git for Windows' default helper), which would otherwise open a window or a browser and wait.
  * GIT_ASKPASS and SSH_ASKPASS stay as the environment has them: they are the developer's or CI's own, like git's
  * configuration (design §7.2), and may supply a token without asking (Task 9 fix round 1 ruling); a credential helper that
- * answers without prompting, and an http.extraHeader token, keep working too.
+ * answers without prompting, and an http.extraHeader token, keep working too. A path given to git is that path, never a
+ * pattern: GIT_LITERAL_PATHSPECS=1, and none of the variables that would read it otherwise.
  */
 export function remoteGitEnv(base: NodeJS.ProcessEnv, protocol: RemoteProtocol | undefined): NodeJS.ProcessEnv {
-  const kept = Object.entries(discoveryEnv(base)).filter(([key]) => !REMOTE_SET.includes(key.toUpperCase()));
-  return { ...Object.fromEntries(kept), GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never', GIT_ALLOW_PROTOCOL: protocol ?? '' };
+  const kept = Object.entries(discoveryEnv(base)).filter(([key]) => !REMOTE_SET.includes(key.toUpperCase()) && !OTHER_PATHSPECS.includes(key.toUpperCase()));
+  return { ...Object.fromEntries(kept), GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never', GIT_ALLOW_PROTOCOL: protocol ?? '', GIT_LITERAL_PATHSPECS: '1' };
 }
 
 /** How remoteGit runs one call: in `cwd`, allowed `protocol` alone (none when absent), with `input` on its stdin. */
