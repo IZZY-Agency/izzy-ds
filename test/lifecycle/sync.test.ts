@@ -901,6 +901,13 @@ describe('fetchHomeArtifact', { timeout: limit(60_000) }, () => {
     }
   });
 
+  it('gives a remote git call literal pathspecs, whatever the environment says of them (#262)', () => {
+    for (const name of ['GIT_ICASE_PATHSPECS', 'GIT_GLOB_PATHSPECS', 'GIT_NOGLOB_PATHSPECS', 'Git_Glob_Pathspecs', 'GIT_LITERAL_PATHSPECS']) {
+      const env = remoteGitEnv({ PATH: '/usr/bin', [name]: name === 'GIT_LITERAL_PATHSPECS' ? '0' : '1' }, undefined);
+      expect(Object.entries(env).filter(([key]) => /pathspecs$/i.test(key)), name).toEqual([['GIT_LITERAL_PATHSPECS', '1']]);
+    }
+  });
+
   it('fetches with auto-maintenance off on every scratch call even when the configuration leaves it on', async () => {
     const c = consumer();
     vi.stubEnv('GIT_CONFIG_COUNT', '0'); // test input: isolateGit's maintenance.auto=false and gc.auto=0 removed

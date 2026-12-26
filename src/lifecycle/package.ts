@@ -266,6 +266,11 @@ export async function rootFlag(root: string, cwd: string | undefined, shell: Pri
   return (await namesRoot(root, cwd)) ? ` --root ${printedWord(await realOr(root), shell)}` : '';
 }
 
+/** `git` for a command printed to a shell in `cwd`, with `-C <the real root>` when namesRoot says the shell is elsewhere. */
+export async function gitAt(root: string, cwd: string | undefined, shell: PrintShell = printShell()): Promise<string> {
+  return (await namesRoot(root, cwd)) ? `git -C ${printedWord(await realOr(root), shell)}` : 'git';
+}
+
 // The project's own launcher under `base` (a root path, absolute or `.`) for `shell`: `.bin/izzy-ds` for a POSIX shell,
 // `.bin\izzy-ds.cmd` for PowerShell (the launcher launcherRuns checks on Windows), as the first word of a command line.
 function launcherAt(base: string, packageDir: string, shell: PrintShell): string {

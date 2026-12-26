@@ -5,7 +5,7 @@
 import { execFileSync } from 'node:child_process';
 import { cpSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { AdapterContext } from '../../../src/core/adapter.js';
 import { loadConfig } from '../../../src/core/config.js';
 import { homeLayout } from '../../../src/core/layout.js';
@@ -22,6 +22,7 @@ import { generatedOf } from '../../../src/adapters/web/source/files.js';
 import { tailwindUnits } from '../../../src/adapters/web/source/tailwind-judge.js';
 import { guardedSource } from '../../../src/adapters/web/tool-guard.js';
 import { tempDir } from '../../helpers/temp.js';
+import { git, isolateGit } from '../../support/git.js';
 
 const fixture = realpathSync(path.join(import.meta.dirname, '../../fixtures/web-tailwind'));
 
@@ -33,16 +34,19 @@ async function ctxOf(root: string, scope: CheckScope = { all: true }): Promise<A
 const tailwind = async (root: string) => tailwindUnits(await ctxOf(root));
 const source = async (root: string) => runSource(await ctxOf(root));
 
+beforeAll(() => isolateGit());
+afterAll(() => vi.unstubAllEnvs());
+
 /**
- * A copy of the fixture, changed by `edit`. `modules`: link the kit's node_modules whole ('kit'); a node_modules of its
- * own holding a link to the kit's `tailwindcss` ('own'), or to each of the kit's packages ('links', so stylelint runs
- * too); or an empty one ('none'), for a test-input package. Never write into a linked package: the write would go
- * through the link into the kit's own install.
+ * A copy of the fixture in a git repository of its own (a build asks git about it), changed by `edit`. `modules`: link
+ * the kit's node_modules whole ('kit'); a node_modules of its own holding a link to the kit's `tailwindcss` ('own'), or
+ * to each of the kit's packages ('links', so stylelint runs too); or an empty one ('none'), for a test-input package.
+ * Never write into a linked package: the write would go through the link into the kit's own install.
  */
 function copyOf(edit: (root: string) => void, modules: 'kit' | 'own' | 'links' | 'none' = 'kit'): string {
   const root = path.join(realpathSync(tempDir('izzy-tailwind-review-')), 'project');
   cpSync(fixture, root, { recursive: true });
-  mkdirSync(path.join(root, '.git'));
+  git(root, 'init', '-q');
   if (modules === 'kit') symlinkSync(path.join(packageRoot(), 'node_modules'), path.join(root, 'node_modules'), 'dir');
   else {
     mkdirSync(path.join(root, 'node_modules'));
@@ -700,8 +704,6 @@ describe("round 5, row 3: a file git tracks under node_modules isn't a package",
   // test inputs: a stylesheet under node_modules/rogue, imported relatively from the entry
   const rogue = (track: boolean) =>
     copyOf((r) => {
-      rmSync(path.join(r, '.git'), { recursive: true, force: true });
-      execFileSync('git', ['init', '-q'], { cwd: r, stdio: 'ignore' });
       write(r, 'node_modules/rogue/raw.txt', '/* test input */\n@layer base {\n  .badge {\n    padding: 13px;\n  }\n}\n');
       if (track) execFileSync('git', ['add', '-f', 'node_modules/rogue/raw.txt'], { cwd: r, stdio: 'ignore' });
       importIntoEntry(r, '../../node_modules/rogue/raw.txt');
@@ -715,8 +717,6 @@ describe("round 5, row 3: a file git tracks under node_modules isn't a package",
 
   it('scans a committed stylesheet under node_modules that is CSS by name, with the files the loader resolved', async () => {
     const root = copyOf((r) => {
-      rmSync(path.join(r, '.git'), { recursive: true, force: true });
-      execFileSync('git', ['init', '-q'], { cwd: r, stdio: 'ignore' });
       // the kit's packages, each linked, so stylelint and the rest load while node_modules/rogue is the repo's own
       for (const name of readdirSync(path.join(packageRoot(), 'node_modules'))) {
         if (name === 'tailwindcss' || name === '.bin') continue;
@@ -848,8 +848,6 @@ describe('round 6, row 3: the compiled lint reads a tracked stylesheet under nod
   // test inputs: a SCSS file under node_modules/vendor that git tracks, imported from the Tailwind entry
   const vendor = (text: string) =>
     copyOf((r) => {
-      rmSync(path.join(r, '.git'), { recursive: true, force: true });
-      execFileSync('git', ['init', '-q'], { cwd: r, stdio: 'ignore' });
       for (const name of readdirSync(path.join(packageRoot(), 'node_modules'))) {
         if (name === 'tailwindcss' || name === '.bin') continue;
         symlinkSync(path.join(packageRoot(), 'node_modules', name), path.join(r, 'node_modules', name), 'dir');

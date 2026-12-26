@@ -10,7 +10,7 @@
 // `root` is below the git top level; the tracked listings say what theirs are relative to. A failure is a GitError, never an empty change set (Review Focus 5); a path that can't be stored
 // is skipped and reported, and the rest still count.
 import { execFile, execFileSync } from 'node:child_process';
-import { accessSync, constants as fsConstants, existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { accessSync, constants as fsConstants, existsSync, lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { isRepoPath } from '../core/safe-fs.js';
@@ -227,7 +227,9 @@ function subcommandOf(args: readonly string[]): string {
 export type RemoteProtocol = 'file' | 'https';
 
 // What remoteGitEnv sets, whatever the environment has (each name compared upper-cased: Windows ignores case).
-const REMOTE_SET = ['GIT_NO_LAZY_FETCH', 'GIT_TERMINAL_PROMPT', 'GCM_INTERACTIVE', 'GIT_ALLOW_PROTOCOL'];
+const REMOTE_SET = ['GIT_NO_LAZY_FETCH', 'GIT_TERMINAL_PROMPT', 'GCM_INTERACTIVE', 'GIT_ALLOW_PROTOCOL', 'GIT_LITERAL_PATHSPECS'];
+// The other pathspec variables: git refuses a call that has one of them beside GIT_LITERAL_PATHSPECS (review of #268).
+const OTHER_PATHSPECS = ['GIT_ICASE_PATHSPECS', 'GIT_GLOB_PATHSPECS', 'GIT_NOGLOB_PATHSPECS'];
 
 /**
  * The environment of a remote git call: `base` without the repository-selecting GIT_* variables (discoveryEnv), with
@@ -236,11 +238,12 @@ const REMOTE_SET = ['GIT_NO_LAZY_FETCH', 'GIT_TERMINAL_PROMPT', 'GCM_INTERACTIVE
  * Credential Manager (Git for Windows' default helper), which would otherwise open a window or a browser and wait.
  * GIT_ASKPASS and SSH_ASKPASS stay as the environment has them: they are the developer's or CI's own, like git's
  * configuration (design §7.2), and may supply a token without asking (Task 9 fix round 1 ruling); a credential helper that
- * answers without prompting, and an http.extraHeader token, keep working too.
+ * answers without prompting, and an http.extraHeader token, keep working too. A path given to git is that path, never a
+ * pattern: GIT_LITERAL_PATHSPECS=1, and none of the variables that would read it otherwise.
  */
 export function remoteGitEnv(base: NodeJS.ProcessEnv, protocol: RemoteProtocol | undefined): NodeJS.ProcessEnv {
-  const kept = Object.entries(discoveryEnv(base)).filter(([key]) => !REMOTE_SET.includes(key.toUpperCase()));
-  return { ...Object.fromEntries(kept), GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never', GIT_ALLOW_PROTOCOL: protocol ?? '' };
+  const kept = Object.entries(discoveryEnv(base)).filter(([key]) => !REMOTE_SET.includes(key.toUpperCase()) && !OTHER_PATHSPECS.includes(key.toUpperCase()));
+  return { ...Object.fromEntries(kept), GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never', GIT_ALLOW_PROTOCOL: protocol ?? '', GIT_LITERAL_PATHSPECS: '1' };
 }
 
 /** How remoteGit runs one call: in `cwd`, allowed `protocol` alone (none when absent), with `input` on its stdin. */
@@ -496,6 +499,41 @@ export async function headCommit(root: string): Promise<string | null> {
   }
 }
 
+/** Where a folder stands for a caller about what `git add` and `git commit` would store of it (workTreeState). */
+export type WorkTreeState = { kind: 'work-tree' } | { kind: 'none' } | { kind: 'unusable'; why: string; fix: string };
+/**
+ * Whether `root` is in a git work tree, by git's exit status and its fixed answer, never by its words (review of #268):
+ * `none` only when git finds no repository and no `.git` entry stands in `root` or above it; a repository git can't use
+ * (a linked worktree whose data is gone, dubious ownership, an empty `.git` folder), or one with no work tree here (a
+ * bare one, the inside of a `.git` folder), is `unusable`, with why. GitError when git can't be run or its answer can't
+ * be read.
+ */
+export async function workTreeState(root: string): Promise<WorkTreeState> {
+  const variable = await selectsAnother(root);
+  if (variable !== null) return { kind: 'unusable', why: `${variable} in the environment selects another one than the home's folder is in`, fix: `unset ${variable}` };
+  const run = await remoteGit(['rev-parse', '--is-inside-work-tree'], { cwd: root });
+  if (run.code !== 0) return dotGitEntry(realOf(root)) ? { kind: 'unusable', why: firstLine(run.stderr) ?? `git rev-parse ended with ${run.code}`, fix: 'repair it' } : { kind: 'none' };
+  const answer = Buffer.from(run.stdout).toString('utf8');
+  if (answer === 'true\n') return { kind: 'work-tree' };
+  if (answer === 'false\n') return { kind: 'unusable', why: 'git says it has no work tree here: it is bare, or the home is inside a .git folder', fix: 'repair it' };
+  throw new GitError(`git rev-parse gave an answer izzy-ds can't read (${JSON.stringify(answer.slice(0, 200))})`);
+}
+
+// The variable, GIT_DIR or GIT_WORK_TREE, that selects another repository or work tree than the one `root` is in, or null
+// (review 2 of #268). headCommit reads the repository they select and remoteGit the one the folder is in, so a caller that
+// needs both goes on only when they are one. Set alone is no reason to refuse: git exports GIT_DIR to the hooks of a
+// linked worktree. A relative value is relative to the folder the process was started in, as for the developer's own git.
+async function selectsAnother(root: string): Promise<'GIT_DIR' | 'GIT_WORK_TREE' | null> {
+  const { GIT_DIR: dir, GIT_WORK_TREE: tree } = process.env;
+  if (dir === undefined && tree === undefined) return null;
+  const lines = (run: GitRun) => (run.code === 0 ? Buffer.from(run.stdout).toString('utf8').split('\n') : []);
+  const [ownDir, ownTree] = lines(await remoteGit(['rev-parse', '--absolute-git-dir', '--show-toplevel'], { cwd: root }));
+  const same = (a: string | undefined, b: string | undefined) => a !== undefined && b !== undefined && realOf(a) === realOf(b);
+  // --resolve-git-dir: the repository a folder is, or a `.git` file names
+  if (dir !== undefined && !same(lines(await remoteGit(['rev-parse', '--resolve-git-dir', dir], { cwd: process.cwd() }))[0], ownDir)) return 'GIT_DIR';
+  return tree !== undefined && !same(tree, ownTree) ? 'GIT_WORK_TREE' : null;
+}
+
 // Asked only after ls-files failed, so a repo pays one git call. When git can't answer either, a `.git` entry in `root`
 // or above it still counts as a work tree: git refusing a repo (dubious ownership, a broken index) must not read as
 // "no repo here" and let a committed cache through.
@@ -514,6 +552,20 @@ function insideWorkTreeSync(root: string, mode: GitEnv = 'own'): boolean {
   } catch (err) {
     if (err instanceof GitError && /^fatal: not a git repository\b/.test(err.message)) return false;
     return hasDotGit(root);
+  }
+}
+// Whether something named `.git` stands in `root` or above it, looked at and never followed: a link whose target is gone,
+// or an entry that can't be looked at, is there all the same (review 2 of #268).
+function dotGitEntry(root: string): boolean {
+  for (let dir = path.resolve(root); ; dir = path.dirname(dir)) {
+    try {
+      lstatSync(path.join(dir, '.git'));
+      return true;
+    } catch (err) {
+      const { code } = err as NodeJS.ErrnoException;
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') return true;
+    }
+    if (path.dirname(dir) === dir) return false;
   }
 }
 function hasDotGit(root: string): boolean {
