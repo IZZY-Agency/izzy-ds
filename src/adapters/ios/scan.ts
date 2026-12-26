@@ -391,14 +391,16 @@ async function scanColorsets(root: string, colorsets: string[], files: string[],
 /**
  * The `*.colorset` folders in the asset catalogs, one with no Contents.json too (N12): the walk answers files, so the same
  * folders are listed again for these alone. Like the walk, it skips SKIP_DIRS, names that start with a dot (`**` doesn't
- * match them) and links, and never reads a file. It judges nothing: a folder that can't be listed, the root too, or whose
- * name no repo path can hold is skipped here, as the walk's gaps have named it.
+ * match them) and links, and never reads a file. A folder that can't be listed, the root too, is skipped here, as the
+ * walk's gaps have named it. `odd`: the topmost part no repo path can hold of a set's path; the walk names it only where
+ * the set holds a file.
  */
-async function listColorsets(root: string): Promise<string[]> {
+async function listColorsets(root: string): Promise<{ colorsets: string[]; odd: string[] }> {
   const colorsets: string[] = [];
-  const pending: { rel: string; inCatalog: boolean }[] = [{ rel: '', inCatalog: false }];
+  const oddParts = new Set<string>();
+  const pending: { rel: string; inCatalog: boolean; odd?: string }[] = [{ rel: '', inCatalog: false }];
   while (pending.length > 0) {
-    const { rel: dir, inCatalog } = pending.pop()!;
+    const { rel: dir, inCatalog, odd: oddAbove } = pending.pop()!;
     let entries: Dirent[];
     try {
       entries = await readdir(dir === '' ? root : path.join(root, ...dir.split('/')), { withFileTypes: true });
@@ -408,12 +410,16 @@ async function listColorsets(root: string): Promise<string[]> {
     }
     for (const e of entries) {
       const rel = dir === '' ? e.name : `${dir}/${e.name}`;
-      if (!e.isDirectory() || e.name.startsWith('.') || SKIP_DIRS.includes(e.name) || !isRepoPath(rel)) continue;
-      if (inCatalog && e.name.endsWith('.colorset')) colorsets.push(rel);
-      pending.push({ rel, inCatalog: inCatalog || e.name.endsWith('.xcassets') });
+      if (!e.isDirectory() || e.name.startsWith('.') || SKIP_DIRS.includes(e.name)) continue;
+      const odd = oddAbove ?? (isRepoPath(rel) ? undefined : rel);
+      if (inCatalog && e.name.endsWith('.colorset')) {
+        if (odd === undefined) colorsets.push(rel);
+        else oddParts.add(odd);
+      }
+      pending.push({ rel, inCatalog: inCatalog || e.name.endsWith('.xcassets'), ...(odd === undefined ? {} : { odd }) });
     }
   }
-  return colorsets.sort(byCodePoint);
+  return { colorsets: colorsets.sort(byCodePoint), odd: [...oddParts] };
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -527,7 +533,12 @@ export async function scanIos(root: string, deps: IosDeps): Promise<ScanSection>
   if (deps.os !== 'darwin') return { platform: 'ios', markdown: '', values: [], unsupported: ['iOS scan needs macOS'] };
 
   const { files, links, gaps } = await walkRepo(root, ['**', '**/.swiftlint.yml'], [], { skipNames: SKIP_DIRS, keep: (f) => isRepoPath(f) || scanned(f) });
-  const unsupported: string[] = [...links.map((l) => `${l}: a symbolic link; not followed`), ...gaps.map(scanGapText)];
+  const { colorsets, odd } = await listColorsets(root);
+  const notScanned: RepoGap[] = [...gaps, ...odd.filter((p) => !gaps.some((g) => g.path === p)).map((p) => ({ path: p, kind: 'folder' as const, why: 'name' as const }))];
+  const unsupported: string[] = [
+    ...links.map((l) => `${l}: a symbolic link; not followed`),
+    ...notScanned.sort((a, b) => byCodePoint(a.path, b.path)).map(scanGapText),
+  ];
 
   // Xcode projects and workspaces (a workspace inside a project is the project's own), with their shared schemes.
   const containers = new Map<string, string[]>();
@@ -560,7 +571,7 @@ export async function scanIos(root: string, deps: IosDeps): Promise<ScanSection>
     }
   }
 
-  const sets = await scanColorsets(root, await listColorsets(root), files, links, gaps);
+  const sets = await scanColorsets(root, colorsets, files, links, gaps);
 
   const swiftFiles: string[] = [];
   for (const f of files.filter((x) => x.endsWith('.swift'))) {

@@ -405,12 +405,24 @@ describe('scanIos', () => {
     put(root, 'Odd/E.xcassets/e\\2.imageset/Contents.json', '{}'); // an image set is not read
     put(root, 'Odd/f\\1.colorset/Contents.json', '{}'); // nor is a colour set outside a catalog
     mkdirSync(path.join(root, 'Odd/g\\1'));
-    mkdirSync(path.join(root, 'Odd/E.xcassets/e\\3.colorset')); // holds nothing to read
+    mkdirSync(path.join(root, 'Odd/E.xcassets/e\\3.imageset')); // holds nothing to read
     const s = await scanIos(root, deps(checker().exec));
     expect(gapLines(s.unsupported)).toEqual([
       ...read.map((f) => `Odd/${f}`), 'Odd/b\\1', 'Odd/b\\2.xcodeproj', 'Odd/b\\3.xcworkspace', 'Odd/C.xcodeproj/xcshareddata/xcschemes/c\\1.xcscheme', 'Odd/d\\1', 'Odd/E.xcassets/e\\1',
     ].sort().map(name));
     expect(s.unsupported.filter((u) => u.includes('e\\3'))).toEqual([]);
+  });
+
+  // review 2 of #273, finding 3: an empty colour set is one the scan lists too, though no file shows it to the walk
+  it.skipIf(process.platform === 'win32')('names an empty colour set whose name it cannot use, by its topmost odd part, once', async () => {
+    const root = copyFixture();
+    for (const d of ['More.xcassets/Acc\\ent.colorset', 'More.xcassets/g\\1/A.colorset', 'More.xcassets/g\\1/B.colorset', 'o\\dd/C.xcassets/C.colorset',
+      'More.xcassets/i\\1.imageset', 'l\\one.colorset', 'Pods/P.xcassets/p\\1.colorset']) mkdirSync(path.join(root, d), { recursive: true });
+    put(root, 'More.xcassets/w\\1/D.colorset/Contents.json', '{}'); // the walk names this folder
+    mkdirSync(path.join(root, 'More.xcassets/w\\1/Empty.colorset'));
+    const s = await scanIos(root, deps(checker().exec));
+    expect(gapLines(s.unsupported)).toEqual(['More.xcassets/Acc\\ent.colorset', 'More.xcassets/g\\1', 'More.xcassets/w\\1', 'o\\dd'].map(name));
+    expect(s.unsupported.filter((u) => u.includes('no Contents.json') && u.includes('\\'))).toEqual([]);
   });
 
   it.skipIf(process.platform === 'win32')('names an odd folder by any file that shows a project or workspace, as the list of them takes any', async () => {
