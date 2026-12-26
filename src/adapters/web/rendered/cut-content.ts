@@ -51,7 +51,7 @@ export function readPageContent(answer: unknown): PageContent {
 }
 
 /**
- * Judges each text and each control without text (an icon button, a field) of the page: `cut` when a box that hides its
+ * Judges each text, each field and each control without text (an icon button) of the page, a control by its box: `cut` when a box that hides its
  * overflow, or a side of the page no scrolling passes, takes some of it away; else `whole`. Left out, as hidden on
  * purpose: what isn't rendered or visible, what is fully transparent (`opacity: 0`, a closed overlay), `inert` and `aria-hidden="true"` subtrees, and what sits in a box of at most
  * 1 px (visually hidden text, a collapsed panel). A region that scrolls counts by its own box, since its content can be
@@ -67,7 +67,8 @@ export function contentAt(chrome: string | null = null): PageContent {
   const SLACK = 0.5;
   const MOST = 20_000; // elements walked; readPageContent's message names it
   const SKIPPED = 'script, style, template, noscript, [inert], [aria-hidden="true" i]';
-  const CONTROL = 'a[href], button, input, select, textarea, summary, [role="button"], [tabindex]';
+  const FIELD = 'input, select, textarea'; // judged by its box: its text is its value or its options
+  const CONTROL = 'a[href], button, summary, [role="button"], [tabindex]';
   const html = document.documentElement;
   const page = { width: html.clientWidth };
   const hides = (overflow: string) => overflow === 'hidden' || overflow === 'clip';
@@ -129,8 +130,9 @@ export function contentAt(chrome: string | null = null): PageContent {
 
   type Verdict = 'hidden' | 'whole' | { by: number; side: Side; edge: Box; hider: Element | null };
   // Walks from `start` through the boxes that can clip it: an absolutely placed element is clipped by its containing block
-  // (offsetParent), a fixed one by the window alone.
-  const judge = (start: Element, drawn: Box, tall: number): Verdict => {
+  // (offsetParent), a fixed one by the window alone. `whole`: `drawn` is the element's own box, which its own overflow
+  // doesn't clip.
+  const judge = (start: Element, drawn: Box, tall: number, whole: boolean): Verdict => {
     const box = { left: drawn.left, top: drawn.top, right: drawn.right, bottom: drawn.bottom };
     let found: Exclude<Verdict, string> | null = null;
     const lose = (edge: Box, hider: Element | null) => {
@@ -144,12 +146,14 @@ export function contentAt(chrome: string | null = null): PageContent {
       if (clips(el, style.display) && (style.overflowX !== 'visible' || style.overflowY !== 'visible')) {
         const own = clipBox(el);
         if ((hides(style.overflowX) && own.right - own.left <= 1) || (hides(style.overflowY) && own.bottom - own.top <= 1)) return 'hidden';
-        // an axis that scrolls brings its content into the region's own box
-        if (scrolls(style.overflowX)) Object.assign(box, { left: own.left, right: own.right });
-        if (scrolls(style.overflowY)) Object.assign(box, { top: own.top, bottom: own.bottom });
-        const x = hides(style.overflowX) ? own : { left: -Infinity, right: Infinity };
-        const y = hides(style.overflowY) ? own : { top: -Infinity, bottom: Infinity };
-        lose({ left: x.left, right: x.right, top: y.top, bottom: y.bottom }, el);
+        if (!(whole && el === start)) {
+          // an axis that scrolls brings its content into the region's own box
+          if (scrolls(style.overflowX)) Object.assign(box, { left: own.left, right: own.right });
+          if (scrolls(style.overflowY)) Object.assign(box, { top: own.top, bottom: own.bottom });
+          const x = hides(style.overflowX) ? own : { left: -Infinity, right: Infinity };
+          const y = hides(style.overflowY) ? own : { top: -Infinity, bottom: Infinity };
+          lose({ left: x.left, right: x.right, top: y.top, bottom: y.bottom }, el);
+        }
       }
       if (style.position === 'fixed') {
         fixed = true;
@@ -173,8 +177,8 @@ export function contentAt(chrome: string | null = null): PageContent {
 
   const out: PageContent = { scrolls: [], cut: [], whole: [], unread: 0, complete: document.body.getElementsByTagName('*').length <= MOST };
   if (!out.complete) return out;
-  const add = (el: Element, box: Box, tall: number, what: Omit<ContentItem, 'id'>) => {
-    const v = judge(el, box, tall);
+  const add = (el: Element, box: Box, tall: number, what: Omit<ContentItem, 'id'>, whole = false) => {
+    const v = judge(el, box, tall, whole);
     const item = { ...what, id: idOf(el).slice(0, 200), kind: what.kind.slice(0, 200), name: what.name.slice(0, 200) };
     if (v === 'whole') out.whole.push(item);
     else if (v !== 'hidden') out.cut.push({ ...item, element: pathOf(culprit(el, v)), by: Math.round(v.by) });
@@ -186,10 +190,12 @@ export function contentAt(chrome: string | null = null): PageContent {
     if (style.display !== 'contents' && !el.checkVisibility({ opacityProperty: true })) return;
     if (el.shadowRoot !== null) out.unread += 1;
     const visible = style.visibility === 'visible';
-    if (visible && el.matches(CONTROL) && clean(el.textContent) === '') {
+    const field = el.matches(FIELD);
+    if (visible && (field || (el.matches(CONTROL) && clean(el.textContent) === ''))) {
       const b = el.getBoundingClientRect();
-      if (b.width > 0 && b.height > 0) add(el, b, SLACK, { kind: kindOf(el), name: nameOf(el), place: pathOf(el) });
+      if (b.width > 0 && b.height > 0) add(el, b, SLACK, { kind: kindOf(el), name: nameOf(el), place: pathOf(el) }, true);
     }
+    if (field) return;
     Array.from(el.childNodes).forEach((child, i) => {
       if (child.nodeType === Node.ELEMENT_NODE) visit(child as Element);
       else if (visible && child.nodeType === Node.TEXT_NODE && clean(child.textContent) !== '') {

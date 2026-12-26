@@ -222,11 +222,19 @@ describe.concurrent('contentAt', () => {
   });
 
   it('tells what an item is by its id or test id, its element or role, and its text or accessible name', async () => {
-    const c = await at('<style>input{border:0}</style><p id="a">Test  input</p><p data-testid="b"><b>x</b> y</p><input type="search" aria-label="Find"><label>Mail <input></label><button><img alt="Close"></button><a href="#" role="button" title="More" style="display:block;height:9px"></a>');
+    const c = await at('<p id="a">Test  input</p><p data-testid="b"><b>x</b> y</p><input type="search" aria-label="Find"><label>Mail <input></label><button><img alt="Close"></button><a href="#" role="button" title="More" style="display:block;height:9px"></a>');
     expect(c.whole.map((i) => [i.id, i.kind, i.name])).toEqual([
       ['a', 'p', 'Test input'], ['', 'b', 'x'], ['b', 'p', 'y'], ['', 'input:search', 'Find'], ['', 'label', 'Mail'], ['', 'input:text', 'Mail'],
       ['', 'button', 'Close'], ['', 'button', 'More'],
     ]);
+  });
+
+  it('judges a form control by its box, whatever text it holds', async () => {
+    const fields = '<input aria-label="Name" style="width:150px"><select aria-label="Size" style="width:150px"><option>Small</option></select><textarea aria-label="Note" style="width:150px">Test input</textarea>';
+    const row = (width: number) => at(`<div style="display:flex;width:${width}px;overflow:hidden"><style>div>*{flex:none;box-sizing:border-box;margin:0;border:4px solid}</style>${fields}</div>`);
+    const [cut, whole] = [await row(100), await row(450)];
+    expect(cut.cut.map((c) => [c.kind, c.name, c.by])).toEqual([['input:text', 'Name', 50], ['select', 'Size', 200], ['textarea', 'Note', 350]]);
+    expect([whole.cut, whole.whole.map((c) => c.name)]).toEqual([[], ['Name', 'Size', 'Note']]);
   });
 
   it("leaves out a gallery's own markup", async () => {
