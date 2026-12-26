@@ -546,7 +546,7 @@ async function foldersLeft(root: string, record: PendingRecord, kept: readonly K
   for (const p of Object.keys(record.places ?? {})) {
     const temp = tempFileAt(record, p);
     if ((await realFolder(realRoot, parentOf(temp))) && (await lstat(path.join(realRoot, ...temp.split('/'))).catch(() => null))?.isFile()) {
-      out.push({ path: temp, why: "it is a temporary file of the apply, and it couldn't be removed; delete it by hand" });
+      out.push({ path: temp, why: "it is a temporary file of the apply, and it couldn't be removed; delete it" });
       named.push(temp);
     }
   }
@@ -555,7 +555,7 @@ async function foldersLeft(root: string, record: PendingRecord, kept: readonly K
     if (place !== undefined && !(await realFolder(realRoot, parentOf(place)))) {
       // nothing is looked at through a link put on the place, so only a folder the apply is known to have made is named
       const cut = await symlinkOnPath(root, place).catch(() => true);
-      if (cut && record.segments !== undefined && Object.hasOwn(record.segments, rel)) out.push({ path: rel, why: `the apply made it in ${place}, and a link is on that path now; delete it by hand if it is still there and empty` });
+      if (cut && record.segments !== undefined && Object.hasOwn(record.segments, rel)) out.push({ path: rel, why: `the apply made it in ${place}, and a link is on that path now; delete it if it is still there and empty` });
       continue;
     }
     const abs = path.join(realRoot, ...(place ?? rel).split('/'));
@@ -565,8 +565,8 @@ async function foldersLeft(root: string, record: PendingRecord, kept: readonly K
     if (match === 'same' || match === 'proven') {
       if (place === undefined) continue;
       const holds = await readdir(abs).catch(() => null);
-      if (holds?.length === 0) out.push({ path: rel, why: `the apply made it in ${place}, and it couldn't be removed; delete it by hand` });
-      else if (named.some((n) => n.startsWith(`${place}/`))) out.push({ path: rel, why: `the apply made it in ${place}, and it still holds a file; delete it by hand once it is empty` });
+      if (holds?.length === 0) out.push({ path: rel, why: `the apply made it in ${place}, and it couldn't be removed; delete it` });
+      else if (named.some((n) => n.startsWith(`${place}/`))) out.push({ path: rel, why: `the apply made it in ${place}, and it still holds a file; delete it once it is empty` });
       continue;
     }
     // once the link leads elsewhere the path names another folder, so the line says where this one is; one that isn't the

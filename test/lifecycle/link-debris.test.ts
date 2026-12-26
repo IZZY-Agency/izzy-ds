@@ -92,7 +92,7 @@ const editRecord = (edit: (r: { segments: Record<string, object> }) => void) => 
   for (const r of Object.values(all.transactions)) edit(r);
   writeFileSync(file, JSON.stringify(all));
 };
-const holds = (rel: string) => `.claude/${rel}: the apply made it in ${A}/${rel}, and it still holds a file; delete it by hand once it is empty; izzy-ds left it as it is`;
+const holds = (rel: string) => `.claude/${rel}: the apply made it in ${A}/${rel}, and it still holds a file; delete it once it is empty; izzy-ds left it as it is`;
 
 describe('an apply stopped below a linked folder, the link where it was', () => {
   it('killed right before the rename of its temporary file: the rollback leaves nothing of it', async () => {
@@ -267,7 +267,7 @@ describe('a leftover that is named', () => {
     const { said, kept } = await rolledBack(p, undefined, []);
     expect(kept).toEqual([SKILL]);
     for (const rel of ['skills', 'skills/izzy-ds']) {
-      expect(messageOf(said)).toContain(`.claude/${rel}: the apply made it in ${A}/${rel}, and a link is on that path now; delete it by hand if it is still there and empty; izzy-ds left it as it is`);
+      expect(messageOf(said)).toContain(`.claude/${rel}: the apply made it in ${A}/${rel}, and a link is on that path now; delete it if it is still there and empty; izzy-ds left it as it is`);
     }
     expect(messageOf(said)).not.toContain('temporary file'); // nothing is looked at there, so none is said to be there
     expect(tree('tools/copy-c')).toEqual(before);
@@ -327,7 +327,7 @@ describe('a leftover that is named', () => {
       const p = await killed();
       await locked(MADE[1]!, async () => {
         const said = messageOf((await rolledBack(p)).said);
-        expect(said).toContain(`${temp(p)}: it is a temporary file of the apply, and it couldn't be removed; delete it by hand; izzy-ds left it as it is`);
+        expect(said).toContain(`${temp(p)}: it is a temporary file of the apply, and it couldn't be removed; delete it; izzy-ds left it as it is`);
         for (const rel of ['skills', 'skills/izzy-ds']) expect(said).toContain(holds(rel));
       });
       expect(Object.keys(tree(A))).toEqual([...MADE, temp(p)]);
@@ -346,7 +346,7 @@ describe('a leftover that is named', () => {
       const p = await killed();
       await locked(A, async () => {
         const said = messageOf((await rolledBack(p)).said);
-        expect(said).toContain(`.claude/skills: the apply made it in ${A}/skills, and it couldn't be removed; delete it by hand; izzy-ds left it as it is`);
+        expect(said).toContain(`.claude/skills: the apply made it in ${A}/skills, and it couldn't be removed; delete it; izzy-ds left it as it is`);
         expect(said).not.toContain('.claude/skills/izzy-ds: ');
       });
       expect(Object.keys(tree(A))).toEqual([MADE[0]]);
