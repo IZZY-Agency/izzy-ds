@@ -202,14 +202,23 @@ export async function readTextCapped(root: string, rel: string, maxBytes: number
 /**
  * readTextCapped of a file that must be where `rel` says: a link anywhere on the path, the last component too, is
  * UnsafePathError, whatever it leads to (readTextCapped follows one that stays inside the root). ENOENT when there is none.
+ * What is read is the file that was looked at: another one opened in its place since is UnsafePathError too.
  */
 export async function readTextCappedNoLink(root: string, rel: string, maxBytes: number): Promise<{ text: string; tooLarge: boolean }> {
   let at = await resolveInside(root, '.');
+  let seen: Stats | undefined;
   for (const segment of rel.split('/')) {
     at = path.join(at, segment);
-    if ((await fsp.lstat(at)).isSymbolicLink()) throw new UnsafePathError(rel, `${q(rel)} passes through a symlink`);
+    seen = await fsp.lstat(at);
+    if (seen.isSymbolicLink()) throw new UnsafePathError(rel, `${q(rel)} passes through a symlink`);
   }
-  return readTextCapped(root, rel, maxBytes);
+  const swapped = () => new UnsafePathError(rel, `${q(rel)} was replaced while being read`);
+  const read = await readTextCappedAt(at, maxBytes, (st) => {
+    // the device is left out on Windows, where a path's stat and a descriptor's come from different system calls
+    if (st.ino !== seen?.ino || (process.platform !== 'win32' && st.dev !== seen.dev)) throw swapped();
+  });
+  if (read === null) throw swapped();
+  return read;
 }
 
 // The one read loop of the two bounded readers (readTextCapped refuses past its cap, readTextHeadSafe keeps the head):
@@ -260,7 +269,8 @@ export async function readBytesCapped(root: string, rel: string, maxBytes: numbe
 }
 
 /**
- * A per-user record at the absolute path `file` (never a repository path: those go through readContained), opened once,
+ * A per-user record at the absolute path `file` (a repository path only from readTextCappedNoLink, which has looked at every
+ * component and checks that the file is the one it saw; any other goes through readContained), opened once,
  * read-only, without following a link and without waiting on a FIFO; its type and then `check` (the caller's owner and
  * mode rules) are judged on that descriptor's own stat, and the same descriptor is read, at most `maxBytes + 1` bytes.
  * null when there is no file. A link in its place is UnsafePathError. On Windows O_NOFOLLOW doesn't exist, so a link

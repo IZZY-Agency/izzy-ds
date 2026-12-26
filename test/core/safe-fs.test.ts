@@ -799,6 +799,29 @@ describe('readTextCappedNoLink', () => {
     await expectUnsafe(readTextCappedNoLink(root, 'folder/f.txt', 6), 'folder/f.txt');
     await expectUnsafe(readTextCappedNoLink(root, 'file', 6), 'file');
   });
+  it.skipIf(process.platform === 'win32').each<[string, () => void]>([
+    ['the file, by a link', () => (fs.rmSync(path.join(root, 'd/f.txt')), fs.symlinkSync('../e/f.txt', path.join(root, 'd/f.txt')))],
+    ['the file, by another file', () => fs.renameSync(path.join(root, 'e/f.txt'), path.join(root, 'd/f.txt'))],
+    ['its folder, by a link', () => (fs.renameSync(path.join(root, 'd'), path.join(root, 'aside')), fs.symlinkSync('e', path.join(root, 'd')))],
+    ['the file, by nothing', () => fs.rmSync(path.join(root, 'd/f.txt'))],
+  ])('refuses what was swapped after it was looked at: %s', async (_name, swap) => {
+    for (const d of ['d', 'e']) (fs.mkdirSync(path.join(root, d)), fs.writeFileSync(path.join(root, d, 'f.txt'), d));
+    const lstat = fs.promises.lstat.bind(fs.promises);
+    let swapped = false;
+    vi.spyOn(fs.promises, 'lstat').mockImplementation((async (p: fs.PathLike) => {
+      const st = await lstat(p);
+      if (String(p).endsWith('f.txt') && !swapped) ((swapped = true), swap());
+      return st;
+    }) as typeof fs.promises.lstat);
+    syncBuiltinESMExports();
+    try {
+      await expect(readTextCappedNoLink(root, 'd/f.txt', 6)).rejects.toBeInstanceOf(UnsafePathError);
+      expect(swapped).toBe(true);
+    } finally {
+      vi.restoreAllMocks();
+      syncBuiltinESMExports();
+    }
+  });
 });
 
 describe('readTextCapped', () => {
