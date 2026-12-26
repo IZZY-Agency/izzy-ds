@@ -1,6 +1,7 @@
 // Plan 4 Task 13, round 2: the Storybook path never counts a story as checked when it wasn't, and never lets an override
 // go unrecorded. Every story text, report, index and package below is a test input; the fake `vitest` writes the report a
 // test gives it, so the run's exit codes, statuses and deadline are tested without a browser.
+import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -10,7 +11,7 @@ import {
   uncheckedTags, UNANALYSABLE, type StoryIndexEntry, type StoryRuns,
 } from '../../../src/adapters/web/rendered/storybook-a11y.js';
 import { splitCollisions } from '../../../src/adapters/web/rendered/gallery.js';
-import { mergeStorybookA11y, planUnits, storybookA11yAt } from '../../../src/adapters/web/rendered/run-rendered.js';
+import { mergeStorybookA11y, planUnits, storybookA11yAt, sweepRuns } from '../../../src/adapters/web/rendered/run-rendered.js';
 import { storyRendered } from '../../../src/adapters/web/rendered/suite.js';
 import { webOptionsSchema, type WebOptions } from '../../../src/adapters/web/options.js';
 import { loadConfig } from '../../../src/core/config.js';
@@ -331,14 +332,22 @@ describe('runStorybookA11y with a fake vitest', () => {
     expect(r.get(idOf(LIGHT))).toMatchObject({ error: expect.stringMatching(/no result for story b--a: its tags are dev, test; a process it started may still be running \(the run's output was still open after the run had ended\): look for one that/) });
   }, STUCK_TEST_MS);
 
-  it('never reads the report a writer of an earlier pass writes late, and leaves no folder of a pass behind (ruling 3)', async () => {
+  it('never reads the report a writer of an earlier pass writes late, and the next run sweeps the folder it made again (ruling 3; review 2, ruling 5)', async () => {
     const holder = holderIn(heldOutput(startedChildren));
     const ctx = project({ exit: 0, report: passedReport, holder, late: 'starts' });
+    const runs = () => readdirSync(path.join(ctx.root, '.izzy-ds/cache/web'), { recursive: true }).map(String).sort();
+    const ended = spawnSync(process.execPath, ['-e', '']).pid; // the first pass is of an izzy-ds that has ended by the time of the sweep
+    const pid = vi.spyOn(process, 'pid', 'get').mockReturnValue(ended);
     expect((await settled(runStorybookA11y(ctx, [LIGHT], entries))).get(idOf(LIGHT))).toEqual({ findings: [] });
+    pid.mockRestore();
+    expect(runs()).toEqual(['runs']); // a pass leaves no folder of its own
+    const report = path.relative(path.join(ctx.root, '.izzy-ds/cache/web'), readFileSync(path.join(ctx.root, 'started'), 'utf8'));
     project({ exit: 0, holder, late: 'writes' }, ctx.root); // this pass's Vitest writes no report of its own
     const second = await settled(runStorybookA11y(ctx, [LIGHT], entries));
     expect(second.get(idOf(LIGHT))).toMatchObject({ error: expect.stringMatching(/wrote no readable report/) });
-    expect(readdirSync(path.join(ctx.root, '.izzy-ds/cache/web'), { recursive: true })).toEqual(['runs']);
+    expect(runs()).toEqual(['runs', path.dirname(report), report]); // the late writer's, and nothing of the second pass
+    await sweepRuns(ctx.root);
+    expect(runs()).toEqual(['runs']);
   }, STUCK_TEST_MS);
 
   it('a helper that keeps the output open does not keep the pass waiting past its limit (issue #107)', async () => {

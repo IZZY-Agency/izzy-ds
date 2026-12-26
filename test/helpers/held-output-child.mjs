@@ -5,7 +5,7 @@
 //   node held-output-child.mjs late-writer <folder> <file> <text>
 //   node held-output-child.mjs stubborn <folder>   the exception: it does not look at the lifeline, and ends after a minute
 import { spawn } from 'node:child_process';
-import { existsSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -26,7 +26,7 @@ export function startHelper(folder, ownGroup) {
   renameSync(path.join(folder, 'ready.tmp'), path.join(folder, 'ready.json'));
 }
 
-/** Starts a writer that outlives this process: at <folder>/go it writes `text` to `file`, then <folder>/wrote. */
+/** Starts a writer that outlives this process: at <folder>/go it writes `text` to `file`, whose folder it makes when it is gone (as Vitest's reporter does), then <folder>/wrote. */
 export function startLateWriter(folder, file, text) {
   const writer = spawn(process.execPath, [SELF, 'late-writer', folder, file, text], { stdio: 'ignore', windowsHide: true, detached: true });
   writer.unref();
@@ -36,11 +36,8 @@ function lateWriter(folder, file, text) {
   const at = setInterval(() => {
     if (!existsSync(path.join(folder, 'go'))) return;
     clearInterval(at);
-    try {
-      writeFileSync(file, text);
-    } catch {
-      // its folder has gone
-    }
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, text);
     writeFileSync(path.join(folder, 'wrote'), '');
   }, 25);
 }
