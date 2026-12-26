@@ -626,6 +626,28 @@ describe('a file the apply created that is not there, the link where it was (iss
     expect(readFileSync(at('tools/away/SKILL.md'), 'utf8')).toBe(NEW);
   });
 
+  // a known gap (issue #251): the record keeps a folder's last identity alone, so nothing tells that there was a first one with
+  // the file in it. Before issue #246's fix the rollback printed SKILL.md's line here
+  it('written, its folder moved away with it, and a resumed apply stopped before the folder it made again is in its place: nothing is said of the file', async () => {
+    const segment = () => {
+      const all = JSON.parse(readFileSync(pendingRecordPath(f.env), 'utf8')) as { transactions: Record<string, { segments: Record<string, { ino: string; placed?: boolean }> }> };
+      return Object.values(all.transactions)[0]!.segments['.claude/skills/izzy-ds']!;
+    };
+    const p = await written();
+    const first = segment();
+    expect(first.placed).toBe(true);
+    renameSync(at(MADE[1]!), at('tools/away'));
+    await stopped(p, placingInner, false);
+    expect(segment()).toMatchObject({ placed: false });
+    expect(segment().ino).not.toBe(first.ino);
+    mkdirSync(at(MADE[1]!));
+    const { code, said } = await cli();
+    expect(code).toBe(2);
+    expect((await loadJournal(f.root)).pending).toBeNull();
+    expect(entries(said)).toEqual([`.claude/skills/izzy-ds: izzy-ds never placed it there${LEFT}`, holds('skills')]);
+    expect(readFileSync(at('tools/away/SKILL.md'), 'utf8')).toBe(NEW);
+  });
+
   it('an apply whose command renames the first folder and fails: its own rollback could not take the file back, so --rollback still lists it', async () => {
     const p = await planned(f, draft('update', [CREATE, INSTALL], { packageManager: 'npm' }));
     const { runner } = fakeRunner(() => (renameSync(at(A), at('tools/copy-c')), mkdirSync(at(A)), 1));
