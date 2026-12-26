@@ -46,7 +46,7 @@ describe.runIf(process.env['IZZY_DS_ANDROID_EMULATOR'] === '1')('the kit emulato
     await runWithin(path.join(EXAMPLE, 'android/gradlew'), [
       '-p', path.join(EXAMPLE, 'android'), '--no-daemon', '--console=plain', '--init-script', path.join(import.meta.dirname, 'device-tests.init.gradle'), ':app:connectedDebugAndroidTest',
       `${p}package=agency.izzy.ds.kit`, `${p}notClass=agency.izzy.ds.kit.IzzyDsEmulatorCapabilityTest`, `${p}izzyds.tier=nightly`, `${p}izzyds.components=Button:Card:ServicesList`, `${p}izzyds.run=${run}`,
-      `-Pizzyds.run=${run}`, `-Pizzyds.out=${out}`, // as izzy-ds itself asks: the run's record is written there
+      `-Pizzyds.run=${run}`, `-Pizzyds.out=${out}`, '-Pizzyds.record=:app:izzyDsRunRecordDebugAndroidTest', // as izzy-ds itself asks: the run's record
     ], { cwd: REPO, timeoutMs: 14 * 60_000, afterTimeout: () => stopOnDevice([APP, `${APP}.test`]) });
     read = await collectEmulatorResults(EXAMPLE, 'android/app/build', 'debug', run, new ReadBudget());
     results = [...read.results.values()];

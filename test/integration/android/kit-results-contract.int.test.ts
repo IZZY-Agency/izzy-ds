@@ -33,7 +33,7 @@ describe.runIf(process.env['IZZY_DS_ANDROID_INTEGRATION'] === '1')('the kit prev
     const gradlew = path.join(EXAMPLE, 'android/gradlew');
     await runWithin(gradlew, [
       '-p', path.join(EXAMPLE, 'android'), '--no-daemon', '--console=plain', ':app:compareRoborazziDebug',
-      '-Pizzyds.tier=pr', '-Pizzyds.components=Button', `-Pizzyds.run=${run}`, '-Pizzyds.a11y=jvm', `-Pizzyds.out=${out}`,
+      '-Pizzyds.tier=pr', '-Pizzyds.components=Button', `-Pizzyds.run=${run}`, '-Pizzyds.a11y=jvm', `-Pizzyds.out=${out}`, '-Pizzyds.record=:app:izzyDsRunRecordDebugUnitTest',
     ], { cwd: REPO, timeoutMs: 14 * 60_000 });
     const dir = path.join(out, run);
 
