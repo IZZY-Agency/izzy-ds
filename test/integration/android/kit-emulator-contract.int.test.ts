@@ -49,9 +49,12 @@ describe.runIf(process.env['IZZY_DS_ANDROID_EMULATOR'] === '1')('the kit emulato
     const reports = globSync('android/app/build/outputs/androidTest-results/connected/**/TEST-*.xml', { cwd: EXAMPLE }).map((f) => path.join(EXAMPLE, f)).filter((f) => statSync(f).mtimeMs >= started);
     expect(reports).toHaveLength(1);
     const cases = [...readFileSync(reports[0]!, 'utf8').matchAll(/<testcase\b([^>]*?)(\/>|>([\s\S]*?)<\/testcase>)/g)].map((m) => ({ of: /\bclassname="([^"]*)"/.exec(m[1]!)?.[1], ran: !/<(?:skipped|failure|error)\b/.test(m[3] ?? '') }));
+    // in the job's log on a green run too: which classes ran, and how many of their tests
+    const ran = [...new Set(cases.map((c) => c.of))].map((of) => `${of}: ${cases.filter((c) => c.of === of && c.ran).length} of ${cases.filter((c) => c.of === of).length} passed`);
+    console.log(`izzy-ds device report\n${ran.join('\n')}`);
     for (const name of ['ElementOrderDeviceTest', 'WindowTouchesTest']) {
       const own = cases.filter((c) => c.of === `agency.izzy.ds.kit.repo.${name}`);
-      expect(own.length, `${name} beside ${JSON.stringify([...new Set(cases.map((c) => c.of))])}`).toBeGreaterThan(0);
+      expect(own.length, `${name}, where the report has ${ran.join('; ')}`).toBeGreaterThan(0);
       expect(own.every((c) => c.ran), name).toBe(true);
     }
   });
