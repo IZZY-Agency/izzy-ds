@@ -141,6 +141,10 @@ describe.concurrent('the reflow check on the example', () => {
     expect([o.error, o.reflow]).toEqual([undefined, []]);
   });
 
+  it('fails what lies before the start of the region that scrolls it', async () => {
+    expect((await reflowAt('Navigation', 'scroll-region-end')).reflow).toEqual([{ element: `${HEADER} > nav:nth-of-type(1) > ul:nth-of-type(1)`, by: near(460, 12), why: 'cut', text: 'CAPABILITIES' }]);
+  });
+
   it('fails a control without text, by its accessible name', async () => {
     expect((await reflowAt('Navigation', 'logo-cut')).reflow).toEqual([{ element: `${HEADER} > a:nth-of-type(1)`, by: expect.any(Number), why: 'cut', text: 'izzy.agency home' }]);
   });
@@ -235,6 +239,16 @@ describe.concurrent('contentAt', () => {
     const [cut, whole] = [await row(100), await row(450)];
     expect(cut.cut.map((c) => [c.kind, c.name, c.by])).toEqual([['input:text', 'Name', 50], ['select', 'Size', 200], ['textarea', 'Note', 350]]);
     expect([whole.cut, whole.whole.map((c) => c.name)]).toEqual([[], ['Name', 'Size', 'Note']]);
+  });
+
+  it('knows where the scrolling of a region starts: right to left, reversed, scrolled already', async () => {
+    const lost = async (style: string, script = '') => (await at(`<div style="display:flex;overflow-x:auto;width:200px;${style}"><b style="flex:none;width:150px">Test</b><b style="flex:none;width:150px">input</b></div>${script}`)).cut.map((c) => c.name);
+    expect(await lost('')).toEqual([]);
+    expect(await lost('', '<script>document.querySelector("div").scrollLeft = 90</script>')).toEqual([]);
+    expect(await lost('direction:rtl')).toEqual([]);
+    expect(await lost('flex-direction:row-reverse')).toEqual([]);
+    expect(await lost('justify-content:flex-end')).toEqual(['Test']);
+    expect(await lost('direction:rtl;justify-content:flex-end')).toEqual(['Test']);
   });
 
   it("leaves out a gallery's own markup", async () => {
