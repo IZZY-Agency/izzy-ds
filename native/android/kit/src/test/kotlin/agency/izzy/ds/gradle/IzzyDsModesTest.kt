@@ -302,6 +302,7 @@ class IzzyDsModesTest : KitFixtureTest() {
                         "library" -> { testImplementation("test.input:atf-user:1.0"); androidTestImplementation("test.input:atf-user:1.0") }
                         "project" -> { testImplementation("$ATF:$OTHER_ATF"); androidTestImplementation("$ATF:$OTHER_ATF") }
                         "project, the table's" -> { testImplementation("$ATF:4.1.1"); androidTestImplementation("$ATF:4.1.1") }
+                        "a project with a space in its name" -> testImplementation(project(":my lib"))
                     }
                 }
                 configurations.matching { it.name.endsWith("DebugUnitTestRuntimeClasspath", ignoreCase = true) }.configureEach {
@@ -313,6 +314,10 @@ class IzzyDsModesTest : KitFixtureTest() {
             """.trimIndent()
         }
         otherAtf(app)
+        // test input: a project Gradle takes although its name holds a space, which the judge's reader therefore takes too
+        File(app, "settings.gradle.kts").appendText("\ninclude(\":my lib\")\n")
+        File(app, "my lib").mkdirs()
+        File(app, "my lib/build.gradle.kts").writeText("plugins { `java-library` }\ndependencies { runtimeOnly(\"$ATF:$OTHER_ATF\") }\n")
         val out = File(app, "../out").canonicalFile
         fun record(task: String, atf: String?, vararg run: String): String {
             build(app, task, *run, "-Pizzyds.out=${out.path}", "-Pizzyds.record=$task", *(if (atf == null) arrayOf() else arrayOf("-PfixtureAtf=$atf")))
@@ -352,6 +357,7 @@ class IzzyDsModesTest : KitFixtureTest() {
         // the way out the judge's message offers: the project asks for the table's version, and that is what runs
         assertEquals(atf(OTHER_ATF, "project :"), record(unit, "project", jvm))
         assertEquals(atf("4.1.1", "project :"), record(unit, "project, the table's", jvm))
+        assertEquals(atf(OTHER_ATF, "project :my lib"), record(unit, "a project with a space in its name", jvm))
         assertEquals(atf(OTHER_ATF), record(unit, "forced", jvm))
         // where nobody asks by the number, the judge's message gives this command: it must name what set the version
         fun insight(configuration: String, vararg run: String) = build(

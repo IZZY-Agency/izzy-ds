@@ -593,7 +593,8 @@ describe('the run record names existing folders of the repository, resolved as r
   });
 
   // The refusal prints what the record says (#178): no file path may come that way. test inputs: the example's two
-  // requesters, projects as Gradle names them (an included build's; a space is legal in a name) and a suffixed version
+  // requesters, projects as Gradle names them (an included build's) and a suffixed version. A space is refused but in a
+  // project's name: Gradle 9.7.1 takes `:my lib`, and IzzyDsModesTest gets that very requester from it
   it('takes a version, and a requester as coordinates or a Gradle project path, never a file path', async () => {
     const { root } = repo();
     const read = (version: string, requester: string) => {
