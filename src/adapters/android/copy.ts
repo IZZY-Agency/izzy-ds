@@ -3,14 +3,16 @@
 // `platforms.android.translations` goes through copyTells. Units, one per file read:
 // - android:source:copy:<file>: `fail` with one android/copy-emoji or android/copy-exclamation finding per string and
 //   kind, `pass`, or `error` when the file can't be read or isn't well-formed XML.
+// - android:source:copy:unread:<path>: `error`, a folder the walk of the globs could not list, or a name no path can hold.
 // The pseudo-locale folders (`values-en-rXA`, `values-ar-rXB`) are never read: the build makes them (debug
 // `isPseudoLocalesEnabled`), not the team. A string marked `translatable="false"` is skipped. Nothing here runs a tool,
 // so it runs in every tier, the edit tier included.
 import { XMLValidator } from 'fast-xml-parser';
 import path from 'node:path';
 import { COPY_RULE, copyTellMessage, copyTells } from '../../check/copy-tells.js';
+import { gapUnits } from '../../check/gaps.js';
 import type { AdapterContext } from '../../core/adapter.js';
-import { expandRepoGlobs } from '../../core/glob.js';
+import { walkRepo } from '../../core/glob.js';
 import { isRepoPath, readTextSafe } from '../../core/safe-fs.js';
 import type { CheckUnitResult, Finding } from '../../core/types.js';
 import { lineAt, lineStartsOf } from './kotlin-text.js';
@@ -109,11 +111,13 @@ function findingsOf(file: string, locale: string, src: string): Finding[] {
 export async function copyUnits(ctx: AdapterContext<AndroidOptions>): Promise<CheckUnitResult[]> {
   const globs = ctx.config.platforms.android?.translations ?? [];
   if (globs.length === 0) return [];
-  const files = ctx.scope.all
-    ? await expandRepoGlobs(ctx.root, globs)
-    : ctx.scope.files.filter((f) => isRepoPath(f) && globs.some((g) => path.posix.matchesGlob(f, g)));
+  // a scoped run walks nothing: a file of its scope that can't be read is that file's own error below
+  const { files, gaps } = ctx.scope.all ? await walkRepo(ctx.root, globs) : {
+    files: ctx.scope.files.filter((f) => isRepoPath(f) && globs.some((g) => path.posix.matchesGlob(f, g))),
+    gaps: [],
+  };
   const configured = [ctx.config.sourceLocale, ...ctx.config.locales];
-  const units: CheckUnitResult[] = [];
+  const units = gapUnits(gaps, { prefix: 'android:source:copy', scope: 'android', stage: 'source', globs: 'platforms.android.translations' });
   for (const file of files) {
     const named = folderLocale(path.posix.basename(path.posix.dirname(file)));
     if (named !== null && PSEUDO.has(named)) continue;

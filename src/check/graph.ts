@@ -27,7 +27,9 @@ import { isRepoPath, sha256 } from '../core/safe-fs.js';
 import type { Spec } from '../core/seams.js';
 import type { CheckUnitResult, Platform, Tier } from '../core/types.js';
 import { canonicalJson, type Digester } from './digest.js';
-import { expandGlobs, filesInDir, galleryGlobs, matchesAny } from './files.js';
+import { filesInDir, galleryGlobs, matchesAny } from './files.js';
+import { gapUnits } from './gaps.js';
+import { excludesFolder, reachesBelow, walkRepo, type RepoGap } from '../core/glob.js';
 import { builtPlatforms, PLATFORM_ORDER, type PreparedAdapter } from './prepare.js';
 
 export interface ComponentInputs {
@@ -101,6 +103,7 @@ interface GlobRule {
   globs: string[];
   exclude: string[];
   platforms: Platform[];
+  key?: string; // the config key that holds the globs, for the message of a gap of their walk
 }
 
 // The global-input rules for one config: the globs that find the global files, and the platforms any path touches.
@@ -126,7 +129,7 @@ function globalRules(config: Config) {
   const kit: GlobRule[] = platforms.map((p) => ({ globs: [`.izzy-ds/${p}/**`], exclude: kitBuildOutput[p] ?? [], platforms: [p] }));
   const web = platforms.includes('web');
   const walked: GlobRule[] = [
-    ...platforms.map((p) => ({ globs: config.platforms[p]!.translations, exclude: [], platforms: [p] })),
+    ...platforms.map((p) => ({ globs: config.platforms[p]!.translations, exclude: [], platforms: [p], key: `platforms.${p}.translations` })),
     // fonts and images reached through url(), next/font/local and Storybook staticDirs
     ...(web ? [{ globs: [path.posix.join(config.packageDir, 'public/**')], exclude: [], platforms: ['web' as const] }] : []),
   ];
@@ -147,6 +150,16 @@ function globalRules(config: Config) {
     }
     return platforms.filter((p) => hit.has(p));
   };
+  // The rules a gap of a walk belongs to, as `touch` reads a file: an unread folder may hold a file of any rule that
+  // reaches below it (issue #121).
+  const gapRules = (gap: RepoGap): { platforms: Platform[]; key?: string }[] => {
+    const dir = gap.path === '.' ? '' : gap.path;
+    const hit = ({ globs, exclude }: { globs: string[]; exclude: string[] }) =>
+      gap.kind === 'file' ? matchesAny(gap.path, globs) && !matchesAny(gap.path, exclude) : globs.some((g) => reachesBelow(dir, g)) && !(dir !== '' && excludesFolder(dir, exclude));
+    // a global stylesheet touches the platforms whose source it is, or every one, as in `touch`
+    const bySource = platforms.filter((p) => hit({ globs: config.platforms[p]!.source, exclude: [] }));
+    return [...rules, { globs: config.globalStyles, exclude: [], platforms: bySource.length > 0 ? bySource : platforms, key: 'globalStyles' }].filter(hit);
+  };
   // Three walks and the web build listings find the candidates; `touch` decides. The shared gallery files come only from
   // each platform's gallery walk, so they're walked once.
   const listings = web ? webBuildDirs(config.packageDir) : [];
@@ -155,7 +168,7 @@ function globalRules(config: Config) {
     { globs: kit.flatMap((r) => r.globs), exclude: kit.flatMap((r) => r.exclude) },
     { globs: [...config.globalStyles, ...walked.flatMap((r) => r.globs)], exclude: [] },
   ];
-  return { fixed, walks, listings, touch };
+  return { fixed, walks, listings, touch, gapRules };
 }
 
 // The adapter's answer, kept only when every requested file it answers for maps to an array of repo paths. Anything
@@ -225,6 +238,27 @@ async function buildGraph({ root, config, specs, prepared }: { root: string; con
   // the web build files, listed once each in the root and packageDir
   const listedP = Promise.all(rules.listings.map((dir) => filesInDir(root, dir, WEB_BUILD_NAMES))).then((xs) => xs.flat());
 
+  // What the walks could not look at, by platform and path, with the config keys that reached it. Its files are inputs
+  // nobody read, so no digest covers the platform: it is unresolved, and nothing stored is reused (issue #121).
+  const unread = new Map<Platform, Map<string, { gap: RepoGap; keys: Set<string> }>>();
+  const addGap = (p: Platform, gap: RepoGap, key?: string) => {
+    const of = unread.get(p) ?? new Map<string, { gap: RepoGap; keys: Set<string> }>();
+    unread.set(p, of);
+    const at = of.get(gap.path) ?? { gap, keys: new Set<string>() };
+    of.set(gap.path, at);
+    if (key !== undefined) at.keys.add(key);
+  };
+  const walked = async (p: Platform, key: string, globs: string[], exclude: string[] = []): Promise<string[]> => {
+    const { files, gaps } = await walkRepo(root, globs, exclude);
+    for (const gap of gaps) addGap(p, gap, key);
+    return files;
+  };
+  const walkedGlobals = async (globs: string[], exclude: string[]): Promise<string[]> => {
+    const { files, gaps } = await walkRepo(root, globs, exclude);
+    for (const gap of gaps) for (const r of rules.gapRules(gap)) for (const p of r.platforms) addGap(p, gap, r.key);
+    return files;
+  };
+
   const perPlatform = async (p: Platform) => {
     const pc = config.platforms[p]!;
     const on = list.filter((s) => listedOn(s).includes(p));
@@ -232,8 +266,8 @@ async function buildGraph({ root, config, specs, prepared }: { root: string; con
     const componentGlobs = galleryGlobs(pc.galleries, '*');
     // every gallery file in one walk, with the placeholder as '*'; each component then filters them
     const [source, found, listed] = await Promise.all([
-      expandGlobs(root, pc.source, pc.generated),
-      expandGlobs(root, [...componentGlobs, ...sharedGlobs]),
+      walked(p, `platforms.${p}.source`, pc.source, pc.generated),
+      walked(p, `platforms.${p}.galleries`, [...componentGlobs, ...sharedGlobs]),
       p === 'web' ? listedP : Promise.resolve<string[]>([]),
     ]);
     const shared = found.filter((f) => matchesAny(f, sharedGlobs));
@@ -249,8 +283,8 @@ async function buildGraph({ root, config, specs, prepared }: { root: string; con
     return { p, source, shared, specless, galleriesOf, platformWide: [...shared, ...configs], closure: await closureOf(p, requested) };
   };
 
-  const [walked, listed, platformData] = await Promise.all([
-    Promise.all(rules.walks.map((w) => expandGlobs(root, w.globs, w.exclude))),
+  const [globalFiles, listed, platformData] = await Promise.all([
+    Promise.all(rules.walks.map((w) => walkedGlobals(w.globs, w.exclude))),
     listedP,
     Promise.all(platforms.map(perPlatform)),
   ]);
@@ -269,17 +303,23 @@ async function buildGraph({ root, config, specs, prepared }: { root: string; con
     for (const p of ps) at.add(p);
     globalTouch.set(file, at);
   };
-  for (const file of sortedUnique([...rules.fixed, ...walked.flat(), ...listed, ...platformData.flatMap((x) => x.shared)])) {
+  for (const file of sortedUnique([...rules.fixed, ...globalFiles.flat(), ...listed, ...platformData.flatMap((x) => x.shared)])) {
     touchGlobal(file, rules.touch(file));
   }
   for (const { p, source, specless, platformWide, galleriesOf, closure } of platformData) {
     sourceFiles[p] = source;
     galleryFiles.set(p, galleriesOf);
     if (closure.error) errors.push(closure.error);
+    const gaps = [...(unread.get(p)?.values() ?? [])].sort((a, b) => (a.gap.path < b.gap.path ? -1 : 1));
+    // on every platform, prepared here or not: an attestation covers them all (runCheck leaves out what it wasn't asked)
+    for (const { gap, keys } of gaps) {
+      errors.push(...gapUnits([gap], { prefix: `${p}:dependencies`, scope: p, stage: 'spec', ...(keys.size > 0 ? { globs: [...keys].sort().join(' and ') } : {}) }));
+    }
+    if (gaps.length > 0) unresolved.push(p);
     // fromEntries defines own properties, so a path such as `__proto__` is a key like any other
     speclessGalleries[p] = Object.fromEntries(specless.map((f) => [f, sortedUnique((closure.deps && own(closure.deps, f)) ?? [])]));
     if (closure.deps === null) {
-      unresolved.push(p);
+      if (gaps.length === 0) unresolved.push(p);
       if (closure.unknown.length > 0) unresolvedFiles[p] = closure.unknown;
       continue;
     }

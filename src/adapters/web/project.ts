@@ -1,6 +1,6 @@
 import { readdir } from 'node:fs/promises';
 import path from 'node:path';
-import { expandRepoGlobs } from '../../core/glob.js';
+import { walkRepo } from '../../core/glob.js';
 import { readTextSafe, resolveInside } from '../../core/safe-fs.js';
 import { installedVersion, projectBound } from './packages.js';
 import { byCodePoint } from '../../core/order.js';
@@ -109,7 +109,7 @@ export async function findWebPackageDirs(root: string): Promise<string[]> {
       entries = await readdir(abs, { withFileTypes: true });
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code;
-      if (depth > 0 && (code === 'EACCES' || code === 'EPERM')) return; // unreadable subdirectory: skip, as expandRepoGlobs does
+      if (depth > 0 && (code === 'EACCES' || code === 'EPERM')) return; // unreadable subdirectory: skip
       throw err;
     }
     for (const e of entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
@@ -153,6 +153,8 @@ export function kindsOf(files: readonly string[]): FileKinds & { unsupported: st
 }
 
 export async function fileKinds(root: string, globs: string[]): Promise<FileKinds> {
-  const { css, markup, scripts } = kindsOf(await expandRepoGlobs(root, globs));
+  // gaps: only which tools the project needs is read from these; the source stage walks the same globs and names each gap
+  const { files } = await walkRepo(root, globs);
+  const { css, markup, scripts } = kindsOf(files);
   return { css, markup, scripts };
 }

@@ -18,7 +18,9 @@ import type { ResolvedSet, Spec } from '../core/seams.js';
 import type { Platform } from '../core/types.js';
 import { kebabName, SPEC_NAME } from '../spec/parse.js';
 import { canonicalJson, type Digester } from './digest.js';
-import { expandGlobs, matchesAny } from './files.js';
+import { matchesAny } from './files.js';
+import { gapMessage } from './gaps.js';
+import { walkRepoWhole, WalkGapError } from '../core/glob.js';
 import { CLOSURE_PLATFORMS, type DependencyGraph } from './graph.js';
 import { builtPlatforms, PLATFORM_ORDER, type PreparedAdapter } from './prepare.js';
 import type { CheckUnitResult } from '../core/types.js';
@@ -123,7 +125,11 @@ export async function computeContext(input: ContextInput): Promise<AttestationCo
   const exclude = built.flatMap((p) => [...config.platforms[p]!.generated, ...config.platforms[p]!.translations]);
 
   const paths = new Set<string>([spec.file, layout.product, layout.design]);
-  for (const f of await expandGlobs(root, [path.posix.join(layout.foundations, '**/*.md')])) paths.add(f);
+  // a digest over some of the foundations would record a review of all of them (issue #121)
+  const foundations = await walkRepoWhole(root, [path.posix.join(layout.foundations, '**/*.md')]).catch((err: unknown) => {
+    throw err instanceof WalkGapError ? new AttestationError('foundations', err.gaps.map((g) => gapMessage(g)).join('\n')) : err;
+  });
+  for (const f of foundations.files) paths.add(f);
   const component = Object.hasOwn(graph.components, spec.name) ? graph.components[spec.name] : undefined;
   for (const p of platforms) {
     const inputs = component?.inputs[p];

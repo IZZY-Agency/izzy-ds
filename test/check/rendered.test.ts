@@ -1,5 +1,5 @@
 // Configs, specs, repo files, adapter results, tool versions and compat pins below are test inputs.
-import { promises as fsPromises, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { chmodSync, promises as fsPromises, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { mkdir, readdir, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
@@ -30,6 +30,7 @@ vi.mock(import('../../src/check/graph.js'), async (importOriginal) => {
   return { ...mod, getGraph: vi.fn(mod.getGraph) };
 });
 
+const modesHold = process.platform !== 'win32' && process.getuid?.() !== 0; // chmod 000 keeps a non-root user out
 const WEB = { level: 'strict', source: ['src/**/*.{ts,tsx}'], components: ['src/components/*.tsx'], translations: ['src/locales/*.json'] };
 const IOS = { level: 'strict', source: ['ios/**/*.swift'], components: ['ios/Components/*.swift'] };
 const REGISTRY = testRegistry(['color.action.primary']);
@@ -502,6 +503,40 @@ describe('runRenderedStage through runCheck: the cache', () => {
     expect(renderedCalls(web)).toEqual([{ all: true }, { all: false, files: WEB_SOURCES, components: ['Button', 'FormRow', 'Icon'] }]);
     expect(second.coverage.platforms.web!.cached).toEqual(['Card']);
     expect(units(second)).toEqual(units(first));
+  });
+
+  // issue #121: on main the second run served all four components and the route from the cache, and exited 0
+  it.skipIf(!modesHold)('a source folder that cannot be listed → an error names it, and no stored result is reused for inputs nobody read', async () => {
+    const root = await repo({ 'src/locked/Hero.tsx': 'export const Hero = 1;\n' });
+    const locked = path.join(root, 'src/locked');
+    chmodSync(locked, 0o000);
+    try {
+      await go(root, {}, { deps: { adapters: [webStub()] } });
+      chmodSync(locked, 0o755);
+      await writeRepoFile(root, 'src/locked/Hero.tsx', 'export const Hero = 2;\n');
+      chmodSync(locked, 0o000);
+      const web = webStub();
+      const second = await go(root, {}, { deps: { adapters: [web] } });
+      expect(renderedCalls(web)).toEqual([{ all: true }]);
+      expect(await cacheKeys(root)).toEqual([]);
+      expect(byUnit(second, 'web:dependencies:unread:src/locked')).toMatchObject({ outcome: 'error', scope: 'web', stage: 'spec' });
+      expect(second.evaluation.exitCode).toBe(2);
+    } finally {
+      chmodSync(locked, 0o755);
+    }
+  });
+
+  it.skipIf(!modesHold)('a source folder that cannot be listed is said for the platforms the run was asked for', async () => {
+    const root = await repo({ '.izzy-ds/config.json': configText({ web: WEB, ios: IOS }), 'src/locked/Hero.tsx': 'export const Hero = 1;\n' });
+    const locked = path.join(root, 'src/locked');
+    chmodSync(locked, 0o000);
+    try {
+      const run = (platforms: Platform[]) => go(root, { platforms }, { deps: { adapters: [webStub(), stubAdapter('ios', { toolVersions: {}, run: gallery('ios') })] } });
+      expect(units(await run(['ios'])).filter((u) => u.includes(':unread:'))).toEqual([]);
+      expect(units(await run(['web', 'ios'])).filter((u) => u.includes(':unread:'))).toEqual(['web:dependencies:unread:src/locked']);
+    } finally {
+      chmodSync(locked, 0o755);
+    }
   });
 
   it('a tool version change between runs → everything re-renders', async () => {

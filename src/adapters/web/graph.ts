@@ -7,7 +7,7 @@ import path from 'node:path';
 import { parseSync } from 'oxc-parser';
 import { ResolverFactory } from 'oxc-resolver';
 import type { AdapterContext } from '../../core/adapter.js';
-import { expandRepoGlobs } from '../../core/glob.js';
+import { walkRepo } from '../../core/glob.js';
 import { readTextSafe, resolveInside, toRepoPath } from '../../core/safe-fs.js';
 import type { WebOptions } from './options.js';
 import { classifyProject, readWebProject, type WebProject } from './project.js';
@@ -680,7 +680,9 @@ async function directEdges(g: Graph, fileRel: string): Promise<Direct> {
     }
     if (positives.length > 0) {
       try {
-        for (const m of await expandRepoGlobs(g.root, positives, negatives)) edges.add(m);
+        const { files, gaps } = await walkRepo(g.root, positives, negatives);
+        for (const m of files) edges.add(m);
+        if (gaps.length > 0) unresolved = true; // what the bundler would find there is unknown (issue #121)
       } catch {
         unresolved = true; // a pattern the contained walk refuses is an unknown edge
       }

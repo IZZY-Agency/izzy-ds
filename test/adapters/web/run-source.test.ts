@@ -599,7 +599,7 @@ describe('sourceFiles and valueScope', () => {
       unsupported: ['src/legacy.sass', 'src/legacy.styl'],
     });
     const scoped = await sourceFiles(await ctxOf(fixture, { all: false, files: ['src/a.css', 'src/util.ts', 'tokens-dist/css/tokens.css'], components: [] }));
-    expect(scoped).toEqual({ css: ['src/a.css'], markup: [], scripts: ['src/util.ts'], unsupported: [] });
+    expect(scoped).toEqual({ css: ['src/a.css'], markup: [], scripts: ['src/util.ts'], unsupported: [], gaps: [] });
   });
 
   it('indexes the registry with its aliases and the Tailwind theme map', async () => {

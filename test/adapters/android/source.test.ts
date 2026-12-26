@@ -1112,6 +1112,32 @@ describe('runAndroidSource: copy tells in string resources', () => {
     expect(byUnit(units, `android:source:copy:${RES}/values-ar-rXB/strings.xml`)).toBeUndefined();
   });
 
+  // issue #121: before, a folder no one could list was no unit at all
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('a source or translations folder that cannot be listed is an error that names it; at edit, only for a file in it', async () => {
+    strings();
+    write('app/src/main/kotlin/demo/Screen.kt', KT);
+    write('app/src/main/kotlin/locked/Bad.kt', KT);
+    write('data/db/pages', 'test input\n');
+    roles();
+    const dirs = ['app/src/main/kotlin/locked', `${RES}/values-fr`, 'data/db'];
+    for (const d of dirs) chmodSync(path.join(root, d), 0o000);
+    try {
+      const errorsOf = async (scope: CheckScope) =>
+        (await runAndroidSource(ctx({ cfg: copyCfg(), scope }), deps(fake().run))).filter((u) => u.unit.includes(':unread:')).map((u) => [u.unit, u.outcome, u.detail]);
+      const words = (dir: string, globs: string) =>
+        `${dir} can't be listed (EACCES), so what it holds was not checked; make the folder readable (chmod u+rx ${dir}) or narrow ${globs}, then check again`;
+      expect(await errorsOf({ all: true })).toEqual([
+        ['android:source:unread:app/src/main/kotlin/locked', 'error', words(dirs[0]!, 'platforms.android.source')],
+        [`android:source:copy:unread:${RES}/values-fr`, 'error', words(dirs[1]!, 'platforms.android.translations')],
+      ]);
+      const edit = (file: string) => errorsOf({ all: false, files: [file], components: [] });
+      expect(await edit('app/src/main/kotlin/demo/Screen.kt')).toEqual([]);
+      expect((await edit('app/src/main/kotlin/locked/Bad.kt')).map(([u]) => u)).toEqual(['android:source:unread:app/src/main/kotlin/locked']);
+    } finally {
+      for (const d of dirs) chmodSync(path.join(root, d), 0o755);
+    }
+  });
+
   it('R14: at edit, a scope holding only a strings.xml checks its copy and starts no tool', async () => {
     strings();
     const run = fake();

@@ -1,0 +1,143 @@
+// Issue #121, on `izzy-ds check` with the registered web adapter and core checks: a source folder that can't be listed, or
+// a name no repo path can hold, is an error that names it; before, the check passed as if the files were not there. The
+// token documents are the test/fixtures/tokens/basic test inputs (prefix fx); the web files below are test inputs too.
+import { chmodSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { runBuild } from '../../../src/build/run-build.js';
+import type { CheckReport } from '../../../src/check/report.js';
+import { runCheck } from '../../../src/check/run.js';
+import { loadConfig } from '../../../src/core/config.js';
+import { packageRoot } from '../../../src/core/package-root.js';
+import type { RunCheckOptions } from '../../../src/core/seams.js';
+import { copyFixture } from '../../helpers/tokens-fixture.js';
+
+const modesHold = process.platform !== 'win32' && process.getuid?.() !== 0; // chmod 000 keeps a non-root user out
+let root: string;
+const write = (rel: string, text: string) => {
+  mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
+  writeFileSync(path.join(root, rel), text);
+};
+const configure = (web: Record<string, unknown>) => {
+  const file = path.join(root, '.izzy-ds/config.json');
+  const config = JSON.parse(readFileSync(file, 'utf8')) as { core: { level: string }; platforms: { web: Record<string, unknown> } };
+  Object.assign(config.platforms.web, web);
+  writeFileSync(file, JSON.stringify(config, null, 2));
+};
+const check = (over: Partial<RunCheckOptions> = {}): Promise<CheckReport> =>
+  runCheck({ root, tier: 'pr', scope: { all: true }, stages: ['source'], platforms: ['web'], ...over }, { readOnly: true, env: {} });
+const errors = (r: CheckReport) => r.results.filter((x) => x.outcome === 'error').map((x) => [x.unit, x.detail]);
+const units = (r: CheckReport) => r.results.map((x) => x.unit);
+// Runs `fn` with these folders at chmod 000.
+async function locked<T>(dirs: string[], fn: () => Promise<T>): Promise<T> {
+  for (const d of dirs) chmodSync(path.join(root, d), 0o000);
+  try {
+    return await fn();
+  } finally {
+    for (const d of dirs) chmodSync(path.join(root, d), 0o755);
+  }
+}
+const unlisted = (dir: string, globs: string) =>
+  `${dir} can't be listed (EACCES), so what it holds was not checked; make the folder readable (chmod u+rx ${dir}) or narrow ${globs}, then check again`;
+
+beforeAll(async () => {
+  root = await copyFixture('basic');
+  write('package.json', JSON.stringify({ name: 'izzy-ds-test-unread', private: true, type: 'module' }));
+  symlinkSync(path.join(packageRoot(), 'node_modules'), path.join(root, 'node_modules'), 'dir');
+  configure({ source: ['src/**/*.css'], components: ['src/components/**/*.tsx'] });
+  write('src/a.css', '/* Test input */\n.a {\n  color: var(--fx-color-text-default);\n}\n');
+  write('src/locked/bad.css', '/* Test input */\n.b {\n  color: #ff0000;\n}\n');
+  write('src/components/locked/B.tsx', '// Test input\nexport const B = () => null;\n');
+  write('data/db/pages', 'test input\n');
+  await runBuild(root, await loadConfig(root));
+}, 120_000);
+afterAll(() => {
+  if (root) rmSync(root, { recursive: true, force: true });
+});
+
+describe.skipIf(!modesHold)('a source folder that cannot be listed', () => {
+  it('is an error that names it, beside the units of the files that were checked, and exits 2, also at observe', async () => {
+    for (const level of ['strict', 'observe']) {
+      configure({ level });
+      const r = await locked(['src/locked'], () => check());
+      expect(errors(r), level).toEqual([['web:source:unread:src/locked', unlisted('src/locked', 'platforms.web.source')]]);
+      expect(units(r), level).toContain('web:source:stylelint:src/a.css');
+      expect(r.evaluation.exitCode, level).toBe(2);
+    }
+    configure({ level: 'strict' });
+  }, 120_000);
+
+  it('outside the source globs fails nobody; a root-wide glob counts it, and the message offers narrowing', async () => {
+    rmSync(path.join(root, 'src/locked'), { recursive: true });
+    try {
+      const outside = await locked(['data/db'], () => check());
+      expect(outside.results.filter((x) => x.outcome !== 'pass')).toEqual([]);
+      expect(outside.evaluation.exitCode).toBe(0);
+      configure({ source: ['**/*.css'] });
+      const wide = await locked(['data/db'], () => check());
+      expect(errors(wide)).toEqual([['web:source:unread:data/db', unlisted('data/db', 'platforms.web.source')]]);
+    } finally {
+      configure({ source: ['src/**/*.css'] });
+      write('src/locked/bad.css', '/* Test input */\n.b {\n  color: #ff0000;\n}\n');
+    }
+  }, 120_000);
+
+  it('taken out by a generated glob is no error', async () => {
+    configure({ generated: ['tokens-dist/**', 'src/locked/**'] });
+    try {
+      const r = await locked(['src/locked'], () => check());
+      expect(r.results.filter((x) => x.outcome !== 'pass')).toEqual([]);
+    } finally {
+      configure({ generated: ['tokens-dist/**'] });
+    }
+  }, 120_000);
+
+  it('as the start folder of a glob is the same error, and the files of the other globs are still checked', async () => {
+    configure({ source: ['src/locked/**/*.css', 'src/*.css'] });
+    try {
+      const r = await locked(['src/locked'], () => check());
+      expect(errors(r)).toEqual([['web:source:unread:src/locked', unlisted('src/locked', 'platforms.web.source')]]);
+      expect(units(r)).toContain('web:source:stylelint:src/a.css');
+    } finally {
+      configure({ source: ['src/**/*.css'] });
+    }
+  }, 120_000);
+
+  it('at the edit tier is an error only for an edit in it', async () => {
+    const edit = (file: string) => check({ tier: 'edit', scope: { all: false, files: [file], components: [] } });
+    const elsewhere = await locked(['src/locked'], () => edit('src/a.css'));
+    expect(errors(elsewhere)).toEqual([]);
+    expect(elsewhere.evaluation.exitCode).toBe(0);
+    expect(errors(await locked(['src/locked'], () => edit('src/locked/bad.css'))).map(([u]) => u)).toEqual(['web:source:unread:src/locked']);
+  }, 120_000);
+
+  it('of the components globs is an error of the spec stage, which found every readable component with a spec', async () => {
+    const r = await locked(['src/components/locked'], () => check({ stages: ['spec'] }));
+    expect(errors(r).filter(([u]) => u!.includes(':coverage'))).toEqual([
+      ['web:spec:coverage:unread:src/components/locked', unlisted('src/components/locked', 'platforms.web.components')],
+    ]);
+    expect(r.evaluation.exitCode).toBe(2);
+  }, 120_000);
+});
+
+describe.skipIf(process.platform === 'win32')('a source name no repo path can hold', () => {
+  it('is an error that names it, for a file and for a folder; a file no check reads is none', async () => {
+    rmSync(path.join(root, 'src/locked'), { recursive: true });
+    configure({ source: ['src/**/*'] });
+    write('src/bad\u0001name.css', '.b { color: #ff0000; }\n');
+    write('src/back\\slash/bad.css', '.b { color: #ff0000; }\n');
+    write('src/Icon\r', ''); // the Finder's own file of a folder with an icon
+    try {
+      const r = await check();
+      expect(errors(r)).toEqual([
+        ['web:source:unread:"src/back\\\\slash"', '"src/back\\\\slash" has a backslash in its name, so izzy-ds can\'t check what it holds; rename it, then check again'],
+        ['web:source:unread:"src/bad\\u0001name.css"', '"src/bad\\u0001name.css" has a control character in its name, so izzy-ds can\'t check it; rename it, then check again'],
+      ]);
+      expect(r.evaluation.exitCode).toBe(2);
+    } finally {
+      for (const f of ['src/bad\u0001name.css', 'src/back\\slash', 'src/Icon\r']) rmSync(path.join(root, f), { recursive: true, force: true });
+      write('src/locked/bad.css', '/* Test input */\n.b {\n  color: #ff0000;\n}\n');
+      configure({ source: ['src/**/*.css'] });
+    }
+  }, 120_000);
+});

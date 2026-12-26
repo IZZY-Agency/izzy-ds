@@ -29,12 +29,13 @@ import { z } from 'zod';
 import { reportedToAbsolute, resolveToolPath } from '../../check/tool-paths.js';
 import type { AdapterContext } from '../../core/adapter.js';
 import { loadCompat } from '../../core/compat.js';
-import { expandRepoGlobs } from '../../core/glob.js';
+import { walkRepo, type RepoGap } from '../../core/glob.js';
 import { NativeIntegrityError } from '../../core/native.js';
 import { makeScratchDir, mkdirSafe, readBytesCapped, readTextSafe, removeTreeSafe, resolveInside, sha256, writeFileSafe } from '../../core/safe-fs.js';
 import type { CheckUnitResult, Finding } from '../../core/types.js';
 import { cliCommand } from '../../lifecycle/package.js';
 import { trustRecord, verifyTrust } from '../../lifecycle/trust/store.js';
+import { gapsInScope, gapUnits } from '../../check/gaps.js';
 import { copyUnits } from './copy.js';
 import { renderDetektYaml } from './detekt-config.js';
 import type { Runner } from './exec.js';
@@ -156,12 +157,15 @@ export function trustedByStore(root: string, env: NodeJS.ProcessEnv): (candidate
 // can edit that list, so it must not be able to take a user's file out of the checks (as src/adapters/web/source/files.ts).
 const notChecked = (ctx: AdapterContext<AndroidOptions>) => [...(ctx.config.platforms.android?.generated ?? []), '.izzy-ds/**', `${androidDistDir(ctx.config)}/**`];
 
-/** The files in scope: `platforms.android.source`, less `generated`, the kit's folder and the kit's own output folder. */
-async function sourceFiles(ctx: AdapterContext<AndroidOptions>): Promise<string[]> {
-  const whole = await expandRepoGlobs(ctx.root, ctx.config.platforms.android?.source ?? [], notChecked(ctx));
-  if (ctx.scope.all) return whole;
+/**
+ * The files in scope: `platforms.android.source`, less `generated`, the kit's folder and the kit's own output folder, and
+ * what the walk could not look at.
+ */
+async function sourceFiles(ctx: AdapterContext<AndroidOptions>): Promise<{ files: string[]; gaps: RepoGap[] }> {
+  const { files: whole, gaps } = await walkRepo(ctx.root, ctx.config.platforms.android?.source ?? [], notChecked(ctx), { keep: (f) => isKotlin(f) || f.endsWith('.xml') });
+  if (ctx.scope.all) return { files: whole, gaps };
   const scoped = new Set(ctx.scope.files);
-  return whole.filter((f) => scoped.has(f));
+  return { files: whole.filter((f) => scoped.has(f)), gaps: gapsInScope(gaps, ctx.scope) };
 }
 
 type Java = { bin: string; home: string } | { problem: string };
@@ -824,7 +828,9 @@ async function lintUnits(stage: Stage): Promise<CheckUnitResult[]> {
   // the project's to fix (the same folders sourceFiles leaves out), so its issues are left out (real run, Task 11)
   const ours = [`${androidDistDir(ctx.config)}/`, '.izzy-ds/'];
   const p = ctx.config.platforms.android;
-  const globbed = new Set(await expandRepoGlobs(ctx.root, [...(p?.source ?? []), ...(p?.translations ?? [])], notChecked(ctx)));
+  // gaps: the source stage and the copy units walk these globs and name each gap; here they only place Lint's findings
+  const { files: underGlobs } = await walkRepo(ctx.root, [...(p?.source ?? []), ...(p?.translations ?? [])], notChecked(ctx));
+  const globbed = new Set(underGlobs);
   // The module a file is named by: the folder before `/src/`
   const moduleOf = (f: string) => {
     const at = f.startsWith('src/') ? 0 : f.indexOf('/src/');
@@ -871,10 +877,10 @@ async function lintUnits(stage: Stage): Promise<CheckUnitResult[]> {
 
 /** The source stage (see the header). */
 export async function runAndroidSource(ctx: AdapterContext<AndroidOptions>, deps: SourceDeps): Promise<CheckUnitResult[]> {
-  const files = await sourceFiles(ctx);
+  const { files, gaps } = await sourceFiles(ctx);
   const kotlin = files.filter(isKotlin);
   const xml = files.filter((f) => f.endsWith('.xml'));
-  const units: CheckUnitResult[] = [];
+  const units: CheckUnitResult[] = gapUnits(gaps, { prefix: 'android:source', scope: 'android', stage: 'source', globs: 'platforms.android.source' });
 
   const ids = suppressionIds(ctx.options);
   const suppressions = new Map<string, Finding[]>();

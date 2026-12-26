@@ -6,20 +6,14 @@ import type { Dirent } from 'node:fs';
 import { lstat, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { ConfigError } from '../core/config.js';
-import { expandRepoGlobs } from '../core/glob.js';
 import { resolveInside, UnsafePathError } from '../core/safe-fs.js';
 
 export const COMPONENT_PLACEHOLDER = '<component>';
 
-/** The repo's regular files matching `globs` and no `exclude`, as sorted repo-relative POSIX paths (Plan 0 `expandRepoGlobs`). */
-export function expandGlobs(root: string, globs: string[], exclude: string[] = []): Promise<string[]> {
-  return expandRepoGlobs(root, globs, exclude);
-}
-
 /**
  * The regular files directly in the repo directory `dir` ('.' for the root) whose names match `names`, as sorted
  * repo-relative POSIX paths. One non-recursive listing: unlike a glob whose first segment has a wildcard (which
- * expandRepoGlobs walks from the root, through `.next/` and the rest of the tree), nothing below `dir` is read.
+ * walkRepo walks from the root, through `.next/` and the rest of the tree), nothing below `dir` is read.
  * As in a walk, a symlink is never returned, and a `dir` that is missing, refused by resolveInside, or reached through
  * a symlinked directory gives []. (runCheck refuses a packageDir that is a symlink or a spelling alias before the graph
  * lists it: checkPackageDir.)

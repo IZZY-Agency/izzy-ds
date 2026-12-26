@@ -236,13 +236,15 @@ export async function checkRun(opts: RunCheckOptions, extras: RunCheckExtras = {
     if (tools && errors.length === 0) passed.push({ ...entry, tools });
   });
 
+  // what a run answers for: a unit of a platform outside opts.platforms is dropped
+  const isSelected = (r: CheckUnitResult) => opts.platforms === undefined || r.scope === 'core' || opts.platforms.includes(r.scope);
   // 4. Graph. Every built platform counts as unresolved when it can't be built: no closure is known.
   let unresolved: Platform[] = [];
   let graph: DependencyGraph | null = null;
   if (has('spec') || has('rendered')) {
     try {
       graph = await getGraph({ root, config, specs, prepared: ready });
-      results.push(...graph.errors);
+      results.push(...graph.errors.filter(isSelected));
       unresolved = graph.unresolved;
     } catch (err) {
       results.push(errorUnit('core:graph', 'core', 'spec', messageOf(err)));
@@ -250,9 +252,8 @@ export async function checkRun(opts: RunCheckOptions, extras: RunCheckExtras = {
     }
   }
 
-  // 5. Core checks: freshness, then spec. A unit for a platform outside opts.platforms is dropped.
+  // 5. Core checks: freshness, then spec.
   const ctx: SelectedCoreCheckContext = { root, config, registry, specs, tier, scope, selection: { platforms: selection, host }, run, ...(noBuilds ? { readOnly: true } : {}) };
-  const isSelected = (r: CheckUnitResult) => opts.platforms === undefined || r.scope === 'core' || opts.platforms.includes(r.scope);
   for (const stage of CORE_STAGES) {
     if (!has(stage)) continue;
     for (const check of deps.coreChecks ?? registeredCoreChecks) {

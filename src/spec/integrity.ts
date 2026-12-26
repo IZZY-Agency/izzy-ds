@@ -5,7 +5,9 @@ import { stat } from 'node:fs/promises';
 import { adapters } from '../adapters/index.js';
 import type { Adapter } from '../core/adapter.js';
 import { CLOSURE_PLATFORMS, getGraph, type DependencyGraph } from '../check/graph.js';
-import { expandGlobs, galleryGlobs } from '../check/files.js';
+import { galleryGlobs } from '../check/files.js';
+import { gapUnits } from '../check/gaps.js';
+import { walkRepo } from '../core/glob.js';
 import { offHostUnit, prepareAdapters, selectionOf } from '../check/prepare.js';
 import { homeLayout } from '../core/layout.js';
 import { readTextSafe, resolveInside, UnsafePathError } from '../core/safe-fs.js';
@@ -245,10 +247,11 @@ export function createSpecIntegrityCheck(deps: SpecCheckDeps): CoreCheck {
           const impl = s.implementations[p];
           if (impl !== undefined) covered.add(impl);
         }
-        const files = await expandGlobs(root, platformConfig.components, [
+        const { files, gaps } = await walkRepo(root, platformConfig.components, [
           ...platformConfig.generated, ...galleryGlobs(platformConfig.galleries, '*'), ...galleryGlobs(platformConfig.galleries, null),
         ]);
         units.push(
+          ...gapUnits(gaps, { prefix: `${p}:spec:coverage`, scope: p, stage: 'spec', globs: `platforms.${p}.components` }),
           unit(
             `${p}:spec:coverage`,
             p,

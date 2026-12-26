@@ -2,7 +2,8 @@
 // check of them shares (the registry index with the Tailwind theme names, feeds, preprocessor variables, functions).
 import path from 'node:path';
 import type { AdapterContext } from '../../../core/adapter.js';
-import { expandRepoGlobs } from '../../../core/glob.js';
+import { gapsInScope } from '../../../check/gaps.js';
+import { excludesFolder, walkRepo, type RepoGap } from '../../../core/glob.js';
 import { indexRegistry, type RegistryToken } from '../../../core/registry.js';
 import { readTextSafe, resolveInside } from '../../../core/safe-fs.js';
 import type { WebOptions } from '../options.js';
@@ -18,6 +19,7 @@ import type { FeedKey, ValueScope } from './value-check.js';
 /** The source set by kind, plus the files izzy-ds can't check (`.sass`, `.styl`, `.sss`, `.mdx`), reported, never skipped. */
 export interface SourceFiles extends FileKinds {
   unsupported: string[];
+  gaps: RepoGap[]; // what the walk of the source globs could not look at: each an `error` unit (issue #121)
 }
 
 /** The web platform's generated files: what the source scan skips, and the kit files only partly exempt. */
@@ -55,16 +57,19 @@ export async function sourceFiles(ctx: AdapterContext<WebOptions>): Promise<Sour
 export async function wholeSourceFiles(ctx: AdapterContext<WebOptions>): Promise<SourceFiles> {
   const generated = await generatedOf(ctx);
   const keep = (file: string) => !isGenerated(generated, file);
-  const kinds = kindsOf((await expandRepoGlobs(ctx.root, ctx.config.platforms.web?.source ?? [])).filter(keep));
-  return { css: kinds.css, markup: kinds.markup, scripts: kinds.scripts, unsupported: kinds.unsupported };
+  // a name counts as a gap only for a file some check reads: one of a known kind
+  const known = (file: string) => Object.values(kindsOf([file])).some((list) => list.length > 0);
+  const { files, gaps } = await walkRepo(ctx.root, ctx.config.platforms.web?.source ?? [], [], { keep: (file) => keep(file) && known(file) });
+  const kinds = kindsOf(files);
+  return { ...kinds, gaps: gaps.filter((g) => g.kind === 'file' || !excludesFolder(g.path, generated.globs)) };
 }
 
-/** A source set intersected with `scope.files` (unchanged for the whole scope). */
+/** A source set intersected with `scope.files` (unchanged for the whole scope), with the gaps those files lie in. */
 export function narrow(files: SourceFiles, scope: AdapterContext<WebOptions>['scope']): SourceFiles {
   if (scope.all) return files;
   const scoped = new Set(scope.files);
   const keep = (file: string) => scoped.has(file);
-  return { css: files.css.filter(keep), markup: files.markup.filter(keep), scripts: files.scripts.filter(keep), unsupported: files.unsupported.filter(keep) };
+  return { css: files.css.filter(keep), markup: files.markup.filter(keep), scripts: files.scripts.filter(keep), unsupported: files.unsupported.filter(keep), gaps: gapsInScope(files.gaps, scope) };
 }
 
 /**

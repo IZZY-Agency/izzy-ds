@@ -1,4 +1,6 @@
 // Review attestations (Plan 2 Task 13; spec §7.6). Every repo, spec, token value and stub here is a labelled test input.
+import { chmodSync } from 'node:fs';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   AttestationError, auditsFor, changedInputs, computeContext, parseAttestation, reviewPath, serializeAttestation, validateCommands,
@@ -225,6 +227,22 @@ describe('computeContext', () => {
     await writeRepoFile(root, '__proto__', 'two\n');
     expect((await contextOf(root, { specs: [proto], web: { dependencies: {} } })).digest).not.toBe(before.digest);
   });
+});
+
+// issue #121: a digest over the foundations it could read would record a review of all of them
+it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('computeContext refuses a foundations folder it cannot list, and names it', async () => {
+  const root = await makeRepo(FILES);
+  const dir = path.join(root, 'specs/foundations');
+  chmodSync(dir, 0o000);
+  try {
+    const err = await contextOf(root).then(() => undefined, (e: unknown) => e);
+    expect(err).toBeInstanceOf(AttestationError);
+    expect((err as Error).message).toBe(
+      "foundations: specs/foundations can't be listed (EACCES), so what it holds was not checked; make the folder readable (chmod u+rx specs/foundations), then check again",
+    );
+  } finally {
+    chmodSync(dir, 0o755);
+  }
 });
 
 describe('changedInputs', () => {
