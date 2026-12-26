@@ -209,8 +209,9 @@ class RecoveryTime {
 
 /**
  * The budget of a second copy: a cap of its own, as large as that of the run, since a cap bounds one read of a run's folder
- * and a run of the largest size must be able to come back. So a recovered run reads up to twice the cap. Its reads end with
- * the recovery's time; once the copy is judged, only by the cap.
+ * and a run of the largest size must be able to come back, after a try that failed too. So a run reads up to four caps in time,
+ * Gradle's copy and three tries, and holds two copies at once: nothing of one that is not taken is kept but the names of files.
+ * Its reads end with the recovery's time; once the copy is judged, only by the cap.
  */
 class CopyBudget extends ReadBudget {
   private time: RecoveryTime | null;
