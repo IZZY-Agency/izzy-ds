@@ -8,7 +8,8 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { sha256 } from '../../src/core/safe-fs.js';
 import { ApplyError, adoptPending, applyPlan, assertMayPlan, finishStoppedRemove, rollbackPending, tempNameFor } from '../../src/lifecycle/plan/apply.js';
-import { JOURNAL_PATH, loadJournal } from '../../src/lifecycle/plan/journal.js';
+import { JOURNAL_PATH, journalText, loadJournal, type Journal } from '../../src/lifecycle/plan/journal.js';
+import { draftedState } from '../../src/lifecycle/plan/plan-file.js';
 import { MANIFEST_PATH, saveManifest } from '../../src/lifecycle/plan/manifest.js';
 import { backupPath } from '../../src/lifecycle/plan/paths.js';
 import type { ApplyStep, Plan } from '../../src/lifecycle/plan/types.js';
@@ -506,7 +507,7 @@ describe('a journal changed after a remove was applied', { timeout: SLOW }, () =
   const start = async () => {
     await writeRepoFile(f.root, KIT, 'old\n');
     await saveManifest(f.root, { version: 1, kit: '0.0.0', files: { [KIT]: { digest: sha256('old\n'), source: null } }, blocks: {} });
-    const plan = await planned(f, draft('remove', [{ kind: 'delete', path: KIT, digest: sha256('old\n'), description: 'retired' }]));
+    const plan = await planned(f, draft('remove', [{ kind: 'delete', path: KIT, digest: sha256('old\n'), description: 'retired' }], { drafted: await draftedState(f.root) }));
     return { plan, run: () => applyPlan(f.root, applyOpts(f, plan, { consented: true })) };
   };
   const REFUSED = (id: string) =>
@@ -600,6 +601,98 @@ describe('a journal changed after a remove was applied', { timeout: SLOW }, () =
     expect([text(JOURNAL_PATH), text(MANIFEST_PATH)]).toEqual([theirs, null]);
     expect(message(await caught(rollback()))).toBe(ENDED(plan.digest, [JOURNAL_PATH]));
     expect([text(JOURNAL_PATH), text(MANIFEST_PATH), text(KIT)]).toEqual([theirs, null, null]);
+    nothingLeft();
+  });
+
+  // Review 1 of #241, finding 1: the journal is decided on and written over on one reading, so an entry that comes in between
+  // two of its reads is no part of what the remove deletes.
+  it('checked out right before any read of the journal: the entry is never deleted with it', async () => {
+    let n = 0;
+    for (let reached = true; reached; ) {
+      await dropFixture(f);
+      f = await makeFixture();
+      await writeRepoFile(f.root, JOURNAL_PATH, JSON.stringify({ version: 1, entries: [entry(OWN)], pending: null }));
+      const { run } = await start();
+      n += 1;
+      let seen = 0;
+      await stopAt(scope(), null, () => caught(run()), (op, a) => {
+        if (op === 'open' && a[0]!.endsWith(path.join('.izzy-ds', 'journal.json')) && !a[0]!.includes('staging') && ++seen === n) mergeIn();
+        return false;
+      });
+      reached = seen >= n;
+      if (reached) expect(now().entries, `before read ${n}`).toContainEqual(entry());
+    }
+    expect(n).toBeGreaterThan(4);
+  });
+
+  // finding 2: a resumed remove deletes only the journal it was drafted for
+  const before = { 'with an entry': [entry(OWN)], 'with none': null };
+  const stoppedBefore = async (what: keyof typeof before, write: (j: object) => string = (j) => JSON.stringify(j)) => {
+    if (before[what] !== null) await writeRepoFile(f.root, JOURNAL_PATH, write({ version: 1, entries: before[what], pending: null }));
+    const r = await start();
+    expect((await stopAt(scope(), { n: 2, after: false }, r.run, writesJournal(r.plan))).stopped).toBe(true);
+    expect(now().pending).not.toBeNull();
+    return r;
+  };
+  it.each(Object.keys(before) as (keyof typeof before)[])('stopped before its commit, a journal %s, another merged in beside its `pending`: apply refuses, deletes nothing, and --rollback undoes it', async (what) => {
+    const { plan, run } = await stoppedBefore(what);
+    const manifest = text(MANIFEST_PATH);
+    const theirs = mergeIn();
+    const err = await caught(run());
+    expect(err).toMatchObject({ code: 'stale' });
+    expect(message(err)).toBe(
+      `${JOURNAL_PATH} changed while the remove was interrupted, ${BY}, and the remove would delete what it holds now; izzy-ds overwrote nothing in it; ` +
+        `run ${cliAt(f.root)} apply --rollback, which takes out only the remove's own pending mark, then plan again`,
+    );
+    expect([text(JOURNAL_PATH), text(MANIFEST_PATH)]).toEqual([theirs, manifest]);
+    expect(recordLeft()).toMatchObject({ id: plan.digest });
+    await caught(rollback());
+    expect(now()).toEqual({ version: 1, entries: [...(before[what] ?? []), entry()], pending: null });
+    expect(text(KIT)).toBe('old\n');
+    expect(JSON.parse(text(MANIFEST_PATH)!)).toMatchObject({ files: { [KIT]: { digest: sha256('old\n') } } });
+    nothingLeft();
+  });
+  it.each([
+    ['formatted by hand', 'with an entry', (j: object) => JSON.stringify(j), false],
+    ["as izzy-ds writes it, and begun by a version that staged no copy of it", 'with an entry', (j: object) => journalText(j as Journal), true],
+    ['with none before it', 'with none', undefined, false],
+  ] as const)('stopped before its commit, the journal unchanged (%s): the next apply finishes the remove', async (_, what, write, older) => {
+    const { plan, run } = await stoppedBefore(what, write);
+    const copy = at(backupPath(plan.digest, JOURNAL_PATH));
+    expect(existsSync(copy)).toBe(what === 'with an entry');
+    if (older) rmSync(copy);
+    expect(await caught(run())).toMatchObject({ status: 'applied' });
+    expect([text(JOURNAL_PATH), text(MANIFEST_PATH), text(KIT)]).toEqual([null, null, null]);
+    nothingLeft();
+  });
+
+  // finding 5: a journal that is gone changed too, unless this process deleted it
+  it('gone right before the manifest is deleted, or after a stop: the manifest is not deleted', async () => {
+    const { plan, run } = await start();
+    let kept: string | null = null;
+    const err = await looks(() => {
+      rmSync(at(JOURNAL_PATH));
+      kept = text(MANIFEST_PATH);
+    }, run, 'manifest.json', async () => {
+      await dropFixture(f);
+      f = await makeFixture();
+      await start();
+    });
+    expect(message(err)).toBe(REFUSED(plan.digest));
+    expect(kept).not.toBeNull();
+    expect([text(JOURNAL_PATH), text(MANIFEST_PATH)]).toEqual([null, kept]);
+    expect(text(backupPath(plan.digest, KIT))).toBe('old\n');
+  });
+  it('stopped after its commit, then a branch without a journal: the manifest is not deleted, and --rollback undoes the remove', async () => {
+    const { run } = await stopped();
+    const manifest = text(MANIFEST_PATH);
+    expect(manifest).not.toBeNull();
+    rmSync(at(JOURNAL_PATH));
+    expect(await caught(run())).toMatchObject({ code: 'pending' });
+    expect(text(MANIFEST_PATH)).toBe(manifest);
+    await caught(rollback());
+    expect([text(JOURNAL_PATH), text(KIT)]).toEqual([null, 'old\n']);
+    expect(JSON.parse(text(MANIFEST_PATH)!)).toMatchObject({ files: { [KIT]: { digest: sha256('old\n') } } });
     nothingLeft();
   });
 });

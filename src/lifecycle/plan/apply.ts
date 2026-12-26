@@ -2750,7 +2750,20 @@ async function bothWaysOut(root: string): Promise<string> {
 }
 // Issue #234: this user's record proves the remove, and something else changed the journal since its commit: neither state
 // file is izzy-ds's to delete then. An apply refuses (removeJournalChanged); --rollback ends it (finishRemoveKept).
-const removalJournalMoved = (record: PendingRecord, now: string | null): boolean => record.removing !== undefined && now !== null && now !== record.removing.journal;
+const removalJournalMoved = (record: PendingRecord, now: string | null): boolean => record.removing !== undefined && now !== record.removing.journal;
+// Issue #234: whether `journal`, met by the resume of a stopped remove, holds the entries the remove was drafted for and no
+// other: the remove deletes that file, so an entry merged in beside its `pending` would go with it. The record has the
+// journal's digest from before the begin: the journal without `pending` has it, or staging's copy does (a journal whose text
+// was formatted otherwise), with the same entries.
+async function coversJournal(root: string, record: PendingRecord, journal: Journal): Promise<boolean> {
+  if (record.journal === null) return journal.entries.length === 0;
+  if (record.journal === undefined) return false;
+  if (sha256(journalText({ ...journal, pending: null })) === record.journal) return true;
+  if ((await stagingHeld(root, record)) !== 'held') return false;
+  const copy = await copyState(root, backupPath(record.id, JOURNAL_PATH), record.journal);
+  if ('missing' in copy || copy.bytes === null) return false;
+  return canonicalJson((JSON.parse(text(copy.bytes)) as Journal).entries) === canonicalJson(journal.entries);
+}
 const removeJournalChanged = (id: string) =>
   new PlanError(
     'pending',
@@ -3244,13 +3257,13 @@ async function context(root: string, plan: Plan, journal: Journal, opts?: Partia
  * by the repo's real path) and then in the journal's `pending`. Exported for the crash tests; applyPlan calls it.
  */
 export async function beginTransaction(root: string, plan: Plan, env: NodeJS.ProcessEnv = process.env): Promise<void> {
-  await withCli(root, undefined, async () => void (await withApplyLock(await realpath(root), env, () => startTransaction(root, plan, env), undefined, reservedClaim(root, env))));
+  await withCli(root, undefined, async () => void (await withApplyLock(await realpath(root), env, async () => startTransaction(root, plan, env, await readJournal(root)), undefined, reservedClaim(root, env))));
 }
 
 // beginTransaction under a lock the caller holds: the staging folder is removed only once the lock is taken, so a
-// concurrent apply's copies are never deleted (review I-4).
-async function startTransaction(root: string, plan: Plan, env: NodeJS.ProcessEnv): Promise<JournalOnDisk> {
-  const was = await readJournal(root); // read once: its digest is what the record holds, and what `pending` is saved over (issue #234)
+// concurrent apply's copies are never deleted (review I-4). `was` (issue #234): the journal its caller decided on; its digest
+// is what the record holds and what `pending` is saved over, so one changed since that reading makes the begin fail.
+async function startTransaction(root: string, plan: Plan, env: NodeJS.ProcessEnv, was: JournalOnDisk): Promise<JournalOnDisk> {
   const { journal } = was;
   if (journal.pending) throw new PlanError('pending', `an apply is already pending (${journal.pending.id}); run ${cli()} apply to finish it or ${cli()} apply --rollback`);
   // a fresh transaction never starts over a rollback stopped in its clean-up (round 11, row 3)
@@ -3478,6 +3491,13 @@ async function begin(
   await copy(() => writeSteps(root, held));
   for (const [p, to] of backups) if (to !== null) await copy(() => writeCopy(root, plan.digest, p, initial.get(p)!, modes.get(p)));
   if (manifest !== null) await copy(() => writeCopy(root, plan.digest, MANIFEST_PATH, manifest, modes.get(MANIFEST_PATH)));
+  // issue #234: a remove deletes the journal, so its resume needs the entries it was drafted for (coversJournal): the very
+  // bytes the record's digest is of
+  if (plan.command === 'remove' && was.digest !== null) {
+    const now = await readOrNull(root, JOURNAL_PATH);
+    if (now === null || digestOf(now) !== was.digest) throw new JournalChanged();
+    await copy(() => writeCopy(root, plan.digest, JOURNAL_PATH, now, 'state'));
+  }
   if (!(await stillReserved(root, plan.digest, made))) throw notReserved(plan.digest);
   const begun = await writeJournal(root, { ...was.journal, pending: { id: plan.digest, startedAt, done: [], backups: record.backups, ...(owner ?? {}) } }, plan.digest, was);
   await setClaimReserving(realRoot, null); // the journal's `pending` now names it
@@ -4229,13 +4249,23 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
   const expected = expectations(plan, record === null ? await baseOnDisk(root, plan) : await resumeCopies(root, record));
   // review 1, R02: a fresh start of a plan bound to the journal and the manifest it was drafted from (remove) needs both as
   // they were: another apply committed since, or an owned file came back, and the plan no longer says what it removes
-  if (record === null) for (const p of await draftedMoved(root, plan)) throw stale(p, 'changed after the plan was made');
+  if (record === null) for (const p of await draftedMoved(root, plan, disk.digest)) throw stale(p, 'changed after the plan was made');
   // Codex re-check R2-9: the checkpoint read once, for the resume check and for the steps the run skips alike
   let checkpoint: number[] | null = null;
   // T2-2: what the stopped run's checkpoint says it was writing and skipped, carried on by this run's checkpoints
   const prior = record === null ? null : await readCheckpoint(root, record.id, plan.steps.length, env);
   const skipped = [...(prior?.skipped ?? [])];
   if (record !== null) {
+    // issue #234: refused before any step, on the reading every write below is made over
+    if (plan.command === 'remove' && !(await coversJournal(root, record, journal))) {
+      throw new PlanError(
+        'stale',
+        withHint(
+          `${JOURNAL_PATH} changed while the remove was interrupted, ${SOMETHING_ELSE}, and the remove would delete what it holds now; izzy-ds overwrote nothing in it`,
+          `run ${cli()} apply --rollback, which takes out only the remove's own pending mark, then plan again`,
+        ),
+      );
+    }
     await resumeManifest(root, record);
     // issue #223: a manifest something else changed since is refused before any step or save, never taken in
     if (!(await manifestIsOwn(root, record, journal, env, digestOf(await manifestBytes(root))))) {
@@ -4255,7 +4285,7 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
   const resuming = record !== null;
   if (record === null) {
     if (opts.review !== undefined) await opts.review(plan); // R2-6: under the claim, right before the fresh transaction
-    disk = await startTransaction(root, plan, env); // as it was saved, never read again: one checked out since isn't the apply's
+    disk = await startTransaction(root, plan, env, disk); // as it was saved, never read again: one checked out since isn't the apply's
     journal = disk.journal;
     record = await recordOf(root, journal.pending!, env);
   }
