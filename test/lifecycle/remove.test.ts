@@ -1139,12 +1139,17 @@ describe('review 2: what a remove plan binds and schedules', { timeout: SLOW }, 
 
   it('Z13: with --root from another folder, the install is printed with the folder it must run in', async () => {
     const r = await wired();
-    expect(await removeCommand({}, fakeIO(r.root, r.env), {})).toBe(0);
+    // a checkout whose name each shell has to quote, and quotes its own way
+    const parent = fs.realpathSync.native(tempDir('izzy-ds-quoted-'));
+    const root = path.join(parent, "it's here");
+    fs.cpSync(r.root, root, { recursive: true });
+    expect(await removeCommand({}, fakeIO(root, r.env), {})).toBe(0);
     const other = tempDir('izzy-ds-other-shell-'); // the shell's folder: not the checkout
-    const io = { ...fakeIO(other, r.env), findRoot: async () => r.root };
+    const io = { ...fakeIO(other, r.env), findRoot: async () => root };
     expect(await applyCommand({ yes: true }, io, { confirm: noTTY, runner: fakeRunner(() => 1).runner })).toBe(2);
-    const npm = PM_COMMANDS.npm;
-    expect(io.stderr.join('')).toContain(`run ${npm.install[0]} ${npm.dirFlag} ${shellWord(fs.realpathSync.native(r.root))} ${npm.install.slice(1).join(' ')} ${REINSTALL}`);
+    // written out for the shell izzy-ds prints for on this host: PowerShell on Windows, else a POSIX one
+    const install = process.platform === 'win32' ? `npm --prefix '${parent}\\it''s here' install` : `npm --prefix '${parent}/it'\\''s here' install`;
+    expect(io.stderr.join('')).toContain(`so run ${install} ${REINSTALL}`);
   });
 });
 
