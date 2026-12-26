@@ -80,8 +80,9 @@ async function drop(mine: Own, f: Fixture): Promise<void> {
   await dropFixture(f);
 }
 
-async function scenario(mine: Own): Promise<Scenario> {
+async function scenario(mine: Own, before: (root: string) => void = () => {}): Promise<Scenario> {
   const f = await fixture(mine);
+  before(f.root);
   await writeRepoFile(f.root, 'AGENTS.md', '# Team\n');
   await writeRepoFile(f.root, 'docs/x.md', 'x\n');
   const plan = await planned(f, draft('init', STEPS, { packageManager: 'npm' }));
@@ -235,6 +236,57 @@ describe.skipIf(process.platform === 'win32')('the kill sweep', () => {
       expect(r.ops).toBeGreaterThan(20);
       expect(r.points).toBeGreaterThan(0);
       if (STRIDE === 1) expect(r.points).toBe(2 * r.ops - r.rejected); // round 6, row 4
+      expect(r.failures.join('\n')).toBe('');
+    }, limit(POINTS.clean));
+  }
+
+  // Issue #232: the same plan with `.claude` a link to a folder of the repository that holds nothing. What the apply makes
+  // below it is made in that folder, and a rollback leaves none of it there (every path is at its recorded place, so nothing
+  // may be listed either): the tree is as before, the plan included, and applies.
+  for (const recover of ['rollback, then applied again', 'applied again'] as const) {
+    it(`an apply through a linked agent folder, killed at any point, then ${recover}: nothing of it left behind`, async () => {
+      const mine = own;
+      const linked = async (): Promise<Scenario> => {
+        const s = await scenario(mine, (root) => {
+          mkdirSync(path.join(root, 'tools/claude'), { recursive: true });
+          symlinkSync('tools/claude', path.join(root, '.claude'));
+        });
+        expect(s.original['tools/claude/']).toBe('<folder>');
+        return s;
+      };
+      const first = await linked();
+      await applyPlan(first.f.root, applyOpts(first.f, first.plan));
+      const reference = await readTree(first.f.root);
+      await drop(mine, first.f);
+      expect(reference['tools/claude/skills/izzy-ds/SKILL.md']).toBe('skill\n');
+      const r = await sweep(
+        mine,
+        `the apply through a link, then ${recover}`,
+        linked,
+        (s) => applyPlan(s.f.root, applyOpts(s.f, s.plan)),
+        async (s, point) => {
+          const failures: string[] = [];
+          const isDone = async () => (await loadJournal(s.f.root)).entries.some((e) => e.id === s.plan.digest);
+          if (recover !== 'applied again') {
+            await rollbackPending(s.f.root, s.f.env);
+            const tree = await readTree(s.f.root);
+            if ((await isDone()) ? JSON.stringify(noPlanFiles(tree)) !== JSON.stringify(reference) : JSON.stringify(tree) !== JSON.stringify(s.original)) {
+              failures.push(`${point}: rolled back, the tree is neither as before nor as applied`);
+            }
+            for (const d of await debris(s)) failures.push(`${point}: the rollback left ${d}`);
+          }
+          const first = await applyPlan(s.f.root, applyOpts(s.f, s.plan)).catch((e: unknown) => e);
+          const r = first instanceof Error && (await followUnfinished(s, first)) ? await applyPlan(s.f.root, applyOpts(s.f, s.plan)) : (first as Awaited<ReturnType<typeof applyPlan>>);
+          if (r instanceof Error) throw r;
+          if (!['applied', 'already-applied'].includes(r.status) && !(r.status === 'nothing-to-apply' && (await isDone()))) failures.push(`${point}: ${r.status}`);
+          if (JSON.stringify(await readTree(s.f.root)) !== JSON.stringify(reference)) failures.push(`${point}: the tree isn't the applied one`);
+          for (const d of await debris(s)) failures.push(`${point}: left ${d}`);
+          return failures;
+        },
+      );
+      expect(r.ops).toBeGreaterThan(20);
+      expect(r.points).toBeGreaterThan(0);
+      if (STRIDE === 1) expect(r.points).toBe(2 * r.ops - r.rejected);
       expect(r.failures.join('\n')).toBe('');
     }, limit(POINTS.clean));
   }
