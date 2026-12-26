@@ -195,6 +195,13 @@ describe.concurrent('what the reflow check does not judge', () => {
   it('is said in a note when the page has it, and changes no outcome', async () => {
     const shape = await reflowAt('Card', 'clip-path');
     expect([shape.error, shape.reflow, shape.reflowNotes]).toEqual([undefined, [], ['not judged for being cut off at 320 px: content under a clip-path or a mask (1 on this page)']]);
+    for (const state of ['mask', 'clip-path-html']) {
+      const o = await reflowAt('Card', state);
+      expect([state, o.error, o.reflow, o.reflowNotes]).toEqual([state, undefined, [], shape.reflowNotes]);
+    }
+    // the page's own scrolling is judged all the same
+    const wide = await reflowAt('Card', 'mask-fixed-width');
+    expect([wide.reflow, wide.reflowNotes]).toEqual([[{ element: CARD, by: 184, why: 'scrolls' }], shape.reflowNotes]);
     const framed = await reflowAt('Card', 'framed');
     expect([framed.error, framed.reflow, framed.reflowNotes]).toEqual([undefined, [], ['not judged for being cut off at 320 px: content in a frame (1 on this page)']]);
     expect((await reflowAt('Card', 'default')).reflowNotes).toBeUndefined();
@@ -377,6 +384,13 @@ describe.concurrent('contentAt', () => {
     expect((await at(shadow)).unjudged).toEqual({ shadow: 1, shape: 0, frame: 0 });
     const shape = (style: string, inner = 'Test input') => `<div style="${style}">${inner}</div>`;
     expect((await at(shape('clip-path:inset(1px)', '<p>Test</p><p>input</p>') + shape('mask-image:linear-gradient(#000,#000)'))).unjudged).toEqual({ shadow: 0, shape: 2, frame: 0 });
+    // neither cut nor whole, also when the element isn't among the boxes that clip the content; one inside another counts once
+    const icon = '<button aria-label="Test input" style="position:absolute;left:300px;width:60px;height:9px"></button>';
+    const under = await at(`<style>body{overflow-x:hidden}</style>${shape('clip-path:inset(1px)', `${icon}${CUT}${shape('mask-image:linear-gradient(#000,#000)', 'Test input')}`)}`);
+    expect([under.cut, under.whole, under.unjudged.shape]).toEqual([[], [], 1]);
+    // a control whose label is under one is judged by its box
+    const button = `<button style="position:absolute;left:300px;width:60px;height:20px;padding:0;border:0"><span style="clip-path:inset(50%)">Menu</span></button>`;
+    expect((await at(`<style>body{overflow-x:hidden}</style>${button}`)).cut.map((c) => [c.kind, c.name])).toEqual([['button', 'Menu']]);
     // a frame, an embedded page; not one that shows nothing (a tracker's), nor one taken out of the page
     const frame = (attributes: string) => `<iframe srcdoc="Test input" ${attributes}></iframe>`;
     expect((await at(frame('') + frame('width="1" height="1" style="border:0"') + frame('style="visibility:hidden"') + frame('inert'))).unjudged).toEqual({ shadow: 0, shape: 0, frame: 1 });

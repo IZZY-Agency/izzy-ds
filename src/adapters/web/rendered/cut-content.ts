@@ -20,7 +20,7 @@ export interface CutItem extends ContentItem {
 /** Elements that hold content contentAt doesn't judge, by kind. The unit's detail says so (reflow.ts). */
 export interface Unjudged {
   shadow: number; // an open shadow root, not looked into
-  shape: number; // a clip-path or a mask: what it cuts isn't measured
+  shape: number; // a clip-path or a mask: what it holds is neither cut nor whole
   frame: number; // an embedded page, not looked into
 }
 export interface PageContent {
@@ -143,7 +143,6 @@ export function contentAt(chrome: string | null = null): PageContent {
     };
   };
 
-  const shaped = new Set<Element>(); // with a clip-path or a mask, around content that is judged
   type Verdict = 'hidden' | 'whole' | { by: number; side: Side; edge: Box; hider: Element | null; gone: boolean };
   // Walks from `start` through the boxes that can clip it: an absolutely placed element is clipped by its containing block
   // (offsetParent), a fixed one by the window alone. `whole`: `drawn` is the element's own box, which its own overflow
@@ -161,10 +160,8 @@ export function contentAt(chrome: string | null = null): PageContent {
       }
     };
     let fixed = false;
-    const shapes: Element[] = [];
     for (let el: Element | null = start; el !== null && el !== html; ) {
       const style = getComputedStyle(el);
-      if (style.clipPath !== 'none' || style.maskImage !== 'none') shapes.push(el);
       const painted = paints(style);
       if (clips(el, style.display) && (painted || style.overflowX !== 'visible' || style.overflowY !== 'visible')) {
         const own = clipBox(el);
@@ -200,7 +197,6 @@ export function contentAt(chrome: string | null = null): PageContent {
     // the page itself, by its sides alone: nothing scrolls past its start edge, nor past the end one when it hides its
     // overflow or the content is fixed. What is higher than the window is a matter of the window's height, not its width
     lose({ left: 0, right: fixed || hides(pageStyle.overflowX) || paints(htmlStyle) ? page.width : Infinity, top: -Infinity, bottom: Infinity }, null);
-    for (const el of shapes) shaped.add(el);
     return found === null ? 'whole' : { ...(found as Exclude<Verdict, string>), gone };
   };
   // the outermost element between the content and what cuts it that itself runs past that edge
@@ -214,16 +210,20 @@ export function contentAt(chrome: string | null = null): PageContent {
 
   const out: PageContent = { scrolls: [], cut: [], whole: [], unjudged: { shadow: 0, shape: 0, frame: 0 }, complete: document.body.getElementsByTagName('*').length <= MOST };
   if (!out.complete) return out;
-  // false when it is hidden on purpose
-  const add = (el: Element, box: Box, tall: number, what: Omit<ContentItem, 'id'>, whole = false): boolean => {
+  const cutsShape = (style: CSSStyleDeclaration) => style.clipPath !== 'none' || style.maskImage !== 'none';
+  const shaped = new Set<Element>(); // with a clip-path or a mask, around content that is therefore not judged
+  // `shape`: the outermost such element the item is in. False when the item is hidden on purpose, or not judged
+  const add = (el: Element, shape: Element | null, box: Box, tall: number, what: Omit<ContentItem, 'id'>, whole = false): boolean => {
     const v = judge(el, box, tall, whole);
+    if (v !== 'hidden' && shape !== null) shaped.add(shape);
+    if (v === 'hidden' || shape !== null) return false;
     const item = { ...what, id: idOf(el).slice(0, 200), kind: what.kind.slice(0, 200), name: what.name.slice(0, 200) };
     if (v === 'whole') out.whole.push(item);
-    else if (v !== 'hidden') out.cut.push({ ...item, element: pathOf(culprit(el, v)), by: Math.round(v.by), gone: v.gone });
-    return v !== 'hidden';
+    else out.cut.push({ ...item, element: pathOf(culprit(el, v)), by: Math.round(v.by), gone: v.gone });
+    return true;
   };
-  // whether the element draws a text of its own or inside it, one that isn't hidden on purpose
-  const visit = (el: Element): boolean => {
+  // whether a text of the element, or inside it, was judged
+  const visit = (el: Element, around: Element | null): boolean => {
     if (el.matches(SKIPPED) || (chrome !== null && el.matches(chrome))) return false;
     const style = getComputedStyle(el);
     // an element with `display: contents` has no box, so checkVisibility calls it hidden; what it holds is drawn
@@ -235,22 +235,23 @@ export function contentAt(chrome: string | null = null): PageContent {
       if (b.width > 1 && b.height > 1) out.unjudged.frame += 1;
       return false; // what it holds is its fallback, not shown
     }
+    const shape = around ?? (cutsShape(style) ? el : null);
     let drawsText = false;
     Array.from(el.childNodes).forEach((child, i) => {
-      if (child.nodeType === Node.ELEMENT_NODE) drawsText = visit(child as Element) || drawsText;
+      if (child.nodeType === Node.ELEMENT_NODE) drawsText = visit(child as Element, shape) || drawsText;
       else if (visible && child.nodeType === Node.TEXT_NODE && clean(child.textContent) !== '') {
         const box = drawnBox(child);
-        if (box !== null) drawsText = add(el, box, parseFloat(style.fontSize) / 4, { kind: el.localName, name: clean(child.textContent), place: `${pathOf(el)}#${i}` }) || drawsText;
+        if (box !== null) drawsText = add(el, shape, box, parseFloat(style.fontSize) / 4, { kind: el.localName, name: clean(child.textContent), place: `${pathOf(el)}#${i}` }) || drawsText;
       }
     });
     // a control whose label is drawn is judged by that label; an icon's title or a visually hidden label is none
     if (visible && (el.matches(FIELD) || (el.matches(CONTROL) && !drawsText))) {
       const b = el.getBoundingClientRect();
-      if (b.width > 0 && b.height > 0) add(el, b, SLACK, { kind: kindOf(el), name: nameOf(el), place: pathOf(el) }, true);
+      if (b.width > 0 && b.height > 0) add(el, shape, b, SLACK, { kind: kindOf(el), name: nameOf(el), place: pathOf(el) }, true);
     }
     return drawsText;
   };
-  visit(document.body);
+  visit(document.body, cutsShape(htmlStyle) ? html : null);
   out.unjudged.shape = shaped.size;
 
   const by = html.scrollWidth - page.width;
