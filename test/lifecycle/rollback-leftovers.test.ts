@@ -89,9 +89,13 @@ async function rolledBack(how = rollbackPending): Promise<{ restored: string[]; 
 
 const GENERAL = "the apply may have run a command at step 2, and izzy-ds can't tell what it left, because .izzy-ds/plan.json no longer holds this apply's plan; look at git status, ignored files too";
 const CMD = 'npx impeccable@4.7.0 install -y --providers=claude,codex --scope=project';
-const WROTE = '.claude/skills/impeccable/, .claude/agents/impeccable-*.md, .agents/skills/impeccable/, and hooks in .claude/settings.local.json and .codex/hooks.json, which your agent tools go on running';
-const WAY =
-  "; impeccable has no uninstall command: if you don't want it here, delete those files and folders and remove its entries from .claude/settings.local.json and .codex/hooks.json";
+const HOOK_FILES = '.claude/settings.local.json and .codex/hooks.json';
+const PLACES = '.claude/skills/impeccable/, .claude/agents/impeccable-*.md, .agents/skills/impeccable/';
+const REGISTERED = `; impeccable's hooks are registered in ${HOOK_FILES}, and your agent tools go on running them`;
+const NO_UNINSTALL = "; impeccable has no uninstall command: if you don't want it here, ";
+const LOOK = "look in those places, remove what its installer added and keep your team's own agents and files";
+const WROTE = `${PLACES}${REGISTERED}`;
+const WAY = `${NO_UNINSTALL}${LOOK}, and take only impeccable's hooks out of ${HOOK_FILES}`;
 const GIT_WAY = '; delete the ones that are new, and restore from git the ones that were there before';
 const SWIFT_LEFT = '.izzy-ds/ios/tools/.build/, .izzy-ds/ios/tools/Package.resolved';
 const BUILD_LEFT = 'tokens-dist/, specs/index.md, .github/CODEOWNERS';
@@ -100,7 +104,7 @@ describe("what the commands left, after the apply's own rollback (issue #139)", 
   it('web: impeccable ran and npm install failed: names its files, its hooks and the way out, and deletes none', async () => {
     const { message, left } = await failed(await web());
     expect(message).toBe('step 3 failed: npm install exited with code 1; the plan was rolled back (restored docs/x.md)');
-    expect(left).toEqual([`step 2 ran ${CMD}, and the rollback doesn't undo what it wrote: ${WROTE}${WAY}`]);
+    expect(left).toEqual([`step 2 ran ${CMD}, and the rollback doesn't undo what it wrote in ${WROTE}${WAY}`]);
     expect(has('.claude/skills/impeccable/SKILL.md') && has('.codex/hooks.json')).toBe(true);
   });
 
@@ -119,7 +123,29 @@ describe("what the commands left, after the apply's own rollback (issue #139)", 
     });
     const { left } = await failed(await web([edit, IMPECCABLE]), r);
     expect(left).toEqual([
-      `step 2 began ${CMD}, and the rollback doesn't undo what it may have written: .claude/skills/impeccable/; impeccable has no uninstall command: if you don't want it here, delete those files and folders`,
+      `step 2 began ${CMD}, and the rollback doesn't undo what it may have written in .claude/skills/impeccable/${NO_UNINSTALL}${LOOK}`,
+    ]);
+  });
+
+  it("the team's own agent with impeccable's prefix: its line never says to delete a folder or a pattern", async () => {
+    put('.claude/agents/impeccable-reviewer.md', "the team's own agent\n");
+    const r = fakeRunner((argv) => {
+      if (argv[0] === 'npx') put('.claude/settings.local.json', HOOKED);
+      return argv[0] === 'npx' ? 0 : 1;
+    });
+    const { left } = await failed(await web(), r);
+    expect(left).toEqual([expect.stringContaining(`${NO_UNINSTALL}${LOOK}, and take only impeccable's hooks out of .claude/settings.local.json`)]);
+    expect(left[0]).not.toContain('delete');
+  });
+
+  it('only the hooks are on disk: the line names no other place', async () => {
+    const r = fakeRunner((argv) => {
+      if (argv[0] === 'npx') put('.claude/settings.local.json', HOOKED);
+      return argv[0] === 'npx' ? 0 : 1;
+    });
+    const { left } = await failed(await web(), r);
+    expect(left).toEqual([
+      `step 2 ran ${CMD}, and the rollback doesn't undo what it wrote; impeccable's hooks are registered in .claude/settings.local.json, and your agent tools go on running them${NO_UNINSTALL}take only impeccable's hooks out of .claude/settings.local.json`,
     ]);
   });
 
@@ -156,8 +182,8 @@ describe("what the commands left, after the apply's own rollback (issue #139)", 
 
 describe('what the commands left, after apply --rollback', () => {
   it.each([
-    ['killed while impeccable ran', 1, `step 2 may have run ${CMD}, and the rollback doesn't undo what it may have written: ${WROTE}${WAY}`],
-    ['killed while the step after it ran', 2, `step 2 ran ${CMD}, and the rollback doesn't undo what it wrote: ${WROTE}${WAY}`],
+    ['killed while impeccable ran', 1, `step 2 may have run ${CMD}, and the rollback doesn't undo what it may have written in ${WROTE}${WAY}`],
+    ['killed while the step after it ran', 2, `step 2 ran ${CMD}, and the rollback doesn't undo what it wrote in ${WROTE}${WAY}`],
   ])('web, %s', async (_name, calls, line) => {
     await killed(await web(), calls, runner('npm'));
     expect(await rolledBack()).toEqual({ restored: ['docs/x.md'], left: [line] });
@@ -172,7 +198,7 @@ describe('what the commands left, after apply --rollback', () => {
     expect(at.stopped).toBe(true);
     const { message, left } = await failed(plan, fakeRunner());
     expect(message).toContain('izzy-ds finished the rollback');
-    expect(left).toEqual([`step 2 ran ${CMD}, and the rollback doesn't undo what it wrote: ${WROTE}${WAY}`]);
+    expect(left).toEqual([`step 2 ran ${CMD}, and the rollback doesn't undo what it wrote in ${WROTE}${WAY}`]);
   });
 
   it('a rollback stopped in its clean-up, its checkpoint gone: no run step is ruled out', async () => {
@@ -183,7 +209,7 @@ describe('what the commands left, after apply --rollback', () => {
     expect(at.stopped).toBe(true);
     put('node_modules/x.json');
     expect((await rolledBack()).left).toEqual([
-      `step 2 may have run ${CMD}, and the rollback doesn't undo what it may have written: ${WROTE}${WAY}`,
+      `step 2 may have run ${CMD}, and the rollback doesn't undo what it may have written in ${WROTE}${WAY}`,
       expect.stringMatching(/^step 3 may have run npm install, /),
     ]);
   });
@@ -202,7 +228,7 @@ describe('what the commands left, after apply --rollback', () => {
     await killed(plan, 1);
     const refusing = Object.assign(runner().runner, { resolve: () => Promise.reject(new Error('no such program (test input)')), spawn: () => Promise.reject(new Error('never')) });
     const { left } = await failed(plan, { calls: [], runner: refusing });
-    expect(left).toEqual([`step 2 may have run ${CMD}, and the rollback doesn't undo what it may have written: ${WROTE}${WAY}`]);
+    expect(left).toEqual([`step 2 may have run ${CMD}, and the rollback doesn't undo what it may have written in ${WROTE}${WAY}`]);
   });
 
   it("a lockfile the rollback kept as the team's is not called restored", async () => {
@@ -242,7 +268,7 @@ describe('what the commands left, after apply --rollback', () => {
   it('--adopt, the record lost: the plan is found by the digest the journal names', async () => {
     await killed(await web(), 1);
     rmSync(pendingRecordPath(f.env));
-    expect((await rolledBack(adoptPending)).left).toEqual([`step 2 may have run ${CMD}, and the rollback doesn't undo what it may have written: ${WROTE}${WAY}`]);
+    expect((await rolledBack(adoptPending)).left).toEqual([`step 2 may have run ${CMD}, and the rollback doesn't undo what it may have written in ${WROTE}${WAY}`]);
   });
 
   it.each([
@@ -312,7 +338,7 @@ describe('the lines as izzy-ds apply prints them', () => {
     expect(io.stdout.map((s) => s.trimEnd())).toEqual([
       'izzy-ds apply --rollback: restored 1 file',
       '  docs/x.md',
-      `izzy-ds apply: step 2 may have run ${CMD}, and the rollback doesn't undo what it may have written: ${WROTE}${WAY}`,
+      `izzy-ds apply: step 2 may have run ${CMD}, and the rollback doesn't undo what it may have written in ${WROTE}${WAY}`,
     ]);
   });
 

@@ -119,12 +119,18 @@ export async function runLeftLine(
   const paths = (await onDisk(leaves.paths.filter(own), (p) => isThere(root, p))).map(escapeControls);
   const hooks = await onDisk(leaves.hooks.filter(own), (p) => hookThere(root, p));
   if (paths.length === 0 && hooks.length === 0) return null;
-  const hooked = hooks.length === 0 ? [] : [`${paths.length === 0 ? '' : 'and '}hooks in ${hooks.join(' and ')}, which your agent tools go on running`];
-  const said = `${did} ${leaves.shown}, and the rollback doesn't undo what it ${reached === 'ran' ? 'wrote' : 'may have written'}: ${[...paths, ...hooked].join(', ')}`;
+  const wrote = `${did} ${leaves.shown}, and the rollback doesn't undo what it ${reached === 'ran' ? 'wrote' : 'may have written'}`;
   if (leaves.form === 'impeccable') {
-    const undo = [...(paths.length === 0 ? [] : ['delete those files and folders']), ...(hooks.length === 0 ? [] : [`remove its entries from ${hooks.join(' and ')}`])];
-    return withHint(said, `impeccable has no uninstall command: if you don't want it here, ${undo.join(' and ')}`);
+    // the places hold the team's own files too (an agent named impeccable-reviewer.md), so nothing here says to delete one
+    const files = hooks.join(' and ');
+    const said = `${wrote}${paths.length === 0 ? '' : ` in ${paths.join(', ')}`}${hooks.length === 0 ? '' : `; impeccable's hooks are registered in ${files}, and your agent tools go on running them`}`;
+    const undo = [
+      ...(paths.length === 0 ? [] : ["look in those places, remove what its installer added and keep your team's own agents and files"]),
+      ...(hooks.length === 0 ? [] : [`take only impeccable's hooks out of ${files}`]),
+    ];
+    return withHint(said, `impeccable has no uninstall command: if you don't want it here, ${undo.join(', and ')}`);
   }
+  const said = `${wrote}: ${paths.join(', ')}`;
   if (leaves.form === 'install') {
     return withHint(said, `${opts.lockfileBack ? 'the lockfile is restored, and ' : ''}${paths.join(' and ')} may no longer match ${opts.lockfileBack ? 'it' : 'the lockfile'}: run ${opts.again} again`);
   }
