@@ -4,8 +4,11 @@ package agency.izzy.ds.fixture
 import agency.izzy.ds.kit.repo.ELEMENT_ORDER
 import agency.izzy.ds.kit.repo.elementOrder
 import agency.izzy.ds.kit.repo.showElementOrder
+import agency.izzy.ds.kit.ElementNames
 import agency.izzy.ds.kit.LiveTree
+import agency.izzy.ds.kit.nodesOf
 import agency.izzy.ds.kit.runJvmAtfInWindows
+import agency.izzy.ds.kit.viewsOf
 import android.app.Activity
 import android.content.Context
 import android.graphics.Rect
@@ -18,8 +21,14 @@ import android.view.accessibility.AccessibilityNodeProvider
 import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.ViewRootForTest
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.github.takahirom.roborazzi.InternalRoborazziApi
@@ -65,6 +74,19 @@ class ElementOrderTest {
         assertEquals((1..3000).toList(), places)
         assertEquals("once live, and once as the framework has it", 2, live.passes)
     }
+    /** An empty tag names neither a node nor its text, which goes by what it is in, as one without a tag does. */
+    @Test
+    fun anEmptyTagIsNoNameOfANodeOrOfItsText() {
+        val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup().get()
+        activity.setContent { Box(Modifier.testTag("around").semantics(mergeDescendants = true) {}) { BasicText("a text", Modifier.testTag("")) } }
+        shadowOf(Looper.getMainLooper()).idle()
+        val names = ElementNames(listOf(activity.window.decorView))
+        val nodes = viewsOf(activity.window.decorView.rootView).filterIsInstance<ViewRootForTest>().flatMap { nodesOf(it.semanticsOwner.unmergedRootSemanticsNode) }
+        val text = nodes.single { SemanticsProperties.Text in it.config }
+        assertEquals("" to null, text.config[SemanticsProperties.TestTag] to names.of(text))
+        assertEquals("around", names.ofText(text)?.name)
+    }
+
     /** What tells one element from another: a window where any of it is another when it is read again has no element known. */
     @Test
     fun aPartThatDiffersInOneThingWhenItIsReadAgainMakesItsWindowsElementsUnknown() {
