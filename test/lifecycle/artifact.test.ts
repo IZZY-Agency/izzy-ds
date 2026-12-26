@@ -289,6 +289,24 @@ describe('homeArtifactGenerator', () => {
       expect((err as ArtifactError).message).toBe('"specs/components/o\\\\dd.md" has a backslash in its name, and a home artifact carries every spec; rename it, then build again');
     });
 
+    // review 1 of #260: the list is taken after the check for links, so what that check saw is what the artifact holds
+    it('lists a spec saved while the other generators run', async () => {
+      const rel = 'specs/archive/late.md';
+      const saves: Generator = {
+        name: 'saves',
+        generate: async () => {
+          fs.mkdirSync(path.join(root, 'specs/archive'), { recursive: true });
+          fs.writeFileSync(path.join(root, rel), '# spec (test input)\n');
+          return [];
+        },
+      };
+      generators.push(saves);
+      extra.push(saves);
+      const out = await homeArtifactGenerator.generate(root, config);
+      const made = out.find((f) => f.path === ARTIFACT_PATH)!;
+      expect(Object.keys((JSON.parse(made.contents as string) as { files: Record<string, string> }).files)).toContain(rel);
+    });
+
     it('refuses a symlinked specs folder', async () => {
       fs.renameSync(path.join(root, 'specs'), path.join(root, 'real-specs'));
       fs.symlinkSync('real-specs', path.join(root, 'specs'));

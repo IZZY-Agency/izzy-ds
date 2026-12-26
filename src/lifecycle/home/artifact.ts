@@ -266,7 +266,7 @@ export const homeArtifactGenerator: Generator = {
   async generate(root: string, config: Config): Promise<GeneratedFile[]> {
     // `build` never reaches a consumer (roles defaults to ['home']); a defensive guard.
     if (config.role === 'consumer') return [];
-    const specs = await specFiles(root); // before the other generators, which read the specs too and would fail without a next step
+    await specFiles(root); // a preflight: the other generators read the specs too and would fail without a next step
     // Loaded here, not at the top: build/run-build.ts imports the generator registry, which imports this module.
     const [{ generateAll, registryAsWritten }, { generators }] = await Promise.all([import('../../build/run-build.js'), import('../../build/generators.js')]);
 
@@ -330,6 +330,7 @@ export const homeArtifactGenerator: Generator = {
     // The inputs only disk holds: the canonical token sources, every spec and PRODUCT.md. A generated file wins. Each is a
     // regular, non-executable file at a plain path (readInput).
     await assertPlainSpecs(root);
+    const specs = await specFiles(root); // the list: only now, so a spec that check saw is in it
     const product = homeLayout({ role: 'home' }).product;
     for (const rel of [...(await loadTokenSource(root)).files, ...specs]) {
       if (!hashes.has(rel)) take(rel, await readInput(root, rel), 'generator "home-artifact" (a source file)');
