@@ -412,7 +412,7 @@ async function assertNoCommitConversion(root: string, rels: readonly string[], e
   const spelled = value === 'set' ? attr : `${attr}=${value}`;
   throw new ArtifactError(
     rel,
-    `${rel} has the git attribute ${spelled}, so git commits other bytes than the working tree holds and every consumer would refuse the release; give it "-${attr}" in the file that sets it (a .gitattributes, .git/info/attributes or the one core.attributesFile names), run ${renormalizeCommands([rel], false, await gitAt(root, process.cwd())).join(', then ')}, or the usual git add for a file git doesn't track yet, then build`,
+    `${rel} has the git attribute ${spelled}, so git commits other bytes than the working tree holds and every consumer would refuse the release; give it "-${attr}" in the file that sets it (a .gitattributes, .git/info/attributes or the one core.attributesFile names), run ${renormalizeCommands([rel], false, await gitAt(root, process.cwd())).join(', then ')} ${WHAT_IT_STAGES}, or the usual git add for a file git doesn't track yet, then build`,
   );
 }
 
@@ -485,6 +485,8 @@ export function pathspecBatches(rels: readonly string[], max: number = MAX_PATHS
   return out;
 }
 
+// What the reader knows before running them: a release lists the working tree's files, so the commit has to hold those.
+const WHAT_IT_STAGES = '(this stages each file it names as it is now, in place of any version staged before)';
 // The longest command a refusal prints: cmd.exe takes a line of at most 8,191 characters, other shells a longer one.
 const MAX_PRINTED_COMMAND = 8000;
 /**
@@ -538,7 +540,7 @@ async function assertIndexHoldsInputs(root: string, inputs: ReadonlyMap<string, 
   const commands = renormalizeCommands(rels, [...stale.values()].includes(true), await gitAt(root, process.cwd()));
   throw new ArtifactError(
     rels[0]!,
-    `${rels.join(', ')}: git's index holds other bytes than the working tree and git sees no change, so git add and git commit keep the old bytes and every consumer would refuse the release; run ${commands.join(', then ')}, then build`,
+    `${rels.join(', ')}: git's index holds other bytes than the working tree and git sees no change, so git add and git commit keep the old bytes and every consumer would refuse the release; run ${commands.join(', then ')} ${WHAT_IT_STAGES}, then build`,
   );
 }
 

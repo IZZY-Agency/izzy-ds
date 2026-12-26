@@ -113,7 +113,7 @@ describe('a home file git converts on commit (R4-8)', { timeout: 300_000 }, () =
 // artifact lists the working tree's bytes, and every consumer refused the release. The build refuses first.
 describe("a home file git's index holds with other bytes (issue #262)", { timeout: 300_000 }, () => {
   const refusal = (files: string, flags = '') =>
-    `${files}: git's index holds other bytes than the working tree and git sees no change, so git add and git commit keep the old bytes and every consumer would refuse the release; run git --literal-pathspecs add --renormalize ${flags}-- ${files.replaceAll(', ', ' ')}, then build`;
+    `${files}: git's index holds other bytes than the working tree and git sees no change, so git add and git commit keep the old bytes and every consumer would refuse the release; run git --literal-pathspecs add --renormalize ${flags}-- ${files.replaceAll(', ', ' ')} (this stages each file it names as it is now, in place of any version staged before), then build`;
 
   // a home whose `rels` were committed through a clean filter (upper case) that .gitattributes no longer names
   async function unfilteredHome(...rels: string[]): Promise<string> {
@@ -140,7 +140,7 @@ describe("a home file git's index holds with other bytes (issue #262)", { timeou
     const home = await identHome();
     settle(home, 'PRODUCT.md');
     expect(await refused(home)).toBe(
-      'PRODUCT.md has the git attribute ident, so git commits other bytes than the working tree holds and every consumer would refuse the release; give it "-ident" in the file that sets it (a .gitattributes, .git/info/attributes or the one core.attributesFile names), run git --literal-pathspecs add --renormalize -- PRODUCT.md, or the usual git add for a file git doesn\'t track yet, then build',
+      'PRODUCT.md has the git attribute ident, so git commits other bytes than the working tree holds and every consumer would refuse the release; give it "-ident" in the file that sets it (a .gitattributes, .git/info/attributes or the one core.attributesFile names), run git --literal-pathspecs add --renormalize -- PRODUCT.md (this stages each file it names as it is now, in place of any version staged before), or the usual git add for a file git doesn\'t track yet, then build',
     );
     write(home, '.gitattributes', '*.md ident\nPRODUCT.md -ident\n');
     git(home, 'checkout', '--', 'PRODUCT.md'); // what the refusal said before: git takes the file for unchanged here too
@@ -293,7 +293,7 @@ describe("a home file git's index holds with other bytes (issue #262)", { timeou
   });
 
   // the commands a refusal prints, as the shell runs them
-  const printed = (message: string): string[] => [...message.matchAll(/(?:run|then) (git (?:-C .+? )?--literal-pathspecs add .+?)(?=, then |, or )/g)].map((m) => m[1]!);
+  const printed = (message: string): string[] => [...message.matchAll(/(?:run|then) (git (?:-C .+? )?--literal-pathspecs add .+?)(?=, then git| \(this stages )/g)].map((m) => m[1]!);
 
   // Review of #268, finding 10: a checkout leaves the file as it is once git add --renormalize recorded it, and git leaves
   // a lone CR alone, so the way out is the file itself; each start is a state a home reaches
