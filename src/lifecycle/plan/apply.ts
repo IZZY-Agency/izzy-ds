@@ -4231,7 +4231,7 @@ async function reachedBeforeStop(root: string, record: PendingRecord, { journal,
   // S2-1: nothing is read from another folder put at its name
   const staged = (await stagingHeld(root, record)) === 'held' ? await readStagedCheckpoint(root, record.id, Number.MAX_SAFE_INTEGER, PROGRESS_NOTE_MAX) : null;
   // stopped before its transaction began: the journal is still the one from before it, and no step had started
-  if (own === null && staged === null && !mine && !isMarked(record) && digest === record.journal) return new Map();
+  if (own === null && staged === null && !isMarked(record) && digest === record.journal) return new Map();
   const done = new Set(mine ? journal.pending!.done : []);
   const sure = Math.max(own?.done ?? 0, staged?.done ?? 0);
   return new Map(runs.flatMap((i): [number, RunReached][] => (i < sure || done.has(i) ? [[i, 'ran']] : staged === null || i === sure ? [[i, 'maybe']] : [])));

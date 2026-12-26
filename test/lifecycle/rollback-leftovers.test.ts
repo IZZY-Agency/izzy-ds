@@ -355,11 +355,14 @@ describe('what the commands left, after apply --rollback', () => {
     expect(left).toEqual([`step 2 ran ${CMD}, and the rollback doesn't undo what it wrote in ${WROTE}${WAY}`]);
   });
 
-  it('a rollback stopped in its clean-up, its checkpoint gone: no run step is ruled out', async () => {
+  it.each<[string, (op: string, target: string) => boolean]>([
+    ["staging's checkpoint", (op, target) => op === 'rm' && target.includes('staging')], // near the end of the rollback
+    ['both checkpoints', (op, target) => op === 'unlink' && /progress-[^/]*\.json$/.test(target)], // right before its record goes
+  ])('a rollback stopped in its clean-up, %s gone: no run step is ruled out', async (_name, gone) => {
     const plan = await web();
     await killed(plan, 1);
-    let swept = false; // the staging folder's delete, near the end of the rollback
-    const at = await stopAt(scope(), { n: 1, after: true }, () => rollbackPending(f.root, f.env), (op, args) => (swept ||= op === 'rm' && String(args[0]).includes('staging')));
+    let swept = false;
+    const at = await stopAt(scope(), { n: 1, after: true }, () => rollbackPending(f.root, f.env), (op, args) => (swept ||= gone(op, String(args[0]))));
     expect(at.stopped).toBe(true);
     put('node_modules/x.json');
     expect((await rolledBack()).left).toEqual([
@@ -503,6 +506,27 @@ describe('what the commands left, after apply --rollback', () => {
     rmSync(progress());
     editJournal((pending) => ({ ...pending, done: [0, 1] }));
     expect(await leftBy()).toEqual(['step 2 ran npx', 'step 3 may have run npm']);
+  });
+
+  it('the private checkpoint over the size izzy-ds reads for a note counts as none', async () => {
+    await killed(await web([IMPECCABLE, edit, NPM]), 2);
+    rmSync(progress());
+    const dir = path.dirname(pendingRecordPath(f.env));
+    const own = readdirSync(dir).filter((n) => n.startsWith('progress-') && n.endsWith('.json'));
+    expect(own).toHaveLength(1);
+    appendFileSync(path.join(dir, own[0]!), ' '.repeat(1024 * 1024));
+    expect(await leftBy()).toEqual(['step 1 may have run npx', 'step 3 may have run npm']);
+  });
+
+  it.each<[string, ApplyStep[], () => void, string[]]>([
+    ['both checkpoints there', [edit, IMPECCABLE, NPM], () => undefined, ['step 2 ran npx', 'step 3 may have run npm']],
+    ['the private one alone', [edit, IMPECCABLE, NPM], () => rmSync(progress()), ['step 2 may have run npx', 'step 3 may have run npm']],
+    ["staging's alone", [IMPECCABLE, NPM, edit], () => undefined, ['step 1 ran npx', 'step 2 may have run npm']],
+  ])('the journal put back as it was before the apply, %s: the apply had begun all the same', async (_name, steps, lose, said) => {
+    await killed(await web(steps), 2);
+    lose();
+    rmSync(path.join(f.root, '.izzy-ds/journal.json')); // there was none before it
+    expect(await leftBy()).toEqual(said);
   });
 
   it('no checkpoint yet and another journal in place: the first command may have run', async () => {
