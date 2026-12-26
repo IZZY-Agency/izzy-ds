@@ -194,6 +194,21 @@ describe('the reflow unit', () => {
     expect(results({})).toMatchObject([{ unit: unit.id, outcome: 'error', detail: 'the reflow check recorded no result' }]);
   });
 
+  it('says of what no element accounts for that the check could not name it, not that the page itself is too wide', () => {
+    expect(results({ reflow: [{ element: 'html', by: 280, why: 'scrolls' }] })[0]!.findings.map((f) => [f.render?.element, f.message])).toEqual([['html',
+      'at 320 CSS px wide the page scrolls sideways by 280 px, from something the check could not name (WCAG 1.4.10); look for what is no element of its own, such as a ::before or ::after that reaches past the edge, and let it wrap or shrink']]);
+  });
+
+  it('sends a finding of a route, which has no spec, to the baseline', () => {
+    const route: RenderUnit = { ...unit, id: 'web:rendered:route:/services@x#reflow', component: '', state: '', route: '/services' };
+    const reflow = [{ element: 'p', by: 24, why: 'cut', text: 'Real text' }, { element: 'a', by: 5, why: 'unmatched' }];
+    const messages = unitResults(route, { id: route.id, reflow } as Parameters<typeof unitResults>[1], undefined, true, 'unused')[0]!.findings.map((f) => f.message);
+    expect(messages).toEqual([
+      '"Real text" is whole at 1280 CSS px wide and cut off by 24 px at 320 (WCAG 1.4.10); let it wrap or shrink, or, where the page shows it another way, accept this finding into the baseline with that reason (check --accept): a route has no spec to hold an exception',
+      'a control is cut off by 5 px at 320 CSS px wide, and nothing at 1280 px is clearly the same to compare it with (WCAG 1.4.10); let it wrap or shrink, or, where the page shows it another way or hides it on purpose, accept this finding into the baseline with that reason (check --accept): a route has no spec to hold an exception',
+    ]);
+  });
+
   it('says in the detail what it could not look at', () => {
     expect(results({ reflow: [], reflowNotes: ['test note'] })).toMatchObject([{ outcome: 'pass', detail: 'test note' }]);
   });

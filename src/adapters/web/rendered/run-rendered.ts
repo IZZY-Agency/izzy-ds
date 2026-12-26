@@ -244,13 +244,19 @@ const hardCodedFinding = (u: RenderUnit, t: TextItem): Finding => ({
 
 const reflowFinding = (u: RenderUnit, f: ReflowFault): Finding => {
   const what = f.text ? JSON.stringify(f.text) : 'a control';
+  const excuse = u.route === undefined
+    ? 'add a rendered exception with that reason to the spec'
+    : 'accept this finding into the baseline with that reason (check --accept): a route has no spec to hold an exception';
   const message = {
-    scrolls: () => withHint(`at 320 CSS px wide the page scrolls sideways: this element ends ${f.by} px past its edge (WCAG 1.4.10)`,
-      'let it wrap or shrink, or put content that needs two dimensions (a table, a map, code) in a region that scrolls by itself'),
+    scrolls: () => f.element === 'html' // what no element accounts for (contentAt)
+      ? withHint(`at 320 CSS px wide the page scrolls sideways by ${f.by} px, from something the check could not name (WCAG 1.4.10)`,
+        'look for what is no element of its own, such as a ::before or ::after that reaches past the edge, and let it wrap or shrink')
+      : withHint(`at 320 CSS px wide the page scrolls sideways: this element ends ${f.by} px past its edge (WCAG 1.4.10)`,
+        'let it wrap or shrink, or put content that needs two dimensions (a table, a map, code) in a region that scrolls by itself'),
     cut: () => withHint(`${what} is whole at 1280 CSS px wide and cut off by ${f.by} px at 320 (WCAG 1.4.10)`,
-      'let it wrap or shrink, or, where the page shows it another way, add a rendered exception with that reason to the spec'),
+      `let it wrap or shrink, or, where the page shows it another way, ${excuse}`),
     unmatched: () => withHint(`${what} is cut off by ${f.by} px at 320 CSS px wide, and nothing at 1280 px is clearly the same to compare it with (WCAG 1.4.10)`,
-      'let it wrap or shrink, or, where the page shows it another way or hides it on purpose, add a rendered exception with that reason to the spec'),
+      `let it wrap or shrink, or, where the page shows it another way or hides it on purpose, ${excuse}`),
   }[f.why]();
   return { rule: REFLOW_RULE, scope: 'web', stage: 'rendered', message, ...(f.text ? { snippet: f.text } : {}), render: renderOf(u, f.element, 'reflow') };
 };
