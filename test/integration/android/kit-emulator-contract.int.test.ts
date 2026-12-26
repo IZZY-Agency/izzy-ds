@@ -3,13 +3,14 @@
 // Android tooling and exactly one emulator (ANDROID_SERIAL names it), so it runs only with IZZY_DS_ANDROID_EMULATOR=1.
 // The same run has device-tests/WindowTouchesTest.kt: which windows take the touches of the screen under them (#215),
 // and device-tests/ElementOrderDeviceTest.kt: which live node each element is, and their order (#214).
-import { existsSync, globSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, globSync, readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { ATF_NOT_RUN_TABLE_VERSION, contrastOnInactive, notRunAtScrollableEdge, notRunDoesNotApply, notRunNotAvailable } from '../../../src/adapters/android/atf-not-run.js';
 import { adbCommand, collectEmulatorResults, type EmulatorRead } from '../../../src/adapters/android/emulator.js';
 import { runProcess } from '../../../src/adapters/android/exec.js';
 import { moduleRecordSchema, ReadBudget, type RenderUnitResult } from '../../../src/adapters/android/render-results.js';
+import { keepOutput } from '../../helpers/device-log.js';
 import { connectedFailure, deviceClasses } from '../../helpers/device-report.js';
 import { runWithin } from '../../helpers/run-within.js';
 import { stopOnDevice } from '../../helpers/stop-on-device.js';
@@ -37,19 +38,20 @@ describe.runIf(process.env['IZZY_DS_ANDROID_EMULATOR'] === '1')('the kit emulato
   // Gradle's own output folder of its reports: emptied before the run, so what is in it after is of this run, whatever a clock says
   const reports = path.join(EXAMPLE, 'android/app/build/outputs/androidTest-results/connected');
 
-  /** The device's log, also kept beside the reports, which CI uploads when the run fails; nothing when no device answers. */
-  const deviceLog = async (): Promise<string> => {
-    const serial = process.env['ANDROID_SERIAL'];
-    const { stdout } = await runProcess(adbCommand(process.env), [...(serial ? ['-s', serial] : []), 'logcat', '-d'], { cwd: REPO, timeoutMs: 15_000 });
-    mkdirSync(reports, { recursive: true });
-    writeFileSync(path.join(reports, 'logcat.txt'), stdout);
-    return stdout;
-  };
+  const logcat = (...args: string[]): string[] => [...(process.env['ANDROID_SERIAL'] ? ['-s', process.env['ANDROID_SERIAL']] : []), 'logcat', ...args];
+  /**
+   * The device's log, whole, kept beside the reports, which CI uploads when the run fails; gives its end. With the events,
+   * where the system says which window it gives the focus of the input, and why (issue #244).
+   */
+  const deviceLog = (): Promise<string> =>
+    keepOutput(adbCommand(process.env), logcat('-b', 'main,system,crash,kernel,events', '-d'), { file: path.join(reports, 'logcat.txt'), timeoutMs: 30_000 });
 
   beforeAll(async () => {
     out = tempDir('izzy-ds-emulator-');
     rmSync(reports, { recursive: true, force: true });
     expect(existsSync(reports)).toBe(false);
+    // a buffer of the device's log that is full loses its beginning: room for the whole run
+    await runProcess(adbCommand(process.env), logcat('-b', 'main,system,crash,events', '-G', '16M'), { cwd: REPO, timeoutMs: 15_000 });
     const p = '-Pandroid.testInstrumentationRunnerArguments.';
     // By package, the kit's and this repository's below it: AGP 9.4.1 hands the runner an argument only up to its first comma,
     // so of a list of classes the first alone would run, and nothing would say so
