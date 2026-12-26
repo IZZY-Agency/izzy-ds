@@ -2,7 +2,7 @@
 // never overwritten: the apply ends and says so, and `apply --rollback` finishes from this user's record, keeps the journal
 // and names it. What the transaction counts as its own is the journal it read, and each one it wrote.
 // Repos, kit texts and journal entries are test inputs.
-import { existsSync, promises, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, promises, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -149,7 +149,7 @@ describe('a journal changed while an apply runs', { timeout: SLOW }, () => {
     expect(message(err)).toBe(
       name === 'the command fails'
         ? `step 2 failed: npm install exited with code 1; ${stays()}`
-        : `recording the applied plan failed: ${JOURNAL_PATH} changed since izzy-ds last read or wrote it; ${stays()}`,
+        : `step 2 failed: ${JOURNAL_PATH} changed since izzy-ds last read or wrote it; ${stays()}`,
     );
     await staysPending(plan, err, theirs);
     expect(await caught(applyPlan(f.root, applyOpts(f, plan)))).toMatchObject({ code: 'pending', message: expect.stringContaining(`the rollback of the apply ${plan.digest} stopped before it finished`) });
@@ -275,16 +275,20 @@ describe('a journal changed while an apply runs', { timeout: SLOW }, () => {
     await keepsAndNames(checkOut());
   });
 
-  it.skipIf(process.platform === 'win32').each(['during a command', "while the commit's own is written"])("a link put in the journal's place %s, to a file with the same bytes: the link stays, the files are rolled back", async (when) => {
+  it.skipIf(process.platform === 'win32').each(['during a command', "while the commit's own is written", 'right before a failed apply marks it', 'right before a failed apply deletes it'])("a link put in the journal's place %s, to a file with the same bytes: the link stays, the files are rolled back", async (when) => {
     const plan = await make(create, install);
     const link = () => {
       writeFileSync(at('.izzy-ds/same.json'), text(JOURNAL_PATH)!);
       rmSync(at(JOURNAL_PATH));
       symlinkSync('same.json', at(JOURNAL_PATH));
     };
-    const { runner } = fakeRunner(() => (when === 'during a command' && link(), 0));
+    const fails = when.startsWith('right before a failed apply');
+    let ran = false;
+    const { runner } = fakeRunner(() => (when === 'during a command' && link(), (ran = true), fails ? 1 : 0));
     const run = () => applyPlan(f.root, applyOpts(f, plan, { runner }));
-    const err = when === 'during a command' ? await caught(run()) : await acting(run, writesJournal(plan), link, 2);
+    // the rollback's two writes of this user's record: its mark, then its kept list, each right before the journal's own
+    const marks: Op = (op, a) => ran && op === 'rename' && a.at(-1)!.endsWith(path.join('izzy-ds', 'pending.json'));
+    const err = when === 'during a command' ? await caught(run()) : await acting(run, fails ? marks : writesJournal(plan), link, !fails || when.endsWith('deletes it') ? 2 : 1);
     expect(message(err)).toContain(stays());
     expect(readdirSync(at('.izzy-ds'), { withFileTypes: true }).find((d) => d.name === 'journal.json')?.isSymbolicLink()).toBe(true);
     expect(JSON.parse(text('.izzy-ds/same.json')!)).toMatchObject({ pending: { id: plan.digest } });
@@ -622,6 +626,7 @@ describe('whose transaction, and what was done of it, with a changed journal', {
   // review 2, finding 2
   it.each([
     ['fails', false],
+    ['fails', true],
     ['succeeds', false],
     ['succeeds', true],
   ])('a file that a checkout during the command brought, at a path the apply wrote (the command %s; the journal put back after it: %s): not the command\'s, so never written over', async (how, back) => {
@@ -635,8 +640,8 @@ describe('whose transaction, and what was done of it, with a changed journal', {
       return how === 'fails' ? 1 : 0;
     });
     const run = () => applyPlan(f.root, applyOpts(f, plan, { runner }));
-    // put back once the command's step is recorded done
-    const err = back ? await acting(run, (op, a) => begun !== '' && op === 'rename' && a.at(-1)!.endsWith('manifest.json') && !a.at(-1)!.includes('staging'), () => writeFileSync(at(JOURNAL_PATH), (journal = begun))) : await caught(run());
+    // put back once the failed apply marked its record
+    const err = back ? await acting(run, (op, a) => begun !== '' && op === 'rename' && a.at(-1)!.endsWith(path.join('izzy-ds', 'pending.json')), () => writeFileSync(at(JOURNAL_PATH), (journal = begun))) : await caught(run());
     expect(text(KIT)).toBe('theirs\n');
     expect(err).toBeInstanceOf(ApplyError);
     expect(message(err)).toContain(`${KIT}: it doesn't hold what this apply wrote`);
@@ -644,6 +649,21 @@ describe('whose transaction, and what was done of it, with a changed journal', {
     expect(message(await caught(rollback()))).toContain(`${KIT}: changed since the apply stopped; izzy-ds kept your version. The version from before the apply is ${backupPath(plan.digest, KIT)}`);
     expect([text(KIT), text(JOURNAL_PATH), text(backupPath(plan.digest, KIT))]).toEqual(['theirs\n', back ? null : journal, 'old\n']);
     expect(recordLeft()).toBeUndefined();
+  });
+  it('no step runs after such a command: neither a later write nor a later command', async () => {
+    const plan = await make(create, install, { ...create, path: OTHER, contents: 'later\n' }, install);
+    let theirs = '';
+    const { runner, calls } = fakeRunner(() => ((theirs = checkOut()), 0));
+    let wrote = false;
+    let err: unknown;
+    await stopAt(scope(), null, async () => (err = await caught(applyPlan(f.root, applyOpts(f, plan, { runner })))), (op, a) => {
+      wrote ||= op === 'rename' && a.at(-1)!.endsWith(path.join('playbooks', 'other.md'));
+      return false;
+    });
+    expect([calls.length, wrote]).toEqual([1, false]);
+    expect(message(err)).toBe(`step 2 failed: ${JOURNAL_PATH} changed since izzy-ds last read or wrote it; ${stays()}`);
+    await staysPending(plan, err, theirs);
+    await keepsAndNames(theirs);
   });
   it('stopped right after such a command: the same', async () => {
     const plan = await make(create, install);
@@ -653,7 +673,7 @@ describe('whose transaction, and what was done of it, with a changed journal', {
       writeFileSync(at(KIT), 'theirs\n');
       return 0;
     });
-    const saved: Op = (op, a) => theirs !== '' && op === 'rename' && a.at(-1)!.endsWith('manifest.json') && !a.at(-1)!.includes('staging');
+    const saved: Op = (op, a) => theirs !== '' && op === 'rename' && a.at(-1)!.endsWith(path.join('izzy-ds', 'pending.json')); // the failed apply's mark
     expect((await stopAt(scope(), { n: 1, after: false }, () => applyPlan(f.root, applyOpts(f, plan, { runner })), saved)).stopped).toBe(true);
     expect(message(await caught(rollback()))).toContain(`${KIT}: changed since the apply stopped; izzy-ds kept your version. The version from before the apply is ${backupPath(plan.digest, KIT)}`);
     expect([text(KIT), text(JOURNAL_PATH)]).toEqual(['theirs\n', theirs]);
@@ -885,6 +905,21 @@ describe('a journal changed after a remove was applied', { timeout: SLOW }, () =
     nothingLeft();
   });
 
+  it.skipIf(process.platform === 'win32')("a link put in the journal's place while its delete is checked: neither it nor what it leads to is touched, and what this run deleted is said", async () => {
+    const { plan, run } = await start();
+    let committed = '';
+    const err = await looks(() => {
+      committed = text(JOURNAL_PATH)!;
+      renameSync(at(JOURNAL_PATH), at('elsewhere.json'));
+      symlinkSync('../elsewhere.json', at(JOURNAL_PATH));
+    }, run, 'journal.json', async () => {
+      await dropFixture(f);
+      f = await makeFixture();
+      await start();
+    });
+    expect(message(err)).toBe(UNLISTED(plan.digest, SWEPT));
+    expect([lstatSync(at(JOURNAL_PATH)).isSymbolicLink(), text('elsewhere.json')]).toEqual([true, committed]);
+  });
   it('stopped right after it deleted the manifest, then an entry before its own: said as gone already, and --rollback finishes', async () => {
     const { plan, run } = await start();
     const manifestGone: Op = (op, a) => op === 'unlink' && a[0]!.endsWith(path.join('.izzy-ds', 'manifest.json'));

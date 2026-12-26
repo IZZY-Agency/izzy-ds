@@ -4425,6 +4425,7 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
         }
         record = await recordRunResults(root, record, env, await known(record), i);
         unrecordedRun = false;
+        if (moved) throw new JournalChanged(); // issue #234: no later step runs in a checkout that isn't the one planned for
         // Codex IMP-1: an impeccable install's bundle, as the install left it, recorded before the step's checkpoint
         const previous = record.impeccable ?? (await loadManifest(root)).impeccable;
         const seen = await impeccableRecordAfter(root, [step], previous);
@@ -4493,7 +4494,6 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
     record = await markCompleted(root, record, env, entry, removing); // Codex A2-5: the per-user evidence first, then the journal
     await assertReadsHold(root, plan); // S4-5: and again at the commit boundary, right before the journal names it applied
     await assertTargetsHold(root, plan); // issue #207: a refusal here takes the saved manifest back
-    if (moved) throw new JournalChanged(); // issue #234: even when the apply's own is back in place
     disk = await writeJournal(root, next, record.id, disk, manifestStill(root, saved, MANIFEST_CHANGED)); // issue #223
     journal = next;
   } catch (err) {
