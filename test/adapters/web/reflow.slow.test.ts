@@ -61,6 +61,11 @@ beforeAll(async () => {
   variant('Card', 'ellipsis', 'clock', '</body>', "<script>let n = 100; setInterval(() => { document.querySelector('.num').textContent = String(n = n === 999 ? 100 : n + 1); }, 20);</script></body>");
   // the Card whose title gets another place without end, whole all the time, at the wide width alone
   variant('Card', 'ellipsis', 'script-moves-on-wide', '</body>', "<script>if (innerWidth > 640) setInterval(() => document.querySelector('.card').prepend(document.createElement('h2')), 40);</script></body>");
+  // the Card's title with letter spacing, in a box of its own size but for the blank after the last letter, and one pixel
+  // smaller still: at 320 px alone
+  const fitted = (less: number) => `<script>document.fonts.ready.then(() => { if (innerWidth > 640) return; const t = document.querySelector('.title'); t.style.cssText = 'font-size: 8px; letter-spacing: 4px; white-space: nowrap; overflow: hidden; inline-size: max-content'; t.style.inlineSize = t.getBoundingClientRect().width - ${less} + 'px'; });</script></body>`;
+  variant('Card', 'default', 'last-letter', '</body>', fitted(4));
+  variant('Card', 'default', 'last-letter-cut', '</body>', fitted(5));
   // a page that embeds another one
   variant('Card', 'default', 'framed', '</article>', '</article><iframe src="../default/" title="Test input" style="inline-size:100%"></iframe>');
   // a page that changes what the measurement uses, and one too large to measure
@@ -126,6 +131,12 @@ describe.concurrent('the reflow check on the example', () => {
     ['fixed-height', 'p', '.subtitle', 'bottom', 'Everyone has a license. Nobody works differently.'], ['ellipsis', 'h2', '.title', 'right', 'Corporate AI Training'],
   ])('fails text of the Card that is whole at 1280 px and cut at 320 px: %s', async (state, tag, own, side, text) => {
     expect((await reflowAt('Card', state)).reflow).toEqual([{ element: `${CARD} > ${tag}:nth-of-type(1)`, by: await pastIn('Card', state, own, side, own), why: 'cut', text }]);
+  });
+
+  it('fails a text by what is cut of its letters, not by the letter spacing after the last one', async () => {
+    const fits = await reflowAt('Card', 'last-letter');
+    expect([fits.error, fits.reflow]).toEqual([undefined, []]);
+    expect((await reflowAt('Card', 'last-letter-cut')).reflow).toEqual([{ element: `${CARD} > h2:nth-of-type(1)`, by: 1, why: 'cut', text: 'Corporate AI Training' }]);
   });
 
   it('fails a text whose element has no box of its own (display: contents)', async () => {
@@ -287,6 +298,79 @@ describe.concurrent('contentAt', () => {
     expect([await gone(region(0)), await gone(region(290)), await gone(region(320))]).toEqual([[], [false], [true]]);
     // a line's box is taller than its letters: what is left of it here shows none
     expect(await gone('<div style="height:20px;overflow:hidden"><p style="margin:19px 0 0">Test input</p></div>')).toEqual([true]);
+  });
+
+  describe('leaves the letter spacing after a line\'s last letter out of a text', () => {
+    // each [data-less] is made that many pixels narrower than the box of the text in its <b>
+    const less = (body: string) => on(`<style>[data-less]{overflow:hidden;white-space:nowrap}</style>${body}`, async (page) => {
+      await page.evaluate(() => {
+        for (const box of document.querySelectorAll<HTMLElement>('[data-less]')) {
+          const range = document.createRange();
+          range.selectNodeContents(box.querySelector('b')!);
+          box.style.width = `${range.getBoundingClientRect().width - Number(box.dataset.less)}px`;
+        }
+      });
+      const c = await page.evaluate(contentAt, null);
+      return [...c.whole.map(() => 'whole'), ...c.cut.map((i) => i.by)];
+    });
+    const box = (n: number, text: string, style = 'letter-spacing:4px', attributes = '') => `<div data-less="${n}" style="${style}"><b ${attributes}>${text}</b></div>`;
+
+    it('at the box that cuts it, and at one farther out', async () => {
+      expect([await less(box(4, 'Test')), await less(box(5, 'Test'))]).toEqual([['whole'], [1]]);
+      const outer = (n: number) => `<div data-less="${n}">${box(4, 'Test')}</div>`;
+      expect([await less(outer(4)), await less(outer(7))]).toEqual([['whole'], [3]]);
+    });
+
+    it('in a text that runs right to left too, whose spacing Chromium draws at the right as well', async () => {
+      for (const style of ['', 'style="direction:rtl;unicode-bidi:isolate"']) {
+        const attributes = style === '' ? 'dir="rtl"' : style;
+        expect([await less(box(4, '\u05d7\u05d7', undefined, attributes)), await less(box(5, '\u05d7\u05d7', undefined, attributes))]).toEqual([['whole'], [1]]);
+      }
+      // in a box that runs right to left the text goes past the left side, letters and all
+      expect(await less(box(4, '\u05d7\u05d7', 'letter-spacing:4px;direction:rtl'))).toEqual([4]);
+    });
+
+    it('on every line, the longest in the middle, and where a line ends in a space', async () => {
+      const lines = (style: string, text: string) => [4, 5].map((n) => less(box(n, text, `letter-spacing:4px;${style}`)));
+      expect(await Promise.all(lines('white-space:pre', 'x\nTest\nx'))).toEqual([['whole'], [1]]);
+      expect(await Promise.all(lines('', 'Test <br>'))).toEqual([['whole'], [1]]);
+      // a space that is kept is drawn, and is as blank: its width and one more letter spacing
+      const kept = (n: number) => less(`<style>b{font:20px monospace}</style><div style="width:calc(4ch + 12px - ${n}px);font:20px monospace;letter-spacing:4px;white-space:pre;overflow:hidden"><b>Test  \nx</b></div>`);
+      expect([await kept(0), await kept(1)]).toEqual([['whole'], [1]]);
+    });
+
+    it('as large as it is drawn, where the text is scaled', async () => {
+      // 4 px less than the text's own width is 8 px less as drawn, all of them blank
+      const half = (n: number) => on(`<div style="transform:scale(2);transform-origin:0 0"><div id="box" style="overflow:hidden;white-space:nowrap;letter-spacing:4px"><b>Test</b></div></div>`, async (page) => {
+        await page.evaluate((n) => { const b = document.querySelector('b')!.getBoundingClientRect(); document.getElementById('box')!.style.width = `${b.width / 2 - n}px`; }, n);
+        const c = await page.evaluate(contentAt, null);
+        return [c.whole.length, c.cut.map((i) => i.by)];
+      });
+      expect([await half(4), await half(5)]).toEqual([[1, []], [0, [2]]]);
+    });
+
+    it('by its share of the font size, where the spacing is a percentage', async () => {
+      const share = (n: number) => less(box(n, 'Test', 'font-size:20px;letter-spacing:20%'));
+      expect([await share(4), await share(5)]).toEqual([['whole'], [1]]);
+    });
+
+    it('but not out of what makes the page scroll: the browser scrolls to the blank too', async () => {
+      const c = await on('<p style="margin:0;white-space:nowrap;letter-spacing:4px">Test</p>', async (page) => {
+        await page.evaluate(() => {
+          const [p, range] = [document.querySelector('p')!, document.createRange()];
+          range.selectNodeContents(p);
+          p.style.marginLeft = `${innerWidth - range.getBoundingClientRect().width + 4}px`;
+        });
+        return page.evaluate(contentAt, null);
+      });
+      expect([c.scrolls, c.cut]).toEqual([[{ element: 'body > p:nth-of-type(1)', by: 4 }], []]);
+    });
+
+    it('and changes nothing where there is none, or a negative one', async () => {
+      for (const spacing of ['normal', '0', '-1px']) {
+        expect([await less(box(0, 'Test', `letter-spacing:${spacing}`)), await less(box(1, 'Test', `letter-spacing:${spacing}`))], spacing).toEqual([['whole'], [1]]);
+      }
+    });
   });
 
   it('stops at each of its bounds, says which, and answers nothing else', async () => {

@@ -17,7 +17,10 @@ export async function past(page: Page, what: string, side: Side, edge: string | 
     };
     const range = document.createRange();
     range.selectNodeContents(one(what));
-    const box = (text ? range : one(what)).getBoundingClientRect();
+    const { left: x, right, top: y, bottom } = (text ? range : one(what)).getBoundingClientRect();
+    // the letter spacing after a line's last letter is in the box of the text and shows nothing
+    const blank = text ? Math.max(0, parseFloat(getComputedStyle(one(what)).letterSpacing) || 0) : 0;
+    const box = { left: x, right: right - blank, top: y, bottom };
     if (edge === null) return side === 'left' ? -box.left : box.right - innerWidth;
     const e = one(edge);
     // not clientWidth and clientHeight, which are rounded: a box 171.5 px high would be 172

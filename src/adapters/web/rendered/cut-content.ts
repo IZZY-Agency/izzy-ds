@@ -78,7 +78,7 @@ export const lookedPast = (u: Unjudged): string[] =>
  *
  * One tolerance for every edge, the page's scrolling included: a loss counts when it is more than half a pixel, as the
  * browser rounds what a page scrolls. Up and down a text counts from a quarter of its font size: a line's box is taller
- * than its letters.
+ * than its letters. The blank at the end of a text's lines is no part of it (lettersBox).
  */
 export function contentAt(chrome: string | null = null): PageContent {
   interface Box { left: number; top: number; right: number; bottom: number }
@@ -164,18 +164,37 @@ export function contentAt(chrome: string | null = null): PageContent {
     const known = boxes.get(text);
     if (known !== undefined) return known;
     spend('text nodes');
+    const box = boxOf(text, 0, text.textContent!.length, null);
+    boxes.set(text, box);
+    return box;
+  };
+  // the box around the lines of a part of a text, and around `box`
+  const boxOf = (text: Node, from: number, to: number, box: Box | null): Box | null => {
     const range = document.createRange();
-    range.selectNodeContents(text);
+    range.setStart(text, from);
+    range.setEnd(text, to);
     const lines = range.getClientRects();
     spend('lines of text', lines.length);
-    let box: Box | null = null;
     for (const r of lines) {
       if (r.width === 0 || r.height === 0) continue;
       box = box === null ? { left: r.left, top: r.top, right: r.right, bottom: r.bottom }
         : { left: Math.min(box.left, r.left), top: Math.min(box.top, r.top), right: Math.max(box.right, r.right), bottom: Math.max(box.bottom, r.bottom) };
     }
-    boxes.set(text, box);
     return box;
+  };
+  // the same without what shows nothing at a line's end: a space that is kept there (elsewhere the browser drops it), and
+  // the letter spacing after the last letter, which Chromium draws at its right in both directions. What makes the page
+  // scroll is told by drawnBox, since the browser scrolls to the blank too.
+  const lettersBox = (text: Node, el: Element, style: CSSStyleDeclaration): Box | null => {
+    let box = drawnBox(text);
+    if (box !== null && style.whiteSpaceCollapse !== 'collapse') {
+      box = null;
+      for (const word of text.textContent!.matchAll(/\S+/g)) box = boxOf(text, word.index, word.index + word[0].length, box);
+    }
+    const spacing = parseFloat(style.letterSpacing) * (style.letterSpacing.endsWith('%') ? parseFloat(style.fontSize) / 100 : 1);
+    if (box === null || !(spacing > 0)) return box;
+    const scale = el instanceof HTMLElement && el.offsetWidth > 0 ? el.getBoundingClientRect().width / el.offsetWidth : 1;
+    return { ...box, right: box.right - spacing * scale };
   };
 
   type Verdict = 'hidden' | 'whole' | { by: number; side: Side; edge: Box; hider: Element | null; gone: boolean };
@@ -275,7 +294,7 @@ export function contentAt(chrome: string | null = null): PageContent {
     Array.from(el.childNodes).forEach((child, i) => {
       if (child.nodeType === Node.ELEMENT_NODE) drawsText = visit(child as Element, shape) || drawsText;
       else if (visible && child.nodeType === Node.TEXT_NODE && clean(child.textContent) !== '') {
-        const box = drawnBox(child);
+        const box = lettersBox(child, el, style);
         if (box !== null) drawsText = add(el, shape, box, parseFloat(style.fontSize) / 4, { kind: el.localName, name: clean(child.textContent), place: `${pathOf(el)}#${i}` }) || drawsText;
       }
     });
