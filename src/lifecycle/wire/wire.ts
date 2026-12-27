@@ -11,7 +11,7 @@ import { readTextSafe } from '../../core/safe-fs.js';
 import type { PackageManager } from '../../core/seams.js';
 import type { Platform } from '../../core/types.js';
 import { PackageManagerError, assertPackageDir, boundedText, detectAgents, detectPackageManager } from '../detect.js';
-import { checkImpeccableRecord, impeccableInstall } from '../impeccable.js';
+import { checkImpeccableRecord, plannedInstall } from '../impeccable.js';
 import { cliCommand, kitVersion, localCli } from '../package.js';
 import { finalizePlan } from '../plan/finalize.js';
 import { assertRepoTop } from '../repo-top.js';
@@ -96,7 +96,7 @@ export async function planWire(root: string, command: 'init' | 'adopt', opts: Wi
   const { pm, lockfile, conflict: lockConflict } = await packageInfo(root, packageDir);
   const agents = opts.agents ?? (await defaultAgents(root));
   const version = kitVersion(deps.pkgRoot);
-  const impeccable = impeccableInstall(await loadCompat(), agents);
+  const impeccable = await plannedInstall(root, await loadCompat(), agents);
 
   // The run steps come after every file step (the cut A acceptance run): impeccable's install makes the agent folders
   // (.claude/, .claude/skills/) the skill copies write into, and the apply never writes into a folder that appeared
@@ -156,6 +156,7 @@ export async function planWire(root: string, command: 'init' | 'adopt', opts: Wi
   const recorded = new Map(findings.map((x) => [x.agent, x.state]));
   const notes = findings.flatMap((x) => (x.message === null ? [] : [x.state === 'drift' ? `error: ${x.message}` : x.message]));
   const impeccableDone = agents.every((a) => recorded.get(a) === 'ok');
+  if (!impeccableDone) notes.push(...impeccable.notes);
   // cliCommand names the local CLI only when its launcher runs (launcherRuns): a partial install isn't installed
   const installed = cliPrefix === localCli(packageDir);
   const skip = (s: ApplyStep, decided: { steps: readonly ApplyStep[]; conflicts: readonly Conflict[] }) =>

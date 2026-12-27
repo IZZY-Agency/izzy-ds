@@ -397,7 +397,7 @@ async function hooksArea(root: string, manifest: KitManifest | null, cli: string
     const state = await impeccableHooks(root, agent, release!.version);
     if (state === null) continue;
     if (state.kind === 'gone') out.push(item('hooks', 'problem', hooksGoneMessage(state.file, agent, cli, packageDir)));
-    else if (state.kind === 'declined') out.push(item('hooks', 'info', hooksDeclinedMessage(state.file, state.config, agent, cli, packageDir)));
+    else if (state.kind === 'declined') out.push(item('hooks', 'info', hooksDeclinedMessage(state.file, state.configs, agent, cli, packageDir)));
     else if (state.kind === 'unread') {
       if (!reported.has(state.file)) out.push(item('hooks', 'problem', state.why));
     } else {

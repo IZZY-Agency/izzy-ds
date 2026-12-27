@@ -8,6 +8,7 @@ import { describe, expect, it } from 'vitest';
 import { initCommand } from '../../src/cli/commands/init.js';
 import { CONFIG_PATH } from '../../src/core/config.js';
 import { IMPECCABLE_SKILL_FILES, checkImpeccableRecord, installOf } from '../../src/lifecycle/impeccable.js';
+import { runDoctor } from '../../src/lifecycle/doctor.js';
 import { kitVersion } from '../../src/lifecycle/package.js';
 import { applyPlan } from '../../src/lifecycle/plan/apply.js';
 import { recordPlan } from '../../src/lifecycle/plan/consent.js';
@@ -23,7 +24,7 @@ import { limit } from '../helpers/limits.js';
 import { copyFixture } from '../helpers/tokens-fixture.js';
 import { fakeIO } from '../support/repo.js';
 import { fakeRunner } from './helpers/apply-fixture.js';
-import { DECLINED_CONFIG, capturedHooks, impeccableHookDoc, impeccableHookFile, replayInstaller, writeImpeccableHooks } from './helpers/impeccable-hooks.js';
+import { DECLINED_CONFIG, SHARED_CONFIG, capturedHooks, impeccableHookDoc, impeccableHookFile, replayInstaller, writeImpeccableHooks } from './helpers/impeccable-hooks.js';
 import { installKit } from './helpers/install-kit.js';
 
 const DATE = '2026-12-05'; // test input
@@ -206,6 +207,7 @@ describe('repeated izzy-ds hook groups', { timeout: SLOW }, () => {
       write(r.root, HOST, JSON.stringify(doc, null, 2) + '\n');
       const repair = await plan(r);
       expect(hostStep(repair)).toMatchObject({ after: one });
+      expect(repair.hooks).toEqual([]); // a removal installs none
       await applied(r, repair);
       expect(read(r.root, HOST)).toBe(one);
       for (const next of [setup, update]) expect(hostStep(await next(r))).toBeUndefined();
@@ -283,6 +285,44 @@ describe('an impeccable hook file deleted while the skill is in place (issue #83
     });
   }
 
+  it("declined in both config files: doctor's line, followed as printed, brings the hooks back", async () => {
+    const r = await setUp();
+    fs.rmSync(path.join(r.root, LOCAL));
+    for (const at of [DECLINED_CONFIG, SHARED_CONFIG]) write(r.root, at, capturedHooks('declined.config.local.json'));
+    const items = await runDoctor(r.root, { rendered: false, offline: true }, { adapters: [], env: r.env });
+    const line = items.find((i) => i.area === 'hooks' && i.message.includes('declined'))!;
+    expect(line.status).toBe('info');
+    const [, named] = /remove "consent" from "hook" (in .*), then run /.exec(line.message)!;
+    expect(named).toBe(`in ${DECLINED_CONFIG} and in ${SHARED_CONFIG}`);
+    for (const at of named!.replace(/^in /, '').split(' and in ')) {
+      const config = JSON.parse(read(r.root, at)) as { hook: { consent?: string } };
+      delete config.hook.consent;
+      write(r.root, at, JSON.stringify(config));
+    }
+    const repair = await wire(r);
+    expect(installs(repair)).toHaveLength(1);
+    await applied(r, repair);
+    expect(read(r.root, LOCAL)).toBe(capturedHooks('claude-code.fresh.json'));
+    for (const next of [wire, update]) expect((await next(r)).steps, next.name).toEqual([]);
+  });
+
+  it('an install where the hooks were declined lists none of them, and a note says why', async () => {
+    const ours = (plan: Plan) => plan.hooks.filter((h) => h.owner === 'impeccable');
+    const why = (config: string) => `impeccable's hooks are not installed: ${config} records that they were declined`;
+    const r = await setUp();
+    // a new agent, by init; a skill that is gone, by update
+    for (const [plan, agents, damage] of [[wire, ['claude-code', 'codex'], () => {}], [update, AGENTS, () => fs.rmSync(path.join(r.root, SKILL))]] as [typeof wire, AgentId[], () => void][]) {
+      damage();
+      expect(ours(await plan(r, agents)).length, plan.name).toBeGreaterThan(0);
+      write(r.root, SHARED_CONFIG, capturedHooks('declined.config.local.json'));
+      const declined = await plan(r, agents);
+      expect(installs(declined), plan.name).toHaveLength(1);
+      expect(ours(declined)).toEqual([]);
+      expect(declined.notes.filter((n) => n.includes('declined'))).toEqual([why(SHARED_CONFIG)]);
+      fs.rmSync(path.join(r.root, SHARED_CONFIG));
+    }
+  });
+
   it('init writes the plan and names the file', async () => {
     const r = await setUp();
     fs.rmSync(path.join(r.root, LOCAL));
@@ -358,15 +398,27 @@ describe('an impeccable hook file deleted while the skill is in place (issue #83
     expect(await state({ '.cursor/hooks.json': cursor(`${(impeccableHookDoc('cursor').hooks['postToolUse'] as { command: string }[])[0]!.command} --quiet`) }, 'cursor')).toBe('ok');
   });
 
+  it("takes for a space what the installer's regex does (Unicode White_Space)", async () => {
+    const line = (space: string) => ({ [LOCAL]: json({ hooks: { description: `.claude/skills/impeccable/scripts/impeccable${space}hook` } }) });
+    const after = (space: string) => ({ [LOCAL]: json({ hooks: { description: `.claude/skills/impeccable/scripts/impeccable hook${space}x` } }) });
+    for (const text of [line, after]) {
+      expect(await state(text('\u0085'))).toBe('ok');
+      expect(await state(text('\ufeff'))).toBe('no-hooks');
+    }
+  });
+
   it('reads the recorded answer as the installer does: the local config over the shared one, and nothing from a file it cannot read', async () => {
-    const SHARED_CONFIG = '.impeccable/config.json';
     const answer = (consent: string) => json({ hook: { consent } });
     expect(await state({ [SHARED_CONFIG]: answer('declined') })).toBe('ok');
     expect(await state({ [SHARED_CONFIG]: answer('declined'), [DECLINED_CONFIG]: answer('accepted') })).toBe('no-hooks');
     expect(await state({ [SHARED_CONFIG]: answer('accepted'), [DECLINED_CONFIG]: answer('declined') })).toBe('ok');
     expect(await state({ [SHARED_CONFIG]: answer('declined'), [DECLINED_CONFIG]: '{ (test input)' })).toBe('ok');
-    for (const unread of ['{ (test input)', '[]', '{"hook":[]}', answer('other'), `${answer('declined')}${' '.repeat(1024 * 1024)}`]) expect(await state({ [DECLINED_CONFIG]: unread }), unread.slice(0, 40)).toBe('no-hooks');
+    for (const unread of ['{ (test input)', '[]', '{"hook":[]}', answer('other')]) expect(await state({ [DECLINED_CONFIG]: unread }), unread.slice(0, 40)).toBe('no-hooks');
     expect(await state({ [`${DECLINED_CONFIG}/x`]: '' })).toBe('no-hooks'); // a folder at the path
+    // the installer reads a file of any size, so past the bound the answer isn't known, and an install could be planned for ever
+    const big = `${answer('declined')}${' '.repeat(1024 * 1024)}`;
+    for (const at of [DECLINED_CONFIG, SHARED_CONFIG]) expect(await state({ [at]: big }), at).toBe('ok');
+    expect(await state({ [SHARED_CONFIG]: big, [DECLINED_CONFIG]: answer('accepted') })).toBe('no-hooks'); // the local answer wins
   });
 
   it("leaves a hook file it can't read, and a release it has no hook table for, to doctor", async () => {

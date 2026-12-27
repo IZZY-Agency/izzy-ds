@@ -797,12 +797,12 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
   for (const agent of HOOK_AGENTS) {
     if (!agents.includes(agent)) continue;
     const host = agent === 'claude-code' ? '.claude/settings.json' : '.codex/hooks.json';
-    const { made, note } = updateHookStep(agent, await hookHostText(root, host), packageDir, opts.mode);
+    const { made, note, removal } = updateHookStep(agent, await hookHostText(root, host), packageDir, opts.mode);
     if (note !== undefined) notes.push(note);
     if (made === undefined) continue;
     if ('kind' in made) steps.push(made);
     else conflicts.push(made);
-    hooks.push({ ...izzyHookListing(agent, packageDir), installedBy: host }); // listed only while the plan keeps that step
+    if (removal !== true) hooks.push({ ...izzyHookListing(agent, packageDir), installedBy: host }); // listed only while the plan keeps that step
   }
 
   // 8. a home's product facts; 9. a consumer's CODEOWNERS block; 10. a home's first build

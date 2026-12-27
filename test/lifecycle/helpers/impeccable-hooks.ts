@@ -7,6 +7,7 @@ import type { AgentId } from '../../../src/lifecycle/plan/types.js';
 
 const FILES: Record<AgentId, string> = { 'claude-code': '.claude/settings.local.json', codex: '.codex/hooks.json', cursor: '.cursor/hooks.json' };
 export const DECLINED_CONFIG = '.impeccable/config.local.json';
+export const SHARED_CONFIG = '.impeccable/config.json';
 
 export const capturedHooks = (name: string): string => fs.readFileSync(fileURLToPath(new URL(`../../fixtures/impeccable-hooks/${name}`, import.meta.url)), 'utf8');
 export const impeccableHookFile = (agent: AgentId): string => FILES[agent];
@@ -26,8 +27,8 @@ export const writeImpeccableHooks = (root: string, agent: AgentId): void => writ
 export function replayInstaller(root: string, agent: AgentId): void {
   const at = path.join(root, FILES[agent]);
   const found = fs.existsSync(at) ? fs.readFileSync(at, 'utf8') : null;
-  const config = path.join(root, DECLINED_CONFIG);
-  if (fs.existsSync(config) && fs.readFileSync(config, 'utf8') === capturedHooks('declined.config.local.json')) return; // "Skills are up to date"
+  // "Skills are up to date": the same run with the answer in either file
+  for (const config of [DECLINED_CONFIG, SHARED_CONFIG].map((c) => path.join(root, c))) if (fs.existsSync(config) && fs.readFileSync(config, 'utf8') === capturedHooks('declined.config.local.json')) return;
   if (found === null) return writeImpeccableHooks(root, agent);
   if (found === '{}\n') return write(root, FILES[agent], capturedHooks(`${agent}.from-empty.json`));
   for (const kit of agent === 'codex' ? ['izzy-ds-only', 'izzy-ds-in-empty'] : []) {

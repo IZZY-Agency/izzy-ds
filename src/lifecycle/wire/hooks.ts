@@ -238,9 +238,10 @@ function withoutCopies(agent: HookAgent, text: string, packageDir: string): stri
  * review 2 V02). The command is the kit's; every other field of an izzy-ds hook group or handler the team set is theirs.
  * With no izzy-ds handler the group is merged in, as at a first setup. A planned command already there leaves the group
  * alone, a different one is replaced only where the rest is the kit's default, and otherwise the note names the command
- * to set by hand. Exact copies of the kit's group are collapsed to one.
+ * to set by hand. Exact copies of the kit's group are collapsed to one; `removal` says the step does only that, and so
+ * installs no hook.
  */
-export function updateHookStep(agent: HookAgent, current: string | null | typeof TOO_LARGE, packageDir = '.', by: 'update' | 'init' | 'adopt' = 'update'): { made?: ApplyStep | Conflict; note?: string } {
+export function updateHookStep(agent: HookAgent, current: string | null | typeof TOO_LARGE, packageDir = '.', by: 'update' | 'init' | 'adopt' = 'update'): { made?: ApplyStep | Conflict; note?: string; removal?: true } {
   const made = hookConfigStep(agent, current, packageDir);
   // a host that can't be merged is the same conflict as at setup; a step means `current` is JSON this can read
   if (!('kind' in made) || typeof current !== 'string') return { made };
@@ -249,10 +250,10 @@ export function updateHookStep(agent: HookAgent, current: string | null | typeof
   const kept = `${HOSTS[agent]}: the izzy-ds hook is kept ${on.changed.length === 0 ? 'as it is' : `as the team set it (${on.changed.join(', ')})`}`;
   if (!on.current && on.changed.length === 0 && on.exact) return { made };
   const after = withoutCopies(agent, current, packageDir);
-  const once: { made?: ApplyStep } =
+  const once: { made?: ApplyStep; removal?: true } =
     after === current
       ? {}
-      : { made: { kind: 'integrate', path: HOSTS[agent], before: current, after, description: `remove the repeated izzy-ds hook from ${HOSTS[agent]}`, reverse: { kind: 'json-hook-strip', marker: IZZY_HOOK_MARKER, created: [] } } };
+      : { removal: true, made: { kind: 'integrate', path: HOSTS[agent], before: current, after, description: `remove the repeated izzy-ds hook from ${HOSTS[agent]}`, reverse: { kind: 'json-hook-strip', marker: IZZY_HOOK_MARKER, created: [] } } };
   if (on.current) return on.changed.length === 0 ? once : { ...once, note: kept };
   return { ...once, note: `${kept}, so ${by} doesn't change its command; set it by hand to ${commandOf(agent, handlerFor(agent, packageDir))}` };
 }

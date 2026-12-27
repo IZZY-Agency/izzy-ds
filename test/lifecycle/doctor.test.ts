@@ -23,7 +23,7 @@ import { kitVersion, printedCli } from '../../src/lifecycle/package.js';
 import { upsertBlock } from '../../src/lifecycle/plan/blocks.js';
 import { productFactsBlock } from '../../src/lifecycle/wire/product-facts.js';
 import { hookConfigStep } from '../../src/lifecycle/wire/hooks.js';
-import { DECLINED_CONFIG, capturedHooks, impeccableHookDoc, impeccableHookFile } from './helpers/impeccable-hooks.js';
+import { DECLINED_CONFIG, SHARED_CONFIG, capturedHooks, impeccableHookDoc, impeccableHookFile } from './helpers/impeccable-hooks.js';
 import { IMPECCABLE_SKILL_FILES } from '../../src/lifecycle/impeccable.js';
 import type { AgentId } from '../../src/lifecycle/plan/types.js';
 import { computeTrustSnapshot, recordTrust } from '../../src/lifecycle/trust/store.js';
@@ -1503,7 +1503,7 @@ describe('review 1: hooks as update recognises them, and advice that works (D05,
         const file = impeccableHookFile(agent);
         const r = await setUpFor({ [DECLINED_CONFIG]: capturedHooks('declined.config.local.json') }, agent);
         expect(await said(r)).toEqual([
-          ['info', `impeccable's hooks are not in ${file}, and izzy-ds doesn't install them: ${DECLINED_CONFIG} records that they were declined; to take that back, remove "consent" from "hook" there, then run ${STORED_CLI} init --agents ${agent}`],
+          ['info', `impeccable's hooks are not in ${file}, and izzy-ds doesn't install them: ${DECLINED_CONFIG} records that they were declined, for the whole project; to take that back, remove "consent" from "hook" in ${DECLINED_CONFIG}, then run ${STORED_CLI} init --agents ${agent}`],
         ]);
       }
     });
@@ -1564,6 +1564,10 @@ describe('review 1: hooks as update recognises them, and advice that works (D05,
       expect(await noHost({ [LOCAL]: big })).toEqual([`${LOCAL} is larger than 1 MiB, so impeccable's hooks can't be checked in it`]);
       expect(await noHost({ [LOCAL]: '{ (test input)' })).toEqual([expect.stringMatching(/^\.claude\/settings\.local\.json can't be read as JSON: /)]);
       expect(await noHost({ [`${LOCAL}/x`]: '' })).toEqual([expect.stringMatching(/^\.claude\/settings\.local\.json can't be read: /)]);
+      for (const at of [DECLINED_CONFIG, SHARED_CONFIG]) {
+        const lines = await said(await setUpFor({ [at]: big }));
+        expect(lines).toEqual([['problem', `${at} is larger than 1 MiB, so izzy-ds can't tell whether impeccable's hooks were declined there`]]);
+      }
       // the kit's own hook hosts: its line says it already
       expect(await messages({ [SHARED]: '{ (test input)' })).toEqual([`${SHARED}: cannot merge a commented or invalid JSON file; make it valid JSON without comments`]);
       expect(await messages({ '.codex/hooks.json': big }, 'codex')).toEqual(['.codex/hooks.json: cannot merge a file larger than 1 MiB; make it smaller than 1 MiB']);

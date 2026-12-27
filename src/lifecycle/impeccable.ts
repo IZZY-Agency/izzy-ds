@@ -135,16 +135,16 @@ export function registersImpeccable(file: string, text: string): boolean | null 
 // Claude Code's shared settings: impeccable's installer leaves its hooks there when it finds them, and writes no other file.
 const SHARED_HOOKS: Partial<Record<AgentId, string>> = { 'claude-code': '.claude/settings.json' };
 const MAX_HOOK_FILE = 1024 * 1024;
-// Where impeccable keeps the answer to its installer's question "Install the design hook?": the local file's over the shared one's.
-const CONSENT_FILES = ['.impeccable/config.json', '.impeccable/config.local.json'];
+// Where impeccable keeps the answer to its installer's question "Install the design hook?": the local file's before the shared one's.
+const CONSENT_FILES = ['.impeccable/config.local.json', '.impeccable/config.json'];
 
 // The installer's own test for its hooks, so that a repair is planned exactly where the installer would make it: tag
 // skill-v4.7.0 of pbakaus/impeccable (its engine 0.1.16 is the one the 4.7.0 package runs), crates/context/src/hook_markers.rs
 // lines 19-66 (the launcher followed by a hook verb, or an old hook script, whatever separators the path has), asked of every
 // string under the file's `hooks` (crates/skills/src/hook_manifest.rs, lines 269-276 and 306-352). A command that only
-// mentions the folder is none. Checked against real runs of the installer over each kind of file (2026-12-27).
+// mentions the folder is none. A space is Unicode's White_Space, as in Rust's `\s`, which JavaScript's differs from. Checked against real runs of the installer over each kind of file (2026-12-27).
 const HOOK_SCRIPT = /skills\/impeccable\/scripts\/hook(?:-probe|-before-edit|-after-edit|-stop)?\.mjs/;
-const HOOK_LAUNCHER = /skills\/impeccable\/scripts\/impeccable(?:\.cmd|\.exe)?["']?\s+hook(?:-before-edit|-probe|-after-edit|-stop)?(?:\s|$|["'&|;)])/;
+const HOOK_LAUNCHER = /skills\/impeccable\/scripts\/impeccable(?:\.cmd|\.exe)?["']?\p{White_Space}+hook(?:-before-edit|-probe|-after-edit|-stop)?(?:\p{White_Space}|$|["'&|;)])/u;
 function holdsImpeccable(value: unknown): boolean {
   const stack: unknown[] = [value]; // no recursion: a hook file may be nested deeper than the call stack
   while (stack.length > 0) {
@@ -171,18 +171,19 @@ function hookEntry(release: ImpeccableRelease, agent: AgentId, l: ReleaseHook): 
 /**
  * impeccable's hooks of `agent` on disk, against what its `installer` writes (issue #83): one reading for the plans that
  * repair them and for doctor. The states follow what the installer does (real runs of impeccable@4.7.0, 2026-12-27):
- * - `gone`: no hook of impeccable's is there, and `file` is where the installer writes them. Only here does it write any:
- *   over a file with one event removed or a command the team edited it says "up to date", so an install planned there
+ * - `gone`: no hook of impeccable's is there, and `file` is where the installer writes them. Only here does it add any
+ *   (elsewhere it at most rewrites its own older hook-script commands to the launcher's): over a file with one event removed or a command the team edited it says "up to date", so an install planned there
  *   would change nothing and be planned again by every later run;
- * - `declined`: none is there either, and `config` records that a person declined them: the installer writes none;
+ * - `declined`: none is there either, and `configs` record that a person declined them: the installer writes none;
  * - `there`: at least one is, in `file`. `missing`: the events without one, each with the entry to put back; `edited`: the
  *   events whose hook runs another command (`windows`: only its Windows one is another), with the file that holds it;
- * - `unread`: a file that can't be read as a hook file, so nothing is judged; `why` says it, naming the file.
+ * - `unread`: a file that can't be read as a hook file, or a config too large to look for that answer in, so nothing is
+ *   judged; `why` says it, naming the file.
  * Null for a release with no hook table here.
  */
 export type ImpeccableHooks =
   | { kind: 'gone'; file: string }
-  | { kind: 'declined'; file: string; config: string }
+  | { kind: 'declined'; file: string; configs: string[] }
   | { kind: 'there'; file: string; missing: { event: string; entry: string }[]; edited: { event: string; file: string; windows: boolean }[] }
   | { kind: 'unread'; file: string; why: string };
 export async function impeccableHooks(root: string, agent: AgentId, installer: string): Promise<ImpeccableHooks | null> {
@@ -213,8 +214,10 @@ export async function impeccableHooks(root: string, agent: AgentId, installer: s
     if (holdsImpeccable(objectOf(doc)['hooks'])) holding.push({ at, doc });
   }
   if (holding.length === 0) {
-    const config = await declinedIn(root);
-    return config === null ? { kind: 'gone', file } : { kind: 'declined', file, config };
+    const consent = await hookConsent(root);
+    if (consent === null) return { kind: 'gone', file };
+    if (consent.kind === 'declined') return { kind: 'declined', file, configs: consent.configs };
+    return { kind: 'unread', file: consent.config, why: `${consent.config} is larger than 1 MiB, so izzy-ds can't tell whether impeccable's hooks were declined there` };
   }
   const missing: { event: string; entry: string }[] = [];
   const edited: { event: string; file: string; windows: boolean }[] = [];
@@ -232,20 +235,35 @@ export async function impeccableHooks(root: string, agent: AgentId, installer: s
 
 const messageOf = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
-// The config that records that a person declined impeccable's hooks, or null. As the installer reads it
-// (crates/detect/src/config.rs, lines 1093-1106): an answer in the local file wins, and a file that can't be read has none.
-async function declinedIn(root: string): Promise<string | null> {
-  let declined: string | null = null;
+// The project's answer to that question, as the installer reads it (crates/detect/src/config.rs, lines 1093-1106): the local
+// file's wins, and a file that is missing or no JSON object has none. `declined`: every config to clear before the installer
+// writes hooks again, the shared one too where it says the same. `unread`: the installer reads a file of any size, so past
+// the bound its answer isn't known. Null where nothing says no.
+type Consent = { kind: 'declined'; configs: string[] } | { kind: 'unread'; config: string } | null;
+async function hookConsent(root: string): Promise<Consent> {
+  const configs: string[] = [];
   for (const at of CONSENT_FILES) {
     try {
-      const { consent } = objectOf(objectOf(JSON.parse((await readTextCapped(root, at, MAX_HOOK_FILE)).text))['hook']);
-      if (consent === 'declined') declined = at;
-      else if (consent === 'accepted') declined = null;
+      const { text, tooLarge } = await readTextCapped(root, at, MAX_HOOK_FILE);
+      if (tooLarge && configs.length === 0) return { kind: 'unread', config: at };
+      const { consent } = objectOf(objectOf(JSON.parse(text))['hook']);
+      if (consent === 'accepted') break;
+      if (consent === 'declined') configs.push(at);
     } catch {
       continue; // no answer in it
     }
   }
-  return declined;
+  return configs.length === 0 ? null : { kind: 'declined', configs };
+}
+const recordsDecline = (configs: string[]) => `${configs.join(' and ')} ${configs.length === 1 ? 'records' : 'record'} that they were declined`;
+
+/** impeccableInstall as a plan holds it, init's or update's: where the project declined the hooks the install writes none, so
+ * none is listed, and `notes` says why. */
+export async function plannedInstall(root: string, compat: Compat, agents: AgentId[]): Promise<ReturnType<typeof impeccableInstall> & { notes: string[] }> {
+  const install = impeccableInstall(compat, agents);
+  const consent = await hookConsent(root);
+  if (consent?.kind !== 'declined') return { ...install, notes: [] };
+  return { ...install, hooks: [], notes: [`impeccable's hooks are not installed: ${recordsDecline(consent.configs)}`] };
 }
 
 /** Where impeccable's hooks are gone, what is said of it: the plan's note and doctor's line name the init that repairs it. */
@@ -253,8 +271,8 @@ export function hooksGoneMessage(file: string, agent: AgentId, cli: string, pack
   return `impeccable's hooks are missing from ${file}; run ${cli} init${dirFlagOf(packageDir)} --agents ${agent} to install them again`;
 }
 /** Where a person declined impeccable's hooks: a fact, with the way back (a real run: without `consent` the installer writes them). */
-export function hooksDeclinedMessage(file: string, config: string, agent: AgentId, cli: string, packageDir: string): string {
-  return `impeccable's hooks are not in ${file}, and izzy-ds doesn't install them: ${config} records that they were declined; to take that back, remove "consent" from "hook" there, then run ${cli} init${dirFlagOf(packageDir)} --agents ${agent}`;
+export function hooksDeclinedMessage(file: string, configs: string[], agent: AgentId, cli: string, packageDir: string): string {
+  return `impeccable's hooks are not in ${file}, and izzy-ds doesn't install them: ${recordsDecline(configs)}, for the whole project; to take that back, remove "consent" from "hook" in ${configs.join(' and in ')}, then run ${cli} init${dirFlagOf(packageDir)} --agents ${agent}`;
 }
 // the init that repairs it plans the same package: a repository wired from a nested packageDir before scaffold wrote
 // the config would otherwise plan from '.' (PR #21 review)
