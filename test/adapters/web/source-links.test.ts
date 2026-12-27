@@ -99,6 +99,23 @@ describe.skipIf(!canLink)('a web source that is a symbolic link', () => {
     }
   }, 120_000);
 
+  // review 1 of #283, finding 3: whether a glob could match below is the walker's one rule, which counts where it can't tell
+  it.each([
+    ['a brace that holds a slash', { source: ['src/{feature/one,feature/two}/**/*.css', 'src/a.css'] }, GENERATED],
+    ['a subtree every match of which is generated', { source: SOURCE }, [...GENERATED, 'src/linkeddir/**/*.css', 'src/linked.css']],
+  ])('%s: the link counts, and its message ends it', async (_what, web, generated) => {
+    configure({ ...web, generated });
+    try {
+      expect(errors(await check())).toEqual([FOLDER]);
+      configure({ generated: [...generated, 'src/linkeddir/**'] }); // as FOLDER says
+      const r = await check();
+      expect(errors(r)).toEqual([]);
+      expect(r.evaluation.exitCode).toBe(0);
+    } finally {
+      configure({ source: SOURCE, generated: GENERATED });
+    }
+  }, 120_000);
+
   it('at the edit tier, an edit of the link, or of a file below it, is the same error; another edit is not', async () => {
     expect(errors(await edit('src/a.css'))).toEqual([]);
     expect(errors(await edit('src/linked.css'))).toEqual([FILE]);
