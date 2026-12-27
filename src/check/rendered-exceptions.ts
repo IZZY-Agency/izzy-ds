@@ -280,21 +280,20 @@ export interface JudgeInput {
  * that such a rule was judged somewhere, and they show it of no other rule. The other rules' units are the rest of a
  * state's.
  */
-const OWN_CHECK: Readonly<Record<string, readonly string[]>> = { 'web/reflow': ['reflow'], 'web/text-spacing': ['text-spacing'] };
-// axe at 320 px answers in the `#reflow` unit; where it did not run beside a finding of reflow, that is a unit of its own (#270)
-const AXE_320 = ['reflow', 'axe-320'] as const;
-const ownChecks = (rule: string): readonly string[] | undefined => (rule.startsWith('web/axe-320/') ? AXE_320 : OWN_CHECK[rule]);
-const OWNED: ReadonlySet<string | undefined> = new Set([...Object.values(OWN_CHECK).flat(), ...AXE_320]);
+const OWN_CHECK: Readonly<Record<string, string>> = { 'web/reflow': 'reflow', 'web/text-spacing': 'text-spacing' };
+const AXE_320 = 'axe-320'; // the check of every web/axe-320/<rule> (issue #270)
+const ownCheck = (rule: string): string | undefined => (rule.startsWith(`web/${AXE_320}/`) ? AXE_320 : OWN_CHECK[rule]);
+const OWNED: ReadonlySet<string | undefined> = new Set([...Object.values(OWN_CHECK), AXE_320]);
 
 /**
  * Why an exception that matched nothing can't be called stale in this run, or null when every unit it selects was
  * judged: a nightly run, the platform's rendered stage whole, and at each listed state at least one unit, every unit
- * at a selected configuration passed or failed, and no coverage gap. For a rule with units of its own (ownChecks) only those count,
+ * at a selected configuration passed or failed, and no coverage gap. For a rule whose check has units of its own (ownCheck) only those count,
  * and for the others none of those.
  */
 export function notJudgedBecause(x: InForce, input: JudgeInput): string | null {
   const { platform, rule } = x.exception;
-  const own = ownChecks(rule);
+  const own = ownCheck(rule);
   if (!input.renderedRan) return 'the rendered stage did not run';
   if (input.tier !== 'nightly') {
     return `a ${input.tier} run renders part of the matrix; only a nightly run renders every configuration, so only a nightly run can find an exception that matches nothing`;
@@ -306,7 +305,7 @@ export function notJudgedBecause(x: InForce, input: JudgeInput): string | null {
     }
     const at = input.results.filter((r) => {
       const u = parseRenderedUnitId(r.unit);
-      return u !== null && u.platform === platform && u.component === x.spec.name && u.state === state && (own === undefined ? !OWNED.has(u.check) : u.check !== undefined && own.includes(u.check) && u.config !== null && selectsConfig(x.exception, u.config));
+      return u !== null && u.platform === platform && u.component === x.spec.name && u.state === state && (own === undefined ? !OWNED.has(u.check) : u.check === own && u.config !== null && selectsConfig(x.exception, u.config));
     });
     if (own !== undefined && at.length === 0) return `no ${rule} unit rendered ${x.spec.name}/${state} at a selected configuration`;
     if (at.length === 0) return `no ${platform} unit rendered ${x.spec.name}/${state}`;

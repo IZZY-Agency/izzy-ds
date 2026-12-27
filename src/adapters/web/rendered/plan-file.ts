@@ -16,10 +16,9 @@ export const SCREENSHOTS_DIR = '.izzy-ds/web/screenshots';
 export const PLAN_ENV = 'IZZY_DS_WEB_PLAN';
 export const UPDATE_ENV = 'IZZY_DS_UPDATE'; // 'all': write every screenshot (izzy-ds web update-screenshots)
 
-/** The checks that are always alone in their unit, each in page visits of its own: 'reflow' at its viewports (REFLOW_VIEWPORTS), 'text-spacing' with a reader's spacing. */
-export const OWN_VISIT = ['reflow', 'text-spacing'] as const;
-/** 'axe-320': axe on the page that the 'reflow' check of the same unit has open at 320 px (issue #270). */
-export type RenderCheck = 'axe' | 'axe-320' | 'visual' | 'pseudo' | 'motion' | (typeof OWN_VISIT)[number];
+/** The checks that are always alone in their unit, each in page visits of its own: 'reflow' at its viewports (REFLOW_VIEWPORTS), 'text-spacing' with a reader's spacing, 'axe-320' as 'axe' at the reflow check's narrow viewport (issue #270). */
+export const OWN_VISIT = ['reflow', 'text-spacing', 'axe-320'] as const;
+export type RenderCheck = 'axe' | 'visual' | 'pseudo' | 'motion' | (typeof OWN_VISIT)[number];
 
 /** Storybook's own markup in iframe.html (its loaders, docs placeholder, no-preview and error panels): never the project's. */
 export const STORYBOOK_CHROME = '.sb-wrapper';
@@ -45,9 +44,7 @@ export interface RenderPlan {
 export interface UnitOutcome {
   id: string;
   error?: string;
-  axe?: { rule: string; impact: string | null; target: string; help: string }[];
-  axe320?: NonNullable<UnitOutcome['axe']>; // what axe found at 320 px, whether or not it is there at 1280 too
-  axe320Error?: string; // why axe did not judge the page there; the reflow result beside it stands
+  axe?: { rule: string; impact: string | null; target: string; help: string }[]; // at the width of the unit's visit
   pseudo?: { wired: boolean; hardCoded: TextItem[] };
   motion?: Finding[]; // loopingAnimations' findings
   motionNotes?: string[]; // what the motion pass couldn't judge (a hover that failed, a covered parking point)

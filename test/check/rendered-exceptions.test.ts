@@ -313,23 +313,24 @@ describe('matched, unmatched and not-judged', () => {
     });
   });
 
-  // issue #270: axe at 320 px answers in the `#reflow` unit, or, where it did not run beside a finding there, in `#axe-320`
+  // issue #270: axe at 320 px has a unit of its own, for a gallery state in the default look
   describe('an exception for web/axe-320/<rule>', () => {
-    const at = (check: string, outcome: CheckUnitResult['outcome'], findings: Finding[] = []) => rendered([DARK]).map((u): CheckUnitResult => ({ ...u, unit: `${u.unit}#${check}`, outcome, findings }));
+    const at = (check: string, outcome: CheckUnitResult['outcome']) => rendered([DARK]).map((u): CheckUnitResult => ({ ...u, unit: `${u.unit}#${check}`, outcome }));
     const status = async (rule: string, units: CheckUnitResult[]) => {
       const r = await go(await repo(buttonWith({ rule, configurations: 'all' })), web([...rendered(NIGHTLY_CONFIGS), ...units], () => true), { tier: 'nightly' });
       return [r.exceptions[0]!.status, r.exceptions[0]!.detail];
     };
     const RULE = 'web/axe-320/color-contrast';
 
-    it('counts the #reflow units alone', async () => {
-      expect((await status(RULE, at('reflow', 'pass')))[0]).toBe('unmatched');
-      expect(await status(RULE, [])).toEqual(['not-judged', `no ${RULE} unit rendered Button/default at a selected configuration`]);
-      expect(await status(RULE, at('text-spacing', 'pass'))).toEqual(['not-judged', `no ${RULE} unit rendered Button/default at a selected configuration`]);
+    it('counts the #axe-320 units alone', async () => {
+      expect((await status(RULE, at('axe-320', 'pass')))[0]).toBe('unmatched');
+      expect(await status(RULE, at('axe-320', 'error'))).toEqual(['not-judged', `${unitId('default', DARK)}#axe-320 did not pass or fail`]);
     });
-    it('is not judged where axe did not run beside a finding of reflow; reflow and the other axe rules are', async () => {
-      const units = [...at('reflow', 'pass'), ...at('axe-320', 'not-run')];
-      expect(await status(RULE, units)).toEqual(['not-judged', `${unitId('default', DARK)}#axe-320 did not pass or fail`]);
+    it('is not judged where no unit ran axe at 320 px, as in a Storybook gallery', async () => {
+      expect(await status(RULE, [...at('reflow', 'pass'), ...at('text-spacing', 'pass')])).toEqual(['not-judged', `no ${RULE} unit rendered Button/default at a selected configuration`]);
+    });
+    it('an axe that failed at 320 px says nothing of reflow, or of axe at 1280', async () => {
+      const units = [...at('reflow', 'pass'), ...at('axe-320', 'error')];
       expect((await status('web/reflow', units))[0]).toBe('unmatched');
       expect((await status('web/axe/color-contrast', units))[0]).toBe('unmatched');
     });

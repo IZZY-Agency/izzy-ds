@@ -108,6 +108,33 @@ export function settle(): void {
   }
 }
 
+/**
+ * In the page, before axe reads it: every running animation that has an end, CSS transitions included, is brought to it, so
+ * axe's answer doesn't hang on the moment it came (issue #270: a fade-in gave a contrast finding in 32 of 40 renderings). What
+ * an end starts (a next fade) is ended too, ENDS times at most (a script may start one at each end). The page is only ever put in a state it shows by itself:
+ * an animation without end keeps running, one that is paused keeps its frame, and one that `finish()` refuses (it throws an
+ * InvalidStateError) runs on as it did, never cancelled, which would show the element's own style in place of a frame.
+ */
+export async function endEntrances(): Promise<void> {
+  const ENDS = 10;
+  for (let i = 0; i < ENDS; i++) {
+    const ending = document.getAnimations().filter((a) => {
+      const end = a.effect?.getComputedTiming().endTime;
+      return a.playState === 'running' && typeof end === 'number' && Number.isFinite(end);
+    });
+    if (ending.length === 0) return;
+    for (const a of ending) {
+      try {
+        a.finish();
+      } catch {
+        // left as it is: the frame the page shows
+      }
+    }
+    // two frames: the first gives the page the events of these ends, the second shows what they started
+    await new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done())));
+  }
+}
+
 // In the page: each element's scale magnitudes on x and y, from its composed rotate, scale and transform (CSS
 // Transforms 2's order; translate left out); null for an element the browser can't read. One reading per element, in one
 // call; with `again`, a second reading two frames after the first (so an element a script or a scroll handler keeps

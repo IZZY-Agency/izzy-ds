@@ -978,16 +978,17 @@ A narrow layout has faults of its own: buttons that move too close together, or 
 | What is rendered | axe runs at | Rule |
 |---|---|---|
 | a gallery state, in every combination of the tier | 1280 px, and 640 px for the largest text (a 200% zoom) | `web/axe/<rule>` |
-| a gallery state, in the default look | 320 px, on the page `web/reflow` measured | `web/axe-320/<rule>` |
+| a gallery state, in the default look | 320 px, in a page visit of its own | `web/axe-320/<rule>` |
 | a route | nowhere | none |
 | a Storybook story | wherever Storybook's accessibility addon renders it, and not at 320 px through izzy-ds | `web/storybook-a11y/<rule>` |
 
-Every WCAG rule of your `a11yLevel` runs at 320 px, not only the rules about size. The findings are in the state's `…#reflow` unit:
+Every WCAG rule of your `a11yLevel` runs at 320 px, not only the rules about size. The findings are in a unit of its own, `…#axe-320`:
 
 - **A fault that is only there at 320 px** is a `web/axe-320/<rule>` finding, and its message starts `at 320 CSS px wide, and not at 1280`. The two widths are compared by rule and by the element as axe prints it.
-- **A fault that is there at 1280 px too**, in the same look, is reported once, as `web/axe/<rule>` in the state's own unit. The `…#reflow` unit's detail counts it.
+- **A fault that is there at 1280 px too**, in the same look, is reported once, as `web/axe/<rule>` in the state's own unit. The `…#axe-320` unit's detail counts it.
 - **When axe has no result at 1280 px in the same run**, every fault at 320 px is reported, and the detail says that it may be there at 1280 px too.
-- **When axe fails at 320 px**, or needs more than half of the test's time, the reflow result still counts. axe is then `NOT-RUN`: in the `…#reflow` unit, or in a unit `…#axe-320` beside it when that one has findings.
+
+At both widths axe judges the page with its entrance animations over: before it reads the page, izzy-ds brings every running animation and transition that has an end to that end, so a text in the middle of a fade-in is judged as it stays. An animation without end keeps running, so what axe finds on an element under one can depend on the moment. A paused animation keeps its frame, and animations inside a frame (`<iframe>`) are left alone. A page that throws an uncaught error is still judged; its `…#reflow` unit is the error. When axe itself fails, the `…#axe-320` unit is an error.
 
 An exception or a baseline entry for `web/axe/<rule>` does not cover `web/axe-320/<rule>`, nor the other way round, so accepting a fault at one width can't hide it at the other. An exception names the rule as printed, for example `rule: web/axe-320/target-size`.
 

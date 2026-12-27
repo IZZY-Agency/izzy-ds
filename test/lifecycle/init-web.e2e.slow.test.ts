@@ -210,9 +210,9 @@ async function renderedLeg(root: string, local: string, name: string): Promise<v
     expect(rendered.filter((u) => u.outcome === 'error' || u.unit === 'web:rendered:setup'), log.at(-1)).toEqual([]);
     const missing = (r: Report) => r.findings.filter((f) => f.rule === 'web/screenshot-missing');
     expect(report.findings.filter((f) => f.rule !== 'web/screenshot-missing'), log.at(-1)).toEqual([]);
-    // the reflow and the text spacing check have one unit each of their own, in the default look, and take no screenshot
-    for (const check of ['#reflow', '#text-spacing']) expect(checks.filter((u) => u.unit.endsWith(check)).length, log.at(-1)).toBe(1);
-    expect(shots.length).toBe(checks.length - 2);
+    // the reflow and the text spacing check, and axe at 320 px, have one unit each of their own, in the default look, and take no screenshot
+    for (const check of ['#reflow', '#text-spacing', '#axe-320']) expect(checks.filter((u) => u.unit.endsWith(check)).length, log.at(-1)).toBe(1);
+    expect(shots.length).toBe(checks.length - 3);
     if (process.platform !== 'linux') {
       // screenshots compare only on linux (the pinned image): here they are skipped locally, and the check passes
       expect(missing(report)).toEqual([]);

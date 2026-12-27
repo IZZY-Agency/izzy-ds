@@ -4,9 +4,9 @@
 //
 // runRendered builds the project (IZZY_DS_PSEUDO=1), starts its server (or serves a built Storybook), writes the plan,
 // runs `playwright test` with the kit's config and spec, and maps each unit's outcome to CheckUnitResults: the component
-// unit (axe, pseudo-locale, motion, impeccable) and its '#screenshot' unit, and in the default look a '#reflow' and
-// a '#text-spacing' unit, which have page visits of their own: at 320 px (reflow.ts; axe runs on a state's page there too, issue #270), and with the text spacing a reader may
-// set (text-spacing.ts); routes split the same way. Forced colours are
+// unit (axe, pseudo-locale, motion, impeccable) and its '#screenshot' unit, and in the default look a '#reflow',
+// a '#text-spacing' and an '#axe-320' unit, which have page visits of their own: at 320 px (reflow.ts), with the text spacing a
+// reader may set (text-spacing.ts), and at 320 px for axe (issue #270); routes split the same way, without axe. Forced colours are
 // not judged: axe reads the author's colours, not what is painted under forced colours (PR #60). The server stops in a `finally`.
 import { readdir } from 'node:fs/promises';
 import path from 'node:path';
@@ -101,8 +101,8 @@ function parseThemes(text: string, file: string): ThemesManifest {
 }
 
 /**
- * The plan's units: one per entry or route and configuration, and one unit of each OWN_VISIT check per entry or route and
- * each of `looks` (defaultLooks; [] for a screenshot update, which judges nothing).
+ * The plan's units: one per entry or route and configuration, and one unit of each OWN_VISIT check per entry or route ('axe-320':
+ * per entry that isn't a story) and each of `looks` (defaultLooks; [] for a screenshot update, which judges nothing).
  */
 export function planUnits(
   ctx: AdapterContext<WebOptions>, themes: ThemesManifest, configs: RenderConfig[], entries: GalleryEntry[], routes: string[], baseUrl: string, looks: RenderConfig[] = [],
@@ -132,8 +132,9 @@ export function planUnits(
   for (const check of OWN_VISIT) {
     const own = (u: RenderUnit): RenderUnit => ({ ...u, id: checkUnitOf(u, check), screenshot: '' });
     // axe runs at 320 px where it runs at 1280: on a state, never on a Storybook story (Storybook's addon) or a route (#79)
-    const checks: RenderCheck[] = check === 'reflow' && !storybook ? [check, 'axe-320'] : [check];
-    for (const e of entries) for (const c of looks) units.push(own(entryUnit(e, c, checks)));
+    if (check === 'axe-320' && storybook) continue;
+    for (const e of entries) for (const c of looks) units.push(own(entryUnit(e, c, [check])));
+    if (check === 'axe-320') continue;
     for (const t of routes) for (const c of looks) units.push(own(routeUnit(t, c, [check])));
   }
 
@@ -201,9 +202,17 @@ export function plannedResults(
   units: readonly RenderUnit[], outcomes: ReadonlyMap<string, UnitOutcome | null>, missing: (u: RenderUnit) => string,
   imp: ReadonlyMap<string, Impeccable>, comparable: boolean, update: string,
 ): CheckUnitResult[] {
-  // what axe found at 1280 px in this run, at the state and look of `u`; undefined where it has no result there
-  const axeAtWide = (u: RenderUnit) => outcomes.get(renderedUnitId('web', u.component, u.state, u.config))?.axe;
-  return units.flatMap((u) => unitResults(u, outcomes.get(u.id) ?? { id: u.id, error: missing(u) }, imp.get(u.id), comparable, update, axeAtWide(u)));
+  const byId = new Map(units.map((u) => [u.id, u]));
+  const judged = (u: RenderUnit, wide?: readonly Finding[]) => unitResults(u, outcomes.get(u.id) ?? { id: u.id, error: missing(u) }, imp.get(u.id), comparable, update, wide);
+  // axe's findings at 1280 px as the state's own unit reports them in this run, at the look of `u`; undefined where that
+  // unit is not in the run, runs no axe or is an error, whatever its outcome holds
+  const axeAtWide = (u: RenderUnit): Finding[] | undefined => {
+    const wide = byId.get(renderedUnitId('web', u.component, u.state, u.config));
+    if (wide === undefined || !wide.checks.includes('axe')) return undefined;
+    const own = judged(wide).find((r) => r.unit === wide.id);
+    return own === undefined || own.outcome === 'error' ? undefined : own.findings.filter((f) => f.rule.startsWith(AXE_RULE));
+  };
+  return units.flatMap((u) => judged(u, u.checks.includes('axe-320') ? axeAtWide(u) : undefined));
 }
 
 /** The id of a unit's own unit for one check: renderedUnitId's for a gallery entry, the route unit's id + '#<check>' for a route. */
@@ -241,22 +250,23 @@ function resultsOf(b: Built, sibling: (check: string) => string = (c) => `${b.un
 const renderOf = (u: RenderUnit, element?: string, check?: string): NonNullable<Finding['render']> => ({
   component: u.component, state: u.state, config: u.config, ...(element === undefined ? {} : { element }), ...(check === undefined ? {} : { check }),
 });
+const AXE_RULE = 'web/axe/';
 type AxeNode = NonNullable<UnitOutcome['axe']>[number];
 const axeFinding = (u: RenderUnit, a: AxeNode): Finding => ({
-  rule: `web/axe/${a.rule}`, scope: 'web', stage: 'rendered', message: `${a.help} (axe ${a.rule}${a.impact === null ? '' : `, ${a.impact}`})`,
+  rule: `${AXE_RULE}${a.rule}`, scope: 'web', stage: 'rendered', message: `${a.help} (axe ${a.rule}${a.impact === null ? '' : `, ${a.impact}`})`,
   render: renderOf(u, a.target),
 });
 /**
- * What axe found at 320 px (issue #270), without what it also found at 1280 (`wide`; undefined: no result there in this run).
+ * What axe found at 320 px (issue #270), without what it also found at 1280 (`wide`: the findings of the state's own unit;
+ * undefined: no result there in this run).
  * Two are the same when the finding at 1280 px would have the same id: the one a baseline and an exception know it by. The
  * rule is one of its own, web/axe-320/<rule>: under web/axe/<rule> what is accepted at 320 px alone would hide the same fault
  * at 1280 later.
  */
-function axeNarrowFindings(u: RenderUnit, narrow: readonly AxeNode[], wide: readonly AxeNode[] | undefined): { findings: Finding[]; notes: string[] } {
+function axeNarrowFindings(u: RenderUnit, narrow: readonly AxeNode[], wide: readonly Finding[] | undefined): { findings: Finding[]; notes: string[] } {
   const at = narrow.map((a) => ({ a, twin: axeFinding(u, a) }));
-  const known = (wide ?? []).map((a) => axeFinding(u, a));
-  const ids = fingerprintAll([...at.map((x) => x.twin), ...known]);
-  const wideIds = new Set(known.map((f) => ids.get(f)!.id));
+  const ids = fingerprintAll([...at.map((x) => x.twin), ...(wide ?? [])]);
+  const wideIds = new Set((wide ?? []).map((f) => ids.get(f)!.id));
   const only = at.filter((x) => !wideIds.has(ids.get(x.twin)!.id));
   const twice = at.length - only.length;
   return {
@@ -321,10 +331,10 @@ export function screenshotUpdateCommand(cli: string, tier: Tier): string {
 
 /**
  * `update` is the screenshot update command the messages name (screenshotUpdateCommand). Required: a default is how a
- * bare form comes back (pinned2). `axeWide`: what axe found at 1280 px in this run at the unit's state and look, which a
- * unit with axe at 320 px is compared with (axeNarrowFindings).
+ * bare form comes back (pinned2). `axeWide`: axe's findings at 1280 px in this run at the unit's state and look, which a
+ * unit of axe at 320 px is compared with (axeNarrowFindings).
  */
-export function unitResults(u: RenderUnit, o: UnitOutcome, imp: Impeccable | undefined, comparable: boolean, update: string, axeWide?: readonly AxeNode[]): CheckUnitResult[] {
+export function unitResults(u: RenderUnit, o: UnitOutcome, imp: Impeccable | undefined, comparable: boolean, update: string, axeWide?: readonly Finding[]): CheckUnitResult[] {
   const out: CheckUnitResult[] = [];
   const carried = u.checks.filter((c) => c !== 'visual');
   if (carried.length > 0 || imp !== undefined) {
@@ -334,6 +344,14 @@ export function unitResults(u: RenderUnit, o: UnitOutcome, imp: Impeccable | und
       if (carried.includes('axe')) {
         if (o.axe === undefined) main.errors.push('axe recorded no result');
         else main.findings.push(...o.axe.map((a) => axeFinding(u, a)));
+      }
+      if (carried.includes('axe-320')) {
+        if (o.axe === undefined) main.errors.push('axe recorded no result');
+        else {
+          const { findings, notes } = axeNarrowFindings(u, o.axe, axeWide);
+          main.findings.push(...findings);
+          main.notes.push(...notes);
+        }
       }
       if (carried.includes('pseudo')) {
         if (o.pseudo === undefined) main.errors.push('the pseudo-locale check recorded no result');
@@ -350,16 +368,6 @@ export function unitResults(u: RenderUnit, o: UnitOutcome, imp: Impeccable | und
         else main.findings.push(...o.reflow.map((f) => reflowFinding(u, f)));
         main.notes.push(...(o.reflowNotes ?? []));
         if (u.gallery === 'storybook') main.notes.push(NO_AXE_320);
-      }
-      if (carried.includes('axe-320')) {
-        // beside a finding of reflow this is a not-run unit of its own (resultsOf); alone it keeps the unit from passing
-        if (o.axe320Error !== undefined) main.notRun.push({ check: 'axe-320', why: `axe did not judge the page at 320 CSS px wide: ${o.axe320Error}` });
-        else if (o.axe320 === undefined) main.errors.push('axe recorded no result at 320 CSS px wide');
-        else {
-          const { findings, notes } = axeNarrowFindings(u, o.axe320, axeWide);
-          main.findings.push(...findings);
-          main.notes.push(...notes);
-        }
       }
       if (carried.includes('text-spacing')) {
         if (o.textSpacing === undefined) main.errors.push('the text spacing check recorded no result');
