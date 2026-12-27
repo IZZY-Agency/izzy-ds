@@ -138,9 +138,15 @@ describe.concurrent('the reflow check on the example', () => {
   });
 
   it.each([
-    ['no-wrap-body-hidden'], ['no-wrap-page-clip'], ['no-wrap-wrapper-hidden', '.frame'], ['contain-paint', '.frame'], ['contain-paint-body'], ['contain-paint-html'], ['fixed-bar'],
+    ['no-wrap-body-hidden'], ['no-wrap-page-clip'], ['no-wrap-wrapper-hidden', '.frame'], ['contain-paint', '.frame'], ['contain-paint-body'], ['contain-paint-html'], ['fixed-bar'], ['contain-layout'], ['contain-layout-region', '.frame'],
   ])('fails links that nothing brings into view: %s', async (state, edge?: string) => {
     expect((await reflowAt('Navigation', state)).reflow).toEqual([{ element: `${HEADER} > nav:nth-of-type(1)`, by: await pastIn('Navigation', state, '.contact', 'right', edge), why: 'cut', text: 'CONTACT US' }]);
+  });
+
+  it('takes a link that layout containment keeps past the edge at both widths as meant', async () => {
+    await pastIn('Navigation', 'contain-layout-parked', '.contact', 'right'); // throws where it isn't past it
+    const o = await reflowAt('Navigation', 'contain-layout-parked');
+    expect([o.error, o.reflow, o.reflowNotes]).toEqual([undefined, [], undefined]);
   });
 
   it('fails content that runs off the start edge, where no scrolling goes', async () => {
