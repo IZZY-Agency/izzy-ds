@@ -221,7 +221,8 @@ describe.concurrent('what the end of a region that scrolls is not known well eno
     ['a cell in it, of the same zoom, which the browser names too', box('position:relative;overflow:auto;width:100px;height:40px', `<table style="border-spacing:0"><td style="padding:0">${box(`${LAYOUT}position:absolute;left:0;top:0;width:50px`, button(160))}</td></table>`), 60],
     ['one that is past the page itself, in a contained box', box(LAYOUT, box('overflow:auto;width:400px;height:40px', zoomed(button(80)))), 'whole'],
     ['one that does not hold it, and it runs past the page, in a contained box', box(LAYOUT, box('overflow:auto;width:100px;height:40px', zoomed(button(180)))), 40],
-    ['one that may hold it by a style alone', box('overflow:auto;width:100px;height:40px;transform:translateX(0)', zoomed(button(80))), 'edge'],
+    ['one that holds it by a style alone', box('overflow:auto;width:100px;height:40px;transform:translateX(0)', zoomed(button(80))), 60],
+    ['one that may hold it by a style alone', box('overflow:auto;width:100px;height:40px;will-change:transform', zoomed(button(80))), 'edge'],
     ['one that is past the page itself, in a contained page', `<style>html{${LAYOUT}}</style>${box('overflow:auto;width:400px;height:40px', zoomed(button(80)))}`, 'whole'],
   ])('for an absolute box of another zoom, a region: %s', async (_, body, is) => {
     expect(await said(body)).toBe(is);

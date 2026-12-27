@@ -33,13 +33,23 @@ const said = async (body: string): Promise<string | number> => {
   expect(all, body).toHaveLength(1);
   return all[0]!;
 };
+/** What is said of the page without the reader's spacing and with it, and what fails for it. */
+const spaced = (body: string) => on(body, async (page) => {
+  const known = await page.evaluateHandle(() => new Map() as Known);
+  const measure = async (first: boolean) => readPageContent(await page.evaluate(contentAt, { known, first }), 'text spacing');
+  const before = await measure(true);
+  await page.evaluate(addTextSpacing, TEXT_SPACING);
+  const held = await page.evaluate(heldSpacing, { least: TEXT_SPACING, known } as never);
+  const after = await measure(false);
+  return { before: verdicts(before), after: verdicts(after), held, faults: textSpacingFaults(before, after) };
+});
 const button = (width: number, css = '') => `<button type="button" aria-label="Test input" style="display:block;box-sizing:border-box;border:0;padding:0;width:${width}px;height:9px;${css}"></button>`;
 const box = (css: string, inner: string) => `<div style="${css}">${inner}</div>`;
 
 describe.concurrent('a name of the page stands in for no property', () => {
-  // every property and method the walk reads of an element that can hold a named field
+  // every property and method the walk reads of an element that can hold a named field, and `length`, which it reads of its list of children
   const READ = ['scrollLeft', 'scrollTop', 'scrollWidth', 'clientWidth', 'offsetWidth', 'offsetHeight', 'offsetParent', 'currentCSSZoom', 'getBoundingClientRect', 'getClientRects', 'parentElement', 'children', 'childNodes',
-    'nodeType', 'localName', 'id', 'shadowRoot', 'matches', 'getAttribute', 'checkVisibility', 'querySelectorAll', 'textContent', 'isConnected', 'getElementsByTagName'];
+    'nodeType', 'localName', 'id', 'shadowRoot', 'matches', 'getAttribute', 'checkVisibility', 'querySelectorAll', 'textContent', 'isConnected', 'getElementsByTagName', 'length'];
   const form = (field: string, css: string, inner: string) => `<form style="${css}"><input type="hidden" name="${field}">${inner}</form>`;
 
   it.each(READ)('a field named %s: what its form scrolls to is whole, and what the form hides is cut', async (field) => {
@@ -119,6 +129,51 @@ describe.concurrent('a name of the page stands in for no property', () => {
     }
   });
 
+  it('nor does what a script defines on a control for its label and its kind, or a class of its own for labels it has not', async () => {
+    const field = `<label for="t">Test input</label><input id="t" type="checkbox" style="display:block;appearance:none;margin:0;border:0;padding:0;width:90px;height:9px">`;
+    const cutOf = async (body: string) => (await at(box('width:50px;overflow:hidden', body))).cut.map((i) => [i.kind, i.name, i.by]);
+    for (const value of ['null', '"text"', '[{}]']) {
+      expect(await cutOf(`${field}<script>for (const name of ['labels', 'type']) Object.defineProperty(document.querySelector('input'), name, { value: ${value} })</script>`)).toEqual([['input:checkbox', 'Test input', 40]]);
+    }
+    expect(await cutOf('<script>customElements.define("test-input", class extends HTMLElement { get labels() { return [{}]; } })</script><test-input tabindex="0" aria-label="Test input" style="display:block;width:90px;height:20px"></test-input>')).toEqual([['test-input', 'Test input', 40]]);
+  });
+
+  it.each(['button', 'input', 'meter', 'output', 'progress', 'select', 'textarea'])('the label of a <%s> is its name, whatever a script defines on it', async (tag) => {
+    const { whole } = await at(`<label for="t"><i style="position:absolute;width:1px;height:1px;overflow:hidden">Test input</i></label><${tag} id="t" tabindex="0" style="display:block;width:90px;height:20px"></${tag}><script>Object.defineProperty(document.getElementById('t'), 'labels', { value: null })</script>`);
+    expect(whole.map((i) => i.name)).toEqual(['Test input']);
+  });
+
+  it('nor does what a script defines for every element of HTML: each property is read where the browser has it', async () => {
+    const names = [...READ, 'labels', 'type'].filter((name) => !['offsetWidth', 'offsetHeight', 'offsetParent'].includes(name)); // these are of HTMLElement itself
+    const picture = '<svg width="90" height="9" tabindex="0" aria-label="Test input" style="display:block"></svg>';
+    const own = `<script>for (const name of ${JSON.stringify(names)}) Object.defineProperty(HTMLElement.prototype, name, { get() { return null; } })</script>`;
+    const c = await at(box('width:50px;overflow:hidden', `${button(90)}${picture}Test`) + own);
+    expect([c.cut.map((i) => [i.kind, i.by]), c.whole.map((i) => i.name)]).toEqual([[['button', 40], ['svg', 40]], ['Test']]);
+  });
+
+  it("nor does a script's own variable for how far the page is scrolled", async () => {
+    const page = (left: number) => said(`${box('width:900px', button(100, `margin-left:${left}px`))}<script>scrollTo(200, 0)</script><script>var scrollX = 0</script>`);
+    expect([await page(20), await page(-30)]).toEqual(['whole', 30]);
+    const end = (left: number) => said(`${box('width:900px;height:1px', '')}${box('contain:layout;width:300px', button(100, `margin-left:${left}px`))}<script>scrollTo(200, 0)</script><script>var scrollX = 0</script>`);
+    expect([await end(700), await end(830)]).toEqual(['whole', 30]);
+  });
+
+  it('nor does what a script defines on a paragraph, its text or <head>: the text spacing is added and read back, and what it cuts fails', async () => {
+    const names = ['getClientRects', 'localName', 'prepend', 'parentElement', 'nodeType', 'isConnected', 'setAttribute', 'closest', 'querySelectorAll', 'textContent'];
+    const own = `<script>for (const node of [document.head, document.querySelector('p'), ...document.querySelector('p').childNodes]) for (const name of ${JSON.stringify(names)}) Object.defineProperty(node, name, { value: name === 'getClientRects' ? () => null : null })</script>`;
+    // the paragraph's own word spacing is higher and kept; its space after is below the least and held by the attribute
+    const page = box('height:36px;overflow:hidden', '<p style="margin:0;margin-block-end:1px !important;word-spacing:9px;font:16px/1 sans-serif">Test<br>input</p>');
+    const { before, after, held, faults } = await spaced(page + own);
+    expect([before, after.length, held.paragraphs, held.texts.map((t) => [t.property, t.how])]).toEqual([['whole', 'whole'], 2, { kept: 1, unread: 0 }, [['margin-block-end', 'kept'], ['margin-block-end', 'kept']]]);
+    expect(faults).toEqual([expect.objectContaining({ element: 'body > div:nth-of-type(1) > p:nth-of-type(1)', text: 'input' })]);
+    expect((await spaced(page)).faults).toEqual(faults);
+    // the space after a paragraph that sets more is kept, told by the element's name
+    await on('<p style="margin:0 0 99px">Test</p><script>Object.defineProperty(document.querySelector("p"), "localName", { value: "i" })</script>', async (page) => {
+      await page.evaluate(addTextSpacing, TEXT_SPACING);
+      expect(await page.evaluate(() => getComputedStyle(document.querySelector('p')!).marginBlockEnd)).toBe('99px');
+    });
+  });
+
   it('what makes the page scroll is named through such a form too', async () => {
     for (const field of ['children', 'childNodes', 'getBoundingClientRect', 'parentElement', 'localName']) {
       const { scrolls } = await at(form(field, '', button(400)));
@@ -182,16 +237,99 @@ describe.concurrent('an absolute box is judged by the boxes that hold it', () =>
     expect(await said(body)).toBe(is);
   });
 
-  // The browser itself says which styles these are: the offsetParent of an absolute box of the same zoom
-  const HOLD = ['transform:translateX(0)', 'translate:0px', 'rotate:0deg', 'scale:1', 'perspective:900px', 'filter:blur(0)', 'backdrop-filter:blur(0)', "offset-path:path('M0 0L9 0');offset-rotate:0deg;offset-distance:0%;offset-anchor:0 0", 'contain:layout', 'contain:paint',
-    'contain:content', 'content-visibility:auto', 'transform-style:preserve-3d', 'will-change:transform', 'will-change:position'];
-  it.each(HOLD)('one of another zoom that may hold it by a style alone (%s) gives no verdict where it cuts, and is no matter where it does not', async (style) => {
-    const inside = (width: number, css = HIDES) => box('position:relative', box(`${css}${style}`, zoomed(width)));
-    await on(box(style, '<b style="position:absolute">x</b>'), async (page) => expect(await page.evaluate(() => (document.querySelector('b') as HTMLElement).offsetParent?.localName)).toBe('div'));
-    expect([await said(inside(80)), await said(inside(40))]).toEqual(['edge', 'whole']);
-    // what scrolls there, on one axis or both, may not be the box
-    for (const scrolls of ['auto', 'auto hidden', 'hidden auto']) expect([scrolls, await said(inside(40, HIDES.replace('hidden', scrolls)))]).toEqual([scrolls, 'edge']);
-    expect(await said(inside(80, 'width:100px;height:1px;overflow:hidden;'))).toBe('edge');
+  it('<body> that holds it by a transform does, and the page cuts it too', async () => {
+    const page = (css: string) => said(`<style>html{overflow:auto}body{transform:translateX(0);${HIDES}}</style>${button(180, `position:absolute;top:0;${css}`)}`);
+    expect([await page('left:0'), await page('left:-80px')]).toEqual([80, 80]);
+  });
+
+  // Which boxes hold an absolute box is measured here, in the browser: the candidate and the box around it that is positioned
+  // (for <body>, the page) start 70 px apart, and the button's place says which of them its inset is counted from. What a
+  // reader can reach is measured apart from that: whether a pointer finds the button's far end, as it does the near one
+  const DISPLAYS = ['block', 'flow-root', 'inline-block', 'list-item', 'flex', 'inline-flex', 'grid', 'inline-grid', 'table', 'table-cell'];
+  const HOLD = ['transform:translateX(0)', 'translate:0px', 'rotate:0deg', 'scale:1', 'perspective:900px', 'filter:blur(0)', 'backdrop-filter:blur(0)', 'contain:layout', 'contain:paint', 'contain:strict', 'contain:content', 'content-visibility:auto', 'transform-style:preserve-3d'];
+  const MAY = ["offset-path:path('M0 0L9 0');offset-rotate:0deg;offset-distance:0%;offset-anchor:0 0", 'contain:size', 'contain:style', 'contain:inline-size', 'will-change:transform', 'will-change:position', 'will-change:opacity', 'will-change:contain'];
+  const placedIn = (held: string, zoom: number) => `<div id="${held}"><div style="position:absolute;top:0;left:5px;width:25px;zoom:${zoom}">${button(160 / zoom)}</div></div>`;
+  const CANDIDATES: [string, number, string][] = [1, 2].flatMap((zoom): [string, number, string][] => [
+    ['a box in one that is positioned', zoom, box('position:relative;padding-left:70px;height:60px', placedIn('c', zoom))],
+    ['<body>', zoom, `<style>html{overflow:auto;padding-left:70px}</style>${placedIn('', zoom)}`],
+  ]);
+  const measured = (page: Page, css: string) => page.evaluate(async (css) => {
+    const box = document.getElementById('c') ?? document.body;
+    box.style.cssText = `width:100px;height:40px;${css}`;
+    // the browser draws what is in such a box a frame after it finds it in view
+    if (css.includes('content-visibility')) for (let frame = 0; frame < 2; frame += 1) await new Promise(requestAnimationFrame);
+    const { left, right, top } = document.querySelector('button')!.getBoundingClientRect();
+    const [near, far] = [left + 1, right - 1].map((x) => document.elementFromPoint(x, top + 4)?.localName === 'button');
+    return { from: left < 70 ? 'around' : 'it', near, reached: far };
+  }, css);
+
+  it.each(CANDIDATES)('%s, the absolute one of zoom %d: each style that holds it, in each kind of box, does in the browser, and what it cuts is cut', async (_, zoom, body) => {
+    await on(body, async (page) => {
+      const now = async () => verdicts(readPageContent(await page.evaluate(contentAt, {}), 'reflow'));
+      expect(await measured(page, 'overflow:hidden')).toEqual({ from: 'around', near: true, reached: true });
+      expect(await now()).toEqual(['whole']);
+      for (const display of DISPLAYS) for (const style of HOLD) {
+        const css = `display:${display};${style};`;
+        expect([css, await measured(page, `${css}overflow:hidden`), await now()]).toEqual([css, { from: 'it', near: true, reached: false }, [60 + 5 * zoom]]);
+      }
+    });
+  });
+
+  it.each(CANDIDATES)('%s, the absolute one of zoom %d: in any other kind of box, or by another style, nothing is said against what the browser shows', async (_, zoom, body) => {
+    await on(body, async (page) => {
+      const now = async () => verdicts(readPageContent(await page.evaluate(contentAt, {}), 'reflow'));
+      const seen = new Set<string>();
+      for (const [displays, styles] of [[['inline', 'table-row', 'table-row-group', 'table-caption', 'inline-table', 'ruby'], [...HOLD, ...MAY]], [DISPLAYS, MAY]] as const) for (const display of displays) for (const style of styles) {
+        const css = `display:${display};${style};overflow:hidden`;
+        const [{ reached, from }, is] = [await measured(page, css), await now()];
+        // a row without cells and a <ruby> have no width: what is in them counts as hidden on purpose, as before
+        const verdict = is[0] ?? 'hidden';
+        expect([css, from, verdict], css).toEqual([css, from, expect.toBeOneOf(['edge', reached ? 'whole' : 60 + 5 * zoom, ...(/^(table-row|ruby)/.test(display) ? ['hidden'] : [])])]);
+        seen.add(`${from} ${verdict}`);
+      }
+      if (zoom === 2) expect([...seen]).toEqual(expect.arrayContaining(['it edge', 'around edge']));
+    });
+  });
+
+  it('an inline box with a transform does not hold it, and nothing is said of what cuts what is in the flow around that box', async () => {
+    const page = box('position:relative', box('width:20px;height:9px;overflow:hidden', `<span style="transform:translateX(0)">${zoomed(80)}</span>`));
+    await on(page, async (at) => expect(await at.evaluate(() => { const { right, top } = document.querySelector('button')!.getBoundingClientRect(); return document.elementFromPoint(right - 1, top + 12)?.localName; })).toBe('button'));
+    expect(await said(page)).toBe('edge');
+  });
+
+  // will-change: opacity makes no box hold it, and will-change: transform does; the walk takes neither for sure
+  describe.each(['will-change:opacity;', 'will-change:transform;'])('in a box that may hold it (%s)', (may) => {
+    const inside = (css: string, inner: string) => box('position:relative', box(may + css, inner));
+    it('what that box cuts, scrolls or hides is no verdict, and what it does not cut is whole', async () => {
+      expect([await said(inside(HIDES, zoomed(80))), await said(inside(HIDES, zoomed(40)))]).toEqual(['edge', 'whole']);
+      for (const scrolls of ['auto', 'auto hidden', 'hidden auto']) expect([scrolls, await said(inside(HIDES.replace('hidden', scrolls), zoomed(40)))]).toEqual([scrolls, 'edge']);
+      expect(await said(inside('width:100px;height:1px;overflow:hidden;', zoomed(80)))).toBe('edge');
+    });
+
+    it("what the page's own start or end cuts is cut", async () => {
+      const cut = async (body: string) => {
+        const c = await at(body);
+        expect(c.unsure).toEqual([]);
+        return c.cut.map((i) => [i.by, i.gone]);
+      };
+      expect(await cut(inside('', zoomed(50, 'left:-15px')))).toEqual([[30, false]]);
+      expect(await cut(inside('', zoomed(50, 'left:-60px')))).toEqual([[120, true]]);
+      expect(await cut(`<style>html{overflow-x:hidden}</style>${inside('', zoomed(50, 'left:125px'))}`)).toEqual([[30, false]]);
+      // where that box may hide all of it, a part of it shows, or may
+      expect(await cut(inside('width:9px;height:40px;overflow:hidden;margin-left:200px;', zoomed(50, 'left:auto;margin-left:-115px')))).toEqual([[30, false]]);
+    });
+
+    it('but not where that box may bring it into view, or hide it on purpose', async () => {
+      for (const css of ['width:100px;height:40px;overflow:auto;', 'width:100px;height:1px;overflow:hidden;']) expect([css, await said(inside(css, zoomed(50, 'left:-15px')))]).toEqual([css, 'edge']);
+    });
+
+    it('what the next box that is positioned, or holds it by a style, cuts is cut', async () => {
+      for (const holds of ['position:relative', 'transform:translateX(0)']) {
+        expect([holds, await said(box(`${holds};${HIDES}`, box(may, zoomed(80)))), await said(box(`${holds};${HIDES}`, box(`${may}width:20px;height:9px;overflow:hidden`, zoomed(80))))]).toEqual([holds, 60, 60]);
+        expect([holds, await said(box(`${holds};${HIDES}`, box(`${may}width:150px;height:9px;overflow:auto`, zoomed(80))))]).toEqual([holds, 'edge']);
+        expect([holds, await said(box(`${holds};width:100px;height:1px;overflow:hidden`, box(`${may}height:9px;overflow:auto`, zoomed(80))))]).toEqual([holds, 'edge']);
+      }
+    });
   });
 
   it('what is cut before such a box is reached is cut', async () => {
@@ -215,6 +353,56 @@ describe.concurrent('what a script has scrolled out of view is not cut', () => {
     ['the page, from the right by its writing mode', `<style>html{writing-mode:vertical-rl}</style>${box('width:900px;height:9px', button(100, 'margin-right:350px'))}<script>scrollTo(-200, 0)</script>`, 'whole'],
   ])('%s', async (_, body, is) => {
     expect(await said(body)).toBe(is);
+  });
+
+  it('for the text spacing: a sticky button that moves past the side of the window is no verdict once the page is scrolled, and cut before', async () => {
+    const page = box('width:2000px', button(50, 'font:16px/1 sans-serif;position:sticky;left:calc(40px - 2lh);margin-left:-20px'));
+    expect(await spaced(page)).toMatchObject({ before: ['whole'], after: [8], faults: [{ by: 8 }] });
+    expect(await spaced(page + PAGE)).toMatchObject({ before: ['whole'], after: ['edge'], faults: [] });
+  });
+
+  it('a page without a doctype, which the browser scrolls by its <body>', async () => {
+    const page = await browser.newPage({ viewport: { width: 320, height: 256 } });
+    try {
+      for (const [left, is] of [[20, 'whole'], [-30, 30]] as const) {
+        await page.setContent(`<title>Test input</title><style>body{margin:0}</style>${box('width:900px', button(100, `margin-left:${left}px`))}${PAGE}`);
+        expect(await page.evaluate(() => [document.compatMode, scrollX])).toEqual(['BackCompat', 200]);
+        expect(verdicts(readPageContent(await page.evaluate(contentAt, {}), 'reflow'))).toEqual([is]);
+      }
+    } finally {
+      await page.close();
+    }
+  });
+
+  it.each([
+    ['one that shows is whole', box('width:900px', button(50, 'position:sticky;left:8px')), 'whole'],
+    ['kept to the left', box('width:900px', button(50, 'position:sticky;left:-8px')), 'edge'],
+    ['kept to the right', box('width:900px;display:flex', box('width:600px', '') + button(50, 'position:sticky;right:300px')), 'edge'],
+    ['in a sticky box', box('width:900px', box('position:sticky;left:-8px;width:90px', box('', button(50)))), 'edge'],
+    ['that keeps to the top alone moves with the page', box('width:900px', button(50, 'position:sticky;top:0')), 'whole'],
+    ['that keeps to the top alone, before the start', box('width:900px', button(50, 'position:sticky;top:0;margin-left:-30px')), 30],
+    ['that keeps to a box that hides its overflow moves with the page', box('width:900px', box('width:200px;overflow:hidden', button(50, 'position:sticky;left:-8px'))), 'whole'],
+    ['whose box around it clips its overflow and scrolls nothing', box('width:900px', box('width:900px;overflow:clip', button(50, 'position:sticky;left:-8px'))), 'edge'],
+    ['in a row, which scrolls nothing whatever its style says', box('width:900px', `<table style="border-spacing:0;width:900px"><tr style="overflow:hidden"><td style="padding:0">${button(50, 'position:sticky;left:-8px')}</td></tr></table>`), 'edge'],
+    ['in a page that hides its overflow is cut', `<style>html{overflow-x:hidden}</style>${box('width:900px', button(50, 'position:sticky;left:-8px'))}`, 8],
+    ['that keeps to a box that scrolls (overflow: scroll) moves with the page', box('width:900px', box('width:200px;overflow:scroll', button(50, 'position:sticky;left:-8px'))), 'whole'],
+    ['whose <body> gives its overflow to the page', `<style>body{overflow-x:auto}</style>${box('width:900px', button(50, 'position:sticky;left:-8px'))}`, 'edge'],
+    ['in one that keeps to the top alone', box('width:900px', box('position:sticky;top:0', button(50, 'position:sticky;left:-8px'))), 'edge'],
+    ['in an absolute box that one which hides its overflow may hold', box('position:relative;width:900px;height:40px', box('will-change:opacity;width:900px;height:40px;overflow:hidden', box('position:absolute;left:0;top:0;width:450px;zoom:2', button(50, 'position:sticky;left:-4px')))), 'edge'],
+    ['one that is moved and not sticky', box('width:900px', button(50, 'position:relative;left:180px')), 'whole'],
+  ])('a sticky button on a scrolled page: %s', async (_, body, is) => {
+    expect(await said(body + PAGE)).toBe(is);
+  });
+
+  it('nor is anything said of a sticky button past the side of a region that is scrolled, on the side it keeps to', async () => {
+    const region = (css: string, script: string, wide = 3000) => said(`<div class="r" style="overflow:auto;width:80px;height:40px">${box(`width:${wide}px;height:900px`, button(50, `position:sticky;${css}`))}</div><script>document.querySelector('.r').${script}</script>`);
+    expect([await region('left:-8px', 'scrollLeft = 400'), await region('left:8px', 'scrollLeft = 400'), await region('top:0', 'scrollLeft = 400'), await region('left:-8px;margin-left:-20px', 'scrollLeft = 0')]).toEqual(['edge', 'whole', 'whole', 8]);
+    expect([await region('top:-4px', 'scrollTop = 400'), await region('bottom:36px', 'scrollTop = 400'), await region('left:0', 'scrollTop = 400')]).toEqual(['edge', 'edge', 'whole']);
+    const both = `<div class="r" style="overflow:auto;width:80px;height:40px">${box('width:3000px;height:900px', box('position:sticky;left:0;width:60px;height:800px', button(50, 'position:sticky;top:-4px')))}</div><script>document.querySelector('.r').scrollTop = 400</script>`;
+    expect(await said(both)).toBe('edge');
+    // from there on it is the region that is judged, and that moves with the page
+    const page = `${box('width:900px', `<div style="overflow:auto;width:80px">${button(50, 'position:sticky;left:0')}</div>`)}${PAGE}`;
+    expect(await said(page)).toBe('whole');
   });
 
   const LEFT = '<script>document.querySelector(".r").scrollLeft = 1400</script>';

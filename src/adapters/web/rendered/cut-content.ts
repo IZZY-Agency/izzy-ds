@@ -142,7 +142,7 @@ const KINDS: Record<keyof Unjudged, string> = {
   margin: "content in a box with an overflow-clip-margin, whose clip edge can't be told",
   spacing: "text cut off along its lines whose letter-spacing can't be told",
   end: "content that runs out of a box with layout containment, where how far a region or the page scrolls to it can't be told",
-  edge: "content that a script scrolled out of view, or in an absolute box with a zoom of its own, where what cuts it off can't be told",
+  edge: "content that a script scrolled out of view, or in an absolute box that a box around it may or may not hold, where what cuts it off can't be told",
 };
 /** What contentAt didn't judge on this page, a phrase for each kind. */
 export const lookedPast = (u: Unjudged): string[] =>
@@ -190,13 +190,18 @@ export function contentAt({ chrome = null, known = new Map(), first = false }: {
   // The one way the walk reads a node of the page. What the page names stands in for a property of the same name: a form's
   // field for the form's (`<input name="scrollLeft">`), an image's or a form's name for the document's (`<form name="body">`),
   // and so does what a script defines on an element or in the class of its own element. The browser's own is on the prototype
-  const native = <T extends Node, K extends keyof T>(of: T, name: K): T[K] => {
-    const value: unknown = Reflect.get(of instanceof Document ? Document.prototype : HTMLElement.prototype, name, of);
-    return (typeof value === 'function' ? value.bind(of) : value) as T[K];
+  // of the interface that has it, `owner`
+  const natives = new Map<object, Map<PropertyKey, PropertyDescriptor>>(); // each looked up once
+  const native = <T extends Node, K extends keyof T>(owner: { prototype: T }, of: NoInfer<T>, name: K): T[K] => {
+    let own = natives.get(owner);
+    if (own === undefined) natives.set(owner, own = new Map());
+    let property = own.get(name);
+    if (property === undefined) own.set(name, property = Reflect.getOwnPropertyDescriptor(owner.prototype, name)!);
+    return property.get === undefined ? property.value.bind(of) : property.get.call(of);
   };
-  const html = native(document, 'documentElement');
-  const body = native(document, 'body');
-  const page = { width: native(html, 'clientWidth') };
+  const html = native(Document, document, 'documentElement');
+  const body = native(Document, document, 'body');
+  const page = { width: native(Element, html, 'clientWidth') };
   const hides = (overflow: string) => overflow === 'hidden' || overflow === 'clip';
   const scrolls = (overflow: string) => overflow === 'auto' || overflow === 'scroll';
   // paint containment clips both axes, whatever the overflow; `content-visibility: auto` brings it along
@@ -205,6 +210,10 @@ export function contentAt({ chrome = null, known = new Map(), first = false }: {
   // every style that makes a box hold the absolute boxes in it, positioned or not, in some kind of box at least
   const mayHold = (style: CSSStyleDeclaration) => [style.transform, style.translate, style.rotate, style.scale, style.perspective, style.filter, style.backdropFilter, style.offsetPath, style.contain].some((value) => value !== 'none')
     || style.contentVisibility !== 'visible' || style.transformStyle !== 'flat' || style.willChange !== 'auto';
+  // those that hold them without doubt, in these kinds of box, whatever the zoom: each pair is measured in page-walk.slow.test.ts
+  const holds = (style: CSSStyleDeclaration) => /^(block|flow-root|inline-block|list-item|(inline-)?(flex|grid)|table|table-cell)$/.test(style.display)
+    && ([style.transform, style.translate, style.rotate, style.scale, style.perspective, style.filter, style.backdropFilter].some((value) => value !== 'none')
+      || /layout|paint|strict|content/.test(style.contain) || style.contentVisibility === 'auto' || style.transformStyle !== 'flat');
   const clean = (s: string | null | undefined) => (s ?? '').replace(/\s+/g, ' ').trim();
   // the page takes its overflow from <html>, or from <body> when <html> sets none (CSS Overflow, viewport propagation) and
   // neither has containment of any kind: then the body's overflow is its own, as any element's
@@ -212,17 +221,20 @@ export function contentAt({ chrome = null, known = new Map(), first = false }: {
   const bodyStyle = getComputedStyle(body);
   const fromBody = htmlStyle.overflowX === 'visible' && htmlStyle.overflowY === 'visible' && !contained(htmlStyle) && !contained(bodyStyle);
   const pageStyle = fromBody ? bodyStyle : htmlStyle;
-  const idOf = (el: Element) => native(el, 'id') || ['data-testid', 'data-test-id', 'data-test'].map((a) => native(el, 'getAttribute')(a)).find((v) => v) || '';
-  const kindOf = (el: Element) => clean(native(el, 'getAttribute')('role')) || (el instanceof HTMLInputElement ? `input:${el.type}` : native(el, 'localName'));
+  const idOf = (el: Element) => native(Element, el, 'id') || ['data-testid', 'data-test-id', 'data-test'].map((a) => native(Element, el, 'getAttribute')(a)).find((v) => v) || '';
+  const kindOf = (el: Element) => clean(native(Element, el, 'getAttribute')('role')) || (el instanceof HTMLInputElement ? `input:${native(HTMLInputElement, el, 'type')}` : native(Element, el, 'localName'));
+  // the elements that a <label> can name; any other has `labels` from the page alone
+  const LABELLED = [HTMLButtonElement, HTMLInputElement, HTMLMeterElement, HTMLOutputElement, HTMLProgressElement, HTMLSelectElement, HTMLTextAreaElement] as unknown as (typeof HTMLInputElement)[];
   // the accessible name of a control that draws no text, from the usual places
   const nameOf = (el: Element): string => {
-    const attribute = native(el, 'getAttribute');
-    const textOf = (of: Element | null) => (of === null ? null : native(of, 'textContent'));
-    const labels = 'labels' in el && !(el instanceof HTMLFormElement) ? Array.from((el as HTMLInputElement).labels ?? []) : [];
+    const attribute = native(Element, el, 'getAttribute');
+    const textOf = (of: Element | null) => (of === null ? null : native(Node, of, 'textContent'));
+    const labelled = LABELLED.find((owner) => el instanceof owner);
+    const labels = labelled === undefined ? [] : Array.from(native(labelled, el as HTMLInputElement, 'labels') ?? []);
     const from = [
-      ...clean(attribute('aria-labelledby')).split(' ').map((id) => textOf(native(document, 'getElementById')(id))), attribute('aria-label'),
-      ...labels.map(textOf), ...Array.from(native(el, 'querySelectorAll')('img[alt], [aria-label]')).map((i) => native(i, 'getAttribute')('alt') ?? native(i, 'getAttribute')('aria-label')),
-      native(el, 'matches')(FIELD) ? null : textOf(el), // a visually hidden text, an icon's <title>
+      ...clean(attribute('aria-labelledby')).split(' ').map((id) => textOf(native(Document, document, 'getElementById')(id))), attribute('aria-label'),
+      ...labels.map(textOf), ...Array.from(native(Element, el, 'querySelectorAll')('img[alt], [aria-label]')).map((i) => native(Element, i, 'getAttribute')('alt') ?? native(Element, i, 'getAttribute')('aria-label')),
+      native(Element, el, 'matches')(FIELD) ? null : textOf(el), // a visually hidden text, an icon's <title>
       attribute('placeholder'), attribute('title'),
     ];
     return from.map(clean).find((s) => s !== '') ?? '';
@@ -230,26 +242,26 @@ export function contentAt({ chrome = null, known = new Map(), first = false }: {
   const nth = new Map<Element, number>(); // counted once for all children of a parent, which may be thousands
   const pathOf = (el: Element): string => {
     const parts: string[] = [];
-    for (let cur: Element | null = el; cur !== null && cur !== body; cur = native(cur, 'parentElement')) {
+    for (let cur: Element | null = el; cur !== null && cur !== body; cur = native(Node, cur, 'parentElement')) {
       if (!nth.has(cur)) {
         const seen = new Map<string, number>();
-        const parent = native(cur, 'parentElement');
-        for (const sib of parent === null ? [cur] : native(parent, 'children')) {
-          const kind = native(sib, 'localName');
+        const parent = native(Node, cur, 'parentElement');
+        for (const sib of parent === null ? [cur] : native(Element, parent, 'children')) {
+          const kind = native(Element, sib, 'localName');
           seen.set(kind, (seen.get(kind) ?? 0) + 1);
           nth.set(sib, seen.get(kind)!);
         }
       }
-      parts.unshift(`${native(cur, 'localName')}:nth-of-type(${nth.get(cur)})`);
+      parts.unshift(`${native(Element, cur, 'localName')}:nth-of-type(${nth.get(cur)})`);
     }
     return ['body', ...parts].join(' > ');
   };
-  const rectOf = (el: Element) => native(el, 'getBoundingClientRect')();
+  const rectOf = (el: Element) => native(Element, el, 'getBoundingClientRect')();
   // the padding box, where an element clips, in the coordinates it is drawn in: a transform scales its borders too; `within`:
   // less its padding, the content box. Scroll bars take no place: Playwright starts headless Chromium with --hide-scrollbars
   const clipBox = (el: Element, within = false): Box => {
     const b = rectOf(el);
-    const [width, height] = el instanceof HTMLElement ? [native(el, 'offsetWidth'), native(el, 'offsetHeight')] : [0, 0];
+    const [width, height] = el instanceof HTMLElement ? [native(HTMLElement, el, 'offsetWidth'), native(HTMLElement, el, 'offsetHeight')] : [0, 0];
     if (width === 0 || height === 0) return b;
     const style = getComputedStyle(el);
     const [x, y] = [b.width / width, b.height / height];
@@ -272,13 +284,13 @@ export function contentAt({ chrome = null, known = new Map(), first = false }: {
     const known = boxes.get(text);
     if (known !== undefined) return known;
     spend('text nodes');
-    const box = boxOf(text, 0, native(text, 'textContent')!.length, null, (lines) => spend('lines of text', lines));
+    const box = boxOf(text, 0, native(Node, text, 'textContent')!.length, null, (lines) => spend('lines of text', lines));
     boxes.set(text, box);
     return box;
   };
   // the box around the lines of a part of a text, and around `box`; `count` is told how many there are
   const boxOf = (text: Node, from: number, to: number, box: Box | null, count?: (lines: number) => void): Box | null => {
-    const range = native(document, 'createRange')();
+    const range = native(Document, document, 'createRange')();
     range.setStart(text, from);
     range.setEnd(text, to);
     const lines = range.getClientRects();
@@ -298,7 +310,7 @@ export function contentAt({ chrome = null, known = new Map(), first = false }: {
   const turnOf = (el: Element): Turn => {
     const known = turns.get(el);
     if (known !== undefined) return known;
-    const parent = native(el, 'parentElement');
+    const parent = native(Node, el, 'parentElement');
     const around = parent === null ? { upright: true, plain: true, zoomed: false, most: 1 } : turnOf(parent);
     const style = getComputedStyle(el);
     let own = { upright: true, plain: el instanceof HTMLElement, most: 1 }; // an <svg> may draw what it holds at any size
@@ -330,7 +342,7 @@ export function contentAt({ chrome = null, known = new Map(), first = false }: {
     let box = drawnBox(text);
     if (box !== null && (style.whiteSpaceCollapse === 'preserve' || style.whiteSpaceCollapse === 'break-spaces')) {
       box = null;
-      for (const word of native(text, 'textContent')!.matchAll(/\S+/g)) {
+      for (const word of native(Node, text, 'textContent')!.matchAll(/\S+/g)) {
         spend('words in text that keeps its spaces');
         box = boxOf(text, word.index, word.index + word[0].length, box);
       }
@@ -349,7 +361,7 @@ export function contentAt({ chrome = null, known = new Map(), first = false }: {
       const most = turn.zoomed ? Infinity : spacing * turn.most;
       return { box, doubt: { left: most, right: most, top: most, bottom: most, why: most === Infinity ? 'bound' : 'blank' } };
     }
-    const width = el instanceof HTMLElement ? native(el, 'offsetWidth') : 0;
+    const width = el instanceof HTMLElement ? native(HTMLElement, el, 'offsetWidth') : 0;
     const scale = width > 0 ? rectOf(el).width / width : 1;
     return { box: { ...box, right: box.right - spacing * scale }, doubt: null };
   };
@@ -381,42 +393,51 @@ export function contentAt({ chrome = null, known = new Map(), first = false }: {
     const leaves = (holder: Element) => past(box, rectOf(holder)).forEach(({ side, by }) => {
       if ((side === 'left' || side === 'right') && by > slack.x) free[side] = true;
     });
-    let placed = true; // whether the boxes of this walk are known to hold the content
+    // whether the box the walk is at is known to hold the content: not from one that only may (holderOf) up to the next that
+    // holds what is in it either way
+    let placed = true;
+    // whether such a box may have changed what is judged from there on, as one that scrolls the content or hides it on purpose
+    // does: then nothing farther out is told, not the page's edges either
+    let swayed = false;
+    let sticks = { x: false, y: false }; // whether it is in a sticky box, or is one, that keeps to a side of the window or region it scrolls in
     // The box that an absolute one is placed in. The browser's answer, the offsetParent, may be nearer: it stops at a box of
     // another zoom too, and at <body>, and from a box in the flow at a table and its cells. One that isn't positioned, and has no style
-    // that can make it hold such a box, is passed over. One that has may hold it or not (a transform does nothing to an inline
-    // box, say): the walk goes on through it, and what is lost from there on is no verdict, but for a <body> that cuts nothing:
-    // the page alone is around it
+    // that can make it hold such a box, is passed over. One that has may hold it or not where that isn't measured (a transform
+    // does nothing to an inline box, say): the walk goes on through it, and what the boxes from there on cut off is no verdict
     const holderOf = (el: HTMLElement): Element | null => {
       for (let at = el; ;) {
-        const up = native(at, 'offsetParent');
+        const up = native(HTMLElement, at, 'offsetParent');
         if (!(up instanceof HTMLElement)) return up;
         const style = getComputedStyle(up);
-        if (style.position !== 'static' || (native(up, 'currentCSSZoom') === native(at, 'currentCSSZoom') && !native(up, 'matches')('body, table, td, th'))) return up;
+        if (style.position !== 'static' || (native(Element, up, 'currentCSSZoom') === native(Element, at, 'currentCSSZoom') && !native(Element, up, 'matches')('body, table, td, th'))) return up;
         if (mayHold(style)) {
-          if (up !== body || cuts(up, style)) placed = false;
+          placed = false; // the walk makes it so again at once where the box holds it for sure
           return up;
         }
         at = up;
       }
     };
     // how far from `edge` the true edge may be, for one that has sides alone: `out`, away from the content, and `back`. A loss
-    // is what lies past the farthest it can be, and in view is what lies within the nearest: what may be parked fails nothing
-    const lose = (edge: Box, hider: Element | null, out = 0, back = 0) => {
-      Object.assign(seen, { left: Math.max(seen.left, edge.left + back), right: Math.min(seen.right, edge.right - back), top: Math.max(seen.top, edge.top), bottom: Math.min(seen.bottom, edge.bottom) });
-      gone ||= seen.right - seen.left <= slack.x || seen.bottom - seen.top <= slack.y;
+    // is what lies past the farthest it can be, and in view is what lies within the nearest: what may be parked fails nothing.
+    // `sure`: whether the edge is known to be one for the content; one that isn't takes nothing out of view
+    const lose = (edge: Box, hider: Element | null, out = 0, back = 0, sure = placed && !swayed) => {
+      if (sure) {
+        Object.assign(seen, { left: Math.max(seen.left, edge.left + back), right: Math.min(seen.right, edge.right - back), top: Math.max(seen.top, edge.top), bottom: Math.min(seen.bottom, edge.bottom) });
+        gone ||= seen.right - seen.left <= slack.x || seen.bottom - seen.top <= slack.y;
+      }
       for (const { side, by } of past(box, edge)) {
         if (by <= (side === 'left' || side === 'right' ? slack.x : slack.y) + out) continue;
         if (may !== null && by <= doubt[side] + SLACK + out) doubted ??= may.why;
-        else if (!placed) doubted ??= 'edge';
+        else if (!sure) doubted ??= 'edge';
         else if (found === null || (found.hider === hider && by > found.by)) found = { by, side, edge, hider };
       }
     };
     // where the scrolling of a region starts, from the edge of its own box there: 0, or less by what was scrolled. That is exact
     // where the region is drawn at its own size and not too far out (FAR). Elsewhere how large the scrolled px are drawn isn't
-    // told exactly: then no loss is told there, and what lies before the part that shows isn't `whole` either
+    // told exactly: then no loss is told there, and what lies before the part that shows isn't `whole` either. Nor is it for a
+    // sticky box, which the scrolling back moves by less than it scrolls
     const startOf = (el: Element, scrolled: number, own: Box, at: Side): number => {
-      if (near(own[at], scrolled) !== null && (scrolled === 0 || turnOf(el).plain)) return -Math.abs(scrolled);
+      if (near(own[at], scrolled) !== null && (scrolled === 0 || (turnOf(el).plain && !sticks[at === 'left' || at === 'right' ? 'x' : 'y']))) return -Math.abs(scrolled);
       unknown(own, at);
       return -Infinity;
     };
@@ -427,6 +448,8 @@ export function contentAt({ chrome = null, known = new Map(), first = false }: {
     for (let el: Element | null = start; el !== null && el !== html; ) {
       const style = getComputedStyle(el);
       const painted = paints(style);
+      if (!placed && (style.position !== 'static' || holds(style))) placed = true;
+      const rows = /^table-(row|header|footer)/.test(style.display); // they scroll nothing, whatever their style says
       if (cuts(el, style)) {
         const own = clipBox(el);
         if (hasMargin(style, painted)) {
@@ -437,22 +460,26 @@ export function contentAt({ chrome = null, known = new Map(), first = false }: {
           const beyond = past(box, inner).some(({ side, by }) => (side === 'left' || side === 'right' ? x && by > slack.x : y && by > slack.y));
           if (beyond && !(whole && el === start)) doubted ??= 'margin';
         } else if ((hides(style.overflowX) && own.right - own.left <= 1) || (hides(style.overflowY) && own.bottom - own.top <= 1)) {
-          if (placed) return { hidden: el };
+          if (placed && !swayed) return { hidden: el };
           doubted ??= 'edge';
+          swayed = true;
         } else if (!(whole && el === start)) {
           // an axis that scrolls brings its content into the region's own box, but for what lies before its scrolling
           // starts: at the left and the top, or at the far side in a region that runs the other way
           const flows = (reversed: string) => style.display.endsWith('flex') && style.flexDirection === reversed;
-          if (!placed && (scrolls(style.overflowX) || scrolls(style.overflowY))) doubted ??= 'edge'; // the content may not be what it scrolls
+          if (!placed && (scrolls(style.overflowX) || scrolls(style.overflowY))) { // the content may not be what it scrolls
+            doubted ??= 'edge';
+            swayed = true;
+          }
           if (scrolls(style.overflowX)) {
             const fromRight = (style.direction === 'rtl') !== flows('row-reverse');
-            const [scrolled, wide] = [native(el, 'scrollLeft'), native(el, 'scrollWidth')];
+            const [scrolled, wide] = [native(Element, el, 'scrollLeft'), native(Element, el, 'scrollWidth')];
             const origin = startOf(el, scrolled, own, fromRight ? 'right' : 'left');
             lose({ left: fromRight ? -Infinity : own.left + origin, right: fromRight ? own.right - origin : Infinity, top: -Infinity, bottom: Infinity }, el);
             if (held) {
               // Exact where the region is drawn at its own size alone: how the browser rounds in one that isn't is not worked out.
-              // A table's rows scroll nothing, whatever their style says, and some boxes tell no size (a <ruby>)
-              const exact = native(el, 'clientWidth') > 0 && !/^table-(row|header|footer)/.test(style.display) && turnOf(el).plain;
+              // Some boxes tell no size (a <ruby>)
+              const exact = native(Element, el, 'clientWidth') > 0 && !rows && turnOf(el).plain;
               const end = exact ? near(fromRight ? own.right - scrolled - wide : own.left - scrolled + wide, scrolled) : null;
               // A scrollWidth is a whole number: the true end is within half a px of it. The region scrolls by whole px, as many as
               // the scrollWidth less its own width, rounded too: so it shows as much past that end as it is wider than its rounded
@@ -467,7 +494,7 @@ export function contentAt({ chrome = null, known = new Map(), first = false }: {
           }
           if (scrolls(style.overflowY)) {
             const fromBottom = flows('column-reverse');
-            const origin = startOf(el, native(el, 'scrollTop'), own, fromBottom ? 'bottom' : 'top');
+            const origin = startOf(el, native(Element, el, 'scrollTop'), own, fromBottom ? 'bottom' : 'top');
             lose({ left: -Infinity, right: Infinity, top: fromBottom ? -Infinity : own.top + origin, bottom: fromBottom ? own.bottom - origin : Infinity }, el);
             for (const b of [box, seen]) Object.assign(b, { top: own.top, bottom: own.bottom });
             Object.assign(doubt, { top: 0, bottom: 0 });
@@ -477,6 +504,9 @@ export function contentAt({ chrome = null, known = new Map(), first = false }: {
           lose({ left: x.left, right: x.right, top: y.top, bottom: y.bottom }, el);
         }
       }
+      // a sticky box keeps to the nearest box around it that can scroll, by a script alone too
+      if (placed && !rows && clips(el, style.display) && /hidden|auto|scroll/.test(style.overflowX)) sticks = { x: false, y: false };
+      if (style.position === 'sticky') sticks = { x: sticks.x || style.left !== 'auto' || style.right !== 'auto', y: sticks.y || style.top !== 'auto' || style.bottom !== 'auto' };
       if (style.position === 'fixed') {
         fixed = true;
         break;
@@ -486,7 +516,7 @@ export function contentAt({ chrome = null, known = new Map(), first = false }: {
         held = true;
         leaves(el);
       }
-      el = style.position === 'absolute' && el instanceof HTMLElement ? holderOf(el) : native(el, 'parentElement');
+      el = style.position === 'absolute' && el instanceof HTMLElement ? holderOf(el) : native(Node, el, 'parentElement');
     }
     // the page itself, by its sides alone: nothing scrolls past where it starts, nor past the end edge when it hides its
     // overflow or the content is fixed. What is higher than the window is a matter of the window's height, not its width.
@@ -496,20 +526,23 @@ export function contentAt({ chrome = null, known = new Map(), first = false }: {
       held = true;
       leaves(html);
     }
-    const reach = held ? near(native(html, 'scrollWidth') - window.scrollX, window.scrollX) : null;
+    const scrolled = native(Element, native(Document, document, 'scrollingElement') ?? html, 'scrollLeft'); // a page's own `var scrollX` replaces the window's
+    const reach = held ? near(native(Element, html, 'scrollWidth') - scrolled, scrolled) : null;
     if (!ends && reach === null && free.right) doubted ??= 'end';
     // scrolling back brings in what a script has scrolled away, but nothing in a page that hides its overflow, and a fixed box
-    // doesn't move. A page that runs from right to left by its writing mode is scrolled by a negative number
-    const begins = fixed || hides(pageStyle.overflowX) ? 0 : near(-Math.abs(window.scrollX), 0);
+    // doesn't move. How far it moves a sticky one isn't told. A page that runs from right to left by its writing mode is scrolled
+    // by a negative number
+    const begins = fixed || scrolled === 0 || hides(pageStyle.overflowX) ? 0 : sticks.x ? null : near(-Math.abs(scrolled), 0);
     if (begins === null) unknown({ left: 0, right: Infinity, top: -Infinity, bottom: Infinity }, 'left');
-    lose({ left: begins ?? -Infinity, right: ends ? page.width : reach ?? Infinity, top: -Infinity, bottom: Infinity }, null);
+    // these edges are the page's, whatever box holds the content
+    lose({ left: begins ?? -Infinity, right: ends ? page.width : reach ?? Infinity, top: -Infinity, bottom: Infinity }, null, 0, 0, !swayed);
     if (found === null) return doubted === null ? 'whole' : { unsure: doubted };
     return { ...(found as Cut), gone };
   };
   // the outermost element between the content and what cuts it that itself runs past that edge
   const culprit = (start: Element, v: Cut): Element => {
     let out = start;
-    for (let el: Element | null = start; el !== null && el !== v.hider && el !== html; el = native(el, 'parentElement')) {
+    for (let el: Element | null = start; el !== null && el !== v.hider && el !== html; el = native(Node, el, 'parentElement')) {
       if (past(rectOf(el), v.edge).some((p) => p.side === v.side && p.by > SLACK)) out = el;
     }
     return out;
@@ -559,12 +592,12 @@ export function contentAt({ chrome = null, known = new Map(), first = false }: {
   };
   // whether a text of the element, or inside it, was judged
   const visit = (el: Element, around: Element | null): boolean => {
-    const matches = native(el, 'matches');
+    const matches = native(Element, el, 'matches');
     if (matches(SKIPPED) || (chrome !== null && matches(chrome))) return false;
     const style = getComputedStyle(el);
     // an element with `display: contents` has no box, so checkVisibility calls it hidden; what it holds is drawn
-    if (style.display !== 'contents' && !native(el, 'checkVisibility')({ opacityProperty: true })) return false;
-    if (native(el, 'shadowRoot') !== null) out.unjudged.shadow += 1;
+    if (style.display !== 'contents' && !native(Element, el, 'checkVisibility')({ opacityProperty: true })) return false;
+    if (native(Element, el, 'shadowRoot') !== null) out.unjudged.shadow += 1;
     const visible = style.visibility === 'visible';
     if (visible && matches(FRAME)) {
       const b = rectOf(el);
@@ -573,15 +606,15 @@ export function contentAt({ chrome = null, known = new Map(), first = false }: {
     }
     const shape = around ?? (cutsShape(style) ? el : null);
     let drawsText = false;
-    Array.from(native(el, 'childNodes')).forEach((child, i) => {
-      const type = native(child, 'nodeType');
-      const words = type === Node.TEXT_NODE ? clean(native(child, 'textContent')) : '';
+    Array.from(native(Node, el, 'childNodes')).forEach((child, i) => {
+      const type = native(Node, child, 'nodeType');
+      const words = type === Node.TEXT_NODE ? clean(native(Node, child, 'textContent')) : '';
       if (type === Node.ELEMENT_NODE) drawsText = visit(child as Element, shape) || drawsText;
       else if (words !== '') {
         const letters = visible ? lettersBox(child, el, style) : null;
         const quarter = parseFloat(style.fontSize) / 4;
         const slack = style.writingMode === 'horizontal-tb' ? { x: SLACK, y: quarter } : { x: quarter, y: SLACK };
-        if (letters !== null) drawsText = add(el, shape, letters.box, slack, child, { kind: native(el, 'localName'), name: words, place: `${pathOf(el)}#${i}` }, false, letters.doubt) || drawsText;
+        if (letters !== null) drawsText = add(el, shape, letters.box, slack, child, { kind: native(Element, el, 'localName'), name: words, place: `${pathOf(el)}#${i}` }, false, letters.doubt) || drawsText;
       }
     });
     // a control whose label is drawn is judged by that label; an icon's title or a visually hidden label is none
@@ -594,27 +627,27 @@ export function contentAt({ chrome = null, known = new Map(), first = false }: {
   // the outermost element around `el`, itself included, that has no box
   const boxless = (el: Element): Element => {
     let top = el;
-    for (let cur: Element | null = el; cur !== null && cur !== body && native(cur, 'getClientRects')().length === 0; cur = native(cur, 'parentElement')) {
+    for (let cur: Element | null = el; cur !== null && cur !== body && native(Element, cur, 'getClientRects')().length === 0; cur = native(Node, cur, 'parentElement')) {
       if (getComputedStyle(cur).display !== 'contents') top = cur;
     }
     return top;
   };
   // what became of an item of an earlier measurement that this one has no verdict on
   const fate = (node: Node, key: string): Omit<MissingItem, 'key'> => {
-    const el = native(node, 'nodeType') === Node.ELEMENT_NODE ? (node as Element) : native(node, 'parentElement');
-    if (!native(node, 'isConnected') || el === null || (node !== el && clean(native(node, 'textContent')) === '')) return { element: '', how: 'removed' };
+    const el = native(Node, node, 'nodeType') === Node.ELEMENT_NODE ? (node as Element) : native(Node, node, 'parentElement');
+    if (!native(Node, node, 'isConnected') || el === null || (node !== el && clean(native(Node, node, 'textContent')) === '')) return { element: '', how: 'removed' };
     const box = met.get(key) ?? null; // it was met, and nothing of it shows there
     if (box !== null) return { element: pathOf(box), how: 'lost' };
     const b = node === el ? rectOf(el) : drawnBox(node);
     return b === null || b.right === b.left || b.bottom === b.top ? { element: pathOf(boxless(el)), how: 'lost' } : { element: pathOf(el), how: 'hidden' };
   };
   try {
-    spend('elements', native(body, 'getElementsByTagName')('*').length);
+    spend('elements', native(Element, body, 'getElementsByTagName')('*').length);
     visit(body, cutsShape(htmlStyle) ? html : null);
     out.unjudged.shape = shaped.size;
     for (const [node, { key, item }] of known) if (item && met.get(key) !== null) out.missing.push({ key, ...fate(node, key) });
 
-    const by = native(html, 'scrollWidth') - page.width;
+    const by = native(Element, html, 'scrollWidth') - page.width;
     if (by > SLACK && !hides(pageStyle.overflowX)) {
       let farthest = 0;
       // `beyond`: how far the elements around this one already go
@@ -622,12 +655,12 @@ export function contentAt({ chrome = null, known = new Map(), first = false }: {
         const style = getComputedStyle(el);
         if (style.display === 'none' || style.position === 'fixed') return; // a fixed element never makes the page scroll
         const open = !clips(el, style.display) || (style.overflowX === 'visible' && !paints(style));
-        const texts = open ? Array.from(native(el, 'childNodes')).filter((n) => native(n, 'nodeType') === Node.TEXT_NODE).map(drawnBox) : [];
+        const texts = open ? Array.from(native(Node, el, 'childNodes')).filter((n) => native(Node, n, 'nodeType') === Node.TEXT_NODE).map(drawnBox) : [];
         const own = Math.max(...[rectOf(el), ...texts].map((b) => (b === null || b.right === b.left ? 0 : b.right - page.width)));
         const further = own > beyond + SLACK;
         if (further) out.scrolls.push({ element: pathOf(el), by: Math.round(own) });
         farthest = Math.max(farthest, own);
-        if (open) for (const child of native(el, 'children')) widest(child, further ? own : beyond);
+        if (open) for (const child of native(Element, el, 'children')) widest(child, further ? own : beyond);
       };
       widest(body, 0);
       if (by - farthest > SLACK) out.scrolls.push({ element: 'html', by });
