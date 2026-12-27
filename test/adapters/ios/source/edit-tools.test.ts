@@ -13,6 +13,7 @@ import type { Compat } from '../../../../src/core/compat.js';
 import type { CheckScope } from '../../../../src/core/seams.js';
 import { testRegistry } from '../../../support/fixtures.js';
 import { makeRepo } from '../../../support/repo.js';
+import { formsAreOne } from '../../../support/unicode.js';
 import { tempDir } from '../../../helpers/temp.js';
 import { ctx, deps, fakeXcode, OPTIONS, repo, tools } from './support.js';
 
@@ -81,10 +82,12 @@ describe('check --tier edit with the iOS tools absent (issue #145)', () => {
     expect(calls.length).toBeGreaterThan(0);
   });
 
-  // the stage compares a scoped name with the listed one in NFC (review codex-1, V06), so the name it holds back is the scope's
+  // the stage takes a scoped name for the listed one where the file system finds it by either form (review codex-1, V06; issue
+  // #277), so the name it holds back is the scope's; on a volume that keeps the forms apart it names no file, and nothing is held back
   it('a Swift file whose scoped name is in another Unicode form is held back, by the name the scope gives it', async () => {
     const [listed, scoped] = ['ios/App/\u00c9cran.swift', 'ios/App/E\u0301cran.swift'];
     const { units, results } = await edit({ files: [scoped, CATALOG], more: { [listed]: CODE } });
+    if (!formsAreOne()) return expect(results).toEqual([COPY]);
     expect(results).toEqual([['ios:compat:xcode', 'error'], HELD, COPY]);
     expect(units[1]!.detail).toContain(`: "${scoped}"; fix`);
   });
