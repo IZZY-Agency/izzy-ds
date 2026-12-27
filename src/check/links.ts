@@ -59,14 +59,14 @@ function linkMessage({ path: at, folder }: SourceLink, platform: 'web' | 'androi
 }
 
 /**
- * One `error` unit per link of a platform's source stage. `copy` are those of Android's second walk, `translations`: a link
- * both walks met is the source walk's, and names both config keys (as unreadUnits does for a gap).
+ * One `error` unit per link of a platform's source stage, sorted by path. `copy` are those of Android's second walk,
+ * `translations`: the id is the link's whichever walk met it, and the detail names the config keys that reach it.
  */
 export function linkUnits(platform: 'web' | 'android', source: readonly SourceLink[], copy: readonly SourceLink[] = []): CheckUnitResult[] {
-  const met = (links: readonly SourceLink[], link: SourceLink) => links.some((l) => l.path === link.path);
-  const unit = (id: string, detail: string): CheckUnitResult => ({ unit: id, scope: platform, stage: 'source', outcome: 'error', findings: [], detail });
-  return [
-    ...source.map((l) => unit(`${platform}:source:link:${l.path}`, linkMessage(l, platform, true, met(copy, l)))),
-    ...copy.filter((l) => !met(source, l)).map((l) => unit(`${platform}:source:copy:link:${l.path}`, linkMessage(l, platform, false, true))),
-  ];
+  const at = (links: readonly SourceLink[]) => new Map(links.map((l) => [l.path, l]));
+  const [own, second] = [at(source), at(copy)];
+  return [...new Set([...own.keys(), ...second.keys()])].sort().map((p) => ({
+    unit: `${platform}:source:link:${p}`, scope: platform, stage: 'source', outcome: 'error', findings: [],
+    detail: linkMessage((own.get(p) ?? second.get(p))!, platform, own.has(p), second.has(p)),
+  }));
 }

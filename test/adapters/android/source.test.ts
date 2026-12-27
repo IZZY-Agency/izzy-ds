@@ -1182,8 +1182,8 @@ describe('runAndroidSource: copy tells in string resources', () => {
     expect(all).toEqual([
       [`android:source:link:${kt}`, 'error', `${kt} is a symbolic link: izzy-ds does not follow links, so it is not checked; check the file at its real place (a glob of platforms.android.source must match it) and leave the link out (add ${kt} to platforms.android.generated), then check again`],
       [`android:source:link:${dir}`, 'error', `${dir} is a symbolic link: izzy-ds does not follow links, so what is below it is not checked; check the files at their real place (a glob of platforms.android.source must match them) and leave the link out (add ${dir}/** to platforms.android.generated), then check again`],
-      [`android:source:copy:link:${values}`, 'error', `${values} is a symbolic link: izzy-ds does not follow links, so what is below it is not checked; check the files at their real place (a glob of platforms.android.translations must match them) and leave the link out (narrow platforms.android.translations), then check again`],
-      [`android:source:copy:link:${xml}`, 'error', `${xml} is a symbolic link: izzy-ds does not follow links, so it is not checked; check the file at its real place (a glob of platforms.android.translations must match it) and leave the link out (narrow platforms.android.translations), then check again`],
+      [`android:source:link:${values}`, 'error', `${values} is a symbolic link: izzy-ds does not follow links, so what is below it is not checked; check the files at their real place (a glob of platforms.android.translations must match them) and leave the link out (narrow platforms.android.translations), then check again`],
+      [`android:source:link:${xml}`, 'error', `${xml} is a symbolic link: izzy-ds does not follow links, so it is not checked; check the file at its real place (a glob of platforms.android.translations must match it) and leave the link out (narrow platforms.android.translations), then check again`],
     ]);
     const edit = async (file: string) => (await linked({ all: false, files: [file], components: [] })).map(([unit]) => unit);
     expect(await edit('app/src/main/kotlin/demo/Screen.kt')).toEqual([]);
@@ -1191,7 +1191,7 @@ describe('runAndroidSource: copy tells in string resources', () => {
     for (const [file, unit] of [[kt, 0], [dir, 1], [`${dir}/Bad.kt`, 1], [values, 2], [`${values}/strings.xml`, 2], [xml, 3]] as const) expect(await edit(file!), file).toEqual([all[unit]![0]]);
     // said by the link's unit alone: the file behind it is not read as well
     const units = await runAndroidSource(ctx({ cfg: copyCfg(), scope: { all: false, files: [xml!, `${values}/strings.xml`], components: [] } }), deps(fake().run));
-    expect(units.map((u) => u.unit)).toEqual([`android:source:copy:link:${values}`, `android:source:copy:link:${xml}`]);
+    expect(units.map((u) => u.unit)).toEqual([`android:source:link:${values}`, `android:source:link:${xml}`]);
   });
 
   it.skipIf(process.platform === 'win32')('a link both the source and the translation globs reach is said once, with both keys', async () => {
