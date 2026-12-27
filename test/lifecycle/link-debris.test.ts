@@ -1543,13 +1543,19 @@ describe('an apply that makes a folder it had placed anew: a file may have gone 
         linkTo(A);
         const t = await prepare();
         let last = '';
-        const { stopped: killed, ops } = await stopAt(scope(), { n, after }, () => run(t), () => ((last = recordText() ?? last), true));
+        const calls: string[] = [];
+        const { stopped: killed, ops } = await stopAt(scope(), { n, after }, () => run(t), (op, args) => {
+          last = recordText() ?? last;
+          calls.push(`${op} ${path.relative(realpathSync.native(f.root), args[0]!)}`);
+          return true;
+        });
         if (killed) {
           await check({ n, after }, last);
           continue;
         }
-        expect(ops, `call ${n} was refused, so the run was never stopped after it`).toBeLessThan(n);
-        break;
+        if (ops < n) break;
+        // call n was refused, so the run was never stopped after it, and it is not the end: only the folder an apply makes sure of
+        expect({ n, after, refused: calls[n - 1] }).toEqual({ n, after: true, refused: 'mkdir .izzy-ds' });
       }
     }
   };
