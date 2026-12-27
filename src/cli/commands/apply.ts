@@ -116,11 +116,10 @@ async function applyBody(opts: ApplyCliOptions, io: CommandIO, deps: ApplyDeps):
     else await print('out', [`izzy-ds apply --rollback: restored ${plural(end.restored.length, 'file')}`, ...end.restored.map((p) => `  ${p}`)].map(line).join('') + rest);
     reported = end;
   };
-  let failedOn: 'out' | 'err' | null = null; // where a print didn't get out
+  let printedOn: 'out' | 'err' = 'err'; // the last print's stream: the one a report didn't get out on
   const print = async (to: 'out' | 'err', s: string) => {
-    failedOn = to;
+    printedOn = to;
     await (io.print?.(to, s) ?? io[to](s));
-    failedOn = null;
   };
   try {
     if (opts.adopt && !opts.rollback) {
@@ -248,7 +247,7 @@ async function applyBody(opts: ApplyCliOptions, io: CommandIO, deps: ApplyDeps):
     if (e instanceof NotSaid) {
       // on the stream that may still be read; bounded too, as it can be the same pipe. The locks are gone, the record says it all
       const text = line(`izzy-ds apply: ${await said(e)}`);
-      await Promise.race([print(failedOn === 'err' ? 'out' : 'err', text).catch(() => undefined), pause(deps.reportMs ?? NOT_SAID_MS, undefined, { ref: false })]);
+      await Promise.race([print(printedOn === 'err' ? 'out' : 'err', text).catch(() => undefined), pause(deps.reportMs ?? NOT_SAID_MS, undefined, { ref: false })]);
       return 2;
     }
     if (e instanceof ApplyError) {

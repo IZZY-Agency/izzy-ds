@@ -5,12 +5,13 @@ import { existsSync, globSync, readFileSync, realpathSync, rmSync, writeFileSync
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { applyCommand } from '../../src/cli/commands/apply.js';
-import { ApplyError, rollbackPending } from '../../src/lifecycle/plan/apply.js';
+import { ApplyError, applyPlan, rollbackPending } from '../../src/lifecycle/plan/apply.js';
+import type { Plan } from '../../src/lifecycle/plan/types.js';
 import { applyLockPath, pendingRecordPath } from '../../src/lifecycle/user-dir.js';
 import { limit } from '../helpers/limits.js';
 import { tempDir } from '../helpers/temp.js';
 import { fakeIO } from '../support/repo.js';
-import { dropFixture, makeFixture, releaseStops, selfReadsAsDead, stopAt, type Fixture } from './helpers/apply-fixture.js';
+import { applyOpts, dropFixture, makeFixture, releaseStops, selfReadsAsDead, stopAt, type Fixture } from './helpers/apply-fixture.js';
 import { cliChild } from './helpers/follow.js';
 import { STORED_CLI, cliAt } from './helpers/printed.js';
 import { KEPT, REPORTS, cliRun, dropsRecord, filesOf, reportOf } from './helpers/report-cases.js';
@@ -118,6 +119,48 @@ describe('a report that can not be written', () => {
   }, limit(30_000));
 });
 
+it('killed before kept.txt is written: the next rollback writes it', async () => {
+  await REPORTS[0]!.start(f);
+  expect((await stopAt(scope(), { n: 1, after: false }, () => cliRun(f, { rollback: true }).ended, (op, args) => op === 'rename' && args[1]!.endsWith('kept.txt'))).stopped).toBe(true);
+  expect(await rollback()).toEqual({ code: 2, said: expect.stringContaining(KEPT) });
+  expect(globSync('.izzy-ds/staging/*/.izzy-ds/kept.txt', { cwd: f.root })).toHaveLength(1);
+});
+
+it("an apply's own rollback whose report can't be written: why the step failed, that it wasn't said, and the record stays", async () => {
+  const own = REPORTS.find((r) => r.name === "an apply's own rollback")!;
+  await own.start(f);
+  const io = fakeIO(f.root, f.env);
+  const print = async (to: 'out' | 'err', s: string) => {
+    if (to === 'err') throw new Error('EPIPE: test input');
+    io.out(s);
+  };
+  expect(await applyCommand({ yes: true }, { ...io, print }, { runner: () => own.install!(f) })).toBe(2);
+  expect(io.stdout.join('')).toContain("step 4 failed: npm install exited with code 1");
+  expect(io.stdout.join('')).toContain("; the rollback finished, but izzy-ds couldn't write what it has to say (EPIPE: test input)");
+  expect(io.stdout.join('')).not.toContain('rolling back failed');
+  expect(recorded()).toBe(true);
+  expect(await rollback()).toEqual({ code: 0, said: expect.stringContaining(own.next!.says) });
+});
+
+it("an apply's own rollback, a caller with no `report`: what the command left is said once the record is gone, as before", async () => {
+  const own = REPORTS.find((r) => r.name === "an apply's own rollback")!;
+  const plan = (await own.start(f)) as Plan;
+  const left: [string, boolean][] = [];
+  const end = await applyPlan(f.root, { ...applyOpts(f, plan, { consented: true, runner: () => own.install!(f) }), left: (s) => void left.push([s, recorded()]) }).catch((e: unknown) => e);
+  expect((end as Error).message).toContain(own.says);
+  expect(left).toEqual([[expect.stringContaining(own.next!.says), false]]);
+});
+
+it("ending a command loses nothing it has printed: a pipe that is read slowly gets it all", async () => {
+  const at = (rel: string) => JSON.stringify(new URL(rel, import.meta.url).href);
+  const code = `import { register } from 'node:module'; register(${at('./helpers/ts-resolve.mjs')}); const { leave } = await import(${at('../../src/cli/command-io.ts')}); process.stdout.write('x'.repeat(4 << 20)); leave(3);`;
+  const child = spawn(process.execPath, ['--experimental-transform-types', '--no-warnings', '--input-type=module', '-e', code], { stdio: ['ignore', 'pipe', 'inherit'] });
+  let got = 0;
+  setTimeout(() => child.stdout.on('data', (d: Buffer) => void (got += d.length)), 500);
+  const ended = await new Promise((resolve) => child.on('close', resolve));
+  expect({ ended, got }).toEqual({ ended: 3, got: 4 << 20 });
+});
+
 it("a person's notes in kept.txt outlive the next rollback, which only says its list again", async () => {
   await REPORTS[0]!.start(f);
   const run = cliRun(f, { rollback: true });
@@ -150,10 +193,12 @@ describe('a report nobody reads', { timeout: limit(60_000) }, () => {
     expect(await rollback()).toEqual({ code: 2, said: expect.stringContaining(KEPT) });
   });
 
-  it.each(['stderr', 'both'] as const)('a full pipe with a reader that stopped reading (%s): the command ends by itself, exit 2', async (blocked) => {
+  it.each(process.platform === 'win32' ? (['stderr'] as const) : (['stderr', 'one pipe for both'] as const))('a full pipe with a reader that stopped reading (%s): the command ends by itself, exit 2', async (blocked) => {
     await long();
     for (const lock of locks()) rmSync(lock, { recursive: true });
-    const child = spawn(process.execPath, [...cliChild, 'apply', '--rollback'], { cwd: f.root, env: { ...process.env, ...f.env, IZZY_TEST_REPORT_MS: '1500' }, stdio: ['ignore', 'pipe', 'pipe'] });
+    const command = [process.execPath, ...cliChild, 'apply', '--rollback'];
+    const [program, ...args] = blocked === 'stderr' ? command : ['sh', '-c', 'exec "$@" 2>&1', 'sh', ...command];
+    const child = spawn(program!, args, { cwd: f.root, env: { ...process.env, ...f.env, IZZY_TEST_REPORT_MS: '1500' }, stdio: ['ignore', 'pipe', 'pipe'] });
     let other = '';
     if (blocked === 'stderr') child.stdout.on('data', (d: Buffer) => void (other += d.toString())); // stderr is never read
     const ended = await new Promise<{ code: number | null; signal: string | null }>((resolve, reject) => {

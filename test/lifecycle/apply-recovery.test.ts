@@ -66,6 +66,7 @@ describe('an apply stopped while its copies were being deleted, and its journal 
   const over = (staging = false) => {
     expect({ staging: existsSync(at('.izzy-ds/staging')), record: existsSync(pendingRecordPath(f.env)) }).toEqual({ staging, record: false });
   };
+  const listed: When = (op, args) => op === 'rename' && path.basename(args[1]!) === 'journal.json' && !readFileSync(args[0]!, 'utf8').includes('"pending": {'); // the commit
   const copyOf = (p: Plan, rel: string) => backupPath(p.digest, rel);
   const isCopy = (p: Plan, rel: string) => `${copyOf(p, rel)} is ${rel}'s version from before the apply`;
 
@@ -137,9 +138,44 @@ describe('an apply stopped while its copies were being deleted, and its journal 
     expect({ gone, files: files() }).toEqual({ gone: true, files: BEFORE });
   });
 
+  it.each(['silent', 'from before the commit'])('the journal %s, every copy there: each copy is read once, and what was read decides and is written back', async (journal) => {
+    const p = await plan();
+    expect((await stopAt(scope(), { n: 1, after: false }, () => applyPlan(f.root, applyOpts(f, p)), listed)).stopped).toBe(true);
+    if (journal === 'silent') rmSync(at(JOURNAL));
+    const reads: string[] = [];
+    await stopAt(scope(), null, () => rollbackPending(f.root, f.env), (op, args) => {
+      for (const rel of ['docs/x.md', 'docs/y.md']) if (op === 'open' && args[0]!.split(path.sep).join('/').endsWith(copyOf(p, rel))) reads.push(rel);
+      return false;
+    });
+    expect({ reads: reads.sort(), files: files() }).toEqual({ reads: ['docs/x.md', 'docs/y.md'], files: BEFORE });
+  });
+
+  const note = (p: Plan) => `${stagingDir(p.digest)}/.izzy-ds/kept.txt`;
+  it("killed once the copies' folder is marked kept: what a person wrote in the note since stays", async () => {
+    const p = await stoppedAtTheSweep();
+    rmSync(at(copyOf(p, 'docs/x.md')));
+    rmSync(at(JOURNAL));
+    const marks: When = (op, args) => op === 'rename' && args[1]!.endsWith('kept.txt');
+    expect((await stopAt(scope(), { n: 1, after: true }, () => rollbackPending(f.root, f.env), marks)).stopped).toBe(true);
+    const mine = `${read(note(p))}my notes\n`;
+    writeFileSync(at(note(p)), mine);
+    expect(messageOf(await caught(rollbackPending(f.root, f.env)))).toContain(says(p, 'docs/x.md'));
+    expect(read(note(p))).toBe(mine);
+  });
+
+  it('killed once the listing is saved, and the note deleted since: the copies stay all the same', async () => {
+    const p = await stoppedAtTheSweep();
+    rmSync(at(copyOf(p, 'docs/x.md')));
+    rmSync(at(JOURNAL));
+    const saves: When = (op, args) => op === 'rename' && path.basename(args[1]!) === 'pending.json' && !path.dirname(args[1]!).endsWith('.lock') && readFileSync(args[0]!, 'utf8').includes('"listed"');
+    expect((await stopAt(scope(), { n: 1, after: true }, () => rollbackPending(f.root, f.env), saves)).stopped).toBe(true);
+    rmSync(at(note(p)));
+    expect(messageOf(await caught(rollbackPending(f.root, f.env)))).toContain(says(p, 'docs/x.md'));
+    expect(read(copyOf(p, 'docs/y.md'))).toBe('y\n');
+  });
+
   it.each(['silent', 'from before the commit'])('the staging folder gone as a whole, the journal %s: no file is changed, and the files are named', async (journal) => {
     const p = await plan();
-    const listed: When = (op, args) => op === 'rename' && path.basename(args[1]!) === 'journal.json' && !readFileSync(args[0]!, 'utf8').includes('"pending": {');
     expect((await stopAt(scope(), { n: 1, after: false }, () => applyPlan(f.root, applyOpts(f, p)), listed)).stopped).toBe(true);
     rmSync(at(stagingDir(p.digest)), { recursive: true });
     if (journal === 'silent') rmSync(at(JOURNAL));
@@ -176,7 +212,6 @@ describe('an apply stopped while its copies were being deleted, and its journal 
 
   it('the same with a journal from before the commit, which names it as pending', async () => {
     const p = await plan();
-    const listed: When = (op, args) => op === 'rename' && path.basename(args[1]!) === 'journal.json' && !readFileSync(args[0]!, 'utf8').includes('"pending": {');
     expect((await stopAt(scope(), { n: 1, after: false }, () => applyPlan(f.root, applyOpts(f, p)), listed)).stopped).toBe(true);
     rmSync(at(backupPath(p.digest, 'docs/x.md')));
     const said = messageOf(await caught(rollbackPending(f.root, f.env)));
@@ -207,6 +242,9 @@ describe('an apply stopped while its copies were being deleted, and its journal 
     const said = messageOf(await caught(rollbackPending(f.root, f.env)));
     expect({ files: files(), said }).toEqual({ files: APPLIED, said: expect.stringContaining(says(p, 'docs/x.md, docs/y.md', UNUSABLE)) });
     expect({ staging: existsSync(staging), record: existsSync(pendingRecordPath(f.env)) }).toEqual({ staging: true, record: false });
+    // nothing in it is called a copy, and nothing is written in it
+    expect(said).not.toContain('the copies that are left stay');
+    expect(existsSync(at(`${stagingDir(p.digest)}/.izzy-ds/kept.txt`))).toBe(false);
   });
 
   // issue #234's rule: a remove is undone as far as its copies go, and each file without one is listed
