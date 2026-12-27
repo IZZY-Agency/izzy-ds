@@ -5,12 +5,11 @@
 // `stringUnit.value` of every locale, plural, device and substitution variations included; in the source locale a key
 // with no unit is its own value. A key with `shouldTranslate: false` is skipped. Lines come from the catalog's text
 // through the same JSON locator the web copy rules use. Nothing here needs a build, so it runs in every tier.
-import { pathKey } from './files.js';
 import { gapsInScope } from '../../../check/gaps.js';
 import { COPY_RULE, copyTellMessage, copyTells } from '../../../check/copy-tells.js';
 import { locate, positions, type Located } from '../../../check/json-locate.js';
 import type { AdapterContext } from '../../../core/adapter.js';
-import { takesFile, type RepoGap } from '../../../core/glob.js';
+import { repoPaths, type RepoGap } from '../../../core/glob.js';
 import { readBytesCapped } from '../../../core/safe-fs.js';
 import type { CheckUnitResult, Finding } from '../../../core/types.js';
 import { catalogFiles, isCatalog } from '../catalog/gate.js';
@@ -100,9 +99,8 @@ export function catalogCopyFindings(text: string, rel: string): Finding[] {
 export async function iosCopyUnits(ctx: AdapterContext<IosOptions>): Promise<{ units: CheckUnitResult[]; gaps: RepoGap[] }> {
   const translations = ctx.config.platforms.ios?.translations ?? [];
   if (translations.length === 0) return { units: [], gaps: [] };
-  const { files: all, gaps } = await catalogFiles(ctx.root, translations);
-  const scoped = ctx.scope.all ? null : new Set(ctx.scope.files.map(pathKey));
-  const catalogs = scoped === null ? all : all.filter((f) => scoped.has(pathKey(f))); // V06: one file, either Unicode form
+  const { files: all, gaps } = await catalogFiles(ctx.root, translations, ctx.run);
+  const catalogs = ctx.scope.all ? all : repoPaths(ctx.root, ctx.run).named(all, ctx.scope.files); // V06: one file, either Unicode form
   const units: CheckUnitResult[] = [];
   for (const rel of catalogs) {
     try {
@@ -115,5 +113,5 @@ export async function iosCopyUnits(ctx: AdapterContext<IosOptions>): Promise<{ u
       units.push({ unit: copyUnit(rel), scope: 'ios', stage: 'source', outcome: 'error', findings: [], detail });
     }
   }
-  return { units, gaps: gapsInScope(ctx.root, gaps, ctx.scope, (f) => takesFile(f, translations, [], isCatalog), ctx.rejected) };
+  return { units, gaps: gapsInScope(ctx.root, gaps, ctx.scope, (f) => repoPaths(ctx.root, ctx.run).takes(f, translations, [], isCatalog), ctx.rejected) };
 }

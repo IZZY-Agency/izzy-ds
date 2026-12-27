@@ -11,6 +11,7 @@ import { runCheck } from '../../../src/check/run.js';
 import { loadConfig } from '../../../src/core/config.js';
 import { packageRoot } from '../../../src/core/package-root.js';
 import { copyFixture } from '../../helpers/tokens-fixture.js';
+import { formsAreOne } from '../../support/unicode.js';
 
 let root: string;
 const check = () => runCheck({ root, tier: 'pr', scope: { all: true }, stages: ['spec', 'freshness', 'source'] }, { readOnly: true, env: {} });
@@ -67,6 +68,20 @@ describe('a DESIGN.md impeccable would load in place of the generated one', () =
       message: COPY('src/DESIGN.md'),
     });
     expect(report.evaluation.exitCode).toBe(1);
+  }, 120_000);
+
+  // issue #296: git lists the work tree's copies, on macOS in the composed form whichever the folder was made with; an edit
+  // may name one in the other
+  it.runIf(formsAreOne()).each(['e\u0301cran', '\u00e9cran'])('a copy is judged by an edit that names its folder %j', async (named) => {
+    const listed = '\u00e9cran';
+    mkdirSync(path.join(root, listed));
+    copyFileSync(path.join(root, 'DESIGN.md'), path.join(root, listed, 'DESIGN.md'));
+    try {
+      const report = await runCheck({ root, tier: 'edit', scope: { all: false, files: ['src/a.css', `${named}/DESIGN.md`], components: [] } }, { readOnly: true, env: {} });
+      expect(report.results.map((r) => r.unit)).toContain(`web:source:design-md:${listed}/DESIGN.md`);
+    } finally {
+      rmSync(path.join(root, listed), { recursive: true });
+    }
   }, 120_000);
 
   // Off impeccable's lookup path, a DESIGN.md in the git work tree (tracked, or untracked and not ignored, outside

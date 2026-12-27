@@ -10,6 +10,7 @@
 import { stat } from 'node:fs/promises';
 import path from 'node:path';
 import { COPY_RULE, copyTellMessage, copyTells, type CopyTell } from '../../../check/copy-tells.js';
+import { repoPaths } from '../../../core/glob.js';
 import type { AdapterContext } from '../../../core/adapter.js';
 import type { Config } from '../../../core/config.js';
 import { isRepoPath, readTextSafe, resolveInside, sha256 } from '../../../core/safe-fs.js';
@@ -219,10 +220,12 @@ export const catalogFindings = findingsOf;
  * in scope under a scoped run.
  */
 export async function copyUnits(ctx: AdapterContext<WebOptions>): Promise<CheckUnitResult[]> {
-  const scoped = ctx.scope.all ? null : new Set([...ctx.scope.files, ...(ctx.rejected ?? [])]);
-  const inScope = (file: string) => scoped === null || scoped.has(file);
   const units: CheckUnitResult[] = [];
   const catalogs = await catalogFiles(ctx);
+  // a catalog keeps the name the config gives it, in whichever Unicode form
+  const spelled = catalogs.flatMap((c) => [c.file, ...c.spellings]);
+  const scoped = ctx.scope.all ? null : new Set(repoPaths(ctx.root, ctx.run).named(spelled, [...ctx.scope.files, ...(ctx.rejected ?? [])]));
+  const inScope = (file: string) => scoped === null || scoped.has(file);
   const unsafe = catalogs.filter((c) => !isRepoPath(c.file) && inScope(c.file)).map((c) => JSON.stringify(c.file));
   if (unsafe.length > 0) {
     const detail = `these catalog paths (${FIELD}) aren't repo-relative POSIX paths, so izzy-ds doesn't read them: ${unsafe.join(', ')}`;

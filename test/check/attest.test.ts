@@ -18,6 +18,7 @@ import { testConfig, testRegistry, testSpec } from '../support/fixtures.js';
 import { makeRepo, writeRepoFile } from '../support/repo.js';
 import { stubAdapter, type StubInit } from '../support/stub-adapter.js';
 import { limit } from '../helpers/limits.js';
+import { formsAreOne } from '../support/unicode.js';
 
 // test inputs
 const WEB = {
@@ -154,6 +155,16 @@ describe('computeContext', () => {
     );
     expect(ctx.tokens).toEqual(tokenValueDigests(resolvedSet(), ['color.action.primary']));
     expect(ctx.digest).toBe(sha256(JSON.stringify({ children: ctx.children, files: Object.fromEntries(Object.entries(ctx.files).sort()), tokens: ctx.tokens })));
+  });
+
+  // issue #277: `generated` holds one Unicode form of the folder's name, the disk the other
+  it.runIf(formsAreOne()).each([['ge\u0301ne\u0301re\u0301', 'g\u00e9n\u00e9r\u00e9'], ['g\u00e9n\u00e9r\u00e9', 'ge\u0301ne\u0301re\u0301']])('leaves out a generated file listed under %j when the config holds %j', async (disk, typed) => {
+    const file = `src/${disk}/tokens.ts`;
+    const root = await makeRepo({ ...FILES, [file]: 'generated\n' });
+    const web = { dependencies: { 'src/components/Button.tsx': [file] } };
+    const keys = async (generated: string[]) => Object.keys((await contextOf(root, { web, config: () => testConfig({ platforms: { web: { ...WEB, generated } }, outputs: ['web'] }) })).files);
+    expect(await keys(['src/other/**'])).toContain(file);
+    expect(await keys([`src/${typed}/**`])).not.toContain(file);
   });
 
   it('the digest is identical across two computations', async () => {

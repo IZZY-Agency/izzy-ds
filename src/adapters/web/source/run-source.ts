@@ -44,7 +44,7 @@ import { prepareTailwind, tailwindUnitsOf } from './tailwind-judge.js';
 import { motionFailure } from './stylelint-rules.js';
 import { checkSites } from './templates/index.js';
 import { gapUnits } from '../../../check/gaps.js';
-import { matchesAny } from '../../../check/files.js';
+import { repoPaths } from '../../../core/glob.js';
 import { linkUnits } from '../../../check/links.js';
 import { withHint } from '../../../check/hints.js';
 import { byCodePoint } from '../../../core/order.js';
@@ -134,7 +134,7 @@ export async function runSource(ctx: AdapterContext<WebOptions>): Promise<CheckU
  * one a source glob matches (an edit of any other starts nothing, linked or not) is its copy and pseudo-locale units.
  */
 export async function sourceLinkUnits(ctx: AdapterContext<WebOptions>): Promise<CheckUnitResult[]> {
-  const files = ctx.scope.all ? [] : ctx.scope.files.filter((f) => matchesAny(f, ctx.config.platforms.web?.source ?? []));
+  const files = ctx.scope.all ? [] : ctx.scope.files.filter((f) => repoPaths(ctx.root, ctx.run).matches(f, ctx.config.platforms.web?.source ?? []));
   const catalogs = { ...ctx, scope: { all: false as const, files, components: [] }, rejected: [] };
   return [...linkUnits('web', (await sourceFiles(ctx)).links), ...(await pseudoUnits(catalogs)), ...(await copyUnits(catalogs))];
 }
@@ -211,8 +211,9 @@ async function compiledScope(ctx: AdapterContext<WebOptions>, whole: SourceFiles
     closures = null;
   }
   if (closures === null) return sorted(runFiles);
-  const scoped = new Set(ctx.scope.files);
-  const every = (ctx.options.preprocessor?.prepend ?? []).some((f) => scoped.has(f));
+  const prepend = ctx.options.preprocessor?.prepend ?? [];
+  const scoped = new Set(repoPaths(ctx.root, ctx.run).named([...prepend, ...entries, ...Object.values(closures).flat()], ctx.scope.files));
+  const every = prepend.some((f) => scoped.has(f));
   const chosen = new Set<string>();
   for (const entry of entries) {
     const closure = closures[entry] ?? [];
@@ -372,8 +373,7 @@ async function designMdCopies(
   } catch (err) {
     return [...units, errorUnit('web:source:design-md-copy', `can't list the DESIGN.md files in the work tree: ${errorText(err)}`)];
   }
-  const inScope = scope.all ? null : new Set(scope.files);
-  for (const md of listed ?? []) if (inScope === null || inScope.has(md)) candidates.add(md);
+  for (const md of scope.all ? (listed ?? []) : repoPaths(root, ctx.run).named(listed ?? [], scope.files)) candidates.add(md);
   for (const at of [...vouched, ...judged]) candidates.delete(at); // vouched for, or already an error
   if (candidates.size === 0 || !existsSync(path.join(root, layout.design))) return sortUnits(units);
   const copy = (rel: string) =>
@@ -457,7 +457,7 @@ async function pseudoUnits(ctx: AdapterContext<WebOptions>): Promise<CheckUnitRe
     source: inPackage(ctx.config, c.path.replaceAll('{locale}', ctx.config.sourceLocale)),
     pseudo: inPackage(ctx.config, c.path.replaceAll('{locale}', pseudo)),
   }));
-  const scoped = ctx.scope.all ? null : new Set(ctx.scope.files);
+  const scoped = ctx.scope.all ? null : new Set(repoPaths(ctx.root, ctx.run).named(pairs.flatMap((x) => [x.source, x.pseudo]), ctx.scope.files));
   const wanted = (pair: { source: string; pseudo: string }) => scoped === null || scoped.has(pair.source) || scoped.has(pair.pseudo);
   if (!pairs.some(wanted)) return [];
   let generated;

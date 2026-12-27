@@ -5,6 +5,7 @@
 // or outside its range) or `not-run` (no entry, or several).
 import path from 'node:path';
 import valueParser from 'postcss-value-parser';
+import { repoPaths } from '../../../core/glob.js';
 import type { AdapterContext } from '../../../core/adapter.js';
 import { readTextSafe } from '../../../core/safe-fs.js';
 import type { CheckUnitResult, Finding } from '../../../core/types.js';
@@ -350,7 +351,7 @@ export async function prepareTailwind(ctx: AdapterContext<WebOptions>, run: Omit
     // source scan skips the file whole (a home's) or checks it (a consumer's mounted copy, round 5 row 1)
     const generated = await generatedOf(ctx);
     // re-review 1: the files the loader actually resolves are scanned first, whatever import reached them
-    const added = resolvedAdditions(generated, whole, await session.resolve(choice.entry));
+    const added = resolvedAdditions(ctx, generated, whole, await session.resolve(choice.entry));
     const scanned = { ...whole, css: [...whole.css, ...added] };
     const outputs = new Set([...generated.files, ...generated.tokenDefinitions]);
     // only a custom property is ever a token definition, whatever a registry alias says (round 6 row 1)
@@ -485,8 +486,9 @@ export async function tailwindUnitsOf(
   // write) is judged here, at its own lines
   const byFile = new Map<string, UnscannedDecl[]>();
   for (const d of build.unscanned) byFile.set(d.file, [...(byFile.get(d.file) ?? []), d]);
+  const judged = new Set(ctx.scope.all ? byFile.keys() : repoPaths(ctx.root, ctx.run).named([...byFile.keys()], ctx.scope.files));
   for (const [file, decls] of [...byFile].sort((a, b) => byCodePoint(a[0], b[0]))) {
-    if (!ctx.scope.all && !ctx.scope.files.includes(file)) continue;
+    if (!judged.has(file)) continue;
     const findings = judgeUnscanned(decls, build, { index: scope.index, prefix: scope.prefix, feeds: scope.feeds });
     let markers: Suppression[] = [];
     try {

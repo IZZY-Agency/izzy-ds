@@ -1,9 +1,10 @@
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import stylelint from 'stylelint';
+import { formsAreOne } from '../../support/unicode.js';
 import { describe, expect, it } from 'vitest';
 import type { Registry } from '../../../src/core/registry.js';
 import { pluginPath, RULES } from '../../../src/adapters/web/source/stylelint-plugin.js';
@@ -117,6 +118,22 @@ describe('izzy-ds stylelint plugin', () => {
     };
     expect(await run('src/gen/a.css')).toEqual([]);
     expect(await run('src/a.css')).toEqual(expected);
+  });
+
+  // issue #277: a stylesheet of the run is judged by the plugin too, in either Unicode form of its name
+  it.runIf(formsAreOne()).each([['Cafe\u0301', 'Caf\u00e9'], ['Caf\u00e9', 'Cafe\u0301']])('a generated glob takes out a folder listed as %j when it holds %j', async (disk, typed) => {
+    const projectRoot = tempDir('izzy-plugin-forms-');
+    mkdirSync(join(projectRoot, 'src', disk), { recursive: true });
+    writeFileSync(join(projectRoot, 'src', disk, 'a.css'), code); // test input
+    const run = async (generated: string[]) => {
+      const res = await stylelint.lint({
+        code, codeFilename: join(projectRoot, 'src', disk, 'a.css'),
+        config: { plugins: [pluginPath()], rules: { [RULES.use]: [true, { registry, generated, root: projectRoot }] } },
+      });
+      return res.results[0]!.warnings.length;
+    };
+    expect(await run([`src/${typed}/**`])).toBe(0);
+    expect(await run(['src/other/**'])).toBeGreaterThan(0);
   });
 
   it('reads the registry from registryPath relative to the working directory', async () => {

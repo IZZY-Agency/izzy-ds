@@ -36,7 +36,7 @@ import type { Adapter } from '../core/adapter.js';
 import { compareTools, loadCompat, type Compat } from '../core/compat.js';
 import { ConfigError, loadConfig, policiesOf, type Config } from '../core/config.js';
 import { isCI } from '../core/env.js';
-import { quoted } from '../core/glob.js';
+import { quoted, repoPaths } from '../core/glob.js';
 import { homeLayout } from '../core/layout.js';
 import { evaluate } from '../core/outcomes.js';
 import { loadRegistry, RegistryError, type Registry } from '../core/registry.js';
@@ -52,7 +52,7 @@ import { cacheUse } from './cache.js';
 import { coreChecks as registeredCoreChecks } from './core-checks.js';
 import { copyIntegrityUnits } from './copy-integrity.js';
 import { canonicalJson, createDigester } from './digest.js';
-import { checkPackageDir, matchesAny } from './files.js';
+import { checkPackageDir } from './files.js';
 import { CLOSURE_PLATFORMS, getGraph, type DependencyGraph, type DigestExtras } from './graph.js';
 import { gapUnitId } from './gaps.js';
 import { withHint } from './hints.js';
@@ -219,7 +219,7 @@ export async function checkRun(opts: RunCheckOptions, extras: RunCheckExtras = {
     const pc = config.platforms[pa.platform];
     return [...(pc?.source ?? []), ...(pa.adapter.sourceReadsTranslations === true ? (pc?.translations ?? []) : [])];
   };
-  const editsSource = (pa: PreparedAdapter, files: readonly string[]) => files.some((f) => matchesAny(f, sourceGlobs(pa)));
+  const editsSource = (pa: PreparedAdapter, files: readonly string[]) => files.some((f) => repoPaths(root, run).matches(f, sourceGlobs(pa)));
   // Whether a changed link is a link the source stage names, only that stage's own walk can tell: the adapter is asked, and
   // a link it says nothing of starts nothing. An adapter that can't be asked goes by its globs, as for any file (issue #252)
   const changed = scope.all ? [] : scope.files;

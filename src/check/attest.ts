@@ -18,9 +18,9 @@ import type { ResolvedSet, Spec } from '../core/seams.js';
 import type { Platform } from '../core/types.js';
 import { kebabName, SPEC_NAME } from '../spec/parse.js';
 import { canonicalJson, type Digester } from './digest.js';
-import { galleryGlobs, matchesAny } from './files.js';
+import { galleryGlobs } from './files.js';
 import { gapMessage } from './gaps.js';
-import { couldReach, walkRepoWhole, WalkGapError } from '../core/glob.js';
+import { repoPaths, walkRepoWhole, WalkGapError } from '../core/glob.js';
 import { CLOSURE_PLATFORMS, type DependencyGraph } from './graph.js';
 import { builtPlatforms, PLATFORM_ORDER, type PreparedAdapter } from './prepare.js';
 import type { CheckUnitResult } from '../core/types.js';
@@ -142,7 +142,8 @@ export async function computeContext(input: ContextInput): Promise<AttestationCo
   }
   // the spec itself is always kept: a generated or translations glob that covers it must not take it out, or editing
   // its rendered exceptions would leave the record current (review finding 13 of #160)
-  const kept = [...paths].filter((f) => f === spec.file || !matchesAny(f, exclude)).sort(compare);
+  const inRepo = repoPaths(root, graph);
+  const kept = [...paths].filter((f) => f === spec.file || !inRepo.leavesOut(f, exclude)).sort(compare);
   const digests = await Promise.all(kept.map((f) => digester(f)));
   // own entries (Object.fromEntries), never `obj[key] =`: a path named `__proto__` would hit the inherited setter
   const files: Record<string, string> = Object.fromEntries(kept.map((f, i) => [f, digests[i]!]));
@@ -283,13 +284,14 @@ export function unverifiedClosures(
  */
 export function unreadContext(graph: DependencyGraph, spec: Spec, platforms: readonly Platform[]): string[] {
   const exclude = contextExcludes(graph.config);
+  const paths = repoPaths(graph.root, graph);
   return graph.gaps
     .filter(({ platform, gap }) => {
       if (!platforms.includes(platform)) return false;
       const globs = galleryGlobs(graph.config.platforms[platform]!.galleries, spec.name);
       return gap.kind === 'file'
-        ? matchesAny(gap.path, globs) && !matchesAny(gap.path, exclude)
-        : couldReach(gap.path === '.' ? '' : gap.path, globs.filter((g) => !exclude.includes(g)));
+        ? paths.matches(gap.path, globs) && !paths.leavesOut(gap.path, exclude)
+        : paths.reaches(gap.path === '.' ? '' : gap.path, globs.filter((g) => !exclude.includes(g)));
     })
     .map(({ unit }) => unit.detail!);
 }

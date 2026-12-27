@@ -25,6 +25,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { ResolverFactory } from 'oxc-resolver';
 import { Input, type Document, type Root } from 'postcss';
+import { repoPaths } from '../../../core/glob.js';
 import { packageRoot } from '../../../core/package-root.js';
 import { readTextSafe } from '../../../core/safe-fs.js';
 import { findPackage, PackageReadRefused } from '../packages.js';
@@ -952,7 +953,8 @@ export async function compileEntries(p: WebProject, files: readonly string[], op
   const confine = confineOf(p);
   const allowed = confine.allowed;
   const inRun = new Set(files);
-  const generated = (rel: string) => opts.generated.some((g) => path.posix.matchesGlob(rel, g));
+  const inRepo = repoPaths(p.root);
+  const generated = (rel: string) => inRepo.leavesOut(rel, opts.generated);
 
   // The run's stylesheets, read once.
   const sheets: Sheet[] = [];

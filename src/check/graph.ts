@@ -29,7 +29,7 @@ import type { CheckUnitResult, Platform, Tier } from '../core/types.js';
 import { canonicalJson, type Digester } from './digest.js';
 import { componentExcludes, filesInDir, galleryGlobs, matchesAny } from './files.js';
 import { gapUnits } from './gaps.js';
-import { couldReach, walkRepo, type RepoGap } from '../core/glob.js';
+import { repoPaths, walkRepo, type RepoGap, type RepoPaths } from '../core/glob.js';
 import { builtPlatforms, PLATFORM_ORDER, type PreparedAdapter } from './prepare.js';
 
 export interface ComponentInputs {
@@ -50,6 +50,7 @@ export interface GlobalInput {
   platforms: Platform[];
 }
 export interface DependencyGraph {
+  root: string; // of the repository its paths are in: a changed path is compared with them there (repoPaths)
   config: Config;
   platforms: Platform[]; // built here
   globals: GlobalInput[];
@@ -116,7 +117,7 @@ interface GlobRule {
 // The global-input rules for one config: the globs that find the global files, and the platforms any path touches.
 // Classification is by path and glob, so a deleted file classifies like an existing one. (Gallery closures are
 // global inputs too; they come from the adapter, so they classify by list membership, in affectedComponents.)
-function globalRules(config: Config) {
+function globalRules(config: Config, paths: RepoPaths) {
   const platforms = builtPlatforms(config);
   const layout = homeLayout(config);
   const consumer = config.role === 'consumer';
@@ -150,9 +151,9 @@ function globalRules(config: Config) {
   const touch = (file: string): Platform[] => {
     if (fixed.includes(file)) return platforms;
     const hit = new Set<Platform>();
-    for (const r of rules) if (matchesAny(file, r.globs) && !matchesAny(file, r.exclude)) for (const p of r.platforms) hit.add(p);
-    if (matchesAny(file, config.globalStyles)) {
-      const bySource = platforms.filter((p) => matchesAny(file, config.platforms[p]!.source));
+    for (const r of rules) if (paths.matches(file, r.globs) && !paths.leavesOut(file, r.exclude)) for (const p of r.platforms) hit.add(p);
+    if (paths.matches(file, config.globalStyles)) {
+      const bySource = platforms.filter((p) => paths.matches(file, config.platforms[p]!.source));
       for (const p of bySource.length > 0 ? bySource : platforms) hit.add(p);
     }
     return platforms.filter((p) => hit.has(p));
@@ -162,7 +163,7 @@ function globalRules(config: Config) {
   const gapRules = (gap: RepoGap): { platforms: Platform[]; key?: string }[] => {
     const dir = gap.path === '.' ? '' : gap.path;
     const hit = ({ globs, exclude }: { globs: string[]; exclude: string[] }) =>
-      gap.kind === 'file' ? matchesAny(gap.path, globs) && !matchesAny(gap.path, exclude) : couldReach(dir, globs, exclude);
+      gap.kind === 'file' ? paths.matches(gap.path, globs) && !paths.leavesOut(gap.path, exclude) : paths.reaches(dir, globs, exclude);
     // a global stylesheet touches the platforms whose source it is, or every one, as in `touch`. One an unread folder may
     // hold is known to be some platform's source only where that source repeats the glob word for word: it then touches the
     // platforms whose source could be there, and any other glob counts for every one
@@ -223,7 +224,9 @@ export function getGraph(input: { root: string; config: Config; specs: Spec[]; p
 
 async function buildGraph({ root, config, specs, prepared }: { root: string; config: Config; specs: Spec[]; prepared: PreparedAdapter[] }): Promise<DependencyGraph> {
   const platforms = builtPlatforms(config);
-  const rules = globalRules(config);
+  const run = {}; // what the file system says of a name is asked once for the whole graph
+  const paths = repoPaths(root, run);
+  const rules = globalRules(config, paths);
   const byName = new Map<string, Spec>();
   for (const s of specs) if (!byName.has(s.name)) byName.set(s.name, s);
   const list = [...byName.values()].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
@@ -265,12 +268,12 @@ async function buildGraph({ root, config, specs, prepared }: { root: string; con
     if (key !== undefined) at.keys.add(key);
   };
   const walked = async (p: Platform, key: string, globs: string[], exclude: string[] = []): Promise<string[]> => {
-    const { files, gaps } = await walkRepo(root, globs, exclude);
+    const { files, gaps } = await walkRepo(root, globs, exclude, { run });
     for (const gap of gaps) addGap(p, gap, key);
     return files;
   };
   const walkedGlobals = async (globs: string[], exclude: string[]): Promise<string[]> => {
-    const { files, gaps } = await walkRepo(root, globs, exclude);
+    const { files, gaps } = await walkRepo(root, globs, exclude, { run });
     for (const gap of gaps) for (const r of rules.gapRules(gap)) for (const p of r.platforms) addGap(p, gap, r.key);
     return files;
   };
@@ -286,9 +289,9 @@ async function buildGraph({ root, config, specs, prepared }: { root: string; con
       walked(p, `platforms.${p}.galleries`, [...componentGlobs, ...sharedGlobs]),
       p === 'web' ? listedP : Promise.resolve<string[]>([]),
     ]);
-    const shared = found.filter((f) => matchesAny(f, sharedGlobs));
-    const candidates = found.filter((f) => matchesAny(f, componentGlobs));
-    const galleriesOf = new Map(on.map((s) => [s.name, candidates.filter((f) => matchesAny(f, galleryGlobs(pc.galleries, s.name)))]));
+    const shared = found.filter((f) => paths.matches(f, sharedGlobs));
+    const candidates = found.filter((f) => paths.matches(f, componentGlobs));
+    const galleriesOf = new Map(on.map((s) => [s.name, candidates.filter((f) => paths.matches(f, galleryGlobs(pc.galleries, s.name)))]));
     const owned = new Set([...galleriesOf.values()].flat());
     const specless = candidates.filter((f) => !owned.has(f));
     const configs = listed.filter((f) => matchesAny(path.posix.basename(f), WEB_CONFIGS_WITH_IMPORTS));
@@ -334,7 +337,7 @@ async function buildGraph({ root, config, specs, prepared }: { root: string; con
     const pc = config.platforms[p]!;
     for (const { gap, keys } of gaps) {
       // the coverage walk of the spec stage meets it too: runCheck says it once, here, so with that key too
-      const covers = gap.kind === 'file' ? matchesAny(gap.path, pc.components) && !matchesAny(gap.path, componentExcludes(pc)) : couldReach(gap.path === '.' ? '' : gap.path, pc.components, componentExcludes(pc));
+      const covers = gap.kind === 'file' ? paths.matches(gap.path, pc.components) && !paths.leavesOut(gap.path, componentExcludes(pc)) : paths.reaches(gap.path === '.' ? '' : gap.path, pc.components, componentExcludes(pc));
       if (covers) keys.add(`platforms.${p}.components`);
       const [unit] = gapUnits([gap], { prefix: `${p}:dependencies`, scope: p, stage: 'spec', ...(keys.size > 0 ? { globs: [...keys].sort().join(' and ') } : {}) });
       graphGaps.push({ platform: p, gap, unit: unit! });
@@ -380,27 +383,22 @@ async function buildGraph({ root, config, specs, prepared }: { root: string; con
   }
   for (const c of Object.values(components)) c.usedBy = sortedUnique(c.usedBy);
 
-  return { config, platforms, globals, sourceFiles, sourceClosures, speclessGalleries, unresolved, closureless, unresolvedFiles, components, errors, gaps: graphGaps };
+  return { root, config, platforms, globals, sourceFiles, sourceClosures, speclessGalleries, unresolved, closureless, unresolvedFiles, components, errors, gaps: graphGaps };
 }
 
 const componentsOn = (g: DependencyGraph, p: Platform): string[] =>
   Object.values(g.components).filter((c) => c.platforms.includes(p)).map((c) => c.name);
 
-// The platforms a path touches as a global input: by glob, so a deleted path classifies too, and by list membership
-// for the globals the adapter found (a shared gallery file's closure).
-function globalClassifier(g: DependencyGraph): (file: string) => Platform[] {
-  const { touch } = globalRules(g.config);
-  const listed = new Map(g.globals.map((x) => [x.file, x.platforms]));
-  return (file) => {
-    const hit = new Set<Platform>([...touch(file), ...(listed.get(file) ?? [])]);
-    return g.platforms.filter((p) => hit.has(p));
-  };
-}
-
-/** The built platforms on which some of `files` is a global input (one that affects every component there), in order. */
+/**
+ * The built platforms on which some of `files` is a global input (one that affects every component there), in order: by
+ * glob, so a deleted path classifies too, and by list membership for the globals the adapter found (a shared gallery
+ * file's closure).
+ */
 export function globalInputPlatforms(g: DependencyGraph, files: string[]): Platform[] {
-  const globalOf = globalClassifier(g);
-  const hit = new Set(files.flatMap(globalOf));
+  const paths = repoPaths(g.root, g);
+  const { touch } = globalRules(g.config, paths);
+  const listed = new Map(g.globals.map((x) => [x.file, x.platforms]));
+  const hit = new Set([...files.flatMap(touch), ...paths.named([...listed.keys()], files).flatMap((f) => listed.get(f)!)]);
   return g.platforms.filter((p) => hit.has(p));
 }
 
@@ -410,7 +408,7 @@ export function globalInputPlatforms(g: DependencyGraph, files: string[]): Platf
  * the same platform (walking through every spec that lists the component in built-from, transitively).
  */
 export function affectedComponents(g: DependencyGraph, changed: string[]): Partial<Record<Platform, string[]>> {
-  const globalOf = globalClassifier(g);
+  const paths = repoPaths(g.root, g);
   const hit = new Map<Platform, Set<string>>(g.platforms.map((p) => [p, new Set<string>()]));
   const add = (p: Platform, name: string) => hit.get(p)?.add(name);
   const all = (p: Platform) => componentsOn(g, p).forEach((name) => add(p, name));
@@ -430,14 +428,14 @@ export function affectedComponents(g: DependencyGraph, changed: string[]): Parti
   }
   const galleries = g.platforms.map((p) => ({ p, globs: g.config.platforms[p]!.galleries }));
 
+  for (const p of globalInputPlatforms(g, changed)) all(p);
+  for (const f of paths.named([...listed.keys()], changed)) for (const [p, name] of listed.get(f)!) add(p, name);
   for (const f of changed) {
-    for (const p of globalOf(f)) all(p);
-    for (const [p, name] of listed.get(f) ?? []) add(p, name);
     for (const { p, globs } of galleries) {
-      if (!matchesAny(f, galleryGlobs(globs, '*'))) continue;
-      for (const name of componentsOn(g, p)) if (matchesAny(f, galleryGlobs(globs, name))) add(p, name);
+      if (!paths.matches(f, galleryGlobs(globs, '*'))) continue;
+      for (const name of componentsOn(g, p)) if (paths.matches(f, galleryGlobs(globs, name))) add(p, name);
     }
-    for (const p of g.unresolved) if (matchesAny(f, g.config.platforms[p]!.source)) all(p);
+    for (const p of g.unresolved) if (paths.matches(f, g.config.platforms[p]!.source)) all(p);
   }
 
   const out: Partial<Record<Platform, string[]>> = {};

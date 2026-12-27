@@ -5,6 +5,7 @@ import { readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import type { ChildNode, Declaration, Root } from 'postcss';
 import stylelint from 'stylelint';
+import { repoPaths } from '../../../core/glob.js';
 import { indexRegistry, type Registry, type RegistryToken } from '../../../core/registry.js';
 import {
   addFeed,
@@ -91,8 +92,8 @@ function indexOf(registry: Registry, tailwind: Record<string, string> | undefine
 function isGenerated(root: Root, generated: string[] | undefined, base: string | undefined): boolean {
   const file = root.source?.input.file;
   if (!file || !generated || generated.length === 0) return false;
-  const rel = path.relative(path.resolve(base ?? process.cwd()), file).split(path.sep).join('/');
-  return generated.some((g) => path.posix.matchesGlob(rel, g));
+  const dir = path.resolve(base ?? process.cwd());
+  return repoPaths(dir).leavesOut(path.relative(dir, file).split(path.sep).join('/'), generated);
 }
 
 // A declaration's property as the browser reads it (`--a\62` is `--ab`, `\2d\2d x` is `--x`): every rule compares this.

@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { checkerRequestSchema, checkerResponseSchema, spawnChecker } from '../../../../src/adapters/ios/source/checker.js';
 import { iosTokenUsage } from '../../../../src/adapters/ios/source/token-usage.js';
 import { IosToolError } from '../../../../src/adapters/ios/toolchain.js';
+import { formsAreOne } from '../../../support/unicode.js';
 import { checkerAnswer, ctx, deps, isChecker, repo, tools } from './support.js';
 
 const CONTRACT = 'native/ios/IzzyDSSwiftCheck/Tests/IzzyDSSwiftCheckCoreTests/Fixtures/contract';
@@ -63,6 +64,15 @@ describe('iosTokenUsage', () => {
     const req = JSON.parse(calls.find(isChecker)!.opts.input!) as { files: string[]; contextFiles: string[] };
     expect(req.files).toEqual(['ios/App/A.swift']);
     expect(req.contextFiles).toEqual(['ios/App/A.swift', 'ios/App/B.swift']);
+  });
+
+  // issue #277: a spec names its file in one Unicode form, the disk lists the other
+  it.runIf(formsAreOne())('answers under the name it was asked for, and gives the checker the one the disk lists', async () => {
+    const [disk, typed] = ['ios/App/E\u0301cran.swift', 'ios/App/\u00c9cran.swift'];
+    const root = await repo({ [disk]: '// test input\n' });
+    const { exec, calls } = tools({ checker: checkerAnswer((req) => ({ usage: Object.fromEntries(req.files.map((f) => [f, ['Color.ds.textDefault']])) })) });
+    expect(await iosTokenUsage(ctx(root), [typed], deps(exec))).toEqual({ [typed]: ['color.text.default'] });
+    expect((JSON.parse(calls.find(isChecker)!.opts.input!) as { files: string[] }).files).toEqual([disk]);
   });
 
   it('spawns nothing for files outside the source set, and refuses off macOS', async () => {

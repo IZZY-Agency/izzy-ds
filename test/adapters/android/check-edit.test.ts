@@ -14,6 +14,7 @@ import { javaLauncherName } from '../../../src/adapters/android/java.js';
 import { runAndroidSource } from '../../../src/adapters/android/source.js';
 import type { ExternalTool } from '../../../src/adapters/android/tools.js';
 import { androidToolVersions } from '../../../src/adapters/android/versions.js';
+import { formsAreOne } from '../../support/unicode.js';
 import { runCheck } from '../../../src/check/run.js';
 import { loadCompat } from '../../../src/core/compat.js';
 import { sha256 } from '../../../src/core/safe-fs.js';
@@ -239,6 +240,18 @@ describe('check --tier edit with the Android tools absent (issue #145)', () => {
     expect(units[1]!.detail).toContain(KT);
     expect(exitCode).toBe(2);
     expect((await edit({ tools: 'absent', files: [KT, FILE], ...ON_THE_FOLDER })).results).toEqual([...REFUSED, ['android:source:not-checked', 'error'], [`android:source:copy:${FILE}`, 'fail']]);
+  });
+
+  // issue #296: git names a changed file in one Unicode form, the folder lists the other
+  it.runIf(formsAreOne()).each([['E\u0301cran', '\u00c9cran'], ['\u00c9cran', 'E\u0301cran']])('a Kotlin file listed as %j and changed as %j is checked under the listed name, and held back under the changed one', async (disk, named) => {
+    const [listed, changed] = [disk, named].map((n) => KT.replace('Screen.kt', `${n}.kt`)) as [string, string];
+    const prepare = (root: string) => renameSync(path.join(root, KT), path.join(root, listed));
+    const checked = await edit({ files: [changed, FILE], detekt: 'answers', prepare });
+    expect(checked.results).toContainEqual([`android:source:detekt:${listed}`, 'pass']);
+    expect(checked.forTools).toEqual([changed]);
+    const refused = await edit({ tools: 'absent', files: [changed, FILE], prepare });
+    expect(refused.results).toEqual([...REFUSED, ['android:source:not-checked', 'error'], [`android:source:copy:${FILE}`, 'fail']]);
+    expect(refused.units.find((u) => u.unit === 'android:source:not-checked')!.detail).toContain(changed);
   });
 
   it('a Kotlin file below a linked folder: the stage takes none, so it names the link, with no refusal and nothing held back', async () => {
