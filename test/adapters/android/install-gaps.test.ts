@@ -126,4 +126,23 @@ describe.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('a fol
       expect(await refusal(lock(root, 'android/lib'), APP)).toBe(`android/lib can't be listed (EACCES), so izzy-ds can't tell whether a project in it asks for Roborazzi with a version of its own, which Gradle refuses beside the kit's plugin id in android/build.gradle.kts; ${readable('android/lib')}, then plan again`);
     });
   });
+
+  it('a gallery that was found: it stays, and the folder that may hold another one is said', async () => {
+    const root = copyFixture();
+    const options = { ...ANY, gradleRoot: 'android', module: ':app' };
+    const made = (await plan(root, options)).find((s) => s.kind === 'create' && s.path.startsWith('android/app/src/debug/kotlin/'));
+    if (made?.kind !== 'create') throw new Error('no gallery object in the plan');
+    write(root, made.path, made.contents);
+    write(root, 'android/app/src/debug/kotlin/hidden/x', '');
+    lock(root, 'android/app/src/debug/kotlin/hidden');
+    expect(said(await plan(root, options)).filter((l) => l.includes('gallery') || l.includes('declared'))).toEqual([expect.stringMatching(/^android\/app\/src\/debug\/kotlin\/hidden can't be listed \(EACCES\), so izzy-ds can't tell whether \S+, which it found in \S+\.kt, is declared there too; make the folder readable/)]);
+  });
+
+  it('a source folder that can be listed and not entered holds sources that were not read', async () => {
+    const root = copyFixture();
+    write(root, 'android/app/src/debug/kotlin/hidden/A.kt', 'package hidden\n');
+    lock(root, 'android/app/src/debug/kotlin/hidden', 0o644);
+    const steps = await plan(root, { ...ANY, gradleRoot: 'android', module: ':app' });
+    expect(said(steps).filter((l) => l.includes('gallery'))).toEqual([expect.stringMatching(/hidden can't be entered \(EACCES\), so izzy-ds can't tell whether \S+ is declared there and created no gallery object/)]);
+  });
 });

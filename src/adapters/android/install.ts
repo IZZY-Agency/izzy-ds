@@ -19,7 +19,7 @@ import { kotlinIdentifier, xmlAttr } from '../../core/escape.js';
 import { packageRoot } from '../../core/package-root.js';
 import { gapRemedy, lookedElsewhere } from '../../check/gaps.js';
 import { withHint } from '../../check/hints.js';
-import { gapProblem, gapsOnce, literalGlobPrefix, type RepoGap } from '../../core/glob.js';
+import { gapProblem, gapsOnce, literalGlobPrefix, readingGap, type RepoGap } from '../../core/glob.js';
 import { inConfig, yours, type RefusedOption } from '../../core/option-refusal.js';
 import { isRepoPath, readTextSafe } from '../../core/safe-fs.js';
 import type { InstallContext, PlanStep } from '../../core/seams.js';
@@ -192,7 +192,15 @@ async function declarationsOf(files: ProjectFiles, moduleDir: string, fqn: strin
   for (const r of sourceRoots(sourceSets)) await walkDir(join(moduleDir, r), 0);
   for (const p of ctxPlannedSources(files, moduleDir, sourceSets)) if (!sources.includes(p)) sources.push(p);
   for (const rel of sources) {
-    const text = await files.text(rel);
+    let text: string | null;
+    try {
+      text = await files.text(rel);
+    } catch (err) {
+      const gap = await readingGap(files.root, rel, err); // a folder that can be listed and not entered
+      if (gap === null) throw err;
+      gaps.push(gap);
+      continue;
+    }
     if (text === null || !text.includes(name)) continue;
     let tokens;
     try {
@@ -497,10 +505,10 @@ export async function androidInstallSteps(ctx: InstallContext, kitDir = path.joi
   if (found.length === 0 && unlexed.length === 0 && hidden.length === 0) {
     steps.push({ kind: 'create', path: galleryFile, contents: galleryObject(segments.slice(0, -1).join('.'), segments.at(-1)!), owner: 'project' });
   } else if (found.length === 0) {
-    for (const g of gapsOnce(hidden)) {
-      galleryNext.push(withHint(`${gapProblem(g)}, so izzy-ds can't tell whether ${gallery} is declared there and created no gallery object`, `${gapRemedy(g)}, then plan again`));
-    }
     if (unlexed.length > 0) galleryNext.push(`${unlexed.join(', ')} ${unlexed.length === 1 ? 'mentions' : 'mention'} ${segments.at(-1)} but izzy-ds could not read ${unlexed.length === 1 ? 'it' : 'them'} for certain, so it created no gallery object. If none declares ${gallery}, create it in ${galleryFile} (an object implementing agency.izzy.ds.kit.DsGallery).`);
+  }
+  for (const g of gapsOnce(hidden)) {
+    galleryNext.push(withHint(`${gapProblem(g)}, so izzy-ds can't tell whether ${gallery}${found.length === 0 ? ' is declared there and created no gallery object' : `, which it found in ${found.join(' and ')}, is declared there too`}`, `${gapRemedy(g)}, then plan again`));
   }
   // 5. the workflow
   steps.push({ kind: 'create', path: ANDROID_WORKFLOW_PATH, contents: renderAndroidWorkflow(ctx.packageManager, config.packageDir, CI_RENDERED_SOURCES.every((f) => kitList.includes(f)), opts.gradleCache), owner: 'kit' });
