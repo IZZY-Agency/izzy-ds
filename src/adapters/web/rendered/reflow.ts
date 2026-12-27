@@ -16,10 +16,11 @@ export interface ReflowFault {
  * id that one element has decides first and alone: the same is the element with that id, whatever it says, and nothing when
  * the wide page has none. Without one the same is the element or role with its text (or accessible name), one with the
  * same shared id, or none as the item, before the others. Among equals that the wide page doesn't treat alike (one shown,
- * one in a closed menu) the text decides, then the place.
+ * one in a closed menu) the text decides, then the place. 'unsure': it is there, and whether it is whole can't be told.
  */
-function matcher(narrow: PageContent, wide: PageContent): (item: ContentItem) => boolean | null {
-  type Seen = ContentItem & { whole: boolean };
+function matcher(narrow: PageContent, wide: PageContent): (item: ContentItem) => boolean | 'unsure' | null {
+  type Seen = ContentItem & { whole: boolean | 'unsure' };
+  const met = (c: PageContent) => c.unsure.filter((u) => u.why !== 'shape'); // what a shape holds is looked past whole
   const nameKey = (i: ContentItem) => JSON.stringify([i.kind, i.name]);
   const group = <T extends ContentItem>(items: T[], key: (i: T) => string) => {
     const by = new Map<string, T[]>();
@@ -30,8 +31,8 @@ function matcher(narrow: PageContent, wide: PageContent): (item: ContentItem) =>
     }
     return by;
   };
-  const all: Seen[] = [...wide.whole.map((w) => ({ ...w, whole: true })), ...wide.cut.map((w) => ({ ...w, whole: false }))];
-  const [ids, names, here] = [group(all, (i) => i.id), group(all, nameKey), group([...narrow.whole, ...narrow.cut], (i) => i.id)];
+  const all: Seen[] = [...wide.whole.map((w) => ({ ...w, whole: true })), ...wide.cut.map((w) => ({ ...w, whole: false })), ...met(wide).map((w) => ({ ...w, whole: 'unsure' as const }))];
+  const [ids, names, here] = [group(all, (i) => i.id), group(all, nameKey), group([...narrow.whole, ...narrow.cut, ...met(narrow)], (i) => i.id)];
   const elements = (items: ContentItem[]) => new Set(items.map(elementOf)).size;
   return (item) => {
     const byId = ids.get(item.id) ?? [];
@@ -50,7 +51,7 @@ function matcher(narrow: PageContent, wide: PageContent): (item: ContentItem) =>
  * What fails at the narrow width: each element that makes the page scroll sideways, and each element whose text or control
  * is cut off there and whole at the wide width, or not found there and still partly in view. What is cut at both widths is
  * hidden on purpose (a skip link, a closed drawer, the next slide), and so is what only the narrow page has and shows
- * nothing of (parkedCount). `wide` may be null only when `narrow` cuts nothing.
+ * nothing of (parkedCount). What the wide page has and can't be judged there fails nothing (doubtfulCount). `wide` may be null only when `narrow` cuts nothing.
  */
 export function reflowFaults(narrow: PageContent, wide: PageContent | null): ReflowFault[] {
   const faults = new Map<string, ReflowFault>(narrow.scrolls.map((s) => [s.element, { ...s, why: 'scrolls' }]));
@@ -60,7 +61,7 @@ export function reflowFaults(narrow: PageContent, wide: PageContent | null): Ref
   for (const c of narrow.cut) {
     const had = faults.get(c.element);
     const whole = wholeAt(c);
-    if (whole === false || (whole === null && c.gone) || had?.why === 'scrolls' || (had !== undefined && had.by >= c.by)) continue;
+    if (whole === false || whole === 'unsure' || (whole === null && c.gone) || had?.why === 'scrolls' || (had !== undefined && had.by >= c.by)) continue;
     faults.set(c.element, { element: c.element, by: c.by, why: whole === null ? 'unmatched' : 'cut', text: c.name.slice(0, 80) });
   }
   return [...faults.values()];
@@ -71,6 +72,13 @@ export function parkedCount(narrow: PageContent, wide: PageContent | null): numb
   if (wide === null) return 0;
   const wholeAt = matcher(narrow, wide);
   return new Set(narrow.cut.filter((c) => c.gone && wholeAt(c) === null).map(elementOf)).size;
+}
+
+/** How many elements with cut content are on the wide page too, where whether they are whole can't be told. */
+export function doubtfulCount(narrow: PageContent, wide: PageContent | null): number {
+  if (wide === null) return 0;
+  const wholeAt = matcher(narrow, wide);
+  return new Set(narrow.cut.filter((c) => wholeAt(c) === 'unsure').map(elementOf)).size;
 }
 
 /**
@@ -103,8 +111,9 @@ export function firstMove(before: PageContent, after: PageContent, wide: boolean
 }
 
 /** What the check couldn't look at on this page, in one sentence for the unit's detail; null when there is none. */
-export function unjudgedNote(u: Unjudged, parked: number): string | null {
+export function unjudgedNote(u: Unjudged, parked: number, doubtful = 0): string | null {
   const has = lookedPast(u);
   if (parked > 0) has.push(parked === 1 ? '1 element exists only at 320 px and lies wholly out of view' : `${parked} elements exist only at 320 px and lie wholly out of view`);
+  if (doubtful > 0) has.push(`${doubtful === 1 ? '1 element is' : `${doubtful} elements are`} cut off there and can't be judged at 1280 px`);
   return has.length === 0 ? null : `not judged for being cut off at 320 px: ${has.join(', ')}`;
 }

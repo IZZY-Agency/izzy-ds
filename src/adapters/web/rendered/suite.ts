@@ -21,7 +21,7 @@ import { contentAt, readPageContent, type Known, type PageContent } from './cut-
 import { loopingAnimations, settle } from './looping-animations.js';
 import { REFLOW_VIEWPORTS, viewportFor } from './matrix.js';
 import { PLAN_ENV, STORYBOOK_CHROME, resultFile, screenshotsComparable, UPDATE_ENV, type RenderPlan, type RenderUnit, type UnitOutcome } from './plan-file.js';
-import { firstMove, parkedCount, reflowFaults, unjudgedNote } from './reflow.js';
+import { firstMove, doubtfulCount, parkedCount, reflowFaults, unjudgedNote } from './reflow.js';
 import { addTextSpacing, TEXT_SPACING, textSpacingFaults, textSpacingNote } from './text-spacing.js';
 
 // the ANSI colour codes Playwright's expect messages carry
@@ -215,7 +215,7 @@ async function reflow(browser: Browser, unit: RenderUnit): Promise<UnitOutcome> 
     measured(browser, unit, vp, (page) => settledContent(page, unit, 'reflow', `at ${vp.width} px`, vp === REFLOW_VIEWPORTS.wide));
   const narrow = await at(REFLOW_VIEWPORTS.narrow);
   const wide = narrow.cut.length > 0 ? await at(REFLOW_VIEWPORTS.wide) : null;
-  const note = unjudgedNote(narrow.unjudged, parkedCount(narrow, wide));
+  const note = unjudgedNote(narrow.unjudged, parkedCount(narrow, wide), doubtfulCount(narrow, wide));
   return { id: unit.id, reflow: reflowFaults(narrow, wide), ...(note === null ? {} : { reflowNotes: [note] }) };
 }
 

@@ -7,7 +7,8 @@ import type { RenderUnit, UnitOutcome } from '../../../src/adapters/web/rendered
 import { impeccableUnits, unitResults } from '../../../src/adapters/web/rendered/run-rendered.js';
 import { textSpacingFaults, textSpacingNote } from '../../../src/adapters/web/rendered/text-spacing.js';
 
-const content = (c: Partial<PageContent>): PageContent => ({ scrolls: [], cut: [], whole: [], unsure: [], missing: [], unjudged: { shadow: 0, shape: 0, frame: 0 }, incomplete: null, ...c });
+const NONE = { shadow: 0, shape: 0, frame: 0, blank: 0 };
+const content = (c: Partial<PageContent>): PageContent => ({ scrolls: [], cut: [], whole: [], unsure: [], missing: [], unjudged: NONE, incomplete: null, ...c });
 const item = (name: string, more: Partial<ContentItem> = {}): ContentItem => ({ id: '', kind: 'p', name, place: `${name}#0`, key: more.place ?? `${name}#0`, ...more });
 const cut = (name: string, element: string, by: number, more: Partial<CutItem> = {}): CutItem => ({ ...item(name, more), element, by, gone: false, ...more });
 const missing = (key: string, how: MissingItem['how'], element = '') => ({ key, how, element });
@@ -52,7 +53,7 @@ describe('textSpacingNote', () => {
   it('says what was not looked at with the spacing, and counts the elements that are there only with it', () => {
     expect(textSpacingNote(content({}), content({}))).toBeNull();
     const after = content({
-      unjudged: { shadow: 1, shape: 0, frame: 2 },
+      unjudged: { ...NONE, shadow: 1, frame: 2 },
       cut: [cut('a', 'x', 5, { place: 'p#0' }), cut('b', 'x', 5, { place: 'p#2' }), cut('c', 'x', 5, { place: 'q#0' }), cut('was', 'x', 5)],
     });
     expect(textSpacingNote(content({ whole: [item('was')] }), after)).toBe(
@@ -61,7 +62,7 @@ describe('textSpacingNote', () => {
   });
 
   it('says what was not looked at in one of the two measurements only', () => {
-    const [with1, with3] = [1, 3].map((shape) => content({ unjudged: { shadow: 0, shape, frame: 0 } }));
+    const [with1, with3] = [1, 3].map((shape) => content({ unjudged: { ...NONE, shape } }));
     for (const [a, b] of [[with1, with3], [with3, with1]] as const) expect(textSpacingNote(a!, b!)).toBe('not judged for being cut off by text spacing: content under a clip-path or a mask (3 on this page)');
   });
 

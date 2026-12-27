@@ -66,6 +66,14 @@ beforeAll(async () => {
   const fitted = (less: number) => `<script>document.fonts.ready.then(() => { if (innerWidth > 640) return; const t = document.querySelector('.title'); t.style.cssText = 'font-size: 8px; letter-spacing: 4px; white-space: nowrap; overflow: hidden; inline-size: max-content'; t.style.inlineSize = t.getBoundingClientRect().width - ${less} + 'px'; });</script></body>`;
   variant('Card', 'default', 'last-letter', '</body>', fitted(4));
   variant('Card', 'default', 'last-letter-cut', '</body>', fitted(5));
+  // the same title mirrored, or with its lines running down: too small by the blank alone or by more, at 320 px; and by more
+  // at 320 px, by the blank at 1280 px
+  const turned = (css: string, size: 'width' | 'height', less: string) => `<script>document.fonts.ready.then(() => { const less = ${less}; if (less === null) return; const t = document.querySelector('.title'); t.style.cssText = 'font-size: 8px; letter-spacing: 4px; white-space: nowrap; overflow: hidden; inline-size: max-content; ${css}'; t.style.inlineSize = t.getBoundingClientRect().${size} - less + 'px'; });</script></body>`;
+  for (const [name, css, size] of [['mirrored', 'transform: scaleX(-1)', 'width'], ['vertical', 'writing-mode: vertical-rl', 'height']] as const) {
+    variant('Card', 'default', `${name}-last-letter`, '</body>', turned(css, size, 'innerWidth > 640 ? null : 4'));
+    variant('Card', 'default', `${name}-cut`, '</body>', turned(css, size, 'innerWidth > 640 ? null : 6'));
+    variant('Card', 'default', `${name}-doubtful`, '</body>', turned(css, size, 'innerWidth > 640 ? 4 : 6'));
+  }
   // a page that embeds another one
   variant('Card', 'default', 'framed', '</article>', '</article><iframe src="../default/" title="Test input" style="inline-size:100%"></iframe>');
   // a page that changes what the measurement uses, and one too large to measure
@@ -99,6 +107,7 @@ async function pastIn(component: string, state: string, ...measured: [what: stri
     await page.close();
   }
 }
+const NONE = { shadow: 0, shape: 0, frame: 0, blank: 0 };
 const HEADER = 'body > div:nth-of-type(1) > header:nth-of-type(1)';
 const CARD = 'body > div:nth-of-type(1) > article:nth-of-type(1)';
 
@@ -203,6 +212,15 @@ describe.concurrent('a page the reflow check cannot judge is an error, never a p
 });
 
 describe.concurrent('what the reflow check does not judge', () => {
+  it.each(['mirrored', 'vertical'])('is a loss that can be the letter spacing after the last letter alone, where its place is not known; a larger one fails: %s', async (name) => {
+    const all = await Promise.all(['last-letter', 'cut', 'doubtful'].map((state) => reflowAt('Card', `${name}-${state}`)));
+    expect(all.map((o) => [o.error, o.reflow, o.reflowNotes])).toEqual([
+      [undefined, [], ['not judged for being cut off at 320 px: text in a mirrored, turned or vertical box, cut off by no more than its letter spacing (1 on this page)']],
+      [undefined, [{ element: `${CARD} > h2:nth-of-type(1)`, by: 6, why: 'cut', text: 'Corporate AI Training' }], undefined],
+      [undefined, [], ["not judged for being cut off at 320 px: 1 element is cut off there and can't be judged at 1280 px"]],
+    ]);
+  });
+
   it('is said in a note when the page has it, and changes no outcome', async () => {
     const shape = await reflowAt('Card', 'clip-path');
     expect([shape.error, shape.reflow, shape.reflowNotes]).toEqual([undefined, [], ['not judged for being cut off at 320 px: content under a clip-path or a mask (1 on this page)']]);
@@ -349,6 +367,43 @@ describe.concurrent('contentAt', () => {
       expect([await half(4), await half(5)]).toEqual([[1, []], [0, [2]]]);
     });
 
+    // 'Test' in a box as wide as its text less n px, in a box with `around`; the text's length is set along its lines
+    const turned = (around: string, n: number, inline = '') => on(`<div style="display:inline-block;margin:60px"><div id="box" style="overflow:hidden;white-space:nowrap;letter-spacing:4px"><b style="${inline}">Test</b></div></div>`, async (page) => {
+      await page.evaluate(([around, n]) => {
+        const box = document.getElementById('box')!;
+        box.style.inlineSize = `${document.querySelector('b')!.getBoundingClientRect().width - Number(n)}px`;
+        (box.parentElement as HTMLElement).style.cssText += `;${around}`;
+      }, [around, n] as const);
+      const c = await page.evaluate(contentAt, {});
+      expect(c.unjudged).toEqual({ ...NONE, blank: c.unsure.length });
+      return [...c.whole.map(() => 'whole'), ...c.unsure.map((i) => i.why), ...c.cut.map((i) => i.by)];
+    });
+
+    it.each([
+      ['transform:translate(9px,9px)', 4, 'whole'], ['transform:translate3d(9px,0,0)', 4, 'whole'], ['translate:9px 9px', 4, 'whole'], ['scale:2', 4, 'whole'], ['scale:2', 5, 2],
+      ['transform:scaleX(-1)', 4, 'blank'], ['transform:scaleX(-1)', 4.3, 'blank'], ['transform:scaleX(-1)', 6, 6], ['scale:-1 1', 4, 'blank'], ['scale:-1 1', 6, 6], ['transform:scaleY(-1)', 4, 'blank'],
+      ['transform:scale(-2,1)', 4, 'blank'], ['transform:scale(-2,1)', 5, 10], ['transform:rotate(180deg)', 4, 'blank'], ['transform:rotate(180deg)', 6, 6],
+      ['rotate:180deg', 4, 'blank'], ['rotate:180deg', 6, 6], ['transform:rotate(90deg)', 4, 'blank'], ['transform:rotate(90deg)', 6, 6], ['transform:skewX(10deg)', 4, 'blank'],
+      ['offset-path:path("M60 60H90")', 4, 'blank'], ['writing-mode:vertical-rl', 4, 'blank'], ['writing-mode:vertical-rl', 6, 6],
+      ['transform:rotateY(180deg)', 6, 'blank'], ['rotate:y 180deg', 6, 'blank'], ['transform:scaleX(-1)', -1, 'whole'],
+    ])('only where its place is known, and does not judge a loss no larger elsewhere: %s, %d px less', async (around, n, says) => {
+      expect(await turned(around, n)).toEqual([says]);
+    });
+
+    it('where a transform does nothing, on a text\'s own element without a box', async () => {
+      expect([await turned('', 4, 'transform:scaleX(-1)'), await turned('', 5, 'transform:scaleX(-1)')]).toEqual([['whole'], [1]]);
+    });
+
+    it('and judges the box of a region that scrolls, which has no blank, on each axis', async () => {
+      const region = (outer: string) => at(`<div style="transform:skewX(.1deg);width:60px"><div style="${outer};overflow:hidden"><div style="width:60px;height:30px;overflow:auto;font-size:8px;letter-spacing:4px;white-space:nowrap">Test input that scrolls</div></div></div>`);
+      expect((await Promise.all([region('width:57px'), region('height:27px')])).map((c) => [c.unsure.length, c.cut.map((i) => i.by)])).toEqual([[0, [3]], [0, [3]]]);
+    });
+
+    it('and tells a loss that is larger at a farther box, whatever the first one takes', async () => {
+      const c = await at('<div style="width:50px;overflow:hidden"><div style="transform:scaleX(-1)"><div style="margin-left:-3px;overflow:hidden;white-space:nowrap;letter-spacing:4px;width:40px"><b>Test input text</b></div></div></div>');
+      expect([c.unsure, c.cut]).toEqual([[], [expect.objectContaining({ name: 'Test input text' })]]);
+    });
+
     it('by its share of the font size, where the spacing is a percentage', async () => {
       const share = (n: number) => less(box(n, 'Test', 'font-size:20px;letter-spacing:20%'));
       expect([await share(4), await share(5)]).toEqual([['whole'], [1]]);
@@ -487,9 +542,9 @@ describe.concurrent('contentAt', () => {
   it('counts what holds content it does not judge', async () => {
     const shadow = `<x-test><template shadowrootmode="open">${CUT}</template></x-test>`;
     expect((await at(shadow)).cut).toEqual([]);
-    expect((await at(shadow)).unjudged).toEqual({ shadow: 1, shape: 0, frame: 0 });
+    expect((await at(shadow)).unjudged).toEqual({ ...NONE, shadow: 1 });
     const shape = (style: string, inner = 'Test input') => `<div style="${style}">${inner}</div>`;
-    expect((await at(shape('clip-path:inset(1px)', '<p>Test</p><p>input</p>') + shape('mask-image:linear-gradient(#000,#000)'))).unjudged).toEqual({ shadow: 0, shape: 2, frame: 0 });
+    expect((await at(shape('clip-path:inset(1px)', '<p>Test</p><p>input</p>') + shape('mask-image:linear-gradient(#000,#000)'))).unjudged).toEqual({ ...NONE, shape: 2 });
     // neither cut nor whole, also when the element isn't among the boxes that clip the content; one inside another counts once
     const icon = '<button aria-label="Test input" style="position:absolute;left:300px;width:60px;height:9px"></button>';
     const under = await at(`<style>body{overflow-x:hidden}</style>${shape('clip-path:inset(1px)', `${icon}${CUT}${shape('mask-image:linear-gradient(#000,#000)', 'Test input')}`)}`);
@@ -499,8 +554,8 @@ describe.concurrent('contentAt', () => {
     expect((await at(`<style>body{overflow-x:hidden}</style>${button}`)).cut.map((c) => [c.kind, c.name])).toEqual([['button', 'Menu']]);
     // a frame, an embedded page; not one that shows nothing (a tracker's), nor one taken out of the page
     const frame = (attributes: string) => `<iframe srcdoc="Test input" ${attributes}></iframe>`;
-    expect((await at(frame('') + frame('width="1" height="1" style="border:0"') + frame('style="visibility:hidden"') + frame('inert'))).unjudged).toEqual({ shadow: 0, shape: 0, frame: 1 });
+    expect((await at(frame('') + frame('width="1" height="1" style="border:0"') + frame('style="visibility:hidden"') + frame('inert'))).unjudged).toEqual({ ...NONE, frame: 1 });
     // nothing to judge in them: a decoration, a visually hidden label
-    expect((await at(shape('clip-path:inset(1px);height:9px', '') + shape('clip-path:inset(50%);width:1px;height:1px;overflow:hidden'))).unjudged).toEqual({ shadow: 0, shape: 0, frame: 0 });
+    expect((await at(shape('clip-path:inset(1px);height:9px', '') + shape('clip-path:inset(50%);width:1px;height:1px;overflow:hidden'))).unjudged).toEqual(NONE);
   });
 });
