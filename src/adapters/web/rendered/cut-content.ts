@@ -10,28 +10,28 @@ export interface ContentItem {
   kind: string; // a text's element; a control's role, or its element and input type
   name: string; // the text, or the control's accessible name ('' when it has none); its first 200 characters
   place: string; // its path in the page
-  key: string; // its element's number in `Known`, and for a text `#` and which of the element's texts it is
+  key: string; // its element's number in `Known`, and for a text `#` and a number of its own
 }
 /** A text or control that is there but not judged, and why. */
 export interface UnsureItem extends ContentItem {
   why: keyof Unjudged;
 }
 /**
- * An item an earlier measurement of the same page met (Known) that this one doesn't have, by its key. `lost`: its element is
+ * An item an earlier measurement of the same page met (Known) that this one doesn't have, by its key. `lost`: it is
  * still in the page and it has no box, or sits in one that shows nothing; `hidden`: it has a box and is hidden another way
- * (visibility, opacity, aria-hidden); `removed`: its element isn't in the page; `texts`: its element has another number of
- * texts, so which is which can't be told.
+ * (visibility, opacity, aria-hidden); `removed`: it isn't in the page, or is a text that was emptied.
  */
 export interface MissingItem {
   key: string;
   element: string; // with `lost`, the outermost element that has no box, or the box that shows nothing; '' with `removed`
-  how: 'lost' | 'hidden' | 'removed' | 'texts';
+  how: 'lost' | 'hidden' | 'removed';
 }
 /**
- * The elements whose texts and controls were met, for a second measurement of the same page: the page may order them anew.
+ * The controls and the texts that were met, each by its own node, and the elements of those texts, for a second measurement
+ * of the same page: the page may order them anew. `item`: it was judged, so the second one accounts for it.
  * It lives in the page and only the kit holds it (a JSHandle), so no style sheet or script of the page can see it.
  */
-export type Known = Map<Element, { n: number; texts: number; items: Set<string> }>;
+export type Known = Map<Node, { key: string; item: boolean }>;
 /** One text or control that is cut off, and the element to name for it. */
 export interface CutItem extends ContentItem {
   element: string; // the outermost element that runs past the edge which cuts it (a tag + :nth-of-type path)
@@ -76,7 +76,7 @@ const CONTENT = z.strictObject({
   cut: z.array(z.strictObject({ ...ITEM, element: text(10_000), by: px, gone: z.boolean() })).max(MOST),
   whole: z.array(z.strictObject(ITEM)).max(MOST),
   unsure: z.array(z.strictObject({ ...ITEM, why: z.enum(WHY) })).max(2 * MOST), // texts and controls
-  missing: z.array(z.strictObject({ key: ITEM.key, element: text(10_000), how: z.enum(['lost', 'hidden', 'removed', 'texts']) })).max(2 * MOST),
+  missing: z.array(z.strictObject({ key: ITEM.key, element: text(10_000), how: z.enum(['lost', 'hidden', 'removed']) })).max(2 * MOST),
   unjudged: z.strictObject({ shadow: count, shape: count, frame: count, blank: count, margin: count, spacing: count }),
   rtl: z.boolean(),
   incomplete: z.strictObject({ what: z.enum(BUDGETS), most: px }).nullable(),
@@ -396,34 +396,28 @@ export function contentAt({ chrome = null, known = new Map() }: { chrome?: strin
   const cutsShape = (style: CSSStyleDeclaration) => style.clipPath !== 'none' || style.maskImage !== 'none';
   const shaped = new Set<Element>(); // with a clip-path or a mask, around content that is therefore not judged
   const met = new Map<string, Element | null>(); // the keys of this measurement's items; with the box that shows nothing of one
-  // the texts of an element, blank ones left out; their order tells them apart in a later measurement. Read once for each
-  // element, which may have thousands
-  const texts = new Map<Element, Node[]>();
-  const textsOf = (el: Element): Node[] => {
-    if (!texts.has(el)) texts.set(el, Array.from(el.childNodes).filter((n) => n.nodeType === Node.TEXT_NODE && clean(n.textContent) !== ''));
-    return texts.get(el)!;
-  };
   const first = known.size === 0;
   const before = first ? 0 : known.size;
   const fresh: Known = first ? known : new Map(); // what an earlier measurement didn't meet gets a number after the last
-  const knownAs = (el: Element) => {
-    const had = known.get(el) ?? fresh.get(el);
+  // `node`: the element, for a control, or a text of it
+  const knownAs = (node: Node, el: Element): { key: string; item: boolean } => {
+    const had = known.get(node) ?? fresh.get(node);
     if (had !== undefined) return had;
-    const as = { n: before + fresh.size, texts: textsOf(el).length, items: new Set<string>() };
-    fresh.set(el, as);
+    const of = node === el ? '' : `${knownAs(el, el).key}#`;
+    const as = { key: `${of}${before + fresh.size}`, item: false };
+    fresh.set(node, as);
     return as;
   };
-  // `shape`: the outermost such element the item is in; `nth`: which text of the element it is, null for a control. False
+  // `shape`: the outermost such element the item is in; `node`: the element, for a control, or a text of it. False
   // when the item is hidden on purpose, or not judged for its shape
-  const add = (el: Element, shape: Element | null, box: Box, slack: Slack, nth: number | null, what: Omit<ContentItem, 'id' | 'key'>, whole = false, may: Doubt | null = null): boolean => {
-    const as = knownAs(el);
-    if (nth !== null && as.texts !== textsOf(el).length) return true; // which of its texts it was can't be told (`texts`)
+  const add = (el: Element, shape: Element | null, box: Box, slack: Slack, node: Node, what: Omit<ContentItem, 'id' | 'key'>, whole = false, may: Doubt | null = null): boolean => {
+    const as = knownAs(node, el);
     const v = judge(el, box, slack, whole, may);
-    const key = nth === null ? `${as.n}` : `${as.n}#${nth}`;
+    const { key } = as;
     const hidden = typeof v === 'object' && 'hidden' in v;
     met.set(key, hidden ? v.hidden : null);
     if (hidden) return false;
-    if (first) as.items.add(key);
+    if (first) as.item = true;
     const item = { ...what, key, id: idOf(el).slice(0, 200), kind: what.kind.slice(0, 200), name: what.name.slice(0, 200) };
     if (shape !== null) {
       shaped.add(shape);
@@ -454,22 +448,20 @@ export function contentAt({ chrome = null, known = new Map() }: { chrome?: strin
     }
     const shape = around ?? (cutsShape(style) ? el : null);
     let drawsText = false;
-    let nth = -1;
     Array.from(el.childNodes).forEach((child, i) => {
       if (child.nodeType === Node.ELEMENT_NODE) drawsText = visit(child as Element, shape) || drawsText;
       else if (child.nodeType === Node.TEXT_NODE && clean(child.textContent) !== '') {
-        nth += 1;
         const letters = visible ? lettersBox(child, el, style) : null;
         const quarter = parseFloat(style.fontSize) / 4;
         const slack = style.writingMode === 'horizontal-tb' ? { x: SLACK, y: quarter } : { x: quarter, y: SLACK };
-        if (letters !== null) drawsText = add(el, shape, letters.box, slack, nth, { kind: el.localName, name: clean(child.textContent), place: `${pathOf(el)}#${i}` }, false, letters.doubt) || drawsText;
+        if (letters !== null) drawsText = add(el, shape, letters.box, slack, child, { kind: el.localName, name: clean(child.textContent), place: `${pathOf(el)}#${i}` }, false, letters.doubt) || drawsText;
       }
     });
     // a control whose label is drawn is judged by that label; an icon's title or a visually hidden label is none
     if (visible && (el.matches(FIELD) || (el.matches(CONTROL) && !drawsText))) {
       const b = el.getBoundingClientRect();
-      if (b.width > 0 && b.height > 0) add(el, shape, b, { x: SLACK, y: SLACK }, null, { kind: kindOf(el), name: nameOf(el), place: pathOf(el) }, true);
-    } else if (visible && known.has(el)) met.set(String(known.get(el)!.n), null); // a control that is judged by its label now
+      if (b.width > 0 && b.height > 0) add(el, shape, b, { x: SLACK, y: SLACK }, el, { kind: kindOf(el), name: nameOf(el), place: pathOf(el) }, true);
+    } else if (visible && known.has(el)) met.set(known.get(el)!.key, null); // a control that is judged by its label now
     return drawsText;
   };
   // the outermost element around `el`, itself included, that has no box
@@ -481,22 +473,19 @@ export function contentAt({ chrome = null, known = new Map() }: { chrome?: strin
     return top;
   };
   // what became of an item of an earlier measurement that this one has no verdict on
-  const fate = (el: Element, key: string, had: number): Omit<MissingItem, 'key'> => {
-    if (!el.isConnected) return { element: '', how: 'removed' };
+  const fate = (node: Node, key: string): Omit<MissingItem, 'key'> => {
+    const el = node.nodeType === Node.ELEMENT_NODE ? (node as Element) : node.parentElement;
+    if (!node.isConnected || el === null || (node !== el && clean(node.textContent) === '')) return { element: '', how: 'removed' };
     const box = met.get(key) ?? null; // it was met, and nothing of it shows there
     if (box !== null) return { element: pathOf(box), how: 'lost' };
-    const nth = key.split('#')[1];
-    if (nth !== undefined && textsOf(el).length !== had) return { element: pathOf(el), how: 'texts' };
-    const b = nth === undefined ? el.getBoundingClientRect() : drawnBox(textsOf(el)[Number(nth)]!);
+    const b = node === el ? el.getBoundingClientRect() : drawnBox(node);
     return b === null || b.right === b.left || b.bottom === b.top ? { element: pathOf(boxless(el)), how: 'lost' } : { element: pathOf(el), how: 'hidden' };
   };
   try {
     spend('elements', document.body.getElementsByTagName('*').length);
     visit(document.body, cutsShape(htmlStyle) ? html : null);
     out.unjudged.shape = shaped.size;
-    for (const [el, as] of known) {
-      for (const key of as.items) if (met.get(key) !== null) out.missing.push({ key, ...fate(el, key, as.texts) });
-    }
+    for (const [node, { key, item }] of known) if (item && met.get(key) !== null) out.missing.push({ key, ...fate(node, key) });
 
     const by = html.scrollWidth - page.width;
     if (by > SLACK && !hides(pageStyle.overflowX)) {

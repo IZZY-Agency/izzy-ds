@@ -68,18 +68,19 @@ export function addTextSpacing(least: typeof TEXT_SPACING): void {
  * `kept`, less, since the page's own won; `unread`, no one length, so it can't be told.
  */
 export interface HeldSpacing {
-  key: string; // the element's number in Known
+  key: string; // the text's, in Known
   property: (typeof PROPERTIES)[number];
   how: 'kept' | 'unread';
 }
 
-/** Reads the spacing back, for each element with a text that was met. Runs in the page, as addTextSpacing. */
+/** Reads the spacing back, for each text that was met. Runs in the page, as addTextSpacing. */
 export function heldSpacing({ least, known }: { least: typeof TEXT_SPACING; known: Known }): HeldSpacing[] {
   const ROUNDING = 0.02; // px: the browser keeps lengths in 64ths
   const held: HeldSpacing[] = [];
-  for (const [el, { n, items }] of known) {
-    // a control is judged by its box, and an element the page removed is counted as such
-    if (!el.isConnected || ![...items].some((key) => key.includes('#'))) continue;
+  for (const [node, { key, item }] of known) {
+    const el = node.parentElement;
+    // a control is judged by its box, and a text the page removed is counted as such
+    if (!item || el === null || node.nodeType !== Node.TEXT_NODE || !node.isConnected) continue;
     const style = getComputedStyle(el);
     const paragraph = el.closest('p');
     const after = paragraph === null ? null : getComputedStyle(paragraph);
@@ -89,14 +90,14 @@ export function heldSpacing({ least, known }: { least: typeof TEXT_SPACING; know
     ] as const) {
       const size = parseFloat(of.fontSize);
       const is = value === 'normal' ? 0 : value.endsWith('%') ? (parseFloat(value) / 100) * size : parseFloat(value);
-      if (!(is >= min * size - ROUNDING)) held.push({ key: String(n), property, how: Number.isNaN(is) ? 'unread' : 'kept' });
+      if (!(is >= min * size - ROUNDING)) held.push({ key, property, how: Number.isNaN(is) ? 'unread' : 'kept' });
     }
   }
   return held;
 }
 
 const HELD = z.array(z.strictObject({
-  key: z.string().regex(/^\d{1,6}$/), property: z.enum(PROPERTIES), how: z.enum(['kept', 'unread']),
+  key: z.string().regex(/^\d{1,6}#\d{1,6}$/), property: z.enum(PROPERTIES), how: z.enum(['kept', 'unread']),
 })).max(80_000) satisfies z.ZodType<HeldSpacing[]>;
 
 /** What `heldSpacing` answered, checked before it is believed. */
@@ -108,14 +109,14 @@ export function readHeld(answer: unknown): HeldSpacing[] {
 
 /**
  * What the added spacing cuts off: each element whose text or control is whole before and loses something after, or is
- * still in the page and shows nothing. Both are one visit of one page, so an item is told by its element and which of its
- * texts it is, wherever the page puts it by then. What is cut off without the spacing too is taken as meant (an ellipsis,
+ * still in the page and shows nothing. Both are one visit of one page, so an item is told by its own node, a text's or
+ * a control's, wherever the page puts it by then. What is cut off without the spacing too is taken as meant (an ellipsis,
  * a clamped text, a closed drawer). What can't be compared, and what didn't get the spacing (`held`), is counted in the note
  * (textSpacingNote).
  */
 export function textSpacingFaults(before: PageContent, after: PageContent, held: readonly HeldSpacing[] = []): TextSpacingFault[] {
   const not = new Set(held.map((h) => h.key));
-  const whole = new Map(before.whole.filter((i) => !not.has(numberOf(i))).map((i) => [i.key, i.name]));
+  const whole = new Map(before.whole.filter((i) => !not.has(i.key)).map((i) => [i.key, i.name]));
   const faults = new Map<string, TextSpacingFault>();
   const fault = (element: string, by: number | null, name: string) => faults.set(element, { element, by, ...(name === '' ? {} : { text: name.slice(0, 80) }) });
   for (const c of after.cut) if (whole.has(c.key) && (faults.get(c.element)?.by ?? 0) < c.by) fault(c.element, c.by, c.name);
@@ -128,22 +129,21 @@ export function textSpacingNote(before: PageContent, after: PageContent, held: r
   // the letter spacing that can't be told is counted below, for each text that has it
   const kinds = (Object.keys(after.unjudged) as (keyof Unjudged)[]).filter((k) => k !== 'spacing');
   const has = lookedPast(Object.fromEntries(kinds.map((k) => [k, Math.max(before.unjudged[k], after.unjudged[k])])) as unknown as Unjudged);
-  const say = (items: { key: string }[], one: string, more: string) => {
+  const say = (items: { key: string }[], what: string) => {
     const n = new Set(items.map(numberOf)).size;
-    if (n > 0) has.push(n === 1 ? `1 element ${one}` : `${n} elements ${more}`);
+    if (n > 0) has.push(`${n} element${n === 1 ? '' : 's'} ${what}`);
   };
-  const there = new Set([...before.whole, ...before.cut, ...before.unsure].map(numberOf));
-  say(after.cut.filter((c) => !there.has(numberOf(c))), 'that is there only with the spacing, and cut off', 'that are there only with the spacing, and cut off');
-  const asked = new Set([...before.whole, ...before.unsure].map(numberOf));
+  const there = new Set([...before.whole, ...before.cut, ...before.unsure].map((i) => i.key));
+  say(after.cut.filter((c) => !there.has(c.key)), 'with content that is there only with the spacing, and cut off');
+  const asked = new Set([...before.whole, ...before.unsure].map((i) => i.key));
   for (const property of PROPERTIES) {
     const of = (how: string) => held.filter((h) => h.property === property && h.how === how && asked.has(h.key));
-    say(of('kept'), `whose own ${property} kept the spacing out`, `whose own ${property} kept the spacing out`);
-    say(of('unread'), `whose ${property} can't be told`, `whose ${property} can't be told`);
+    say(of('kept'), `whose own ${property} kept the spacing out`);
+    say(of('unread'), `whose ${property} can't be told`);
   }
   const whole = new Set(before.whole.map((i) => i.key));
   const missing = (how: string) => after.missing.filter((m) => m.how === how && whole.has(m.key));
-  say(missing('removed'), 'that is not in the page any more with the spacing', 'that are not in the page any more with the spacing');
-  say(missing('hidden'), 'that the page hides with the spacing', 'that the page hides with the spacing');
-  say(missing('texts'), 'that has more or fewer texts with the spacing', 'that have more or fewer texts with the spacing');
+  say(missing('removed'), 'whose content is not in the page any more with the spacing');
+  say(missing('hidden'), 'that the page hides with the spacing');
   return has.length === 0 ? null : `not judged for being cut off by text spacing: ${has.join(', ')}`;
 }

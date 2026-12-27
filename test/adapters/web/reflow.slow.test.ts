@@ -551,7 +551,7 @@ describe.concurrent('contentAt', () => {
 
   it("does not take a line's box for its letters: a tight line in a box that hides its overflow is whole", async () => {
     const c = await at('<p style="margin:0;font-size:40px;line-height:1;height:1em;overflow:hidden">Test input</p>');
-    expect([c.cut, c.whole]).toEqual([[], [{ id: '', key: '0#0', kind: 'p', name: 'Test input', place: 'body > p:nth-of-type(1)#0' }]]);
+    expect([c.cut, c.whole]).toEqual([[], [{ id: '', key: '0#1', kind: 'p', name: 'Test input', place: 'body > p:nth-of-type(1)#0' }]]);
   });
 
   it('measures the lines of a text that runs down along them: from half a pixel on up and down, a line\'s own box to the sides', async () => {

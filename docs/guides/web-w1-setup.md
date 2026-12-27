@@ -997,7 +997,7 @@ A text is judged by its letters, in both rules. The letter spacing after a line'
 
 #### Text spacing
 
-`web/text-spacing` (WCAG 1.4.12) opens each state and route once more, in the default look at 1280 px, measures it, adds the spacing a reader may set, and measures again. The spacing is WCAG's: line height 1.5, letter spacing 0.12em, word spacing 0.16em, and 2em after a paragraph (`<p>`), each by the text's own font size. A value your page sets higher is kept. The check fails for **a text or a control that is whole without the spacing and cut off with it**, because a box or the page hides its overflow. It also fails when nothing of it is left in view: its box has shrunk to nothing, or the page takes it away (`display: none`). A text is followed by its element, so a page may put it elsewhere. Let the box grow with its text: `min-height` in place of a set height, and no set width.
+`web/text-spacing` (WCAG 1.4.12) opens each state and route once more, in the default look at 1280 px, measures it, adds the spacing a reader may set, and measures again. The spacing is WCAG's: line height 1.5, letter spacing 0.12em, word spacing 0.16em, and 2em after a paragraph (`<p>`), each by the text's own font size. A value your page sets higher is kept. The check fails for **a text or a control that is whole without the spacing and cut off with it**, because a box or the page hides its overflow. It also fails when nothing of it is left in view: its box has shrunk to nothing, or the page takes it away (`display: none`). A text is followed by itself, so a page may put it elsewhere. Let the box grow with its text: `min-height` in place of a set height, and no set width.
 
 What is cut off without the spacing too (a title that already ends in an ellipsis, a closed drawer) is taken as meant, and so is what is hidden on purpose, as for `web/reflow`. A box that scrolls loses nothing. Both criteria are level AA, so both rules apply at either `a11yLevel`.
 
@@ -1009,8 +1009,8 @@ A person still looks at:
 
 - content in a frame, in an open shadow root, or under a `clip-path` or a mask. When the page has any, the unit's detail says so;
 - content in a closed shadow root. The check can't see that there is one, so the unit's detail says nothing;
-- content that is there only once the spacing is added, and cut off. The unit's detail says how many elements;
-- a text or control that was whole and that the page then removes from the document, or hides by `visibility`, `opacity`, `inert` or `aria-hidden`; and an element that has more or fewer texts by then, since which is which can't be told. The unit's detail says how many elements;
+- content that is there only once the spacing is added, and cut off, also a text in an element that was there, or the label of a button that showed none. The unit's detail says how many elements;
+- a text or control that was whole and that the page then removes from the document, hides by `visibility`, `opacity`, `inert` or `aria-hidden`, or writes anew. The unit's detail says how many elements;
 - a text that keeps a spacing of its own below the one added, as one in a `style` attribute with `!important` does. The unit's detail names the property and says how many elements. Where axe runs too (gallery states, not routes), its `avoid-inline-spacing` reports the attribute;
 - a text whose letter or word spacing adds a length and a percentage (`calc(1px + 10%)`): how large it is can't be told, so it stays as it is. The unit's detail says how many elements;
 - a mirrored, turned or vertical text cut off by no more than its letter spacing, what goes past the edge of a box with an `overflow-clip-margin`, and a loss smaller than a quarter of the font size across the lines: as for `web/reflow`;

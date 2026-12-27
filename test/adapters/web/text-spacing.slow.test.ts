@@ -110,6 +110,14 @@ beforeAll(async () => {
   variant('default', 'late', '</body>', script(`for (let i = 1; i <= 10; i += 1) setTimeout(() => { $('.title').append(' Test'); }, 50 * i); setTimeout(() => { ${oneLine} }, 510);`));
   // a title of two lines, each a text of its own: the first is cut off as it is, the second just fits
   variant('default', 'two-texts', '</body>', script(`${oneLine} t.prepend('Test input that is longer than the box', document.createElement('br'));`));
+  // the same two texts, which trade their places with the spacing; and two in a box one line high, where the one in view does
+  const trade = "const [a, b] = [t.firstChild, t.lastChild]; t.prepend(b); t.append(a);";
+  variant('default', 'texts-trade', '</body>', script(`${oneLine} t.prepend('Test input that is longer than the box', document.createElement('br')); ${once(trade)}`));
+  variant('default', 'texts-trade-lines', '</body>', script(`const t = $('.title'); Object.assign(t.style, { whiteSpace: 'nowrap', overflow: 'hidden', lineHeight: '1.5', blockSize: '1.5em' }); t.append(document.createElement('br'), 'Test input'); ${once(trade)}`));
+  // a title with room to spare that gets a second text, too long for it; one whose text is written anew, or emptied
+  variant('default', 'text-added', '</body>', spaced("const t = $('.title'); t.style.cssText = 'white-space:nowrap;overflow:hidden;flex:none;inline-size:40em'; t.append(' Test input'.repeat(40));"));
+  variant('default', 'rewritten', '</body>', spaced("$('.title').innerHTML = 'Corporate AI Training';"));
+  variant('default', 'emptied', '</body>', spaced("$('.title').firstChild.data = '';"));
   // one more text without a box all the time, once the spacing is there
   variant('default', 'vanishes-on', '</body>', script(`for (let i = 0; i < 200; i += 1) $('.card').insertAdjacentHTML('beforeend', '<i>Test input</i>'); ${once("let n = 0; setInterval(() => { const i = document.querySelectorAll('i')[n]; n += 1; if (i) i.style.display = 'none'; }, 40);")}`));
   // an empty box that makes the page scroll farther without end: nothing is cut off by it
@@ -203,6 +211,13 @@ describe.concurrent('the text spacing check on the example', () => {
     expect((await spacingAt('Card', 'two-texts')).textSpacing).toEqual([{ element: `${CARD} > h2:nth-of-type(1)`, by: await cutBySpacing('one-line', '.title', 'right', '.title'), text: 'Corporate AI Training' }]);
   });
 
+  it('tells a text by itself, wherever its element puts it among its texts', async () => {
+    const title = `${CARD} > h2:nth-of-type(1)`;
+    expect((await spacingAt('Card', 'texts-trade')).textSpacing).toEqual([{ element: title, by: await cutBySpacing('one-line', '.title', 'right', '.title'), text: 'Corporate AI Training' }]);
+    const o = await spacingAt('Card', 'texts-trade-lines');
+    expect([o.textSpacing, o.textSpacingNotes]).toEqual([[{ element: title, by: await cutBySpacing('texts-trade-lines', '.title', 'bottom', '.title'), text: 'Corporate AI Training' }], undefined]);
+  });
+
   it.each([
     ['squeezed', `${CARD} > p:nth-of-type(1)`, SUBTITLE], ['vanishes', CARD, '001'], ['icon-vanishes', `${CARD} > button:nth-of-type(1)`, 'Test input'],
   ])('fails what is whole and has nothing in view once the spacing is there: %s', async (state, element, text) => {
@@ -261,17 +276,19 @@ describe.concurrent('a page the text spacing check cannot judge is an error, nev
 
 describe.concurrent('what the text spacing check does not judge', () => {
   it.each([
+    ['text-added', '1 element with content that is there only with the spacing, and cut off'],
+    ['rewritten', '1 element whose content is not in the page any more with the spacing'],
+    ['emptied', '1 element whose content is not in the page any more with the spacing'],
     ['shadow', 'content in a shadow root (1 on this page)'],
     ['framed', 'content in a frame (1 on this page)'],
-    ['comes-spaced', '1 element that is there only with the spacing, and cut off'],
+    ['comes-spaced', '1 element with content that is there only with the spacing, and cut off'],
     ['mirrored-last-letter', 'text in a mirrored, turned or vertical box, cut off by no more than its letter spacing (1 on this page)'],
     ['vertical-last-letter', 'text in a mirrored, turned or vertical box, cut off by no more than its letter spacing (1 on this page)'],
     ['insists', '1 element whose own line-height kept the spacing out, 1 element whose own letter-spacing kept the spacing out, 1 element whose own word-spacing kept the spacing out'],
     ['mixed-spacing', "1 element whose letter-spacing can't be told"],
     ['clip-margin', 'content past the edge of a box with an overflow-clip-margin (1 on this page)'],
-    ['removed', '1 element that is not in the page any more with the spacing'],
+    ['removed', '1 element whose content is not in the page any more with the spacing'],
     ['veiled', '2 elements that the page hides with the spacing'],
-    ['retexted', '1 element that has more or fewer texts with the spacing'],
   ])('is said in a note, and changes no outcome: %s', async (state, says) => {
     const o = await spacingAt('Card', state);
     expect([o.error, o.textSpacing, o.textSpacingNotes]).toEqual([undefined, [], [`not judged for being cut off by text spacing: ${says}`]]);
@@ -288,8 +305,8 @@ describe.concurrent('what the text spacing check does not judge', () => {
     expect([o.error, o.textSpacingNotes]).toEqual([undefined, ['not judged for being cut off by text spacing: 1 element whose own margin-block-end kept the spacing out']]);
   });
 
-  it('is nothing where a control gets a label with the spacing', async () => {
-    const o = await spacingAt('Card', 'icon-labelled');
+  it.each([['a control gets a label', 'icon-labelled'], ['an element gets one more text', 'retexted']])('is nothing where %s with the spacing', async (_what, state) => {
+    const o = await spacingAt('Card', state);
     expect([o.error, o.textSpacing, o.textSpacingNotes]).toEqual([undefined, [], undefined]);
   });
 });
@@ -362,17 +379,17 @@ describe.concurrent('addTextSpacing', () => {
       return page.evaluate(heldSpacing, { least: TEXT_SPACING, known });
     });
     expect(held.map((h) => [h.key, h.property, h.how])).toEqual([
-      ['1', 'margin-block-end', 'kept'], ['2', 'margin-block-end', 'kept'], ['3', 'line-height', 'kept'], ['3', 'letter-spacing', 'kept'], ['3', 'word-spacing', 'kept'],
+      ['2#3', 'margin-block-end', 'kept'], ['4#5', 'margin-block-end', 'kept'], ['6#7', 'line-height', 'kept'], ['6#7', 'letter-spacing', 'kept'], ['6#7', 'word-spacing', 'kept'],
     ]);
   });
 
   it('is read back for the texts that were met, in the page\'s own words where it is no one length', async () => {
-    const held = await on('<p id="a" style="letter-spacing:calc(9px + 10%);word-spacing:calc(9px + 10%)">Test</p><p>input</p><input style="letter-spacing:calc(9px + 10%)">', async (page) => {
+    const held = await on('<p id="a" style="letter-spacing:calc(9px + 10%);word-spacing:calc(9px + 10%)">Test<input></p><p>input</p><input style="letter-spacing:calc(9px + 10%)">', async (page) => {
       const known = await page.evaluateHandle((): Known => new Map());
       await page.evaluate(contentAt, { known });
       await page.evaluate(addTextSpacing, TEXT_SPACING);
       return page.evaluate(heldSpacing, { least: TEXT_SPACING, known });
     });
-    expect(held).toEqual([{ key: '0', property: 'letter-spacing', how: 'unread' }, { key: '0', property: 'word-spacing', how: 'unread' }]);
+    expect(held).toEqual([{ key: '0#1', property: 'letter-spacing', how: 'unread' }, { key: '0#1', property: 'word-spacing', how: 'unread' }]);
   });
 });

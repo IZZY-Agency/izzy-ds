@@ -26,7 +26,7 @@ describe('textSpacingFaults', () => {
     expect(textSpacingFaults(before, after)).toEqual([]);
   });
 
-  it('tells an item by its element and which text of it, wherever it is and whatever it says by then', () => {
+  it('tells an item by itself, wherever it is and whatever it says by then', () => {
     const [was, now] = [{ key: '7#0', place: 'p#0' }, { key: '7#0', place: 'elsewhere#0' }];
     expect(textSpacingFaults(content({ whole: [item('12:00', was), item('b')] }), content({ cut: [cut('12:01', 'x', 5, now)] }))).toEqual([{ element: 'x', by: 5, text: '12:01' }]);
     for (const other of ['8#0', '7#1', '7']) expect(textSpacingFaults(content({ whole: [item('same', was)] }), content({ cut: [cut('same', 'x', 5, { ...was, key: other })] }))).toEqual([]);
@@ -38,22 +38,28 @@ describe('textSpacingFaults', () => {
     expect(textSpacingFaults(before, after)).toEqual([{ element: 'x', by: null, text: 'a' }, { element: 'y', by: null }]);
   });
 
-  it('fails nothing of an element whose spacing is not the one asked for, and says which property that is, once for each', () => {
+  it('fails nothing of a text whose spacing is not the one asked for, and says which property that is, once for each', () => {
     const before = content({ whole: ['1#0', '1#1', '2#0', '3#0'].map((key) => item(key, { key })), unsure: [{ ...item('u', { key: '4#0' }), why: 'spacing' }], cut: [cut('c', 'x', 5, { key: '5#0' })], unjudged: { ...NONE, spacing: 1 } });
     const after = content({ cut: [cut('1', 'x', 5, { key: '1#1' }), cut('3', 'y', 5, { key: '3#0' })], missing: [missing('2#0', 'lost', 'z')], unjudged: { ...NONE, spacing: 3 } });
-    const held: HeldSpacing[] = ['1', '2', '4', '5', '9'].map((key) => ({ key, property: 'letter-spacing', how: 'unread' }));
-    held.push({ key: '1', property: 'word-spacing', how: 'unread' }, { key: '1', property: 'margin-block-end', how: 'kept' }, { key: '2', property: 'letter-spacing', how: 'kept' });
+    const held: HeldSpacing[] = ['1#0', '1#1', '2#0', '4#0', '5#0', '9#0'].map((key) => ({ key, property: 'letter-spacing', how: 'unread' }));
+    held.push({ key: '1#0', property: 'word-spacing', how: 'unread' }, { key: '1#0', property: 'margin-block-end', how: 'kept' }, { key: '2#0', property: 'letter-spacing', how: 'kept' });
     expect(textSpacingFaults(before, after, held)).toEqual([{ element: 'y', by: 5, text: '3' }]);
     expect(textSpacingNote(before, after, held)).toBe("not judged for being cut off by text spacing: 1 element whose own letter-spacing kept the spacing out, 3 elements whose letter-spacing can't be told, 1 element whose word-spacing can't be told, 1 element whose own margin-block-end kept the spacing out");
   });
 
-  it.each([['x'], [[{ key: '1', property: 'color', how: 'unread' }]], [[{ key: '1#0', property: 'letter-spacing', how: 'unread' }]], [[{ key: '1', property: 'letter-spacing', how: 'fine' }]]])('refuses an answer on the spacing that is none: %j', (answer) => {
+  it('judges the other texts of an element one of whose texts was put where the page keeps the spacing out', () => {
+    const before = content({ whole: ['1#2', '1#3'].map((key) => item(key, { key })) });
+    const after = content({ cut: [cut('1#2', 'x', 9, { key: '1#2' }), cut('1#3', 'y', 5, { key: '1#3' })] });
+    expect(textSpacingFaults(before, after, [{ key: '1#2', property: 'line-height', how: 'kept' }])).toEqual([{ element: 'y', by: 5, text: '1#3' }]);
+  });
+
+  it.each([['x'], [[{ key: '1#0', property: 'color', how: 'unread' }]], [[{ key: '1', property: 'letter-spacing', how: 'unread' }]], [[{ key: '1#0', property: 'letter-spacing', how: 'fine' }]]])('refuses an answer on the spacing that is none: %j', (answer) => {
     expect(() => readHeld(answer)).toThrow(/^the page's answer to the text spacing measurement can't be read, so nothing was checked: /);
   });
 
-  it('fails nothing that the page removed, hid, or gave other texts', () => {
-    const before = content({ whole: [item('a'), item('b'), item('c')] });
-    expect(textSpacingFaults(before, content({ missing: [missing('a#0', 'removed'), missing('b#0', 'hidden', 'x'), missing('c#0', 'texts', 'x')] }))).toEqual([]);
+  it('fails nothing that the page removed or hid', () => {
+    const before = content({ whole: [item('a'), item('b')] });
+    expect(textSpacingFaults(before, content({ missing: [missing('a#0', 'removed'), missing('b#0', 'hidden', 'x')] }))).toEqual([]);
   });
 
   it('gives a control without a name no text, and at most 80 characters of a long one', () => {
@@ -70,8 +76,8 @@ describe('textSpacingNote', () => {
       cut: [cut('a', 'x', 5, { place: 'p#0' }), cut('b', 'x', 5, { place: 'p#2' }), cut('c', 'x', 5, { place: 'q#0' }), cut('was', 'x', 5)],
     });
     expect(textSpacingNote(content({ whole: [item('was')] }), after)).toBe(
-      'not judged for being cut off by text spacing: content in a shadow root (1 on this page), content in a frame (2 on this page), 2 elements that are there only with the spacing, and cut off');
-    expect(textSpacingNote(content({ cut: [cut('was', 'x', 5)] }), content({ cut: [cut('was', 'x', 5), cut('c', 'x', 5)] }))).toBe('not judged for being cut off by text spacing: 1 element that is there only with the spacing, and cut off');
+      'not judged for being cut off by text spacing: content in a shadow root (1 on this page), content in a frame (2 on this page), 2 elements with content that is there only with the spacing, and cut off');
+    expect(textSpacingNote(content({ cut: [cut('was', 'x', 5)] }), content({ cut: [cut('was', 'x', 5), cut('c', 'x', 5)] }))).toBe('not judged for being cut off by text spacing: 1 element with content that is there only with the spacing, and cut off');
   });
 
   it('says what was not looked at in one of the two measurements only', () => {
@@ -79,14 +85,14 @@ describe('textSpacingNote', () => {
     for (const [a, b] of [[with1, with3], [with3, with1]] as const) expect(textSpacingNote(a!, b!)).toBe('not judged for being cut off by text spacing: content under a clip-path or a mask (3 on this page)');
   });
 
-  it('counts the elements that were whole and are removed, hidden or of other texts with the spacing, and no others', () => {
-    const before = content({ whole: ['1#0', '1#1', '2#0', '3#0', '4#0', '5#0'].map((key) => item(key, { key })), cut: [cut('x', 'x', 5, { key: '6#0' })], unsure: [{ ...item('y', { key: '7#0' }), why: 'shape' }] });
+  it('counts the elements that were whole and are removed or hidden with the spacing, and no others', () => {
+    const before = content({ whole: ['1#0', '1#1', '2#0', '3#0', '5#0'].map((key) => item(key, { key })), cut: [cut('x', 'x', 5, { key: '6#0' })], unsure: [{ ...item('y', { key: '7#0' }), why: 'shape' }] });
     const after = content({
       cut: [cut('y', 'y', 5, { key: '7#0' })],
-      missing: [missing('1#0', 'removed'), missing('1#1', 'removed'), missing('2#0', 'removed'), missing('3#0', 'hidden', 'x'), missing('4#0', 'texts', 'x'), missing('5#0', 'lost', 'x'), missing('6#0', 'removed'), missing('9#0', 'hidden')],
+      missing: [missing('1#0', 'removed'), missing('1#1', 'removed'), missing('2#0', 'removed'), missing('3#0', 'hidden', 'x'), missing('5#0', 'lost', 'x'), missing('6#0', 'removed'), missing('9#0', 'hidden')],
     });
     expect(textSpacingNote(before, after)).toBe(
-      'not judged for being cut off by text spacing: 2 elements that are not in the page any more with the spacing, 1 element that the page hides with the spacing, 1 element that has more or fewer texts with the spacing');
+      'not judged for being cut off by text spacing: 2 elements whose content is not in the page any more with the spacing, 1 element that the page hides with the spacing');
   });
 });
 
