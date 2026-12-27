@@ -18,7 +18,7 @@ import { decoratorRegistration } from '../storybook-registration.js';
 import type { RenderConfig } from '../../../core/types.js';
 import { collectTexts } from './collect-text.js';
 import { contentAt, readPageContent, type Known, type PageContent } from './cut-content.js';
-import { loopingAnimations, settle } from './looping-animations.js';
+import { endEntrances, loopingAnimations, settle } from './looping-animations.js';
 import { REFLOW_VIEWPORTS, viewportFor } from './matrix.js';
 import { PLAN_ENV, STORYBOOK_CHROME, resultFile, screenshotsComparable, UPDATE_ENV, type RenderPlan, type RenderUnit, type UnitOutcome } from './plan-file.js';
 import { firstMove, doubtfulCount, parkedCount, reflowFaults, unjudgedNote } from './reflow.js';
@@ -236,8 +236,14 @@ async function render(browser: Browser, unit: RenderUnit, plan: RenderPlan, test
   const comparable = screenshotsComparable(process.platform);
   const runs = unit.checks.filter((c) => c !== 'visual' || comparable);
   if (runs.length === 0) return outcome; // nothing to check here (a screenshot off linux, or impeccable's unit only)
-  return visit(browser, unit, viewportFor(unit.config), async (page) => {
-    if (runs.includes('axe')) outcome.axe = await axe(page, plan.a11yTags);
+  // axe at 320 px is the same visit in a narrow window: its result differs from the one at 1280 px by the width alone
+  const narrow = runs.includes('axe-320');
+  return visit(browser, unit, narrow ? REFLOW_VIEWPORTS.narrow : viewportFor(unit.config), async (page) => {
+    if (narrow || runs.includes('axe')) {
+      const unrest = await endEntrances(page);
+      if (unrest !== null) outcome.axeUnrest = unrest;
+      outcome.axe = await axe(page, plan.a11yTags);
+    }
     if (runs.includes('pseudo')) {
       const items = await page.evaluate(collectTexts, unit.gallery === 'storybook' ? STORYBOOK_CHROME : null);
       outcome.pseudo = { wired: pseudoPresent(items), hardCoded: hardCoded(items) };

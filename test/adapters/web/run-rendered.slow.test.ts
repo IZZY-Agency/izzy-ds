@@ -106,6 +106,14 @@ describe('runRendered on web-static (pr, scope.all)', () => {
     expect(own.filter((r) => r.outcome !== 'pass'), show(own)).toEqual([]);
   });
 
+  it('runs axe at 320 px on every state in the default look, and on no route (issue #270)', () => {
+    const own = pr.filter((r) => r.unit.endsWith('#axe-320'));
+    expect(own.map((r) => r.unit.replace('#axe-320', '')).sort()).toEqual(
+      pr.filter((r) => r.unit.endsWith('#reflow') && !r.unit.startsWith('web:rendered:route:')).map((r) => r.unit.replace('#reflow', '')).sort());
+    expect(own.length).toBeGreaterThan(0);
+    expect(own.filter((r) => r.outcome !== 'pass'), show(own)).toEqual([]);
+  });
+
   it("impeccable ran with Playwright's browser: its findings sit on the projection units", () => {
     expect(pr.some((r) => r.unit === 'web:rendered:impeccable'), show(pr)).toBe(false);
     const u = unitOf(pr, renderedUnitId('web', 'Button', 'disabled', cfg('light', 'ltr', 'en'))); // the projection, fx/light

@@ -115,6 +115,13 @@ describe.skipIf(!SLOW)('runRendered on web-react, a Storybook gallery (pr, scope
     expect(pr.flatMap((r) => r.findings).filter((f) => f.rule.startsWith('web/axe/'))).toEqual([]);
   });
 
+  it("each story's #reflow unit says that axe did not run at 320 px (issue #270)", () => {
+    const own = pr.filter((r) => r.unit.endsWith('#reflow'));
+    expect(own.length, show(pr)).toBe(3);
+    for (const u of own) expect(u, show([u])).toMatchObject({ outcome: 'pass', detail: expect.stringContaining('axe did not run at 320 CSS px wide') });
+    expect(pr.filter((r) => r.unit.endsWith('#axe-320'))).toEqual([]);
+  });
+
   it('the pseudo pass at (rtl, en-XA) finds no hard-coded string in Default; the FAKE DATA banner is translate="no"', () => {
     const u = unitOf(pr, renderedUnitId('web', 'Button', 'default', DARK_PSEUDO_RTL));
     const hard = u.findings.filter((f) => f.rule === 'web/hard-coded-string');
