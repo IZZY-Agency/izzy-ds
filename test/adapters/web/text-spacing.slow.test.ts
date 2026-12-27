@@ -64,6 +64,8 @@ beforeAll(async () => {
   const down = 'writing-mode:vertical-rl;font-size:40px;line-height:1';
   variant('default', 'vertical-end', '</body>', turned(down, 'height', true, 4));
   variant('default', 'vertical-tight', '</body>', turned(down, 'height', true, -6));
+  // the title's box shows 90 px more than it holds: the letters that no longer fit may be seen
+  variant('default', 'clip-margin', '</body>', script(`${oneLine} t.style.overflow = 'clip'; t.style.overflowClipMargin = '90px';`));
   // the page's own rule for the line height has an id and !important; a policy that lets no other style sheet in
   variant('important', 'important-id', 'class="card"', 'id="test-input" class="card"');
   variant('fixed-height', 'policy', '</head>', '<meta http-equiv="Content-Security-Policy" content="style-src \'none\'"></head>');
@@ -246,6 +248,7 @@ describe.concurrent('what the text spacing check does not judge', () => {
     ['comes-spaced', '1 element that is there only with the spacing, and cut off'],
     ['mirrored-last-letter', 'text in a mirrored, turned or vertical box, cut off by no more than its letter spacing (1 on this page)'],
     ['vertical-last-letter', 'text in a mirrored, turned or vertical box, cut off by no more than its letter spacing (1 on this page)'],
+    ['clip-margin', 'content past the edge of a box with an overflow-clip-margin (1 on this page)'],
     ['removed', '1 element that is not in the page any more with the spacing'],
     ['veiled', '2 elements that the page hides with the spacing'],
     ['retexted', '1 element that has more or fewer texts with the spacing'],

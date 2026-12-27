@@ -7,7 +7,7 @@ import type { RenderUnit, UnitOutcome } from '../../../src/adapters/web/rendered
 import { impeccableUnits, unitResults } from '../../../src/adapters/web/rendered/run-rendered.js';
 import { textSpacingFaults, textSpacingNote } from '../../../src/adapters/web/rendered/text-spacing.js';
 
-const NONE = { shadow: 0, shape: 0, frame: 0, blank: 0 };
+const NONE = { shadow: 0, shape: 0, frame: 0, blank: 0, margin: 0 };
 const content = (c: Partial<PageContent>): PageContent => ({ scrolls: [], cut: [], whole: [], unsure: [], missing: [], unjudged: NONE, incomplete: null, ...c });
 const item = (name: string, more: Partial<ContentItem> = {}): ContentItem => ({ id: '', kind: 'p', name, place: `${name}#0`, key: more.place ?? `${name}#0`, ...more });
 const cut = (name: string, element: string, by: number, more: Partial<CutItem> = {}): CutItem => ({ ...item(name, more), element, by, gone: false, ...more });

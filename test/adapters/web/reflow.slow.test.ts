@@ -81,6 +81,8 @@ beforeAll(async () => {
   variant('Card', 'default', 'vertical-tight', '</body>', turned(down, 'height', 'innerWidth > 640 ? null : 0'));
   // more words than the check measures lines, on far fewer lines: one text that keeps its line breaks and not its spaces
   variant('Card', 'default', 'many-words', '</body>', "<script>const p = document.querySelector('.subtitle'); p.style.whiteSpace = 'pre-line'; p.textContent = 'x '.repeat(50001);</script></body>");
+  // the same title, 20 px too wide for a box that shows 30 px more than it holds, at 320 px
+  variant('Card', 'default', 'clip-margin', '</body>', turned('letter-spacing: 0; overflow: clip; overflow-clip-margin: 30px', 'width', 'innerWidth > 640 ? null : 20'));
   // a page that embeds another one
   variant('Card', 'default', 'framed', '</article>', '</article><iframe src="../default/" title="Test input" style="inline-size:100%"></iframe>');
   // a page that changes what the measurement uses, and one too large to measure
@@ -114,7 +116,7 @@ async function pastIn(component: string, state: string, ...measured: [what: stri
     await page.close();
   }
 }
-const NONE = { shadow: 0, shape: 0, frame: 0, blank: 0 };
+const NONE = { shadow: 0, shape: 0, frame: 0, blank: 0, margin: 0 };
 const HEADER = 'body > div:nth-of-type(1) > header:nth-of-type(1)';
 const CARD = 'body > div:nth-of-type(1) > article:nth-of-type(1)';
 
@@ -233,6 +235,11 @@ describe.concurrent('what the reflow check does not judge', () => {
       [undefined, [{ element: `${CARD} > h2:nth-of-type(1)`, by: 6, why: 'cut', text: 'Corporate AI Training' }], undefined],
       [undefined, [], ["not judged for being cut off at 320 px: 1 element is cut off there and can't be judged at 1280 px"]],
     ]);
+  });
+
+  it('is what goes past the edge of a box with a clip margin, where the browser may show it', async () => {
+    const o = await reflowAt('Card', 'clip-margin');
+    expect([o.error, o.reflow, o.reflowNotes]).toEqual([undefined, [], ['not judged for being cut off at 320 px: content past the edge of a box with an overflow-clip-margin (1 on this page)']]);
   });
 
   it('is said in a note when the page has it, and changes no outcome', async () => {
@@ -549,6 +556,31 @@ describe.concurrent('contentAt', () => {
       return [c.whole.length, c.cut.map((i) => i.by), c.unsure];
     });
     expect(by).toEqual([1, [5], []]);
+  });
+
+  it('does not judge what goes past the edge of a box with a clip margin, whatever the margin is of', async () => {
+    const box = (style: string, width = 100) => `<div style="width:60px;height:20px;white-space:nowrap;${style}"><div style="width:${width}px;overflow:hidden">Test</div></div>`;
+    const said = async (body: string) => {
+      const c = await at(body);
+      expect(c.unjudged).toEqual({ ...NONE, margin: c.unsure.length });
+      return [...c.whole.map(() => 'whole'), ...c.unsure.map((i) => i.why), ...c.cut.map((i) => i.by)];
+    };
+    const input = (style: string, more = '') => `<div style="width:60px;height:20px;${style}">${more}<input style="width:100px;height:9px;box-sizing:border-box;margin:0;display:block"></div>`;
+    for (const style of ['overflow:clip', 'overflow-x:clip', 'contain:paint']) {
+      expect([style, await said(input(style)), await said(input(`${style};overflow-clip-margin:20px`)), await said(input(`${style};overflow-clip-margin:0px`))]).toEqual([style, [40], ['margin'], [40]]);
+    }
+    expect([await said(input('width:200px;height:4px;overflow-y:clip')), await said(input('width:200px;height:4px;overflow-y:clip;overflow-clip-margin:20px'))]).toEqual([[5], ['margin']]);
+    // a margin counts for no box that hides or scrolls, and for no text that is inside the box; one of the content box may cut less than that
+    expect(await said(input('overflow:hidden;overflow-clip-margin:20px'))).toEqual([40]);
+    expect(await said(input('contain:paint;overflow:hidden;overflow-clip-margin:20px'))).toEqual([40]);
+    expect(await said(box('overflow:clip;overflow-clip-margin:20px', 50))).toEqual(['whole']);
+    expect(await said(box('overflow:clip;overflow-clip-margin:content-box', 50))).toEqual(['margin']);
+    // along the axis it clips alone, and what a box farther out cuts is cut
+    expect(await said(`<div style="overflow-x:clip;overflow-clip-margin:9px;width:200px;height:4px">${input('')}</div>`)).toEqual(['whole']);
+    expect(await said(`<div style="width:80px;overflow:hidden">${input('overflow:clip;overflow-clip-margin:20px')}</div>`)).toEqual([20]);
+    // a box of 1 px that shows more than it holds hides nothing on purpose; a field's own margin is no matter of its own box
+    expect(await said(input('width:1px;overflow:clip;overflow-clip-margin:200px'))).toEqual(['margin']);
+    expect(await said('<input style="overflow:clip;overflow-clip-margin:content-box;width:50px">')).toEqual(['whole']);
   });
 
   it('clips at the padding box of paint containment, in each form it is written', async () => {
