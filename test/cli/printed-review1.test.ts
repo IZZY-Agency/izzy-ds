@@ -208,6 +208,20 @@ describe('G08: what the seam rewrites', () => {
     expect(text(`specs/index.md is missing or out of date; run ${STORED} build`)).toBe(`specs/index.md is missing or out of date; run ${cli} build`);
   });
 
+  // issue #154, and part of #40: a quoted text that itself reads `run <stored prefix> …` stays; the command after it doesn't
+  it('leaves an argument and a quoted project text that read `run <stored prefix>` verbatim', async () => {
+    const root = await repo({ '.izzy-ds/config.json': config() });
+    const away = elsewhere();
+    const text = await printedTexts(root, '.', undefined, away);
+    const cli = await printedCli(root, '.', undefined, away);
+    const argument = `git add -f -- 'specs/run ${STORED} notes.md'`;
+    expect(text(`run ${argument}, then run ${STORED} build`)).toBe(`run ${argument}, then run ${cli} build`);
+    const label = `the page renders the hard-coded string "run ${STORED} build"`;
+    expect(text(`${label}; run ${STORED} check --accept x --reason "<who: why>"`)).toBe(`${label}; run ${cli} check --accept x --reason "<who: why>"`);
+    // #40, still open: the same text without quotes is taken for a command
+    expect(text(`src/run ${STORED} notes.md is missing`)).toBe(`src/run ${cli} notes.md is missing`);
+  });
+
   it('apply’s next steps are printed as before (printedSteps)', async () => {
     const root = await repo({ '.izzy-ds/config.json': config() });
     const away = elsewhere();
