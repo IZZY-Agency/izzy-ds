@@ -76,6 +76,15 @@ describe.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('a fol
     mode(root, 'site/package.json', 0o000);
     expect(await web(root)).toEqual({ found: false, gaps: [] });
   });
+
+  it('ios: what the file budget leaves out is not looked at, so a folder there is no gap', async () => {
+    const files = { 'Package.swift': 'let p = Package(platforms: [.iOS(.v17)])\n', 'A.swift': 'struct A {}\n', 'deep/a/x': '', 'deep/locked/x': '' };
+    const root = project(files);
+    mode(root, 'deep/locked', 0o000);
+    // Package.swift is one of the Swift files the search reads
+    expect(await detectIos(root, { maxSwiftFiles: 2, maxSwiftBytes: 1024 })).toEqual({ found: false, gaps: [] });
+    expect(await detectIos(root, { maxSwiftFiles: 3, maxSwiftBytes: 1024 })).toEqual({ found: false, gaps: [unlisted('deep/locked')] });
+  });
 });
 
 describe('listingGap', () => {

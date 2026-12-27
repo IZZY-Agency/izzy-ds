@@ -93,10 +93,10 @@ async function holdsSwiftUiApp(root: string, dir: string, limits: DetectLimits, 
       for (const e of await list(root, d, gaps)) {
         const rel = d === '' ? e.name : `${d}/${e.name}`;
         if (e.isFile() && e.name.endsWith('.swift')) {
-          if (budget.files <= 0) return false;
           budget.files -= 1;
           const text = await read(root, rel, gaps, limits.maxSwiftBytes);
           if (text.includes('@main') && declaresSwiftUiApp(text)) return true;
+          if (budget.files <= 0) return false; // before the next folder: one it could not look into anyway is no gap (#288 review 1)
         } else if (e.isDirectory() && !SKIP.has(e.name)) {
           next.push(rel);
         }
