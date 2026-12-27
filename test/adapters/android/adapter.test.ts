@@ -50,10 +50,10 @@ describe('the android adapter', () => {
     expect(adapters.find((a) => a.platform === 'web')!.sourceReadsTranslations).toBeUndefined();
   });
 
-  it('says what its source stage says of links, as web does and iOS does not yet (issue #252)', () => {
+  it('says what its source stage says of links, as web and iOS do (issues #252, #291)', () => {
     expect(androidAdapter.sourceLinkUnits).toBeTypeOf('function');
     expect(adapters.find((a) => a.platform === 'web')!.sourceLinkUnits).toBeTypeOf('function');
-    expect(adapters.find((a) => a.platform === 'ios')!.sourceLinkUnits).toBeUndefined();
+    expect(adapters.find((a) => a.platform === 'ios')!.sourceLinkUnits).toBeTypeOf('function');
   });
 
   // so none of its rendered results is cached (test/check/rendered.test.ts, "dependencies null"), and no replayed finding

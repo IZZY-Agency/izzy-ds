@@ -1,0 +1,4 @@
+/* test input: Navigation that doesn't wrap, with layout containment, in a wrapper that scrolls and so doesn't scroll to it */
+.navigation, .navigation nav, .navigation ul { flex-wrap: nowrap !important; }
+.frame { overflow-x: auto; }
+.navigation { contain: layout; }

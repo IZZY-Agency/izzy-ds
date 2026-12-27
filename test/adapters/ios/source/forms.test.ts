@@ -6,6 +6,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { iosCopyUnits } from '../../../../src/adapters/ios/source/copy.js';
 import { iosSourceFiles, swiftForTools } from '../../../../src/adapters/ios/source/files.js';
+import { iosLinkUnits } from '../../../../src/adapters/ios/source/run-source.js';
 import { formsAreOne } from '../../../support/unicode.js';
 import { ctx, repo } from './support.js';
 
@@ -26,6 +27,8 @@ const CATALOG = '{"sourceLanguage":"en","strings":{"Hello":{}},"version":"1.0"}'
 const NAMES = { NFC: 'ios/App/Caf\u00e9', NFD: 'ios/App/Cafe\u0301' } as const;
 const orders = [['NFC', 'NFD'], ['NFD', 'NFC']] as const;
 const edit = (root: string, file: string) => ctx(root, { scope: { all: false, files: [file], components: [] }, translations: ['ios/**/*.xcstrings'] });
+// the links an edit answers for
+const linksOf = async (c: ReturnType<typeof edit>) => (await iosLinkUnits(c)).map((u) => u.unit.replace('ios:source:link:', ''));
 
 describe.each(orders)('listed in %s, changed in %s', (listed, changed) => {
   const [disk, named] = [NAMES[listed], NAMES[changed]];
@@ -40,7 +43,7 @@ describe.each(orders)('listed in %s, changed in %s', (listed, changed) => {
     const root = await repo({ 'ios/Real.swift': SWIFT });
     mkdirSync(path.join(root, 'ios/App'), { recursive: true });
     symlinkSync('../Real.swift', path.join(root, `${disk}.swift`));
-    expect((await iosSourceFiles(edit(root, `${named}.swift`))).links).toEqual([`${disk}.swift`]);
+    expect(await linksOf(edit(root, `${named}.swift`))).toEqual([`${disk}.swift`]);
     expect(await swiftForTools(edit(root, `${named}.swift`))).toEqual([]);
   });
 
@@ -60,14 +63,14 @@ describe.each(orders)('listed in %s, changed in %s', (listed, changed) => {
     }
   });
 
-  it.runIf(formsAreOne() && process.platform !== 'win32')('one entry: a file below a linked folder is a link of the edit, unless `generated` names it', async () => {
+  it.runIf(formsAreOne() && process.platform !== 'win32')('one entry: a file below a linked folder belongs to the link of the edit, named as the disk lists it, unless `generated` names it', async () => {
     const root = await repo({ 'elsewhere/A.swift': SWIFT });
     mkdirSync(path.join(root, 'ios/App'), { recursive: true });
     symlinkSync('../../elsewhere', path.join(root, disk));
     for (const dir of [disk, named]) {
       const file = `${dir}/A.swift`;
-      expect((await iosSourceFiles(globbed(root, file))).links).toEqual([file]);
-      expect((await iosSourceFiles(globbed(root, file, [`${named}/*.swift`]))).links).toEqual([]);
+      expect(await linksOf(globbed(root, file))).toEqual([disk]);
+      expect(await linksOf(globbed(root, file, [`${named}/*.swift`]))).toEqual([]);
     }
   });
 
@@ -83,10 +86,10 @@ describe.each(orders)('listed in %s, changed in %s', (listed, changed) => {
     const root = await repo({ [`${disk}.swift`]: SWIFT, 'ios/Real.swift': SWIFT });
     symlinkSync('../Real.swift', path.join(root, `${named}.swift`));
     const ofLink = await iosSourceFiles(edit(root, `${named}.swift`));
-    expect([ofLink.inScope, ofLink.links]).toEqual([[], [`${named}.swift`]]);
+    expect([ofLink.inScope, await linksOf(edit(root, `${named}.swift`))]).toEqual([[], [`${named}.swift`]]);
     expect(await swiftForTools(edit(root, `${named}.swift`))).toEqual([]);
     const ofFile = await iosSourceFiles(edit(root, `${disk}.swift`));
-    expect([ofFile.inScope, ofFile.links]).toEqual([[`${disk}.swift`], []]);
+    expect([ofFile.inScope, await linksOf(edit(root, `${disk}.swift`))]).toEqual([[`${disk}.swift`], []]);
     expect(await swiftForTools(edit(root, `${disk}.swift`))).toEqual([`${disk}.swift`]);
   });
 });

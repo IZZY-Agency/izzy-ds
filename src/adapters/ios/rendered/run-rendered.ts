@@ -215,7 +215,7 @@ async function clearFailedSnapshots(root: string): Promise<string | null> {
 async function galleryOf(ctx: AdapterContext<IosOptions>, deps: IosDeps): Promise<{ entries: GalleryEntry[]; errors: CheckUnitResult[] }> {
   const files = await iosSourceFiles({ ...ctx, scope: { all: true } });
   const inputs = await readySwiftFiles(ctx.root, files.all);
-  const unread = [...files.links, ...inputs.refused.keys()];
+  const unread = [...files.links.map((l) => `the link ${l.path}`), ...inputs.refused.keys()];
   // a gap of the walk (issue #121) in its own full words: a run of this stage alone has no source stage's unit beside it
   const why = [
     ...(unread.length === 0 ? [] : [`izzy-ds could not read ${unread.join(', ')} as Swift source (see the source stage's units), so states declared there are not rendered`]),

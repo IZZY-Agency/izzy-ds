@@ -108,8 +108,8 @@ describe('check --tier edit with the iOS tools absent (issue #145)', () => {
     ['a token file the registry names', TOKENS, {}, []],
     ['in Pods', 'ios/Pods/P.swift', { more: { 'ios/Pods/P.swift': CODE } }, []],
     ['a folder of that name', 'ios/Dir.swift', { prepare: (root) => mkdirSync(path.join(root, 'ios/Dir.swift')) }, []],
-    ['a link', SWIFT, { prepare: link(SWIFT) }, [[`ios:source:${SWIFT}`, 'error']]],
-    ['below a linked folder', 'ios/Linked/A.swift', { prepare: linkedFolder }, [['ios:source:ios/Linked/A.swift', 'error']]],
+    ['a link', SWIFT, { prepare: link(SWIFT) }, [[`ios:source:link:${SWIFT}`, 'error']]],
+    ['below a linked folder', 'ios/Linked/A.swift', { prepare: linkedFolder }, [['ios:source:link:ios/Linked', 'error']]],
   ] as [string, string, Partial<Edit>, [string, string][]][])('Swift that is %s asks for no tool', async (_what, file, over, said) => {
     const { results, calls } = await edit({ files: [file, CATALOG], ...over });
     expect(results).toEqual([COPY, ...said]);
@@ -152,7 +152,7 @@ describe('runIosSource with noTools', () => {
       const units = await runIosSource({ ...ctx(root, { scope, translations: ['ios/**/*.xcstrings'] }), ...(noTools ? { noTools } : {}) }, deps(exec));
       return { calls: calls.length, results: units.map((u) => [u.unit, u.outcome]), detail: units.find((u) => u.unit === `ios:source:${SWIFT}`)?.detail };
     };
-    const linked = ['ios:source:ios/App/Link.swift', 'error'];
+    const linked = ['ios:source:link:ios/App/Link.swift', 'error'];
     expect(await run(true)).toEqual({
       calls: 0, results: [COPY, [`ios:source:${SWIFT}`, 'error'], linked],
       detail: 'SwiftLint and the Swift checker did not check this file: the tools were not compared with compat.json for it; run the check again',
