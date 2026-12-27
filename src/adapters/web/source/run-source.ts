@@ -395,7 +395,7 @@ async function designMdCopies(
   const reported = new Set<string>(units.map((u) => u.unit));
   const report = (rel: string) => {
     const unit = `web:source:design-md:${rel}`;
-    if (reported.has(unit) || paths.named([rel], known).length > 0) return;
+    if (reported.has(unit) || vouched.has(rel) || judged.has(rel)) return;
     reported.add(unit);
     units.push(copy(rel));
   };

@@ -3,7 +3,7 @@
 // adapters. The token documents are the test/fixtures/tokens/basic test inputs (prefix fx); the source file and the
 // token edit below are test inputs too.
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { runBuild } from '../../../src/build/run-build.js';
@@ -100,6 +100,46 @@ describe('a DESIGN.md impeccable would load in place of the generated one', () =
       }
     } finally {
       rmSync(path.join(root, disk), { recursive: true });
+    }
+  }, 120_000);
+
+  // an index from a clone that did not compose names can hold a second entry for the same document
+  it.runIf(formsAreOne())('a copy that git lists under both forms is one unit', async () => {
+    const [disk, other] = ['src/e\u0301cran', 'src/\u00e9cran'];
+    const git = (...args: string[]) => execFileSync('git', ['-c', 'core.precomposeunicode=false', ...args], { cwd: root, encoding: 'utf8' });
+    mkdirSync(path.join(root, disk));
+    copyFileSync(path.join(root, 'DESIGN.md'), path.join(root, disk, 'DESIGN.md'));
+    const blob = git('hash-object', '-w', 'DESIGN.md').trim();
+    for (const dir of [disk, other]) git('update-index', '--add', '--cacheinfo', `100644,${blob},${dir}/DESIGN.md`);
+    try {
+      expect(git('ls-files', '-z', '--cached').split('\0').filter((f) => f.endsWith('cran/DESIGN.md'))).toHaveLength(2);
+      expect((await check()).results.filter((r) => r.unit.startsWith('web:source:design-md') && r.unit.includes('cran'))).toHaveLength(1);
+    } finally {
+      git('rm', '-rq', '--cached', '--', 'src');
+      rmSync(path.join(root, disk), { recursive: true });
+    }
+  }, 120_000);
+
+  // the package's own copy, which the build writes: under the config's name of the folder, which must be the disk's, not git's
+  it.runIf(formsAreOne())('the copy the build keeps in the package folder is no stray one', async () => {
+    const packageDir = 'pkg-e\u0301cran';
+    const at = path.join(root, '.izzy-ds/config.json');
+    const before = readFileSync(at, 'utf8');
+    const config = JSON.parse(before) as { packageDir?: string; platforms: { web: { source: string[] } } };
+    config.packageDir = packageDir;
+    config.platforms.web.source.push('pkg-*/*.css');
+    writeFileSync(at, JSON.stringify(config, null, 2));
+    mkdirSync(path.join(root, packageDir));
+    writeFileSync(path.join(root, packageDir, 'package.json'), JSON.stringify({ name: 'izzy-ds-test-package', private: true, type: 'module' }));
+    writeFileSync(path.join(root, packageDir, 'c.css'), '/* Test input */\n.c {\n  color: var(--fx-color-text-default);\n}\n');
+    try {
+      await build();
+      expect(existsSync(path.join(root, packageDir, 'DESIGN.md'))).toBe(true);
+      expect((await check()).results.map((r) => r.unit).filter((u) => u.startsWith('web:source:design-md') && u.includes('pkg-'))).toEqual([]);
+    } finally {
+      writeFileSync(at, before);
+      rmSync(path.join(root, packageDir), { recursive: true });
+      await build();
     }
   }, 120_000);
 

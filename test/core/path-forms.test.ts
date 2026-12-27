@@ -223,6 +223,34 @@ describe('sameEntry: equal numbers are one entry only where the entry can have n
     broken.set(b, 'ENOENT'); // but a name that is not there is another one
     expect(sameEntry(root, a, b)).toBe('two');
   });
+  it.runIf(one)('other numbers are another entry', async () => {
+    const root = await makeRepo({ [a]: '' });
+    told.set(b, { ino: 5n });
+    expect(sameEntry(root, a, b)).toBe('two');
+  });
+  it('two names of one file in two folders are two entries', async () => {
+    const root = await makeRepo({ 'src/x/a.css': '' });
+    mkdirSync(path.join(root, 'src/y'));
+    linkSync(path.join(root, 'src/x/a.css'), path.join(root, 'src/y/a.css'));
+    expect(sameEntry(root, 'src/x/a.css', 'src/y/a.css')).toBe('two');
+    expect(sameEntry(root, 'src/x/a.css', 'src/x/a.css')).toBe('one');
+  });
+  it.runIf(one && locks)('a folder that cannot be listed shows nothing of a file with a second name', async () => {
+    const root = await linked();
+    chmodSync(path.join(root, 'src'), 0o311);
+    try {
+      expect(sameEntry(root, a, b)).toBe('unknown');
+    } finally {
+      chmodSync(path.join(root, 'src'), 0o755);
+    }
+  });
+  it.runIf(one)('each spelling of a name with two accents is asked for by itself', async () => {
+    const [disk, composed, partly] = ['e\u0301te\u0301', '\u00e9t\u00e9', '\u00e9te\u0301'].map((n) => `src/${n}.css`) as [string, string, string];
+    const root = await makeRepo({ [disk]: '' });
+    broken.set(partly, 'ENOENT');
+    const paths = repoPaths(root);
+    expect([paths.named([disk], [composed]), paths.named([disk], [partly])]).toEqual([[disk], []]);
+  });
 });
 
 it.runIf(one && locks)('an exclude takes a folder out only for the form in which a glob reaches it', async () => {
@@ -255,7 +283,12 @@ describe.runIf(one)('a repository over two volumes with different rules', () => 
     expect((await walkRepo(root, ['src/**/*.css'], [`${typed}/**`])).files).toEqual([]);
     expect(repoPaths(root).named([`${mount}/bad.css`], [`${typed}/bad.css`])).toEqual([`${mount}/bad.css`]);
   });
-  it('a deleted file is judged by the nearest folder that is there', async () => {
+  it('a deleted file is judged by the nearest folder that is there: below the mount', async () => {
+    const root = await makeRepo(tree);
+    broken.set(`src/${NFD}`, 'ENOENT');
+    expect(repoPaths(root).leavesOut(`${mount}/\u00e9t\u00e9.css`, [`${mount}/e\u0301te\u0301.css`])).toBe(true);
+  });
+  it('a deleted file is judged by the nearest folder that is there: above it', async () => {
     const root = await makeRepo({ [`src/${NFC}/a.css`]: '' });
     broken.set(`src/${NFD}`, 'ENOENT');
     expect(repoPaths(root).takes(`src/${NFC}/\u00e9t\u00e9.css`, [`src/${NFC}/e\u0301te\u0301.css`])).toBe(false);
@@ -268,8 +301,11 @@ describe('named: which walked paths a changed path names', () => {
     const walked = ['src/a.css', `src/${NFD}.css`];
     expect(repoPaths(root).named(walked, [`src/${NFD}.css`])).toEqual([`src/${NFD}.css`]);
     expect(repoPaths(root).named(walked, [`src/${NFC}.css`, 'src/b.css'])).toEqual(one ? [`src/${NFD}.css`] : []);
+    const asks = (name: string) => repoPaths(root).finder(walked)(name);
+    expect([asks('src/a.css'), asks('src/b.css'), asks(`src/${NFD}.css`), asks(`src/${NFC}.css`)]).toEqual([['src/a.css'], [], [`src/${NFD}.css`], one ? [`src/${NFD}.css`] : []]);
     broken.set(`src/${NFC}.css`, 'ENOENT');
     expect(repoPaths(root).named(walked, [`src/${NFC}.css`])).toEqual([]);
+    expect(asks(`src/${NFC}.css`)).toEqual([]);
     broken.set(`src/${NFC}.css`, 'EIO');
     expect(repoPaths(root).named(walked, [`src/${NFC}.css`])).toEqual([`src/${NFD}.css`]);
   });
