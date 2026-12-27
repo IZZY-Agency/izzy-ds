@@ -14,7 +14,7 @@
 // - <p>:platform, <p>:compat, <p>:compat:<tool> [source]; <p>:source, <p>:rendered (a throw) and
 //   <p>:<stage>:none (no units); off-host <p>:source and <p>:rendered (not-run, ci-environment);
 //   <p>:rendered in a read-only run without builds (not-run, build);
-//   <p>:source:not-checked (not-run): at edit, the files in scope a refused tool held back while the stage ran on the
+//   <p>:source:not-checked (error): at edit, the files in scope a refused tool held back while the stage ran on the
 //   others (Adapter.checkedWithoutTools).
 // The rendered stage (rendered.ts) adds <p>:rendered for a digest it can't compute and <p>:coverage:<Name>/<state>.
 // Evaluation turns a unit into an error, dropping its findings, when a finding's file isn't a repo path (so no such
@@ -444,14 +444,15 @@ export async function compareCompat(
 // a regular file, as a walk takes one: never through a link
 const isFileNow = (root: string, file: string): Promise<boolean> => lstat(path.join(root, file)).then((s) => s.isFile(), () => false);
 
-// `errors`: what compareCompat answered; a refusal of one tool names it in its unit id
+// An error, as every other thing a check could not look at: the human report prints it under every policy, and no gap
+// excuses it. `errors`: what compareCompat answered; a refusal of one tool names it in its unit id
 function notCheckedUnit(p: Platform, files: readonly string[], errors: readonly CheckUnitResult[]): CheckUnitResult {
   const prefix = `${p}:compat:`;
   const tools = errors.filter((e) => e.unit.startsWith(prefix)).map((e) => e.unit.slice(prefix.length));
   const named = tools.length === 0 ? '' : ` (${tools.join(', ')})`;
   const detail = `these files in scope were not checked, as they need a tool this run can't use${named}: ${[...files].sort(compare).join(', ')}`;
   return {
-    unit: `${p}:source:not-checked`, scope: p, stage: 'source', outcome: 'not-run', findings: [],
+    unit: `${p}:source:not-checked`, scope: p, stage: 'source', outcome: 'error', findings: [],
     detail: withHint(detail, `fix the ${p}:compat errors and run the check again`),
   };
 }

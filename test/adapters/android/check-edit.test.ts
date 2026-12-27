@@ -123,7 +123,7 @@ describe('check --tier edit with the Android tools absent (issue #145)', () => {
 
   it('a Kotlin file beside it: the refusals, the Kotlin file named as not checked, and the copy finding; exit 2', async () => {
     const { units, results, calls, exitCode } = await edit({ tools: 'absent', files: [KT, FILE] });
-    expect(results).toEqual([...REFUSED, ['android:source:not-checked', 'not-run'], [`android:source:copy:${FILE}`, 'fail']]);
+    expect(results).toEqual([...REFUSED, ['android:source:not-checked', 'error'], [`android:source:copy:${FILE}`, 'fail']]);
     const detail = units.find((u) => u.unit === 'android:source:not-checked')!.detail!;
     expect(detail).toContain(KT);
     expect(detail).toContain('detekt, detekt-2, java');

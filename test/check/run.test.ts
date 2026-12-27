@@ -9,6 +9,7 @@ import {
 } from '../../src/check/baseline.js';
 import { ranSuccessfullyIn } from '../../src/check/baseline-ops.js';
 import { getGraph } from '../../src/check/graph.js';
+import { formatHuman } from '../../src/check/format.js';
 import { prepareAdapters, selectionOf, type SelectedCoreCheckContext } from '../../src/check/prepare.js';
 import { buildCoverage, type CheckReport } from '../../src/check/report.js';
 import { LAST_REPORT_PATH, runCheck, stagesFor, type RunCheckExtras } from '../../src/check/run.js';
@@ -381,10 +382,25 @@ describe('runCheck: compat', () => {
       const { web, r } = await at([...CODE, CATALOG], { toolVersions: OLD });
       expect(units(r)).toEqual(['web:compat:stylelint', 'web:source:not-checked', `web:source:${CATALOG}`]);
       expect(byUnit(r, 'web:source:not-checked')).toEqual({
-        unit: 'web:source:not-checked', scope: 'web', stage: 'source', outcome: 'not-run', findings: [],
+        unit: 'web:source:not-checked', scope: 'web', stage: 'source', outcome: 'error', findings: [],
         detail: "these files in scope were not checked, as they need a tool this run can't use (stylelint): src/a.css, src/b.css; fix the web:compat errors and run the check again",
       });
       expect(runCalls(web).map((c) => c.scope)).toEqual([{ all: false, files: [CATALOG], components: [] }]);
+      expect(r.evaluation.exitCode).toBe(2);
+    });
+
+    // an error, as every other thing a check could not look at: printed whatever the policy, and no gap can excuse it
+    it.each([
+      ['strict', { level: 'strict' }],
+      ['observe', { level: 'observe' }],
+      ['baseline with a gap for it', { level: 'baseline', gaps: [{ unit: 'web:source:not-checked', reason: 'test input: known' }] }],
+    ])('the human report names the files held back at %s', async (_name, policy) => {
+      const root = await repo({ platforms: { web: { ...WEB, source: ['src/**/*'], ...policy } } }, { 'src/a.css': '', [CATALOG]: '' });
+      const web = stubAdapter('web', { run, checkedWithoutTools: free, toolVersions: OLD });
+      const r = await go(root, { tier: 'edit', scope: { all: false, files: ['src/a.css', CATALOG], components: [] } }, { deps: { adapters: [web] } });
+      const lines = formatHuman(r).split('\n').filter((l) => l.includes('web:source:not-checked'));
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toMatch(/^ERROR .*src\/a\.css/);
       expect(r.evaluation.exitCode).toBe(2);
     });
 
