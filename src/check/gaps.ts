@@ -95,6 +95,16 @@ export function isAnother(root: string, gap: Pick<RepoGap, 'path'>, named: strin
 }
 
 /**
+ * Those of `paths`, each as a walk lists it, that a file of `files` names: as it is written, or in another Unicode form unless
+ * that is shown to be another entry (isAnother).
+ */
+export function pathsNamed(root: string, paths: readonly string[], files: readonly string[]): string[] {
+  const forms = new Map<string, string[]>();
+  for (const f of files) forms.set(nfc(f), [...(forms.get(nfc(f)) ?? []), f]);
+  return paths.filter((p) => (forms.get(nfc(p)) ?? []).some((f) => f === p || !isAnother(root, { path: p }, f)));
+}
+
+/**
  * The gaps a scoped run answers for: those a file of the scope lies in (or is), of the files `takes` says the walk takes
  * (takesFile). `rejected` are the run's changed paths the scope can't hold (AdapterContext.rejected), judged the same way.
  * The whole scope answers for every gap.

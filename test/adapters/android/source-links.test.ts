@@ -1,7 +1,7 @@
 // Issue #252, review 2 of #283, on `izzy-ds check` with the registered Android adapter: what a scoped run says of a link is what
 // the whole run says of it. No case has a Kotlin file, so no tool runs; `toolVersions` only counts how often a run asks for the
 // tools, which a project that lacks them would answer with exit 2. The string files are test inputs.
-import { chmodSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { androidAdapter } from '../../../src/adapters/android/index.js';
@@ -62,5 +62,58 @@ describe.skipIf(process.platform === 'win32')("Android: a scoped run gives the w
     for (const rel of [pseudo, ...kit]) await same([rel], []);
     link('shared/strings.xml', `${RES}/values-fr/strings.xml`);
     await same([`${RES}/values-fr/strings.xml`], [`android:source:link:${RES}/values-fr/strings.xml`]);
+  });
+
+  it.each(['a link', 'a file'])('finding 4: %s whose own name is node_modules is what the walk says it is', async (kind) => {
+    configure({ translations: ['res/*'] });
+    write('shared/strings.xml', LOUD);
+    if (kind === 'a link') link('shared/strings.xml', 'res/node_modules');
+    else write('res/node_modules', LOUD);
+    await same(['res/node_modules'], [kind === 'a link' ? 'android:source:link:res/node_modules' : 'android:source:copy:res/node_modules']);
+  });
+
+  it('a string file is read by the name the folder lists, whichever Unicode form git gives', async () => {
+    const [listed, named] = ['res/values/cafe\u0301.xml', 'res/values/caf\u00e9.xml'];
+    configure({ translations: ['res/values/*.xml'] });
+    write(listed, LOUD);
+    if (!existsSync(at(named))) return; // this volume keeps the two forms apart
+    await same([named], [`android:source:copy:${listed}`]);
+  });
+
+  it('a file below a link both walks reach: the link is said with both keys, as the whole run says it', async () => {
+    configure({ translations: ['app/**/strings.xml'] });
+    write('shared/strings.xml', LOUD);
+    link('shared', 'app/linked');
+    await same(['app/linked/strings.xml'], ['android:source:link:app/linked']);
+    await same(['app/linked/A.kt'], ['android:source:link:app/linked']);
+    expect((await edit('app/linked/A.kt')).results[0]!.detail).toContain('platforms.android.source or platforms.android.translations');
+  });
+
+  it.skipIf(process.getuid?.() === 0)('a string file in a folder that cannot be listed is not lost: the folder is said', async () => {
+    const dir = `${RES}/values-fr`;
+    write(`${dir}/strings.xml`, LOUD);
+    write(`${RES}/values/strings.xml`, LOUD);
+    chmodSync(at(dir), 0o000);
+    try {
+      configure({ translations: [`${RES}/values*/strings.xml`] });
+      await same([`${dir}/strings.xml`], [`android:source:unread:${dir}`]); // the source globs reach the folder too
+      configure({ source: ['app/src/main/kotlin/**/*.kt'], translations: [`${RES}/values*/strings.xml`] });
+      await same([`${dir}/strings.xml`], [`android:source:copy:unread:${dir}`]);
+      await same([`${dir}/strings.xml`, `${RES}/values/strings.xml`], [`android:source:copy:unread:${dir}`, `android:source:copy:${RES}/values/strings.xml`]);
+    } finally {
+      chmodSync(at(dir), 0o755);
+    }
+  });
+
+  // as before #252: a changed path the walk does not return and no link covers is answered as a deleted one is
+  it('a string file that is gone, or that is in a folder the walk never enters, is no answer alone and nothing beside another', async () => {
+    configure({ translations: ['**/strings.xml'] });
+    write('node_modules/pkg/strings.xml', LOUD);
+    write('app/real/strings.xml', LOUD);
+    for (const file of ['app/gone/strings.xml', 'node_modules/pkg/strings.xml']) {
+      const alone = await edit(file);
+      expect([alone.results, alone.evaluation.exitCode], file).toEqual([[NONE], 1]);
+      await same([file, 'app/real/strings.xml'], ['android:source:copy:app/real/strings.xml']);
+    }
   });
 });

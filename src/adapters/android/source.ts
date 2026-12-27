@@ -31,15 +31,15 @@ import { z } from 'zod';
 import { reportedToAbsolute, resolveToolPath } from '../../check/tool-paths.js';
 import type { AdapterContext } from '../../core/adapter.js';
 import { loadCompat } from '../../core/compat.js';
-import { takesFile, walkRepo, type RepoGap } from '../../core/glob.js';
+import { takesFile, walkRepo } from '../../core/glob.js';
 import { NativeIntegrityError } from '../../core/native.js';
 import { makeScratchDir, mkdirSafe, readBytesCapped, readTextSafe, removeTreeSafe, resolveInside, sha256, writeFileSafe } from '../../core/safe-fs.js';
 import type { CheckUnitResult, Finding } from '../../core/types.js';
 import { cliCommand } from '../../lifecycle/package.js';
 import { trustRecord, verifyTrust } from '../../lifecycle/trust/store.js';
 import { gapsInScope, unreadUnits } from '../../check/gaps.js';
-import { linksInScope, linkUnits, sourceLinks, type SourceLink } from '../../check/links.js';
-import { copyUnits } from './copy.js';
+import { linksInScope, linkUnits, sourceLinks } from '../../check/links.js';
+import { copyUnits, stringFiles, type AndroidWalk } from './copy.js';
 import { renderDetektYaml } from './detekt-config.js';
 import type { Runner } from './exec.js';
 import { gradleLaunch } from './gradle.js';
@@ -160,19 +160,25 @@ export function trustedByStore(root: string, env: NodeJS.ProcessEnv): (candidate
 // can edit that list, so it must not be able to take a user's file out of the checks (as src/adapters/web/source/files.ts).
 const notChecked = (ctx: AdapterContext<AndroidOptions>) => [...(ctx.config.platforms.android?.generated ?? []), '.izzy-ds/**', `${androidDistDir(ctx.config)}/**`];
 
-/**
- * The files in scope: `platforms.android.source`, less `generated`, the kit's folder and the kit's own output folder, and
- * what the walk could not look at, and the links it did not follow.
- */
-async function sourceFiles(ctx: AdapterContext<AndroidOptions>): Promise<{ files: string[]; gaps: RepoGap[]; links: SourceLink[] }> {
+/** The walk of `platforms.android.source`, whatever the scope: less `generated`, the kit's folder and the kit's own output folder. */
+async function sourceFiles(ctx: AdapterContext<AndroidOptions>): Promise<AndroidWalk> {
   const globs = ctx.config.platforms.android?.source ?? [];
   const keep = (f: string) => isKotlin(f) || f.endsWith('.xml');
-  const { files: whole, links: matched, linkedFolders, gaps } = await walkRepo(ctx.root, globs, notChecked(ctx), { keep, linkedFolders: true });
-  const links = sourceLinks(matched, linkedFolders);
-  if (ctx.scope.all) return { files: whole, gaps, links };
-  const takes = (f: string) => takesFile(f, globs, notChecked(ctx), keep);
-  const scoped = new Set(ctx.scope.files);
-  return { files: whole.filter((f) => scoped.has(f)), gaps: gapsInScope(ctx.root, gaps, ctx.scope, takes, ctx.rejected), links: linksInScope(ctx.root, links, ctx.scope, takes, ctx.rejected) };
+  const { files, links, linkedFolders, gaps } = await walkRepo(ctx.root, globs, notChecked(ctx), { keep, linkedFolders: true });
+  return { files, gaps, links: sourceLinks(links, linkedFolders), takes: (f) => takesFile(f, globs, notChecked(ctx), keep) };
+}
+
+// What the two walks met and the stage reads nothing of, as units: the whole run's, kept to the scope. Which walks met a
+// path is told before the scope is, as the unit's words, and a gap's id, hold it.
+function gapsAndLinks(ctx: AdapterContext<AndroidOptions>, source: AndroidWalk, copy: AndroidWalk): { gaps: CheckUnitResult[]; links: CheckUnitResult[] } {
+  const kept = <T extends { path: string }>(of: (walk: AndroidWalk) => readonly T[], inScope: (walk: AndroidWalk) => readonly T[]): [T[], T[]] => {
+    const paths = new Set([...inScope(source), ...inScope(copy)].map((x) => x.path));
+    return [of(source).filter((x) => paths.has(x.path)), of(copy).filter((x) => paths.has(x.path))];
+  };
+  return {
+    gaps: unreadUnits('android', ...kept((w) => w.gaps, (w) => gapsInScope(ctx.root, w.gaps, ctx.scope, w.takes, ctx.rejected))),
+    links: linkUnits('android', ...kept((w) => w.links, (w) => linksInScope(ctx.root, w.links, ctx.scope, w.takes, ctx.rejected))),
+  };
 }
 
 type Java = { bin: string; home: string } | { problem: string };
@@ -885,12 +891,14 @@ async function lintUnits(stage: Stage): Promise<CheckUnitResult[]> {
 
 /** What the stage says of the links in scope: Adapter.sourceLinkUnits. */
 export async function androidLinkUnits(ctx: AdapterContext<AndroidOptions>): Promise<CheckUnitResult[]> {
-  return linkUnits('android', (await sourceFiles(ctx)).links, (await copyUnits(ctx)).links);
+  return gapsAndLinks(ctx, await sourceFiles(ctx), await stringFiles(ctx)).links;
 }
 
 /** The source stage (see the header). */
 export async function runAndroidSource(ctx: AdapterContext<AndroidOptions>, deps: SourceDeps): Promise<CheckUnitResult[]> {
-  const { files, gaps, links } = await sourceFiles(ctx);
+  const source = await sourceFiles(ctx);
+  const scoped = ctx.scope.all ? null : new Set(ctx.scope.files);
+  const files = scoped === null ? source.files : source.files.filter((f) => scoped.has(f));
   const kotlin = files.filter(isKotlin);
   const xml = files.filter((f) => f.endsWith('.xml'));
   const units: CheckUnitResult[] = [];
@@ -936,6 +944,7 @@ export async function runAndroidSource(ctx: AdapterContext<AndroidOptions>, deps
   if (paths.length > 0) {
     units.push(errorUnit('android:source:paths', `a tool reported locations that are not files of this repository, so their findings could not be placed:\n${paths.join('\n')}`));
   }
-  const copy = await copyUnits(ctx);
-  return [...unreadUnits('android', gaps, copy.gaps), ...linkUnits('android', links, copy.links), ...units, ...copy.units];
+  const strings = await stringFiles(ctx);
+  const { gaps, links } = gapsAndLinks(ctx, source, strings);
+  return [...gaps, ...links, ...units, ...(await copyUnits(ctx, strings.files))];
 }

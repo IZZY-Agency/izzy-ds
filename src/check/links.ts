@@ -8,7 +8,7 @@ import { isConfigGlob } from '../core/config.js';
 import { literalGlobPrefix } from '../core/glob.js';
 import type { CheckScope } from '../core/seams.js';
 import type { CheckUnitResult } from '../core/types.js';
-import { gapsInScope, isAnother } from './gaps.js';
+import { gapsInScope, pathsNamed } from './gaps.js';
 import { withHint } from './hints.js';
 
 /** A link of a source walk. One named like a file (`src/theme.css`) that leads to a folder, or to nothing, is both. */
@@ -32,12 +32,6 @@ export const linksOf = (root: string, files: readonly string[]): string[] =>
     }
   });
 
-/** True when a folder on the way to `rel`, or `rel` itself, is a symbolic link: a reader that opens it would follow that. */
-export const throughLink = (root: string, rel: string): boolean => {
-  const segs = rel.split('/');
-  return linksOf(root, segs.map((_, i) => segs.slice(0, i + 1).join('/'))).length > 0;
-};
-
 /**
  * The links a scoped run answers for: one that is itself a file of the scope, or that such a file lies below, judged as
  * the gap of a folder is (gapsInScope): the other Unicode form of its name counts unless it is shown to be another entry.
@@ -45,10 +39,9 @@ export const throughLink = (root: string, rel: string): boolean => {
  */
 export function linksInScope(root: string, links: readonly SourceLink[], scope: CheckScope, takes: (file: string) => boolean, rejected: readonly string[] = []): SourceLink[] {
   if (scope.all) return [...links];
-  const nfc = (p: string) => p.normalize('NFC');
-  const named = (l: SourceLink) => scope.files.some((f) => f === l.path || (nfc(f) === nfc(l.path) && !isAnother(root, l, f)));
+  const named = new Set(pathsNamed(root, links.map((l) => l.path), scope.files));
   const below = new Set(gapsInScope(root, links.map((l) => ({ path: l.path, kind: 'folder', why: 'unreadable' })), scope, takes, rejected).map((g) => g.path));
-  return links.filter((l) => named(l) || below.has(l.path));
+  return links.filter((l) => named.has(l.path) || below.has(l.path));
 }
 
 // What to do, in words that hold wherever the link leads, as izzy-ds does not look: outside the repository, or to nothing.
