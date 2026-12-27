@@ -193,7 +193,8 @@ describe('a report nobody reads', { timeout: limit(60_000) }, () => {
     expect(await rollback()).toEqual({ code: 2, said: expect.stringContaining(KEPT) });
   });
 
-  it.each(process.platform === 'win32' ? (['stderr'] as const) : (['stderr', 'one pipe for both'] as const))('a full pipe with a reader that stopped reading (%s): the command ends by itself, exit 2', async (blocked) => {
+  // not on Windows (issue #348): a pipe's write stops the process there, its timers included, so the time limit never runs
+  it.skipIf(process.platform === 'win32').each(['stderr', 'one pipe for both'] as const)('a full pipe with a reader that stopped reading (%s): the command ends by itself, exit 2', async (blocked) => {
     await long();
     for (const lock of locks()) rmSync(lock, { recursive: true });
     const command = [process.execPath, ...cliChild, 'apply', '--rollback', '--report-ms=1500'];

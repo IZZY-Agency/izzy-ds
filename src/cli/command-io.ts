@@ -24,26 +24,21 @@ export const planningTime = (io: CommandIO): string => io.now?.() ?? new Date().
 // The writes `written` started that have not ended: one to a pipe that is full and that nobody reads never does.
 let unsettled = 0;
 /**
- * Writes `s` and resolves once it is out. A caller's time limit holds only for a write that is queued, since one that blocks stops
- * the whole process, its timers included (Node's "A note on process I/O"):
- * - queued by itself: a pipe or a socket on POSIX, a terminal on Windows;
- * - queued for this write, through the handle, as Node has no public way: a terminal on POSIX, a pipe on Windows. Where the handle
- *   has no `setBlocking` it blocks, as every other write there does;
- * - never queued: a file. A redirect to a file on a file system that has stopped answering has no time limit.
+ * Writes `s` and resolves once it is out. A caller's time limit holds only for a write that Node queues: a pipe or a socket on
+ * POSIX. One that blocks stops the whole process, its timers included (Node's "A note on process I/O"), so these have no limit:
+ * - a pipe on Windows (issue #348): its write stops the process until somebody reads;
+ * - a terminal on POSIX, and a file.
+ * A terminal on Windows is queued by Node's documentation; no test here shows the limit for it.
  * A closed pipe rejects, with the error of the write; the stream's own `error` event, which ends a process that
  * has no listener for it, is then left to this one, so what the command still says elsewhere is printed and its exit code is its own.
  */
 export function written(stream: NodeJS.WritableStream, s: string): Promise<void> {
-  const { isTTY, _handle: handle } = stream as { isTTY?: boolean; _handle?: { setBlocking?(on: boolean): unknown } | null };
-  const blocks = (isTTY === true) === (process.platform !== 'win32') && typeof handle?.setBlocking === 'function';
   return new Promise((resolve, reject) => {
     const failed = (e: Error) => reject(e);
     stream.on('error', failed);
-    if (blocks) handle!.setBlocking!(false);
     unsettled++;
     stream.write(s, (e) => {
       unsettled--;
-      if (blocks) handle!.setBlocking!(true);
       if (e != null) return reject(e); // `failed` stays: the event comes after this, and again at each further write
       stream.removeListener('error', failed);
       resolve();
