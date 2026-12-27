@@ -1539,6 +1539,11 @@ describe('an apply that makes a folder it had placed anew: a file may have gone 
   type End = NonNullable<Awaited<ReturnType<typeof stopAt>>['end']>;
   const applied = (end: End) => expect(end).toMatchObject({ value: { status: 'applied' } });
   const failed = (text: string) => (end: End) => expect('error' in end ? messageOf(end.error) : end).toContain(text);
+  /** A call's folder or file by its path in the repository, whichever way the path was written (a link, a short name of Windows). */
+  const nameOf = (target: string) => {
+    const real = (p: string) => (existsSync(p) ? realpathSync.native(p) : p);
+    return real(target) === real(path.dirname(pendingRecordPath(f.env))) ? "the user's own folder" : path.relative(real(f.root), real(target));
+  };
   const sweep = async <T>(prepare: () => Promise<T>, run: (t: T) => Promise<unknown>, ended: (end: End) => void, check: (where: { n: number; after: boolean }, last: string) => Promise<void>, when: () => When = () => () => true, stride = STRIDE) => {
     for (const after of [false, true]) {
       for (let n = 1; ; n += stride) {
@@ -1548,12 +1553,12 @@ describe('an apply that makes a folder it had placed anew: a file may have gone 
         linkTo(A);
         const t = await prepare();
         let last = '';
-        const calls: string[] = [];
+        const calls: [op: string, target: string][] = [];
         const counts = when();
         const { stopped: killed, ops, refused, end } = await stopAt(scope(), { n, after }, () => run(t), (op, args) => {
           if (!counts(op, args)) return false;
           last = recordText() ?? last;
-          calls.push(`${op} ${path.relative(realpathSync.native(f.root), args[0]!)}`);
+          calls.push([op, args[0]!]);
           return true;
         });
         if (killed) {
@@ -1562,9 +1567,12 @@ describe('an apply that makes a folder it had placed anew: a file may have gone 
         }
         ended(end!);
         if (ops < n) break;
-        // call n was refused, so the run was never stopped after it, and it is not the end: only the folder an apply makes sure
-        // of, which is there. An EACCES, say, is another thing
-        expect({ n, after, call: calls[n - 1], code: (refused as NodeJS.ErrnoException | undefined)?.code }).toEqual({ n, after: true, call: 'mkdir .izzy-ds', code: 'EEXIST' });
+        // call n was refused, so the run was never stopped after it, and it is not the end: only a folder an apply makes sure
+        // of, which is there: .izzy-ds or the user's own. An EACCES, say, is another thing. The user's own is refused on
+        // Windows alone: ensureUserFolder calls mkdir there each time and takes the EEXIST, where on macOS and Linux it looks
+        // first and makes only what is missing
+        const [op, target] = calls[n - 1]!;
+        expect({ n, after, call: `${op} ${nameOf(target)}`, code: (refused as NodeJS.ErrnoException | undefined)?.code }).toEqual({ n, after: true, call: expect.stringMatching(/^mkdir (\.izzy-ds|the user's own folder)$/), code: 'EEXIST' });
       }
     }
   };
@@ -1589,6 +1597,14 @@ describe('an apply that makes a folder it had placed anew: a file may have gone 
       promises.mkdir = real;
       syncBuiltinESMExports();
     }
+  });
+
+  it("a sweep goes on past a refused mkdir of the user's own folder, which Windows asks for each time, and of no other folder", async () => {
+    const own = () => path.dirname(pendingRecordPath(f.env));
+    const run = (dir: () => string) => () => promises.mkdir(dir()).catch(() => undefined).then(() => ({ status: 'applied' }));
+    const all = (dir: () => string) => caught(sweep(() => planned(f, draft('update', [CREATE])), run(dir), applied, async () => {}, undefined, 1));
+    expect(await all(own)).toBeUndefined();
+    expect(await all(() => at(A))).toMatchObject({ actual: { n: 1, after: true, call: `mkdir ${path.normalize(A)}`, code: 'EEXIST' } });
   });
 
   it('stopped before the folder it made again is in its place, an empty one put there', async () => {
