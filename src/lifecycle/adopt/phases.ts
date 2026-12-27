@@ -2,7 +2,7 @@
 // builds its help from it, the wire plan's next steps and every recovery that names a setup command render from it
 // (setupLine, setupRetry), so a flag or role is accepted, documented and suggested in one place.
 import type { Platform } from '../../core/types.js';
-import { shellWord } from '../shell.js';
+import { printedWord, printShell } from '../shell.js';
 import { PREFIX_FLAG, PREFIX_SENTENCE } from '../prefix.js';
 import { A11Y_LEVELS, ROLES, SCAFFOLD_REQUIRED } from '../scaffold-flags.js';
 import type { AgentId } from '../plan/types.js';
@@ -56,9 +56,16 @@ export interface SetupValues {
   packageDir?: string;
   options?: readonly string[]; // each --option as given, <platform>.<key>=<value> (issue #143)
 }
-const word = (s: string) => (/^[A-Za-z0-9@+._/,:#-]+$/.test(s) ? s : shellWord(s));
-/** `--option <platform>.<key>=<value>` as a shell word ("=" needs no quotes after the command's name). */
-export const optionArg = (text: string): string => `--option ${/^[A-Za-z0-9@+._/,:#=-]+$/.test(text) ? text : shellWord(text)}`;
+// Issue #154. Invariant: an argument is one word of the shell the launcher is printed for (printShell), equal to the value.
+// A POSIX shell also takes `, : #` (and `=` after the command's name) inside a word as they are; PowerShell reads a leading
+// `@` or `#` as syntax and, for a script (not a native program), a bare comma as an array, so there each is quoted (psWord).
+// Limit: PowerShell hands a `.cmd` launcher its arguments through cmd.exe as one raw string, in every version (about_Parsing:
+// 5.1 always, 7.3 and later for `.cmd`), so a `"` inside a value is right for PowerShell and may still not reach izzy-ds.
+const bare = (s: string, plain: RegExp) => (printShell() === 'posix' && plain.test(s) ? s : printedWord(s));
+/** One value of a printed setup command, for the reader's shell. */
+export const setupWord = (s: string): string => bare(s, /^[A-Za-z0-9@+._/,:#-]+$/);
+/** `--option <platform>.<key>=<value>`, its value one word of the reader's shell. */
+export const optionArg = (text: string): string => `--option ${bare(text, /^[A-Za-z0-9@+._/,:#=-]+$/)}`;
 
 /**
  * The setup command that runs again with `values` (review D07): `<cli> init --scaffold …` or `<cli> adopt --import …` /
@@ -67,10 +74,10 @@ export const optionArg = (text: string): string => `--option ${/^[A-Za-z0-9@+._/
  */
 export function setupRetry(cli: string, mode: 'init' | 'adopt', values: SetupValues): string {
   const consumerAdopt = mode === 'adopt' && values.home !== undefined;
-  const head = mode === 'init' ? 'init --scaffold' : consumerAdopt ? `adopt --home ${word(values.home!)}` : 'adopt --import';
+  const head = mode === 'init' ? 'init --scaffold' : consumerAdopt ? `adopt --home ${setupWord(values.home!)}` : 'adopt --import';
   const parts: string[] = [];
   const add = (option: string, value: string | undefined) => {
-    if (value !== undefined) parts.push(`${flagOf(option)} ${value === '' ? "''" : word(value)}`);
+    if (value !== undefined) parts.push(`${flagOf(option)} ${setupWord(value)}`);
   };
   if (!consumerAdopt) add('role', values.role);
   add('locales', values.locales.join(','));
