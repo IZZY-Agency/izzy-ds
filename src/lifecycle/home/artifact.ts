@@ -24,7 +24,7 @@ import { mirrorHomes } from '../../tokens/design-md/mirror.js';
 import { loadTokenSource } from '../../tokens/resolve.js';
 import { jsonValueProblem, prettyJson, readJsonSource } from '../json.js';
 import { consumerCopies } from '../consumer-copies.js';
-import { cliCommand, gitAt, kitVersion } from '../package.js';
+import { cliCommand, gitAt, kitVersion, readerPath } from '../package.js';
 import { printedWord } from '../shell.js';
 import { codeOf, isMissing } from '../errno.js';
 import { byCodePoint } from '../../core/order.js';
@@ -589,22 +589,22 @@ const printedCommands = (head: string, rels: readonly string[]): string[] =>
  * This foresees git, it doesn't ask it, so it can be wrong in two ways, and they are not equal. It never refuses a build
  * git would commit rightly. Where it can't know, it lets the build through, and sync stays the guard: a case-only rename
  * git keeps under the old spelling, a path sparse-checkout rules leave out though it is on disk, another index
- * (GIT_INDEX_FILE), a home whose own folder is a submodule that lost its `.git`, a file git ignores while a pathspec
- * variable is set. A repair it prints works as printed and puts no file in a commit but those it names.
+ * (GIT_INDEX_FILE), a generated file marked skip-worktree, a home whose own folder is a submodule that lost its `.git`, a
+ * file git ignores while a pathspec variable is set. A repair it prints works as printed and puts no file in a commit but
+ * those it names.
  */
 async function assertNextCommitHolds(root: string, rels: readonly string[], inputs: ReadonlyMap<string, BlobIds>, made: ReadonlyMap<string, string | Uint8Array>): Promise<void> {
   const index = await indexEntries(root, [...new Set(rels.map((rel) => rel.split('/')[0]!))]);
-  const refused = await entryRefusals(root, rels, index);
+  const refused = await entryRefusals(root, rels, index, made);
   // the repair of a path that is no file in the index stages the file anew, and the entry there names none of its bytes
   const kept = (rel: string) => !refused.some((r) => r.anew && r.files.includes(rel));
-  for (const mark of ['assumed', 'skipped'] as const) {
-    const files = [...made].filter(([rel, bytes]) => kept(rel) && index.get(rel)?.some((e) => e[mark] && !holds(e, blobIds(Buffer.from(bytes))))).map(([rel]) => rel).sort(byCodePoint);
-    if (files.length === 0) continue;
-    const name = mark === 'assumed' ? 'assume-unchanged' : 'skip-worktree';
+  // not one marked skip-worktree alone: git takes that mark away from a file it finds on disk, where the sparse rules include it
+  const assumed = [...made].filter(([rel, bytes]) => kept(rel) && index.get(rel)?.some((e) => e.assumed && !holds(e, blobIds(Buffer.from(bytes))))).map(([rel]) => rel).sort(byCodePoint);
+  if (assumed.length > 0) {
     refused.push({
-      files,
+      files: assumed,
       anew: false,
-      text: `marked ${name} in git's index, so git add and git commit keep its old bytes in place of those this build writes; run ${printedCommands(`${await gitAt(root, process.cwd())} update-index --no-${name} -- `, files).join(', then ')}`,
+      text: `marked assume-unchanged in git's index, so git add and git commit keep its old bytes in place of those this build writes; run ${printedCommands(`${await gitAt(root, process.cwd())} update-index --no-assume-unchanged -- `, assumed).join(', then ')}`,
     });
   }
   const stale = await staleInputs(root, new Map([...inputs].filter(([rel]) => kept(rel))), index);
@@ -647,10 +647,12 @@ interface Refusal {
  * records is git's documented rule, not `git diff-files`' answer, which is about the disk as it is now, and a generated
  * file is only written after this: the file's own (the build writes a regular file, and keeps an executable bit it finds),
  * but the entry stays a link where core.symlinks is false, keeps its executable bit or its lack where core.fileMode is
- * false, and stays whole where git was told not to look. In an unfinished merge the entry is our side's. A path with no
- * entry (a first build's output, a new spec) gets one, unless git ignores it or a repository of its own holds it.
+ * false, and stays whole where git was told not to look. A generated file marked skip-worktree may lose that mark once the
+ * build has written it, so it is refused only where neither way leaves a plain file. In an unfinished merge the entry is
+ * our side's; without one the common ancestor's, else theirs. A path with no entry (a first build's output, a new spec)
+ * gets one, unless git ignores it or a repository of its own holds it. `made`: the paths the build writes.
  */
-async function entryRefusals(root: string, rels: readonly string[], index: ReadonlyMap<string, readonly IndexEntry[]>): Promise<Refusal[]> {
+async function entryRefusals(root: string, rels: readonly string[], index: ReadonlyMap<string, readonly IndexEntry[]>, made: ReadonlyMap<string, unknown>): Promise<Refusal[]> {
   const asked = new Map<string, boolean>();
   const setting = async (key: 'core.symlinks' | 'core.fileMode'): Promise<boolean> => {
     let on = asked.get(key);
@@ -666,9 +668,16 @@ async function entryRefusals(root: string, rels: readonly string[], index: Reado
     return sides?.find((e) => e.stage === '2') ?? sides?.[0];
   };
   const unwatched = (entry: IndexEntry | undefined) => entry !== undefined && (entry.skipped || entry.assumed);
+  // whether the executable bit git add records is the file's own, not the entry's
+  const fromDisk = async (entry: IndexEntry | undefined) => !unwatched(entry) && (await setting('core.fileMode'));
   // the mode the next git add records at `rel`; undefined for a new file, which it adds as a plain one
   const nextMode = async (rel: string, entry: IndexEntry | undefined, seen: Seen): Promise<string | undefined> => {
-    if (entry !== undefined && unwatched(entry)) return entry.mode;
+    if (entry === undefined || !unwatched(entry)) return modeOnceSeen(rel, entry, seen);
+    const plain = !entry.assumed && made.has(rel) && (await modeOnceSeen(rel, entry, seen)) === '100644';
+    return plain ? '100644' : entry.mode;
+  };
+  // the same where git looks at the file
+  const modeOnceSeen = async (rel: string, entry: IndexEntry | undefined, seen: Seen): Promise<string | undefined> => {
     if (entry?.mode === '120000' && !(await setting('core.symlinks'))) return entry.mode;
     if (entry?.mode === '160000' && seen.kind === 'other' && seen.at === rel) return entry.mode; // the submodule's folder is still there
     const executable = seen.kind === 'plain' && (seen.mode & 0o100) !== 0; // the bit git looks at
@@ -703,11 +712,11 @@ async function entryRefusals(root: string, rels: readonly string[], index: Reado
     if (problem === null || problem.kind === 'absent') continue;
     const link = problem.kind === 'link';
     if (problem.kind === 'submodule') add(`submodule ${problem.at}`, rel);
-    else if (entry !== undefined && entry.stage !== '0') add(link ? 'merge-link' : 'merge-executable', rel);
+    else if (entry !== undefined && entry.stage !== '0') add(link ? `merge-link ${entry.stage}` : (await fromDisk(entry)) ? 'merge-on-disk' : `merge-executable ${entry.stage}`, rel);
     // link or executable: INDEX_ENTRY takes no mode of the kind 'other'
     else if (seen.kind === 'missing') add(link ? 'missing-link' : 'missing-executable', rel);
     else if (link) add('link', rel);
-    else add(!unwatched(entry) && (await setting('core.fileMode')) ? 'on-disk' : 'executable', rel);
+    else add((await fromDisk(entry)) ? 'on-disk' : 'executable', rel);
   }
   if (groups.size === 0) return [];
 
@@ -715,6 +724,12 @@ async function entryRefusals(root: string, rels: readonly string[], index: Reado
   const sparse = (files: readonly string[]) => (files.some((rel) => entryAt(rel)?.skipped === true) ? '--sparse ' : '');
   const run = (command: string, files: readonly string[]) => `run ${printedCommands(`${git} ${command} -- `, files).join(', then ')}`;
   const why = 'or the file is marked assume-unchanged or skip-worktree';
+  // chmod is no git command: it takes a path from the reader's folder, not from the home's
+  const cwd = process.cwd();
+  const onDisk = new Map<string, string>();
+  for (const [key, files] of groups) if (key.endsWith('on-disk')) for (const rel of files) onDisk.set(rel, await readerPath(root, cwd, rel));
+  const clearBit = (files: readonly string[]) => `run ${printedCommands('chmod a-x ', files.map((rel) => onDisk.get(rel)!)).join(', then ')}`;
+  const SIDES: Record<string, string> = { 1: 'the common ancestor', 2: 'our side', 3: 'their side' }; // by index stage
   const inHome = "a release needs a file committed in the home itself: move the home's files out of it, into a folder of the home";
   const text = (key: string, files: readonly string[]): string => {
     const at = key.slice(key.indexOf(' ') + 1);
@@ -731,7 +746,9 @@ async function entryRefusals(root: string, rels: readonly string[], index: Reado
         return `ignored by git (${at}), so git add leaves it out of the commit; change that rule`;
       case 'merge-link':
       case 'merge-executable':
-        return `its merge is not finished, and git add would record it as ${key === 'merge-link' ? 'a symbolic link' : 'executable'}, as our side has it; resolve it and git add it`;
+        return `its merge is not finished, and git add would record it as ${key.startsWith('merge-link') ? 'a symbolic link' : 'executable'}, as ${SIDES[at]} has it; resolve it and git add it`;
+      case 'merge-on-disk':
+        return `its merge is not finished, and git add would record it as executable, as the file on disk is; ${clearBit(files)}, then resolve it and git add it`;
       case 'missing-link':
       case 'missing-executable':
         return `${key === 'missing-link' ? 'a symbolic link' : 'executable'} in git's index and missing on disk, and git add would keep it so once it is written; ${run(`--literal-pathspecs rm --cached ${sparse(files)}`.trimEnd(), files)}, and git add it like a new file after the build`;
@@ -740,7 +757,7 @@ async function entryRefusals(root: string, rels: readonly string[], index: Reado
       case 'executable':
         return `executable in git's index (mode 100755), and git add keeps it so here (core.fileMode is false, ${why}); a release needs a file that isn't executable: ${run('update-index --chmod=-x', files)} (this changes the mode git holds, and stages the file as it is now unless it is marked)`;
       default:
-        return "executable on disk, and git add records that; a release needs a file that isn't executable: take the executable bit away (chmod a-x)";
+        return `executable on disk, and git add records that; a release needs a file that isn't executable: ${clearBit(files)}`;
     }
   };
   return [...groups].map(([key, files]) => ({ files, anew: /^(submodule|merge-|missing-|link)/.test(key), text: text(key, files) }));

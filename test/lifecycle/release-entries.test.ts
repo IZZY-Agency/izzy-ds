@@ -1,6 +1,7 @@
 // Issue #272: a home's build listed files that the next commit doesn't hold as the plain files a release takes (a file in a
 // submodule, a symbolic link or an executable file in git's index), and only `sync` found out, at the consumer, after the
 // tag. The build refuses each now. Real git throughout; every repository, file and config below is a test input.
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -15,6 +16,7 @@ import { tempDir } from '../helpers/temp.js';
 import { copyFixture } from '../helpers/tokens-fixture.js';
 import { git, initRepo, isolateGit } from '../support/git.js';
 import { fakeIO } from '../support/repo.js';
+import { runPrinted as runInShell } from './helpers/printed-shell.js';
 
 const HOME_URL = 'vendor/home';
 const TAG = 'izzy-ds-home@0.1.0';
@@ -96,12 +98,14 @@ const link = (files: string, flags = '') =>
 const executable = (files: string) =>
   `${files}: executable in git's index (mode 100755), and git add keeps it so here (core.fileMode is false, ${WHY}); a release needs a file that isn't executable: run git update-index --chmod=-x -- ${spaced(files)} (this changes the mode git holds, and stages the file as it is now unless it is marked)`;
 const executableOnDisk = (files: string) =>
-  `${files}: executable on disk, and git add records that; a release needs a file that isn't executable: take the executable bit away (chmod a-x)`;
+  `${files}: executable on disk, and git add records that; a release needs a file that isn't executable: run chmod a-x ${spaced(files)}`;
 const missing = (files: string, what: string, flags = '') =>
   `${files}: ${what} in git's index and missing on disk, and git add would keep it so once it is written; run git --literal-pathspecs rm --cached ${flags}-- ${spaced(files)}, and git add it like a new file after the build`;
-const unfinished = (files: string, what: string) => `${files}: its merge is not finished, and git add would record it as ${what}, as our side has it; resolve it and git add it`;
-const marked = (files: string, mark: string) =>
-  `${files}: marked ${mark} in git's index, so git add and git commit keep its old bytes in place of those this build writes; run git update-index --no-${mark} -- ${spaced(files)}`;
+const unfinished = (files: string, what: string, side = 'our side') => `${files}: its merge is not finished, and git add would record it as ${what}, as ${side} has it; resolve it and git add it`;
+const unfinishedOnDisk = (files: string) =>
+  `${files}: its merge is not finished, and git add would record it as executable, as the file on disk is; run chmod a-x ${spaced(files)}, then resolve it and git add it`;
+const marked = (files: string) =>
+  `${files}: marked assume-unchanged in git's index, so git add and git commit keep its old bytes in place of those this build writes; run git update-index --no-assume-unchanged -- ${spaced(files)}`;
 const refusal = (...parts: string[]) => [...parts, 'every consumer would refuse the release as it is; build again once that is done'].join('; ');
 
 describe('what a release takes of a git tree or index', () => {
@@ -118,11 +122,11 @@ describe('what a release takes of a git tree or index', () => {
   });
 });
 
-// runs every git command a refusal prints, in its order, as printed (no name in these tests needs quotes)
-function runPrinted(home: string, said: string): void {
-  const commands = [...said.matchAll(/(?:run|then) git (.+?)(?=, then git | \(this |, and git add it|; |, then build|$)/g)].map((m) => m[1]!);
+// runs every command a refusal prints, cut from its text and as it stands there, in its order, in the reader's shell in `cwd`
+function runPrinted(cwd: string, said: string): void {
+  const commands = [...said.matchAll(/(?:run|then) ((?:git|chmod) .+?)(?=, then (?:git|chmod|resolve) ?| \(this |, and git add it|; |, then build|$)/g)].map((m) => m[1]!);
   expect(commands.length, said).toBeGreaterThan(0);
-  for (const command of commands) git(home, ...command.split(' '));
+  for (const command of commands) runInShell(command, cwd);
 }
 
 const checked = async (home: string) => {
@@ -391,6 +395,8 @@ describe("a file that is executable in git's index", () => {
     git(home, 'update-index', '--assume-unchanged', 'PRODUCT.md');
     expect(modeOf(home, 'PRODUCT.md')).toBe('100755');
     expect(await refused(home)).toBe(refusal(executable('PRODUCT.md')));
+    fs.chmodSync(path.join(home, 'PRODUCT.md'), 0o755); // the index's bit is still the one git records
+    expect(await refused(home)).toBe(refusal(executable('PRODUCT.md')));
   });
 
   it.skipIf(!posix)('is refused when the build would keep a generated file executable on disk and git records that', async () => {
@@ -447,6 +453,36 @@ describe('a listed path whose merge is not finished', () => {
     expect(await releaseAndSync(home)).toEqual(synced);
   });
 
+  // Review 2 of #315, finding 4: the mode is the file's own here, whatever either side has
+  it.skipIf(!posix)('is refused as that where the file on disk is executable, and says so', async () => {
+    const home = await conflict('PRODUCT.md', '-', '-');
+    git(home, 'config', 'core.fileMode', 'true');
+    fs.chmodSync(path.join(home, 'PRODUCT.md'), 0o755);
+    const said = await refused(home);
+    expect(said).toBe(refusal(unfinishedOnDisk('PRODUCT.md')));
+    runPrinted(home, said);
+    expect(await refused(home)).toBe('built');
+    git(home, 'add', 'PRODUCT.md');
+    expect(modeOf(home, 'PRODUCT.md')).toBe('100644');
+    expect(await refused(home)).toBe('built');
+    expect(await releaseAndSync(home)).toEqual(synced);
+  });
+
+  it('names the side whose mode git add keeps where ours has no file', async () => {
+    const home = await newHome();
+    initRepo(home);
+    git(home, 'config', 'core.fileMode', 'false');
+    const blob = git(home, 'rev-parse', ':PRODUCT.md').trim();
+    for (const [sides, side] of [[['100755 1', '100644 3'], 'the common ancestor'], [['100755 3'], 'their side']] as const) {
+      git(home, 'rm', '-q', '--cached', '--ignore-unmatch', 'PRODUCT.md');
+      const lines = sides.map((s) => `${s.split(' ')[0]} ${blob} ${s.split(' ')[1]}\tPRODUCT.md\n`).join('');
+      execFileSync('git', ['update-index', '--index-info'], { cwd: home, input: lines });
+      expect(await refused(home)).toBe(refusal(unfinished('PRODUCT.md', 'executable', side)));
+      git(home, 'add', 'PRODUCT.md');
+      expect(modeOf(home, 'PRODUCT.md')).toBe('100755'); // as foreseen
+    }
+  });
+
   it('is refused as that where our side is a link git add keeps', async () => {
     const home = await newHome();
     initRepo(home);
@@ -473,27 +509,176 @@ describe('a listed path whose merge is not finished', () => {
 });
 
 describe('a generated file git was told not to look at', () => {
-  it('is refused where the build changes it, and the command it names releases it', async () => {
-    for (const mark of ['assume-unchanged', 'skip-worktree']) {
-      const home = await newHome();
-      initRepo(home);
-      await build(home);
-      git(home, 'add', '-A');
-      git(home, 'commit', '-q', '-m', 'built (test input)');
-      git(home, 'update-index', `--${mark}`, 'tokens-dist/css/tokens.css', ARTIFACT_PATH, 'specs/index.md');
-      expect(await refused(home), mark).toBe('built'); // the same bytes: git keeps what the build writes
-      const scale = 'tokens/foundation/scale.tokens.json';
-      const before = fs.readFileSync(path.join(home, scale), 'utf8');
-      const after = before.replace('"value": 12,', '"value": 14,');
-      expect(after).not.toBe(before);
-      write(home, scale, after);
-      const said = await refused(home);
-      expect(said, mark).toBe(refusal(marked(`${ARTIFACT_PATH}, tokens-dist/css/tokens.css`, mark)));
-      runPrinted(home, said);
-      await build(home);
-      expect(await releaseAndSync(home), mark).toEqual(synced);
-    }
+  const CSS = 'tokens-dist/css/tokens.css';
+  // a home whose build is committed
+  async function builtHome(): Promise<string> {
+    const home = await newHome();
+    initRepo(home);
+    await build(home);
+    git(home, 'add', '-A');
+    git(home, 'commit', '-q', '-m', 'built (test input)');
+    return home;
+  }
+  // edits a token, so that the next build writes other CSS
+  function editToken(home: string): void {
+    const scale = 'tokens/foundation/scale.tokens.json';
+    const before = fs.readFileSync(path.join(home, scale), 'utf8');
+    const after = before.replace('"value": 12,', '"value": 14,');
+    expect(after).not.toBe(before);
+    write(home, scale, after);
+  }
+  // marks `rel` skip-worktree and takes it off the disk, in a sparse checkout whose rules include every path
+  function skipIncluded(home: string, rel: string): void {
+    git(home, 'config', 'core.sparseCheckout', 'true');
+    write(home, '.git/info/sparse-checkout', '/*\n');
+    git(home, 'update-index', '--skip-worktree', rel);
+    fs.rmSync(path.join(home, rel));
+    expect(git(home, 'ls-files', '-v', '--', rel)).toBe(`S ${rel}\n`);
+  }
+
+  it('is refused where it is assume-unchanged and the build changes it, and the command it names releases it', async () => {
+    const home = await builtHome();
+    git(home, 'update-index', '--assume-unchanged', CSS, ARTIFACT_PATH, 'specs/index.md');
+    expect(await refused(home)).toBe('built'); // the same bytes: git keeps what the build writes
+    editToken(home);
+    const said = await refused(home);
+    expect(said).toBe(refusal(marked(`${ARTIFACT_PATH}, ${CSS}`)));
+    runPrinted(home, said);
+    await build(home);
+    expect(await releaseAndSync(home)).toEqual(synced);
   });
+
+  // Review 2 of #315, finding 1: git takes the skip-worktree mark away once the build has written a file the rules include
+  it('builds where it is skip-worktree: git may take that mark away once the file is there', async () => {
+    const home = await builtHome();
+    editToken(home);
+    skipIncluded(home, CSS);
+    expect(await refused(home)).toBe('built');
+    expect(await releaseAndSync(home)).toEqual(synced);
+    write(home, 'tokens/foundation/scale.tokens.json', fs.readFileSync(path.join(home, 'tokens/foundation/scale.tokens.json'), 'utf8').replace('"value": 14,', '"value": 12,'));
+    git(home, 'update-index', '--skip-worktree', '--assume-unchanged', CSS);
+    fs.rmSync(path.join(home, CSS));
+    expect(await refused(home)).toBe(refusal(marked(CSS))); // the other mark stays
+  });
+
+  it('builds where a skip-worktree entry is a link or executable that git add makes a file', async () => {
+    const home = await builtHome();
+    indexLinks(home, 'DESIGN.md');
+    git(home, 'commit', '-q', '-m', 'the link (test input)');
+    git(home, 'config', 'core.symlinks', 'true');
+    skipIncluded(home, 'DESIGN.md');
+    if (posix) {
+      git(home, 'config', 'core.fileMode', 'true');
+      git(home, 'update-index', '--chmod=+x', CSS);
+      skipIncluded(home, CSS);
+    }
+    expect(await refused(home)).toBe('built');
+    expect(await releaseAndSync(home)).toEqual(synced);
+  });
+
+  it.skipIf(!posix)('is refused as what the index holds where a skip-worktree entry is no plain file with the mark or without it', async () => {
+    const home = await builtHome();
+    indexLinks(home, 'DESIGN.md');
+    git(home, 'update-index', '--skip-worktree', 'DESIGN.md');
+    git(home, 'config', 'core.symlinks', 'true');
+    git(home, 'config', 'core.fileMode', 'true');
+    fs.chmodSync(path.join(home, 'DESIGN.md'), 0o755);
+    expect(await refused(home)).toBe(refusal(link('DESIGN.md', '--sparse ')));
+    fs.chmodSync(path.join(home, 'DESIGN.md'), 0o644);
+    expect(await refused(home)).toBe('built');
+    git(home, 'update-index', '--assume-unchanged', 'DESIGN.md'); // git takes away no mark of this kind
+    expect(await refused(home)).toBe(refusal(link('DESIGN.md', '--sparse ')));
+  });
+});
+
+// Review 2 of #315: each kind of command, cut from the refusal and run by a shell that has to read its quotes, from the
+// home's own folder and from elsewhere.
+describe("a command the refusal prints, where the home's path and the file's name hold a space and an apostrophe", () => {
+  const SPEC = "specs/the team's notes.md";
+  const TEXT = '# Notes (test input)\n';
+  const commitBit = (home: string, rel: string) => {
+    git(home, 'config', 'core.fileMode', 'false');
+    git(home, 'update-index', '--chmod=+x', rel);
+    git(home, 'commit', '-q', '-m', 'the bit (test input)');
+  };
+  // what makes the home bad -> a part of the command that names its kind
+  const kinds: Record<string, { command: string; posixOnly?: true; spoil: (home: string) => void; after?: (home: string) => void }> = {
+    'an ignored file': {
+      command: ' add -f -- ',
+      spoil: (home) => {
+        write(home, '.gitignore', 'the*.md\n');
+        git(home, 'rm', '-q', '--cached', '--', SPEC);
+      },
+    },
+    'a link': { command: ' -c core.symlinks=true --literal-pathspecs add --renormalize -- ', spoil: (home) => indexLinks(home, SPEC) },
+    'a generated link missing on disk': {
+      command: ' rm --cached -- ',
+      spoil: (home) => {
+        indexLinks(home, 'DESIGN.md');
+        git(home, 'commit', '-q', '-m', 'the link (test input)');
+        fs.rmSync(path.join(home, 'DESIGN.md'));
+      },
+    },
+    'an executable in the index': { command: ' update-index --chmod=-x -- ', spoil: (home) => commitBit(home, SPEC) },
+    'an executable on disk': {
+      command: 'chmod a-x ',
+      posixOnly: true,
+      spoil: (home) => {
+        git(home, 'config', 'core.fileMode', 'true');
+        fs.chmodSync(path.join(home, SPEC), 0o755);
+      },
+    },
+    'an executable on disk in an unfinished merge': {
+      command: 'chmod a-x ',
+      posixOnly: true,
+      spoil: (home) => {
+        git(home, 'config', 'core.fileMode', 'true');
+        for (const branch of ['theirs', 'main']) {
+          git(home, 'checkout', '-q', ...(branch === 'main' ? [] : ['-b']), branch);
+          write(home, SPEC, `# Notes of ${branch} (test input)\n`);
+          git(home, 'commit', '-q', '-a', '-m', `${branch} (test input)`);
+        }
+        expect(() => git(home, 'merge', '-q', 'theirs')).toThrow();
+        write(home, SPEC, TEXT);
+        fs.chmodSync(path.join(home, SPEC), 0o755);
+      },
+      after: (home) => void git(home, 'add', '--', SPEC),
+    },
+    'a generated file marked assume-unchanged': {
+      command: ' update-index --no-assume-unchanged -- ',
+      spoil: (home) => {
+        write(home, 'DESIGN.md', 'old (test input)\n');
+        git(home, 'add', 'DESIGN.md');
+        git(home, 'commit', '-q', '-m', 'an old one (test input)');
+        git(home, 'update-index', '--assume-unchanged', 'DESIGN.md');
+      },
+    },
+    'an input whose old bytes git keeps': {
+      command: ' --literal-pathspecs add --renormalize -- ',
+      spoil: (home) => {
+        git(home, 'update-index', '--assume-unchanged', SPEC);
+        write(home, SPEC, '# Notes, edited (test input)\n');
+      },
+    },
+  };
+  for (const [kind, { command, posixOnly, spoil, after }] of Object.entries(kinds)) {
+    it.skipIf(posixOnly && !posix)(`repairs ${kind}, and the build passes`, async () => {
+      for (const elsewhere of [false, true]) {
+        const home = path.join(fs.realpathSync.native(tempDir('izzy-ds-quoted-')), "the team's home");
+        fs.cpSync(await newHome(), home, { recursive: true });
+        write(home, SPEC, TEXT);
+        initRepo(home);
+        spoil(home);
+        const cwd = elsewhere ? tempDir('izzy-ds-elsewhere-') : home;
+        const said = await refused(home, cwd);
+        expect(said).toContain(command);
+        runPrinted(cwd, said);
+        expect(await refused(home, cwd)).toBe('built');
+        after?.(home);
+        expect(await releaseAndSync(home)).toEqual(synced);
+      }
+    });
+  }
 });
 
 describe('every bad path at once, and what stays as it was', () => {
