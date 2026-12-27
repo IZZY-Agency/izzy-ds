@@ -198,6 +198,13 @@ describe.concurrent('a name of the page stands in for no property', () => {
     });
   });
 
+  it.each(['textContent', 'sheet', 'prepend'])('nor does %s that a script defines for every element of HTML: the rules of the text spacing are written, and what they cut fails', async (name) => {
+    const page = box('width:100px;overflow:hidden', button(0, 'font:16px/1 sans-serif;width:5lh'));
+    for (const own of ['', `<script>for (const { prototype } of [HTMLElement, ...('${name}' === 'sheet' ? [] : [HTMLStyleElement])]) Object.defineProperty(prototype, '${name}', { get() { return null; }, set() {} })</script>`]) {
+      expect(await spaced(page + own)).toMatchObject({ before: ['whole'], after: [20], faults: [{ by: 20 }] });
+    }
+  });
+
   it.each(['head', 'createElement', 'querySelectorAll'])('an element named %s: the text spacing is added and read back', async (name) => {
     // a frame gives its window for the document's property, which has none of what the kit asks of an element
     await on(`<iframe name="${name}" style="width:9px;height:9px"></iframe><p>Test input</p>`, async (page) => {
@@ -315,8 +322,6 @@ describe.concurrent('an absolute box is judged by the boxes that hold it', () =>
       expect(await cut(inside('', zoomed(50, 'left:-15px')))).toEqual([[30, false]]);
       expect(await cut(inside('', zoomed(50, 'left:-60px')))).toEqual([[120, true]]);
       expect(await cut(`<style>html{overflow-x:hidden}</style>${inside('', zoomed(50, 'left:125px'))}`)).toEqual([[30, false]]);
-      // where that box may hide all of it, a part of it shows, or may
-      expect(await cut(inside('width:9px;height:40px;overflow:hidden;margin-left:200px;', zoomed(50, 'left:auto;margin-left:-115px')))).toEqual([[30, false]]);
     });
 
     it('but not where that box may bring it into view, or hide it on purpose', async () => {
@@ -325,15 +330,77 @@ describe.concurrent('an absolute box is judged by the boxes that hold it', () =>
 
     it('what the next box that is positioned, or holds it by a style, cuts is cut', async () => {
       for (const holds of ['position:relative', 'transform:translateX(0)']) {
-        expect([holds, await said(box(`${holds};${HIDES}`, box(may, zoomed(80)))), await said(box(`${holds};${HIDES}`, box(`${may}width:20px;height:9px;overflow:hidden`, zoomed(80))))]).toEqual([holds, 60, 60]);
+        expect([holds, await said(box(`${holds};${HIDES}`, box(may, zoomed(80))))]).toEqual([holds, 60]);
         expect([holds, await said(box(`${holds};${HIDES}`, box(`${may}width:150px;height:9px;overflow:auto`, zoomed(80))))]).toEqual([holds, 'edge']);
         expect([holds, await said(box(`${holds};width:100px;height:1px;overflow:hidden`, box(`${may}height:9px;overflow:auto`, zoomed(80))))]).toEqual([holds, 'edge']);
+        // but not where that box is turned or scaled: where it clips is not where the walk takes it to
+        for (const drawn of ['rotate:180deg', 'scale:1.5', 'transform:skewX(9deg)']) expect([holds, drawn, await said(box(`${holds};${drawn};${HIDES}`.replace('translateX(0);transform:', ''), box(may, zoomed(80))))]).toEqual([holds, drawn, 'edge']);
       }
     });
   });
 
   it('what is cut before such a box is reached is cut', async () => {
     expect(await said(box(`transform:translateX(0);${HIDES}`, box('position:absolute;zoom:2;width:25px;overflow:hidden', button(80))))).toBe(110);
+  });
+
+  // How far the button shows, by a pointer at each px of it, and what is said of it
+  const shown = (body: string) => on(body, async (page) => {
+    const px = await page.evaluate(() => {
+      const button = document.querySelector('button')!;
+      const { left, right, top } = button.getBoundingClientRect();
+      return Array.from({ length: Math.round(right - left) }, (_, i) => document.elementsFromPoint(left + i + 0.5, top + 4).includes(button)).filter(Boolean).length;
+    });
+    const c = readPageContent(await page.evaluate(contentAt, {}), 'reflow');
+    return { px, is: verdicts(c)[0], gone: c.cut[0]?.gone };
+  });
+
+  it.each([1, 2])('a box that holds it for sure and is not drawn plain gives no verdict: which side its border is drawn on is not told (zoom %d)', async (zoom) => {
+    const page = (drawn: string, left: number) => shown(`<style>html{overflow:auto}body{margin:0 0 0 40px;width:100px;height:40px;border-left:20px solid;overflow:hidden;${drawn}}</style>${box(`position:absolute;top:5px;left:${left}px;zoom:${zoom}`, button(20 / zoom))}`);
+    // turned by 180 degrees, the button shows whole beside the border that is drawn at the right now
+    expect(await page('transform:rotate(180deg)', 76 / zoom)).toEqual({ px: 20, is: 'edge', gone: undefined });
+    for (const drawn of ['rotate:180deg', 'scale:1.1', 'transform:skewX(9deg)', 'zoom:1.5;transform:translateX(0)']) expect([drawn, (await page(drawn, 90 / zoom)).is]).toEqual([drawn, 'edge']);
+    expect(await page('transform:translateX(0)', 76 / zoom)).toEqual({ px: 20, is: 'whole', gone: undefined });
+    expect(await page('transform:translateX(0)', 92 / zoom)).toEqual({ px: 8, is: 12, gone: false });
+  });
+
+  it('a positioned element that has no box of its own holds nothing', async () => {
+    const page = (display: string) => shown(box('position:relative', box(HIDES, box(`display:${display};position:relative`, box('will-change:opacity', zoomed(80))))));
+    expect([await page('contents'), await page('block')]).toEqual([{ px: 160, is: 'edge', gone: undefined }, { px: 100, is: 60, gone: false }]);
+  });
+
+  describe('a box that may hold it and may hide all of it', () => {
+    const narrow = 'margin-left:200px;width:9px;height:40px;';
+    const parked = (css: string, left = -115) => box('position:relative', box(`${narrow}${css}`, button(50, `position:absolute;left:${left}px;top:0;zoom:2`)));
+    it('nothing is said of what the page cuts: none of it may show', async () => {
+      expect(await shown(parked('will-change:transform;overflow:hidden'))).toEqual({ px: 0, is: 'edge', gone: undefined });
+      for (const css of ['overflow:clip', 'overflow:auto', 'overflow-x:clip', 'overflow-y:clip']) expect([css, (await shown(parked(`will-change:transform;${css}`))).is]).toEqual([css, 'edge']);
+      expect((await shown(parked('will-change:transform;overflow:clip;overflow-clip-margin:1px'))).is).toBe('margin');
+      expect((await shown(parked('display:table-row;contain:paint;will-change:filter'))).is).toBe('edge');
+      // under a clip-path or a mask nothing is judged anyway
+      for (const css of ['clip-path:inset(0)', 'mask:linear-gradient(red,red)']) expect([css, (await shown(parked(`will-change:transform;${css}`))).is]).toEqual([css, 'shape']);
+    });
+    it('nor where a box in the flow around that one may', async () => {
+      const page = (may: string) => shown(box('position:relative', box(`${narrow}overflow:hidden`, box(may, button(50, 'position:absolute;left:auto;margin-left:-115px;top:0;zoom:2')))));
+      expect([(await page('will-change:transform')).is, await page('will-change:opacity')]).toEqual(['edge', { px: 70, is: 30, gone: false }]);
+      expect((await shown(box('position:relative', box(`${narrow}overflow:hidden;will-change:transform`, box('will-change:opacity', button(50, 'position:absolute;left:auto;margin-left:-115px;top:0;zoom:2')))))).is).toBe('edge');
+    });
+    it('nor where a box that does hold it may, one that is turned or zoomed', async () => {
+      const page = (css: string) => shown(box(`${narrow}overflow:hidden;${css}`, box('will-change:opacity', button(50, 'position:absolute;left:-115px;top:0;zoom:2'))));
+      for (const css of ['position:relative;zoom:.9', 'position:relative;rotate:180deg', 'contain:paint;zoom:.9']) expect([css, await page(css)]).toEqual([css, { px: 0, is: 'edge', gone: undefined }]);
+      expect(await page('position:relative')).toMatchObject({ px: 0, gone: true });
+    });
+    it('one that will change its opacity holds nothing, so it hides nothing: what the page cuts is cut', async () => {
+      expect(await shown(parked('will-change:opacity;overflow:hidden', -15))).toEqual({ px: 70, is: 30, gone: false });
+      for (const css of ['transform-style:preserve-3d;display:inline-table', 'contain:size', "offset-path:path('M0 0L9 0')"]) expect([css, (await shown(parked(`will-change:opacity;overflow:hidden;${css}`, -15))).is]).toEqual([css, 'edge']);
+    });
+    it('what was cut before it may be wholly out of view, and then it is not failed where only the narrow page has it', async () => {
+      const page = (may: string) => shown(box('position:relative', box(`${narrow}overflow:hidden;${may}`, box('position:absolute;left:auto;margin-left:-115px;top:0;zoom:2;width:25px;overflow:hidden', button(50)))));
+      expect([await page('will-change:transform'), await page('will-change:opacity')]).toEqual([{ px: 0, is: 50, gone: true }, { px: 20, is: 50, gone: false }]);
+      // or out of the view of the next box that holds it for sure
+      const away = shown(box('position:relative;width:9px;height:40px;overflow:hidden', box('will-change:transform;width:400px;height:40px;overflow:hidden', box('position:absolute;left:20px;top:0;zoom:2;width:25px;overflow:hidden', button(50)))));
+      expect(await away).toEqual({ px: 0, is: 50, gone: true });
+      expect(await shown(box('will-change:opacity', button(50, 'position:absolute;left:-60px;top:0;zoom:2')))).toEqual({ px: 0, is: 120, gone: true });
+    });
   });
 
   it.each(['opacity:.5', 'isolation:isolate', 'container-type:inline-size', 'clip-path:none', 'float:left', 'column-count:2', 'mix-blend-mode:multiply'])('a style that makes no box hold it is no such: %s', async (style) => {
@@ -369,6 +436,24 @@ describe.concurrent('what a script has scrolled out of view is not cut', () => {
         expect(await page.evaluate(() => [document.compatMode, scrollX])).toEqual(['BackCompat', 200]);
         expect(verdicts(readPageContent(await page.evaluate(contentAt, {}), 'reflow'))).toEqual([is]);
       }
+    } finally {
+      await page.close();
+    }
+  });
+
+  it('a page of which the browser names no scrolling element: how far it is scrolled is not told, nor what lies before its start', async () => {
+    const page = await browser.newPage({ viewport: { width: 320, height: 256 } });
+    try {
+      // <body> is a region here, and it starts before the window: what is in it is judged by it, and it by the page
+      for (const [css, is] of [['margin-left:20px', 'edge'], ['margin-left:250px', 'edge'], ['margin-left:-30px', 30], ['position:fixed;top:0;left:-30px', 30]] as const) {
+        await page.setContent(`<title>Test input</title><style>html,body{overflow:auto}body{margin:0;width:900px}</style>${button(100, css)}${PAGE}`);
+        expect(await page.evaluate(() => [document.scrollingElement, scrollX])).toEqual([null, 200]);
+        expect([css, verdicts(readPageContent(await page.evaluate(contentAt, {}), 'reflow'))]).toEqual([css, [is]]);
+      }
+      // nor what lies past the end of the page's scrolling, out of a contained box that <body> doesn't hold
+      await page.setContent(`<title>Test input</title><style>html{overflow:auto}body{overflow:hidden;margin:0;width:900px;height:40px}</style>${box('position:absolute;left:0;top:0;width:300px;contain:layout', button(100, 'margin-left:650px'))}${PAGE}`);
+      expect(await page.evaluate(() => [document.scrollingElement, scrollX])).toEqual([null, 200]);
+      expect(verdicts(readPageContent(await page.evaluate(contentAt, {}), 'reflow'))).toEqual(['end']);
     } finally {
       await page.close();
     }

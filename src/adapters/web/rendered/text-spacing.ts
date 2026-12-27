@@ -32,7 +32,7 @@ export function addTextSpacing(least: typeof TEXT_SPACING): void {
   // a percentage of these two is one of the font size; NaN for what is no one length
   const px = (value: string, size: number) => (value === 'normal' ? 0 : value.endsWith('%') ? (parseFloat(value) / 100) * size : parseFloat(value));
   const kept = new Map<string, Element[]>(); // the declarations that keep an element's higher values, and who has them
-  // What is read of a node, or called on it, is the browser's own, from the prototype: a form's field, an image's name, or
+  // What is read of a node, written to it or called on it, is the browser's own, from the prototype: a form's field, an image's name, or
   // what a script defines stands in for that of the form, the document or the node.
   // Read everything before anything is written: what is inherited would change under the reading
   const elements = Document.prototype.querySelectorAll.call(document, 'html, body, body *');
@@ -60,9 +60,9 @@ export function addTextSpacing(least: typeof TEXT_SPACING): void {
     for (const el of own) Element.prototype.setAttribute.call(el, MARK, String(n));
   }
   const sheet = Document.prototype.createElement.call(document, 'style') as HTMLStyleElement;
-  sheet.textContent = `@layer { ${rules.join('\n')} }`;
+  Reflect.set(Node.prototype, 'textContent', `@layer { ${rules.join('\n')} }`, sheet);
   Element.prototype.prepend.call(Reflect.get(Document.prototype, 'head', document) as HTMLHeadElement, sheet);
-  if (sheet.sheet === null) throw new Error('the page let no style sheet in, so the text spacing could not be added and nothing was checked');
+  if (Reflect.get(HTMLStyleElement.prototype, 'sheet', sheet) === null) throw new Error('the page let no style sheet in, so the text spacing could not be added and nothing was checked');
 }
 
 /**

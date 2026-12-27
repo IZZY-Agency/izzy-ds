@@ -207,9 +207,10 @@ export function contentAt({ chrome = null, known = new Map(), first = false }: {
   // paint containment clips both axes, whatever the overflow; `content-visibility: auto` brings it along
   const paints = (style: CSSStyleDeclaration) => /paint|strict|content/.test(style.contain) || style.contentVisibility === 'auto';
   const contained = (style: CSSStyleDeclaration) => style.contain !== 'none' || style.contentVisibility !== 'visible' || style.containerType.includes('size');
-  // every style that makes a box hold the absolute boxes in it, positioned or not, in some kind of box at least
-  const mayHold = (style: CSSStyleDeclaration) => [style.transform, style.translate, style.rotate, style.scale, style.perspective, style.filter, style.backdropFilter, style.offsetPath, style.contain].some((value) => value !== 'none')
-    || style.contentVisibility !== 'visible' || style.transformStyle !== 'flat' || style.willChange !== 'auto';
+  // every style that makes a box hold the absolute boxes in it, positioned or not, in some kind of box at least; `hint`: a
+  // will-change that is no such style
+  const mayHold = (style: CSSStyleDeclaration, hint = 'auto') => [style.transform, style.translate, style.rotate, style.scale, style.perspective, style.filter, style.backdropFilter, style.offsetPath, style.contain].some((value) => value !== 'none')
+    || style.contentVisibility !== 'visible' || style.transformStyle !== 'flat' || (style.willChange !== 'auto' && style.willChange !== hint);
   // those that hold them without doubt, in these kinds of box, whatever the zoom: each pair is measured in page-walk.slow.test.ts
   const holds = (style: CSSStyleDeclaration) => /^(block|flow-root|inline-block|list-item|(inline-)?(flex|grid)|table|table-cell)$/.test(style.display)
     && ([style.transform, style.translate, style.rotate, style.scale, style.perspective, style.filter, style.backdropFilter].some((value) => value !== 'none')
@@ -394,10 +395,11 @@ export function contentAt({ chrome = null, known = new Map(), first = false }: {
       if ((side === 'left' || side === 'right') && by > slack.x) free[side] = true;
     });
     // whether the box the walk is at is known to hold the content: not from one that only may (holderOf) up to the next that
-    // holds what is in it either way
+    // holds what is in it either way, and is drawn plain: where a box that is turned or scaled clips isn't told for sure
     let placed = true;
-    // whether such a box may have changed what is judged from there on, as one that scrolls the content or hides it on purpose
-    // does: then nothing farther out is told, not the page's edges either
+    let within = false; // whether one of the boxes since then holds it, or truly may: will-change: opacity makes none do
+    // whether such a box, or one around it, may have changed what is judged from there on, as one that scrolls the content does,
+    // or one that hides what runs out of it, and so maybe all of it: then nothing farther out is told, not the page's edges either
     let swayed = false;
     let sticks = { x: false, y: false }; // whether it is in a sticky box, or is one, that keeps to a side of the window or region it scrolls in
     // The box that an absolute one is placed in. The browser's answer, the offsetParent, may be nearer: it stops at a box of
@@ -419,9 +421,9 @@ export function contentAt({ chrome = null, known = new Map(), first = false }: {
     };
     // how far from `edge` the true edge may be, for one that has sides alone: `out`, away from the content, and `back`. A loss
     // is what lies past the farthest it can be, and in view is what lies within the nearest: what may be parked fails nothing.
-    // `sure`: whether the edge is known to be one for the content; one that isn't takes nothing out of view
+    // `sure`: whether the edge is known to be one for the content. One that only may be one may take all of it out of view
     const lose = (edge: Box, hider: Element | null, out = 0, back = 0, sure = placed && !swayed) => {
-      if (sure) {
+      if (sure || placed || within) {
         Object.assign(seen, { left: Math.max(seen.left, edge.left + back), right: Math.min(seen.right, edge.right - back), top: Math.max(seen.top, edge.top), bottom: Math.min(seen.bottom, edge.bottom) });
         gone ||= seen.right - seen.left <= slack.x || seen.bottom - seen.top <= slack.y;
       }
@@ -448,9 +450,14 @@ export function contentAt({ chrome = null, known = new Map(), first = false }: {
     for (let el: Element | null = start; el !== null && el !== html; ) {
       const style = getComputedStyle(el);
       const painted = paints(style);
-      if (!placed && (style.position !== 'static' || holds(style))) placed = true;
+      if (!placed) {
+        const holder = (style.position !== 'static' && style.display !== 'contents') || holds(style);
+        if (holder && turnOf(el).plain) [placed, within] = [true, false];
+        else if (holder || mayHold(style, 'opacity')) within = true;
+      }
       const rows = /^table-(row|header|footer)/.test(style.display); // they scroll nothing, whatever their style says
       if (cuts(el, style)) {
+        if (within) swayed = true;
         const own = clipBox(el);
         if (hasMargin(style, painted)) {
           // it may show more than it holds, but nothing less than its padding box, or its content box where the margin is of
@@ -526,13 +533,16 @@ export function contentAt({ chrome = null, known = new Map(), first = false }: {
       held = true;
       leaves(html);
     }
-    const scrolled = native(Element, native(Document, document, 'scrollingElement') ?? html, 'scrollLeft'); // a page's own `var scrollX` replaces the window's
-    const reach = held ? near(native(Element, html, 'scrollWidth') - scrolled, scrolled) : null;
+    // a page's own `var scrollX` replaces the window's. No such element, in a page without a doctype whose <body> may scroll
+    // too: how far it is scrolled isn't told
+    const scroller = native(Document, document, 'scrollingElement');
+    const scrolled = scroller === null ? null : native(Element, scroller, 'scrollLeft');
+    const reach = held && scrolled !== null ? near(native(Element, html, 'scrollWidth') - scrolled, scrolled) : null;
     if (!ends && reach === null && free.right) doubted ??= 'end';
     // scrolling back brings in what a script has scrolled away, but nothing in a page that hides its overflow, and a fixed box
     // doesn't move. How far it moves a sticky one isn't told. A page that runs from right to left by its writing mode is scrolled
     // by a negative number
-    const begins = fixed || scrolled === 0 || hides(pageStyle.overflowX) ? 0 : sticks.x ? null : near(-Math.abs(scrolled), 0);
+    const begins = fixed || scrolled === 0 || hides(pageStyle.overflowX) ? 0 : sticks.x || scrolled === null ? null : near(-Math.abs(scrolled), 0);
     if (begins === null) unknown({ left: 0, right: Infinity, top: -Infinity, bottom: Infinity }, 'left');
     // these edges are the page's, whatever box holds the content
     lose({ left: begins ?? -Infinity, right: ends ? page.width : reach ?? Infinity, top: -Infinity, bottom: Infinity }, null, 0, 0, !swayed);
