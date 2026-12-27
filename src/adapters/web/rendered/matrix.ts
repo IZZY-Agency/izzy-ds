@@ -45,7 +45,7 @@ export function renderMatrix(themes: ThemesManifest, config: Config, pseudoLocal
 /**
  * The default look of each brand the tier renders: its default appearance, left to right, default text size, the source
  * locale. The one list of the renderings that check something else than the matrix does, each a page visit and a unit of
- * its own (`#reflow`, issue #125), for every component state and route.
+ * its own (`#reflow`, issue #125; `#text-spacing`, issue #126), for every component state and route.
  */
 export function defaultLooks(themes: ThemesManifest, config: Config, tier: Tier): RenderConfig[] {
   if (tier === 'edit') return [];

@@ -1,0 +1,2 @@
+/* test input: the same, in a box that scrolls */
+.subtitle { white-space: pre; line-height: 1.2; block-size: 8.4em; overflow: auto; }

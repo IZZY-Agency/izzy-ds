@@ -22,6 +22,7 @@ import { loopingAnimations, settle } from './looping-animations.js';
 import { REFLOW_VIEWPORTS, viewportFor } from './matrix.js';
 import { PLAN_ENV, STORYBOOK_CHROME, resultFile, screenshotsComparable, UPDATE_ENV, type RenderPlan, type RenderUnit, type UnitOutcome } from './plan-file.js';
 import { firstMove, parkedCount, reflowFaults, unjudgedNote } from './reflow.js';
+import { addTextSpacing, TEXT_SPACING, textSpacingFaults, textSpacingNote } from './text-spacing.js';
 
 // the ANSI colour codes Playwright's expect messages carry
 const ANSI = /\u001b\[[0-9;]*m/g;
@@ -216,9 +217,20 @@ async function reflow(browser: Browser, unit: RenderUnit): Promise<UnitOutcome> 
   return { id: unit.id, reflow: reflowFaults(narrow, wide), ...(note === null ? {} : { reflowNotes: [note] }) };
 }
 
+// The text spacing check's unit: one visit, measured as the page is and again with the spacing a reader may set.
+const textSpacing = (browser: Browser, unit: RenderUnit): Promise<UnitOutcome> =>
+  measured(browser, unit, viewportFor(unit.config), async (page) => {
+    const before = await settledContent(page, unit, 'text spacing', 'before the text spacing was added', true);
+    await page.evaluate(addTextSpacing, TEXT_SPACING);
+    const after = await settledContent(page, unit, 'text spacing', 'with the text spacing added', false);
+    const note = textSpacingNote(before, after);
+    return { id: unit.id, textSpacing: textSpacingFaults(before, after), ...(note === null ? {} : { textSpacingNotes: [note] }) };
+  }, true);
+
 // One unit: one page visit in its configuration, which each of its checks reads.
 async function render(browser: Browser, unit: RenderUnit, plan: RenderPlan, testInfo: SuiteTestInfo, update: boolean, started: number): Promise<UnitOutcome> {
   if (unit.checks.includes('reflow')) return reflow(browser, unit);
+  if (unit.checks.includes('text-spacing')) return textSpacing(browser, unit);
   const outcome: UnitOutcome = { id: unit.id };
   const comparable = screenshotsComparable(process.platform);
   const runs = unit.checks.filter((c) => c !== 'visual' || comparable);

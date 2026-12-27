@@ -1,0 +1,3 @@
+/* test input: Card whose title and subtitle are cut off without any added spacing: one by an ellipsis, one after two lines */
+.title { inline-size: 3em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.subtitle { inline-size: min-content; overflow-wrap: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }

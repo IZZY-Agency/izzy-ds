@@ -1,0 +1,228 @@
+// The text spacing check (WCAG 1.4.12, issue #126) on the IZZY example's real components, in Playwright's Chromium. The
+// passing side is the example as it is. Each failing or control page is one of its pages with one CSS change, a test input
+// from test/fixtures/web-text-spacing/<Component>.<name>.css, or one change of its HTML. No expectation holds a number that
+// a font decides: the amounts are measured in the page (past-edge.ts), and the boxes fit their text whatever its font.
+// Slow-tier file: it needs the example installed (`npm ci --prefix examples/izzy/web`) and Chromium.
+import { readdirSync, readFileSync } from 'node:fs';
+import path from 'node:path';
+import { chromium, type Browser, type Page } from '@playwright/test';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import type { RenderConfig } from '../../../src/core/types.js';
+import { renderedUnitId } from '../../../src/check/units.js';
+import type { RenderPlan, RenderUnit, UnitOutcome } from '../../../src/adapters/web/rendered/plan-file.js';
+import type { Running } from '../../../src/adapters/web/rendered/server.js';
+import { serveStatic } from '../../../src/adapters/web/rendered/static-server.js';
+import { renderUnit } from '../../../src/adapters/web/rendered/suite.js';
+import { addTextSpacing, TEXT_SPACING } from '../../../src/adapters/web/rendered/text-spacing.js';
+import { EXAMPLE_STATES as STATES, buildExample, exampleFolder, statePage } from '../../support/example-site.js';
+import { past, type Side } from '../../support/past-edge.js';
+
+vi.setConfig({ testTimeout: 30_000, hookTimeout: 180_000 });
+
+const FIXTURES = path.join(import.meta.dirname, '../../fixtures/web-text-spacing');
+const config: RenderConfig = { brand: 'izzy', appearance: 'dark', direction: 'ltr', textSize: 'default', locale: 'en' };
+const SUBTITLE = 'Everyone has a license. Nobody works differently.';
+
+let browser: Browser;
+let server: Running;
+let site: string;
+let states: { component: string; state: string }[];
+beforeAll(async () => {
+  site = exampleFolder('izzy-ds-text-spacing-site-');
+  await buildExample(site);
+  states = readdirSync(path.join(site, STATES)).flatMap((component) => readdirSync(path.join(site, STATES, component)).map((state) => ({ component, state })));
+  // the Card's subtitle with one word to a line: how many lines there are is no matter of the font
+  statePage(site, 'Card', 'default', 'lines', SUBTITLE, SUBTITLE.replaceAll(' ', '\n'));
+  for (const file of readdirSync(FIXTURES)) {
+    const [component, name] = file.split('.') as [string, string];
+    statePage(site, component, 'lines', name, '</head>', `<style>${readFileSync(path.join(FIXTURES, file), 'utf8')}</style></head>`);
+  }
+  const variant = (from: string, name: string, find: string, put: string) => statePage(site, 'Card', from, name, find, put);
+  const script = (js: string) => `<script>document.fonts.ready.then(() => { const $ = (s) => document.querySelector(s); ${js} });</script></body>`;
+  // boxes given the size their text has in the page's own font: one line, the same with an ellipsis, the whole card
+  const oneLine = "const t = $('.title'); Object.assign(t.style, { whiteSpace: 'nowrap', overflow: 'hidden', inlineSize: 'max-content' }); t.style.inlineSize = t.getBoundingClientRect().width + 'px';";
+  variant('default', 'one-line', '</body>', script(oneLine));
+  variant('default', 'ellipsis', '</body>', script(`${oneLine} t.style.textOverflow = 'ellipsis';`));
+  variant('default', 'full-card', '</body>', script("const c = $('.card'); c.style.overflow = 'hidden'; c.style.boxSizing = 'border-box'; c.style.paddingBlockEnd = '0'; c.style.blockSize = c.getBoundingClientRect().height + 'px';"));
+  // the same card with an icon button at its end, and with a page in a frame
+  variant('full-card', 'control', '</article>', '<button id="icon" aria-label="Test input" style="flex:none;box-sizing:border-box;inline-size:24px;block-size:24px"></button></article>');
+  variant('default', 'framed', '</article>', '</article><iframe src="../default/" title="Test input"></iframe>');
+  // the box of a set height at 1280 px alone, and as a part of Storybook's own markup in a story that has rendered
+  variant('fixed-height', 'at-1280', '.subtitle { white-space: pre; line-height: 1.2; block-size: 8.4em; overflow: hidden; }', '@media (width: 1280px) { .subtitle { white-space: pre; line-height: 1.2; block-size: 8.4em; overflow: hidden; } }');
+  variant('fixed-height', 'sb-wrapper', 'class="card"', 'class="card sb-wrapper"');
+  variant('sb-wrapper', 'storybook-markup', '</head>', "<script>window.__STORYBOOK_PREVIEW__ = { currentRender: { phase: 'finished' } };</script></head>");
+  // room for all the added spacing but what comes after the last letter: nothing of the text is lost
+  variant('default', 'last-letter', '</body>', script(`${oneLine} const n = t.textContent.length; const words = t.textContent.split(' ').length - 1; const em = parseFloat(getComputedStyle(t).fontSize); t.style.inlineSize = t.getBoundingClientRect().width + ((n - 1) * 0.12 + words * 0.16) * em + 'px';`));
+  // the page's own rule for the line height has an id and !important; a policy that lets no other style sheet in
+  variant('important', 'important-id', 'class="card"', 'id="test-input" class="card"');
+  variant('fixed-height', 'policy', '</head>', '<meta http-equiv="Content-Security-Policy" content="style-src \'none\'"></head>');
+  // a renderer that throws, a script that moves the text without end: from the start, and once the spacing is there
+  variant('default', 'broken', '</body>', "<script>document.body.replaceChildren(); throw new Error('test input: the renderer failed');</script></body>");
+  const moves = "let n = 0; setInterval(() => { $('.card').prepend(document.createElement('h2')); }, 40);";
+  variant('default', 'moves-on', '</body>', script(moves));
+  const spaced = (js: string) => script(`const wait = setInterval(() => { if (parseFloat(getComputedStyle($('.title')).wordSpacing) === 0) return; clearInterval(wait); ${js} }, 5);`);
+  variant('fixed-height', 'moves-on-spaced', '</body>', spaced("let n = 0; setInterval(() => { n += 7; $('.subtitle').style.blockSize = 20 + (n % 60) + 'px'; }, 40);"));
+  variant('default', 'throws-spaced', '</body>', spaced("throw new Error('test input: failed when spaced');"));
+  // a text that comes only with the spacing, in a box too small for it
+  variant('default', 'comes-spaced', '</body>', spaced("$('.card').insertAdjacentHTML('beforeend', '<div style=\"inline-size:9px;overflow:hidden;white-space:nowrap\">Test input</div>');"));
+  // what the check doesn't look into
+  variant('default', 'shadow', '</article>', '</article><x-test><template shadowrootmode="open">Test input</template></x-test>');
+  variant('default', 'rtl-body', '</head>', '<style>body { direction: rtl; }</style></head>');
+  variant('default', 'huge', '</body>', "<script>for (let i = 0; i < 20001; i += 1) document.body.append(document.createElement('i'));</script></body>");
+  server = await serveStatic(site);
+  browser = await chromium.launch();
+});
+afterAll(async () => {
+  await browser?.close();
+  await server?.stop();
+});
+
+const urlOf = (component: string, state: string) => `${server.url}/${STATES}/${component}/${state}/?brand=izzy&theme=dark&dir=ltr`;
+async function spacingAt(component: string, state: string, more: Partial<RenderUnit> = {}): Promise<UnitOutcome> {
+  const unit: RenderUnit = { id: renderedUnitId('web', component, state, config, 'text-spacing'), component, state, config, url: urlOf(component, state), checks: ['text-spacing'], screenshot: '', ...more };
+  const plan: RenderPlan = { v: 1, root: site, results: 'results', a11yTags: [], units: [unit] };
+  return renderUnit(browser, unit, plan, { timeout: 0, snapshotPath: () => path.join(site, 'unused.png') }, false, Date.now());
+}
+/** What the added spacing cuts off, by a flat style sheet of the test's own. */
+async function cutBySpacing(state: string, what: string, side: Side, edge: string, text = true): Promise<unknown> {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, colorScheme: 'dark', reducedMotion: 'reduce' });
+  try {
+    await page.goto(urlOf('Card', state));
+    await page.evaluate(() => document.fonts.ready.then(() => undefined));
+    await page.addStyleTag({ content: '* { line-height: 1.5 !important; letter-spacing: 0.12em !important; word-spacing: 0.16em !important; } p { margin-bottom: 2em !important; }' });
+    return await past(page, what, side, edge, text);
+  } finally {
+    await page.close();
+  }
+}
+const CARD = 'body > div:nth-of-type(1) > article:nth-of-type(1)';
+
+describe.concurrent('the text spacing check on the example', () => {
+  it('passes every state of every component as it is', async () => {
+    expect(states.length).toBe(15);
+    const all = await Promise.all(states.map(async (s) => [s, await spacingAt(s.component, s.state)] as const));
+    for (const [s, o] of all) expect([s, o.error, o.textSpacing, o.textSpacingNotes]).toEqual([s, undefined, [], undefined]);
+  });
+
+  it('fails a text whose lines no longer fit a box of a set height', async () => {
+    expect((await spacingAt('Card', 'fixed-height')).textSpacing).toEqual([{ element: `${CARD} > p:nth-of-type(1)`, by: await cutBySpacing('fixed-height', '.subtitle', 'bottom', '.subtitle'), text: SUBTITLE }]);
+  });
+
+  it.each(['one-line', 'ellipsis'])('fails a text whose letters and words no longer fit a box of a set width: %s', async (state) => {
+    expect((await spacingAt('Card', state)).textSpacing).toEqual([{ element: `${CARD} > h2:nth-of-type(1)`, by: await cutBySpacing(state, '.title', 'right', '.title'), text: 'Corporate AI Training' }]);
+  });
+
+  it('fails what the space after a paragraph pushes out of a box of a set height', async () => {
+    expect((await spacingAt('Card', 'full-card')).textSpacing).toEqual([{ element: `${CARD} > a:nth-of-type(1)`, by: await cutBySpacing('full-card', '.link', 'bottom', '.card'), text: 'VIEW DETAILS' }]);
+  });
+
+  it('fails a control that draws no text, by its box, when the text above pushes it out', async () => {
+    expect((await spacingAt('Card', 'control')).textSpacing).toEqual([
+      { element: `${CARD} > button:nth-of-type(1)`, by: await cutBySpacing('control', '#icon', 'bottom', '.card', false), text: 'Test input' },
+    ]);
+  });
+
+  it('judges the page at the width of the other checks', async () => {
+    expect((await spacingAt('Card', 'at-1280')).textSpacing).toHaveLength(1);
+  });
+
+  it("leaves Storybook's own markup out, in a story alone", async () => {
+    const story = await spacingAt('Card', 'storybook-markup', { gallery: 'storybook' });
+    expect([story.error, story.textSpacing]).toEqual([undefined, []]);
+    expect((await spacingAt('Card', 'storybook-markup')).textSpacing).toHaveLength(1);
+  });
+
+  it.each(['important', 'important-id', 'policy'])("is not kept out by the page's own rules or policy: %s", async (state) => {
+    expect((await spacingAt('Card', state)).textSpacing).toEqual((await spacingAt('Card', 'fixed-height')).textSpacing);
+    expect((await spacingAt('Card', state)).textSpacing).toHaveLength(1);
+  });
+
+  it('keeps a line height above the minimum: the text below a line that grows is cut, where lowering it would make room', async () => {
+    // the test's own flat sheet lowers it, and the text fits
+    await expect(cutBySpacing('kept', '.subtitle', 'bottom', '.card')).rejects.toThrow('.subtitle is not past the bottom edge');
+    expect((await spacingAt('Card', 'kept')).textSpacing).toEqual([{ element: `${CARD} > p:nth-of-type(1)`, by: expect.any(Number), text: SUBTITLE }]);
+  });
+
+  it.each([
+    'scrolls', 'grows', // nothing is lost
+    'clamped', // cut off without the spacing too
+    'hidden-label', // hidden visually on purpose
+    'last-letter', // only the space after the last letter is past the edge
+  ])('passes %s', async (state) => {
+    const o = await spacingAt('Card', state);
+    expect([o.error, o.textSpacing]).toEqual([undefined, []]);
+  });
+});
+
+describe.concurrent('a page the text spacing check cannot judge is an error, never a pass', () => {
+  it.each([
+    ['broken', /^the page threw an error, so nothing was checked: test input: the renderer failed/],
+    ['throws-spaced', /^the page threw an error, so nothing was checked: test input: failed when spaced/],
+    ['moves-on', /^the layout did not settle before the text spacing was added: two measurements 100 ms apart still differ after 3 s, so nothing was checked; the first difference is /],
+    ['moves-on-spaced', /^the layout did not settle with the text spacing added: two measurements 100 ms apart still differ after 3 s, so nothing was checked; the first difference is /],
+    ['rtl-body', /^the page runs right to left by its CSS/],
+    ['huge', /^the page has more than 20000 elements, more than the text spacing check measures, so nothing was checked$/],
+  ])('%s', async (state, error) => {
+    const o = await spacingAt('Card', state);
+    expect([o.textSpacing, o.error]).toEqual([undefined, expect.stringMatching(error)]);
+  });
+});
+
+describe.concurrent('what the text spacing check does not judge', () => {
+  it.each([
+    ['shadow', 'content in a shadow root (1 on this page)'],
+    ['framed', 'content in a frame (1 on this page)'],
+    ['comes-spaced', '1 element that is there only with the spacing, and cut off'],
+  ])('is said in a note, and changes no outcome: %s', async (state, says) => {
+    const o = await spacingAt('Card', state);
+    expect([o.error, o.textSpacing, o.textSpacingNotes]).toEqual([undefined, [], [`not judged for being cut off by text spacing: ${says}`]]);
+  });
+});
+
+describe.concurrent('addTextSpacing', () => {
+  // Test inputs: minimal pages for the values alone.
+  const on = async <T>(html: string, use: (page: Page) => Promise<T>): Promise<T> => {
+    const page = await browser.newPage();
+    try {
+      await page.setContent(`<!doctype html><title>Test input</title>${html}`);
+      return await use(page);
+    } finally {
+      await page.close();
+    }
+  };
+  const valuesOf = (page: Page) => page.evaluate(() => Object.fromEntries([...document.querySelectorAll('[id]')].map((el) => {
+    const s = getComputedStyle(el);
+    return [el.id, [s.lineHeight, s.letterSpacing, s.wordSpacing, s.marginBlockEnd]];
+  })));
+  const values = (html: string) => on(html, async (page) => {
+    await page.evaluate(addTextSpacing, TEXT_SPACING);
+    return valuesOf(page);
+  });
+
+  it('gives each text the four values of WCAG 1.4.12, by its own font size', async () => {
+    expect(await values('<div id="a" style="font-size:10px"><p id="b">Test</p><span id="c" style="font-size:20px">input</span></div>')).toEqual({
+      a: ['15px', '1.2px', '1.6px', '0px'], b: ['15px', '1.2px', '1.6px', '20px'], c: ['30px', '2.4px', '3.2px', '0px'],
+    });
+  });
+
+  it('keeps each value that is higher already, the others not, and what an element inherits is judged by its own font size', async () => {
+    expect(await values('<style>div{font-size:10px}</style><div id="a" style="line-height:3">Test</div><div id="b" style="letter-spacing:2px"><b id="c" style="font-size:20px">x</b></div><div id="d" style="word-spacing:5px"></div><p id="e" style="font-size:10px;margin-bottom:50px"></p><div id="f" style="letter-spacing:50%;word-spacing:10%"></div>')).toEqual({
+      a: ['30px', '1.2px', '1.6px', '0px'], b: ['15px', '2px', '1.6px', '0px'], c: ['30px', '2.4px', '3.2px', '0px'],
+      d: ['15px', '1.2px', '5px', '0px'], e: ['15px', '1.2px', '1.6px', '50px'], f: ['15px', '50%', '1.6px', '0px'],
+    });
+  });
+
+  it('marks no element but those with a higher value of their own', async () => {
+    const marked = await on('<div style="margin-bottom:90px">Test</div><p style="margin-bottom:90px">input</p>', async (page) => {
+      await page.evaluate(addTextSpacing, TEXT_SPACING);
+      return page.evaluate(() => [...document.querySelectorAll('[data-izzy-ds-text-spacing]')].map((el) => el.localName));
+    });
+    expect(marked).toEqual(['p']);
+  });
+
+  it('is an error where the page keeps the style sheet out', async () => {
+    await on('<meta http-equiv="Content-Security-Policy" content="style-src \'none\'"><p>Test input</p>', async (page) => {
+      await expect(page.evaluate(addTextSpacing, TEXT_SPACING)).rejects.toThrow(/the page let no style sheet in, so the text spacing could not be added/);
+    });
+  });
+});
