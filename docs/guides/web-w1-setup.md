@@ -982,7 +982,7 @@ It measures the page; it doesn't rebuild the browser's layout. A person still lo
 - a text that is mirrored, turned by a transform or written vertically, when no more of it is cut off than its letter spacing. That loss may be the blank after the last letter, and the check doesn't know on which side the browser put it. A larger loss fails. The unit's detail says how many texts;
 - a text with letter spacing that is cut off in a box with a 3D transform, or in one that has a `zoom` and is mirrored, turned or written vertically. There the page doesn't say how large that blank is drawn, so no loss is judged, however large. The unit's detail says how many texts;
 - a text whose letter spacing adds a length and a percentage (`calc(1px + 10%)`), when it is cut off along its lines. The unit's detail says how many;
-- what goes past the edge of a box with an `overflow-clip-margin` (under `overflow: clip` or paint containment), since such a box shows more than it holds. The unit's detail says how many texts and controls;
+- what goes past the padding edge of a box with an `overflow-clip-margin` (under `overflow: clip` or paint containment), or past its content edge when the margin is of the `content-box`: the check can't tell where such a box clips. What stays inside is judged. The unit's detail says how many texts and controls;
 - a loss above or below a text that is smaller than a quarter of its font size, since a line's box is taller than its letters. In vertical writing that is a loss at its sides. A text turned by a transform counts as one whose lines run across;
 - content whose element is fixed inside an ancestor with a `transform`: it is judged against the window, not against that ancestor;
 - a button or link whose text is whole while part of its box is cut off;
@@ -1014,7 +1014,7 @@ A person still looks at:
 - a text or control that was whole and that the page then removes from the document, hides by `visibility`, `opacity`, `inert` or `aria-hidden`, or writes anew. The unit's detail says how many elements;
 - a text that keeps a spacing of its own below the one added, as one in a `style` attribute with `!important` does. The unit's detail names the property and says how many elements. Where axe runs too (gallery states, not routes), its `avoid-inline-spacing` reports the attribute;
 - a text whose letter or word spacing adds a length and a percentage (`calc(1px + 10%)`): how large it is can't be told, so it stays as it is. The unit's detail says how many elements;
-- a mirrored, turned or vertical text cut off by no more than its letter spacing, or by any amount under a 3D transform or a `zoom`; what goes past the edge of a box with an `overflow-clip-margin`, and a loss smaller than a quarter of the font size across the lines: as for `web/reflow`;
+- a mirrored, turned or vertical text cut off by no more than its letter spacing, or by any amount under a 3D transform or a `zoom`; what goes past a box with an `overflow-clip-margin`, and a loss smaller than a quarter of the font size across the lines: as for `web/reflow`;
 - a text already cut off without the spacing, however much more of it is lost with it;
 - content that is transparent when the page loads, and content fixed inside an ancestor with a `transform`, which is judged against the window;
 - text that overlaps other text, or runs out of its box with nothing cutting it off;

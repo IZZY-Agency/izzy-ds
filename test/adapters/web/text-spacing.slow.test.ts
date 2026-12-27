@@ -291,7 +291,7 @@ describe.concurrent('what the text spacing check does not judge', () => {
     ['turned-deep', 'letter-spaced text cut off in a box that is turned in three dimensions, or zoomed and mirrored, turned or vertical (1 on this page)'],
     ['insists', '1 element whose own line-height kept the spacing out, 1 element whose own letter-spacing kept the spacing out, 1 element whose own word-spacing kept the spacing out'],
     ['mixed-spacing', "1 element whose letter-spacing can't be told"],
-    ['clip-margin', 'content past the edge of a box with an overflow-clip-margin (1 on this page)'],
+    ['clip-margin', "content in a box with an overflow-clip-margin, whose clip edge can't be told (1 on this page)"],
     ['removed', '1 element whose content is not in the page any more with the spacing'],
     ['veiled', '2 elements that the page hides with the spacing'],
   ])('is said in a note, and changes no outcome: %s', async (state, says) => {

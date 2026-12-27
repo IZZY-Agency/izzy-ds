@@ -249,7 +249,7 @@ describe.concurrent('what the reflow check does not judge', () => {
 
   it('is what goes past the edge of a box with a clip margin, where the browser may show it', async () => {
     const o = await reflowAt('Card', 'clip-margin');
-    expect([o.error, o.reflow, o.reflowNotes]).toEqual([undefined, [], ['not judged for being cut off at 320 px: content past the edge of a box with an overflow-clip-margin (1 on this page)']]);
+    expect([o.error, o.reflow, o.reflowNotes]).toEqual([undefined, [], ["not judged for being cut off at 320 px: content in a box with an overflow-clip-margin, whose clip edge can't be told (1 on this page)"]]);
   });
 
   it('is what is cut off at 320 px where a shape holds it at 1280 px, which is said; without the shape it fails', async () => {
@@ -606,7 +606,11 @@ describe.concurrent('contentAt', () => {
     expect(await said(input('overflow:hidden;overflow-clip-margin:20px'))).toEqual([40]);
     expect(await said(input('contain:paint;overflow:hidden;overflow-clip-margin:20px'))).toEqual([40]);
     expect(await said(box('overflow:clip;overflow-clip-margin:20px', 50))).toEqual(['whole']);
-    expect(await said(box('overflow:clip;overflow-clip-margin:content-box', 50))).toEqual(['margin']);
+    // one of the content box is judged by that box, since the padding may be clipped: 60 px here, at 18 px from the left
+    const field = (wide: number, style = '') => `<div style="overflow:clip;overflow-clip-margin:content-box;width:60px;height:20px;padding:0 9px;border:solid;border-width:0 9px;${style}"><input style="width:${wide}px;height:9px;box-sizing:border-box;margin:0;display:block"></div>`;
+    expect(await Promise.all([field(60), field(65), field(60, 'overflow-clip-margin:content-box 9px'), field(65, 'padding:0'), field(60, 'padding:0'), field(65, 'overflow-clip-margin:9px')].map(said))).toEqual([['whole'], ['margin'], ['whole'], ['margin'], ['whole'], ['whole']]);
+    expect(await Promise.all([60, 65].map((n) => said(`<div style="transform:scale(3);transform-origin:0 0">${field(n)}</div>`)))).toEqual([['whole'], ['margin']]);
+    expect(await Promise.all(['margin-left:-5px', 'margin-top:-5px', 'margin-top:16px'].map((move) => said(field(60, 'padding:9px').replace('margin:0', move))))).toEqual([['margin'], ['margin'], ['margin']]);
     // along the axis it clips alone, and what a box farther out cuts is cut
     expect(await said(`<div style="overflow-x:clip;overflow-clip-margin:9px;width:200px;height:4px">${input('')}</div>`)).toEqual(['whole']);
     expect(await said(`<div style="width:80px;overflow:hidden">${input('overflow:clip;overflow-clip-margin:20px')}</div>`)).toEqual([20]);

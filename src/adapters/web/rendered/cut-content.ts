@@ -45,7 +45,7 @@ export interface Unjudged {
   frame: number; // an embedded page, not looked into
   blank: number; // a text cut by no more than the blank after its last letter, whose place isn't known (lettersBox)
   bound: number; // the same where how large the blank is drawn isn't known either (Turn), whatever the loss
-  margin: number; // a text or control past the edge of a box with an overflow-clip-margin, which may show it
+  margin: number; // a text or control that goes past a box with an overflow-clip-margin, which may show it
   spacing: number; // a text cut along its lines whose letter spacing is no one length (`calc(1px + 10%)`): so its blank isn't known
 }
 /** What contentAt takes only so many of, on one page. */
@@ -130,7 +130,7 @@ const KINDS: Record<keyof Unjudged, string> = {
   shadow: 'content in a shadow root', shape: 'content under a clip-path or a mask', frame: 'content in a frame',
   blank: 'text in a mirrored, turned or vertical box, cut off by no more than its letter spacing',
   bound: 'letter-spaced text cut off in a box that is turned in three dimensions, or zoomed and mirrored, turned or vertical',
-  margin: 'content past the edge of a box with an overflow-clip-margin',
+  margin: "content in a box with an overflow-clip-margin, whose clip edge can't be told",
   spacing: "text cut off along its lines whose letter-spacing can't be told",
 };
 /** What contentAt didn't judge on this page, a phrase for each kind. */
@@ -212,16 +212,17 @@ export function contentAt({ chrome = null, known = new Map() }: { chrome?: strin
     }
     return ['body', ...parts].join(' > ');
   };
-  // the padding box, where an element clips, in the coordinates it is drawn in: a transform scales its borders too. Scroll
-  // bars take no place: Playwright starts headless Chromium with --hide-scrollbars
-  const clipBox = (el: Element): Box => {
+  // the padding box, where an element clips, in the coordinates it is drawn in: a transform scales its borders too; `within`:
+  // less its padding, the content box. Scroll bars take no place: Playwright starts headless Chromium with --hide-scrollbars
+  const clipBox = (el: Element, within = false): Box => {
     const b = el.getBoundingClientRect();
     if (!(el instanceof HTMLElement) || el.offsetWidth === 0 || el.offsetHeight === 0) return b;
     const style = getComputedStyle(el);
     const [x, y] = [b.width / el.offsetWidth, b.height / el.offsetHeight];
+    const edge = (border: string, padding: string) => parseFloat(border) + (within ? parseFloat(padding) : 0);
     return {
-      left: b.left + parseFloat(style.borderLeftWidth) * x, top: b.top + parseFloat(style.borderTopWidth) * y,
-      right: b.right - parseFloat(style.borderRightWidth) * x, bottom: b.bottom - parseFloat(style.borderBottomWidth) * y,
+      left: b.left + edge(style.borderLeftWidth, style.paddingLeft) * x, top: b.top + edge(style.borderTopWidth, style.paddingTop) * y,
+      right: b.right - edge(style.borderRightWidth, style.paddingRight) * x, bottom: b.bottom - edge(style.borderBottomWidth, style.paddingBottom) * y,
     };
   };
   const clips = (el: Element, display: string) => !(el === document.body && fromBody) && display !== 'inline' && display !== 'contents';
@@ -346,8 +347,9 @@ export function contentAt({ chrome = null, known = new Map() }: { chrome?: strin
       if (clips(el, style.display) && (painted || style.overflowX !== 'visible' || style.overflowY !== 'visible')) {
         const own = clipBox(el);
         if (hasMargin(style, painted)) {
-          // it may show more than it holds, or with the content box less: only what is well inside is known to be in view
-          const inner = style.overflowClipMargin.includes('content-box') ? { left: Infinity, right: -Infinity, top: Infinity, bottom: -Infinity } : own;
+          // it may show more than it holds, but nothing less than its padding box, or its content box where the margin is of
+          // that: what is inside is in view, and where the box clips what goes farther can't be told
+          const inner = style.overflowClipMargin.includes('content-box') ? clipBox(el, true) : own;
           const [x, y] = [painted || hides(style.overflowX), painted || hides(style.overflowY)];
           const beyond = past(box, inner).some(({ side, by }) => (side === 'left' || side === 'right' ? x && by > slack.x : y && by > slack.y));
           if (beyond && !(whole && el === start)) doubted ??= 'margin';
