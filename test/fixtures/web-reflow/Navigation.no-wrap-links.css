@@ -1,0 +1,3 @@
+/* test input: Navigation whose page links stay on one row, in a list that hides what doesn't fit */
+.links { flex-wrap: nowrap !important; inline-size: 100%; overflow: hidden; }
+.links li { flex: none; }

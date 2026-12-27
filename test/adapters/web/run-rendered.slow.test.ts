@@ -98,6 +98,14 @@ describe('runRendered on web-static (pr, scope.all)', () => {
     expect(pr.filter((r) => r.outcome === 'error'), show(pr)).toEqual([]);
   });
 
+  it('judges the reflow of every state and route in the default look, each in a unit of its own (issue #125)', () => {
+    const reflow = pr.filter((r) => r.unit.endsWith('#reflow'));
+    expect(reflow.map((r) => r.unit.replace('#reflow', '')).sort()).toEqual(
+      pr.filter((r) => r.unit.endsWith(`@${renderedUnitId('web', 'x', 'y', DARK_EN).split('@')[1]}#screenshot`)).map((r) => r.unit.replace('#screenshot', '')).sort());
+    expect(reflow.length).toBeGreaterThan(1);
+    expect(reflow.filter((r) => r.outcome !== 'pass'), show(reflow)).toEqual([]);
+  });
+
   it("impeccable ran with Playwright's browser: its findings sit on the projection units", () => {
     expect(pr.some((r) => r.unit === 'web:rendered:impeccable'), show(pr)).toBe(false);
     const u = unitOf(pr, renderedUnitId('web', 'Button', 'disabled', cfg('light', 'ltr', 'en'))); // the projection, fx/light

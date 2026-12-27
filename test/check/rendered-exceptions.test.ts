@@ -277,6 +277,41 @@ describe('matched, unmatched and not-judged', () => {
     expect(r.results.some((x) => x.unit.startsWith('web:rendered-exception:'))).toBe(false);
   });
 
+  // ruling 18 of the review of #271: the reflow check has a unit of its own, in the default look alone (dark here)
+  describe('an exception for web/reflow counts the #reflow units alone', () => {
+    const reflow = (outcome: CheckUnitResult['outcome']) => rendered([DARK]).map((u): CheckUnitResult => ({ ...u, unit: `${u.unit}#reflow`, outcome }));
+    const status = async (configurations: Ex['configurations'], units: CheckUnitResult[]) => {
+      const r = await go(await repo(buttonWith({ rule: 'web/reflow', configurations })), web([...rendered(NIGHTLY_CONFIGS), ...units], () => true), { tier: 'nightly' });
+      return [r.exceptions[0]!.status, r.exceptions[0]!.detail];
+    };
+    const NONE = 'no web/reflow unit rendered Button/default at a selected configuration';
+
+    it('a look the check does not render is not judged, whatever else rendered it', async () => {
+      expect(await status(['*,light,*,*,*'], reflow('pass'))).toEqual(['not-judged', NONE]);
+      expect(await status('all', [])).toEqual(['not-judged', NONE]);
+    });
+    it('a look it rendered is unmatched when it found nothing, and not judged when it errored', async () => {
+      expect((await status(['*,dark,*,*,*'], reflow('pass')))[0]).toBe('unmatched');
+      expect((await status('all', reflow('pass')))[0]).toBe('unmatched');
+      expect(await status(['*,dark,*,*,*'], reflow('error'))).toEqual(['not-judged', `${unitId('default', DARK)}#reflow did not pass or fail`]);
+    });
+    it('an error of another check at the look is none of its own', async () => {
+      const units = [...rendered(NIGHTLY_CONFIGS, [], { [unitId('default', DARK)]: 'error' }), ...reflow('pass')];
+      const r = await go(await repo(buttonWith({ rule: 'web/reflow', configurations: 'all' })), web(units, () => true), { tier: 'nightly' });
+      expect(r.exceptions[0]!.status).toBe('unmatched');
+    });
+    // review 2 of #271, ruling 10: the inverse
+    it('counts for no other rule: axe ran, so an axe exception that matched nothing is unmatched whatever the reflow visit did', async () => {
+      const axeStatus = async (units: CheckUnitResult[]) => {
+        const r = await go(await repo(buttonWith({ configurations: 'all' })), web(units, () => true), { tier: 'nightly' });
+        return [r.exceptions[0]!.status, r.exceptions[0]!.detail];
+      };
+      expect((await axeStatus([...rendered(NIGHTLY_CONFIGS), ...reflow('error')]))[0]).toBe('unmatched');
+      // nor does a reflow unit that ran show that axe did
+      expect(await axeStatus(reflow('pass'))).toEqual(['not-judged', 'no web unit rendered Button/default']);
+    });
+  });
+
   it('a listed state that matched nothing beside one that did is printed, not failing', async () => {
     const root = await repo(buttonWith({ states: ['default', 'hover'] }));
     const r = await go(root, web(rendered(PR_CONFIGS, [axe('default', LIGHT)])));

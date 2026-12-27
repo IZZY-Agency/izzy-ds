@@ -1,0 +1,4 @@
+/* test input: Card that slides in from past the page's edge, whatever the reader's motion preference */
+@keyframes slide-in { from { transform: translateX(400px); } }
+.card { max-inline-size: 100%; animation: slide-in 9s linear !important; }
+body { overflow-x: hidden; }

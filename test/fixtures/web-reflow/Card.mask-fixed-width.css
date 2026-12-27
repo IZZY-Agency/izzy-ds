@@ -1,0 +1,2 @@
+/* test input: Card under a mask, wider than a narrow screen */
+.card { inline-size: 480px; mask-image: linear-gradient(#000, #000); }

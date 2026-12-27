@@ -1,0 +1,4 @@
+/* test input: Card as a closed overlay, transparent at every width, moved past the page's edge only at a narrow one */
+.card { opacity: 0; }
+@media (width < 640px) { .card { transform: translateX(100%); } }
+body { overflow-x: hidden; }

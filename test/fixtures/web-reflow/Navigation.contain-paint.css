@@ -1,0 +1,3 @@
+/* test input: Navigation that doesn't wrap, in a wrapper whose paint containment cuts it off */
+.navigation, .navigation nav, .navigation ul { flex-wrap: nowrap !important; }
+.frame { contain: paint; }

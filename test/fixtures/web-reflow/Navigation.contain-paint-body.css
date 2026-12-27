@@ -1,0 +1,3 @@
+/* test input: Navigation that does not wrap, on a page whose <body> cuts it off by paint containment, its overflow visible */
+.navigation, .navigation nav, .navigation ul { flex-wrap: nowrap !important; }
+body { contain: paint; }

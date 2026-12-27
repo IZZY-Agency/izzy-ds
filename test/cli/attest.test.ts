@@ -351,7 +351,7 @@ describe('attest and rendered exceptions', () => {
     const reason = 'IZZY (2026-12-22): test input';
     expect(out.trimEnd().split('\n').slice(1)).toEqual([
       `rendered exception in force: web web/axe/color-contrast at default (all): ${reason}`,
-      `rendered exception refused (izzy-ds lets no exception cover web/visual-diff on web: only axe's audit, web/axe/<rule>, can be excepted on web; it never applies): web web/visual-diff at default (all): ${reason}`,
+      `rendered exception refused (izzy-ds lets no exception cover web/visual-diff on web: only axe's audit, web/axe/<rule>, and web/reflow can be excepted on web; it never applies): web web/visual-diff at default (all): ${reason}`,
       `rendered exception expired (its review-by date 2026-01-31 is past; it no longer applies): web web/axe/link-name at default (all): ${reason}`,
       `rendered exception refused (izzy-ds lets no exception cover ios/a11y-contrast on ios: its adapter lets no exception cover any rule yet; it never applies): ios ios/a11y-contrast at default (all): ${reason}`,
     ]);
