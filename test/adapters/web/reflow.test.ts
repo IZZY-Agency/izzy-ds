@@ -243,7 +243,7 @@ describe('unjudgedNote', () => {
     expect(unjudgedNote({ ...NONE, frame: 1 }, 2)).toBe('not judged for being cut off at 320 px: content in a frame (1 on this page), 2 elements exist only at 320 px and lie wholly out of view');
     expect(unjudgedNote({ ...NONE, blank: 2 }, 0, 1)).toBe('not judged for being cut off at 320 px: text in a mirrored, turned or vertical box, cut off by no more than its letter spacing (2 on this page), 1 element is cut off there and can\'t be judged at 1280 px');
     expect(unjudgedNote({ ...NONE, end: 2 }, 0)).toBe("not judged for being cut off at 320 px: content that runs out of a box with layout containment, where how far a region or the page scrolls to it can't be told (2 on this page)");
-    expect(unjudgedNote({ ...NONE, edge: 2 }, 0)).toBe("not judged for being cut off at 320 px: content that a script scrolled out of view, or in an absolute box that a box around it may or may not hold, where what cuts it off can't be told (2 on this page)");
+    expect(unjudgedNote({ ...NONE, edge: 2 }, 0)).toBe("not judged for being cut off at 320 px: content that a script scrolled out of view, in an absolute box that a box around it may or may not hold, or at the edge of a box that is scaled, mirrored or turned, of a cell with collapsed borders or in no table, or of an <html> that cuts into a scrolling region, where what cuts it off can't be told (2 on this page)");
     expect(unjudgedNote(NONE, 0, 2)).toBe("not judged for being cut off at 320 px: 2 elements are cut off there and can't be judged at 1280 px");
   });
 });
@@ -274,6 +274,11 @@ describe('the reflow unit', () => {
   it('says of what no element accounts for that the check could not name it, not that the page itself is too wide', () => {
     expect(results({ reflow: [{ element: 'html', by: 280, why: 'scrolls' }] })[0]!.findings.map((f) => [f.render?.element, f.message])).toEqual([['html',
       'at 320 CSS px wide the page scrolls sideways by 280 px, from something the check could not name (WCAG 1.4.10); look for what is no element of its own, such as a ::before or ::after that reaches past the edge, and let it wrap or shrink']]);
+  });
+
+  it('says of an <html> that cuts what runs out of it that it is what makes the page scroll', () => {
+    expect(results({ reflow: [{ element: 'html', by: 280, root: true, why: 'scrolls' }] })[0]!.findings.map((f) => [f.render?.element, f.message])).toEqual([['html',
+      'at 320 CSS px wide the page scrolls sideways: <html> itself ends 280 px past its edge, and with its paint containment nothing in it reaches farther (WCAG 1.4.10); let the width of <html> shrink with the window']]);
   });
 
   it('sends a finding of a route, which has no spec, to the baseline', () => {

@@ -305,7 +305,9 @@ const reflowFinding = (u: RenderUnit, f: ReflowFault): Finding => {
   const what = f.text ? JSON.stringify(f.text) : 'a control';
   const excuse = excuseOf(u);
   const message = {
-    scrolls: () => f.element === 'html' // what no element accounts for (contentAt)
+    scrolls: () => f.root ? withHint(`at 320 CSS px wide the page scrolls sideways: <html> itself ends ${f.by} px past its edge, and with its paint containment nothing in it reaches farther (WCAG 1.4.10)`,
+      'let the width of <html> shrink with the window')
+      : f.element === 'html' // what no element accounts for (contentAt)
       ? withHint(`at 320 CSS px wide the page scrolls sideways by ${f.by} px, from something the check could not name (WCAG 1.4.10)`,
         'look for what is no element of its own, such as a ::before or ::after that reaches past the edge, and let it wrap or shrink')
       : withHint(`at 320 CSS px wide the page scrolls sideways: this element ends ${f.by} px past its edge (WCAG 1.4.10)`,

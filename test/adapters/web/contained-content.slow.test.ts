@@ -154,8 +154,8 @@ describe.concurrent('content past the end of a region that scrolls, in a box wit
   const picture = (content: string) => `<svg width="300" height="500" viewBox="0 0 30 50"><foreignObject width="30" height="50">${content}</foreignObject></svg>`;
   const rounded = (outer: string, region: string, width: number, own: number, by: number) => box(`${outer};transform-origin:0 0`, box(`overflow-x:auto;${region}`, box(`${LAYOUT}width:${width}px`, button(own, `margin-inline:auto ${-by}px`))));
   it.each([
-    ['turned', box('transform:rotate(3deg);margin:50px 0', inner), 'end'],
-    ['slanted', box('transform:skewX(20deg);transform-origin:0 0', inner), 'end'],
+    ['turned, which does not tell where its scrolling starts either', box('transform:rotate(3deg);margin:50px 0', inner), 'edge'],
+    ['slanted', box('transform:skewX(20deg);transform-origin:0 0', inner), 'edge'],
     ['drawn twice as wide', box('scale:2 1;transform-origin:0 0', inner), 'end'],
     ['drawn twice as high', box('scale:1 2;transform-origin:0 0', inner), 'end'],
     ['drawn twice as large', box('transform:scale(2);transform-origin:0 0', inner), 'end'],
@@ -163,9 +163,11 @@ describe.concurrent('content past the end of a region that scrolls, in a box wit
     ['in a box that is zoomed', box('zoom:2', inner), 'end'],
     ['zoomed itself', box(`${REGION}zoom:2`, box(LAYOUT, button(300))), 'end'],
     ['nearer to the eye', box('perspective:300px;perspective-origin:0 0', box('translate:0 0 100px;transform-origin:0 0', inner)), 'end'],
-    ['nearer to the eye by a transform', box('perspective:300px;perspective-origin:0 0', box('transform:translateZ(100px);transform-origin:0 0', inner)), 'end'],
+    ['nearer to the eye by a transform', box('perspective:300px;perspective-origin:0 0', box('transform:translateZ(100px);transform-origin:0 0', inner)), 'edge'],
     ['in a picture that is drawn larger', picture(box('overflow-x:auto;width:20px', box(LAYOUT, button(30)))), 'end'],
-    ['in a picture that is drawn larger, nothing is lost', picture(flush('margin-left:0.160684px', 'width:20.8462px;padding:0 0.0154241px;border:2.18328px solid', 1.90581, 703.608)), 'whole'],
+    // its border, 2 px of a box 13 px high, is drawn ten times as large: how wide exactly isn't told
+    ['in a picture that is drawn larger, nothing is lost', picture(flush('margin-left:0.160684px', 'width:20.8462px;padding:0 0.0154241px;border:2.18328px solid', 1.90581, 703.608)), 'edge'],
+    ['in a picture that is drawn larger, without a border above, nothing is lost', picture(flush('margin-left:0.160684px', 'width:20.8462px;padding:0 0.0154241px;border:2.18328px solid;border-width:0 2.18328px', 1.90581, 703.608)), 'whole'],
     ['drawn larger, nothing is lost', flush('margin-left:0.160684px;transform:scale(3.59562);transform-origin:0 0', 'width:72.8462px;padding:0 0.0154241px;border:2.18328px solid', 1.90581, 703.608), 'whole'],
     ['zoomed, nothing is lost', flush('margin-left:5.51736px;zoom:5.95302', 'width:103.537px;border:1.35349px solid', 24.5288, 1353.97), 'whole'],
     ['zoomed, and it scrolls past the end it tells', rounded('zoom:1.58', 'width:54.03px', 698.5, 20, 0.61), 'end'],
@@ -184,11 +186,13 @@ describe.concurrent('content past the end of a region that scrolls, in a box wit
     expect(await zoomed(box(`${LAYOUT}width:100px`, box('width:60px;overflow:hidden', button(150))))).toBe(45);
   });
 
-  it('is not judged where the box scrolls nothing or does not say what it scrolls', async () => {
-    const cell = `<td style="${LAYOUT}width:100px;max-width:100px;padding:0">${button(200)}</td>`;
-    expect(await said(`<table><tr style="overflow-x:auto">${cell}</tr></table>`)).toBe('end');
-    for (const group of ['tbody', 'thead', 'tfoot']) expect([group, await said(`<table><${group} style="overflow-x:auto"><tr>${cell}</tr></${group}></table>`)]).toEqual([group, 'end']);
-    expect(await said(`<ruby style="overflow-x:auto">${box(`${LAYOUT}display:inline-block;width:100px`, button(200))}</ruby>`)).toBe('end');
+  it('is judged by the page where the box around it scrolls nothing, whatever its style says', async () => {
+    const cell = (width: number) => `<td style="${LAYOUT}width:100px;max-width:100px;padding:0">${button(width)}</td>`;
+    const table = (inner: string) => `<table style="border-spacing:0">${inner}</table>`;
+    const both = async (page: (width: number) => string) => [await said(page(200)), await said(page(400))];
+    expect(await both((width) => table(`<tr style="overflow-x:auto">${cell(width)}</tr>`))).toEqual(['whole', 80]);
+    for (const group of ['tbody', 'thead', 'tfoot']) expect([group, await both((width) => table(`<${group} style="overflow-x:auto"><tr>${cell(width)}</tr></${group}>`))]).toEqual([group, ['whole', 80]]);
+    expect(await both((width) => `<ruby style="overflow-x:auto">${box(`${LAYOUT}display:inline-block;width:100px`, button(width))}</ruby>`)).toEqual(['whole', 80]);
   });
 });
 

@@ -9,6 +9,7 @@ export interface ReflowFault {
   by: number; // CSS px
   why: 'scrolls' | 'cut' | 'unmatched'; // 'unmatched': cut, and nothing on the wide page is clearly the same item
   text?: string; // not with 'scrolls': the text that loses the most
+  root?: true; // with 'scrolls' alone: it is the box of <html> itself (PageContent)
 }
 
 /**
