@@ -48,6 +48,7 @@ describe.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('a fol
     ['web: a folder that can be listed and not entered', web, { 'apps/site/package.json': ASTRO }, 'apps', 0o644, { found: false, gaps: [closed('apps')] }],
     ['web: beside an app it found', web, { 'site/package.json': ASTRO, 'other/x': '' }, 'other', 0o000, { found: true, gaps: [unlisted('other')] }],
     ['web: the root, entered and not listed', web, { 'apps/site/package.json': ASTRO }, '.', 0o311, { found: false, gaps: [unlisted('.')] }],
+    ['web: the folder it found its app in', web, { 'site/package.json': ASTRO }, 'site', 0o311, { found: true, gaps: [] }],
     ['web: a folder it never enters', web, { 'package.json': ASTRO, 'node_modules/x': '' }, 'node_modules', 0o000, { found: true, gaps: [] }],
     ['web: a build output', web, { 'package.json': ASTRO, 'dist/x': '' }, 'dist', 0o000, { found: true, gaps: [] }],
     ['web: a folder below the last depth', web, { 'apps/site/package.json': ASTRO, 'apps/site/src/x': '' }, 'apps/site/src', 0o000, { found: true, gaps: [] }],

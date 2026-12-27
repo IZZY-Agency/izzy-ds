@@ -25,7 +25,8 @@ async function detect(root: string): Promise<Detection> {
     if (!(err instanceof ConfigError && err.field === FILE_FIELD)) throw err; // no config: look for a web package
   }
   const { dirs, gaps } = await findWebPackageDirs(root);
-  return { found: dirs.length > 0, gaps };
+  // a folder that can be entered and not listed can hold the app it found, by name: that one was not looked for in vain
+  return { found: dirs.length > 0, gaps: gaps.filter((g) => !dirs.includes(g.path)) };
 }
 
 export const webAdapter = defineAdapter<WebOptions>({

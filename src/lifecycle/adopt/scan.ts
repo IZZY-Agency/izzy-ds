@@ -12,14 +12,14 @@ import { stat } from 'node:fs/promises';
 import { isMap, isScalar, LineCounter, parseDocument, type Node as YamlNode } from 'yaml';
 import type { Adapter } from '../../core/adapter.js';
 import { markdownText } from '../../core/escape.js';
-import { gapsOnce, type RepoGap } from '../../core/glob.js';
+import type { RepoGap } from '../../core/glob.js';
 import type { DtcgType } from '../../core/names.js';
 import { readTextCapped, resolveInside, UnsafePathError } from '../../core/safe-fs.js';
 import type { ImportedValue, ScanSection } from '../../core/seams.js';
 import type { Platform } from '../../core/types.js';
 import { FRONTMATTER_KEYS, locateFrontmatter } from '../../tokens/design-md/files.js';
 import { byCodePoint } from '../../core/order.js';
-import { assertLooked, detectionGap } from '../detect.js';
+import { assertLooked, detectionGap, detectionGaps, type DetectionGap } from '../detect.js';
 import { shellWord } from '../shell.js';
 import { ADOPT_PHASES, flagOf } from './phases.js';
 
@@ -33,7 +33,7 @@ export interface FileProblem {
 
 export interface ScanResult {
   platforms: Platform[];
-  gaps: RepoGap[]; // the folders detection could not look in, so a platform may be missing from `platforms` (issue #253)
+  gaps: DetectionGap[]; // the folders detection could not look in, so a platform may be missing from `platforms` (issue #253)
   sections: ScanSection[];
   product: boolean;
   design: { present: boolean; values: ImportedValue[] }; // DESIGN.md frontmatter values, with file 'DESIGN.md'
@@ -65,15 +65,15 @@ export async function unscannablePlatforms(root: string, adapters: readonly Adap
 export async function runScan(root: string, adapters: readonly Adapter[]): Promise<ScanResult> {
   const platforms: Platform[] = [];
   const sections: ScanSection[] = [];
-  const met: RepoGap[] = [];
+  const met: { platform: Platform; gaps: RepoGap[] }[] = [];
   for (const adapter of adapters) {
     const detection = await adapter.detect(root);
-    met.push(...detection.gaps);
+    met.push({ platform: adapter.platform, gaps: detection.gaps });
     if (!detection.found) continue;
     platforms.push(adapter.platform);
     sections.push(await adapter.scan(root));
   }
-  const gaps = gapsOnce(met);
+  const gaps = detectionGaps(met);
   assertLooked({ platforms, gaps });
   const product = await probe(root, PRODUCT_MD);
   const design = await probe(root, DESIGN_MD);

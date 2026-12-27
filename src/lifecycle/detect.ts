@@ -39,26 +39,45 @@ export async function detectAgents(root: string): Promise<AgentId[]> {
   return found;
 }
 
+/** A folder detection could not look in, and the platforms whose search it left incomplete, in the adapters' order. */
+export interface DetectionGap extends RepoGap {
+  platforms: Platform[];
+}
+
 export interface DetectedPlatforms {
   platforms: Platform[]; // whose adapter detects the repo, in the adapters' order
-  gaps: RepoGap[]; // the folders any adapter would have looked in and could not, each once
+  gaps: DetectionGap[]; // the folders any adapter would have looked in and could not, each once
 }
 
 export async function detectPlatforms(root: string, adapters: readonly Adapter[]): Promise<DetectedPlatforms> {
   const platforms: Platform[] = [];
-  const gaps: RepoGap[] = [];
+  const met: { platform: Platform; gaps: RepoGap[] }[] = [];
   for (const adapter of adapters) {
     if (platforms.includes(adapter.platform)) continue;
-    const detection = await adapter.detect(root);
-    if (detection.found) platforms.push(adapter.platform);
-    gaps.push(...detection.gaps);
+    const { found, gaps } = await adapter.detect(root);
+    if (found) platforms.push(adapter.platform);
+    met.push({ platform: adapter.platform, gaps });
   }
-  return { platforms, gaps: gapsOnce(gaps) };
+  return { platforms, gaps: detectionGaps(met) };
 }
 
-/** What detection says of a folder it could not look in (issue #253). */
-export const detectionGap = (gap: RepoGap): string =>
-  withHint(`${gapProblem(gap)}, so izzy-ds can't tell whether it holds a project`, `${gapRemedy(gap)}, then run this again`);
+/** What several detections could not look at: each folder once, with the platforms it was met by. */
+export function detectionGaps(met: readonly { platform: Platform; gaps: readonly RepoGap[] }[]): DetectionGap[] {
+  const by = (path: string) => [...new Set(met.filter((m) => m.gaps.some((g) => g.path === path)).map((m) => m.platform))];
+  return gapsOnce(met.flatMap((m) => m.gaps)).map((g) => ({ ...g, platforms: by(g.path) }));
+}
+
+const PLATFORM_NAMES: Record<Platform, string> = { web: 'web', ios: 'iOS', android: 'Android' };
+
+/**
+ * What detection says of a folder it could not look in (issue #253): which projects it could not look for there, as
+ * another platform's may have been found in it by name.
+ */
+export function detectionGap(gap: DetectionGap): string {
+  const names = gap.platforms.map((p) => PLATFORM_NAMES[p]);
+  const list = names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} or ${names.at(-1)}`;
+  return withHint(`${gapProblem(gap)}, so izzy-ds could not look for ${list.startsWith('web') ? 'a' : 'an'} ${list} project there`, `${gapRemedy(gap)}, then run this again`);
+}
 
 /**
  * Refuses a detection that found no platform where it could not look everywhere: that is not a repository without one
