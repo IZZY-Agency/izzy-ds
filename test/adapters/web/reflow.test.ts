@@ -75,6 +75,22 @@ describe('readPageContent', () => {
 
   it('takes as many items as are measured', () => {
     expect(readPageContent(content({ whole: many(20_000) }), 'reflow').whole).toHaveLength(20_000);
+    // the walk counts the elements in <body>: it, and <html> for what no element accounts for, come on top
+    const wide = (n: number) => content({ scrolls: Array.from({ length: n }, (_, i) => ({ element: `x${i}`, by: 1 })) });
+    expect(readPageContent(wide(20_002), 'reflow').scrolls).toHaveLength(20_002);
+    expect(() => readPageContent(wide(20_003), 'reflow')).toThrow(/so nothing was checked: scrolls: /);
+    // <body> may have a shadow root, and it and <html> a shape; a frame is an element in <body>
+    for (const [kind, most] of [['shadow', 20_001], ['frame', 20_000]] as const) {
+      expect(readPageContent(content({ unjudged: { ...NONE, [kind]: most } }), 'reflow').unjudged[kind]).toBe(most);
+      expect(() => readPageContent(content({ unjudged: { ...NONE, [kind]: most + 1 } }), 'reflow')).toThrow(`so nothing was checked: unjudged.${kind}: `);
+    }
+    // under a shape: each text node, and each element in <body> and <body> itself as a control
+    const held = (n: number) => content({ unsure: Array.from({ length: n }, (_, i) => unsure(i, 'shape')), unjudged: { ...NONE, shape: 20_002 } });
+    expect(readPageContent(held(40_001), 'reflow').unsure).toHaveLength(40_001);
+    expect(() => readPageContent(held(40_002), 'reflow')).toThrow(/so nothing was checked: unsure: /);
+    const lost = (n: number) => content({ missing: Array.from({ length: n }, (_, i) => ({ key: `${i}`, element: '', how: 'removed' as const })) });
+    expect(readPageContent(lost(40_001), 'text spacing').missing).toHaveLength(40_001);
+    expect(() => readPageContent(lost(40_002), 'text spacing')).toThrow(/so nothing was checked: missing: /);
     // what a shape holds is counted by the shape alone, whatever it holds
     const shaped = content({ whole: many(20_000), unsure: Array.from({ length: 9 }, (_, i) => unsure(20_000 + i, 'shape')), unjudged: { ...NONE, shape: 2 } });
     expect(readPageContent(shaped, 'reflow')).toEqual(shaped);

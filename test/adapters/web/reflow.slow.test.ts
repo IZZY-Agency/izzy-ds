@@ -10,7 +10,7 @@ import type { RenderConfig } from '../../../src/core/types.js';
 import { renderedUnitId } from '../../../src/check/units.js';
 import type { RenderPlan, RenderUnit, UnitOutcome } from '../../../src/adapters/web/rendered/plan-file.js';
 import type { Running } from '../../../src/adapters/web/rendered/server.js';
-import { contentAt } from '../../../src/adapters/web/rendered/cut-content.js';
+import { contentAt, readPageContent } from '../../../src/adapters/web/rendered/cut-content.js';
 import { serveStatic } from '../../../src/adapters/web/rendered/static-server.js';
 import { renderUnit } from '../../../src/adapters/web/rendered/suite.js';
 import { EXAMPLE_STATES as STATES, buildExample, exampleFolder, statePage } from '../../support/example-site.js';
@@ -468,6 +468,12 @@ describe.concurrent('contentAt', () => {
         expect([await less(box(0, 'Test', `letter-spacing:${spacing}`)), await less(box(1, 'Test', `letter-spacing:${spacing}`))], spacing).toEqual([['whole'], [1]]);
       }
     });
+  });
+
+  it('is taken where the page is as large as is measured: each element in the body, the body and what none accounts for', async () => {
+    const wide = `<style>body{margin:0;width:1400px}i{display:block;width:1500px;height:1px}body::after{content:'';display:block;width:1600px;height:1px}</style>`;
+    const c = readPageContent(await at(`${wide}${'<i></i>'.repeat(20_000)}`), 'reflow');
+    expect([c.scrolls.length, c.scrolls[0], c.scrolls.at(-1)]).toEqual([20_002, { element: 'body', by: expect.any(Number) }, { element: 'html', by: expect.any(Number) }]);
   });
 
   it('stops at each of its bounds, says which, and answers nothing else', async () => {

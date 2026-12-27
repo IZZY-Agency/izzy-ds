@@ -67,18 +67,19 @@ export interface PageContent {
 
 const text = (most: number) => z.string().max(most);
 const px = z.number().int().positive(); // a loss counts from more than half a pixel on, and is rounded
-const MOST = 20_000; // elements, text nodes, and texts and controls: contentAt's own bounds (it can't read this one)
-const count = z.number().int().min(0).max(MOST);
+const MOST = 20_000; // elements in <body>, text nodes, and texts and controls: contentAt's own bounds (it can't read this one)
+const ITEMS = 2 * MOST + 1; // the most it can meet, where a shape holds them: each text node, and as controls each element and <body>
+const count = (most = MOST) => z.number().int().min(0).max(most);
 const ITEM = { id: text(200), kind: text(200), name: text(200), place: text(10_000), key: z.string().regex(/^\d{1,6}(#\d{1,6})?$/) };
 const OWN = ['blank', 'bound', 'margin', 'spacing'] as const satisfies UnsureItem['why'][]; // counted by text and control, a shape by itself
 // shape alone here; what one list says about another is checked in `impossible`
 const CONTENT = z.strictObject({
-  scrolls: z.array(z.strictObject({ element: text(10_000), by: px })).max(MOST + 1), // `html` too
+  scrolls: z.array(z.strictObject({ element: text(10_000), by: px })).max(MOST + 2), // <body> and `html` too
   cut: z.array(z.strictObject({ ...ITEM, element: text(10_000), by: px, gone: z.boolean() })).max(MOST),
   whole: z.array(z.strictObject(ITEM)).max(MOST),
-  unsure: z.array(z.strictObject({ ...ITEM, why: z.enum(['shape', ...OWN]) })).max(2 * MOST), // texts and controls
-  missing: z.array(z.strictObject({ key: ITEM.key, element: text(10_000), how: z.enum(['lost', 'hidden', 'removed']) })).max(2 * MOST),
-  unjudged: z.strictObject({ shadow: count, shape: count, frame: count, blank: count, bound: count, margin: count, spacing: count }),
+  unsure: z.array(z.strictObject({ ...ITEM, why: z.enum(['shape', ...OWN]) })).max(ITEMS),
+  missing: z.array(z.strictObject({ key: ITEM.key, element: text(10_000), how: z.enum(['lost', 'hidden', 'removed']) })).max(ITEMS),
+  unjudged: z.strictObject({ shadow: count(MOST + 1), shape: count(MOST + 2), frame: count(), blank: count(), bound: count(), margin: count(), spacing: count() }),
   rtl: z.boolean(),
   incomplete: z.strictObject({ what: z.enum(BUDGETS), most: px }).nullable(),
 }) satisfies z.ZodType<PageContent>;
