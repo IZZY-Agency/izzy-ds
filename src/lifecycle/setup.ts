@@ -311,6 +311,10 @@ async function buildDescription(
       refused(e, RESOLVER_PATH);
       return named;
     }
+    // issue #39: outputs git ignores, and nothing else the build refuses, are the conflict on their folder, not a refusal
+    // of the plan. An ignored input (a token file, a spec) is no output of the build: the refusal below names it.
+    const ignored = e instanceof ArtifactError ? e.ignored : undefined;
+    if (ignored?.every((p) => p.startsWith(`${OUTPUT_DIR}/`)) && (ignoredAlready || (await ignoredFolder(root, conflicts, ignored)))) return named;
     throw new PlanError('invalid', `the first build would fail: ${e instanceof Error ? e.message : String(e)}`);
   }
   for (const p of owned) if (!paths.includes(p)) paths.push(p);

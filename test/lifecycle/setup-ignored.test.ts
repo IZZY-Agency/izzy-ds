@@ -9,6 +9,7 @@ import { runBuild } from '../../src/build/run-build.js';
 import { loadConfig } from '../../src/core/config.js';
 import { OUTPUT_DIR } from '../../src/core/layout.js';
 import { REGISTRY_PATH } from '../../src/core/registry.js';
+import { RESOLVER_PATH } from '../../src/tokens/resolver.js';
 import { ignoredFolder, planSetup, type SetupOptions } from '../../src/lifecycle/setup.js';
 import { PlanError, type Conflict } from '../../src/lifecycle/plan/types.js';
 import { tempDir } from '../helpers/temp.js';
@@ -87,5 +88,28 @@ describe('issue #39: an ignored output beside a tracked registry', { timeout: SL
     const conflicts = (await plan(r)).conflicts.filter((c) => c.path.startsWith(OUTPUT_DIR));
     expect(conflicts).toHaveLength(1);
     expect(conflicts[0]!.reason).toMatch(new RegExp(`^git ignores ${OUTPUT_DIR}/css/[^ ]+ \\(\\.gitignore:1: ${rule.replace(/[*/]/g, (c) => `\\${c}`)}\\), so the outputs`));
+  });
+
+  // the build refuses every file of the release git ignores (issue #272); only an ignored output is this conflict
+  it.each([
+    ['an ignored input alone', '*.resolver.json\n', /tokens\/izzy-ds\.resolver\.json: ignored by git \(\.gitignore:1: \*\.resolver\.json\)/],
+    ['an ignored input beside an ignored output', `${OUTPUT_DIR}/css/\n*.resolver.json\n`, new RegExp(`${OUTPUT_DIR}/css/tokens\\.css: ignored by git .*; tokens/izzy-ds\\.resolver\\.json: ignored by git`)],
+  ])('%s refuses the plan, naming the file and its rule', async (_, rules, message) => {
+    await expect(plan(await home(rules))).rejects.toThrow(message);
+  });
+
+  it.each([
+    ['an output', REGISTRY_PATH, "executable in git's index", (root: string) => git(root, 'update-index', '--chmod=+x', '--assume-unchanged', '--', REGISTRY_PATH)],
+    ['an input', RESOLVER_PATH, "git's index holds other bytes than the working tree", (root: string) => {
+      git(root, 'update-index', '--assume-unchanged', '--', RESOLVER_PATH);
+      fs.appendFileSync(path.join(root, RESOLVER_PATH), '\n');
+    }],
+  ])('an ignored output beside %s, %s, refused for another reason (%s) refuses the plan, naming both', async (_, rel, why, change) => {
+    const { root, env } = await home(null);
+    await runBuild(root, await loadConfig(root), generators);
+    git(root, 'add', '--', rel);
+    change(root);
+    write(root, '.gitignore', `${OUTPUT_DIR}/css/\n`);
+    await expect(plan({ root, env })).rejects.toThrow(new RegExp(`${OUTPUT_DIR}/css/tokens\\.css: ignored by git .*; ${rel.replace(/\./g, '\\.')}: ${why}`));
   });
 });

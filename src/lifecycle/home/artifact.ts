@@ -50,10 +50,13 @@ export interface HomeArtifact {
 
 export class ArtifactError extends Error {
   readonly path: string;
-  constructor(path: string, message: string) {
+  /** The listed paths git ignores, where that is the whole refusal: the setup plan has its own words for them (issue #39). */
+  readonly ignored?: readonly string[];
+  constructor(path: string, message: string, ignored?: readonly string[]) {
     super(message);
     this.name = 'ArtifactError';
     this.path = path;
+    if (ignored !== undefined) this.ignored = ignored;
   }
 }
 
@@ -604,6 +607,7 @@ async function assertNextCommitHolds(root: string, rels: readonly string[], inpu
     refused.push({
       files: assumed,
       anew: false,
+      ignored: false,
       text: `marked assume-unchanged in git's index, so git add and git commit keep its old bytes in place of those this build writes; run ${printedCommands(`${await gitAt(root, process.cwd())} update-index --no-assume-unchanged -- `, assumed).join(', then ')}`,
     });
   }
@@ -614,7 +618,8 @@ async function assertNextCommitHolds(root: string, rels: readonly string[], inpu
     names.length === 0
       ? 'every consumer would refuse the release as it is; build again once that is done'
       : `${names.join(', ')}: git's index holds other bytes than the working tree and git sees no change, so git add and git commit keep the old bytes and every consumer would refuse the release; run ${renormalizeCommands(names, [...stale.values()].includes(true), await gitAt(root, process.cwd())).join(', then ')} ${WHAT_IT_STAGES}, then build`;
-  throw new ArtifactError(refused[0]?.files[0] ?? names[0]!, [...refused.map((r) => `${r.files.join(', ')}: ${r.text}`), last].join('; '));
+  const ignored = names.length === 0 && refused.every((r) => r.ignored) ? refused.flatMap((r) => r.files) : undefined;
+  throw new ArtifactError(refused[0]?.files[0] ?? names[0]!, [...refused.map((r) => `${r.files.join(', ')}: ${r.text}`), last].join('; '), ignored);
 }
 const holds = (entry: IndexEntry, ids: BlobIds): boolean => entry.object === (entry.object.length === ids.sha256.length ? ids.sha256 : ids.sha1);
 
@@ -636,9 +641,11 @@ async function indexEntries(root: string, tops: readonly string[]): Promise<Map<
 }
 
 // Listed paths the next commit won't hold, with one cause and one way out. `anew`: that way out stages the file anew.
+// `ignored`: the cause is a rule by which git ignores them.
 interface Refusal {
   files: string[];
   anew: boolean;
+  ignored: boolean;
   text: string; // what they are, what a release needs, the repair
 }
 
@@ -760,7 +767,7 @@ async function entryRefusals(root: string, rels: readonly string[], index: Reado
         return `executable on disk, and git add records that; a release needs a file that isn't executable: ${clearBit(files)}`;
     }
   };
-  return [...groups].map(([key, files]) => ({ files, anew: /^(submodule|merge-|missing-|link)/.test(key), text: text(key, files) }));
+  return [...groups].map(([key, files]) => ({ files, anew: /^(submodule|merge-|missing-|link)/.test(key), ignored: /^ignored/.test(key), text: text(key, files) }));
 }
 
 /**
