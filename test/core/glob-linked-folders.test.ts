@@ -52,13 +52,16 @@ describe.skipIf(process.platform === 'win32')('walkRepo with linkedFolders', () 
     expect(await folders(['src/*/*.css'], [], { rejectsIn: (dir) => dir !== 'src/out' })).toEqual(['src/out']);
   });
 
-  it('a link to a file is no folder; one whose target cannot be told counts; one the globs match is only among links', async () => {
+  it('a link to a file is no folder; one whose target cannot be told counts; one the globs match too is in both lists', async () => {
     file('shared/bad.css');
     link('../shared/bad.css', 'src/README');
     link('../gone', 'src/dangling');
     link('../shared', 'src/theme.css');
+    link('../shared/bad.css', 'src/file.css');
+    link('../gone', 'src/gone.css');
     const walk = await walkRepo(root, ['src/**/*.css'], [], { linkedFolders: true });
-    expect(walk.linkedFolders).toEqual(['src/dangling']);
-    expect(walk.links).toEqual(['src/theme.css']);
+    expect(walk.linkedFolders).toEqual(['src/dangling', 'src/gone.css', 'src/theme.css']);
+    expect(walk.links).toEqual(['src/file.css', 'src/gone.css', 'src/theme.css']);
+    expect((await walkRepo(root, ['src/*.css'], [], { linkedFolders: true })).linkedFolders).toEqual([]); // nothing below them is matched
   });
 });

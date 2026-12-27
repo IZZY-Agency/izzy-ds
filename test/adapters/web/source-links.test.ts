@@ -78,6 +78,27 @@ describe.skipIf(!canLink)('a web source that is a symbolic link', () => {
     }
   }, 120_000);
 
+  // review 1 of #283, finding 7: a link named like a file that leads to a folder needed a second round
+  it.each([
+    ['a file', 'src/one.css', '../shared/bad.css'],
+    ['a folder', 'src/one', '../shared'],
+    ['a folder, by the name of a file', 'src/one.css', '../shared'],
+    ['nothing', 'src/one.css', '../gone.css'],
+  ])('a link to %s is one unit, and what its message says to add to generated ends it', async (_what, link, target) => {
+    const named = async () => errors(await check()).filter(([unit]) => unit!.includes('src/one'));
+    symlinkSync(target, at(link));
+    try {
+      const [first, ...rest] = await named();
+      expect([first?.[0], rest]).toEqual([`web:source:link:${link}`, []]);
+      const entries = /add (.*?) to platforms\.web\.generated/.exec(first![1]!)![1]!.split(' and ');
+      configure({ generated: [...GENERATED, ...entries] });
+      expect(await named()).toEqual([]);
+    } finally {
+      configure({ generated: GENERATED });
+      rmSync(at(link));
+    }
+  }, 120_000);
+
   it('at the edit tier, an edit of the link, or of a file below it, is the same error; another edit is not', async () => {
     expect(errors(await edit('src/a.css'))).toEqual([]);
     expect(errors(await edit('src/linked.css'))).toEqual([FILE]);

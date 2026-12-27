@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import { linksInScope, linkUnits, type SourceLink } from '../../src/check/links.js';
 
-const link = (path: string, folder = false): SourceLink => ({ path, folder });
+const link = (path: string, folder = false, file = !folder): SourceLink => ({ path, file, folder });
 const css = (f: string) => f.endsWith('.css');
 const scope = (...files: string[]) => ({ all: false as const, files, components: [] });
 
@@ -29,6 +29,14 @@ describe('linkUnits', () => {
     const cases = [linkUnits('android', [at]), linkUnits('android', [], [at]), linkUnits('android', [at], [at])];
     expect(cases.map((units) => units.map((u) => u.unit))).toEqual(Array(3).fill(['android:source:link:res/values/strings.xml']));
     expect(cases.map(([u]) => ['source', 'translations'].filter((k) => u!.detail!.includes(`platforms.android.${k}`)))).toEqual([['source'], ['translations'], ['source', 'translations']]);
+  });
+
+  it('a link that is a file to one walk and a folder to the other is said as both', () => {
+    const at = 'res/values/x.xml';
+    const [unit, ...rest] = linkUnits('android', [link(at)], [link(at, true)]);
+    expect(rest).toEqual([]);
+    expect(unit!.detail).toContain('so what it leads to is not checked');
+    expect(unit!.detail).toContain(`add ${at} and ${at}/** to platforms.android.generated, and narrow platforms.android.translations`);
   });
 
   it('names the config key that takes the link out: generated for a path a glob reads as it is, else a narrower glob', () => {

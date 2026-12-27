@@ -83,8 +83,8 @@ export interface RepoWalk {
 /** The answer of a walk with `linkedFolders`. */
 export interface LinkedRepoWalk extends RepoWalk {
   // The symbolic links the walk did not enter where one of its globs could match below, sorted: to a folder, or to what
-  // can't be told (a target that is gone). A glob's start folder, or one on the way to it, is among them; one the globs
-  // match itself is in `links` only.
+  // can't be told (a target that is gone). A glob's start folder, or one on the way to it, is among them; one whose own
+  // path the globs match too is in `links` as well.
   linkedFolders: string[];
 }
 
@@ -349,7 +349,7 @@ export async function walkRepo(root: string, globs: readonly string[], exclude: 
   if (!options.linkedFolders) return walk;
   const linkedFolders: string[] = [];
   for (const rel of [...new Set([...linkEntries, ...linksOnWay])].sort()) {
-    if (!isRepoPath(rel) || walk.links.includes(rel) || skipDir(rel, path.posix.basename(rel)) || !reached(rel)) continue;
+    if (!isRepoPath(rel) || skipDir(rel, path.posix.basename(rel)) || !reached(rel)) continue;
     // only the kind of its target is asked, never what it holds; one that can't be told counts as a folder
     if (await fsp.stat(path.join(root, ...rel.split('/'))).then((s) => s.isDirectory(), () => true)) linkedFolders.push(rel);
   }

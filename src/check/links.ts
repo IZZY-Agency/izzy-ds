@@ -10,16 +10,16 @@ import type { CheckUnitResult } from '../core/types.js';
 import { gapsInScope } from './gaps.js';
 import { withHint } from './hints.js';
 
-/** A link of a source walk; `folder`: the globs could match below it, not the link itself (RepoWalk.linkedFolders). */
+/** A link of a source walk. One named like a file (`src/theme.css`) that leads to a folder, or to nothing, is both. */
 export interface SourceLink {
   path: string;
-  folder: boolean;
+  file: boolean; // the globs match the link's own path (RepoWalk.links)
+  folder: boolean; // they could match below it (LinkedRepoWalk.linkedFolders)
 }
 
 /** The links of a walk that asked for its linked folders, sorted by path. */
 export const sourceLinks = (links: readonly string[], linkedFolders: readonly string[]): SourceLink[] =>
-  [...links.map((p) => ({ path: p, folder: false })), ...linkedFolders.map((p) => ({ path: p, folder: true }))]
-    .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  [...new Set([...links, ...linkedFolders])].sort().map((p) => ({ path: p, file: links.includes(p), folder: linkedFolders.includes(p) }));
 
 /** Which of `files` are symbolic links now; one that is gone, or that can't be looked at, is none. */
 export const linksOf = (root: string, files: readonly string[]): string[] =>
@@ -45,13 +45,15 @@ export function linksInScope(root: string, links: readonly SourceLink[], scope: 
 // What to do: the check has to reach the file at its real place, and the link has to leave the globs. `generated` is the
 // config's one key that takes a path out of `source`, and nothing takes one out of `translations`. A path a glob would read
 // as a pattern (`[slug]`) can't be written there as it is, so the way out is a narrower glob.
-function linkMessage({ path: at, folder }: SourceLink, platform: 'web' | 'android', source: boolean, copy: boolean): string {
+// A link that is both a file and a folder to the globs needs both entries: each alone leaves the other's error.
+function linkMessage({ path: at, file, folder }: SourceLink, platform: 'web' | 'android', source: boolean, copy: boolean): string {
   const [ownKey, copyKey] = [`platforms.${platform}.source`, `platforms.${platform}.translations`];
   const keys = [...(source ? [ownKey] : []), ...(copy ? [copyKey] : [])].join(' and ');
+  const entries = [...(file ? [at] : []), ...(folder ? [`${at}/**`] : [])];
   const leaveOut = source && literalGlobPrefix(at) === at
-    ? `add ${at}${folder ? '/**' : ''} to platforms.${platform}.generated${copy ? `, and narrow ${copyKey}` : ''}`
+    ? `add ${entries.join(' and ')} to platforms.${platform}.generated${copy ? `, and narrow ${copyKey}` : ''}`
     : `narrow ${keys}`;
-  const [what, files, them] = folder ? ['what is below it', 'files at their', 'them'] : ['it', 'file at its', 'it'];
+  const [what, files, them] = folder ? [file ? 'what it leads to' : 'what is below it', 'files at their', 'them'] : ['it', 'file at its', 'it'];
   return withHint(
     `${at} is a symbolic link: izzy-ds does not follow links, so ${what} is not checked`,
     `check the ${files} real place (a glob of ${keys} must match ${them}) and leave the link out (${leaveOut}), then check again`,
@@ -65,8 +67,13 @@ function linkMessage({ path: at, folder }: SourceLink, platform: 'web' | 'androi
 export function linkUnits(platform: 'web' | 'android', source: readonly SourceLink[], copy: readonly SourceLink[] = []): CheckUnitResult[] {
   const at = (links: readonly SourceLink[]) => new Map(links.map((l) => [l.path, l]));
   const [own, second] = [at(source), at(copy)];
+  // a walk's own globs decide what the link is to it: a file to one may be a folder to the other
+  const merged = (p: string): SourceLink => {
+    const both = [own.get(p), second.get(p)];
+    return { path: p, file: both.some((l) => l?.file), folder: both.some((l) => l?.folder) };
+  };
   return [...new Set([...own.keys(), ...second.keys()])].sort().map((p) => ({
     unit: `${platform}:source:link:${p}`, scope: platform, stage: 'source', outcome: 'error', findings: [],
-    detail: linkMessage((own.get(p) ?? second.get(p))!, platform, own.has(p), second.has(p)),
+    detail: linkMessage(merged(p), platform, own.has(p), second.has(p)),
   }));
 }
