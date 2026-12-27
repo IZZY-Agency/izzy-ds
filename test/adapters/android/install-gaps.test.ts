@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { androidInstallSteps } from '../../../src/adapters/android/install.js';
 import { AndroidInstallError } from '../../../src/adapters/android/install-io.js';
 import type { PlanStep } from '../../../src/core/seams.js';
+import { gapLines } from '../../helpers/gap-lines.js';
 import { androidProjectConfig, context, copyFixture, KIT_DIR, write } from './install-helpers.js';
 
 const ANY = { variant: 'debug' };
@@ -19,7 +20,7 @@ afterEach(() => {
   for (const p of locked.splice(0)) chmodSync(p, 0o755); // so the temp folder can be removed
 });
 const plan = (root: string, options: Record<string, unknown>) => androidInstallSteps(context(root, {}, androidProjectConfig(options)), KIT_DIR);
-const said = (steps: PlanStep[]) => steps.flatMap((s) => (s.kind === 'set-platform-config' ? (s.next ?? []) : [])).filter((l) => l.includes("can't be"));
+const said = gapLines;
 const refusal = async (root: string, options: Record<string, unknown>) => {
   const e: unknown = await plan(root, options).then(() => null, (err: unknown) => err);
   expect(e).toBeInstanceOf(AndroidInstallError);
@@ -50,16 +51,19 @@ describe.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('a fol
     expect(await refusal(root, { ...ANY, gradleRoot: 'android', module: ':app' })).toBe(`android/app can't be listed (EACCES), so izzy-ds can't tell which file Gradle reads for :app; ${readable('android/app')}, then plan again`);
   });
 
-  it('beside the project it found: it goes on, and a next line names each', async () => {
+  it('beside the project it found: it goes on, and a note names each', async () => {
     const root = copyFixture();
-    write(root, 'other/x', '');
-    write(root, 'android/tools/x', '');
-    lock(root, 'other');
-    lock(root, 'android/tools');
-    const outside = `other can't be listed (EACCES), so izzy-ds could not look for a Gradle project there and took android; if the app's project is there, ${readable('other')} and set platforms.android.options.gradleRoot to it`;
-    const inside = (took: string) => `android/tools can't be listed (EACCES), so izzy-ds did not read the Gradle files there${took}; ${readable('android/tools')}, then plan again`;
-    expect(said(await plan(root, ANY))).toEqual([outside, inside(' and took :app for the app')]);
-    expect(said(await plan(root, { ...ANY, gradleRoot: 'android', module: ':app' }))).toEqual([inside('')]);
+    const settings = 'android/settings.gradle.kts';
+    write(root, settings, `${readFileSync(path.join(root, settings), 'utf8')}include(":demo", ":deep:demo")\n`);
+    for (const f of ['other/x', 'android/tools/x', 'android/demo/x', 'android/deep/demo/x']) write(root, f, '');
+    for (const d of ['other', 'android/tools', 'android/demo', 'android/deep']) lock(root, d);
+    const gradle = `other can't be listed (EACCES), so izzy-ds could not look for a Gradle project there and took android; if the app's project is there, ${readable('other')} and set platforms.android.options.gradleRoot to it`;
+    const module = (dir: string) => `${dir} can't be listed (EACCES), so izzy-ds did not read the Gradle files there and took :app for the app; ${readable(dir)}, then plan again`;
+    const unread = (dir: string) => `${dir} can't be listed (EACCES), so izzy-ds did not read the Gradle files there; ${readable(dir)}, then plan again`;
+    // no include names android/tools, so no app module is in it
+    expect(said(await plan(root, ANY))).toEqual([module('android/deep'), module('android/demo'), unread('android/tools'), gradle]);
+    // with both options set nothing was chosen
+    expect(said(await plan(root, { ...ANY, gradleRoot: 'android', module: ':app' }))).toEqual(['android/deep', 'android/demo', 'android/tools'].map(unread));
   });
 
   it('a source folder: no gallery object is created over one that may be there', async () => {

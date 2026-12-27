@@ -4,14 +4,18 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { androidInstallSteps } from '../../src/adapters/android/install.js';
 import { adapters } from '../../src/adapters/index.js';
 import { adoptCommand } from '../../src/cli/commands/adopt.js';
 import { initCommand } from '../../src/cli/commands/init.js';
+import type { Adapter } from '../../src/core/adapter.js';
 import { CONFIG_PATH } from '../../src/core/config.js';
 import { PAGE_PATH, PROPOSAL_PATH } from '../../src/lifecycle/adopt/proposal.js';
+import type { InstallContext } from '../../src/core/seams.js';
 import { REPORT_PATH } from '../../src/lifecycle/adopt/scan.js';
 import { PlanError } from '../../src/lifecycle/plan/types.js';
 import { planSetup, type SetupOptions } from '../../src/lifecycle/setup.js';
+import { KIT_DIR } from '../adapters/android/install-helpers.js';
 import { limit } from '../helpers/limits.js';
 import { tempDir } from '../helpers/temp.js';
 import { copyFixture } from '../helpers/tokens-fixture.js';
@@ -161,5 +165,33 @@ describe.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('the s
     await web({ platforms: undefined, packageDir: '.' });
     config({ packageDir: '.' });
     await web({ platforms: undefined });
+  });
+
+  // review 1 of #288, finding 8: by the real Android installer, whose Gradle scan and gallery search both meet the folder
+  it('one folder is one note, with what each platform makes of it, and nothing after the apply', async () => {
+    const hidden = 'android/app/src/main/kotlin/hidden';
+    const install = path.resolve('test/fixtures/android/install-app');
+    const root = await repo({ [`${hidden}/x`]: '', 'other/x': '' });
+    fs.cpSync(path.join(install, 'android'), path.join(root, 'android'), { recursive: true });
+    // Android's first build maps every Material 3 role: the kit's example set, as setup-next-button.test.ts
+    fs.rmSync(path.join(root, 'tokens'), { recursive: true });
+    fs.cpSync('examples/izzy/tokens', path.join(root, 'tokens'), { recursive: true });
+    lock(root, hidden);
+    lock(root, 'other');
+    const real = (a: Adapter) => (a.platform === 'android' ? { optionsSchema: a.optionsSchema, installSteps: (ctx: InstallContext) => androidInstallSteps(ctx, KIT_DIR) } : {});
+    const deps = { adapters: adapters.map((a) => Object.assign(lifecycleStub(a.platform), { detect: a.detect }, real(a))), env: env() };
+    const readable = (dir: string) => `make the folder readable (run chmod u+rx ${dir} from the repository root)`;
+    const gallery = "izzy-ds can't tell whether \\S+ is declared there and created no gallery object";
+    const about = (lines: readonly string[]) => lines.filter((l) => l.includes("can't be listed"));
+    const found = await planSetup(root, opts({ prefix: 'izzy' }), deps);
+    expect(about(found.notes)).toEqual([
+      expect.stringMatching(new RegExp(`^${hidden} can't be listed \\(EACCES\\), so izzy-ds could not look for an iOS project there, and ${gallery}; make the folder readable`)),
+      `other can't be listed (EACCES), so izzy-ds could not look for a web or iOS project there, and izzy-ds could not look for a Gradle project there and took android; ${readable('other')}; if the app's project is there, set platforms.android.options.gradleRoot to it; then plan again`,
+    ]);
+    expect(about(found.next)).toEqual([]);
+    expect(found.notes.slice(0, 2)).toEqual(about(found.notes)); // before every other note
+    const named = await planSetup(root, opts({ platforms: ['android'], prefix: 'izzy' }), deps);
+    expect(about(named.notes)).toEqual([expect.stringMatching(new RegExp(`, so ${gallery}; `)), expect.stringMatching(/, so izzy-ds could not look for a Gradle project there and took android/)]);
+    expect(about(named.next)).toEqual([]);
   });
 });

@@ -20,7 +20,7 @@ import type { Adapter } from '../core/adapter.js';
 import { CONFIG_PATH, ConfigError, parseConfig, type Config, type HomePin, type PlatformConfig } from '../core/config.js';
 import { packageRoot } from '../core/package-root.js';
 import { readTextCapped, readTextSafe } from '../core/safe-fs.js';
-import type { PlanStep, UncoveredUnit } from '../core/seams.js';
+import type { InstallGap, PlanStep, UncoveredUnit } from '../core/seams.js';
 import type { Platform } from '../core/types.js';
 import { RESOLVER_PATH } from '../tokens/resolver.js';
 import { loadExpectedCases } from '../tokens/expected-output.js';
@@ -34,7 +34,7 @@ import { OWNERS_PATH, OwnersError, codeownersFileFor, codeownersGenerator, parse
 import { ArtifactError, homeArtifactGenerator } from './home/artifact.js';
 import { tokensGenerator } from '../tokens/generator.js';
 import { proposePlatformConfig } from './defaults.js';
-import { assertLooked, assertPackageDir, detectionGap, detectPlatforms } from './detect.js';
+import { assertLooked, assertPackageDir, detectPlatforms, planGapNotes } from './detect.js';
 import { assertRepoTop } from './repo-top.js';
 import { foundationSteps } from './foundations.js';
 import { fetchHomeArtifact, parseHomeSpec, type GitRunner } from './home/git.js';
@@ -679,7 +679,7 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
     config = parsedConfig(configStep.contents);
   }
   const steps: ApplyStep[] = configStep === null ? (packageDirEdit === null ? [] : [packageDirEdit]) : [configStep];
-  const notes: string[] = (detected?.gaps ?? []).map(detectionGap);
+  const notes: string[] = [];
   const conflicts: Conflict[] = [];
   const hooks: DraftHook[] = [];
   const kitBlocks: Record<string, string> = {};
@@ -710,6 +710,7 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
 
   // 4. the adapters' install steps; their config patches are folded into step 1's config (a re-run's into `config` alone)
   const installNext: string[] = [];
+  const installGaps = new Map<Platform, InstallGap[]>();
   // review H19: the adapters' runs marked afterBuild, in the adapter's order and the adapters' order, for step 10
   const afterBuild: PlanStep[] = [];
   let rerunText = configStep === null ? await readTextOptional(root, CONFIG_PATH) : null;
@@ -752,7 +753,8 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
         const checked = target?.optionsSchema.safeParse(s.patch.options);
         if (checked === undefined || !checked.success) throw new PlanError('invalid', `${s.platform}: the installer's options aren't valid for the ${s.platform} adapter`);
       }
-      const { uncovered, next: manual, ...step } = s; // the reports are setup's to read: they never reach the plan's steps
+      const { uncovered, unread, next: manual, ...step } = s; // the reports are setup's to read: they never reach the plan's steps
+      installGaps.set(s.platform, [...(installGaps.get(s.platform) ?? []), ...(unread ?? [])]);
       installNext.push(...(manual ?? [])); // changes the developer makes by hand after the apply (F06, F08)
       if (configStep === null) {
         // a re-run: the patch is a step on the config on disk, which finalizePlan drops when it changes nothing, and an
@@ -872,7 +874,7 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
       steps,
       conflicts: lockConflict === undefined || !steps.some((st) => st.kind === 'run' && st.command[0] === PM_COMMANDS[pm].install[0]) ? conflicts : [...conflicts, { path: lockfile, reason: lockConflict }],
       hooks,
-      notes,
+      notes: [...planGapNotes(detected?.gaps ?? [], installGaps).map((n) => n.line), ...notes],
       next,
       kitBlocks,
       runsNeedFileSteps: true,

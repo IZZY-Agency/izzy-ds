@@ -9,13 +9,12 @@ import { XMLParser, XMLValidator } from 'fast-xml-parser';
 import { isDeepStrictEqual } from 'node:util';
 import { isMap, parseAllDocuments } from 'yaml';
 import type { Config, PlatformConfig } from '../../../core/config.js';
-import { gapRemedy, lookedElsewhere } from '../../../check/gaps.js';
-import { withHint } from '../../../check/hints.js';
-import { gapProblem, literalGlobPrefix, walkRepo, type RepoGap } from '../../../core/glob.js';
+import { lookedElsewhere } from '../../../check/gaps.js';
+import { literalGlobPrefix, walkRepo, type RepoGap } from '../../../core/glob.js';
 import { invisibleCodePoint } from '../../../core/invisible.js';
 import { loadNativeManifest } from '../../../core/native.js';
 import { readBytesCapped, readBytesSafe, resolveInside, sha256 } from '../../../core/safe-fs.js';
-import type { InstallContext, PlanStep } from '../../../core/seams.js';
+import type { InstallContext, InstallGap, PlanStep } from '../../../core/seams.js';
 import { upsertBlock } from '../../../lifecycle/plan/blocks.js';
 import type { IosDeps } from '../deps.js';
 import { DEFAULT_TEST_KIT, iosOptionsSchema, operand, type IosOptions } from '../options.js';
@@ -494,7 +493,7 @@ async function allSteps(ctx: InstallContext, deps: IosDeps): Promise<PlanStep[]>
     steps.push({ kind: 'create', path: rel, contents, owner: 'kit', ...(source === undefined ? {} : { source }) });
   };
 
-  // what the check will find, for the CI job's limit (step 8): what could not be looked at is a next line
+  // what the check will find, for the CI job's limit (step 8): what could not be looked at is said
   const globs = (k: 'source' | 'generated' | 'translations') => ((current?.[k] ?? []).length > 0 ? current![k]! : derived.patch[k] ?? []);
   const files = await checkedFiles(root, { source: globs('source'), generated: globs('generated'), translations: globs('translations') });
   // 0. the config, and the next lines: last, the String Catalog gate's resolve for this Mac (#147), with its Xcode when
@@ -503,20 +502,19 @@ async function allSteps(ctx: InstallContext, deps: IosDeps): Promise<PlanStep[]>
     if (err instanceof IosToolError) return undefined;
     throw err;
   }) : undefined;
-  // one line for each place, with both consequences where the search for the project and this count met it
-  const uncounted = `the time limit of the CI job in ${IOS_WORKFLOW_PATH} does not count the files there`;
-  const unsearched = derived.unsearched.map((g) => {
-    const taken = `${gapProblem(g)}, so izzy-ds could not look for an Xcode project there and took ${options.project}`;
-    return files.gaps.some((o) => o.path === g.path)
-      ? withHint(`${taken}, and ${uncounted}`, `${gapRemedy(g)}; if the app's project is there, set ${OPT}.project to it; then plan again`)
-      : withHint(taken, `if the app's project is there, ${gapRemedy(g)} and set ${OPT}.project to it`);
-  });
-  const unread = files.gaps.filter((g) => !derived.unsearched.some((o) => o.path === g.path))
-    .map((g) => withHint(`${gapProblem(g)}, so ${uncounted}`, `${gapRemedy(g)}, then plan again`));
+  // what could not be looked at: one place has both notes where the search for the project and this count met it
+  const unread: InstallGap[] = [
+    ...derived.unsearched.map((gap) => ({
+      gap,
+      so: `izzy-ds could not look for an Xcode project there and took ${options.project}`,
+      if: { there: "the app's project", then: `set ${OPT}.project to it` },
+    })),
+    ...files.gaps.map((gap) => ({ gap, so: `the time limit of the CI job in ${IOS_WORKFLOW_PATH} does not count the files there` })),
+  ];
   const patched = Object.keys(derived.patch).length > 0;
-  const next = [...unsearched, ...derived.next, ...unread, ...(patched && developerDir !== undefined ? [catalogNext(developerDir, options)] : [])];
+  const next = [...derived.next, ...(patched && developerDir !== undefined ? [catalogNext(developerDir, options)] : [])];
   // an empty patch with something to say goes out too: the planner drops the step and keeps its lines
-  if (patched || next.length > 0) steps.push({ kind: 'set-platform-config', platform: 'ios', patch: derived.patch, ...(next.length > 0 ? { next } : {}) });
+  if (patched || next.length > 0 || unread.length > 0) steps.push({ kind: 'set-platform-config', platform: 'ios', patch: derived.patch, ...(unread.length > 0 ? { unread } : {}), ...(next.length > 0 ? { next } : {}) });
   // 1. the test kit
   for (const [key, text] of await kitFiles(deps.pkgRoot)) createKit(`${options.testKit}/${key.slice(KIT_PREFIX.length)}`, text, key);
   // 2. the tools package that pins SwiftLint

@@ -7,12 +7,12 @@
 import { lstat, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { parse as parseYaml } from 'yaml';
-import { gapRemedy } from '../check/gaps.js';
+import { gapNote } from '../check/gaps.js';
 import { withHint } from '../check/hints.js';
 import type { Adapter } from '../core/adapter.js';
-import { gapProblem, gapsOnce, type RepoGap } from '../core/glob.js';
+import { gapsOnce, type RepoGap } from '../core/glob.js';
 import { readBytesCapped, readBytesSafe, readTextCapped, sha256 } from '../core/safe-fs.js';
-import type { PackageManager } from '../core/seams.js';
+import type { InstallGap, PackageManager } from '../core/seams.js';
 import type { Platform } from '../core/types.js';
 import { escapeControls } from './plan/diff.js';
 import { isKitAuthoredPath } from './plan/paths.js';
@@ -69,14 +69,30 @@ export function detectionGaps(met: readonly { platform: Platform; gaps: readonly
 
 const PLATFORM_NAMES: Record<Platform, string> = { web: 'web', ios: 'iOS', android: 'Android' };
 
-/**
- * What detection says of a folder it could not look in (issue #253): which projects it could not look for there, as
- * another platform's may have been found in it by name.
- */
-export function detectionGap(gap: DetectionGap): string {
+// Which projects detection could not look for in a folder: another platform's may have been found in it by name.
+function detectionNote(gap: DetectionGap): InstallGap {
   const names = gap.platforms.map((p) => PLATFORM_NAMES[p]);
   const list = names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} or ${names.at(-1)}`;
-  return withHint(`${gapProblem(gap)}, so izzy-ds could not look for ${list.startsWith('web') ? 'a' : 'an'} ${list} project there`, `${gapRemedy(gap)}, then run this again`);
+  return { gap, so: `izzy-ds could not look for ${list.startsWith('web') ? 'a' : 'an'} ${list} project there`, after: 'then run this again' };
+}
+
+/** What detection says of a folder it could not look in (issue #253). */
+export const detectionGap = (gap: DetectionGap): string => gapNote([detectionNote(gap)]);
+
+/**
+ * A plan's notes of what could not be looked at: one line per folder, sorted, with everything that follows from it, and the
+ * installers' platforms it is about. What detection says of a platform gives way to what its installer says of the folder.
+ */
+export function planGapNotes(detected: readonly DetectionGap[], installs: ReadonlyMap<Platform, readonly InstallGap[]>): { platforms: Platform[]; line: string }[] {
+  const own = [...installs].flatMap(([platform, list]) => list.map((note) => ({ platform, note })));
+  return gapsOnce([...detected, ...own.map((o) => o.note.gap)]).map((gap) => {
+    const here = own.filter((o) => o.note.gap.path === gap.path);
+    const left = (detected.find((g) => g.path === gap.path)?.platforms ?? []).filter((p) => !here.some((o) => o.platform === p));
+    return {
+      platforms: [...new Set(here.map((o) => o.platform))],
+      line: gapNote([...(left.length === 0 ? [] : [detectionNote({ ...gap, platforms: left })]), ...here.map((o) => o.note)]),
+    };
+  });
 }
 
 /**

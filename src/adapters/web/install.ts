@@ -16,7 +16,7 @@ import { stringify } from 'yaml';
 import { loadCompat } from '../../core/compat.js';
 import type { Config } from '../../core/config.js';
 import { isRepoPath, readTextSafe } from '../../core/safe-fs.js';
-import type { InstallContext, PackageManager, PlanStep, UncoveredUnit } from '../../core/seams.js';
+import type { InstallContext, InstallGap, PackageManager, PlanStep, UncoveredUnit } from '../../core/seams.js';
 import { ACTION_PINS } from '../../lifecycle/ci/pins.js';
 import { ciInstallSteps } from '../../lifecycle/ci/workflow.js';
 import { devDependencyPinsStep, installStep } from '../../lifecycle/wire/deps.js';
@@ -25,9 +25,9 @@ import { kitWebFiles } from './kit-files.js';
 import { decoratorRegistration } from './storybook-registration.js';
 import { pseudoLocaleOf, webOptionsSchema, type CatalogSpec, type RenderedOptions } from './options.js';
 import { findWebPackageDirs, kindsOf, MARKUP_EXT, readWebProject, type WebProject } from './project.js';
-import { gapRemedy, lookedElsewhere } from '../../check/gaps.js';
+import { lookedElsewhere } from '../../check/gaps.js';
 import { withHint } from '../../check/hints.js';
-import { couldEndWith, gapProblem, walkRepo, type RepoGap } from '../../core/glob.js';
+import { couldEndWith, walkRepo, type RepoGap } from '../../core/glob.js';
 import { byCodePoint } from '../../core/order.js';
 import { pseudoFiles } from './pseudo/catalogs.js';
 import { RENDERED_SETUP_UNIT } from './rendered/run-rendered.js';
@@ -420,13 +420,15 @@ export async function webInstallSteps(ctx: InstallContext): Promise<PlanStep[]> 
   steps.unshift(pinStep, { ...installStep(ctx.packageManager, packageDir), description: `Install the tools izzy-ds drives for this web project, at the versions it supports: ${pins.map(([n, v]) => `${n}@${v}`).join(', ')}` });
 
   const unpinned = [...new Map([markup, scss, less].flatMap((k) => k.unread).map((g) => [g.path, g])).values()].sort((a, b) => byCodePoint(a.path, b.path));
-  const next = [
-    ...unsearched.map((g) =>
-      withHint(`${gapProblem(g)}, so izzy-ds could not look for a web app there and took packageDir ${JSON.stringify(packageDir)}, which has no web framework in its package.json`,
-        `if the app is there, ${gapRemedy(g)} and set packageDir to its folder (init --package-dir, or .izzy-ds/config.json on a re-run)`)),
-    ...unpinned.map((g) =>
-      withHint(`${gapProblem(g)}, so a tool that izzy-ds needs to check it may not be pinned`, `${gapRemedy(g)}, and the next check names any tool that is missing`)),
+  const unread: InstallGap[] = [
+    ...unsearched.map((gap) => ({
+      gap,
+      so: `izzy-ds could not look for a web app there and took packageDir ${JSON.stringify(packageDir)}, which has no web framework in its package.json`,
+      if: { there: 'the app', then: 'set packageDir to its folder (init --package-dir, or .izzy-ds/config.json on a re-run)' },
+    })),
+    ...unpinned.map((gap) => ({ gap, so: 'a tool that izzy-ds needs to check it may not be pinned', after: 'and the next check names any tool that is missing' })),
   ];
+  const next: string[] = [];
   if (gallery.kind === 'storybook' && !(await previewImportsDecorator(root, at(gallery.configDir)))) next.push(registrationNext(at(gallery.configDir)));
   if (gallery.kind === 'astro' && parsed.i18n.catalogs.length > 0) {
     const locales = await astroLocalesStep(root, packageDir, pseudoLocaleOf(parsed, config));
@@ -435,7 +437,7 @@ export async function webInstallSteps(ctx: InstallContext): Promise<PlanStep[]> 
   }
 
   // 6. the config patch; 7. the web CI job
-  steps.push({ kind: 'set-platform-config', platform: 'web', patch, ...(parsed.rendered === null ? { uncovered: [nothingToRender(ctx)] } : {}), ...(next.length > 0 ? { next } : {}) });
+  steps.push({ kind: 'set-platform-config', platform: 'web', patch, ...(parsed.rendered === null ? { uncovered: [nothingToRender(ctx)] } : {}), ...(unread.length > 0 ? { unread } : {}), ...(next.length > 0 ? { next } : {}) });
   const image = compat.tools['playwright-image'];
   if (image === undefined) throw new Error('compat.json has no playwright-image');
   steps.push({ kind: 'create', path: WEB_WORKFLOW_PATH, contents: renderWebWorkflow(ctx.packageManager, packageDir, image), owner: 'kit' });

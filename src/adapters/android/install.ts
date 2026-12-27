@@ -17,12 +17,11 @@ import path from 'node:path';
 import { loadCompat } from '../../core/compat.js';
 import { kotlinIdentifier, xmlAttr } from '../../core/escape.js';
 import { packageRoot } from '../../core/package-root.js';
-import { gapRemedy, lookedElsewhere } from '../../check/gaps.js';
-import { withHint } from '../../check/hints.js';
-import { gapProblem, gapsOnce, literalGlobPrefix, readingGap, type RepoGap } from '../../core/glob.js';
+import { lookedElsewhere } from '../../check/gaps.js';
+import { gapsOnce, literalGlobPrefix, readingGap, type RepoGap } from '../../core/glob.js';
 import { inConfig, yours, type RefusedOption } from '../../core/option-refusal.js';
 import { isRepoPath, readTextSafe } from '../../core/safe-fs.js';
-import type { InstallContext, PlanStep } from '../../core/seams.js';
+import type { InstallContext, InstallGap, PlanStep } from '../../core/seams.js';
 import { BlockError, upsertBlock } from '../../lifecycle/plan/blocks.js';
 import { appNeeds } from './app-needs.js';
 import { androidDistDir, androidOptionsFrom } from './options.js';
@@ -357,9 +356,9 @@ export async function androidInstallSteps(ctx: InstallContext, kitDir = path.joi
     throw new AndroidInstallError(moduleDir, `the module folder ${moduleDir} holds a character a glob of .izzy-ds/config.json cannot hold literally ({, }, \\, "..", a leading ! or a trailing , or |). Rename the folder, or set platforms.android.source and the other globs by hand.`);
   }
   await refuseLinks(root, moduleDir);
-  const unread: RepoGap[] = [];
-  const listed = (await files.list(moduleDir, unread)).filter((e) => !e.dir && (e.name === 'build.gradle.kts' || e.name === 'build.gradle')).map((e) => e.name);
-  if (unread.length > 0) throw unlisted(unread[0]!, `izzy-ds can't tell which file Gradle reads for ${module}`);
+  const unlistedModule: RepoGap[] = [];
+  const listed = (await files.list(moduleDir, unlistedModule)).filter((e) => !e.dir && (e.name === 'build.gradle.kts' || e.name === 'build.gradle')).map((e) => e.name);
+  if (unlistedModule.length > 0) throw unlisted(unlistedModule[0]!, `izzy-ds can't tell which file Gradle reads for ${module}`);
   if (listed.length !== 1) {
     for (const name of ['build.gradle.kts', 'build.gradle']) await refuseLinks(root, join(moduleDir, name));
     throw new AndroidInstallError(moduleDir, `${moduleDir} holds ${listed.length === 0 ? 'no build.gradle(.kts)' : 'both build.gradle and build.gradle.kts'}, so izzy-ds cannot tell which file Gradle reads for ${module}. Set platforms.android.options.module to the app module, and keep one build file in it.`, appModule());
@@ -507,9 +506,10 @@ export async function androidInstallSteps(ctx: InstallContext, kitDir = path.joi
   } else if (found.length === 0) {
     if (unlexed.length > 0) galleryNext.push(`${unlexed.join(', ')} ${unlexed.length === 1 ? 'mentions' : 'mention'} ${segments.at(-1)} but izzy-ds could not read ${unlexed.length === 1 ? 'it' : 'them'} for certain, so it created no gallery object. If none declares ${gallery}, create it in ${galleryFile} (an object implementing agency.izzy.ds.kit.DsGallery).`);
   }
-  for (const g of gapsOnce(hidden)) {
-    galleryNext.push(withHint(`${gapProblem(g)}, so izzy-ds can't tell whether ${gallery}${found.length === 0 ? ' is declared there and created no gallery object' : `, which it found in ${found.join(' and ')}, is declared there too`}`, `${gapRemedy(g)}, then plan again`));
-  }
+  const galleryGaps = gapsOnce(hidden).map((gap): InstallGap => ({
+    gap,
+    so: `izzy-ds can't tell whether ${gallery}${found.length === 0 ? ' is declared there and created no gallery object' : `, which it found in ${found.join(' and ')}, is declared there too`}`,
+  }));
   // 5. the workflow
   steps.push({ kind: 'create', path: ANDROID_WORKFLOW_PATH, contents: renderAndroidWorkflow(ctx.packageManager, config.packageDir, CI_RENDERED_SOURCES.every((f) => kitList.includes(f)), opts.gradleCache), owner: 'kit' });
 
@@ -532,12 +532,22 @@ export async function androidInstallSteps(ctx: InstallContext, kitDir = path.joi
   // read as the build file is once this plan is applied, which is when a next line is read: with the BOM the plan gives the instrumented tests
   const after = plan.planned === null ? { moduleText, moduleTokens } : { moduleText: plan.planned.after, moduleTokens: lexGradle(plan.planned.after, dialect) };
   const needsNext = (await appNeeds(files, { module, gradleRoot, moduleDir, moduleFile, ...after, variant, libs: scan.libs, libsUnread: libsUnreadable(settingsFile, settingsTokens), wired: true }, 'install')).map((n) => n.message);
-  const gapNext = [
-    ...gapsOnce(outside).map((g) => withHint(`${gapProblem(g)}, so izzy-ds could not look for a Gradle project there and took ${gradleRoot === '.' ? 'the one in the repository root' : gradleRoot}`,
-      `if the app's project is there, ${gapRemedy(g)} and set platforms.android.options.gradleRoot to it`)),
-    ...gapsOnce(inside).map((g) => withHint(`${gapProblem(g)}, so izzy-ds did not read the Gradle files there${Object.hasOwn(raw, 'module') ? '' : ` and took ${module} for the app`}`, `${gapRemedy(g)}, then plan again`)),
+  // what could not be looked at, one meaning for each folder: the later of two is the more specific.
+  const blocked = (hiddenProjects ?? []).map((h) => h.gap);
+  const notRead: InstallGap[] = [
+    ...gapsOnce(outside).map((gap): InstallGap => ({
+      gap,
+      so: `izzy-ds could not look for a Gradle project there and took ${gradleRoot === '.' ? 'the one in the repository root' : gradleRoot}`,
+      if: { there: "the app's project", then: 'set platforms.android.options.gradleRoot to it' },
+    })),
+    ...gapsOnce([...inside, ...blocked]).map((gap): InstallGap =>
+      Object.hasOwn(raw, 'module') || !blocked.some((b) => b.path === gap.path)
+        ? { gap, so: 'izzy-ds did not read the Gradle files there' }
+        : { gap, so: `izzy-ds did not read the Gradle files there and took ${module} for the app` }),
+    ...galleryGaps,
   ];
-  const next = [...gapNext, ...needsNext, ...versions.next, ...movedNext, ...variantNext, ...plan.next, ...galleryNext, ...javaNext];
+  const unread = [...new Map(notRead.map((n) => [n.gap.path, n])).values()];
+  const next = [...needsNext, ...versions.next, ...movedNext, ...variantNext, ...plan.next, ...galleryNext, ...javaNext];
   steps.push({
     kind: 'set-platform-config',
     platform: 'android',
@@ -549,6 +559,7 @@ export async function androidInstallSteps(ctx: InstallContext, kitDir = path.joi
       translations: written(existing?.translations, [`${m}/src/main/res/values*/strings*.xml`, buildGlob('src/main/res/values*/strings.xml')]),
       options: { ...(existing?.options ?? {}), gradleRoot, module, variant },
     },
+    ...(unread.length > 0 ? { unread } : {}),
     ...(next.length > 0 ? { next } : {}),
   });
   steps.push({ kind: 'run', command: ['izzy-ds', 'tools', 'fetch', 'android'], description: "Fetch the checks' Android tools (detekt and its rule sets) into the izzy-ds cache" });
