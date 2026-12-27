@@ -95,7 +95,7 @@ function readMotion(arg: { exempt: string; layout: string[]; chrome: string | nu
 }
 
 // In the page: every animation settled, CSS transitions included; finished when it can be, cancelled otherwise.
-function settle(): void {
+export function settle(): void {
   for (const a of document.getAnimations()) {
     const end = a.effect?.getComputedTiming().endTime;
     if (typeof end === 'number' && Number.isFinite(end) && a.playbackRate !== 0) {

@@ -1,0 +1,2 @@
+/* test input: the example's Navigation, its rows not allowed to wrap */
+.navigation, .navigation nav, .navigation ul { flex-wrap: nowrap !important; }

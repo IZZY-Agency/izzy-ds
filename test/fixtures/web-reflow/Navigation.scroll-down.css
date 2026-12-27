@@ -1,0 +1,2 @@
+/* test input: Navigation whose links scroll up and down in a region of a set height at a narrow width: the last ones lie below its fold */
+@media (width < 640px) { .navigation nav { block-size: 100px; overflow-y: auto; align-content: start; } }

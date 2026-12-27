@@ -210,7 +210,9 @@ async function renderedLeg(root: string, local: string, name: string): Promise<v
     expect(rendered.filter((u) => u.outcome === 'error' || u.unit === 'web:rendered:setup'), log.at(-1)).toEqual([]);
     const missing = (r: Report) => r.findings.filter((f) => f.rule === 'web/screenshot-missing');
     expect(report.findings.filter((f) => f.rule !== 'web/screenshot-missing'), log.at(-1)).toEqual([]);
-    expect(shots.length).toBe(checks.length);
+    // the reflow check has one unit of its own, in the default look, and takes no screenshot
+    expect(checks.filter((u) => u.unit.endsWith('#reflow')).length, log.at(-1)).toBe(1);
+    expect(shots.length).toBe(checks.length - 1);
     if (process.platform !== 'linux') {
       // screenshots compare only on linux (the pinned image): here they are skipped locally, and the check passes
       expect(missing(report)).toEqual([]);

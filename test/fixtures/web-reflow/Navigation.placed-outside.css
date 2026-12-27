@@ -1,0 +1,5 @@
+/* test input: Navigation whose language links are placed outside the small box that hides its overflow, so it doesn't clip them */
+@media (width < 640px) {
+  .languages { overflow: hidden; inline-size: 20px; block-size: 20px; }
+  .languages .link { position: absolute; inset-block-start: 0; inset-inline-end: 0; }
+}

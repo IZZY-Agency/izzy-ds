@@ -1,0 +1,2 @@
+/* test input: Card whose subtitle has room for one line and hides the rest */
+.subtitle { block-size: 1.5em; overflow: hidden; }

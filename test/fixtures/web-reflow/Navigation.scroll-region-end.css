@@ -1,0 +1,5 @@
+/* test input: Navigation whose links scroll in their own region, aligned to its end: the first ones lie before where its scrolling starts */
+.navigation nav, .navigation ul { flex-wrap: nowrap !important; }
+.navigation nav { overflow-x: auto; justify-content: flex-end; }
+.navigation nav > * { flex: none; }
+body { overflow-x: hidden; }

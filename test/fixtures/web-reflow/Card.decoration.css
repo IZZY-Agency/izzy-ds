@@ -1,0 +1,3 @@
+/* test input: Card with a decorative bar past the page's edge, which hides it */
+.card::before { position: absolute; inset-inline-start: 200px; inline-size: 400px; block-size: 9px; background: currentcolor; content: ''; }
+body { overflow-x: hidden; }

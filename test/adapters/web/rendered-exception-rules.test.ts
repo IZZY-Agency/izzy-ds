@@ -11,7 +11,12 @@ describe('web renderedExceptionRules', () => {
     expect(verdict(rule)).toEqual({ allowed: true });
   });
 
+  it("allows web/reflow, whose criterion exempts content that needs two dimensions (issue #125)", () => {
+    expect(verdict('web/reflow')).toEqual({ allowed: true });
+  });
+
   it.each([
+    'web/reflow/x',
     'web/visual-diff', // a screenshot comparison: update the golden instead
     'web/screenshot-missing',
     'web/hard-coded-string',
@@ -25,7 +30,7 @@ describe('web renderedExceptionRules', () => {
     'ios/a11y-contrast',
     'web/rendered-exception-unmatched',
   ])('refuses %s', (rule) => {
-    expect(verdict(rule)).toEqual({ allowed: false, why: 'only axe\'s audit, web/axe/<rule>, can be excepted on web' });
+    expect(verdict(rule)).toEqual({ allowed: false, why: "only axe's audit, web/axe/<rule>, and web/reflow can be excepted on web" });
   });
 
   // review finding 8: a misspelt axe rule is refused, never left to match nothing
