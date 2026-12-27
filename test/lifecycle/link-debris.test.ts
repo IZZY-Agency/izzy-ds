@@ -869,6 +869,75 @@ describe('a file the apply created that is not there, the link where it was (iss
     expect(messageOf(await movedAt('open', () => caught(rollbackPending(f.root, f.env)), true)).split(`${SKILL}: `)).toHaveLength(2);
   });
 
+  // review 2 of #282, finding 1: the folder is away for that call alone, and back when the rollback looks at it again
+  /** `run`, with `from` moved away right before the first call of `op` on `file`, and back right after that call. */
+  const awayFor = async <T>(op: 'open' | 'unlink', file: string, from: string, run: () => Promise<T>): Promise<T> => {
+    const fsp = promises as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
+    const real = fsp[op]!;
+    let moved = false;
+    fsp[op] = async (...args) => {
+      if (moved || !String(args[0]).endsWith(path.join(...file.split('/')))) return real(...args);
+      moved = true;
+      renameSync(at(from), at('tools/away'));
+      try {
+        return await real(...args);
+      } finally {
+        renameSync(at('tools/away'), at(from));
+      }
+    };
+    syncBuiltinESMExports();
+    try {
+      return await run();
+    } finally {
+      fsp[op] = real;
+      syncBuiltinESMExports();
+      expect(moved).toBe(true);
+    }
+  };
+  const BACK = "it was missing when izzy-ds came to delete it, and is there now";
+  it.each(['open', 'unlink'] as const)("the file's folder away for the rollback's %s of the file alone: the file stays, and is listed", async (op) => {
+    const p = await written();
+    const { said, kept } = await rolledBack(p, () => awayFor(op, FILE, MADE[1]!, () => rollbackPending(f.root, f.env)));
+    expect(kept).toEqual([SKILL]);
+    expect(messageOf(said)).toContain(`${SKILL}: ${BACK}; izzy-ds left it as it is${toUndo(FILE)}`);
+    expect(tree(A)[FILE]).toBe(NEW);
+  });
+
+  it("the same in the apply's own rollback: it doesn't finish, and the next one deletes the file", async () => {
+    const p = await planned(f, draft('update', [CREATE, INSTALL], { packageManager: 'npm' }));
+    const said = messageOf(await awayFor('unlink', FILE, MADE[1]!, () => caught(applyPlan(f.root, applyOpts(f, p, { runner: fakeRunner(() => 1).runner })))));
+    expect(said).toContain(`${SKILL}: ${BACK}`);
+    expect(tree(A)[FILE]).toBe(NEW);
+    expect((await rolledBack(p)).said).toEqual([SKILL]);
+    expect(tree(A)).toEqual({});
+  });
+
+  it('the same with no link on the path', async () => {
+    const plain = 'docs/kit/a.md';
+    const p = await planned(f, draft('update', [{ ...CREATE, path: plain } as ApplyStep]));
+    await stopped(p, (op, args) => op === 'rename' && path.basename(args[1]!) === 'a.md', true);
+    expect(messageOf(await awayFor('unlink', plain, 'docs/kit', () => caught(rollbackPending(f.root, f.env))))).toContain(`${plain}: ${BACK}; izzy-ds left it as it is.`);
+    expect(readFileSync(at(plain), 'utf8')).toBe(NEW);
+  });
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)("the file's folder closed to izzy-ds right after the rollback's delete found nothing there: the file is listed", async () => {
+    await written();
+    const real = promises.unlink;
+    promises.unlink = (async (file: string) => {
+      if (!file.endsWith(path.join(...FILE.split('/')))) return real(file);
+      rmSync(file);
+      return real(file).finally(() => chmodSync(at(MADE[1]!), 0o600));
+    }) as typeof real;
+    syncBuiltinESMExports();
+    try {
+      expect(messageOf(await caught(rollbackPending(f.root, f.env)))).toContain(`${SKILL}: it was missing when izzy-ds came to delete it, and izzy-ds can't look there now (EACCES); izzy-ds left it as it is`);
+    } finally {
+      promises.unlink = real;
+      syncBuiltinESMExports();
+      if (existsSync(at(MADE[1]!))) chmodSync(at(MADE[1]!), 0o755);
+    }
+  });
+
   it('a file somebody else deleted right before the rollback would: it is not said to be restored', async () => {
     const p = await written();
     const real = promises.unlink;

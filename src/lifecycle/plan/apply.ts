@@ -2594,6 +2594,18 @@ async function restore(root: string, record: PendingRecord, copies: ReadonlyMap<
       else left.push(`${p}: ${why}`);
       return false;
     };
+    // review 2 of #282: nothing was there to delete, and its folder is where it was: the file can have come back with it
+    // meanwhile. One look, and no second delete: a file that is there now is listed
+    const stillMissing = async (): Promise<void> => {
+      const why = await lstat(path.join(realRoot, ...at.split('/'))).then(
+        () => 'it was missing when izzy-ds came to delete it, and is there now',
+        (e: unknown) => (isMissing(e) ? null : `it was missing when izzy-ds came to delete it, and izzy-ds can't look there now (${codeOf(e) || messageOf(e)})`),
+      );
+      if (why === null) return;
+      const was = linkedPlace(record, p);
+      if (afterStop) kept.push({ path: p, why, copy: null, ...(was === undefined ? {} : { at: was }) });
+      else left.push(`${p}: ${why}`);
+    };
     const first = await placeFirst(root, record, p);
     if (first && !(await inPlace())) return;
     if ('missing' in c) return unputtable(p, at, c.missing, before);
@@ -2607,7 +2619,7 @@ async function restore(root: string, record: PendingRecord, copies: ReadonlyMap<
       );
       if (early !== null && decide(p, data, early.bytes) === 'done') {
         // review of #282: the folder may have gone with the file since it was looked at, so an absent one asks for it again
-        if (first && data === null && early.bytes === null) await inPlace();
+        if (first && data === null && early.bytes === null && (await inPlace())) await stillMissing();
         return;
       }
       if (!first && !(await inPlace())) return;
@@ -2623,7 +2635,8 @@ async function restore(root: string, record: PendingRecord, copies: ReadonlyMap<
         let missing = false as boolean;
         await removeFileSafe(root, at, { missing: () => void (missing = true), ...(still === undefined ? {} : { beforeUnlink: still }) });
         if (missing) {
-          if (first) await inPlace(); // it went meanwhile, and its folder may have gone with it: then it is listed
+          // it went meanwhile, and its folder may have gone with it: then it is listed
+          if (!first || (await inPlace())) await stillMissing();
           return;
         }
       } else {
