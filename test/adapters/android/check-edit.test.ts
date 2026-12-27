@@ -36,7 +36,9 @@ const FILE = 'app/src/main/res/values-fr/strings.xml';
 
 const KT = 'app/src/main/kotlin/demo/Screen.kt';
 const LAYOUT = 'app/src/main/res/layout/main.xml';
-const WIDE = ['app/**/*', '*.kts']; // test input: globs that reach every kind of file, as a team may write them
+const COLORS = 'app/src/main/res/values/colors.xml';
+const DRAWABLE = 'app/src/main/res/drawable/shape.xml';
+const WIDE = ['app/**/*', 'gradle/**/*', 'scripts/**/*', '*.kts']; // test input: globs that reach every kind of file, as a team may write them
 
 interface Edit {
   files?: string[];
@@ -74,6 +76,12 @@ async function edit({ files = [FILE], tools = 'there', source = ['app/src/main/k
   write(root, 'tokens-dist/android/izzy-ds-material-roles.json', JSON.stringify(fixtureRoles()));
   write(root, KT, 'package demo\n\nfun screen() = Unit\n');
   write(root, LAYOUT, '<LinearLayout xmlns:tools="http://schemas.android.com/tools" tools:ignore="HardcodedText" />\n'); // test input: a marker with no reason
+  write(root, COLORS, '<resources xmlns:tools="http://schemas.android.com/tools">\n    <color name="a" tools:ignore="HardcodedText">#000000</color>\n</resources>\n'); // the same
+  write(root, DRAWABLE, '<shape xmlns:tools="http://schemas.android.com/tools" tools:ignore="HardcodedText" />\n'); // the same
+  write(root, 'gradle/libs.versions.toml', '[versions]\n');
+  write(root, 'app/src/main/java/demo/Old.java', 'package demo;\n');
+  write(root, 'app/src/main/kotlin/demo/Upper.KT', 'package demo\n');
+  write(root, 'scripts/tool.kts', 'println("test input")\n');
   write(root, 'app/build.gradle', 'plugins { }\n');
   write(root, 'build.gradle.kts', 'plugins { }\n');
   write(root, 'app/src/main/assets/note.txt', 'test input\n');
@@ -171,17 +179,22 @@ describe('check --tier edit with the Android tools absent (issue #145)', () => {
 
   // every kind of file the stage's globs can reach. Without a tool at edit: XML (its suppression markers and its strings
   // are read by izzy-ds itself; Lint, which would need Gradle, does not run at edit) and what the stage never takes (a
-  // Groovy build file, an asset). With one: Kotlin, `.kts` build files too, since detekt judges both.
+  // Groovy build file, a version catalog, Java, an asset, `.KT`: the stage knows Kotlin by its lower-case extension). With one: Kotlin, `.kts` build files too, since detekt judges both.
   it.each([
     ['a strings file', FILE, [[`android:source:copy:${FILE}`, 'fail']]],
     ['a layout', LAYOUT, [[`android:source:suppressions:${LAYOUT}`, 'fail']]],
+    ['another values file', COLORS, [[`android:source:suppressions:${COLORS}`, 'fail']]],
+    ['a drawable', DRAWABLE, [[`android:source:suppressions:${DRAWABLE}`, 'fail']]],
+    ["the project's version catalog", 'gradle/libs.versions.toml', [['android:source:none', 'not-run']]],
+    ['a Java file', 'app/src/main/java/demo/Old.java', [['android:source:none', 'not-run']]],
+    ['a file ending in .KT', 'app/src/main/kotlin/demo/Upper.KT', [['android:source:none', 'not-run']]],
     ['a Groovy build file', 'app/build.gradle', [['android:source:none', 'not-run']]],
     ['an asset', 'app/src/main/assets/note.txt', [['android:source:none', 'not-run']]],
   ] as [string, string, [string, string][]][])('%s needs no tool: the real stage starts nothing and misses nothing', async (_kind, file, expected) => {
     expect(await edit({ tools: 'absent', files: [file], source: WIDE })).toMatchObject({ results: expected, calls: [] });
   });
 
-  it.each([['a Kotlin file', KT], ['a Kotlin build file', 'build.gradle.kts']])('%s needs the tools: refused', async (_kind, file) => {
+  it.each([['a Kotlin file', KT], ['a Kotlin build file', 'build.gradle.kts'], ['a Kotlin script on its own', 'scripts/tool.kts']])('%s needs the tools: refused', async (_kind, file) => {
     expect((await edit({ tools: 'absent', files: [file], source: WIDE })).results).toEqual(REFUSED);
   });
 });
