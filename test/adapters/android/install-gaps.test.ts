@@ -1,6 +1,6 @@
 // Issue #253: a folder the Android install can't list is said where the install found its project, and named in the refusal
 // where it did not. Real modes on a copy of the fixture app (test/fixtures/android/install-app), a test input.
-import { chmodSync } from 'node:fs';
+import { chmodSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { androidInstallSteps } from '../../../src/adapters/android/install.js';
@@ -10,16 +10,16 @@ import { androidProjectConfig, context, copyFixture, KIT_DIR, write } from './in
 
 const ANY = { variant: 'debug' };
 const locked: string[] = [];
-const lock = (root: string, rel: string): string => {
+const lock = (root: string, rel: string, bits = 0o000): string => {
   locked.unshift(path.join(root, rel));
-  chmodSync(path.join(root, rel), 0o000);
+  chmodSync(path.join(root, rel), bits);
   return root;
 };
 afterEach(() => {
   for (const p of locked.splice(0)) chmodSync(p, 0o755); // so the temp folder can be removed
 });
 const plan = (root: string, options: Record<string, unknown>) => androidInstallSteps(context(root, {}, androidProjectConfig(options)), KIT_DIR);
-const next = (steps: PlanStep[]) => steps.flatMap((s) => (s.kind === 'set-platform-config' ? (s.next ?? []) : [])).filter((l) => l.includes("can't be"));
+const said = (steps: PlanStep[]) => steps.flatMap((s) => (s.kind === 'set-platform-config' ? (s.next ?? []) : [])).filter((l) => l.includes("can't be"));
 const refusal = async (root: string, options: Record<string, unknown>) => {
   const e: unknown = await plan(root, options).then(() => null, (err: unknown) => err);
   expect(e).toBeInstanceOf(AndroidInstallError);
@@ -58,8 +58,8 @@ describe.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('a fol
     lock(root, 'android/tools');
     const outside = `other can't be listed (EACCES), so izzy-ds could not look for a Gradle project there and took android; if the app's project is there, ${readable('other')} and set platforms.android.options.gradleRoot to it`;
     const inside = (took: string) => `android/tools can't be listed (EACCES), so izzy-ds did not read the Gradle files there${took}; ${readable('android/tools')}, then plan again`;
-    expect(next(await plan(root, ANY))).toEqual([outside, inside(' and took :app for the app')]);
-    expect(next(await plan(root, { ...ANY, gradleRoot: 'android', module: ':app' }))).toEqual([inside('')]);
+    expect(said(await plan(root, ANY))).toEqual([outside, inside(' and took :app for the app')]);
+    expect(said(await plan(root, { ...ANY, gradleRoot: 'android', module: ':app' }))).toEqual([inside('')]);
   });
 
   it('a source folder: no gallery object is created over one that may be there', async () => {
@@ -71,12 +71,59 @@ describe.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('a fol
     lock(root, 'android/app/src/debug/kotlin/hidden');
     const steps = await plan(root, options);
     expect(creates(steps)).toEqual([]);
-    expect(next(steps).filter((l) => l.includes('gallery'))).toEqual([expect.stringMatching(/^android\/app\/src\/debug\/kotlin\/hidden can't be listed \(EACCES\), so izzy-ds can't tell whether \S+ is declared there and created no gallery object; make the folder readable/)]);
+    expect(said(steps).filter((l) => l.includes('gallery'))).toEqual([expect.stringMatching(/^android\/app\/src\/debug\/kotlin\/hidden can't be listed \(EACCES\), so izzy-ds can't tell whether \S+ is declared there and created no gallery object; make the folder readable/)]);
   });
 
   it("the version catalog's folder: the refusal names the folder, not the file's mode", async () => {
     expect(await refusal(lock(copyFixture(), 'android/gradle'), ANY)).toBe(`android/gradle can't be listed (EACCES), so izzy-ds can't read android/gradle/libs.versions.toml, which it needs to decide its edits; ${readable('android/gradle')}, then plan again`);
     // the folder is fine here: the file is what to change
     expect(await refusal(lock(copyFixture(), 'android/gradle/libs.versions.toml'), ANY)).toContain('Make android/gradle/libs.versions.toml a file you can read');
+  });
+
+  describe('a check that protects the edit', () => {
+    const VERSIONED = 'plugins {\n    id("com.android.library")\n    id("io.github.takahirom.roborazzi") version "1.77.0"\n}\n'; // test input
+    const PLAIN = 'plugins {\n    id("com.android.library")\n}\n'; // test input
+    const withProject = (include: string, dir: string, build: string): string => {
+      const root = copyFixture();
+      const settings = 'android/settings.gradle.kts';
+      write(root, settings, `${readFileSync(path.join(root, settings), 'utf8')}include("${include}")\n`);
+      write(root, `${dir}/build.gradle.kts`, build);
+      return root;
+    };
+    const APP = { ...ANY, gradleRoot: 'android', module: ':app' };
+
+    it('a project inside the module that cannot be read: the plugin is not added over it', async () => {
+      expect(await refusal(withProject(':app:screens', 'android/app/screens', VERSIONED), APP)).toContain('asks for Roborazzi with a version of its own');
+      const why = (dir: string, problem = "can't be listed") => `${dir} ${problem} (EACCES), so izzy-ds can't tell whether a project in it, inside :app, asks for Roborazzi with a version of its own, which Gradle refuses beside the kit; ${readable(dir)}, then plan again`;
+      expect(await refusal(lock(withProject(':app:screens', 'android/app/screens', PLAIN), 'android/app/screens'), APP)).toBe(why('android/app/screens'));
+      // the folder that blocks is above the project's own
+      expect(await refusal(lock(withProject(':app:a:b', 'android/app/a/b', PLAIN), 'android/app/a'), APP)).toBe(why('android/app/a'));
+      expect(await refusal(lock(withProject(':app:a:b', 'android/app/a/b', PLAIN), 'android/app/a', 0o644), APP)).toBe(why('android/app/a', "can't be entered"));
+    });
+
+    it('a project inside the module whose folder can be entered and not listed is read by name', async () => {
+      const folder = 'android/app/screens';
+      expect(await refusal(lock(withProject(':app:screens', folder, VERSIONED), folder, 0o311), APP)).toContain(`${folder}/build.gradle.kts, line 3 asks for Roborazzi with a version of its own`);
+      await plan(lock(withProject(':app:screens', folder, PLAIN), folder, 0o311), APP);
+    });
+
+    it('where the settings do not read for certain, any folder of the module may hold such a project', async () => {
+      const root = copyFixture();
+      const settings = 'android/settings.gradle.kts';
+      write(root, settings, `${readFileSync(path.join(root, settings), 'utf8')}include(extra)\n`);
+      write(root, 'android/app/screens/build.gradle.kts', PLAIN);
+      write(root, 'android/other/x', '');
+      lock(root, 'android/other'); // outside the module: no project the check is about
+      await plan(root, APP);
+      expect(await refusal(lock(root, 'android/app/screens'), APP)).toContain("android/app/screens can't be listed (EACCES), so izzy-ds can't tell whether a project in it, inside :app, asks for Roborazzi");
+    });
+
+    it("the kit declared at the root: no other project's Roborazzi may be hidden", async () => {
+      const root = withProject(':lib', 'android/lib', PLAIN);
+      const build = 'android/build.gradle.kts';
+      write(root, build, readFileSync(path.join(root, build), 'utf8').replace('plugins {\n', 'plugins {\n    id("agency.izzy.ds.android") apply false\n'));
+      await plan(root, APP);
+      expect(await refusal(lock(root, 'android/lib'), APP)).toBe(`android/lib can't be listed (EACCES), so izzy-ds can't tell whether a project in it asks for Roborazzi with a version of its own, which Gradle refuses beside the kit's plugin id in android/build.gradle.kts; ${readable('android/lib')}, then plan again`);
+    });
   });
 });

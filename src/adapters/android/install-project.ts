@@ -323,6 +323,20 @@ export async function gradleText(files: ProjectFiles, rel: string): Promise<stri
   }
 }
 
+// A Gradle file or version catalog as the checks read it; null when it is gone.
+async function scanFile(files: ProjectFiles, rel: string, libs: CatalogRef | null): Promise<ScannedFile | null> {
+  const text = await gradleText(files, rel);
+  if (text === null) return null;
+  if (rel.endsWith('.toml')) return { rel, text, tokens: null, lexError: null, requests: [], kit: catalogKit(rel, text), unresolved: [], pluginIds: [] };
+  try {
+    const tokens = lexGradle(text, dialectOf(rel));
+    return { rel, text, tokens, lexError: null, ...scanTokens(rel, tokens, libs) };
+  } catch (err) {
+    if (!(err instanceof GradleScriptError)) throw err;
+    return { rel, text, tokens: null, lexError: err.message, requests: [], kit: text.includes(KIT_ID) ? [{ file: rel, line: 1, k: -1 }] : [], unresolved: [], pluginIds: [] };
+  }
+}
+
 export async function scanProject(files: ProjectFiles, gradleRoot: string, libsReadable: boolean, gaps: RepoGap[]): Promise<Scan> {
   const list: string[] = [];
   const otherBuilds: string[] = [];
@@ -337,19 +351,8 @@ export async function scanProject(files: ProjectFiles, gradleRoot: string, libsR
   const libs: CatalogRef | null = libsReadable && libsText !== null ? { file: libsFile, catalog: parseCatalog(libsText) } : null;
   const out: ScannedFile[] = [];
   for (const rel of list) {
-    const text = await gradleText(files, rel);
-    if (text === null) continue;
-    if (rel.endsWith('.toml')) {
-      out.push({ rel, text, tokens: null, lexError: null, requests: [], kit: catalogKit(rel, text), unresolved: [], pluginIds: [] });
-      continue;
-    }
-    try {
-      const tokens = lexGradle(text, dialectOf(rel));
-      out.push({ rel, text, tokens, lexError: null, ...scanTokens(rel, tokens, libs) });
-    } catch (err) {
-      if (!(err instanceof GradleScriptError)) throw err;
-      out.push({ rel, text, tokens: null, lexError: err.message, requests: [], kit: text.includes(KIT_ID) ? [{ file: rel, line: 1, k: -1 }] : [], unresolved: [], pluginIds: [] });
-    }
+    const file = await scanFile(files, rel, libs);
+    if (file !== null) out.push(file);
   }
   return { files: out, otherBuilds, libs };
 }
@@ -533,8 +536,8 @@ export function roborazziUnderModule(descendants: ScannedFile[], moduleFile: str
   return null;
 }
 
-/** The shapes Gradle refuses with the kit declared outside the module (the K01 table of the kit's review), and any other mention. */
-export function kitMentionProblem(scanned: ScannedFile[], moduleFile: string, moduleDir: string, gradleRoot: string, moduleOwn: { k: number | null }): AndroidInstallError | null {
+/** The shapes Gradle refuses with the kit declared outside the module (the K01 table of the kit's review), and any other mention. `hidden`: the folders that may hold a project of the build and could not be looked in. */
+export function kitMentionProblem(scanned: ScannedFile[], moduleFile: string, moduleDir: string, gradleRoot: string, moduleOwn: { k: number | null }, hidden: readonly RepoGap[]): AndroidInstallError | null {
   for (const f of scanned) {
     for (const m of f.kit) {
       if (f.rel === moduleFile && m.k === moduleOwn.k) continue;
@@ -570,6 +573,7 @@ export function kitMentionProblem(scanned: ScannedFile[], moduleFile: string, mo
           );
         }
       }
+      if (hidden[0] !== undefined) return unlisted(hidden[0], `izzy-ds can't tell whether a project in it asks for Roborazzi with a version of its own, which Gradle refuses beside the kit's plugin id in ${f.rel}`);
     }
   }
   return null;
@@ -585,6 +589,32 @@ function rootDeclaration(tokens: Token[], k: number): boolean {
 /** The build file of a project folder among the scanned files (Gradle's default names), or undefined. */
 export const buildFileIn = (scanned: ScannedFile[], dir: string): ScannedFile | undefined =>
   scanned.find((f) => f.rel === join(dir, 'build.gradle.kts')) ?? scanned.find((f) => f.rel === join(dir, 'build.gradle'));
+
+/** Whether `dir` is the folder `at`, or in it. */
+export const within = (dir: string, at: string): boolean => at === '.' || dir === at || dir.startsWith(`${at}/`);
+
+/**
+ * The included projects the scan did not come to because of a gap: their build files are read by name, as Gradle does, and
+ * put in `scan`. What is left is returned: each project whose folder can't be entered, with the folder that blocks. A check
+ * that finds nothing in `scan` has not looked at those (review 1 of #288, finding 4).
+ */
+export async function readHidden(files: ProjectFiles, scan: Scan, modules: ReadonlyMap<string, string>, gaps: readonly RepoGap[]): Promise<{ module: string; gap: RepoGap }[]> {
+  const hidden: { module: string; gap: RepoGap }[] = [];
+  for (const [module, dir] of modules) {
+    if (buildFileIn(scan.files, dir) !== undefined || !gaps.some((g) => within(dir, g.path))) continue;
+    for (const name of ['build.gradle.kts', 'build.gradle']) {
+      const rel = join(dir, name);
+      const gap = await files.text(rel).then(() => null, (err: unknown) => readingGap(files.root, rel, err));
+      if (gap !== null) {
+        hidden.push({ module, gap });
+        break;
+      }
+      const file = await scanFile(files, rel, scan.libs);
+      if (file !== null) scan.files.push(file);
+    }
+  }
+  return hidden;
+}
 
 /** The included projects (and the root project, ':') whose build file applies com.android.application. Never a guess. */
 export function moduleCandidates(scanned: ScannedFile[], gradleRoot: string, modules: Map<string, string>): { dir: string; module: string; file: ScannedFile }[] {

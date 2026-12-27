@@ -29,7 +29,7 @@ import { androidDistDir, androidOptionsFrom } from './options.js';
 import { kitFiles, renderKitCatalog } from './kit-catalog.js';
 import { AndroidInstallError, ProjectFiles, refuseLinks, unlisted } from './install-io.js';
 import { lexOrRefuse, namespaceOf, planModule, planSettings, type Planned } from './install-gradle.js';
-import { buildFileIn, findRoot, gradleText, kitMentionProblem, KIT_DIR_REL, KNOWN_PLUGIN, libsUnreadable, moduleCandidates, ROBORAZZI_ID, ROOT_MEANS, roborazziUnderModule, scanProject, scanTokens, SETTINGS_NAMES, settingsIn, settingsMembership, VARIANT_SHAPERS, versionProblems, type Request } from './install-project.js';
+import { buildFileIn, findRoot, gradleText, kitMentionProblem, KIT_DIR_REL, KNOWN_PLUGIN, libsUnreadable, moduleCandidates, readHidden, ROBORAZZI_ID, ROOT_MEANS, roborazziUnderModule, scanProject, scanTokens, SETTINGS_NAMES, settingsIn, settingsMembership, VARIANT_SHAPERS, versionProblems, within, type Request } from './install-project.js';
 import { blocksNamed, dialectOf, lexGradle, mentions } from './gradle-script.js';
 import { XMLValidator } from 'fast-xml-parser';
 import { ANDROID_NS, lineOf, nsAttr, scopeOf, TOOLS_NS, type Scope } from './manifest-xml.js';
@@ -275,6 +275,9 @@ export async function androidInstallSteps(ctx: InstallContext, kitDir = path.joi
   const membership = settingsMembership(settingsFile, settingsTokens, gradleRoot);
   const libsWhy = libsUnreadable(settingsFile, settingsTokens);
   const scan = await scanProject(files, gradleRoot, libsWhy === null, inside);
+  // the projects of this build whose build file could not be looked at; where the settings don't tell which those are, every
+  // folder of the build may hold one
+  const hiddenProjects = membership.modules === null ? null : await readHidden(files, scan, membership.modules, inside);
   const scanned = scan.files;
   // a renamed accessor leaves the default catalog the one Gradle builds: what izzy-ds lacks is the other name
   const libsNote =
@@ -401,7 +404,7 @@ export async function androidInstallSteps(ctx: InstallContext, kitDir = path.joi
     libs: scan.libs?.catalog ?? null,
     izzyDs: { tokensDir: at(`${dist}/kotlin`), renderMatrix: at(`${dist}/izzy-ds-render-matrix.json`), packageDir: at(config.packageDir) },
   });
-  const kitProblem = kitMentionProblem(scanned, moduleFile, moduleDir, gradleRoot, { k: plan.kitOwnToken });
+  const kitProblem = kitMentionProblem(scanned, moduleFile, moduleDir, gradleRoot, { k: plan.kitOwnToken }, hiddenProjects === null ? inside : hiddenProjects.map((h) => h.gap));
   if (kitProblem !== null) throw kitProblem;
   const compatRoborazzi = compat.tools.roborazzi;
   if (compatRoborazzi === undefined) throw new Error('compat.json has no roborazzi entry');
@@ -422,6 +425,12 @@ export async function androidInstallSteps(ctx: InstallContext, kitDir = path.joi
   const pluginsAt = blocksNamed(moduleTokens, 'plugins').find((b) => b.topLevel);
   const underModule = roborazziUnderModule(descendants, moduleFile, plan.kitOwnToken !== null ? moduleTokens[plan.kitOwnToken]!.line : (pluginsAt === undefined ? 1 : moduleTokens[pluginsAt.nameAt]!.line), compatRoborazzi);
   if (underModule !== null) throw underModule;
+  // none found is no answer where one of them could not be read
+  const hiddenBelow =
+    hiddenProjects === null
+      ? inside.find((g) => g.path.startsWith(`${moduleDir}/`) && !movedDirs.some((d) => within(g.path, d)))
+      : hiddenProjects.find((h) => h.module.startsWith(`${module}:`) && !isMoved(h.module))?.gap;
+  if (hiddenBelow !== undefined) throw unlisted(hiddenBelow, `izzy-ds can't tell whether a project in it, inside ${module}, asks for Roborazzi with a version of its own, which Gradle refuses beside the kit`);
   const rootBuild = buildFileIn(scanned, gradleRoot);
   const pm = blocksNamed(settingsTokens, 'pluginManagement').find((b) => b.topLevel);
   const settingsScan = scanTokens(settingsFile, settingsTokens, scan.libs);
