@@ -16,6 +16,7 @@ import { ANDROID_ACTION_PINS, KVM_STEP } from '../../src/adapters/android/workfl
 import { ACTION_PINS } from '../../src/lifecycle/ci/pins.js';
 import { CHOOSE_MS, COLLECT_MS, LOST_COPIES_MS } from '../helpers/lost-copies.js';
 import { tempDir } from '../helpers/temp.js';
+import { limit } from '../helpers/limits.js';
 
 interface Step { id?: string; name?: string; uses?: string; run?: string; if?: unknown; with?: Record<string, unknown>; env?: Record<string, unknown> }
 interface Job { env?: Record<string, unknown>; needs?: string | string[]; 'runs-on'?: string; permissions?: unknown; environment?: unknown; 'timeout-minutes'?: number; steps?: Step[] }
@@ -270,7 +271,7 @@ describe("Robolectric's Android runtime", () => {
       expect(r).toMatchObject({ status: 0, held: body, files: [r.name] });
       expect(r.asked).toHaveLength(3);
       expect(r.seconds).toBeGreaterThan(3); // curl alone would wait 1 second first
-    }, 30_000);
+    }, limit(30_000));
 
     it('and removed, failing the step, when it is not the file of the pinned sha512', async () => {
       const r = await fetchWith((_, res) => res.writeHead(200, { 'Content-Type': 'text/html' }).end('another\n::error::file'));

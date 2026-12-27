@@ -12,10 +12,10 @@ import { loadCompat } from '../core/compat.js';
 import { CONFIG_PATH, ConfigError, loadConfig, type Config } from '../core/config.js';
 import { packageRoot } from '../core/package-root.js';
 import { readTextCapped, readTextSafe } from '../core/safe-fs.js';
-import type { PlanStep } from '../core/seams.js';
+import type { InstallGap, PlanStep } from '../core/seams.js';
 import type { Platform } from '../core/types.js';
 import { ciWorkflowStep } from './ci/workflow.js';
-import { assertPackageDir } from './detect.js';
+import { assertPackageDir, planGapNotes } from './detect.js';
 import { isMissing, pathExists, readTextOptional } from './errno.js';
 import { IMPECCABLE_SKILL_FILES, checkImpeccableRecord, impeccableInstall } from './impeccable.js';
 import { kitVersionVerdict } from './kit-version.js';
@@ -149,6 +149,8 @@ export async function planUpdate(root: string, opts: UpdateOptions, deps: Update
   const own = await loadOwnership(root);
   const dependencyManifests = new Set([pkgJsonPath, ...DEPENDENCY_MANIFESTS.slice(1)]);
   const configText = (await readTextOptional(root, CONFIG_PATH)) ?? '';
+  const installGaps = new Map<Platform, InstallGap[]>();
+  const adapterNotes: string[] = [];
   for (const p of Object.keys(config.platforms)) {
     const adapter = deps.adapters.find((a) => a.platform === p);
     if (adapter === undefined) throw new PlanError('invalid', `${p}: izzy-ds has no adapter for this platform`);
@@ -165,7 +167,10 @@ export async function planUpdate(root: string, opts: UpdateOptions, deps: Update
     const manual: string[] = [];
     for (const s of planned) {
       if (s.kind === 'run' && isInstall(s.command)) continue;
-      if (s.kind === 'set-platform-config') manual.push(...(s.next ?? []));
+      if (s.kind === 'set-platform-config') {
+        manual.push(...(s.next ?? []));
+        installGaps.set(s.platform, [...(installGaps.get(s.platform) ?? []), ...(s.unread ?? [])]);
+      }
       const keep =
         (s.kind === 'create' && s.owner === 'kit' && (Object.hasOwn(manifest.files, s.path) || own.classify(s.path) === 'kit')) ||
         (s.kind === 'managed-block' && Object.hasOwn(manifest.blocks, blockKey(s.path, s.marker))) ||
@@ -197,10 +202,11 @@ export async function planUpdate(root: string, opts: UpdateOptions, deps: Update
         platforms: Object.keys(config.platforms) as Platform[],
         ...(packageDir !== '.' ? { packageDir } : {}),
       });
-      notes.push(`${p}: update leaves the project's own files alone, so it doesn't plan ${left.join(', ')}; to plan them, run ${retry} and apply its plan`);
+      adapterNotes.push(`${p}: update leaves the project's own files alone, so it doesn't plan ${left.join(', ')}; to plan them, run ${retry} and apply its plan`);
     }
-    for (const n of manual) notes.push(`${p}: ${n}`);
+    for (const n of manual) adapterNotes.push(`${p}: ${n}`);
   }
+  notes.push(...planGapNotes([], installGaps).map((n) => `${n.platforms.join(', ')}: ${n.line}`), ...adapterNotes);
   // 8. a kit file the installed version no longer produces. review 1 U04: the manifest is repo content, so under a whole
   // folder of KIT_CREATE_GLOBS (a skill copy, the native kits) its entry alone doesn't make a file the kit's: only an
   // applied plan's `created` does. A path the kit names exactly proves itself.

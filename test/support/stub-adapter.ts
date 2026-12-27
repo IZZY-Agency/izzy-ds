@@ -2,7 +2,6 @@
 import type { RepoGap } from '../../src/core/glob.js';
 import { z } from 'zod';
 import type { Adapter } from '../../src/core/adapter.js';
-import type { Config } from '../../src/core/config.js';
 import type { CheckScope } from '../../src/core/seams.js';
 import type { CheckUnitResult, Platform, Stage } from '../../src/core/types.js';
 
@@ -15,7 +14,8 @@ export interface StubInit {
   toolVersions?: Record<string, string | null> | Error;
   hosts?: NodeJS.Platform[];
   sourceReadsTranslations?: true;
-  filesForTools?: (root: string, config: Config, scope: CheckScope) => Promise<string[]>;
+  sourceLinkUnits?: NonNullable<Adapter['sourceLinkUnits']>;
+  filesForTools?: Adapter['filesForTools'];
 }
 export interface StubAdapter extends Adapter {
   calls: { method: string; stage?: string; stages?: readonly Stage[]; scope?: CheckScope; files?: string[]; noTools?: true }[];
@@ -35,7 +35,7 @@ export function stubAdapter(platform: Platform, init: StubInit = {}): StubAdapte
     optionsSchema: z.strictObject({}),
     outputOptionsSchema: z.strictObject({}),
     tokenOutput: { platform, generate: async () => [] },
-    detect: async () => false,
+    detect: async () => ({ found: false, gaps: [] }),
     async toolVersions(_root, stages) {
       calls.push({ method: 'toolVersions', ...(stages === undefined ? {} : { stages }) });
       if (init.toolVersions instanceof Error) throw init.toolVersions;
@@ -68,6 +68,7 @@ export function stubAdapter(platform: Platform, init: StubInit = {}): StubAdapte
   };
   if (init.hosts) adapter.hosts = init.hosts;
   if (init.sourceReadsTranslations) adapter.sourceReadsTranslations = true;
+  if (init.sourceLinkUnits) adapter.sourceLinkUnits = init.sourceLinkUnits;
   if (init.filesForTools) adapter.filesForTools = init.filesForTools;
   return adapter;
 }

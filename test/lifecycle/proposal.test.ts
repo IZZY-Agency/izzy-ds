@@ -43,6 +43,7 @@ describe('scanMembers', () => {
   it('turns every scanned value into a member, sections first, then DESIGN.md', () => {
     const scan: ScanResult = {
       platforms: ['web', 'ios'],
+      gaps: [],
       sections: [
         {
           platform: 'web',

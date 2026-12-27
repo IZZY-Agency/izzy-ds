@@ -5,7 +5,7 @@ import { lstatSync } from 'node:fs';
 import path from 'node:path';
 import { gapProblem, type RepoGap } from '../core/glob.js';
 import { isRepoPath } from '../core/safe-fs.js';
-import type { CheckScope } from '../core/seams.js';
+import type { CheckScope, InstallGap } from '../core/seams.js';
 import type { CheckUnitResult, Platform, Stage } from '../core/types.js';
 import { shellWord } from '../lifecycle/shell.js';
 import { withHint } from './hints.js';
@@ -18,6 +18,30 @@ export function gapRemedy(gap: RepoGap, platform: NodeJS.Platform = process.plat
   if (gap.why === 'name') return 'rename it';
   const operand = shellWord(gap.path.startsWith('-') ? `./${gap.path}` : gap.path); // `-private` alone would read as an option
   return `make the folder readable${gap.code === 'EACCES' && platform !== 'win32' ? ` (run chmod u+rx ${operand} from the repository root)` : ''}`;
+}
+
+/** What a refusal adds when a search found nothing, or too much, and could not look everywhere; '' without a gap. */
+export const lookedElsewhere = (gaps: readonly RepoGap[]): string =>
+  gaps.length === 0 ? '' : `, and izzy-ds could not look everywhere (${gaps.map((g) => `${gapProblem(g)}: ${gapRemedy(g)}`).join('; ')})`;
+
+/**
+ * One line for one place, whatever could not be looked for there: `other can't be listed (EACCES), so <so>, and <so>; make
+ * the folder readable (…); if <there> is there, <then>; then plan again, and <tells>`: how to make it readable once, and each
+ * other thing to do. `notes` are of the same gap, one or more.
+ */
+export function gapNote(notes: readonly InstallGap[]): string {
+  const { gap } = notes[0]!;
+  const remedy = gapRemedy(gap);
+  const only = notes.length === 1 ? notes[0]! : null;
+  const ways = notes.flatMap((n) => (n.if === undefined ? [] : [n.if]));
+  const tells = [...new Set(notes.flatMap((n) => (n.tells === undefined ? [] : [`, and ${n.tells}`])))].join('');
+  const again = `then ${only?.again ?? 'plan again'}${tells}`;
+  const hint =
+    only?.if !== undefined ? `if ${only.if.there} is there, ${remedy} and ${only.if.then}`
+    : only?.tells !== undefined ? `${remedy}${tells}`
+    : ways.length > 0 ? [remedy, ...ways.map((w) => `if ${w.there} is there, ${w.then}`), again].join('; ')
+    : `${remedy}, ${again}`;
+  return withHint(`${gapProblem(gap)}, so ${notes.map((n) => n.so).join(', and ')}`, hint);
 }
 
 /** `src/a can't be listed (EACCES), so what it holds was not checked; make the folder readable (run … from the repository root) or narrow <globs>, then check again`. */
@@ -77,11 +101,11 @@ export function unreadUnits(platform: 'ios' | 'android', source: readonly RepoGa
 const nfc = (p: string) => p.normalize('NFC');
 
 /**
- * Whether the file system shows that `named`, another spelling of the gap's path, is another entry than the gap's: both
+ * Whether the file system shows that `named`, another spelling of the gap's (or a link's) path, is another entry than it: both
  * are there and differ, or one is there and the other is not. macOS finds a name by either Unicode form; most Linux ones
  * keep the two apart, as two entries. Any other answer (a failed lookup, or neither there any more) shows nothing.
  */
-function isAnother(root: string, gap: RepoGap, named: string): boolean {
+export function isAnother(root: string, gap: Pick<RepoGap, 'path'>, named: string): boolean {
   const look = (rel: string): string => {
     try {
       const { dev, ino } = lstatSync(path.join(root, ...rel.split('/')), { bigint: true });
@@ -92,6 +116,16 @@ function isAnother(root: string, gap: RepoGap, named: string): boolean {
   };
   const [own, other] = [look(gap.path), look(named)];
   return own !== other && own !== 'unknown' && other !== 'unknown';
+}
+
+/**
+ * Those of `paths`, each as a walk lists it, that a file of `files` names: as it is written, or in another Unicode form unless
+ * that is shown to be another entry (isAnother).
+ */
+export function pathsNamed(root: string, paths: readonly string[], files: readonly string[]): string[] {
+  const forms = new Map<string, string[]>();
+  for (const f of files) forms.set(nfc(f), [...(forms.get(nfc(f)) ?? []), f]);
+  return paths.filter((p) => (forms.get(nfc(p)) ?? []).some((f) => f === p || !isAnother(root, { path: p }, f)));
 }
 
 /**

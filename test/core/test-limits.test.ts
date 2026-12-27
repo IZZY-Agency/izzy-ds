@@ -4,7 +4,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { runChild, spawnChild } from '../helpers/child.js';
-import { CHILD_MS, limit, STALL_MS } from '../helpers/limits.js';
+import { CHILD_MS, HOOK_MS, limit, STALL_MS, TEST_MS } from '../helpers/limits.js';
 import { gone } from '../helpers/processes.js';
 import { stepReport } from '../helpers/steps.js';
 import { tempDir } from '../helpers/temp.js';
@@ -14,12 +14,17 @@ const node = process.execPath;
 const HANG = 'require("fs").writeFileSync(process.argv[1], String(process.pid)); process.stdout.write("half done\\n"); process.stderr.write("waiting on a lock\\n"); setInterval(() => {}, 1000);';
 const pidFile = () => path.join(tempDir('izzy-ds-limits-'), 'pid');
 
-describe('the Windows allowance', () => {
-  it('is added to a limit on Windows alone', () => {
-    const stall = process.platform === 'win32' ? 60_000 : 0;
-    expect(STALL_MS).toBe(stall);
-    expect(limit(30_000)).toBe(30_000 + stall);
-    expect(CHILD_MS).toBe(stall);
+describe('the allowance for a stalled machine', () => {
+  it('is on every limit and every platform; a child of a shared helper has one on Windows alone', () => {
+    expect(STALL_MS).toBe(60_000);
+    expect(limit(30_000)).toBe(90_000);
+    expect(TEST_MS).toBe(65_000);
+    expect(HOOK_MS).toBe(70_000);
+    expect(CHILD_MS).toBe(process.platform === 'win32' ? 60_000 : 0);
+  });
+
+  it('is in the limit vitest gives a test that sets none', ({ task }) => {
+    expect(task.timeout).toBe(65_000);
   });
 });
 

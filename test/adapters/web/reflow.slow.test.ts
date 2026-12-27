@@ -2,7 +2,7 @@
 // side is the example as it is. Each failing or control page is one of its pages with one CSS change, a test input from
 // test/fixtures/web-reflow/<Component>.<name>.css.
 // Slow-tier file: it needs the example installed (`npm ci --prefix examples/izzy/web`) and Chromium.
-import { cpSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { chromium, type Browser, type Page } from '@playwright/test';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -10,16 +10,17 @@ import type { RenderConfig } from '../../../src/core/types.js';
 import { renderedUnitId } from '../../../src/check/units.js';
 import type { RenderPlan, RenderUnit, UnitOutcome } from '../../../src/adapters/web/rendered/plan-file.js';
 import type { Running } from '../../../src/adapters/web/rendered/server.js';
-import { contentAt } from '../../../src/adapters/web/rendered/cut-content.js';
+import { contentAt, readPageContent } from '../../../src/adapters/web/rendered/cut-content.js';
 import { serveStatic } from '../../../src/adapters/web/rendered/static-server.js';
 import { renderUnit } from '../../../src/adapters/web/rendered/suite.js';
-import { exampleFolder, buildExample } from '../../support/example-site.js';
+import { EXAMPLE_STATES as STATES, buildExample, exampleFolder, statePage } from '../../support/example-site.js';
+import { past, type Side } from '../../support/past-edge.js';
+import { limit } from '../../helpers/limits.js';
 
-vi.setConfig({ testTimeout: 30_000, hookTimeout: 180_000 });
+vi.setConfig({ testTimeout: limit(30_000), hookTimeout: 180_000 });
 
 const FIXTURES = path.join(import.meta.dirname, '../../fixtures/web-reflow');
 const config: RenderConfig = { brand: 'izzy', appearance: 'dark', direction: 'ltr', textSize: 'default', locale: 'en' };
-const STATES = 'en/izzy-ds/states';
 
 let browser: Browser;
 let server: Running;
@@ -32,21 +33,10 @@ beforeAll(async () => {
   for (const file of readdirSync(FIXTURES)) {
     const [component, name] = file.split('.') as [string, string];
     const css = readFileSync(path.join(FIXTURES, file), 'utf8');
-    const to = path.join(site, STATES, component, name);
-    mkdirSync(to);
-    cpSync(path.join(site, STATES, component, 'default/index.html'), path.join(to, 'index.html'));
-    const html = readFileSync(path.join(to, 'index.html'), 'utf8');
-    const out = html.replace('</head>', `<style>${css}</style></head>`);
-    expect(out).not.toBe(html);
-    writeFileSync(path.join(to, 'index.html'), out);
+    statePage(site, component, 'default', name, '</head>', `<style>${css}</style></head>`);
   }
   // test inputs: one of the pages above with one change of its HTML
-  const variant = (component: string, from: string, name: string, find: string, put: string) => {
-    const html = readFileSync(path.join(site, STATES, component, from, 'index.html'), 'utf8');
-    expect(html).toContain(find);
-    mkdirSync(path.join(site, STATES, component, name));
-    writeFileSync(path.join(site, STATES, component, name, 'index.html'), html.replace(find, () => put));
-  };
+  const variant = (component: string, from: string, name: string, find: string, put: string) => statePage(site, component, from, name, find, put);
   // the Navigation that is cut off, its links marked as no part of the page
   variant('Navigation', 'no-wrap-wrapper-hidden', 'inert', '<nav ', '<nav inert ');
   variant('Navigation', 'no-wrap-wrapper-hidden', 'aria-hidden', '<nav ', '<nav aria-hidden="true" ');
@@ -72,6 +62,33 @@ beforeAll(async () => {
   variant('Card', 'ellipsis', 'clock', '</body>', "<script>let n = 100; setInterval(() => { document.querySelector('.num').textContent = String(n = n === 999 ? 100 : n + 1); }, 20);</script></body>");
   // the Card whose title gets another place without end, whole all the time, at the wide width alone
   variant('Card', 'ellipsis', 'script-moves-on-wide', '</body>', "<script>if (innerWidth > 640) setInterval(() => document.querySelector('.card').prepend(document.createElement('h2')), 40);</script></body>");
+  // the Card's title with letter spacing, in a box of its own size but for the blank after the last letter, and one pixel
+  // smaller still: at 320 px alone
+  const fitted = (less: number) => `<script>document.fonts.ready.then(() => { if (innerWidth > 640) return; const t = document.querySelector('.title'); t.style.cssText = 'font-size: 8px; letter-spacing: 4px; white-space: nowrap; overflow: hidden; inline-size: max-content'; t.style.inlineSize = t.getBoundingClientRect().width - ${less} + 'px'; });</script></body>`;
+  variant('Card', 'default', 'last-letter', '</body>', fitted(4));
+  variant('Card', 'default', 'last-letter-cut', '</body>', fitted(5));
+  // the same title mirrored, or with its lines running down: too small by the blank alone or by more, at 320 px; and by more
+  // at 320 px, by the blank at 1280 px
+  const turned = (css: string, size: 'width' | 'height', less: string) => `<script>document.fonts.ready.then(() => { const less = ${less}; if (less === null) return; const t = document.querySelector('.title'); t.style.cssText = 'font-size: 8px; letter-spacing: 4px; white-space: nowrap; overflow: hidden; inline-size: max-content; ${css}'; t.style.inlineSize = t.getBoundingClientRect().${size} - less + 'px'; });</script></body>`;
+  for (const [name, css, size] of [['mirrored', 'transform: scaleX(-1)', 'width'], ['vertical', 'writing-mode: vertical-rl', 'height']] as const) {
+    variant('Card', 'default', `${name}-last-letter`, '</body>', turned(css, size, 'innerWidth > 640 ? null : 4'));
+    variant('Card', 'default', `${name}-cut`, '</body>', turned(css, size, 'innerWidth > 640 ? null : 6'));
+    variant('Card', 'default', `${name}-doubtful`, '</body>', turned(css, size, 'innerWidth > 640 ? 4 : 6'));
+  }
+  // a title of 40 px whose lines run down, in a line box lower than its letters: 5 px too short, less than a quarter of a
+  // letter, or long enough
+  const down = 'writing-mode: vertical-rl; font-size: 40px; letter-spacing: 0; line-height: 1';
+  variant('Card', 'default', 'vertical-end', '</body>', turned(down, 'height', 'innerWidth > 640 ? null : 5'));
+  variant('Card', 'default', 'vertical-tight', '</body>', turned(down, 'height', 'innerWidth > 640 ? null : 0'));
+  // more words than the check measures lines, on far fewer lines: one text that keeps its line breaks and not its spaces
+  variant('Card', 'default', 'many-words', '</body>', "<script>const p = document.querySelector('.subtitle'); p.style.whiteSpace = 'pre-line'; p.textContent = 'x '.repeat(50001);</script></body>");
+  // the same title with a letter spacing that is a length and a share of the font size, 4 px too wide at 320 px
+  variant('Card', 'default', 'mixed-spacing', '</body>', turned('letter-spacing: calc(3px + 10%)', 'width', 'innerWidth > 640 ? null : 4'));
+  // the same title, 20 px too wide for a box that shows 30 px more than it holds, at 320 px
+  variant('Card', 'default', 'clip-margin', '</body>', turned('letter-spacing: 0; overflow: clip; overflow-clip-margin: 30px', 'width', 'innerWidth > 640 ? null : 20'));
+  // the title 9 px too wide for its box at 320 px, and under a clip-path at 1280 px alone
+  variant('Card', 'default', 'title-cut', '</body>', turned('letter-spacing: 0', 'width', 'innerWidth > 640 ? null : 9'));
+  variant('Card', 'title-cut', 'title-cut-shaped', '</head>', '<style>@media (width > 640px) { .title { clip-path: inset(0); } }</style></head>');
   // a page that embeds another one
   variant('Card', 'default', 'framed', '</article>', '</article><iframe src="../default/" title="Test input" style="inline-size:100%"></iframe>');
   // a page that changes what the measurement uses, and one too large to measure
@@ -94,30 +111,6 @@ async function reflowAt(component: string, state: string): Promise<UnitOutcome> 
   const plan: RenderPlan = { v: 1, root: site, results: 'results', a11yTags: [], units: [unit] };
   return renderUnit(browser, unit, plan, { timeout: 0, snapshotPath: () => path.join(site, 'unused.png') }, false, Date.now());
 }
-type Side = 'left' | 'right' | 'top' | 'bottom';
-/**
- * What the check must report, measured in the page itself with none of the check's code, since a text's width differs from
- * one machine to the next: how far the box of `what` (`text`: the text in it) goes past the `side` of the box, inside the
- * border, of `edge`; past the page's sides without one. The report is that number rounded, so half a pixel is all it may differ by.
- */
-async function past(page: Page, what: string, side: Side, edge: string | null = null, text = true): Promise<number> {
-  const px = await page.evaluate(([what, side, edge, text]) => {
-    const one = (selector: string): HTMLElement => {
-      const all = document.querySelectorAll<HTMLElement>(selector);
-      if (all.length !== 1) throw new Error(`${all.length} elements match ${selector}`);
-      return all[0]!;
-    };
-    const range = document.createRange();
-    range.selectNodeContents(one(what));
-    const box = (text ? range : one(what)).getBoundingClientRect();
-    if (edge === null) return side === 'left' ? -box.left : box.right - innerWidth;
-    const e = one(edge);
-    const [left, top] = [e.getBoundingClientRect().left + e.clientLeft, e.getBoundingClientRect().top + e.clientTop];
-    return { left: left - box.left, right: box.right - left - e.clientWidth, top: top - box.top, bottom: box.bottom - top - e.clientHeight }[side];
-  }, [what, side, edge, text] as const);
-  expect(px, `${what} is not past the ${side} edge`).toBeGreaterThan(1);
-  return expect.closeTo(px, -Math.log10(2 * 0.51)) as number;
-}
 /** `past` in a state's page, at the width where the check judges it. */
 async function pastIn(component: string, state: string, ...measured: [what: string, side: Side, edge?: string | null, text?: boolean]): Promise<number> {
   const page = await browser.newPage({ viewport: { width: 320, height: 256 }, colorScheme: 'dark', reducedMotion: 'reduce' });
@@ -129,6 +122,7 @@ async function pastIn(component: string, state: string, ...measured: [what: stri
     await page.close();
   }
 }
+const NONE = { shadow: 0, shape: 0, frame: 0, blank: 0, bound: 0, margin: 0, spacing: 0 };
 const HEADER = 'body > div:nth-of-type(1) > header:nth-of-type(1)';
 const CARD = 'body > div:nth-of-type(1) > article:nth-of-type(1)';
 
@@ -161,6 +155,18 @@ describe.concurrent('the reflow check on the example', () => {
     ['fixed-height', 'p', '.subtitle', 'bottom', 'Everyone has a license. Nobody works differently.'], ['ellipsis', 'h2', '.title', 'right', 'Corporate AI Training'],
   ])('fails text of the Card that is whole at 1280 px and cut at 320 px: %s', async (state, tag, own, side, text) => {
     expect((await reflowAt('Card', state)).reflow).toEqual([{ element: `${CARD} > ${tag}:nth-of-type(1)`, by: await pastIn('Card', state, own, side, own), why: 'cut', text }]);
+  });
+
+  it('fails a text by what is cut of its letters, not by the letter spacing after the last one', async () => {
+    const fits = await reflowAt('Card', 'last-letter');
+    expect([fits.error, fits.reflow]).toEqual([undefined, []]);
+    expect((await reflowAt('Card', 'last-letter-cut')).reflow).toEqual([{ element: `${CARD} > h2:nth-of-type(1)`, by: 1, why: 'cut', text: 'Corporate AI Training' }]);
+  });
+
+  it('fails a letter cut at the end of a line that runs down, by whatever counts at the end of any line, and no column for a tight line box', async () => {
+    expect((await reflowAt('Card', 'vertical-end')).reflow).toEqual([{ element: `${CARD} > h2:nth-of-type(1)`, by: 5, why: 'cut', text: 'Corporate AI Training' }]);
+    const tight = await reflowAt('Card', 'vertical-tight');
+    expect([tight.error, tight.reflow, tight.reflowNotes]).toEqual([undefined, [], undefined]);
   });
 
   it('fails a text whose element has no box of its own (display: contents)', async () => {
@@ -209,6 +215,7 @@ describe.concurrent('the reflow check on the example', () => {
     ['Navigation', 'narrow-label'], // hidden visually on purpose
     ['Navigation', 'narrow-invisible'], ['Navigation', 'inert'], ['Navigation', 'aria-hidden'], // taken out of the page
     ['Card', 'slides-in'], ['Card', 'script-slides-in'], // measured when they have come to rest
+    ['Card', 'many-words'], // its lines count, not its words
     ['Card', 'scaled'], // whole, at half its size
     ['Card', 'closed-overlay'], // transparent
     ['Navigation', 'placed-outside'], // the box that hides its overflow doesn't contain them
@@ -227,6 +234,31 @@ describe.concurrent('a page the reflow check cannot judge is an error, never a p
 });
 
 describe.concurrent('what the reflow check does not judge', () => {
+  it.each(['mirrored', 'vertical'])('is a loss that can be the letter spacing after the last letter alone, where its place is not known; a larger one fails: %s', async (name) => {
+    const all = await Promise.all(['last-letter', 'cut', 'doubtful'].map((state) => reflowAt('Card', `${name}-${state}`)));
+    expect(all.map((o) => [o.error, o.reflow, o.reflowNotes])).toEqual([
+      [undefined, [], ['not judged for being cut off at 320 px: text in a mirrored, turned or vertical box, cut off by no more than its letter spacing (1 on this page)']],
+      [undefined, [{ element: `${CARD} > h2:nth-of-type(1)`, by: 6, why: 'cut', text: 'Corporate AI Training' }], undefined],
+      [undefined, [], ["not judged for being cut off at 320 px: 1 element is cut off there and can't be judged at 1280 px"]],
+    ]);
+  });
+
+  it('is a loss at the end of the lines where what the letter spacing is can not be told', async () => {
+    const o = await reflowAt('Card', 'mixed-spacing');
+    expect([o.error, o.reflow, o.reflowNotes]).toEqual([undefined, [], ["not judged for being cut off at 320 px: text cut off along its lines whose letter-spacing can't be told (1 on this page)"]]);
+  });
+
+  it('is what goes past the edge of a box with a clip margin, where the browser may show it', async () => {
+    const o = await reflowAt('Card', 'clip-margin');
+    expect([o.error, o.reflow, o.reflowNotes]).toEqual([undefined, [], ["not judged for being cut off at 320 px: content in a box with an overflow-clip-margin, whose clip edge can't be told (1 on this page)"]]);
+  });
+
+  it('is what is cut off at 320 px where a shape holds it at 1280 px, which is said; without the shape it fails', async () => {
+    const [cut, shaped] = [await reflowAt('Card', 'title-cut'), await reflowAt('Card', 'title-cut-shaped')];
+    expect([cut.reflow, cut.reflowNotes]).toEqual([[{ element: `${CARD} > h2:nth-of-type(1)`, by: 9, why: 'cut', text: 'Corporate AI Training' }], undefined]);
+    expect([shaped.error, shaped.reflow, shaped.reflowNotes]).toEqual([undefined, [], ["not judged for being cut off at 320 px: 1 element is cut off there and can't be judged at 1280 px"]]);
+  });
+
   it('is said in a note when the page has it, and changes no outcome', async () => {
     const shape = await reflowAt('Card', 'clip-path');
     expect([shape.error, shape.reflow, shape.reflowNotes]).toEqual([undefined, [], ['not judged for being cut off at 320 px: content under a clip-path or a mask (1 on this page)']]);
@@ -294,7 +326,7 @@ describe.concurrent('contentAt', () => {
       await page.close();
     }
   };
-  const at = (body: string, chrome: string | null = null) => on(body, (page) => page.evaluate(contentAt, chrome));
+  const at = (body: string, chrome: string | null = null) => on(body, (page) => page.evaluate(contentAt, { chrome }));
   const CUT = '<div style="width:60px;overflow:hidden;white-space:nowrap">Test input text that is cut</div>';
 
   it('names what makes the page scroll, not what a region or a fixed element holds', async () => {
@@ -324,6 +356,127 @@ describe.concurrent('contentAt', () => {
     expect(await gone('<div style="height:20px;overflow:hidden"><p style="margin:19px 0 0">Test input</p></div>')).toEqual([true]);
   });
 
+  describe('leaves the letter spacing after a line\'s last letter out of a text', () => {
+    // each [data-less] is made that many pixels narrower than the box of the text in its <b>
+    const less = (body: string) => on(`<style>[data-less]{overflow:hidden;white-space:nowrap}</style>${body}`, async (page) => {
+      await page.evaluate(() => {
+        for (const box of document.querySelectorAll<HTMLElement>('[data-less]')) {
+          const range = document.createRange();
+          range.selectNodeContents(box.querySelector('b')!);
+          box.style.width = `${range.getBoundingClientRect().width - Number(box.dataset.less)}px`;
+        }
+      });
+      const c = await page.evaluate(contentAt, {});
+      return [...c.whole.map(() => 'whole'), ...c.cut.map((i) => i.by)];
+    });
+    const box = (n: number, text: string, style = 'letter-spacing:4px', attributes = '') => `<div data-less="${n}" style="${style}"><b ${attributes}>${text}</b></div>`;
+
+    it('at the box that cuts it, and at one farther out', async () => {
+      expect([await less(box(4, 'Test')), await less(box(5, 'Test'))]).toEqual([['whole'], [1]]);
+      const outer = (n: number) => `<div data-less="${n}">${box(4, 'Test')}</div>`;
+      expect([await less(outer(4)), await less(outer(7))]).toEqual([['whole'], [3]]);
+    });
+
+    it('in a text that runs right to left too, whose spacing Chromium draws at the right as well', async () => {
+      for (const style of ['', 'style="direction:rtl;unicode-bidi:isolate"']) {
+        const attributes = style === '' ? 'dir="rtl"' : style;
+        expect([await less(box(4, '\u05d7\u05d7', undefined, attributes)), await less(box(5, '\u05d7\u05d7', undefined, attributes))]).toEqual([['whole'], [1]]);
+      }
+      // in a box that runs right to left the text goes past the left side, letters and all
+      expect(await less(box(4, '\u05d7\u05d7', 'letter-spacing:4px;direction:rtl'))).toEqual([4]);
+    });
+
+    it('on every line, the longest in the middle, and where a line ends in a space', async () => {
+      const lines = (style: string, text: string) => [4, 5].map((n) => less(box(n, text, `letter-spacing:4px;${style}`)));
+      expect(await Promise.all(lines('white-space:pre', 'x\nTest\nx'))).toEqual([['whole'], [1]]);
+      expect(await Promise.all(lines('', 'Test <br>'))).toEqual([['whole'], [1]]);
+      // a space that is kept is drawn, and is as blank: its width and one more letter spacing
+      const kept = (n: number) => less(`<style>b{font:20px monospace}</style><div style="width:calc(4ch + 12px - ${n}px);font:20px monospace;letter-spacing:4px;white-space:pre;overflow:hidden"><b>Test  \nx</b></div>`);
+      expect([await kept(0), await kept(1)]).toEqual([['whole'], [1]]);
+    });
+
+    it('as large as it is drawn, where the text is scaled', async () => {
+      // 4 px less than the text's own width is 8 px less as drawn, all of them blank
+      const half = (n: number) => on(`<div style="transform:scale(2);transform-origin:0 0"><div id="box" style="overflow:hidden;white-space:nowrap;letter-spacing:4px"><b>Test</b></div></div>`, async (page) => {
+        await page.evaluate((n) => { const b = document.querySelector('b')!.getBoundingClientRect(); document.getElementById('box')!.style.width = `${b.width / 2 - n}px`; }, n);
+        const c = await page.evaluate(contentAt, {});
+        return [c.whole.length, c.cut.map((i) => i.by)];
+      });
+      expect([await half(4), await half(5)]).toEqual([[1, []], [0, [2]]]);
+    });
+
+    // 'Test' in a box as wide as its text less n px, in a box with `around`; the text's length is set along its lines
+    const turned = (around: string, n: number, inline = '') => on(`<div style="display:inline-block;margin:60px"><div id="box" style="overflow:hidden;white-space:nowrap;letter-spacing:4px"><b style="${inline}">Test</b></div></div>`, async (page) => {
+      await page.evaluate(([around, n]) => {
+        const box = document.getElementById('box')!;
+        box.style.inlineSize = `${document.querySelector('b')!.getBoundingClientRect().width - Number(n)}px`;
+        (box.parentElement as HTMLElement).style.cssText += `;${around}`;
+      }, [around, n] as const);
+      const c = await page.evaluate(contentAt, {});
+      const of = (why: string) => c.unsure.filter((i) => i.why === why).length;
+      expect(c.unjudged).toEqual({ ...NONE, blank: of('blank'), bound: of('bound') });
+      return [...c.whole.map(() => 'whole'), ...c.unsure.map((i) => i.why), ...c.cut.map((i) => i.by)];
+    });
+
+    it.each([
+      ['transform:translate(9px,9px)', 4, 'whole'], ['transform:translate3d(9px,0,0)', 4, 'whole'], ['translate:9px 9px', 4, 'whole'], ['scale:2', 4, 'whole'], ['scale:2', 5, 2],
+      ['transform:scaleX(-1)', 4, 'blank'], ['transform:scaleX(-1)', 4.3, 'blank'], ['transform:scaleX(-1)', 6, 6], ['scale:-1 1', 4, 'blank'], ['scale:-1 1', 6, 6], ['transform:scaleY(-1)', 4, 'blank'],
+      ['transform:scale(-2,1)', 4, 'blank'], ['transform:scale(-2,1)', 5, 10], ['transform:rotate(180deg)', 4, 'blank'], ['transform:rotate(180deg)', 6, 6],
+      ['rotate:180deg', 4, 'blank'], ['rotate:180deg', 6, 6], ['transform:rotate(90deg)', 4, 'blank'], ['transform:rotate(90deg)', 6, 6], ['transform:skewX(10deg)', 4, 'blank'],
+      ['offset-path:path("M60 60H90")', 4, 'blank'], ['writing-mode:vertical-rl', 4, 'blank'], ['writing-mode:vertical-rl', 6, 6],
+      ['transform:scaleX(-1)', -1, 'whole'],
+      // no bound: how large the blank is drawn there can't be told
+      ['transform:rotateY(180deg)', 4, 'bound'], ['transform:rotateY(180deg)', 20, 'bound'], ['rotate:y 180deg', 20, 'bound'], ['scale:1 1 2', 20, 'bound'], ['transform:rotateY(180deg)', -1, 'whole'],
+      ['zoom:2;transform:scaleX(-1)', 4, 'bound'], ['zoom:2;transform:scaleX(-1)', 20, 'bound'], ['zoom:.5;writing-mode:vertical-rl', 4, 'bound'], ['zoom:2;transform:scaleX(-1)', -1, 'whole'],
+      ['zoom:1;transform:scaleX(-1)', 6, 6], ['zoom:2', 4, 'whole'], ['zoom:2', 5, 2],
+    ])('only where its place is known, and does not judge a loss no larger elsewhere: %s, %d px less', async (around, n, says) => {
+      expect(await turned(around, n)).toEqual([says]);
+    });
+
+    it('where a transform does nothing, on a text\'s own element without a box', async () => {
+      expect([await turned('', 4, 'transform:scaleX(-1)'), await turned('', 5, 'transform:scaleX(-1)')]).toEqual([['whole'], [1]]);
+    });
+
+    it('and judges the box of a region that scrolls, which has no blank, on each axis', async () => {
+      const region = (outer: string) => at(`<div style="transform:skewX(.1deg);width:60px"><div style="${outer};overflow:hidden"><div style="width:60px;height:30px;overflow:auto;font-size:8px;letter-spacing:4px;white-space:nowrap">Test input that scrolls</div></div></div>`);
+      expect((await Promise.all([region('width:57px'), region('height:27px')])).map((c) => [c.unsure.length, c.cut.map((i) => i.by)])).toEqual([[0, [3]], [0, [3]]]);
+    });
+
+    it('and tells a loss that is larger at a farther box, whatever the first one takes', async () => {
+      const c = await at('<div style="width:50px;overflow:hidden"><div style="transform:scaleX(-1)"><div style="margin-left:-3px;overflow:hidden;white-space:nowrap;letter-spacing:4px;width:40px"><b>Test input text</b></div></div></div>');
+      expect([c.unsure, c.cut]).toEqual([[], [expect.objectContaining({ name: 'Test input text' })]]);
+    });
+
+    it('by its share of the font size, where the spacing is a percentage', async () => {
+      const share = (n: number) => less(box(n, 'Test', 'font-size:20px;letter-spacing:20%'));
+      expect([await share(4), await share(5)]).toEqual([['whole'], [1]]);
+    });
+
+    it('but not out of what makes the page scroll: the browser scrolls to the blank too', async () => {
+      const c = await on('<p style="margin:0;white-space:nowrap;letter-spacing:4px">Test</p>', async (page) => {
+        await page.evaluate(() => {
+          const [p, range] = [document.querySelector('p')!, document.createRange()];
+          range.selectNodeContents(p);
+          p.style.marginLeft = `${innerWidth - range.getBoundingClientRect().width + 4}px`;
+        });
+        return page.evaluate(contentAt, {});
+      });
+      expect([c.scrolls, c.cut]).toEqual([[{ element: 'body > p:nth-of-type(1)', by: 4 }], []]);
+    });
+
+    it('and changes nothing where there is none, or a negative one', async () => {
+      for (const spacing of ['normal', '0', '-1px']) {
+        expect([await less(box(0, 'Test', `letter-spacing:${spacing}`)), await less(box(1, 'Test', `letter-spacing:${spacing}`))], spacing).toEqual([['whole'], [1]]);
+      }
+    });
+  });
+
+  it('is taken where the page is as large as is measured: each element in the body, the body and what none accounts for', async () => {
+    const wide = `<style>body{margin:0;width:1400px}i{display:block;width:1500px;height:1px}body::after{content:'';display:block;width:1600px;height:1px}</style>`;
+    const c = readPageContent(await at(`${wide}${'<i></i>'.repeat(20_000)}`), 'reflow');
+    expect([c.scrolls.length, c.scrolls[0], c.scrolls.at(-1)]).toEqual([20_002, { element: 'body', by: expect.any(Number) }, { element: 'html', by: expect.any(Number) }]);
+  });
+
   it('stops at each of its bounds, says which, and answers nothing else', async () => {
     const lines = (n: number) => `<p style="margin:0;width:1px;word-break:break-all">${'x'.repeat(n)}</p>`;
     const over = async (body: string) => {
@@ -334,6 +487,13 @@ describe.concurrent('contentAt', () => {
     expect(await over('x<!---->'.repeat(20_001))).toEqual([{ what: 'text nodes', most: 20_000 }, 0]);
     expect(await over(lines(25_001) + lines(25_000))).toEqual([{ what: 'lines of text', most: 50_000 }, 0]);
     expect(await over('<input>'.repeat(10_001) + 'x<!---->'.repeat(10_000))).toEqual([{ what: 'texts and controls', most: 20_000 }, 0]);
+    // a text that keeps its spaces is looked at word by word, which has a bound of its own and costs no line
+    const words = (n: number, space = 'pre-wrap') => `<p style="white-space:${space}">${'x '.repeat(n)}</p>`;
+    for (const space of ['pre-wrap', 'break-spaces']) {
+      expect(await over(words(25_000, space) + words(25_001, space))).toEqual([{ what: 'words in text that keeps its spaces', most: 50_000 }, 0]);
+    }
+    expect(await over(words(25_000) + words(25_000))).toEqual([null, 2]);
+    for (const space of ['pre-line', 'normal']) expect(await over(words(25_000, space) + words(25_001, space))).toEqual([null, 2]);
     // at the bound, not over it: each text is read once, though the page scrolls sideways and asks for its lines again
     expect(await over(`${lines(25_000) + lines(25_000)}<div style="width:900px;height:9px"></div>`)).toEqual([null, 3]);
   });
@@ -412,7 +572,58 @@ describe.concurrent('contentAt', () => {
 
   it("does not take a line's box for its letters: a tight line in a box that hides its overflow is whole", async () => {
     const c = await at('<p style="margin:0;font-size:40px;line-height:1;height:1em;overflow:hidden">Test input</p>');
-    expect([c.cut, c.whole]).toEqual([[], [{ id: '', kind: 'p', name: 'Test input', place: 'body > p:nth-of-type(1)#0' }]]);
+    expect([c.cut, c.whole]).toEqual([[], [{ id: '', key: '0#1', kind: 'p', name: 'Test input', place: 'body > p:nth-of-type(1)#0' }]]);
+  });
+
+  it('measures the lines of a text that runs down along them: from half a pixel on up and down, a line\'s own box to the sides', async () => {
+    // 40 px letters in a line box of 28 px, its column 5 px too short, then with room; 5 px are less than a quarter of a letter
+    const down = (style: string) => `<div style="writing-mode:vertical-rl;font-size:40px;line-height:.7;overflow:hidden;white-space:nowrap;${style}">Test</div>`;
+    const by = await on(down('') + down('').replace('<div', '<div id="short"'), async (page) => {
+      await page.evaluate(() => { const box = document.getElementById('short')!; box.style.height = `${box.getBoundingClientRect().height - 5}px`; });
+      const c = await page.evaluate(contentAt, {});
+      return [c.whole.length, c.cut.map((i) => i.by), c.unsure];
+    });
+    expect(by).toEqual([1, [5], []]);
+  });
+
+  it('does not judge a loss along the lines of a text whose letter spacing is no one length, and every other', async () => {
+    const mixed = (style: string) => at(`<div style="overflow:hidden;white-space:nowrap;letter-spacing:calc(1px + 10%);${style}">Test input</div>`);
+    const says = async (style: string) => { const c = await mixed(style); return [c.whole.length, c.unsure.map((i) => i.why), c.cut.length]; };
+    // up and down it is no matter in lines that run across, and to the sides in lines that run down
+    expect([await says(''), await says('width:9px'), await says('height:9px'), await says('width:9px;height:9px')]).toEqual([[1, [], 0], [0, ['spacing'], 0], [0, [], 1], [0, [], 1]]);
+    expect([await says('writing-mode:vertical-rl;height:9px'), await says('writing-mode:vertical-rl;width:9px'), await says('writing-mode:vertical-lr;width:9px')]).toEqual([[0, ['spacing'], 0], [0, [], 1], [0, [], 1]]);
+    // the blank is at the right of lines that run across: what is cut at their left is letters
+    expect(await says('text-indent:-9px')).toEqual([0, [], 1]);
+    expect([await says('transform:scaleX(-1);width:9px'), await says('transform:rotate(180deg);height:9px')]).toEqual([[0, ['spacing'], 0], [0, ['spacing'], 0]]);
+  });
+
+  it('does not judge what goes past the edge of a box with a clip margin, whatever the margin is of', async () => {
+    const box = (style: string, width = 100) => `<div style="width:60px;height:20px;white-space:nowrap;${style}"><div style="width:${width}px;overflow:hidden">Test</div></div>`;
+    const said = async (body: string) => {
+      const c = await at(body);
+      expect(c.unjudged).toEqual({ ...NONE, margin: c.unsure.length });
+      return [...c.whole.map(() => 'whole'), ...c.unsure.map((i) => i.why), ...c.cut.map((i) => i.by)];
+    };
+    const input = (style: string, more = '') => `<div style="width:60px;height:20px;${style}">${more}<input style="width:100px;height:9px;box-sizing:border-box;margin:0;display:block"></div>`;
+    for (const style of ['overflow:clip', 'overflow-x:clip', 'contain:paint']) {
+      expect([style, await said(input(style)), await said(input(`${style};overflow-clip-margin:20px`)), await said(input(`${style};overflow-clip-margin:0px`))]).toEqual([style, [40], ['margin'], [40]]);
+    }
+    expect([await said(input('width:200px;height:4px;overflow-y:clip')), await said(input('width:200px;height:4px;overflow-y:clip;overflow-clip-margin:20px'))]).toEqual([[5], ['margin']]);
+    // a margin counts for no box that hides or scrolls, and for no text that is inside the box; one of the content box may cut less than that
+    expect(await said(input('overflow:hidden;overflow-clip-margin:20px'))).toEqual([40]);
+    expect(await said(input('contain:paint;overflow:hidden;overflow-clip-margin:20px'))).toEqual([40]);
+    expect(await said(box('overflow:clip;overflow-clip-margin:20px', 50))).toEqual(['whole']);
+    // one of the content box is judged by that box, since the padding may be clipped: 60 px here, at 18 px from the left
+    const field = (wide: number, style = '') => `<div style="overflow:clip;overflow-clip-margin:content-box;width:60px;height:20px;padding:0 9px;border:solid;border-width:0 9px;${style}"><input style="width:${wide}px;height:9px;box-sizing:border-box;margin:0;display:block"></div>`;
+    expect(await Promise.all([field(60), field(65), field(60, 'overflow-clip-margin:content-box 9px'), field(65, 'padding:0'), field(60, 'padding:0'), field(65, 'overflow-clip-margin:9px')].map(said))).toEqual([['whole'], ['margin'], ['whole'], ['margin'], ['whole'], ['whole']]);
+    expect(await Promise.all([60, 65].map((n) => said(`<div style="transform:scale(3);transform-origin:0 0">${field(n)}</div>`)))).toEqual([['whole'], ['margin']]);
+    expect(await Promise.all(['margin-left:-5px', 'margin-top:-5px', 'margin-top:16px'].map((move) => said(field(60, 'padding:9px').replace('margin:0', move))))).toEqual([['margin'], ['margin'], ['margin']]);
+    // along the axis it clips alone, and what a box farther out cuts is cut
+    expect(await said(`<div style="overflow-x:clip;overflow-clip-margin:9px;width:200px;height:4px">${input('')}</div>`)).toEqual(['whole']);
+    expect(await said(`<div style="width:80px;overflow:hidden">${input('overflow:clip;overflow-clip-margin:20px')}</div>`)).toEqual([20]);
+    // a box of 1 px that shows more than it holds hides nothing on purpose; a field's own margin is no matter of its own box
+    expect(await said(input('width:1px;overflow:clip;overflow-clip-margin:200px'))).toEqual(['margin']);
+    expect(await said('<input style="overflow:clip;overflow-clip-margin:content-box;width:50px">')).toEqual(['whole']);
   });
 
   it('clips at the padding box of paint containment, in each form it is written', async () => {
@@ -438,9 +649,9 @@ describe.concurrent('contentAt', () => {
   it('counts what holds content it does not judge', async () => {
     const shadow = `<x-test><template shadowrootmode="open">${CUT}</template></x-test>`;
     expect((await at(shadow)).cut).toEqual([]);
-    expect((await at(shadow)).unjudged).toEqual({ shadow: 1, shape: 0, frame: 0 });
+    expect((await at(shadow)).unjudged).toEqual({ ...NONE, shadow: 1 });
     const shape = (style: string, inner = 'Test input') => `<div style="${style}">${inner}</div>`;
-    expect((await at(shape('clip-path:inset(1px)', '<p>Test</p><p>input</p>') + shape('mask-image:linear-gradient(#000,#000)'))).unjudged).toEqual({ shadow: 0, shape: 2, frame: 0 });
+    expect((await at(shape('clip-path:inset(1px)', '<p>Test</p><p>input</p>') + shape('mask-image:linear-gradient(#000,#000)'))).unjudged).toEqual({ ...NONE, shape: 2 });
     // neither cut nor whole, also when the element isn't among the boxes that clip the content; one inside another counts once
     const icon = '<button aria-label="Test input" style="position:absolute;left:300px;width:60px;height:9px"></button>';
     const under = await at(`<style>body{overflow-x:hidden}</style>${shape('clip-path:inset(1px)', `${icon}${CUT}${shape('mask-image:linear-gradient(#000,#000)', 'Test input')}`)}`);
@@ -450,8 +661,8 @@ describe.concurrent('contentAt', () => {
     expect((await at(`<style>body{overflow-x:hidden}</style>${button}`)).cut.map((c) => [c.kind, c.name])).toEqual([['button', 'Menu']]);
     // a frame, an embedded page; not one that shows nothing (a tracker's), nor one taken out of the page
     const frame = (attributes: string) => `<iframe srcdoc="Test input" ${attributes}></iframe>`;
-    expect((await at(frame('') + frame('width="1" height="1" style="border:0"') + frame('style="visibility:hidden"') + frame('inert'))).unjudged).toEqual({ shadow: 0, shape: 0, frame: 1 });
+    expect((await at(frame('') + frame('width="1" height="1" style="border:0"') + frame('style="visibility:hidden"') + frame('inert'))).unjudged).toEqual({ ...NONE, frame: 1 });
     // nothing to judge in them: a decoration, a visually hidden label
-    expect((await at(shape('clip-path:inset(1px);height:9px', '') + shape('clip-path:inset(50%);width:1px;height:1px;overflow:hidden'))).unjudged).toEqual({ shadow: 0, shape: 0, frame: 0 });
+    expect((await at(shape('clip-path:inset(1px);height:9px', '') + shape('clip-path:inset(50%);width:1px;height:1px;overflow:hidden'))).unjudged).toEqual(NONE);
   });
 });

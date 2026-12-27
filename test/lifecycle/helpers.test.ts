@@ -13,7 +13,7 @@ import { tempDir } from '../helpers/temp.js';
 describe('lifecycleStub', () => {
   it('overrides detect, scan and installSteps and records the calls in order', async () => {
     const stub = lifecycleStub('web', { detect: true, scan: { unsupported: ['styled-components'] }, installSteps: () => new Error('x') });
-    expect(await stub.detect('/x')).toBe(true);
+    expect(await stub.detect('/x')).toEqual({ found: true, gaps: [] });
     const section = await stub.scan('/x');
     expect(section.platform).toBe('web');
     expect(section.unsupported).toEqual(['styled-components']);
@@ -24,7 +24,7 @@ describe('lifecycleStub', () => {
   });
   it('defaults: detect false, empty scan, no steps', async () => {
     const stub = lifecycleStub('ios');
-    expect(await stub.detect('/x')).toBe(false);
+    expect(await stub.detect('/x')).toEqual({ found: false, gaps: [] });
     expect(await stub.scan('/x')).toEqual({ platform: 'ios', markdown: '', values: [], unsupported: [] });
     const ctx = { root: '/x', config: testConfig(), mode: 'adopt' as const, packageManager: 'pnpm' as const, plannedFiles: new Map<string, string>() };
     expect(await stub.installSteps(ctx)).toEqual([]);

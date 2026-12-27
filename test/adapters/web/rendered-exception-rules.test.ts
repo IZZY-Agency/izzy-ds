@@ -15,8 +15,12 @@ describe('web renderedExceptionRules', () => {
     expect(verdict('web/reflow')).toEqual({ allowed: true });
   });
 
+  it('allows web/text-spacing, whose criterion is met where the page shows the text another way (issue #126)', () => {
+    expect(verdict('web/text-spacing')).toEqual({ allowed: true });
+  });
+
   it.each([
-    'web/reflow/x',
+    'web/reflow/x', 'web/text-spacing/x',
     'web/visual-diff', // a screenshot comparison: update the golden instead
     'web/screenshot-missing',
     'web/hard-coded-string',
@@ -30,7 +34,7 @@ describe('web renderedExceptionRules', () => {
     'ios/a11y-contrast',
     'web/rendered-exception-unmatched',
   ])('refuses %s', (rule) => {
-    expect(verdict(rule)).toEqual({ allowed: false, why: "only axe's audit, web/axe/<rule>, and web/reflow can be excepted on web" });
+    expect(verdict(rule)).toEqual({ allowed: false, why: "only axe's audit, web/axe/<rule>, web/reflow and web/text-spacing can be excepted on web" });
   });
 
   // review finding 8: a misspelt axe rule is refused, never left to match nothing

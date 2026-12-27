@@ -64,7 +64,7 @@ beforeEach(() => isolateGit());
 describe('a refusal of a platform chosen by detection', { timeout: SLOW }, () => {
   it('off macOS, in a web repository holding a SwiftUI app: the iOS refusal, then how to go on with web alone', async () => {
     const root = await repo();
-    expect(await iosAdapter.detect(root)).toBe(true);
+    expect(await iosAdapter.detect(root)).toEqual({ found: true, gaps: [] });
     const message = await refusal(root, opts());
     expect(message).toMatch(/^ios: .*the Swift checker that locates the edit runs only on macOS/);
     expect(message.endsWith('; ios was set up because it was detected: to set up izzy-ds without it, run this again with --platforms web')).toBe(true);

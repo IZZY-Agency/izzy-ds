@@ -51,7 +51,7 @@ const unitOf = (units: Awaited<ReturnType<typeof checkFreshness>>, rel: string) 
 
 describe('checkFreshness', () => {
   // A FIFO's open waits for a writer: the check must report it, not hang on it.
-  it.skipIf(noFifos)('reports a FIFO at DESIGN.md without blocking', { timeout: 3000 }, async () => {
+  it.skipIf(noFifos)('reports a FIFO at DESIGN.md without blocking', async () => {
     fs.rmSync(at('DESIGN.md'));
     mkfifo(at('DESIGN.md'));
     const units = await checkFreshness(root, config, gens);

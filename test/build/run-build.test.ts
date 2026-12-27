@@ -504,8 +504,8 @@ describe('runBuild', () => {
       expect((err as Error).message).toBe('"DESIGN.md" is a directory, not a regular file');
     });
 
-    // A FIFO's open waits for a writer, so reading one would hang the build. Each case has a short timeout.
-    it.skipIf(noFifos)('a FIFO at DESIGN.md, without blocking', { timeout: 3000 }, async () => {
+    // A FIFO's open waits for a writer, so reading one would hang the build. Its test's limit would end it.
+    it.skipIf(noFifos)('a FIFO at DESIGN.md, without blocking', async () => {
       mkfifo(file(root, 'DESIGN.md'));
       const err = await refuses(() => runBuild(root, config, gens()));
       expect(err).toBeInstanceOf(UnsafePathError);
@@ -513,7 +513,7 @@ describe('runBuild', () => {
       expect((err as Error).message).toBe('"DESIGN.md" is not a regular file (a FIFO, socket or device)');
     });
 
-    it.skipIf(noFifos)('a FIFO at the sidecar, without blocking', { timeout: 3000 }, async () => {
+    it.skipIf(noFifos)('a FIFO at the sidecar, without blocking', async () => {
       fs.mkdirSync(file(root, '.impeccable'));
       mkfifo(file(root, '.impeccable/design.json'));
       const err = await refuses(() => runBuild(root, config, gens()));
@@ -521,7 +521,7 @@ describe('runBuild', () => {
       expect((err as UnsafePathError).path).toBe('.impeccable/design.json');
     });
 
-    it.skipIf(noFifos)('a FIFO at tokens-dist/registry.json, without blocking', { timeout: 3000 }, async () => {
+    it.skipIf(noFifos)('a FIFO at tokens-dist/registry.json, without blocking', async () => {
       fs.mkdirSync(file(root, 'tokens-dist'));
       mkfifo(file(root, REGISTRY_PATH));
       const err = await refuses(() => runBuild(root, config, gens()));

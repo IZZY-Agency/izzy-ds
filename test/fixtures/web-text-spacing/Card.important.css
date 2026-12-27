@@ -1,0 +1,4 @@
+/* test input: the same, its line height insisted on, in one of its two pages by an id as well: a reader's own style sheet would still win */
+.subtitle { white-space: pre; line-height: 1.2 !important; block-size: 8.4em; overflow: hidden; }
+#test-input .subtitle { line-height: 1.2 !important; }
+@layer page { .subtitle { line-height: 1.2 !important; } }

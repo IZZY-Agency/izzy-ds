@@ -10,6 +10,7 @@ import { ToolRefusals } from '../../../src/check/tool-refusals.js';
 import { loadCompat } from '../../../src/core/compat.js';
 import { parseConfig } from '../../../src/core/config.js';
 import { trustExecutables } from '../../../src/core/trust-executables.js';
+import type { Tier } from '../../../src/core/types.js';
 import { tempDir } from '../../helpers/temp.js';
 
 let tmp: string;
@@ -47,6 +48,12 @@ describe('the android adapter', () => {
   it("says its source stage reads translations, so an edited strings.xml starts it at edit (R14); web's runs stay as they are", () => {
     expect(androidAdapter.sourceReadsTranslations).toBe(true);
     expect(adapters.find((a) => a.platform === 'web')!.sourceReadsTranslations).toBeUndefined();
+  });
+
+  it('says what its source stage says of links, as web does and iOS does not yet (issue #252)', () => {
+    expect(androidAdapter.sourceLinkUnits).toBeTypeOf('function');
+    expect(adapters.find((a) => a.platform === 'web')!.sourceLinkUnits).toBeTypeOf('function');
+    expect(adapters.find((a) => a.platform === 'ios')!.sourceLinkUnits).toBeUndefined();
   });
 
   // so none of its rendered results is cached (test/check/rendered.test.ts, "dependencies null"), and no replayed finding
@@ -91,7 +98,7 @@ describe('the android adapter', () => {
 
   // Controlled inputs (review F11): no JDK anywhere (JAVA_HOME and IZZY_DS_JAVA_HOME unset, PATH an empty folder), an
   // empty tools cache, and the kit's catalog at the versions compat.json pins, so the comparison's outcome is known.
-  async function controlled(): Promise<{ units: (stages: readonly ('source' | 'rendered')[]) => Promise<string[]> }> {
+  async function controlled(options: Record<string, unknown> = {}): Promise<{ units: (stages: readonly ('source' | 'rendered')[], tier?: Tier) => Promise<string[]> }> {
     mkdirSync(join(tmp, 'no-java-bin'));
     vi.stubEnv('JAVA_HOME', undefined);
     vi.stubEnv('IZZY_DS_JAVA_HOME', undefined);
@@ -100,9 +107,9 @@ describe('the android adapter', () => {
     const pins = (await loadCompat()).tools;
     const keys = ['roborazzi', 'robolectric', 'accessibility-test-framework', 'composable-preview-scanner', 'kotlin', 'android-gradle-plugin-api'];
     write('.izzy-ds/android/gradle/libs.versions.toml', `[versions]\n${keys.map((k) => `${k} = "${pins[k]}"`).join('\n')}\n`); // test input
-    write('.izzy-ds/config.json', config({ gradleRoot: 'android' }));
-    const pa = { platform: 'android', adapter: androidAdapter, ctx: { config: parseConfig(config({ gradleRoot: 'android' })) } } as never;
-    return { units: async (stages) => (await compareCompat(pa, tmp, loadCompat, stages)).errors.map((u) => u.unit) };
+    write('.izzy-ds/config.json', config({ gradleRoot: 'android', ...options }));
+    const pa = { platform: 'android', adapter: androidAdapter, ctx: { config: parseConfig(config({ gradleRoot: 'android', ...options })) } } as never;
+    return { units: async (stages, tier) => (await compareCompat(pa, tmp, loadCompat, stages, tier)).errors.map((u) => u.unit) };
   }
 
   it("the project's own Gradle wrapper, 9.5.0 or none, gives no android:compat:gradle (Task 11 ruling)", async () => {
@@ -137,5 +144,34 @@ describe('the android adapter', () => {
     } finally {
       vi.unstubAllEnvs();
     }
+  });
+
+  // Issue #286: the kit's catalog says what the kit's Gradle build uses. Gradle starts for Lint (source, not at edit) and
+  // for the rendered stage; at edit the source stage starts detekt alone, so an old or missing kit is not its concern.
+  describe("the versions of the kit's catalog are asked for where Gradle runs with the kit", () => {
+    const SOURCE_TOOLS = ['compose-rules', 'compose-rules-2', 'detekt', 'detekt-2', 'java'];
+    const KIT = ['accessibility-test-framework', 'android-gradle-plugin-api', 'composable-preview-scanner', 'compose-lint-checks', 'kotlin', 'robolectric', 'roborazzi'];
+    const CATALOG = '.izzy-ds/android/gradle/libs.versions.toml';
+    const KITS: [string, () => void][] = [
+      ['missing', () => rmSync(join(tmp, CATALOG))],
+      ['older', () => write(CATALOG, `[versions]\n${KIT.map((k) => `${k} = "0.0.1"`).join('\n')}\n`)], // test input
+    ];
+    const compat = (tools: string[]) => tools.map((t) => `android:compat:${t}`).sort();
+
+    it.each(KITS)('kit %s: none at edit for the source stage; all, compose-lint-checks too, wherever Gradle runs or the tier is not known', async (_kit, spoil) => {
+      try {
+        const { units } = await controlled({ composeRules: true, composeLints: true });
+        spoil();
+        expect(await units(['source'], 'edit')).toEqual(compat(SOURCE_TOOLS));
+        for (const tier of ['pr', 'nightly', undefined] as const) expect(await units(['source'], tier)).toEqual(compat([...SOURCE_TOOLS, ...KIT]));
+        // the rendered stage reads them at every tier, alone and beside the source stage
+        for (const tier of ['edit', 'pr'] as const) {
+          expect(await units(['rendered'], tier)).toEqual(compat(['java', ...KIT]));
+          expect(await units(['source', 'rendered'], tier)).toEqual(compat([...SOURCE_TOOLS, ...KIT]));
+        }
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    });
   });
 });

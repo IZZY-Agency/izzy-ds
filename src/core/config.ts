@@ -123,6 +123,8 @@ function isPosixGlob(g: string, allowComponent: boolean): boolean {
   if ([...g.matchAll(/\{([^{}]*)\}\//g)].some((m) => m[1]!.split(',').includes(''))) return false;
   return allowComponent || !g.includes('<component>');
 }
+/** Whether the config takes `g` as a glob of its `source`, `generated`, `components` or `translations`. */
+export const isConfigGlob = (g: string): boolean => isPosixGlob(g, false);
 const GLOB_RULES = 'no leading "/" or drive prefix, no "\\", no ".." anywhere, no alternative that starts with "/" or ' +
   'a drive prefix, no character class in a segment that can match "..", no "{" or "(" right after a segment\'s leading ".", ' +
   'no "." or empty segment (no "//", no trailing "/"), no empty "{…}" alternative before "/"';

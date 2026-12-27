@@ -69,3 +69,14 @@ export async function iosSourceFiles(ctx: AdapterContext<IosOptions>): Promise<I
   const met = gapsInScope(ctx.root, gaps, ctx.scope, takes, ctx.rejected);
   return { all, inScope, links: [...links].sort(), gaps: met, takes };
 }
+
+/**
+ * The files the stage gives to SwiftLint and the checker over this scope (Adapter.filesForTools): its own selection, asked
+ * before it runs, in the scope's spelling (pathKey). A linked source is not one: the stage reports it without a tool.
+ */
+export async function swiftForTools(ctx: AdapterContext<IosOptions>): Promise<string[]> {
+  const { inScope } = await iosSourceFiles(ctx);
+  if (ctx.scope.all) return inScope;
+  const taken = new Set(inScope.map(pathKey));
+  return ctx.scope.files.filter((f) => taken.has(pathKey(f)));
+}

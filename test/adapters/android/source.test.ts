@@ -28,6 +28,7 @@ import type { CheckUnitResult, Tier } from '../../../src/core/types.js';
 import { tempDir } from '../../helpers/temp.js';
 import { androidConfig, fixtureRoles } from './fixtures.js';
 import { formsAreOne } from '../../support/unicode.js';
+import { limit } from '../../helpers/limits.js';
 
 let root: string;
 let cache: string;
@@ -446,7 +447,7 @@ describe('runAndroidSource: detekt', () => {
     for (const c of detektCalls(calls)) expect(c.timeoutMs).toBe(120_000);
     // 801 real files are written, read and resolved: 2.3 to 5.7 s measured on a loaded machine (load about 20), against the
     // default limit of 5 s
-  }, 30_000);
+  }, limit(30_000));
 
   it('exit 1 → error with the last 40 stderr lines; timeout → error; exit 3 → error', async () => {
     project();
@@ -1183,6 +1184,69 @@ describe('runAndroidSource: copy tells in string resources', () => {
     } finally {
       for (const d of dirs) chmodSync(path.join(root, d), 0o755);
     }
+  });
+
+  // issue #252: before, a linked file or folder was no unit at all in a whole run
+  it.skipIf(process.platform === 'win32')('a linked source or string file, and a linked folder, are errors that name them; at edit, only for an edit of or below them', async () => {
+    strings();
+    write('app/src/main/kotlin/demo/Screen.kt', KT);
+    write('shared/kt/Bad.kt', KT);
+    write('shared/values-it/strings.xml', '<resources/>');
+    roles();
+    const link = (target: string, rel: string) => symlinkSync(path.join(root, target), path.join(root, rel));
+    link('shared/kt/Bad.kt', 'app/src/main/kotlin/demo/Linked.kt');
+    link('shared/kt', 'app/src/main/kotlin/linked');
+    link('shared/values-it/strings.xml', `${RES}/values/strings_linked.xml`);
+    link('shared/values-it', `${RES}/values-it`);
+    link('shared/values-it', `${RES}/values-en-rXA-night`); // a pseudo-locale's folder, never read
+    link('shared', `${RES}/drawable`); // no glob reaches it
+    link('shared/kt', 'app/src/main/kotlin/gen'); // platforms.android.generated
+    const linked = async (scope: CheckScope) =>
+      (await runAndroidSource(ctx({ cfg: copyCfg(), scope }), deps(fake().run))).filter((u) => u.unit.includes(':link:')).map((u) => [u.unit, u.outcome, u.detail]);
+    const all = await linked({ all: true });
+    const [kt, dir, xml, values] = ['app/src/main/kotlin/demo/Linked.kt', 'app/src/main/kotlin/linked', `${RES}/values/strings_linked.xml`, `${RES}/values-it`];
+    expect(all).toEqual([
+      [`android:source:link:${kt}`, 'error', `${kt} is a symbolic link: izzy-ds does not follow links, so what it leads to is not checked through this link; leave the link out (add ${kt} to platforms.android.generated), and if what it leads to belongs to the project, keep that in the repository under a glob of platforms.android.source, then check again`],
+      [`android:source:link:${dir}`, 'error', `${dir} is a symbolic link: izzy-ds does not follow links, so what it leads to is not checked through this link; leave the link out (add ${dir}/** to platforms.android.generated), and if what it leads to belongs to the project, keep that in the repository under a glob of platforms.android.source, then check again`],
+      [`android:source:link:${values}`, 'error', `${values} is a symbolic link: izzy-ds does not follow links, so what it leads to is not checked through this link; leave the link out (narrow platforms.android.translations), and if what it leads to belongs to the project, keep that in the repository under a glob of platforms.android.translations, then check again`],
+      [`android:source:link:${xml}`, 'error', `${xml} is a symbolic link: izzy-ds does not follow links, so what it leads to is not checked through this link; leave the link out (narrow platforms.android.translations), and if what it leads to belongs to the project, keep that in the repository under a glob of platforms.android.translations, then check again`],
+    ]);
+    const edit = async (file: string) => (await linked({ all: false, files: [file], components: [] })).map(([unit]) => unit);
+    expect(await edit('app/src/main/kotlin/demo/Screen.kt')).toEqual([]);
+    expect(await edit(`${RES}/values/strings.xml`)).toEqual([]);
+    for (const [file, unit] of [[kt, 0], [dir, 1], [`${dir}/Bad.kt`, 1], [values, 2], [`${values}/strings.xml`, 2], [xml, 3]] as const) expect(await edit(file!), file).toEqual([all[unit]![0]]);
+    // said by the link's unit alone: the file behind it is not read as well
+    const units = await runAndroidSource(ctx({ cfg: copyCfg(), scope: { all: false, files: [xml!, `${values}/strings.xml`], components: [] } }), deps(fake().run));
+    expect(units.map((u) => u.unit)).toEqual([`android:source:link:${values}`, `android:source:link:${xml}`]);
+  });
+
+  // review 1 of #283, finding 1: the scoped read followed a link the walk never comes to
+  it.skipIf(process.platform === 'win32')('at edit, a string file the walk does not come to is not read: in a folder it never enters, or below a link', async () => {
+    const cfg = copyCfg();
+    cfg.platforms.android!.translations = ['**/strings.xml', '.git/*.xml']; // `**` matches no dot folder
+    const LOUD = '<resources>\n    <string name="loud">Saved!</string>\n</resources>\n'; // test input
+    for (const file of ['shared/strings.xml', 'node_modules/pkg/strings.xml', '.git/strings.xml', 'app/real/strings.xml']) write(file, LOUD);
+    symlinkSync('../shared', path.join(root, 'node_modules/locales'));
+    symlinkSync('../shared', path.join(root, 'app/l10n'));
+    const edit = async (file: string) =>
+      (await runAndroidSource(ctx({ cfg, scope: { all: false, files: [file], components: [] } }), deps(fake().run))).map((u) => [u.unit, u.outcome]);
+    for (const file of ['node_modules/locales/strings.xml', 'node_modules/pkg/strings.xml', '.git/strings.xml']) expect(await edit(file), file).toEqual([]);
+    expect(await edit('app/l10n/strings.xml')).toEqual([['android:source:link:app/l10n', 'error']]);
+    // the link by a name in another case: the same entry on macOS, none on Linux (which name it is, is issue #277)
+    expect(await edit('app/L10N/strings.xml')).toEqual([]);
+    expect(await edit('app/real/strings.xml')).toEqual([['android:source:copy:app/real/strings.xml', 'fail']]);
+  });
+
+  it.skipIf(process.platform === 'win32')('a link both the source and the translation globs reach is said once, with both keys', async () => {
+    strings();
+    write('shared/strings.xml', '<resources/>');
+    const at = `${RES}/values/strings_linked.xml`;
+    symlinkSync(path.join(root, 'shared/strings.xml'), path.join(root, at));
+    const cfg = copyCfg();
+    cfg.platforms.android!.source = [`${RES}/**/*.xml`];
+    const units = (await runAndroidSource(ctx({ cfg }), deps(fake().run))).filter((u) => u.unit.includes(':link:'));
+    expect(units.map((u) => u.unit)).toEqual([`android:source:link:${at}`]);
+    expect(units[0]!.detail).toContain(`leave the link out (add ${at} to platforms.android.generated, and narrow platforms.android.translations), and if what it leads to belongs to the project, keep that in the repository under a glob of platforms.android.source or platforms.android.translations, then`);
   });
 
   // issue #121: macOS may list a folder in another Unicode form than git names a changed file in

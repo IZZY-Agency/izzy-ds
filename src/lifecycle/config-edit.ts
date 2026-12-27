@@ -10,14 +10,25 @@ import type { ApplyStep } from './plan/types.js';
 /** The way out of a --package-dir that contradicts the config's key, naming only what works in this version. */
 export const packageDirWayOut = (given: string) => `drop --package-dir, or set "packageDir" to ${JSON.stringify(given)} in ${CONFIG_PATH} yourself`;
 
+// The config on disk and its members, or null: none, or not an object (configOnDisk parsed it).
+async function configTree(root: string) {
+  const text = await readTextOptional(root, CONFIG_PATH);
+  const read = text === null ? null : readJsonSpans(text);
+  return text === null || read === null || !read.ok || read.tree.kind !== 'object' ? null : { text, config: read.tree };
+}
+
+/** Whether the config on disk holds a packageDir key: one without it holds the default, not a decision. */
+export async function namesPackageDir(root: string): Promise<boolean> {
+  return (await configTree(root))?.config.members.some((m) => m.key === 'packageDir') ?? false;
+}
+
 // The integrate step that adds `"packageDir": <dir>` to a config on disk with no such key, or null (no --package-dir,
 // or the key is there: then assertAgrees compares it). Its reverse takes the key out again.
 export async function packageDirStep(root: string, dir: string | undefined): Promise<Extract<ApplyStep, { kind: 'integrate' }> | null> {
   if (dir === undefined) return null;
-  const text = await readTextOptional(root, CONFIG_PATH);
-  const read = text === null ? null : readJsonSpans(text);
-  if (text === null || read === null || !read.ok || read.tree.kind !== 'object') return null; // configOnDisk parsed it
-  const config = read.tree;
+  const disk = await configTree(root);
+  if (disk === null) return null;
+  const { text, config } = disk;
   if (config.members.some((m) => m.key === 'packageDir')) return null;
   if (dir === '.') return null; // the default it already holds
   const after = addMember(text, config, 'packageDir', () => JSON.stringify(dir), styleOf(text, config), config.members.length);

@@ -7,6 +7,7 @@
 import { chmodSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
+import { parse as parseYaml } from 'yaml';
 import type { Runner } from '../../../src/adapters/android/exec.js';
 import { androidAdapter } from '../../../src/adapters/android/index.js';
 import { javaLauncherName } from '../../../src/adapters/android/java.js';
@@ -16,6 +17,7 @@ import { androidToolVersions } from '../../../src/adapters/android/versions.js';
 import { runCheck } from '../../../src/check/run.js';
 import { loadCompat } from '../../../src/core/compat.js';
 import { sha256 } from '../../../src/core/safe-fs.js';
+import type { Stage, Tier } from '../../../src/core/types.js';
 import { tempDir } from '../../helpers/temp.js';
 import { testRegistry } from '../../support/fixtures.js';
 import { fixtureRoles } from './fixtures.js';
@@ -43,12 +45,26 @@ const WIDE = ['app/**/*', 'gradle/**/*', 'scripts/**/*', '*.kts']; // test input
 interface Edit {
   files?: string[];
   tools?: 'there' | 'absent' | 'no detekt 2'; // the last: the JDK and detekt 1 are there, detekt 2 is not
+  options?: Record<string, unknown>; // platforms.android.options
+  detekt?: 'answers'; // detekt 1's fake writes the reports the real one writes for files with no finding; absent: it fails
+  tier?: Tier;
   source?: string[];
   generated?: string[];
   prepare?: (root: string) => void;
 }
 
-async function edit({ files = [FILE], tools = 'there', source = ['app/src/main/kotlin/**/*.kt'], generated = [], prepare }: Edit = {}) {
+// test input: what detekt 1.23.8 leaves for files with no finding, its SARIF report (test/fixtures/android/reports/real) and
+// the list the kit's listener writes of the files it analysed, at the path the stage's yml names
+function detektAnswers(args: string[], cwd: string): void {
+  const flag = (name: string) => args[args.indexOf(name) + 1]!;
+  const driver = { name: 'detekt', version: '1.23.8', semanticVersion: '1.23.8', rules: [] };
+  writeFileSync(path.resolve(cwd, flag('--report').slice('sarif:'.length)), JSON.stringify({ version: '2.1.0', runs: [{ results: [], tool: { driver } }] }));
+  const yml = parseYaml(readFileSync(path.resolve(cwd, flag('--config')), 'utf8')) as { IzzyDs: { analysedFilesReport: string } };
+  const files = flag('--input').split(',').map((f) => path.join(cwd, f));
+  writeFileSync(yml.IzzyDs.analysedFilesReport, JSON.stringify({ version: 1, engine: 'detekt-v1', rules: ['DsTokenUse', 'DsRawValue', 'DsHardcodedText', 'DsUnparsableSource'], files }));
+}
+
+async function edit({ files = [FILE], tools = 'there', source = ['app/src/main/kotlin/**/*.kt'], generated = [], options = {}, detekt, tier = 'edit', prepare }: Edit = {}) {
   const root = realpathSync(tempDir('izzy-android-check-edit-'));
   const cache = realpathSync(tempDir('izzy-android-check-edit-cache-'));
   const jdk = realpathSync(tempDir('izzy-android-check-edit-jdk-'));
@@ -70,7 +86,7 @@ async function edit({ files = [FILE], tools = 'there', source = ['app/src/main/k
   const pins = (await loadCompat()).tools;
   const catalogKeys = ['roborazzi', 'robolectric', 'accessibility-test-framework', 'composable-preview-scanner', 'kotlin', 'android-gradle-plugin-api'];
   write(root, '.izzy-ds/android/gradle/libs.versions.toml', `[versions]\n${catalogKeys.map((k) => `${k} = "${pins[k]}"`).join('\n')}\n`);
-  const android = { level: 'strict', source, generated, translations: ['app/src/main/res/values*/strings*.xml'] };
+  const android = { level: 'strict', source, generated, translations: ['app/src/main/res/values*/strings*.xml'], options };
   write(root, '.izzy-ds/config.json', JSON.stringify({ version: 1, role: 'home', prefix: 'izzy', sourceLocale: 'en', locales: ['en', 'fr'], a11yLevel: 'AA', core: { level: 'observe' }, platforms: { android }, outputs: ['android'] }));
   write(root, 'tokens-dist/registry.json', JSON.stringify(testRegistry(['color.text.default'])));
   write(root, 'tokens-dist/android/izzy-ds-material-roles.json', JSON.stringify(fixtureRoles()));
@@ -90,24 +106,38 @@ async function edit({ files = [FILE], tools = 'there', source = ['app/src/main/k
   prepare?.(root);
 
   const calls: string[][] = [];
-  const run: Runner = async (cmd, args) => {
+  const run: Runner = async (cmd, args, { cwd }) => {
     calls.push([path.basename(cmd), ...args]);
     if (args[0] === '-version') return { code: 0, stdout: '', stderr: 'openjdk version "21.0.5" 2024-10-15\n', timedOut: false, cut: [] };
+    if (args[0] === '-jar' && detekt === 'answers') {
+      detektAnswers(args, cwd);
+      return { code: 0, stdout: '', stderr: '', timedOut: false, cut: [] };
+    }
     return { code: 1, stdout: '', stderr: 'test input: nothing else is started here', timedOut: false, cut: [] };
   };
   const env = { IZZY_DS_CACHE_DIR: cache, PATH: '', ...(tools === 'absent' ? {} : { IZZY_DS_JAVA_HOME: jdk }) };
   const trusted = async () => false;
+  // how often the check asks the adapter each of its questions before the stage runs
+  const asked = { links: 0, files: 0, versions: 0 };
+  const forTools: string[] = []; // the files it says go to a tool
   const adapter = {
     ...androidAdapter,
-    toolVersions: (r: string, stages?: readonly import('../../../src/core/types.js').Stage[]) => androidToolVersions(r, { env, run, trusted }, stages),
+    sourceLinkUnits: (ctx: Parameters<NonNullable<typeof androidAdapter.sourceLinkUnits>>[0]) => (asked.links++, androidAdapter.sourceLinkUnits!(ctx)),
+    filesForTools: async (...args: Parameters<NonNullable<typeof androidAdapter.filesForTools>>) => {
+      asked.files++;
+      const files = await androidAdapter.filesForTools!(...args);
+      forTools.push(...files);
+      return files;
+    },
+    toolVersions: (r: string, stages?: readonly Stage[], tier?: Tier) => (asked.versions++, androidToolVersions(r, { env, run, trusted }, stages, tier)),
     run: (ctx: Parameters<typeof androidAdapter.run>[0], stage: Parameters<typeof androidAdapter.run>[1]) => {
       if (stage !== 'source') throw new Error(`test input: the ${stage} stage is not expected at edit`);
       return runAndroidSource(ctx, { run, env, rulesJar: async (e) => path.join(cache, `izzy-ds-detekt-rules-${e}.jar`), trusted });
     },
   };
-  const report = await runCheck({ root, tier: 'edit', scope: { all: false, files, components: [] } }, { readOnly: true, host: 'darwin', env: {}, deps: { adapters: [adapter], coreChecks: [] } });
+  const report = await runCheck({ root, tier, ...(tier === 'edit' ? {} : { stages: ['source'] }), scope: { all: false, files, components: [] } }, { readOnly: true, host: 'darwin', env: {}, deps: { adapters: [adapter], coreChecks: [] } });
   const units = report.results.filter((r) => r.scope === 'android');
-  return { units, results: units.map((r): [string, string] => [r.unit, r.outcome]), calls, exitCode: report.evaluation.exitCode };
+  return { units, results: units.map((r): [string, string] => [r.unit, r.outcome]), calls, asked, forTools, exitCode: report.evaluation.exitCode };
 }
 
 describe('check --tier edit on a Compose app (review 2 S4)', () => {
@@ -115,6 +145,39 @@ describe('check --tier edit on a Compose app (review 2 S4)', () => {
     const { results, calls } = await edit();
     expect(results).toEqual([[`android:source:copy:${FILE}`, 'fail']]);
     expect(calls).toEqual([]);
+  });
+});
+
+// Issue #286: at edit detekt alone runs, and it reads nothing of the kit's Gradle catalog. That the kit is old is doctor's
+// and update's to say. At pr the same stage starts Gradle's Lint with the kit, so there its versions are compared.
+describe("an edited Kotlin file and the kit's own versions (issue #286)", () => {
+  const CATALOG = '.izzy-ds/android/gradle/libs.versions.toml';
+  const KIT = ['accessibility-test-framework', 'android-gradle-plugin-api', 'composable-preview-scanner', 'compose-lint-checks', 'kotlin', 'robolectric', 'roborazzi'];
+  const options = { composeLints: true }; // the one option that adds a version from the catalog
+  const KITS: [string, (root: string) => void][] = [
+    ['missing', (root) => rmSync(path.join(root, CATALOG))],
+    ['older', (root) => writeFileSync(path.join(root, CATALOG), `[versions]\n${KIT.map((k) => `${k} = "0.0.1"`).join('\n')}\n`)], // test input
+  ];
+
+  it.each(KITS)('kit %s, at edit: detekt checks the file, and nothing is said of the kit; exit 0', async (_kit, prepare) => {
+    const { results, calls, exitCode } = await edit({ files: [KT], options, detekt: 'answers', prepare });
+    expect(results).toEqual([[`android:source:detekt:${KT}`, 'pass']]);
+    expect(calls.map((c) => c[1])).toContain('-jar');
+    expect(exitCode).toBe(0);
+  });
+
+  it.each(KITS)('kit %s, at edit, without what detekt needs: those refusals alone; exit 2', async (_kit, prepare) => {
+    const { results, calls, exitCode } = await edit({ tools: 'absent', files: [KT], options, prepare });
+    expect(results).toEqual([['android:compat:detekt', 'error'], ['android:compat:detekt-2', 'error'], ['android:compat:java', 'error']]);
+    expect(calls).toEqual([]);
+    expect(exitCode).toBe(2);
+  });
+
+  it.each(KITS)('kit %s, at pr: each of its versions still refuses the platform, and neither detekt nor Gradle starts; exit 2', async (_kit, prepare) => {
+    const { results, calls, exitCode } = await edit({ files: [KT], options, detekt: 'answers', tier: 'pr', prepare });
+    expect(results.filter(([u]) => u.startsWith('android:compat:'))).toEqual(KIT.map((k) => [`android:compat:${k}`, 'error']));
+    expect(calls.filter((c) => c[1] !== '-version')).toEqual([]);
+    expect(exitCode).toBe(2);
   });
 });
 
@@ -138,16 +201,6 @@ describe('check --tier edit with the Android tools absent (issue #145)', () => {
     expect(detail).not.toContain(FILE);
     expect(calls).toEqual([]);
     expect(exitCode).toBe(2);
-  });
-
-  it('a stale kit pin: named as a failed compatibility check, never as a tool the file needs', async () => {
-    const stale = (root: string) => {
-      const toml = path.join(root, '.izzy-ds/android/gradle/libs.versions.toml');
-      writeFileSync(toml, readFileSync(toml, 'utf8').replace(/^roborazzi = .*$/m, 'roborazzi = "0.0.1"'));
-    };
-    const { units } = await edit({ files: [KT, FILE], prepare: stale });
-    expect(units.map((u) => u.unit)).toEqual(['android:compat:roborazzi', 'android:source:not-checked', `android:source:copy:${FILE}`]);
-    expect(units[1]!.detail).toBe(`these files in scope were not checked, as compatibility checks of the platform failed (roborazzi): "${KT}"; fix the android:compat errors and run the check again`);
   });
 
   it('a Kotlin file alone: the refusals and nothing else, as before', async () => {
@@ -188,7 +241,7 @@ describe('check --tier edit with the Android tools absent (issue #145)', () => {
     expect((await edit({ tools: 'absent', files: [KT, FILE], ...ON_THE_FOLDER })).results).toEqual([...REFUSED, ['android:source:not-checked', 'error'], [`android:source:copy:${FILE}`, 'fail']]);
   });
 
-  it('a Kotlin file below a linked folder: the stage takes none, so no refusal and nothing held back', async () => {
+  it('a Kotlin file below a linked folder: the stage takes none, so it names the link, with no refusal and nothing held back', async () => {
     const linked = 'app/src/main/linked/Screen.kt';
     const prepare = (root: string) => {
       mkdirSync(path.join(root, 'elsewhere'));
@@ -196,7 +249,7 @@ describe('check --tier edit with the Android tools absent (issue #145)', () => {
       symlinkSync('../../../elsewhere', path.join(root, path.dirname(linked)));
     };
     expect(await edit({ tools: 'absent', files: [linked, FILE], source: ['app/**/*.kt'], prepare })).toMatchObject({
-      results: [[`android:source:copy:${FILE}`, 'fail']], calls: [], exitCode: 1,
+      results: [[`android:source:link:${path.dirname(linked)}`, 'error'], [`android:source:copy:${FILE}`, 'fail']], calls: [], exitCode: 2,
     });
   });
 
@@ -232,7 +285,52 @@ describe('check --tier edit with the Android tools absent (issue #145)', () => {
     expect(await edit({ tools: 'absent', files: [file], source: WIDE })).toMatchObject({ results: expected, calls: [] });
   });
 
-  it.each([['a Kotlin file', KT], ['a Kotlin build file', 'build.gradle.kts'], ['a Kotlin script on its own', 'scripts/tool.kts']])('%s needs the tools: refused', async (_kind, file) => {
-    expect((await edit({ tools: 'absent', files: [file], source: WIDE })).results).toEqual(REFUSED);
+  it.each([['a Kotlin file', KT], ['a Kotlin build file', 'build.gradle.kts'], ['a Kotlin script on its own', 'scripts/tool.kts']])('%s needs the tools: refused, and no other Kotlin file of the project is named', async (_kind, file) => {
+    expect(await edit({ tools: 'absent', files: [file], source: WIDE })).toMatchObject({ results: REFUSED, forTools: [file] });
+  });
+
+  // Where issue #145 meets issue #252: a link is no file the stage gives to a tool, so its unit needs none. The linked
+  // folder is the harder one: no glob matches its own path, only the stage's walk knows that the source lies behind it.
+  describe.skipIf(process.platform === 'win32')('a changed link', () => {
+    const LINKED_FILE = 'app/src/main/kotlin/demo/Linked.kt';
+    const LINKED_FOLDER = 'app/src/main/kotlin/linked';
+    const LINKED_STRINGS = 'app/src/main/res/values-de/strings.xml';
+    const prepare = (root: string) => {
+      mkdirSync(path.join(root, 'elsewhere'));
+      writeFileSync(path.join(root, 'elsewhere/Other.kt'), 'package demo\n');
+      writeFileSync(path.join(root, 'elsewhere/strings.xml'), '<resources />\n');
+      mkdirSync(path.dirname(path.join(root, LINKED_STRINGS)), { recursive: true });
+      symlinkSync(path.join(root, 'elsewhere/Other.kt'), path.join(root, LINKED_FILE));
+      symlinkSync(path.join(root, 'elsewhere'), path.join(root, LINKED_FOLDER));
+      symlinkSync(path.join(root, 'elsewhere/strings.xml'), path.join(root, LINKED_STRINGS));
+    };
+    const LINKS = [['a linked Kotlin file', LINKED_FILE], ['a linked folder', LINKED_FOLDER], ['a linked strings file', LINKED_STRINGS]];
+
+    it.each(LINKS)('%s alone: its unit, and no tool is asked for; exit 2', async (_kind, file) => {
+      const { units, results, calls, asked, exitCode } = await edit({ tools: 'absent', files: [file], prepare });
+      expect(results).toEqual([[`android:source:link:${file}`, 'error']]);
+      expect(units[0]!.detail).toContain('does not follow links');
+      expect(calls).toEqual([]);
+      expect(asked).toEqual({ links: 1, files: 1, versions: 0 });
+      expect(exitCode).toBe(2);
+    });
+
+    it.each(LINKS)('%s beside a Kotlin file: the refusals, the Kotlin file as not checked, and the unit of the link; exit 2', async (_kind, file) => {
+      const { units, results, calls, asked, exitCode } = await edit({ tools: 'absent', files: [KT, file], prepare });
+      expect(results).toEqual([...REFUSED, ['android:source:not-checked', 'error'], [`android:source:link:${file}`, 'error']]);
+      const { detail } = units.find((u) => u.unit === 'android:source:not-checked')!;
+      expect(detail).toContain(KT);
+      expect(detail).not.toContain(file);
+      expect(calls).toEqual([]);
+      expect(asked).toEqual({ links: 1, files: 1, versions: 1 });
+      expect(exitCode).toBe(2);
+    });
+
+    it('one the stage leaves out, beside a Kotlin file: the refusals alone, as for the Kotlin file by itself', async () => {
+      const { results, asked, exitCode } = await edit({ tools: 'absent', files: [KT, LINKED_FILE], generated: [LINKED_FILE], prepare });
+      expect(results).toEqual(REFUSED);
+      expect(asked).toEqual({ links: 1, files: 1, versions: 1 });
+      expect(exitCode).toBe(2);
+    });
   });
 });

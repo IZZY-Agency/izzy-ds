@@ -7,9 +7,12 @@
 import { lstat, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { parse as parseYaml } from 'yaml';
+import { gapNote } from '../check/gaps.js';
+import { withHint } from '../check/hints.js';
 import type { Adapter } from '../core/adapter.js';
+import { gapsOnce, type RepoGap } from '../core/glob.js';
 import { readBytesCapped, readBytesSafe, readTextCapped, sha256 } from '../core/safe-fs.js';
-import type { PackageManager } from '../core/seams.js';
+import type { InstallGap, PackageManager } from '../core/seams.js';
 import type { Platform } from '../core/types.js';
 import { escapeControls } from './plan/diff.js';
 import { isKitAuthoredPath } from './plan/paths.js';
@@ -36,13 +39,70 @@ export async function detectAgents(root: string): Promise<AgentId[]> {
   return found;
 }
 
-/** The platforms whose adapter detects the repo, in the adapters' order. */
-export async function detectPlatforms(root: string, adapters: readonly Adapter[]): Promise<Platform[]> {
-  const found: Platform[] = [];
+/** A folder detection could not look in, and the platforms whose search it left incomplete, in the adapters' order. */
+export interface DetectionGap extends RepoGap {
+  platforms: Platform[];
+}
+
+export interface DetectedPlatforms {
+  platforms: Platform[]; // whose adapter detects the repo, in the adapters' order
+  gaps: DetectionGap[]; // the folders any adapter would have looked in and could not, each once
+}
+
+export async function detectPlatforms(root: string, adapters: readonly Adapter[]): Promise<DetectedPlatforms> {
+  const platforms: Platform[] = [];
+  const met: { platform: Platform; gaps: RepoGap[] }[] = [];
   for (const adapter of adapters) {
-    if (!found.includes(adapter.platform) && (await adapter.detect(root))) found.push(adapter.platform);
+    if (platforms.includes(adapter.platform)) continue;
+    const { found, gaps } = await adapter.detect(root);
+    if (found) platforms.push(adapter.platform);
+    met.push({ platform: adapter.platform, gaps });
   }
-  return found;
+  return { platforms, gaps: detectionGaps(met) };
+}
+
+/** What several detections could not look at: each folder once, with the platforms it was met by. */
+export function detectionGaps(met: readonly { platform: Platform; gaps: readonly RepoGap[] }[]): DetectionGap[] {
+  const by = (path: string) => [...new Set(met.filter((m) => m.gaps.some((g) => g.path === path)).map((m) => m.platform))];
+  return gapsOnce(met.flatMap((m) => m.gaps)).map((g) => ({ ...g, platforms: by(g.path) }));
+}
+
+const PLATFORM_NAMES: Record<Platform, string> = { web: 'web', ios: 'iOS', android: 'Android' };
+
+// Which projects detection could not look for in a folder: another platform's may have been found in it by name.
+function detectionNote(gap: DetectionGap): InstallGap {
+  const names = gap.platforms.map((p) => PLATFORM_NAMES[p]);
+  const list = names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} or ${names.at(-1)}`;
+  return { gap, so: `izzy-ds could not look for ${list.startsWith('web') ? 'a' : 'an'} ${list} project there`, again: 'run this again' };
+}
+
+/** What detection says of a folder it could not look in (issue #253). */
+export const detectionGap = (gap: DetectionGap): string => gapNote([detectionNote(gap)]);
+
+/**
+ * A plan's notes of what could not be looked at: one line per folder, sorted, with everything that follows from it, and the
+ * installers' platforms it is about. What detection says of a platform gives way to what its installer says of the folder.
+ */
+export function planGapNotes(detected: readonly DetectionGap[], installs: ReadonlyMap<Platform, readonly InstallGap[]>): { platforms: Platform[]; line: string }[] {
+  const own = [...installs].flatMap(([platform, list]) => list.map((note) => ({ platform, note })));
+  return gapsOnce([...detected, ...own.map((o) => o.note.gap)]).map((gap) => {
+    const here = own.filter((o) => o.note.gap.path === gap.path);
+    const left = (detected.find((g) => g.path === gap.path)?.platforms ?? []).filter((p) => !here.some((o) => o.platform === p));
+    return {
+      platforms: [...new Set(here.map((o) => o.platform))],
+      line: gapNote([...(left.length === 0 ? [] : [detectionNote({ ...gap, platforms: left })]), ...here.map((o) => o.note)]),
+    };
+  });
+}
+
+/**
+ * Refuses a detection that found no platform where it could not look everywhere: that is not a repository without one
+ * (issue #253, the rule of #121). One that found a platform goes on, and its caller says each gap. `otherwise`: another way
+ * on, where the command has one.
+ */
+export function assertLooked({ platforms, gaps }: DetectedPlatforms, otherwise = ''): void {
+  if (platforms.length > 0 || gaps.length === 0) return;
+  throw new PlanError('invalid', withHint(`no supported platform was detected, and izzy-ds could not look everywhere: ${gaps.map(detectionGap).join('\n')}`, otherwise));
 }
 
 export class PackageManagerError extends Error {

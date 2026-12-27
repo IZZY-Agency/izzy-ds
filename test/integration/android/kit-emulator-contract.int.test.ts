@@ -141,7 +141,7 @@ describe.runIf(process.env['IZZY_DS_ANDROID_EMULATOR'] === '1')('the kit emulato
     expect(lines.slice(0, -2).sort()).toEqual(files.map((name) => `./${name}`).sort());
     const other = await look(`${run}-other`);
     expect({ code: other.code, said: other.stdout.trim(), stderr: other.stderr }).toEqual({ code: 0, said: 'izzy-ds:absent', stderr: '' });
-  }, 2 * CHOOSE_MS + 5_000);
+  }, 2 * CHOOSE_MS + 60_000);
 
   it('every NOT_RUN does not apply, is what Compose text never gives ATF or is of an element the edge cuts, and nothing is found but the inactive labels\' contrast', () => {
     const at = (x: RenderUnitResult, a: { check: string; id: number }) => `${x.component}/${x.state}@${x.matrixKey}: ${a.check} ${a.id}`;

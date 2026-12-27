@@ -1,6 +1,6 @@
 // Configs, registries, specs, adapter results, compat pins, baseline entries, reasons, hosts and environments below
 // are test inputs.
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { mkdir, readdir, rm, symlink } from 'node:fs/promises';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -21,6 +21,7 @@ import { readTextSafe } from '../../src/core/safe-fs.js';
 import type { CheckScope, CoreCheck, CoreCheckContext, RunCheckOptions } from '../../src/core/seams.js';
 import type { CheckUnitResult, Finding, Platform, RenderConfig, Scope, Stage } from '../../src/core/types.js';
 import { loadSpecs } from '../../src/spec/load.js';
+import { linksInScope, linkUnits, sourceLinks } from '../../src/check/links.js';
 import { testRegistry } from '../support/fixtures.js';
 import { makeRepo, removeRepo } from '../support/repo.js';
 import { stubAdapter, type StubAdapter, type StubInit } from '../support/stub-adapter.js';
@@ -61,6 +62,15 @@ function configText(over: Record<string, unknown> = {}): string {
   });
 }
 
+// a stub's answer for the changed links, from real walks of the config's globs, as web's and Android's own
+const linksOfWalk = (translations = false): StubInit['sourceLinkUnits'] => async ({ root, config, scope }) => {
+  const { source = [], generated = [], translations: strings = [] } = config.platforms.web ?? {};
+  const walk = async (globs: string[], exclude: string[]) => {
+    const { links, linkedFolders } = await walkRepo(root, globs, exclude, { linkedFolders: true });
+    return linksInScope(root, sourceLinks(links, linkedFolders), scope, () => true);
+  };
+  return linkUnits('web', await walk(source, generated), translations ? await walk(strings, []) : []);
+};
 const cleanup: string[] = [];
 async function tracked(files: Record<string, string>): Promise<string> {
   const root = await makeRepo(files);
@@ -197,6 +207,62 @@ describe('runCheck: stages and tiers', () => {
     const webOnly = passing('web');
     await go(root, { tier: 'edit', scope: { all: false, files: ['src/en.json'], components: [] } }, { deps: { adapters: [webOnly, passing('ios', { sourceReadsTranslations: true })] } });
     expect(webOnly.calls).toEqual([]);
+  });
+
+  // issue #252: git names a changed link to a folder by the link's own path, which no file glob matches
+  it.skipIf(process.platform === 'win32')('edit with only a link to a folder a source glob could match below runs the source stage of the adapter that names such links, and only it', async () => {
+    const root = await repo(WEB_IOS);
+    for (const dir of ['src/real', 'docs', 'Sources', 'shared']) mkdirSync(path.join(root, dir), { recursive: true });
+    for (const link of ['src/linkeddir', 'docs/linkeddir', 'Sources/linkeddir']) symlinkSync('../shared', path.join(root, link));
+    const edit = async (...files: string[]) => {
+      const [web, ios] = [stubAdapter('web', { sourceLinkUnits: linksOfWalk() }), passing('ios')];
+      const r = await go(root, { tier: 'edit', scope: { all: false, files, components: [] } }, { deps: { adapters: [web, ios] } });
+      expect(ios.calls).toEqual([]);
+      return { asked: web.calls.some((c) => c.method === 'run'), units: r.results.length, code: r.evaluation.exitCode };
+    };
+    expect(await edit('src/linkeddir')).toEqual({ asked: true, units: 0, code: 0 }); // the adapter's answer, nothing here, stands
+    expect(await edit('src/real', 'src/gone')).toMatchObject({ asked: false });
+    expect(await edit('docs/linkeddir', 'Sources/linkeddir')).toMatchObject({ asked: false });
+  });
+
+  // review 1 of #283, finding 4: a stage started for nothing asks for tools the project may not have, and the run exits 2
+  it.skipIf(process.platform === 'win32')('edit with a changed link starts the source stage only where the stage would name it', async () => {
+    const root = await repo({
+      platforms: { web: { ...WEB, source: ['src/**/*.css'], generated: ['src/gen/**', 'src/gen.css', 'i18n/en.json'], translations: ['i18n/**/*.json'] }, ios: { ...IOS, source: ['src/**/*.css'], generated: ['src/gen.css'] } },
+      outputs: ['web', 'ios'],
+    });
+    for (const dir of ['src', 'i18n', 'shared/below']) mkdirSync(path.join(root, dir), { recursive: true });
+    writeFileSync(path.join(root, 'shared/a.txt'), '');
+    const links = { 'src/linked.css': 'shared/a.txt', 'src/dir': 'shared', 'src/gone': 'nowhere', 'src/README': 'shared/a.txt', 'src/gen': 'shared', 'src/gen.css': 'shared/a.txt', 'src/node_modules': 'shared', 'i18n/fr': 'shared', 'i18n/en.json': 'shared/a.txt' };
+    for (const [at, target] of Object.entries(links)) symlinkSync(path.join(root, target), path.join(root, at));
+    const started = async (file: string, init: StubInit = {}) => {
+      const [web, ios] = [stubAdapter('web', { sourceLinkUnits: linksOfWalk(init.sourceReadsTranslations), ...init }), passing('ios')];
+      const r = await go(root, { tier: 'edit', scope: { all: false, files: [file], components: [] } }, { deps: { adapters: [web, ios] } });
+      return [web.calls.length > 0, r.results.some((x) => x.unit === 'web:source:none'), ios.calls.length > 0];
+    };
+    // [web asked, its empty answer refused, iOS asked]: iOS names no folder link, and is asked by its globs alone, as before
+    for (const file of ['src/dir', 'src/gone']) expect(await started(file), file).toEqual([true, false, false]);
+    expect(await started('src/linked.css')).toEqual([true, false, true]);
+    for (const file of ['src/README', 'src/gen', 'src/node_modules', 'i18n/fr', 'i18n/en.json']) expect(await started(file), file).toEqual([false, false, false]);
+    expect(await started('src/gen.css')).toEqual([false, false, true]);
+    // `generated` takes nothing out of translations, for an adapter that reads them
+    for (const file of ['i18n/fr', 'i18n/en.json']) expect(await started(file, { sourceReadsTranslations: true }), file).toEqual([true, false, false]);
+    // a path a glob matches starts the stage whatever its name, and one the walk does not return is answered as a deleted file is
+    for (const file of ['src/node_modules/a.css', 'src/deleted.css']) expect(await started(file), file).toEqual([true, true, true]);
+  });
+
+  it.skipIf(process.platform === 'win32')('edit with a changed link starts the source stage when the adapter cannot tell, and asks nothing of an adapter off its host', async () => {
+    const root = await repo();
+    mkdirSync(path.join(root, 'src'), { recursive: true });
+    symlinkSync('nowhere', path.join(root, 'src/dir'));
+    const fails = () => Promise.reject(new Error('EIO: test input'));
+    const scope: CheckScope = { all: false, files: ['src/dir'], components: [] };
+    const web = stubAdapter('web', { sourceLinkUnits: fails, run: withSource(new Error('EIO: test input')) });
+    const r = await go(root, { tier: 'edit', scope }, { deps: { adapters: [web] } });
+    expect(r.results.map((x) => [x.unit, x.detail])).toEqual([['web:source', 'EIO: test input']]);
+    const away = stubAdapter('web', { sourceLinkUnits: fails, hosts: ['darwin'] });
+    expect((await go(root, { tier: 'edit', scope }, { host: 'linux', deps: { adapters: [away] } })).results).toEqual([]);
+    expect(away.calls).toEqual([]);
   });
 
   it('pr records call order: freshness check, spec check, web source with {all:true}, web rendered with the graph-selected scope', async () => {
@@ -354,7 +420,7 @@ describe('runCheck: compat', () => {
     const CODE = ['src/b.css', 'src/a.css'];
     const wide = { platforms: { web: { ...WEB, source: ['src/**/*'] } } };
     // as an adapter's own stage chooses its files: a walk of the globs, then the scope. All but XML goes to a tool
-    const forTools: NonNullable<StubInit['filesForTools']> = async (root, config, scope) => {
+    const forTools: NonNullable<StubInit['filesForTools']> = async ({ root, config, scope }) => {
       const { files } = await walkRepo(root, config.platforms.web?.source ?? [], [], { keep: (f) => !f.endsWith('.xml') });
       return scope.all ? files : files.filter((f) => scope.files.includes(f));
     };
@@ -447,11 +513,34 @@ describe('runCheck: compat', () => {
       expect(byUnit(named.r, 'web:source:not-checked')?.detail).toContain(': "src/a.css";');
     });
 
-    it('the adapter is asked once, with the root, the config and the scope of the run', async () => {
+    it('the adapter is asked once, with the context of the run', async () => {
       const seen: unknown[] = [];
-      const ask: StubInit['filesForTools'] = async (root, config, scope) => (seen.push([existsSync(path.join(root, 'src/a.css')), config.platforms.web?.source, scope]), []);
-      await at(['src/a.css'], { toolVersions: OLD, filesForTools: ask });
-      expect(seen).toEqual([[true, ['src/**/*'], { all: false, files: ['src/a.css'], components: [] }]]);
+      const ask: StubInit['filesForTools'] = async (ctx) => (seen.push([existsSync(path.join(ctx.root, 'src/a.css')), ctx.config.platforms.web?.source, ctx.scope, ctx.tier, ctx.rejected, Object.keys(ctx.registry.tokens).length > 0, 'noTools' in ctx]), []);
+      await at(['src/a.css'], { toolVersions: OLD, filesForTools: ask }, { rejected: ['src/a\\b.css'] });
+      expect(seen).toEqual([[true, ['src/**/*'], { all: false, files: ['src/a.css'], components: [] }, 'edit', ['src/a\\b.css'], true, false]]);
+    });
+
+    // Where it meets Adapter.sourceLinkUnits (issue #252). No glob matches a link's own path here, so only the adapter's
+    // answer brings the stage to it, and both the gate and the split need that answer
+    it.skipIf(process.platform === 'win32')('beside a file held back, a changed link the stage names still reaches it, and each platform is asked each question once', async () => {
+      const root = await repo(WEB_IOS, { 'src/a.css': '', 'Sources/A.swift': '' });
+      const files = ['Sources/A.swift', 'Sources/dir', 'src/a.css', 'src/dir'];
+      for (const link of ['Sources/dir', 'src/dir']) symlinkSync('nowhere', path.join(root, link));
+      const asked: string[] = [];
+      const stub = (p: 'web' | 'ios', code: string, answer: StubInit['sourceLinkUnits']) => stubAdapter(p, {
+        toolVersions: new Error('test input: no tool'),
+        filesForTools: async () => (asked.push(`${p} files`), [code]),
+        sourceLinkUnits: async (ctx) => (asked.push(`${p} links`), answer!(ctx)),
+        run: (stage, scope) => (scope.all ? [] : scope.files.filter((f) => f.endsWith('dir')).map((f) => unit(`${p}:source:link:${f}`, p, stage, { outcome: 'error' }))),
+      });
+      const web = stub('web', 'src/a.css', async () => [unit('web:source:link:src/dir', 'web', 'source')]);
+      const ios = stub('ios', 'Sources/A.swift', () => Promise.reject(new Error('EIO: test input'))); // it cannot tell: the stage does
+      const r = await go(root, { tier: 'edit', scope: { all: false, files, components: [] } }, { deps: { adapters: [web, ios] } });
+      expect(units(r)).toEqual(expect.arrayContaining(['web:source:not-checked', 'web:source:link:src/dir', 'ios:source:not-checked', 'ios:source:link:Sources/dir']));
+      expect(byUnit(r, 'web:source:not-checked')?.detail).toContain(': "src/a.css";');
+      expect([...asked].sort()).toEqual(['ios files', 'ios links', 'web files', 'web links']);
+      expect([...runCalls(web), ...runCalls(ios)].map((c) => c.noTools)).toEqual([true, true]);
+      expect(r.evaluation.exitCode).toBe(2);
     });
 
     // AdapterContext.noTools: with no comparison behind it, the stage must start no tool, whatever it finds in its scope
@@ -486,7 +575,7 @@ describe('runCheck: compat', () => {
 
     it.each([
       ['every file in scope needs the tools', ['src/a.css'], {}],
-      ['the adapter does not say (web and iOS today)', ['src/a.css', CATALOG], { filesForTools: undefined }],
+      ['the adapter does not say (web today)', ['src/a.css', CATALOG], { filesForTools: undefined }],
       ['a file outside the globs needs none', ['src/a.css', 'docs/x.xml'], {}],
     ] as [string, string[], StubInit][])('a refusal stops the platform as before when %s', async (_why, files, init) => {
       const { web, r } = await at(files, { toolVersions: OLD, ...init });
