@@ -5,10 +5,11 @@
 // Slow-tier file: it needs Chromium.
 import { chromium, type Browser, type Page } from '@playwright/test';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { limit } from '../../helpers/limits.js';
 import { contentAt, readPageContent, type Known, type PageContent } from '../../../src/adapters/web/rendered/cut-content.js';
 import { addTextSpacing, TEXT_SPACING, textSpacingFaults } from '../../../src/adapters/web/rendered/text-spacing.js';
 
-vi.setConfig({ testTimeout: 30_000, hookTimeout: 60_000 });
+vi.setConfig({ testTimeout: limit(30_000), hookTimeout: limit(60_000) });
 
 let browser: Browser;
 beforeAll(async () => { browser = await chromium.launch(); });
@@ -146,38 +147,48 @@ describe.concurrent('content past the end of a region that scrolls, in a box wit
     expect([await past(0.98), await past(1.1), await past(1.6)]).toEqual(['whole', 1, 2]);
   });
 
-  // How the browser rounds in such a region isn't worked out. In the first eleven some px are lost; the others lose nothing, and are
-  // of the random pages: what is right for a region at its own size would call them cut
+  // How the browser rounds in such a region isn't worked out. What runs out of its box may be lost there or not,
+  // and says so; what its box holds is whole. Those with odd numbers lose nothing and are of the random pages: what is right for a
+  // region at its own size would call them cut
   const inner = box(REGION, box(LAYOUT, button(300)));
   const picture = (content: string) => `<svg width="300" height="500" viewBox="0 0 30 50"><foreignObject width="30" height="50">${content}</foreignObject></svg>`;
   const rounded = (outer: string, region: string, width: number, own: number, by: number) => box(`${outer};transform-origin:0 0`, box(`overflow-x:auto;${region}`, box(`${LAYOUT}width:${width}px`, button(own, `margin-inline:auto ${-by}px`))));
   it.each([
-    ['turned', box('transform:rotate(3deg);margin:50px 0', inner)],
-    ['slanted', box('transform:skewX(20deg);transform-origin:0 0', inner)],
-    ['drawn twice as wide', box('scale:2 1;transform-origin:0 0', inner)],
-    ['drawn twice as high', box('scale:1 2;transform-origin:0 0', inner)],
-    ['drawn twice as large', box('transform:scale(2);transform-origin:0 0', inner)],
-    ['drawn twice as large by `scale`', box('scale:2;transform-origin:0 0', inner)],
-    ['in a box that is zoomed', box('zoom:2', inner)],
-    ['zoomed itself', box(`${REGION}zoom:2`, box(LAYOUT, button(300)))],
-    ['nearer to the eye', box('perspective:300px;perspective-origin:0 0', box('translate:0 0 100px;transform-origin:0 0', inner))],
-    ['nearer to the eye by a transform', box('perspective:300px;perspective-origin:0 0', box('transform:translateZ(100px);transform-origin:0 0', inner))],
-    ['in a picture that is drawn larger', picture(box('overflow-x:auto;width:20px', box(LAYOUT, button(30))))],
-    ['in a picture that is drawn larger, nothing is lost', picture(flush('margin-left:0.160684px', 'width:20.8462px;padding:0 0.0154241px;border:2.18328px solid', 1.90581, 703.608))],
-    ['drawn larger, nothing is lost', flush('margin-left:0.160684px;transform:scale(3.59562);transform-origin:0 0', 'width:72.8462px;padding:0 0.0154241px;border:2.18328px solid', 1.90581, 703.608)],
-    ['zoomed, nothing is lost', flush('margin-left:5.51736px;zoom:5.95302', 'width:103.537px;border:1.35349px solid', 24.5288, 1353.97)],
-    ['zoomed, and it scrolls past the end it tells', rounded('zoom:1.58', 'width:54.03px', 698.5, 20, 0.61)],
-    ['zoomed and drawn larger, and it scrolls past the end it tells', rounded('margin-left:6.30305px;transform:scale(3.5795);zoom:1.37534', 'width:107.406px;padding-left:8.46945px;border:2.58219px solid', 4041.91, 45.9763, 0.472527)],
-  ])('is not judged in a region that is not drawn at its own size: %s', async (_, body) => {
-    const c = await at(body);
-    expect([c.cut, c.whole.length]).toEqual([[], 1]);
+    ['turned', box('transform:rotate(3deg);margin:50px 0', inner), 'end'],
+    ['slanted', box('transform:skewX(20deg);transform-origin:0 0', inner), 'end'],
+    ['drawn twice as wide', box('scale:2 1;transform-origin:0 0', inner), 'end'],
+    ['drawn twice as high', box('scale:1 2;transform-origin:0 0', inner), 'end'],
+    ['drawn twice as large', box('transform:scale(2);transform-origin:0 0', inner), 'end'],
+    ['drawn twice as large by `scale`', box('scale:2;transform-origin:0 0', inner), 'end'],
+    ['in a box that is zoomed', box('zoom:2', inner), 'end'],
+    ['zoomed itself', box(`${REGION}zoom:2`, box(LAYOUT, button(300))), 'end'],
+    ['nearer to the eye', box('perspective:300px;perspective-origin:0 0', box('translate:0 0 100px;transform-origin:0 0', inner)), 'end'],
+    ['nearer to the eye by a transform', box('perspective:300px;perspective-origin:0 0', box('transform:translateZ(100px);transform-origin:0 0', inner)), 'end'],
+    ['in a picture that is drawn larger', picture(box('overflow-x:auto;width:20px', box(LAYOUT, button(30)))), 'end'],
+    ['in a picture that is drawn larger, nothing is lost', picture(flush('margin-left:0.160684px', 'width:20.8462px;padding:0 0.0154241px;border:2.18328px solid', 1.90581, 703.608)), 'whole'],
+    ['drawn larger, nothing is lost', flush('margin-left:0.160684px;transform:scale(3.59562);transform-origin:0 0', 'width:72.8462px;padding:0 0.0154241px;border:2.18328px solid', 1.90581, 703.608), 'whole'],
+    ['zoomed, nothing is lost', flush('margin-left:5.51736px;zoom:5.95302', 'width:103.537px;border:1.35349px solid', 24.5288, 1353.97), 'whole'],
+    ['zoomed, and it scrolls past the end it tells', rounded('zoom:1.58', 'width:54.03px', 698.5, 20, 0.61), 'end'],
+    ['zoomed and drawn larger, and it scrolls past the end it tells', rounded('margin-left:6.30305px;transform:scale(3.5795);zoom:1.37534', 'width:107.406px;padding-left:8.46945px;border:2.58219px solid', 4041.91, 45.9763, 0.472527), 'end'],
+  ])('is not judged in a region that is not drawn at its own size: %s', async (_, body, is) => {
+    expect((await said(body)).toString().replace(', scrolls', '')).toBe(is);
+  });
+
+  it('is not judged there only where it runs out of its box towards the end, and nothing else cuts it', async () => {
+    const zoomed = (held: string, css = '') => said(box('zoom:.5', box(`${REGION}${css}`, held)));
+    const right = box(`${LAYOUT}width:100px;margin-left:50px`, button(150));
+    const left = box(`${LAYOUT}width:100px;margin-left:50px`, button(100, 'margin-left:-9px'));
+    expect([await zoomed(right), await zoomed(left), await zoomed(box(`${LAYOUT}width:100px`, button(100.5)))]).toEqual(['end', 'whole', 'whole']);
+    // the end is at the left in a region that runs the other way
+    expect([await zoomed(right.replace('left:50px', 'right:50px'), 'direction:rtl'), await zoomed(box(`${LAYOUT}width:100px;margin-right:50px`, button(100, 'margin-right:-9px')), 'direction:rtl')]).toEqual(['end', 'whole']);
+    expect(await zoomed(box(`${LAYOUT}width:100px`, box('width:60px;overflow:hidden', button(150))))).toBe(45);
   });
 
   it('is not judged where the box scrolls nothing or does not say what it scrolls', async () => {
     const cell = `<td style="${LAYOUT}width:100px;max-width:100px;padding:0">${button(200)}</td>`;
-    expect(await said(`<table><tr style="overflow-x:auto">${cell}</tr></table>`)).toBe('whole');
-    for (const group of ['tbody', 'thead', 'tfoot']) expect([group, await said(`<table><${group} style="overflow-x:auto"><tr>${cell}</tr></${group}></table>`)]).toEqual([group, 'whole']);
-    expect(await said(`<ruby style="overflow-x:auto">${box(`${LAYOUT}display:inline-block;width:100px`, button(200))}</ruby>`)).toBe('whole');
+    expect(await said(`<table><tr style="overflow-x:auto">${cell}</tr></table>`)).toBe('end');
+    for (const group of ['tbody', 'thead', 'tfoot']) expect([group, await said(`<table><${group} style="overflow-x:auto"><tr>${cell}</tr></${group}></table>`)]).toEqual([group, 'end']);
+    expect(await said(`<ruby style="overflow-x:auto">${box(`${LAYOUT}display:inline-block;width:100px`, button(200))}</ruby>`)).toBe('end');
   });
 });
 
@@ -187,8 +198,8 @@ describe.concurrent('what the end of a region that scrolls is not known well eno
   it.each([
     ['its zoom, which is read past the field', 'currentCSSZoom', 300, 100],
     ['its zoom, and nothing is lost', 'currentCSSZoom', 100, 'whole'],
-    ['how wide it is: nothing is said', 'clientWidth', 300, 'whole'],
-    ['how far it scrolls: nothing is said', 'scrollWidth', 300, 'whole'],
+    ['how wide it is: nothing is said', 'clientWidth', 300, 'end'],
+    ['how far it scrolls: nothing is said', 'scrollWidth', 300, 'end'],
     ['how far it scrolls, and nothing is lost', 'scrollWidth', 100, 'whole'],
   ])('a form with a field named as %s', async (_, field, width, is) => {
     expect(await said(form(field, width))).toBe(is);
@@ -201,14 +212,14 @@ describe.concurrent('what the end of a region that scrolls is not known well eno
   // The browser gives the nearest box of another zoom as the offsetParent, though it isn't what the absolute box is placed in
   const zoomed = (inner: string, css = '') => box(`${LAYOUT}position:absolute;left:0;top:0;width:25px;zoom:2;${css}`, inner);
   it.each([
-    ['one that does not hold it', box('position:relative', box('overflow:auto;width:100px;height:40px', zoomed(button(80)))), 'whole'],
-    ['one that does not hold it, around a box that does not either', box('position:relative', box('overflow:auto;width:100px;height:40px', box('', zoomed(button(80))))), 'whole'],
+    ['one that does not hold it', box('position:relative', box('overflow:auto;width:100px;height:40px', zoomed(button(80)))), 'end'],
+    ['one that does not hold it, around a box that does not either', box('position:relative', box('overflow:auto;width:100px;height:40px', box('', zoomed(button(80))))), 'end'],
     ['one that holds it', box('position:relative;overflow:auto;width:100px;height:40px', zoomed(button(80))), 60],
     ['one that holds it, around a box that does', box('overflow:auto;width:100px;height:40px', box('position:relative', zoomed(button(80)))), 60],
     ['one that holds it in the flow', box(REGION, box('', box(`${LAYOUT}zoom:2;width:25px`, button(120)))), 40],
     ['a cell in it, of the same zoom, which the browser names too', box('position:relative;overflow:auto;width:100px;height:40px', `<table style="border-spacing:0"><td style="padding:0">${box(`${LAYOUT}position:absolute;left:0;top:0;width:50px`, button(160))}</td></table>`), 60],
-    ['one that is past the page itself, in a contained box', box(LAYOUT, box('overflow:auto;width:400px;height:40px', zoomed(button(80)))), 'whole'],
-    ['one that is past the page itself, in a contained page', `<style>html{${LAYOUT}}</style>${box('overflow:auto;width:400px;height:40px', zoomed(button(80)))}`, 'whole'],
+    ['one that is past the page itself, in a contained box', box(LAYOUT, box('overflow:auto;width:400px;height:40px', zoomed(button(80)))), 'end'],
+    ['one that is past the page itself, in a contained page', `<style>html{${LAYOUT}}</style>${box('overflow:auto;width:400px;height:40px', zoomed(button(80)))}`, 'end'],
   ])('for an absolute box of another zoom, a region: %s', async (_, body, is) => {
     expect(await said(body)).toBe(is);
   });
@@ -219,13 +230,13 @@ describe.concurrent('what the end of a region that scrolls is not known well eno
   const nested = (width: number) => box('overflow:auto;width:300px', box(`overflow:auto;width:100px;margin-left:${width - 250}px`, box(`${LAYOUT}width:250px`, button(300))));
   const scrolled = '<script>document.querySelector("div").scrollLeft = 1e9</script>';
   it.each([
-    ['a region that scrolls far', (px: number) => long('', px, 9), 9, 'whole'],
-    ['right to left', (px: number) => long('direction:rtl', px + 100, 9), 9, 'whole'], // it starts at the region's right side
-    ['a region that a script has scrolled to its end', (px: number) => long('', px, 9) + scrolled, 9, 'whole'],
-    ['right to left, and a script has scrolled it to its end', (px: number) => long('direction:rtl', px + 100, 9) + scrolled.replace('1e9', '-1e9'), 9, 'whole'],
-    ['a region that lies far out in another', nested, 50, 'whole'],
-    ['the page', (px: number) => box(`${LAYOUT}width:${px}px`, button(8, 'margin-inline:auto -9px')), '9, scrolls', 'whole, scrolls'],
-    ['the page, which a script has scrolled to its end', (px: number) => `${box(`${LAYOUT}width:${px}px`, button(8, 'margin-inline:auto -9px'))}<script>scrollTo(1e9, 0)</script>`, '9, scrolls', 'whole, scrolls'],
+    ['a region that scrolls far', (px: number) => long('', px, 9), 9, 'end'],
+    ['right to left', (px: number) => long('direction:rtl', px + 100, 9), 9, 'end'], // it starts at the region's right side
+    ['a region that a script has scrolled to its end', (px: number) => long('', px, 9) + scrolled, 9, 'end'],
+    ['right to left, and a script has scrolled it to its end', (px: number) => long('direction:rtl', px + 100, 9) + scrolled.replace('1e9', '-1e9'), 9, 'end'],
+    ['a region that lies far out in another', nested, 50, 'end'],
+    ['the page', (px: number) => box(`${LAYOUT}width:${px}px`, button(8, 'margin-inline:auto -9px')), '9, scrolls', 'end, scrolls'],
+    ['the page, which a script has scrolled to its end', (px: number) => `${box(`${LAYOUT}width:${px}px`, button(8, 'margin-inline:auto -9px'))}<script>scrollTo(1e9, 0)</script>`, '9, scrolls', 'end, scrolls'],
   ])('one that lies far out: %s', async (_, page, is, farther) => {
     expect([await said(page(1_000_000)), await said(page(1_000_001))]).toEqual([is, farther]);
   });
@@ -249,9 +260,46 @@ describe.concurrent('what the end of a region that scrolls is not known well eno
         const measure = async (first: boolean) => readPageContent(await page.evaluate(contentAt, { known, first }), 'text spacing');
         const before = await measure(true);
         await page.evaluate(addTextSpacing, TEXT_SPACING);
-        expect([part, before.whole.length, textSpacingFaults(before, await measure(false))]).toEqual([part, 2, []]);
+        expect([part, before.whole.length + before.unsure.length, textSpacingFaults(before, await measure(false))]).toEqual([part, 2, []]);
       });
     }
+  });
+
+  // The first are the pages of review 2 and those like them: the spacing makes the line higher, so what is given in lines moves the
+  // region's end over the limit, or changes how it is drawn. The button is as much past the end before as after
+  const two = '24px - 1lh'; // 8px without the spacing, none with it
+  const region = (css: string) => box(`width:100px;overflow:auto;${css}`, box(LAYOUT, button(150)));
+  it.each([
+    ['the limit, from past it', box('width:300px;overflow:auto', region('margin-left:calc(1000360px - 20lh)')), 'end', 50],
+    ['the limit, from before it', box('width:300px;overflow:auto', region('margin-left:calc(999500px + 20lh)')), 50, 'end'],
+    ['the limit, of the page', box(`${LAYOUT}width:100px;margin-left:calc(1000360px - 20lh)`, button(150)), 'end', 50],
+    ['its size', box(`transform-origin:0 0;scale:calc(1 + sign(${two}))`, region('')), 'end', 50],
+    ['its zoom', box(`zoom:calc(1 + sign(${two}))`, region('')), 'end', 50],
+    ['the zoom of an absolute box', box('position:relative;overflow:auto;width:100px;height:40px', `<table style="border-spacing:0"><td style="padding:0">${box(`${LAYOUT}position:absolute;left:0;top:0;width:50px;zoom:calc(1 + sign(${two}))`, button(160))}</td></table>`), 'end', 60],
+  ])('one that is known with the text spacing alone, or without it alone, fails nothing: %s', async (_, body, without, spaced) => {
+    await on(body, async (page) => {
+      const known = await page.evaluateHandle(() => new Map() as Known);
+      const measure = async (first: boolean) => readPageContent(await page.evaluate(contentAt, { known, first }), 'text spacing');
+      const is = (c: PageContent) => [...c.cut.map((i) => i.by), ...c.unsure.map((i) => i.why), ...c.whole.map(() => 'whole')];
+      const before = await measure(true);
+      await page.evaluate(addTextSpacing, TEXT_SPACING);
+      const after = await measure(false);
+      expect([is(before), is(after), textSpacingFaults(before, after)]).toEqual([[without], [spaced], []]);
+    });
+  });
+
+  // the page scrolls to another box, farther than its end is known
+  const farther = box('width:1000001px;height:9px', '');
+  it.each([
+    ['what its box holds', box(`${LAYOUT}width:200px`, button(200)), 'whole, scrolls'],
+    ['what runs out of its box', box(`${LAYOUT}width:200px`, button(210)), 'end, scrolls'],
+    ['what runs out of its box at the start', box(`${LAYOUT}width:200px;margin-left:50px`, button(200, 'margin-left:-9px')), 'whole, scrolls'],
+    ['what a region holds that is in such a box itself', box(LAYOUT, box(REGION, box(`${LAYOUT}width:100px`, button(150)) + box('width:300px;height:9px', ''))), 'whole, scrolls'],
+    ['a page that hides what it does not show', `<style>html{overflow-x:hidden}</style>${box(`${LAYOUT}width:200px`, button(210))}`, 'whole'],
+    ['a contained page that holds it', `<style>html{${LAYOUT}width:1000001px}</style>${button(210)}`, 'whole, scrolls'],
+    ['a contained page that it runs out of', `<style>html{${LAYOUT}width:1000001px}</style>${button(210, 'margin-left:1000000px')}`, 'end, scrolls'],
+  ])('the page: %s', async (_, body, is) => {
+    expect(await said(body + farther)).toBe(is);
   });
 
   it('the blank after the last letter, where it may lie at either side', async () => {
@@ -274,6 +322,13 @@ describe.concurrent('what the end of a region that scrolls is not known well eno
     ['it scrolls far', 'width:100.359375px', '900000px', 0, true],
   ])('whether a button at its end is in view: %s', async (_, region, width, inside, gone, margin?: number) => {
     expect((await parked(region, width, inside, margin)).cut).toEqual([expect.objectContaining({ gone })]);
+  });
+
+  it('but where the scrolling starts, nothing is taken as parked: a narrow button that another box cuts is in view', async () => {
+    for (const direction of ['ltr', 'rtl']) {
+      const { cut } = await at(box(`${REGION}direction:${direction}`, box(LAYOUT, box('height:10px;overflow-y:clip', button(2, 'height:20px')))));
+      expect([direction, cut]).toEqual([direction, [expect.objectContaining({ by: 10, gone: false })]]);
+    }
   });
 
   it.each([
