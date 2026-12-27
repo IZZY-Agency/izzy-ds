@@ -2184,8 +2184,9 @@ async function segmentIds(root: string, p: string): Promise<Map<string, SegmentI
 // and never through a symlink. Below a folder that was a link when the apply began it looks in the recorded place (issue
 // #232), which holds no link, wherever the link leads now (#224): the names and the identities say there what is the
 // apply's. writeFileSafe's temps under `.izzy-ds` (the journal's, the manifest's, the staging copies') are sweepState's, in
-// izzy-ds's own folder. Returns the plan's folders it removed itself, by their spelled paths.
-async function removeDebris(root: string, record: PendingRecord, folders: boolean): Promise<string[]> {
+// izzy-ds's own folder. `beforeFolders` runs right before the first of those folders goes (issue #256). Returns the plan's
+// folders it removed itself, by their spelled paths.
+async function removeDebris(root: string, record: PendingRecord, folders: boolean, beforeFolders: () => Promise<void> = async () => {}): Promise<string[]> {
   const removed: string[] = [];
   const realRoot = await resolveInside(root, '.');
   const places = folderPlaces(record);
@@ -2202,6 +2203,7 @@ async function removeDebris(root: string, record: PendingRecord, folders: boolea
     // rmdir removes only an empty folder (the WRITE_ALLOWLIST waiver), never one reached through a symlink
     if ((await lstat(temp).catch(() => null))?.isDirectory()) await rmdir(temp).catch(() => undefined);
   }
+  await beforeFolders();
   for (const rel of folders ? (record.folders ?? []) : []) {
     const dir = placeFor(rel);
     if (!(await realFolder(realRoot, dir))) continue;
@@ -2221,6 +2223,36 @@ async function removeDebris(root: string, record: PendingRecord, folders: boolea
     );
   }
   return removed;
+}
+// Issue #256: saves, before removeDebris removes the folders the apply made below a link, that they are not placed. A rollback
+// killed after its first rmdir would otherwise leave them recorded as placed, and the next one would take a folder this one
+// removed for gone with a file (absentBelow). Killed after this save, a gone folder says nothing, and one still there is
+// proven by its birth time, taken here as it is now (samePlaced lets it move back), and removed. Returns whether it saved any.
+// Only folders that are about to go: empty, or holding others of them alone. With no birth time one that holds the team's file
+// would read as never placed; so would one that can't be read, which is marked only where its birth time tells it apart.
+// A file that went with a folder somebody moved keeps its line though the folder above is marked: its own is still recorded as
+// placed (absentBelow). So the folder that one of `unsettled` is in, the paths this rollback kept or couldn't put back, isn't marked.
+async function markGoing(root: string, record: PendingRecord, env: NodeJS.ProcessEnv, unsettled: readonly string[]): Promise<boolean> {
+  const places = folderPlaces(record);
+  const realRoot = await resolveInside(root, '.');
+  const holding = new Set(unsettled.map((p) => parentOf(linkedPlace(record, p) ?? p)));
+  const going = new Set<string>(); // by place: the deepest come first, so what a folder holds was looked at before it
+  const marks: Record<string, SegmentId> = {};
+  for (const rel of (record.folders ?? []).filter((r) => places.has(r))) {
+    const dir = places.get(rel)!;
+    if (holding.has(dir)) continue;
+    const abs = path.join(realRoot, ...dir.split('/'));
+    const now = await lstat(abs, { bigint: true }).then(idOf, () => null);
+    const match = now === null ? null : recordedMatch(record, rel, now);
+    if (now === null || !(match === 'same' || match === 'proven' || match === 'unproven')) continue;
+    const entries = await readdir(abs).catch(() => null);
+    if (entries === null ? !known(now.birth) : entries.length !== [...going].filter((d) => parentOf(d) === dir).length) continue;
+    going.add(dir);
+    if (match === 'same') marks[rel] = { ...now, placed: false };
+  }
+  if (Object.keys(marks).length === 0) return false;
+  await recordFolders(root, record, env, marks);
+  return true;
 }
 const parentOf = (rel: string): string => (rel.includes('/') ? rel.slice(0, rel.lastIndexOf('/')) : '.');
 const within = (dir: string, name: string): string => (dir === '.' ? name : `${dir}/${name}`);
@@ -2356,22 +2388,27 @@ const placeFirst = async (root: string, record: PendingRecord, p: string): Promi
 
 // Issue #246: what a file says that isn't there, below a link that is where it was, in a folder that wasn't there when the apply
 // began. The apply writes a file only once every folder it made for it is marked placed, so all the levels it made are asked:
-// - one is recorded and not marked placed: the apply never reached the write, and nothing is said (null). One with no record was
-//   never made, and says the same, unless a rollback was under way before this run: that one may have removed it and forgotten
-//   it (forgetFolders), so it says nothing here;
-// - else one is gone, or is another folder: the file may have gone with it, so the path is kept, with that reason;
+// - one is recorded and not marked placed, with none below it that is: the apply never reached the write, and nothing is said
+//   (null). One above a placed one was marked by a rollback about to remove it (markGoing), and says nothing of the file: only
+//   the placed ones are asked. One with no record was never made, and says the same as the first, unless a rollback was under way
+//   before this run: that one may have removed it and forgotten it (forgetFolders), so it says nothing here;
+// - else one placed is gone, or is another folder: the file may have gone with it, so the path is kept, with that reason;
 // - else the file is simply absent, as it was before the apply ('as it was').
 async function absentBelow(root: string, record: PendingRecord, p: string, at: string, resumed: boolean): Promise<{ why: string } | null | 'as it was'> {
   const realRoot = await resolveInside(root, '.');
   const levels = p.split('/').slice(0, -1);
   const placed: { rel: string; place: string }[] = [];
+  let reached = true;
   for (let i = 1; i <= levels.length; i++) {
     const rel = levels.slice(0, i).join('/');
     if (!madeByPlan(record, rel)) continue;
     const was = recordOfFolder(record, rel);
-    if (was === undefined ? !resumed : was.placed === false) return null;
-    if (was !== undefined) placed.push({ rel, place: levelIn(parentOf(at), levels.length - i) });
+    if (was === undefined && !resumed) return null;
+    if (was === undefined) continue;
+    reached = was.placed !== false;
+    if (reached) placed.push({ rel, place: levelIn(parentOf(at), levels.length - i) });
   }
+  if (!reached) return null;
   for (const { rel, place } of placed) {
     const now = await lstat(path.join(realRoot, ...place.split('/')), { bigint: true }).then(idOf, () => null);
     if (now === null) return { why: `its folder ${place} is gone` };
@@ -2557,6 +2594,18 @@ async function restore(root: string, record: PendingRecord, copies: ReadonlyMap<
       else left.push(`${p}: ${why}`);
       return false;
     };
+    // review 2 of #282: nothing was there to delete, and its folder is where it was: the file can have come back with it
+    // meanwhile. One look, and no second delete: a file that is there now is listed
+    const stillMissing = async (): Promise<void> => {
+      const why = await lstat(path.join(realRoot, ...at.split('/'))).then(
+        () => 'it was missing when izzy-ds came to delete it, and is there now',
+        (e: unknown) => (isMissing(e) ? null : `it was missing when izzy-ds came to delete it, and izzy-ds can't look there now (${codeOf(e) || messageOf(e)})`),
+      );
+      if (why === null) return;
+      const was = linkedPlace(record, p);
+      if (afterStop) kept.push({ path: p, why, copy: null, ...(was === undefined ? {} : { at: was }) });
+      else left.push(`${p}: ${why}`);
+    };
     const first = await placeFirst(root, record, p);
     if (first && !(await inPlace())) return;
     if ('missing' in c) return unputtable(p, at, c.missing, before);
@@ -2568,7 +2617,11 @@ async function restore(root: string, record: PendingRecord, copies: ReadonlyMap<
         (b) => ({ bytes: b }),
         () => null,
       );
-      if (early !== null && decide(p, data, early.bytes) === 'done') return;
+      if (early !== null && decide(p, data, early.bytes) === 'done') {
+        // review of #282: the folder may have gone with the file since it was looked at, so an absent one asks for it again
+        if (first && data === null && early.bytes === null && (await inPlace())) await stillMissing();
+        return;
+      }
       if (!first && !(await inPlace())) return;
       // the path itself (round 10, row 1): a folder or a link the team put there gets nothing written or removed through it
       const leaf = await lstat(path.join(realRoot, ...at.split('/'))).catch(() => null);
@@ -2578,8 +2631,15 @@ async function restore(root: string, record: PendingRecord, copies: ReadonlyMap<
       if (early === null && decide(p, data, current) === 'done') return;
       // issue #223: the manifest is asked once more, inside the write or the delete, right before it is replaced or removed
       const still = p === MANIFEST_PATH ? manifestStill(root, digestOf(current), MANIFEST_MOVED) : undefined;
-      if (data === null) await removeFileSafe(root, at, still === undefined ? {} : { beforeUnlink: still });
-      else {
+      if (data === null) {
+        let missing = false as boolean;
+        await removeFileSafe(root, at, { missing: () => void (missing = true), ...(still === undefined ? {} : { beforeUnlink: still }) });
+        if (missing) {
+          // it went meanwhile, and its folder may have gone with it: then it is listed
+          if (!first || (await inPlace())) await stillMissing();
+          return;
+        }
+      } else {
         // round 15, row 5: with its mode when the apply began, whatever the umask (a file the apply deleted is made again)
         const bits = process.platform === 'win32' || record.modes === undefined || !Object.hasOwn(record.modes, p) ? undefined : record.modes[p];
         await writeFileSafe(root, at, data, { temp: tempNameFor(record.id, 'file', p), ...(bits === undefined ? {} : { mode: bits }), ...(still === undefined ? {} : { beforeRename: still }) });
@@ -2639,7 +2699,13 @@ async function rollBack(root: string, record: PendingRecord, was: JournalOnDisk,
   // issue #234: a changed journal says a checkout or a merge happened, and it can have brought any other file too. From then on
   // that this process wrote a path says nothing of what it holds now: only its bytes do, as after a stop
   const outcome = await restore(root, record, copies, manifest, afterStop, edit.changed ? new Set() : wrote, await evidenceOf(root, record, journal, env), edit.changed ? REPLACED_SINCE : NEVER_WROTE, resumed);
-  const swept = await removeDebris(root, record, true);
+  // issue #256: best effort, as forgetFolders below: not saved, a run killed in the sweep lists a file it deleted itself.
+  // `record` stays as it was: what the sweep then can't remove is still the apply's own, and is named for it
+  const unsettled = Object.keys(record.backups).filter((p) => outcome.kept.some((k) => k.path === p) || outcome.left.some((l) => l.startsWith(`${p}: `)));
+  let going = false;
+  const swept = await removeDebris(root, record, true, async () => {
+    going = await markGoing(root, record, env, unsettled).catch(() => false);
+  });
   for (const { path: rel, why, at } of await foldersLeft(root, record, outcome.kept)) {
     if (afterStop) outcome.kept.push({ path: rel, why, copy: null, ...(at === undefined ? {} : { at }) });
     else outcome.left.push(`${rel}: ${why}; izzy-ds left it as it is`);
@@ -2648,8 +2714,9 @@ async function rollBack(root: string, record: PendingRecord, was: JournalOnDisk,
   if (edit.changed && afterStop) outcome.kept = withJournal(outcome.kept, journalKept(record.id, edit)); // issue #234
   if (outcome.left.length > 0) {
     // issue #246: the folders this rollback removed leave the record, so the --rollback that finishes it doesn't take them, and
-    // the files it deleted in them, for gone with something else. Stopped before this, or not saved, that one lists the files
-    if (swept.length > 0) await forgetFolders(root, record, env, swept).catch(() => undefined);
+    // the files it deleted in them, for gone with something else; those marked as going (markGoing) and still there are
+    // placed again. Not saved, that one says of such a folder that the apply was putting it there when it stopped
+    if (swept.length > 0 || going) await forgetFolders(root, record, env, swept).catch(() => undefined);
     if (edit.changed) outcome.left.push(`${JOURNAL_PATH}: it changed while izzy-ds was applying the plan, ${SOMETHING_ELSE}; izzy-ds left it as it is`);
     return outcome;
   }

@@ -465,6 +465,9 @@ export async function writeUserStateFile(
 
 // How long a rename Windows refuses for a moment is retried.
 const RENAME_RETRY_MS = 10_000;
+// How often, and after what pause, a lock whose release failed is released again.
+const RELEASE_RETRIES = 3;
+const RELEASE_PAUSE_MS = 50;
 // How long one run goes on taking over dead holders' locks at one name (Codex review A1-12): past renameRetrying's own.
 const TAKEOVER_MS = 30_000;
 
@@ -937,12 +940,28 @@ const ownerlessError = (lock: string, what: string) =>
 // Releases a lock this run holds (round 3): renamed away to `<lock>.tmp-<pid>-<hex>-released` first, owner record
 // inside, so the lock's name never holds a folder without one; only then are the record and the folder deleted. The
 // released name is random and checked with lstat first, so nothing planted is ever renamed onto (round 3, row 8).
+// A rename that fails is tried again (review of #282): what the lock guarded is saved by then, and a lock this live run left
+// behind would hold up its own next save until that one gives up. Only while the folder at the name is still the one released;
+// one that can't be looked at isn't known to be gone, so the release fails with the rename's error. The last try is looked at too.
 async function releaseLock(lock: string, shared = false): Promise<void> {
-  if (!(await lstat(lock).catch(() => null))?.isDirectory()) return; // not there any more
-  let away = releasedName(lock);
-  while ((await lstat(away).catch(() => null)) !== null) away = releasedName(lock); // never onto an entry that exists
-  await renameRetrying(lock, away);
-  await removeLockFolder(away, shared).catch(() => undefined); // a leftover is swept once this pid is gone
+  const held = await lstat(lock, { bigint: true }).catch(() => null);
+  if (!held?.isDirectory()) return; // not there any more
+  for (let left = RELEASE_RETRIES; ; left--) {
+    let away = releasedName(lock);
+    while ((await lstat(away).catch(() => null)) !== null) away = releasedName(lock); // never onto an entry that exists
+    try {
+      await renameRetrying(lock, away);
+      return await removeLockFolder(away, shared).catch(() => undefined); // a leftover is swept once this pid is gone
+    } catch (e) {
+      if (left > 0) await sleep(RELEASE_PAUSE_MS);
+      const now = await lstat(lock, { bigint: true }).catch((x: unknown) => {
+        if (codeOf(x) === 'ENOENT') return null;
+        throw e;
+      });
+      if (now === null || now.dev !== held.dev || now.ino !== held.ino) return; // it went after all
+      if (left === 0) throw e;
+    }
+  }
 }
 
 // Moves a dead holder's lock away (one rename, so no run ever sees it half removed), then removes it. Called only under
