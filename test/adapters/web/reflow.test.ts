@@ -25,7 +25,7 @@ describe('defaultLooks', () => {
   });
 });
 
-const NONE = { shadow: 0, shape: 0, frame: 0, blank: 0, bound: 0, margin: 0, spacing: 0 };
+const NONE = { shadow: 0, shape: 0, frame: 0, blank: 0, bound: 0, margin: 0, spacing: 0, end: 0 };
 const content = (c: Partial<PageContent>): PageContent => ({ scrolls: [], cut: [], whole: [], unsure: [], missing: [], unjudged: NONE, rtl: false, incomplete: null, ...c });
 const item = (name: string, more: Partial<ContentItem> = {}): ContentItem => ({ id: '', kind: 'a', name, place: name, key: '0', ...more });
 const cut = (name: string, element: string, by: number, more: Partial<ContentItem> = {}) => ({ ...item(name, more), element, by, gone: false });
@@ -64,6 +64,7 @@ describe('readPageContent', () => {
     ['one item there and missing', { whole: [nth(1)], missing: [{ key: '1', element: 'x', how: 'lost' }] }, 'missing.0.key'],
     ['one element past the edge twice', { scrolls: [{ element: 'x', by: 1 }, { element: 'x', by: 2 }] }, 'scrolls.1.element'],
     ['a text not judged that no count tells', { unsure: [unsure(1, 'margin')] }, 'unjudged.margin'], ['a count that no text has', { unjudged: { ...NONE, blank: 1 } }, 'unjudged.blank'],
+    ['a text past an end that is not known, that no count tells', { unsure: [unsure(1, 'end')] }, 'unjudged.end'], ['a count of such ends that no text has', { unjudged: { ...NONE, end: 1 } }, 'unjudged.end'],
     ['a count of another reason', { unsure: [unsure(1, 'spacing')], unjudged: { ...NONE, bound: 1 } }, 'unjudged.bound'],
     ['a text under a shape that no count tells', { unsure: [unsure(1, 'shape')] }, 'unjudged.shape'], ['more shapes than texts under them', { unsure: [unsure(1, 'shape')], unjudged: { ...NONE, shape: 2 } }, 'unjudged.shape'],
     ['a text not judged for a frame', { unsure: [{ ...nth(1), why: 'frame' as 'shape' }], unjudged: { ...NONE, frame: 1 } }, 'unsure.0.why'],
@@ -185,7 +186,7 @@ describe('reflowFaults', () => {
   it('fails nothing by a wide page that has the item and cannot judge it, whatever the reason, and counts it', () => {
     const narrow = content({ cut: [cut('k', 'x', 9), cut('l', 'x', 9, { place: 'l#0' }), cut('m', 'x', 9, { place: 'l#2' })] });
     const wide = (why: UnsureItem['why']) => content({ unsure: ['k', 'l', 'm'].map((name) => ({ ...item(name), why })) });
-    for (const why of ['shape', 'blank', 'margin', 'spacing'] as const) expect([why, reflowFaults(narrow, wide(why)), doubtfulCount(narrow, wide(why)), parkedCount(narrow, wide(why))]).toEqual([why, [], 2, 0]);
+    for (const why of ['shape', 'blank', 'margin', 'spacing', 'end'] as const) expect([why, reflowFaults(narrow, wide(why)), doubtfulCount(narrow, wide(why)), parkedCount(narrow, wide(why))]).toEqual([why, [], 2, 0]);
     // cut there too, or not judged there, alike in all but their place: neither makes it fail, and which it is can't be told
     const neither = content({ cut: [cut('k', 'x', 9, { place: 'p' })], unsure: [{ ...item('k', { place: 'q' }), why: 'shape' }] });
     expect([reflowFaults(content({ cut: [cut('k', 'x', 9)] }), neither), doubtfulCount(content({ cut: [cut('k', 'x', 9)] }), neither)]).toEqual([[], 1]);
@@ -240,6 +241,7 @@ describe('unjudgedNote', () => {
     expect(unjudgedNote({ ...NONE, shadow: 2, shape: 1, frame: 3 }, 0)).toBe('not judged for being cut off at 320 px: content in a shadow root (2 on this page), content under a clip-path or a mask (1 on this page), content in a frame (3 on this page)');
     expect(unjudgedNote({ ...NONE, frame: 1 }, 2)).toBe('not judged for being cut off at 320 px: content in a frame (1 on this page), 2 elements exist only at 320 px and lie wholly out of view');
     expect(unjudgedNote({ ...NONE, blank: 2 }, 0, 1)).toBe('not judged for being cut off at 320 px: text in a mirrored, turned or vertical box, cut off by no more than its letter spacing (2 on this page), 1 element is cut off there and can\'t be judged at 1280 px');
+    expect(unjudgedNote({ ...NONE, end: 2 }, 0)).toBe("not judged for being cut off at 320 px: content that runs out of a box with layout containment, where how far a region or the page scrolls to it can't be told (2 on this page)");
     expect(unjudgedNote(NONE, 0, 2)).toBe("not judged for being cut off at 320 px: 2 elements are cut off there and can't be judged at 1280 px");
   });
 });

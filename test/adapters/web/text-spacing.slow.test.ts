@@ -46,6 +46,11 @@ beforeAll(async () => {
   variant('default', 'one-line', '</body>', script(oneLine));
   variant('default', 'ellipsis', '</body>', script(`${oneLine} t.style.textOverflow = 'ellipsis';`));
   variant('default', 'full-card', '</body>', script("const c = $('.card'); c.style.overflow = 'hidden'; c.style.boxSizing = 'border-box'; c.style.paddingBlockEnd = '0'; c.style.blockSize = c.getBoundingClientRect().height + 'px';"));
+  // the title on one line that ends 1 px before the page's edge, past a card of a set width whose layout containment
+  // keeps it out of what the page scrolls; and in the same card without it, where the page scrolls to what the spacing adds
+  const toTheEdge = "const c = $('.card'); c.style.boxSizing = 'border-box'; c.style.inlineSize = c.getBoundingClientRect().width + 'px'; const t = $('.title'); Object.assign(t.style, { whiteSpace: 'nowrap', inlineSize: 'max-content' }); t.style.marginInlineStart = document.documentElement.clientWidth - 1 - t.getBoundingClientRect().right + 'px';";
+  variant('default', 'page-edge', '</body>', script(`$('.card').style.contain = 'layout'; ${toTheEdge}`));
+  variant('default', 'page-edge-scrolls', '</body>', script(toTheEdge));
   // the same card with an icon button at its end, and with a page in a frame
   variant('full-card', 'control', '</article>', '<button id="icon" aria-label="Test input" style="flex:none;box-sizing:border-box;inline-size:24px;block-size:24px"></button></article>');
   variant('default', 'framed', '</article>', '</article><iframe src="../default/" title="Test input"></iframe>');
@@ -153,7 +158,7 @@ async function spacingAt(component: string, state: string, more: Partial<RenderU
   return renderUnit(browser, unit, plan, { timeout: 0, snapshotPath: () => path.join(site, 'unused.png') }, false, Date.now());
 }
 /** What the added spacing cuts off, by a flat style sheet of the test's own. */
-async function cutBySpacing(state: string, what: string, side: Side, edge: string, text = true): Promise<unknown> {
+async function cutBySpacing(state: string, what: string, side: Side, edge: string | null, text = true): Promise<unknown> {
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, colorScheme: 'dark', reducedMotion: 'reduce' });
   try {
     await page.goto(urlOf('Card', state));
@@ -179,6 +184,12 @@ describe.concurrent('the text spacing check on the example', () => {
 
   it.each(['one-line', 'ellipsis'])('fails a text whose letters and words no longer fit a box of a set width: %s', async (state) => {
     expect((await spacingAt('Card', state)).textSpacing).toEqual([{ element: `${CARD} > h2:nth-of-type(1)`, by: await cutBySpacing(state, '.title', 'right', '.title'), text: 'Corporate AI Training' }]);
+  });
+
+  it("fails a text that the spacing puts past the page's edge where layout containment keeps the page from scrolling to it", async () => {
+    expect((await spacingAt('Card', 'page-edge')).textSpacing).toEqual([{ element: `${CARD} > h2:nth-of-type(1)`, by: await cutBySpacing('page-edge', '.title', 'right', null), text: 'Corporate AI Training' }]);
+    const scrolls = await spacingAt('Card', 'page-edge-scrolls');
+    expect([scrolls.error, scrolls.textSpacing, scrolls.textSpacingNotes]).toEqual([undefined, [], undefined]);
   });
 
   it('is not kept out by a layer of the page, whatever its name', async () => {
