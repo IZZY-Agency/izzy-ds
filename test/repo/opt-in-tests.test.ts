@@ -2,9 +2,10 @@
 // nobody sets it, so one that breaks stays broken unseen: test/lifecycle/pr29-install-rollback.slow.test.ts did. Every file
 // that asks for such a variable is run by a command of ci.yml or nightly.yml that sets it, or stands in NO_JOB with what it
 // needs. The Mac-only tests (IZZY_DS_IOS_E2E, and the one test of run-rendered.slow.test.ts that Linux skips) are held by mac-tests.test.ts.
-import { readdirSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { parse } from 'yaml';
 import { describe, expect, it } from 'vitest';
+import { filesOfRepo } from '../helpers/repo-files.js';
 
 const SLOW = 'IZZY_DS_SLOW_TESTS'; // asked for by a file's name (vitest.config.ts)
 
@@ -52,8 +53,8 @@ const COMPUTED: Record<string, string[]> = {
 };
 
 const SELF = 'test/repo/opt-in-tests.test.ts';
-const sources = new Map(readdirSync('test', { recursive: true, encoding: 'utf8' }).map((f) => `test/${f.replaceAll('\\', '/')}`)
-  .filter((f) => /\.(?:ts|mjs)$/.test(f) && !f.startsWith('test/fixtures/') && f !== SELF).sort().map((f) => [f, readFileSync(f, 'utf8')]));
+const sources = new Map(filesOfRepo('test')
+  .filter((f) => /\.(?:ts|mjs)$/.test(f) && !f.startsWith('test/fixtures/') && f !== SELF).map((f) => [f, readFileSync(f, 'utf8')]));
 
 /** The variables each file reads by name, from process.env or an env handed to it, and the slow tests by their names. */
 function asked(files: Map<string, string>): Map<string, string[]> {

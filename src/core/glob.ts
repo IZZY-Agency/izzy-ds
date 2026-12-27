@@ -109,7 +109,8 @@ async function closedAround(root: string, rel: string): Promise<string | null> {
   return code === 'EACCES' || code === 'EPERM' ? around : null;
 }
 
-const quoted = (p: string) => JSON.stringify(p).replaceAll('\u007f', '\\u007f');
+/** A path as a message quotes it: where it starts and ends is plain, and a control character in it is an escape. */
+export const quoted = (p: string) => JSON.stringify(p).replaceAll('\u007f', '\\u007f');
 
 /** What is wrong at a gap, without what follows from it or what to do: `src/a can't be listed (EACCES)`. */
 export function gapProblem(gap: RepoGap): string {
