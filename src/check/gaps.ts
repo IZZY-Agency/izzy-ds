@@ -8,7 +8,7 @@ import type { CheckUnitResult, Platform, Stage } from '../core/types.js';
 import { shellWord } from '../lifecycle/shell.js';
 import { withHint } from './hints.js';
 
-/** How many places one message names; the rest it counts (review 1 of #329, finding 8). */
+/** How many places one message, or the command in it, names; the rest it counts (review 1 of #329, finding 8). */
 const MAX_NAMED = 20;
 
 /**
@@ -26,17 +26,18 @@ export function alikeGaps<T>(items: readonly T[], gapOf: (item: T) => RepoGap, r
 }
 
 // `src/a can't be listed (EACCES)`; of several alike, `each of a, b and c can't be …`, or `each of a, …, t and 280 more can't be …`.
-function alikeProblem(gaps: readonly RepoGap[]): string {
+// `most`: how many are named.
+function alikeProblem(gaps: readonly RepoGap[], most = MAX_NAMED): string {
   if (gaps.length === 1) return gapProblem(gaps[0]!);
-  const named = gaps.slice(0, MAX_NAMED).map(gapName);
-  const last = gaps.length > MAX_NAMED ? `${gaps.length - MAX_NAMED} more` : named.pop()!;
+  const named = gaps.slice(0, most).map(gapName);
+  const last = gaps.length > most ? `${gaps.length - most} more` : named.pop()!;
   return `each of ${named.join(', ')} and ${last} ${gapFault(gaps[0]!)}`;
 }
 
 /**
  * What a person does about a gap, or about several alike (alikeGaps). The chmod command only where it helps: a mode is what
- * refused (EACCES, not on Windows; EPERM is the system's own refusal, which no mode lifts), this user owns the file or folder
- * and so can change it, and it is no link, whose mode says nothing of what it leads to.
+ * refused (EACCES, not on Windows; EPERM is the system's own refusal, which no mode lifts), a look at the file or
+ * folder showed that this user owns it and so can change it, and it is no link, whose mode says nothing of what it leads to.
  */
 export function gapRemedy(gap: RepoGap | readonly RepoGap[], platform: NodeJS.Platform = process.platform): string {
   const gaps = Array.isArray(gap) ? (gap as readonly RepoGap[]) : [gap as RepoGap];
@@ -45,6 +46,7 @@ export function gapRemedy(gap: RepoGap | readonly RepoGap[], platform: NodeJS.Pl
   if (why === 'name') return one ? 'rename it' : 'rename each';
   if (link) return `make what ${one ? 'it' : 'each'} leads to readable`;
   if (owner === 'other') return `ask ${one ? 'its' : 'their'} owner or an administrator for read access`;
+  if (owner === 'unknown') return `make ${one ? `the ${kind}` : 'each'} readable`;
   // `-private` alone would read as an option
   const operands = gaps.slice(0, MAX_NAMED).map((g) => shellWord(g.path.startsWith('-') ? `./${g.path}` : g.path)).join(' ');
   const others = gaps.length > MAX_NAMED ? `, and the same for the other ${gaps.length - MAX_NAMED}` : '';
@@ -52,8 +54,8 @@ export function gapRemedy(gap: RepoGap | readonly RepoGap[], platform: NodeJS.Pl
   return `make ${one ? `the ${kind}` : 'each'} readable${chmod}`;
 }
 
-/** Where a search could not look for a project, after "look for a web project": in a folder, or in a project file (issue #307). */
-export const gapPlace = (gap: RepoGap): string => (gap.kind === 'file' ? 'in it' : 'there');
+/** Where a search could not look for a project, after "look for a web project": in a folder, or in a project file (issue #307), or in `several` of them. */
+export const gapPlace = (gap: RepoGap, several = false): string => (gap.kind !== 'file' ? 'there' : several ? 'in them' : 'in it');
 
 /** What a refusal adds when a search found nothing, or too much, and could not look everywhere; '' without a gap. */
 export const lookedElsewhere = (gaps: readonly RepoGap[]): string =>
@@ -63,9 +65,9 @@ export const lookedElsewhere = (gaps: readonly RepoGap[]): string =>
  * One line for one place, whatever could not be looked for there: `other can't be listed (EACCES), so <so>, and <so>; make
  * the folder readable (…); if <there> is there, <then>; then plan again, and <tells>`: how to make it readable once, and each
  * other thing to do. `notes` are of the same gap, one or more; `gaps`, the gaps they are said of, where several are alike
- * and the notes hold for each (alikeGaps).
+ * and the notes hold for each (alikeGaps); `most`, how many of those are named: the rest are counted.
  */
-export function gapNote(notes: readonly InstallGap[], gaps: readonly RepoGap[] = [notes[0]!.gap]): string {
+export function gapNote(notes: readonly InstallGap[], gaps: readonly RepoGap[] = [notes[0]!.gap], most?: number): string {
   const remedy = gapRemedy(gaps);
   const only = notes.length === 1 ? notes[0]! : null;
   const ways = notes.flatMap((n) => (n.if === undefined ? [] : [n.if]));
@@ -76,7 +78,7 @@ export function gapNote(notes: readonly InstallGap[], gaps: readonly RepoGap[] =
     : only?.tells !== undefined ? `${remedy}${tells}`
     : ways.length > 0 ? [remedy, ...ways.map((w) => `if ${w.there} is there, ${w.then}`), again].join('; ')
     : `${remedy}, ${again}`;
-  return withHint(`${alikeProblem(gaps)}, so ${notes.map((n) => n.so).join(', and ')}`, hint);
+  return withHint(`${alikeProblem(gaps, most)}, so ${notes.map((n) => (gaps.length > 1 ? n.soOfSeveral ?? n.so : n.so)).join(', and ')}`, hint);
 }
 
 /** `src/a can't be listed (EACCES), so what it holds was not checked; make the folder readable (run … from the repository root) or narrow <globs>, then check again`. */

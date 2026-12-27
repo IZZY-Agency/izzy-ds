@@ -21,6 +21,7 @@ import { GitError } from '../../check/git.js';
 import type { runCheck } from '../../check/run.js';
 import type { Adapter } from '../../core/adapter.js';
 import { ConfigError, loadConfig } from '../../core/config.js';
+import type { RepoGap } from '../../core/glob.js';
 import { UnsafePathError, writeFileSafe } from '../../core/safe-fs.js';
 import type { Level, Platform, Scope } from '../../core/types.js';
 import { planAdoptBaseline } from '../../lifecycle/adopt/baseline.js';
@@ -105,7 +106,7 @@ class ScanNotBuilt extends Error {
 const naming = (adapters: readonly Adapter[]): Adapter[] =>
   adapters.map((a) => ({
     ...a,
-    scan: async (root: string, said?: readonly string[]) => {
+    scan: async (root: string, said?: readonly RepoGap[]) => {
       try {
         return await a.scan(root, said);
       } catch (e) {

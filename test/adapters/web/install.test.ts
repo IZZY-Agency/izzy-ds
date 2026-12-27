@@ -296,6 +296,15 @@ describe('webInstallSteps when the web app is not in packageDir', () => {
       ]);
     });
 
+    it('two of them are said in one line, in the plural', async () => {
+      const root = toolingRoot();
+      mkdirSync(path.join(root, 'other'), { recursive: true });
+      writeFileSync(path.join(root, 'other/package.json'), '{}');
+      expect(gapLines(await webInstallSteps(ctxOf(lock(lock(root, 'site/package.json'), 'other/package.json'), configFor('.'))))).toEqual([
+        expect.stringMatching(/^each of other\/package\.json and site\/package\.json can't be read \(EACCES\), so izzy-ds could not look for a web app in them and took packageDir/),
+      ]);
+    });
+
     it('the refusal that names the app it found names the folder too', async () => {
       const root = toolingRoot();
       cpSync(fixture('web-install-react'), path.join(root, 'admin'), { recursive: true });

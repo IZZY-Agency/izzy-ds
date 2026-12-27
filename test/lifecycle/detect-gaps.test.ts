@@ -7,13 +7,14 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { androidInstallSteps } from '../../src/adapters/android/install.js';
 import { adapters } from '../../src/adapters/index.js';
+import { webAdapter } from '../../src/adapters/web/index.js';
 import { adoptCommand } from '../../src/cli/commands/adopt.js';
 import { initCommand } from '../../src/cli/commands/init.js';
 import type { Adapter } from '../../src/core/adapter.js';
 import { CONFIG_PATH } from '../../src/core/config.js';
 import { PAGE_PATH, PROPOSAL_PATH } from '../../src/lifecycle/adopt/proposal.js';
 import type { InstallContext } from '../../src/core/seams.js';
-import { REPORT_PATH } from '../../src/lifecycle/adopt/scan.js';
+import { REPORT_PATH, runScan } from '../../src/lifecycle/adopt/scan.js';
 import { detectionLines } from '../../src/lifecycle/detect.js';
 import { PlanError } from '../../src/lifecycle/plan/types.js';
 import { planSetup, type SetupOptions } from '../../src/lifecycle/setup.js';
@@ -176,19 +177,34 @@ describe.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('a pro
     expect(fs.readFileSync(path.join(root, REPORT_PATH), 'utf8')).not.toContain('Not read:');
   });
 
+  // review 2 of #329, finding 3: another user of the file may change it between the two reads
+  it('a package.json that is not JSON once it can be read stays in the web section, beside what detection says of it', async () => {
+    const root = project({ 'package.json': ASTRO, 'site/package.json': '{' });
+    const restored: Adapter = { ...webAdapter, detect: async (r) => {
+      lock(root, 'site/package.json');
+      const answer = await webAdapter.detect(r);
+      fs.chmodSync(path.join(root, 'site/package.json'), 0o644);
+      return answer;
+    } };
+    const scan = await runScan(root, [restored]);
+    expect(scan.gaps.map((g) => g.path)).toEqual(['site/package.json']);
+    expect(scan.sections[0]!.markdown.replaceAll('\\', '')).toContain('Not read: site/package.json (not JSON).');
+  });
+
   // finding 8
-  it('300 files are one text: 20 names, the count of the rest and the remedy once, in the refusal, the report and the proposal', async () => {
+  it('300 files are one text with the remedy once: 20 names and the count of the rest in the refusal and the proposal, every name in the report', async () => {
     const names = Array.from({ length: 300 }, (_, i) => `packages/p${String(i).padStart(3, '0')}/package.json`);
     const root = project(Object.fromEntries(names.map((n) => [n, ASTRO])));
     for (const n of names) lock(root, n);
     const first = names.slice(0, 20);
-    const text = `each of ${first.join(', ')} and 280 more can't be read (EACCES), so izzy-ds could not look for a web project in it; make each readable (run chmod u+r ${first.join(' ')} from the repository root, and the same for the other 280), then run this again`;
+    const rest = `can't be read (EACCES), so izzy-ds could not look for a web project in them; make each readable (run chmod u+r ${first.join(' ')} from the repository root, and the same for the other 280), then run this again`;
+    const text = `each of ${first.join(', ')} and 280 more ${rest}`;
     const o = io(root);
     expect(await adoptCommand({}, o)).toBe(2);
     expect(o.stderr.join('')).toBe(`izzy-ds adopt: ${REFUSED}${text}\n`);
     write(root, ANDROID);
     expect(await adoptCommand({}, io(root))).toBe(0);
-    expect(platforms(root)).toBe(`- android\n\n${text}`);
+    expect(platforms(root)).toBe(`- android\n\neach of ${names.slice(0, -1).join(', ')} and ${names.at(-1)} ${rest}`);
     let p = io(root);
     for (const [name, run] of [['adopt', () => adoptCommand({ propose: true }, p)], ['init', () => initCommand({ page: true }, p)]] as const) {
       p = io(root);
@@ -263,7 +279,7 @@ describe.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('the s
     lock(root, 'b/package.json');
     const { notes } = await plan(root, opts());
     expect(notes.filter((n) => n.includes("can't be read"))).toEqual([
-      "each of a/package.json and b/package.json can't be read (EACCES), so izzy-ds could not look for a web project in it; make each readable (run chmod u+r a/package.json b/package.json from the repository root), then run this again",
+      "each of a/package.json and b/package.json can't be read (EACCES), so izzy-ds could not look for a web project in them; make each readable (run chmod u+r a/package.json b/package.json from the repository root), then run this again",
     ]);
   });
 

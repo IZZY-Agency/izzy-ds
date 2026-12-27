@@ -67,6 +67,8 @@ describe('gapMessage', () => {
     const ask = 'ask its owner or an administrator for read access';
     expect(gapRemedy({ ...folder('site/package.json'), kind: 'file', owner: 'other' }, 'linux')).toBe(ask);
     expect(gapRemedy({ ...folder('site'), owner: 'other' }, 'linux')).toBe(ask);
+    expect(gapRemedy({ ...folder('site/package.json'), kind: 'file', owner: 'unknown' }, 'linux')).toBe('make the file readable');
+    expect(gapRemedy([{ ...folder('a'), owner: 'unknown' }, { ...folder('b'), owner: 'unknown' }], 'linux')).toBe('make each readable');
     const link: RepoGap = { ...folder('site/package.json'), kind: 'file', link: true };
     expect(`${gapProblem(link)}: ${gapRemedy(link, 'linux')}`).toBe("site/package.json leads to a file that can't be read (EACCES): make what it leads to readable");
   });

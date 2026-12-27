@@ -8,6 +8,7 @@ import { detectAndroid } from '../../src/adapters/android/detect.js';
 import { detectIos } from '../../src/adapters/ios/detect.js';
 import { webAdapter } from '../../src/adapters/web/index.js';
 import type { Detection } from '../../src/core/adapter.js';
+import { gapRemedy } from '../../src/check/gaps.js';
 import { listingGap, readingGap, type RepoGap } from '../../src/core/glob.js';
 import { projectFileGap } from '../../src/adapters/project-files.js';
 import { tempDir } from '../helpers/temp.js';
@@ -41,6 +42,53 @@ const unlisted = (p: string): RepoGap => ({ path: p, kind: 'folder', why: 'unrea
 const unread = (p: string): RepoGap => ({ path: p, kind: 'file', why: 'unreadable', code: 'EACCES' });
 const closed = (p: string): RepoGap => ({ ...unlisted(p), listed: true });
 const web = (root: string): Promise<Detection> => webAdapter.detect(root);
+
+// Review 2 of #329, finding 1: what the settings say of a script's name, and the script. A name is known only where a
+// complete literal gives it to that very project; anything else is not known, and no gap.
+const SETTINGS_OF = (script: string) => (script.endsWith('.kts') ? 'settings.gradle.kts' : 'settings.gradle');
+const NAMED: [string, string, string][] = [
+  ['the Groovy settings name', "include ':app'\nproject(':app').buildFileName = 'own.gradle'\n", 'app/own.gradle'],
+  ['the settings name for a nested project', 'include(":libs:ui")\nproject(":libs:ui").buildFileName = "ui.gradle.kts"; println("x")\n', 'libs/ui/ui.gradle.kts'],
+  ['the settings name, where an include is not literal', 'include(name)\nproject(":app").buildFileName = "own.gradle.kts"\n', 'app/own.gradle.kts'],
+  ['the settings name for the root project', 'include(":app")\nrootProject.buildFileName = "own.gradle.kts"\n', 'own.gradle.kts'],
+  ['the settings name for every child', 'include(":app")\nrootProject.children.forEach { it.buildFileName = "own.gradle.kts" }\n', 'app/own.gradle.kts'],
+  ['the Groovy settings name for every child', "include ':app'\nrootProject.children.each { p ->\n  p.buildFileName = 'own.gradle'\n}\n", 'app/own.gradle'],
+  ['the settings name after a template for every child', 'include(":app")\nrootProject.children.forEach { it.buildFileName = "${it.name}.gradle.kts" }\nproject(":app").buildFileName = "own.gradle.kts"\n', 'app/own.gradle.kts'],
+  ['the settings name, beside a project whose folder they place by the root', 'include(":app", ":lib")\nproject(":lib").projectDir = File(rootProject.projectDir, "x")\nproject(":app").buildFileName = "own.gradle.kts"\n', 'app/own.gradle.kts'],
+  ['the settings name, beside another project they move', 'include(":app", ":lib")\nproject(":lib").projectDir = file("x")\nproject(":app").buildFileName = "own.gradle.kts"\n', 'app/own.gradle.kts'],
+];
+const APP_OWN = 'project(":app").buildFileName = "own.gradle.kts"\n';
+const NOT_NAMED: [string, string, string][] = [
+  ['of a module the settings give no name to', `include(":app", ":docs")\n${APP_OWN}`, 'docs/own.gradle.kts'],
+  ['of that name further down in the module', `include(":app")\n${APP_OWN}`, 'app/x/own.gradle.kts'],
+  ['whose name is the start of a longer expression', 'include(":app")\nproject(":app").buildFileName = "own.gradle.kts" + suffix\n', 'app/own.gradle.kts'],
+  ['whose name a call changes', 'include(":app")\nproject(":app").buildFileName = "own.gradle.kts".replace("a", "b")\n', 'app/own.gradle.kts'],
+  ['whose name is the end of a longer expression', 'include(":app")\nproject(":app").buildFileName = prefix + "own.gradle.kts"\n', 'app/own.gradle.kts'],
+  ['named by a path', "include ':app'\nproject(':app').buildFileName = 'gradle/own.gradle'\n", 'app/gradle/own.gradle'],
+  ['named by a Windows path', "include ':app'\nproject(':app').buildFileName = 'gradle\\\\own.gradle'\n", 'app/gradle\\own.gradle'],
+  ['named by a path out of the module', 'include(":app")\nproject(":app").buildFileName = "../own.gradle.kts"\n', 'own.gradle.kts'],
+  ['named under a condition', 'include(":app")\nif (ci) {\n  project(":app").buildFileName = "own.gradle.kts"\n}\n', 'app/own.gradle.kts'],
+  ['named under a condition without braces', 'include(":app")\nif (ci) project(":app").buildFileName = "own.gradle.kts"\n', 'app/own.gradle.kts'],
+  ['named for a path without its colon', 'include(":app")\nproject("app").buildFileName = "own.gradle.kts"\n', 'app/own.gradle.kts'],
+  ['that the settings only compare', 'include(":app")\nproject(":app").buildFileName == "own.gradle.kts"\n', 'app/own.gradle.kts'],
+  ['of a module the settings move', `include(":app")\nproject(":app").projectDir = file("mobile")\n${APP_OWN}`, 'app/own.gradle.kts'],
+  ['of a module below one the settings move', 'include(":a:b")\nproject(":a").projectDir = file("x")\nproject(":a:b").buildFileName = "own.gradle.kts"\n', 'a/b/own.gradle.kts'],
+  ['where the settings move the root', `include(":app")\nrootProject.projectDir = file("x")\n${APP_OWN}`, 'app/own.gradle.kts'],
+  ['of a module beside the root', `includeFlat("app")\n${APP_OWN}`, 'app/own.gradle.kts'],
+  ['where the settings may move any module', `include(":app")\nrootProject.children.forEach { it.projectDir = file("x/" + it.name) }\n${APP_OWN}`, 'app/own.gradle.kts'],
+  ['whose module gets another name after', `include(":app")\n${APP_OWN}project(":app").buildFileName = "\${x}.gradle.kts"\n`, 'app/own.gradle.kts'],
+  ['whose module may get another name after', `include(":app")\n${APP_OWN}rename { buildFileName = "x.gradle.kts" }\n`, 'app/own.gradle.kts'],
+  ['named by a template for every child', 'include(":app")\nrootProject.children.forEach { it.buildFileName = "${it.name}.gradle.kts" }\n', 'app/app.gradle.kts'],
+  ["of a child's child, where every child has the name", 'include(":a:b")\nrootProject.children.forEach { it.buildFileName = "own.gradle.kts" }\n', 'a/b/own.gradle.kts'],
+  ['of the root, where every child has the name', 'include(":a")\nrootProject.children.forEach { it.buildFileName = "own.gradle.kts" }\n', 'own.gradle.kts'],
+  ['of a module included after every child got the name', 'include(":a")\nrootProject.children.forEach { it.buildFileName = "own.gradle.kts" }\ninclude(":app")\n', 'app/own.gradle.kts'],
+  ['of every child, where an include is not literal', 'include(name)\nrootProject.children.forEach { it.buildFileName = "own.gradle.kts" }\n', 'app/own.gradle.kts'],
+  ['of some children only', 'include(":app")\nrootProject.children.forEach { if (it.name == "x") it.buildFileName = "own.gradle.kts" }\n', 'app/own.gradle.kts'],
+  ['of some children only, in a block', 'include(":app")\nrootProject.children.forEach {\n  if (it.name == "x") {\n    it.buildFileName = "own.gradle.kts"\n  }\n}\n', 'app/own.gradle.kts'],
+  ['of the children a return does not leave out', 'include(":app")\nrootProject.children.forEach {\n  if (it.name == "app") return@forEach\n  it.buildFileName = "own.gradle.kts"\n}\n', 'app/own.gradle.kts'],
+  ['of every child, under a condition', 'include(":app")\nif (ci) rootProject.children.forEach { it.buildFileName = "own.gradle.kts" }\n', 'app/own.gradle.kts'],
+  ["of another object's, for every child", 'include(":app")\nrootProject.children.forEach { other.buildFileName = "own.gradle.kts" }\n', 'app/own.gradle.kts'],
+];
 const ios = { 'ios/App.xcodeproj/project.pbxproj': PBX, 'ios/App/AppApp.swift': SWIFTUI };
 const android = { 'android/settings.gradle.kts': 'include(":app")\n', 'android/app/build.gradle.kts': APP };
 
@@ -120,9 +168,10 @@ describe.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('a pro
     ["ios: the Xcode project's file", detectIos, ios, 'ios/App.xcodeproj/project.pbxproj', false],
     ['ios: a Package.swift', detectIos, { 'ios/Package.swift': PACKAGE, 'ios/AppApp.swift': SWIFTUI }, 'ios/Package.swift', false],
     ['ios: before the app it found', detectIos, { ...ios, 'a/Package.swift': PACKAGE }, 'a/Package.swift', true],
+    ['android: a build file the settings of a folder name', detectAndroid, { 'android/settings.gradle.kts': 'include(":app")\nproject(":app").buildFileName = "own.gradle.kts"\n', 'android/app/own.gradle.kts': '' }, 'android/app/own.gradle.kts', false],
     // review 1 of #329, finding 2: a file the settings name for a module is its build file, whatever its name
     ['android: a build file the settings name', detectAndroid, { 'settings.gradle.kts': 'include(":app")\nproject(":app").buildFileName = "publish.gradle.kts"\n', 'app/publish.gradle.kts': APP }, 'app/publish.gradle.kts', false],
-    ['android: a build file the Groovy settings name, with a path', detectAndroid, { 'settings.gradle': "include ':app'\nproject(':app').buildFileName 'gradle/own.gradle'\n", 'app/gradle/own.gradle': '' }, 'app/gradle/own.gradle', false],
+    ...NAMED.map(([name, settings, rel]): [string, typeof detectAndroid, Record<string, string>, string, boolean] => [`android: a build file ${name}`, detectAndroid, { [SETTINGS_OF(rel)]: settings, [rel]: '' }, rel, false]),
   ])('%s', async (_name, detect, files, rel, found) => {
     const root = project(files);
     mode(root, rel, 0o000);
@@ -134,6 +183,7 @@ describe.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('a pro
     ["ios: the kit's own token package, also where its folder is read for an app", detectIos, { 'Package.swift': PACKAGE, 'tokens-dist/ios/acme/DSTokens/Package.swift': PACKAGE }, 'tokens-dist/ios/acme/DSTokens/Package.swift'],
     ['android: a script with a name of its own', detectAndroid, { ...android, 'android/settings.gradle.kts': 'include(name)\n', 'android/app/build.gradle.kts': '', 'android/publish.gradle.kts': '' }, 'android/publish.gradle.kts'],
     ['android: a script that only ends like the one the settings name', detectAndroid, { 'settings.gradle.kts': 'include(":app")\nproject(":app").buildFileName = "app.gradle.kts"\n', 'app/my-app.gradle.kts': APP }, 'app/my-app.gradle.kts'],
+    ...NOT_NAMED.map(([name, settings, rel]): [string, typeof detectAndroid, Record<string, string>, string] => [`android: a script ${name}`, detectAndroid, { [SETTINGS_OF(rel)]: settings, [rel]: '' }, rel]),
     // findings 3 and 6: nobody needs what a tool made or a dependency brought
     ['web: a package.json a build made', web, { '.next/standalone/package.json': ASTRO }, '.next/standalone/package.json'],
     ["web: a package.json in izzy-ds's own output", web, { 'tokens-dist/web/package.json': ASTRO }, 'tokens-dist/web/package.json'],
@@ -180,6 +230,23 @@ describe.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('a pro
     mode(root, rel, 0o644); // listed and not entered
     expect((await web(root)).gaps).toEqual([{ ...closed(rel), owner: 'other' }]);
   });
+
+  // review 2 of #329, finding 1: the same name in two modules, given to one of them
+  it('android: of two modules with a script of one name, the one the settings give it to', async () => {
+    const root = project({ 'settings.gradle.kts': 'include(":app", ":docs")\nproject(":app").buildFileName = "publish.gradle.kts"\n', 'app/publish.gradle.kts': '', 'docs/publish.gradle.kts': '' });
+    mode(root, 'docs/publish.gradle.kts', 0o000);
+    expect(await detectAndroid(root)).toEqual({ found: false, gaps: [] });
+    mode(root, 'app/publish.gradle.kts', 0o000);
+    expect(await detectAndroid(root)).toEqual({ found: false, gaps: [unread('app/publish.gradle.kts')] });
+  });
+
+  // finding 4: the root is the one folder a link may lead to (--root), and a chmod of `.` acts on what it leads to
+  it('the root, reached through a link, is a folder of this user', async () => {
+    const outer = project({ 'repo/x': '' });
+    symlinkSync('repo', path.join(outer, 'link'));
+    mode(outer, 'repo', 0o311);
+    expect((await web(path.join(outer, 'link'))).gaps).toEqual([unlisted('.')]);
+  });
 });
 
 // What is at the name and is no readable file of the repository keeps its answer: no permission is in the way.
@@ -204,6 +271,22 @@ describe('what a project file is not refused for is no gap (issue #307)', () => 
 
 describe('projectFileGap', () => {
   const refused = (code?: string) => Object.assign(new Error('x'), { code });
+  // review 2 of #329, finding 4: a chmod only where one lookup shows a regular file that this user owns
+  const remedy = async (root: string, platform: NodeJS.Platform = 'linux') => gapRemedy((await projectFileGap(root, 'site/package.json', refused('EACCES')))!, platform);
+  it.each<[string, Record<string, string>]>([['is gone by then', { 'site/x': '' }], ['is a folder by then', { 'site/package.json/x': '' }]])('gives no chmod for a file that %s', async (_name, files) => {
+    const root = project(files);
+    expect(await projectFileGap(root, 'site/package.json', refused('EACCES'))).toEqual({ ...unread('site/package.json'), owner: 'unknown' });
+    expect(await remedy(root)).toBe('make the file readable');
+  });
+  it('gives no chmod on Windows, which has no user id and no such mode: only the words', async () => {
+    if (process.geteuid !== undefined) vi.spyOn(process, 'geteuid').mockReturnValue(undefined as unknown as number);
+    expect(await remedy(project({ 'site/package.json': ASTRO }), 'win32')).toBe('make the file readable');
+  });
+  // root is refused by no mode; where something else refuses it (a network share), it is asked for as by any other user
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)("asks root to ask the owner of another user's file", async () => {
+    vi.spyOn(process, 'geteuid').mockReturnValue(0);
+    expect(await remedy(project({ 'site/package.json': ASTRO }))).toBe('ask its owner or an administrator for read access');
+  });
   it('is the file for the two refusals of a permission, with the code, and null for any other error', async () => {
     const root = project({ 'site/package.json': ASTRO });
     for (const code of ['EACCES', 'EPERM']) expect(await projectFileGap(root, 'site/package.json', refused(code), { generated: [] })).toEqual({ ...unread('site/package.json'), code });

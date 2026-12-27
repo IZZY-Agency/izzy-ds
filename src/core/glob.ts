@@ -68,7 +68,8 @@ export const couldEndWith = (glob: string, ext: string): boolean => suffixesOf(g
  *   a Windows drive prefix), so no tool can be given the path and no result can store it.
  * `path` is repo-relative, '.' for the root. The walk only says it; what it means is each caller's decision.
  * `owner` and `link` are of an unreadable one, for what a person can do about it: another user owns it, so only they or an
- * administrator can change its mode; the project file is a link, and what it leads to is what can't be read.
+ * administrator can change its mode, or a look at it did not show whose it is; the project file is a link, and what it leads
+ * to is what can't be read. Without either, a look showed what `kind` says, and that this user owns it (not told on Windows).
  */
 export interface RepoGap {
   path: string;
@@ -76,15 +77,21 @@ export interface RepoGap {
   why: 'unreadable' | 'name';
   code?: string;
   listed?: true;
-  owner?: 'other';
+  owner?: 'other' | 'unknown';
   link?: true;
 }
 
-/** `{ owner: 'other' }` where another user owns the entry `abs`; {} where this one does, or that can't be told (Windows). */
-export async function ownerOf(abs: string): Promise<Pick<RepoGap, 'owner'>> {
+/**
+ * RepoGap's `owner` and `link` of the entry `abs`, by one look at it, so its kind and its owner are of the same entry. A
+ * folder is looked at through a link, as a chmod acts on it: only the root can be reached by one (`--root`), as neither the
+ * walk nor a search follows any other.
+ */
+export async function entryFacts(abs: string, kind: RepoGap['kind']): Promise<Pick<RepoGap, 'owner' | 'link'>> {
+  const entry = await (kind === 'folder' ? fsp.stat(abs) : fsp.lstat(abs)).catch(() => null);
+  if (entry?.isSymbolicLink()) return { link: true };
+  if (entry === null || !(kind === 'folder' ? entry.isDirectory() : entry.isFile())) return { owner: 'unknown' };
   const uid = process.geteuid?.();
-  const owner = await fsp.lstat(abs).then((s) => s.uid, () => uid);
-  return uid === undefined || owner === uid ? {} : { owner: 'other' };
+  return uid === undefined || entry.uid === uid ? {} : { owner: 'other' };
 }
 
 export interface RepoWalk {
@@ -147,7 +154,7 @@ function oddPart(rel: string): string {
 async function closedGap(root: string, closed: { path: string; code: string }): Promise<RepoGap> {
   const abs = path.join(root, ...closed.path.split('/'));
   const listed = await fsp.readdir(abs).then(() => true, () => false);
-  return { path: closed.path === '' ? '.' : closed.path, kind: 'folder', why: 'unreadable', code: closed.code, ...(listed ? { listed } : {}), ...(await ownerOf(abs)) };
+  return { path: closed.path === '' ? '.' : closed.path, kind: 'folder', why: 'unreadable', code: closed.code, ...(listed ? { listed } : {}), ...(await entryFacts(abs, 'folder')) };
 }
 
 // The gap of the folder `rel` ('' for the root) whose listing was refused with `code`: the folder on the way that can't be
@@ -156,7 +163,7 @@ async function unlistedGap(root: string, rel: string, code: string): Promise<Rep
   const closed = await closedAbove(root, rel);
   if (closed !== null && (closed.path === '' || isRepoPath(closed.path))) return closedGap(root, closed);
   if (rel !== '' && !isRepoPath(rel)) return { path: oddPart(rel), kind: 'folder', why: 'name' };
-  return { path: rel === '' ? '.' : rel, kind: 'folder', why: 'unreadable', code, ...(await ownerOf(path.join(root, ...rel.split('/')))) };
+  return { path: rel === '' ? '.' : rel, kind: 'folder', why: 'unreadable', code, ...(await entryFacts(path.join(root, ...rel.split('/')), 'folder')) };
 }
 
 const refusedCode = (err: unknown): string | null => {

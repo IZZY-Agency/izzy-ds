@@ -512,9 +512,9 @@ export function renderWebScan(f: WebScanFacts, cssInJs: readonly string[]): stri
 }
 
 /** The web adoption scan: read-only and bounded (see the module comment). `said`: Adapter.scan's. */
-export async function webScan(root: string, limits: WebScanLimits = {}, said: readonly string[] = []): Promise<ScanSection> {
+export async function webScan(root: string, limits: WebScanLimits = {}, said: readonly RepoGap[] = []): Promise<ScanSection> {
   const facts = await collectWebScan(root, limits);
-  facts.unreadable = facts.unreadable.filter((u) => !said.includes(u.file));
+  facts.unreadable = facts.unreadable.filter((u) => !said.some((g) => g.path === u.file && g.code === u.reason));
   const cssInJs = [...new Set(facts.packages.flatMap(({ pkg }) => classifyProject(pkg, {}).cssInJs))].sort(byCodePoint);
   return { platform: 'web', markdown: renderWebScan(facts, cssInJs), values: facts.values, unsupported: [...cssInJs, ...facts.gaps.map(scanGapText)] };
 }

@@ -77,15 +77,17 @@ const PLATFORM_NAMES: Record<Platform, string> = { web: 'web', ios: 'iOS', andro
 function detectionNote(gap: DetectionGap): InstallGap {
   const names = gap.platforms.map((p) => PLATFORM_NAMES[p]);
   const list = names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} or ${names.at(-1)}`;
-  return { gap, so: `izzy-ds could not look for ${list.startsWith('web') ? 'a' : 'an'} ${list} project ${gapPlace(gap)}`, again: 'run this again' };
+  const so = (several: boolean) => `izzy-ds could not look for ${list.startsWith('web') ? 'a' : 'an'} ${list} project ${gapPlace(gap, several)}`;
+  return { gap, so: so(false), soOfSeveral: so(true), again: 'run this again' };
 }
 
 /**
  * What detection says of the folders it could not look in (issue #253) and the project files it could not read (issue #307):
- * one line for all that are alike, with the remedy once.
+ * one line for all that are alike, with the remedy once. `most`: how many of them a line names (gapNote); the report, a file,
+ * names each, as it is the one place that says them.
  */
-export const detectionLines = (gaps: readonly DetectionGap[]): string[] =>
-  alikeGaps(gaps, (g) => g, (g) => g.platforms).map((alike) => gapNote([detectionNote(alike[0]!)], alike));
+export const detectionLines = (gaps: readonly DetectionGap[], most?: number): string[] =>
+  alikeGaps(gaps, (g) => g, (g) => g.platforms).map((alike) => gapNote([detectionNote(alike[0]!)], alike, most));
 
 /**
  * A plan's notes of what could not be looked at: one line per folder or file, sorted, or for all that are alike, with
