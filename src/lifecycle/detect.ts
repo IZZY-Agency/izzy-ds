@@ -7,7 +7,7 @@
 import { lstat, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { parse as parseYaml } from 'yaml';
-import { gapNote, gapPlace } from '../check/gaps.js';
+import { alikeGaps, gapNote, gapPlace } from '../check/gaps.js';
 import { withHint } from '../check/hints.js';
 import type { Adapter } from '../core/adapter.js';
 import { gapsOnce, type RepoGap } from '../core/glob.js';
@@ -80,23 +80,30 @@ function detectionNote(gap: DetectionGap): InstallGap {
   return { gap, so: `izzy-ds could not look for ${list.startsWith('web') ? 'a' : 'an'} ${list} project ${gapPlace(gap)}`, again: 'run this again' };
 }
 
-/** What detection says of a folder it could not look in (issue #253) or a project file it could not read (issue #307). */
-export const detectionGap = (gap: DetectionGap): string => gapNote([detectionNote(gap)]);
+/**
+ * What detection says of the folders it could not look in (issue #253) and the project files it could not read (issue #307):
+ * one line for all that are alike, with the remedy once.
+ */
+export const detectionLines = (gaps: readonly DetectionGap[]): string[] =>
+  alikeGaps(gaps, (g) => g, (g) => g.platforms).map((alike) => gapNote([detectionNote(alike[0]!)], alike));
 
 /**
- * A plan's notes of what could not be looked at: one line per folder, sorted, with everything that follows from it, and the
- * installers' platforms it is about. What detection says of a platform gives way to what its installer says of the folder.
+ * A plan's notes of what could not be looked at: one line per folder or file, sorted, or for all that are alike, with
+ * everything that follows from it, and the installers' platforms it is about. What detection says of a platform gives way to what its installer says of the folder.
  */
 export function planGapNotes(detected: readonly DetectionGap[], installs: ReadonlyMap<Platform, readonly InstallGap[]>): { platforms: Platform[]; line: string }[] {
   const own = [...installs].flatMap(([platform, list]) => list.map((note) => ({ platform, note })));
-  return gapsOnce([...detected, ...own.map((o) => o.note.gap)]).map((gap) => {
+  const places = gapsOnce([...detected, ...own.map((o) => o.note.gap)]).map((gap) => {
     const here = own.filter((o) => o.note.gap.path === gap.path);
     const left = (detected.find((g) => g.path === gap.path)?.platforms ?? []).filter((p) => !here.some((o) => o.platform === p));
     return {
+      gap,
       platforms: [...new Set(here.map((o) => o.platform))],
-      line: gapNote([...(left.length === 0 ? [] : [detectionNote({ ...gap, platforms: left })]), ...here.map((o) => o.note)]),
+      notes: [...(left.length === 0 ? [] : [detectionNote({ ...gap, platforms: left })]), ...here.map((o) => o.note)],
     };
   });
+  const said = ({ platforms, notes }: (typeof places)[number]) => [platforms, notes.map(({ gap: _gap, ...note }) => note)];
+  return alikeGaps(places, (p) => p.gap, said).map((alike) => ({ platforms: alike[0]!.platforms, line: gapNote(alike[0]!.notes, alike.map((p) => p.gap)) }));
 }
 
 /**
@@ -106,7 +113,7 @@ export function planGapNotes(detected: readonly DetectionGap[], installs: Readon
  */
 export function assertLooked({ platforms, gaps }: DetectedPlatforms, otherwise = ''): void {
   if (platforms.length > 0 || gaps.length === 0) return;
-  throw new PlanError('invalid', withHint(`no supported platform was detected, and izzy-ds could not look everywhere: ${gaps.map(detectionGap).join('\n')}`, otherwise));
+  throw new PlanError('invalid', withHint(`no supported platform was detected, and izzy-ds could not look everywhere: ${detectionLines(gaps).join('\n')}`, otherwise));
 }
 
 export class PackageManagerError extends Error {

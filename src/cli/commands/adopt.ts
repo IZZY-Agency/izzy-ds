@@ -28,7 +28,7 @@ import { LEVELS, SCOPES, planLevelChange } from '../../lifecycle/adopt/levels.js
 import { REVIEW_HEADING, renderApprovalPage } from '../../lifecycle/adopt/page.js';
 import { assertOwnPath } from '../../lifecycle/adopt/own-path.js';
 import { PAGE_PATH, PROPOSAL_PATH, assertPlainAdoptionFolders, clusterValues, parseProposal, proposeAgain, scanMembers } from '../../lifecycle/adopt/proposal.js';
-import { detectionGap } from '../../lifecycle/detect.js';
+import { detectionLines } from '../../lifecycle/detect.js';
 import { REPORT_PATH, isNotBuilt, renderAdoptionReport, runScan, type PrefixAdvice, type ScanResult } from '../../lifecycle/adopt/scan.js';
 import { readTextOptional } from '../../lifecycle/errno.js';
 import { ArtifactError } from '../../lifecycle/home/artifact.js';
@@ -105,9 +105,9 @@ class ScanNotBuilt extends Error {
 const naming = (adapters: readonly Adapter[]): Adapter[] =>
   adapters.map((a) => ({
     ...a,
-    scan: async (root: string) => {
+    scan: async (root: string, said?: readonly string[]) => {
       try {
-        return await a.scan(root);
+        return await a.scan(root, said);
       } catch (e) {
         if (isNotBuilt(e)) throw new ScanNotBuilt(a.platform, e.message);
         throw e;
@@ -184,7 +184,7 @@ async function proposePhase(root: string, io: CommandIO, adapters: readonly Adap
         `it keeps those decisions and the clusters added by hand. Once every cluster is approved or skipped, run ${cli} adopt --import with the setup flags.`,
     ),
   );
-  for (const g of scan.gaps) io.out(line(`izzy-ds adopt: ${detectionGap(g)}`));
+  for (const l of detectionLines(scan.gaps)) io.out(line(`izzy-ds adopt: ${l}`));
   // review codex-1 F07: what the merge found that the developer decides (a stale approval, a cluster of unknown origin, a
   // name two clusters propose), here and on the page, before adopt --import refuses it
   if (review.length > 0) io.out(line(`${REVIEW_HEADING}:\n${review.map((r) => `- ${r}`).join('\n')}`));

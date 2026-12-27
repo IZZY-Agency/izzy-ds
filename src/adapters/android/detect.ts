@@ -17,7 +17,7 @@ import path from 'node:path';
 import type { Detection } from '../../core/adapter.js';
 import { ConfigError, FILE_FIELD, loadConfig } from '../../core/config.js';
 import { gapsOnce, listingGap, type RepoGap } from '../../core/glob.js';
-import { projectFileGap } from '../../core/project-files.js';
+import { projectFileGap } from '../project-files.js';
 import { readTextSafe } from '../../core/safe-fs.js';
 import { blocksNamed, dialectOf, GradleScriptError, lexGradle, type Token } from './gradle-script.js';
 import { parseCatalog } from './install-catalog.js';
@@ -67,24 +67,26 @@ const COMPOSE_PLUGIN = 'org.jetbrains.kotlin.plugin.compose';
 // The walk, when the settings can't be read for certain: every Gradle script under the Gradle root, at any depth (the
 // depth limit is findGradleRoot's), never inside a folder holding a settings file of its own (another build); links are
 // not followed. It stops at the first script `found` accepts.
-async function walkScripts(root: string, rel: string, gaps: RepoGap[], found: (file: string, text: string) => Promise<boolean>, nested = false): Promise<boolean> {
+async function walkScripts(root: string, rel: string, gaps: RepoGap[], named: readonly string[], found: (file: string, text: string) => Promise<boolean>, nested = false): Promise<boolean> {
   const join = (n: string) => (rel === '.' ? n : `${rel}/${n}`);
   const list = await entries(root, rel, gaps);
   if (nested && list.some((e) => e.file && SETTINGS.has(e.name))) return false;
   for (const e of list) {
     if (!e.file || !(e.name.endsWith('.gradle') || e.name.endsWith('.gradle.kts')) || SETTINGS.has(e.name)) continue;
-    const text = await textOrNull(root, join(e.name), gaps);
+    const text = await textOrNull(root, join(e.name), gaps, named);
     if (text !== null && (await found(join(e.name), text))) return true;
   }
-  for (const e of list) if (e.dir && !SKIP.has(e.name) && (await walkScripts(root, join(e.name), gaps, found, true))) return true;
+  for (const e of list) if (e.dir && !SKIP.has(e.name) && (await walkScripts(root, join(e.name), gaps, named, found, true))) return true;
   return false;
 }
 
-async function textOrNull(root: string, rel: string, gaps: RepoGap[]): Promise<string | null> {
+// `named`: the build files the settings name themselves, each a path in some module's folder. A file in a folder detection
+// never enters is no gap, though settings may include a module from one (review 1 of #329, finding 6).
+async function textOrNull(root: string, rel: string, gaps: RepoGap[], named: readonly string[] = []): Promise<string | null> {
   try {
     return await readTextSafe(root, rel);
   } catch (err) {
-    const gap = await projectFileGap(root, rel, err); // a module's folder is read by name, never listed
+    const gap = await projectFileGap(root, rel, err, { generated: SKIP, named: named.some((n) => `/${rel}`.endsWith(`/${n}`)) }); // a module's folder is read by name, never listed
     if (gap !== null) gaps.push(gap);
     return null; // not evidence
   }
@@ -142,6 +144,15 @@ async function settingsOf(root: string, gradleRoot: string, gaps: RepoGap[]): Pr
   return only === null || only.tokens === null ? null : { file: only.file, tokens: only.tokens };
 }
 
+// The build files the settings give a module by name: `project(":app").buildFileName = "app.gradle.kts"`. One made from a
+// template (`"${it.name}.gradle"`) is not known.
+const namedBuildFiles = (tokens: readonly Token[]): string[] =>
+  tokens.flatMap((t, k) => {
+    if (t.kind !== 'ident' || t.text !== 'buildFileName') return [];
+    const value = tokens[tokens[k + 1]?.text === '=' ? k + 2 : k + 1]?.value;
+    return value === undefined || value === null ? [] : [value];
+  });
+
 /**
  * The folders (repo-relative POSIX) of the root project and of every project the settings at `gradleRoot` include, root
  * first, read by the install's membership reader; null when the settings can't be read for certain (no settings file,
@@ -190,7 +201,7 @@ async function holdsComposeApp(root: string, gaps: RepoGap[]): Promise<boolean> 
     return tokens !== null && isComposeApp(f, tokens, libs);
   };
   const folders = await buildProjectFolders(root, gradleRoot, gaps, settings);
-  if (folders === null) return walkScripts(root, gradleRoot, gaps, isApp);
+  if (folders === null) return walkScripts(root, gradleRoot, gaps, settings === null ? [] : namedBuildFiles(settings.tokens), isApp);
   for (const dir of folders) {
     const join = (n: string) => (dir === '.' ? n : `${dir}/${n}`);
     // Gradle's default build file names, the Kotlin one first (the install's buildFileIn)

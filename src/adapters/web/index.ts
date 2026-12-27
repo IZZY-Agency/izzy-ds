@@ -56,6 +56,6 @@ export const webAdapter = defineAdapter<WebOptions>({
   sourceLinkUnits,
   tokenUsage: webTokenUsage,
   dependencies: webDependencies,
-  scan: (root) => webScan(root),
+  scan: (root, said) => webScan(root, {}, said),
   installSteps: webInstallSteps,
 });

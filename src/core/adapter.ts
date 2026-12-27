@@ -80,7 +80,8 @@ export interface Adapter<O = unknown> {
   // imports couldn't be followed (repo paths), so that a refusal can name them; an adapter that can't say tells none.
   // `onGap` is told what a walk of the adapter's own (an import glob's) could not look at.
   dependencies(ctx: AdapterContext<O>, files: string[], onUnresolved?: (file: string) => void, onGap?: (gap: RepoGap) => void): Promise<Record<string, string[]> | null>;
-  scan(root: string): Promise<ScanSection>; // read-only, for `adopt`
+  // read-only, for `adopt`. `said`: the paths detection could not read, which the report names already: not named again
+  scan(root: string, said?: readonly string[]): Promise<ScanSection>;
   // what the project's own files lack for this platform's generated code or checks to work, for `doctor` (its `platforms`
   // area). It only reads files: it starts no process, runs no build and writes nothing. A `problem` is what those files
   // decide by themselves; what only a build can tell is an `info` that says what was read. Absent: the platform has no

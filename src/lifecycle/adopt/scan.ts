@@ -19,7 +19,7 @@ import type { ImportedValue, ScanSection } from '../../core/seams.js';
 import type { Platform } from '../../core/types.js';
 import { FRONTMATTER_KEYS, locateFrontmatter } from '../../tokens/design-md/files.js';
 import { byCodePoint } from '../../core/order.js';
-import { assertLooked, detectionGap, detectionGaps, type DetectionGap } from '../detect.js';
+import { assertLooked, detectionGaps, detectionLines, type DetectionGap } from '../detect.js';
 import { shellWord } from '../shell.js';
 import { ADOPT_PHASES, flagOf } from './phases.js';
 
@@ -71,7 +71,7 @@ export async function runScan(root: string, adapters: readonly Adapter[]): Promi
     met.push({ platform: adapter.platform, gaps: detection.gaps });
     if (!detection.found) continue;
     platforms.push(adapter.platform);
-    sections.push(await adapter.scan(root));
+    sections.push(await adapter.scan(root, detection.gaps.map((g) => g.path))); // the report says those with the platforms
   }
   const gaps = detectionGaps(met);
   assertLooked({ platforms, gaps });
@@ -292,7 +292,7 @@ export function renderAdoptionReport(scan: ScanResult, version: string, date: st
   out.push('## Platforms', '');
   if (scan.platforms.length === 0) out.push('No supported platform was detected.');
   else for (const p of scan.platforms) out.push(`- ${md(p)}`);
-  for (const g of scan.gaps) out.push('', md(detectionGap(g)));
+  for (const l of detectionLines(scan.gaps)) out.push('', md(l));
   out.push('');
 
   out.push('## Product and design files', '');

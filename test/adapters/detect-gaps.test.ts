@@ -3,13 +3,13 @@
 // tests are skipped where a mode keeps nobody out (Windows, root). Every project is a test input written here.
 import { chmodSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { detectAndroid } from '../../src/adapters/android/detect.js';
 import { detectIos } from '../../src/adapters/ios/detect.js';
 import { webAdapter } from '../../src/adapters/web/index.js';
 import type { Detection } from '../../src/core/adapter.js';
 import { listingGap, readingGap, type RepoGap } from '../../src/core/glob.js';
-import { projectFileGap } from '../../src/core/project-files.js';
+import { projectFileGap } from '../../src/adapters/project-files.js';
 import { tempDir } from '../helpers/temp.js';
 
 const IOS = path.resolve('test/fixtures/ios/detect');
@@ -23,6 +23,7 @@ const CATALOG = '[plugins]\napp = { id = "com.android.application", version = "9
 const changed: string[] = [];
 afterEach(() => {
   for (const p of changed.splice(0)) chmodSync(p, 0o755); // so the temp folder can be removed
+  vi.restoreAllMocks();
 });
 function project(files: Record<string, string>): string {
   const root = tempDir('izzy-ds-detect-gaps-');
@@ -119,6 +120,9 @@ describe.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('a pro
     ["ios: the Xcode project's file", detectIos, ios, 'ios/App.xcodeproj/project.pbxproj', false],
     ['ios: a Package.swift', detectIos, { 'ios/Package.swift': PACKAGE, 'ios/AppApp.swift': SWIFTUI }, 'ios/Package.swift', false],
     ['ios: before the app it found', detectIos, { ...ios, 'a/Package.swift': PACKAGE }, 'a/Package.swift', true],
+    // review 1 of #329, finding 2: a file the settings name for a module is its build file, whatever its name
+    ['android: a build file the settings name', detectAndroid, { 'settings.gradle.kts': 'include(":app")\nproject(":app").buildFileName = "publish.gradle.kts"\n', 'app/publish.gradle.kts': APP }, 'app/publish.gradle.kts', false],
+    ['android: a build file the Groovy settings name, with a path', detectAndroid, { 'settings.gradle': "include ':app'\nproject(':app').buildFileName 'gradle/own.gradle'\n", 'app/gradle/own.gradle': '' }, 'app/gradle/own.gradle', false],
   ])('%s', async (_name, detect, files, rel, found) => {
     const root = project(files);
     mode(root, rel, 0o000);
@@ -129,6 +133,11 @@ describe.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('a pro
     ['ios: a Swift source', detectIos, ios, 'ios/App/AppApp.swift'],
     ["ios: the kit's own token package, also where its folder is read for an app", detectIos, { 'Package.swift': PACKAGE, 'tokens-dist/ios/acme/DSTokens/Package.swift': PACKAGE }, 'tokens-dist/ios/acme/DSTokens/Package.swift'],
     ['android: a script with a name of its own', detectAndroid, { ...android, 'android/settings.gradle.kts': 'include(name)\n', 'android/app/build.gradle.kts': '', 'android/publish.gradle.kts': '' }, 'android/publish.gradle.kts'],
+    ['android: a script that only ends like the one the settings name', detectAndroid, { 'settings.gradle.kts': 'include(":app")\nproject(":app").buildFileName = "app.gradle.kts"\n', 'app/my-app.gradle.kts': APP }, 'app/my-app.gradle.kts'],
+    // findings 3 and 6: nobody needs what a tool made or a dependency brought
+    ['web: a package.json a build made', web, { '.next/standalone/package.json': ASTRO }, '.next/standalone/package.json'],
+    ["web: a package.json in izzy-ds's own output", web, { 'tokens-dist/web/package.json': ASTRO }, 'tokens-dist/web/package.json'],
+    ['android: a module the settings include from under node_modules', detectAndroid, { 'settings.gradle.kts': 'include(":node_modules:sample")\n', 'node_modules/sample/build.gradle.kts': APP }, 'node_modules/sample/build.gradle.kts'],
     ['web: a file that is no package.json', web, { 'package.json': '{}', 'site/app.json': ASTRO }, 'site/app.json'],
     ['web: a package.json below the last depth', web, { 'a/b/c/package.json': ASTRO }, 'a/b/c/package.json'],
   ])('%s is none', async (_name, detect, files, rel) => {
@@ -156,7 +165,20 @@ describe.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('a pro
     symlinkSync('app.json', path.join(root, 'site/package.json'));
     expect(await web(root)).toEqual({ found: true, gaps: [] });
     mode(root, 'site/app.json', 0o000);
-    expect(await web(root)).toEqual({ found: false, gaps: [unread('site/package.json')] });
+    expect(await web(root)).toEqual({ found: false, gaps: [{ ...unread('site/package.json'), link: true }] });
+  });
+
+  // finding 5: only the owner can change a mode. No test can give a file away, so the process is another user's instead
+  it.each<[string, string]>([['site/package.json', 'file'], ['site', 'folder']])("%s, a %s of another user's, says so", async (rel) => {
+    const root = project({ 'site/package.json': ASTRO });
+    mode(root, rel, 0o000);
+    expect((await web(root)).gaps[0]).not.toHaveProperty('owner');
+    const uid = process.geteuid!();
+    vi.spyOn(process, 'geteuid').mockReturnValue(uid + 1);
+    expect((await web(root)).gaps).toEqual([{ ...(rel === 'site' ? unlisted(rel) : unread(rel)), owner: 'other' }]);
+    if (rel !== 'site') return;
+    mode(root, rel, 0o644); // listed and not entered
+    expect((await web(root)).gaps).toEqual([{ ...closed(rel), owner: 'other' }]);
   });
 });
 
@@ -184,11 +206,11 @@ describe('projectFileGap', () => {
   const refused = (code?: string) => Object.assign(new Error('x'), { code });
   it('is the file for the two refusals of a permission, with the code, and null for any other error', async () => {
     const root = project({ 'site/package.json': ASTRO });
-    for (const code of ['EACCES', 'EPERM']) expect(await projectFileGap(root, 'site/package.json', refused(code))).toEqual({ ...unread('site/package.json'), code });
-    for (const code of ['ENOENT', 'ENOTDIR', 'EISDIR', 'ELOOP', undefined]) expect(await projectFileGap(root, 'site/package.json', refused(code))).toBeNull();
+    for (const code of ['EACCES', 'EPERM']) expect(await projectFileGap(root, 'site/package.json', refused(code), { generated: [] })).toEqual({ ...unread('site/package.json'), code });
+    for (const code of ['ENOENT', 'ENOTDIR', 'EISDIR', 'ELOOP', undefined]) expect(await projectFileGap(root, 'site/package.json', refused(code), { generated: [] })).toBeNull();
   });
   it('is null for a file whose name does not make it a project file', async () => {
-    expect(await projectFileGap(project({ 'a/App.swift': '' }), 'a/App.swift', refused('EACCES'))).toBeNull();
+    expect(await projectFileGap(project({ 'a/App.swift': '' }), 'a/App.swift', refused('EACCES'), { generated: [] })).toBeNull();
   });
 });
 

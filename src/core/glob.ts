@@ -67,6 +67,8 @@ export const couldEndWith = (glob: string, ext: string): boolean => suffixesOf(g
  * - `name`: a file, or the topmost folder on its way, whose name `isRepoPath` rejects (a control character, a backslash,
  *   a Windows drive prefix), so no tool can be given the path and no result can store it.
  * `path` is repo-relative, '.' for the root. The walk only says it; what it means is each caller's decision.
+ * `owner` and `link` are of an unreadable one, for what a person can do about it: another user owns it, so only they or an
+ * administrator can change its mode; the project file is a link, and what it leads to is what can't be read.
  */
 export interface RepoGap {
   path: string;
@@ -74,6 +76,15 @@ export interface RepoGap {
   why: 'unreadable' | 'name';
   code?: string;
   listed?: true;
+  owner?: 'other';
+  link?: true;
+}
+
+/** `{ owner: 'other' }` where another user owns the entry `abs`; {} where this one does, or that can't be told (Windows). */
+export async function ownerOf(abs: string): Promise<Pick<RepoGap, 'owner'>> {
+  const uid = process.geteuid?.();
+  const owner = await fsp.lstat(abs).then((s) => s.uid, () => uid);
+  return uid === undefined || owner === uid ? {} : { owner: 'other' };
 }
 
 export interface RepoWalk {
@@ -134,8 +145,9 @@ function oddPart(rel: string): string {
 
 // The gap of a folder that can't be entered. Whether it can be listed only words it.
 async function closedGap(root: string, closed: { path: string; code: string }): Promise<RepoGap> {
-  const listed = await fsp.readdir(path.join(root, ...closed.path.split('/'))).then(() => true, () => false);
-  return { path: closed.path === '' ? '.' : closed.path, kind: 'folder', why: 'unreadable', code: closed.code, ...(listed ? { listed } : {}) };
+  const abs = path.join(root, ...closed.path.split('/'));
+  const listed = await fsp.readdir(abs).then(() => true, () => false);
+  return { path: closed.path === '' ? '.' : closed.path, kind: 'folder', why: 'unreadable', code: closed.code, ...(listed ? { listed } : {}), ...(await ownerOf(abs)) };
 }
 
 // The gap of the folder `rel` ('' for the root) whose listing was refused with `code`: the folder on the way that can't be
@@ -144,7 +156,7 @@ async function unlistedGap(root: string, rel: string, code: string): Promise<Rep
   const closed = await closedAbove(root, rel);
   if (closed !== null && (closed.path === '' || isRepoPath(closed.path))) return closedGap(root, closed);
   if (rel !== '' && !isRepoPath(rel)) return { path: oddPart(rel), kind: 'folder', why: 'name' };
-  return { path: rel === '' ? '.' : rel, kind: 'folder', why: 'unreadable', code };
+  return { path: rel === '' ? '.' : rel, kind: 'folder', why: 'unreadable', code, ...(await ownerOf(path.join(root, ...rel.split('/')))) };
 }
 
 const refusedCode = (err: unknown): string | null => {
@@ -180,14 +192,20 @@ export const gapsOnce = (gaps: readonly RepoGap[]): RepoGap[] => [...new Map(gap
 /** A path as a message quotes it: where it starts and ends is plain, and a control character in it is an escape. */
 export const quoted = (p: string) => JSON.stringify(p).replaceAll('\u007f', '\\u007f');
 
-/** What is wrong at a gap, without what follows from it or what to do: `src/a can't be listed (EACCES)`. */
-export function gapProblem(gap: RepoGap): string {
-  if (gap.why === 'unreadable' && gap.kind === 'file') return `${gap.path} can't be read (${gap.code})`;
-  if (gap.why === 'unreadable') return `${gap.path === '.' ? "the project's root folder" : gap.path} can't be ${gap.listed ? 'entered' : 'listed'} (${gap.code})`;
-  if (/[\u0000-\u001f\u007f]/.test(gap.path)) return `${quoted(gap.path)} has a control character in its name`;
-  if (gap.path.includes('\\')) return `${quoted(gap.path)} has a backslash in its name`;
-  return `${quoted(gap.path)} has a name that starts like a Windows drive`;
+/** A gap's place as a message names it. */
+export const gapName = (gap: RepoGap): string => (gap.why === 'name' ? quoted(gap.path) : gap.path === '.' ? "the project's root folder" : gap.path);
+
+/** What is wrong there, after its name: `can't be listed (EACCES)`. */
+export function gapFault(gap: RepoGap): string {
+  if (gap.why === 'unreadable' && gap.kind === 'file') return `${gap.link ? 'leads to a file that ' : ''}can't be read (${gap.code})`;
+  if (gap.why === 'unreadable') return `can't be ${gap.listed ? 'entered' : 'listed'} (${gap.code})`;
+  if (/[\u0000-\u001f\u007f]/.test(gap.path)) return 'has a control character in its name';
+  if (gap.path.includes('\\')) return 'has a backslash in its name';
+  return 'has a name that starts like a Windows drive';
 }
+
+/** What is wrong at a gap, without what follows from it or what to do: `src/a can't be listed (EACCES)`. */
+export const gapProblem = (gap: RepoGap): string => `${gapName(gap)} ${gapFault(gap)}`;
 
 /** walkRepoWhole's refusal: every gap, for the caller to word with what to do about it. */
 export class WalkGapError extends Error {
