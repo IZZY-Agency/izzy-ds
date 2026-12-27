@@ -216,7 +216,7 @@ describe('runCheck: stages and tiers', () => {
   // review 1 of #283, finding 4: a stage started for nothing asks for tools the project may not have, and the run exits 2
   it.skipIf(process.platform === 'win32')('edit with a changed link starts the source stage only where the stage would name it', async () => {
     const root = await repo({
-      platforms: { web: { ...WEB, source: ['src/**/*.css'], generated: ['src/gen/**', 'src/gen.css'], translations: ['i18n/**/*.json'] }, ios: { ...IOS, source: ['src/**/*.css'], generated: ['src/gen.css'] } },
+      platforms: { web: { ...WEB, source: ['src/**/*.css'], generated: ['src/gen/**', 'src/gen.css', 'i18n/en.json'], translations: ['i18n/**/*.json'] }, ios: { ...IOS, source: ['src/**/*.css'], generated: ['src/gen.css'] } },
       outputs: ['web', 'ios'],
     });
     for (const dir of ['src', 'i18n', 'shared/below']) mkdirSync(path.join(root, dir), { recursive: true });

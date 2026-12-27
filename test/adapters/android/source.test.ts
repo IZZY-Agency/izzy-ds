@@ -1197,7 +1197,7 @@ describe('runAndroidSource: copy tells in string resources', () => {
   // review 1 of #283, finding 1: the scoped read followed a link the walk never comes to
   it.skipIf(process.platform === 'win32')('at edit, a string file the walk does not come to is not read: in a folder it never enters, or below a link', async () => {
     const cfg = copyCfg();
-    cfg.platforms.android!.translations = ['**/strings.xml'];
+    cfg.platforms.android!.translations = ['**/strings.xml', '.git/*.xml']; // `**` matches no dot folder
     const LOUD = '<resources>\n    <string name="loud">Saved!</string>\n</resources>\n'; // test input
     for (const file of ['shared/strings.xml', 'node_modules/pkg/strings.xml', '.git/strings.xml', 'app/real/strings.xml']) write(file, LOUD);
     symlinkSync('../shared', path.join(root, 'node_modules/locales'));
