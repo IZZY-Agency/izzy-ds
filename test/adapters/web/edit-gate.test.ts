@@ -119,6 +119,17 @@ describe('an edited translation catalog at edit (issue #285)', () => {
     expect((await edit([FR])).results).toEqual([copy(FR)]);
   });
 
+  // a catalog starts the stage, and that asks no tool for a path that would not have started it (review 1 of #327, finding 4)
+  it('beside a stylesheet outside platforms.web.source, there or not, no tool is asked for', async () => {
+    packageJson({ sass: '1.0.0', tailwindcss: '4.0.0' });
+    write('src/main.scss', '.b {\n  color: red;\n}\n');
+    write('src/tw.css', "@import 'tailwindcss';\n");
+    write(FR, '{ "saved": "Enregistré" }\n');
+    write('docs/x.css', CSS);
+    expect((await edit(['docs/typo.css', 'docs/x.css'])).results).toEqual([]);
+    expect(await edit([FR, 'docs/typo.css', 'docs/x.css'])).toMatchObject({ results: [copy(FR, 'pass')], code: 0 });
+  });
+
   it('any other JSON file, and an edit of nothing the platform reads, still starts nothing', async () => {
     write('locales/de.json', '{ "saved": "Gespeichert!" }\n'); // no locale of the project
     expect((await edit(['locales/de.json', 'package.json'])).results).toEqual([]);
@@ -147,6 +158,19 @@ describe('a deleted file at edit, on web (issue #295)', () => {
     expect(await edit([EN])).toMatchObject({ results: [DELETED, ['web:source:pseudo-locale', 'error']], code: 2 });
   });
 
+  // the config may spell a path with `./` or `//`, and an edit never does (review 1 of #327, finding 3)
+  it.each(['locales/{locale}.json', 'locales/./{locale}.json', './locales//{locale}.json'])('the same where the config says %s', async (spelled) => {
+    configure({ options: { i18n: { catalogs: [{ path: spelled }] } } });
+    expect(await edit([PSEUDO])).toMatchObject({ results: [pseudo()], code: 0 });
+    expect(await edit([EN])).toMatchObject({ results: [copy(EN), pseudo()] });
+    rmSync(at(PSEUDO));
+    expect(await edit([PSEUDO])).toMatchObject({ results: [DELETED, pseudo('fail')], code: 1 });
+    await runBuild(root, await loadConfig(root));
+    expect(await edit([PSEUDO])).toMatchObject({ results: [pseudo()], code: 0 });
+    rmSync(at(EN));
+    expect(await edit([EN])).toMatchObject({ results: [DELETED, ['web:source:pseudo-locale', 'error']], code: 2 });
+  });
+
   // a deleted stylesheet or script can be what another file imports, which only the compile of that file tells
   describe('that a compile may have read', () => {
     it.each([
@@ -159,11 +183,27 @@ describe('a deleted file at edit, on web (issue #295)', () => {
       rmSync(at(file), { force: true });
       const absent = await edit([file]);
       expect(compats(absent).length).toBeGreaterThan(0);
-      expect(absent.results).toEqual([...compats(absent), DELETED]);
+      expect(absent.results).toEqual([DELETED, ...compats(absent)]);
       withTools();
       const r = await edit([file]);
       expect(r.results[0]).toEqual(DELETED);
       expect(r.results.slice(1).map(([, outcome]) => outcome)).toContain('error');
+    }, 120_000);
+
+    // a compile reads more than the stylesheets the stage judges: Sass its own list of kinds, Less a file of any name (review 1
+    // of #327, finding 1)
+    it.each([
+      ['an indented Sass partial', 'src/_part.sass', 'src/main.scss', "@use './part';\n.b {\n  color: part.$c;\n}\n"],
+      ['a file of any name Less imports', 'src/part.txt', 'src/main.less', "@import (less) './part.txt';\n.b {\n  color: @c;\n}\n"],
+    ])('%s: the entry that lost it is an error, beside the advice', async (_what, file, entry, text) => {
+      configure({ source: ['src/**/*'] });
+      packageJson({ sass: '1.0.0', less: '4.0.0' });
+      write(entry, text);
+      withTools();
+      const r = await edit([file]);
+      expect(r.results).toEqual([DELETED, [`web:source:stylelint:${entry}`, 'error']]);
+      expect(r.report.results[0]!.advice).toContain(`: "${file}"`);
+      expect(r.code).toBe(2);
     }, 120_000);
 
     it('a template beside them is not', async () => {
@@ -216,6 +256,41 @@ describe('which files of a scope need a tool on web', () => {
     packageJson({ tailwindcss: '4.0.0' });
     write('src/tw.css', "@import 'tailwindcss';\n");
     expect(await needs('src/gone.ts', 'vite.config.ts')).toEqual(['src/gone.ts']);
+  });
+
+  it('what a compile reads by any name: Less and a Tailwind entry do, Sass its own kinds only; a catalog never is', async () => {
+    configure({ source: ['src/**/*'], options: { i18n: { catalogs: [{ path: 'src/i18n/{locale}.json' }] } } });
+    const asked = ['src/gone.txt', 'src/gone.sass', 'src/gone.tsx', 'src/gone.vue', 'src/i18n/fr.json', 'docs/gone.txt'];
+    expect(await needs(...asked)).toEqual([]);
+    write('src/main.scss', '.b {\n  color: red;\n}\n');
+    write('src/C.vue', '<template><p>c</p></template>\n<style>\n.c {\n  color: red;\n}\n</style>\n');
+    expect(await needs(...asked)).toEqual(['src/gone.sass']);
+    write('src/B.vue', '<template><p>b</p></template>\n<style lang="less">\n.b {\n  color: red;\n}\n</style>\n');
+    expect(await needs(...asked)).toEqual(['src/gone.txt', 'src/gone.sass']);
+    rmSync(at('src/B.vue'));
+    rmSync(at('src/main.scss'));
+    write('src/main.less', '.b {\n  color: red;\n}\n');
+    expect(await needs(...asked)).toEqual(['src/gone.txt', 'src/gone.sass']);
+    rmSync(at('src/main.less'));
+    packageJson({ tailwindcss: '4.0.0' });
+    write('src/tw.css', "@import 'tailwindcss';\n");
+    expect(await needs(...asked)).toEqual(['src/gone.txt', 'src/gone.sass']);
+  });
+
+  it('a file no source glob matches counts once a changed path of the source set stands beside it, and not beside a catalog', async () => {
+    write('src/main.scss', '.b {\n  color: red;\n}\n');
+    const outside = ['docs/x.css', 'docs/_p.sass'];
+    expect(await needs(...outside, FR)).toEqual([]);
+    expect(await needs(...outside, 'src/gone.tsx')).toEqual(outside);
+    expect(await webAdapter.filesForTools!({ ...(await ctxOf([...outside, FR])), rejected: ['src/a\\b.css'] })).toEqual(outside);
+  });
+
+  it.skipIf(process.platform === 'win32')('the same beside a link the stage names: one a glob matches, and one to a folder', async () => {
+    write('src/main.scss', '.b {\n  color: red;\n}\n');
+    write('docs/x.css', CSS);
+    symlinkSync('a.css', at('src/linked.css'));
+    symlinkSync('../docs', at('src/dir'));
+    for (const link of ['src/linked.css', 'src/dir']) expect(await needs(link, 'docs/x.css'), link).toEqual(['docs/x.css']);
   });
 
   it.skipIf(process.platform === 'win32')('a link is no file for a tool, whatever is compiled', async () => {

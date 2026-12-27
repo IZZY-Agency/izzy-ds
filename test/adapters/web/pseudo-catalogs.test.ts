@@ -51,6 +51,13 @@ describe('pseudoFiles', () => {
     expect(files.map((f) => f.path)).toEqual(['app/src/i18n/en-XA.json', 'app/src/content/items/en-XA.json']);
   });
 
+  it('names one file for every spelling of its path', async () => {
+    const config = await loadConfig(tmp);
+    const web = config.platforms.web!;
+    const spelled = { ...config, platforms: { ...config.platforms, web: { ...web, options: { i18n: { catalogs: [{ path: './src//./i18n/{locale}.json' }] } } } } };
+    expect((await pseudoFiles(tmp, spelled)).map((f) => f.path)).toEqual(['src/i18n/en-XA.json']);
+  });
+
   it('is deterministic', async () => {
     const config = await loadConfig(tmp);
     expect(await pseudoFiles(tmp, config)).toEqual(await pseudoFiles(tmp, config));

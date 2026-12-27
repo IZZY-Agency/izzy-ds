@@ -22,14 +22,13 @@ import { existsSync, lstatSync } from 'node:fs';
 import path from 'node:path';
 import { workTreeDesignMdFiles } from '../../../check/git.js';
 import type { AdapterContext } from '../../../core/adapter.js';
-import type { Config } from '../../../core/config.js';
 import { homeLayout } from '../../../core/layout.js';
 import { readBytesSafe, readTextSafe } from '../../../core/safe-fs.js';
 import type { CheckUnitResult, Finding } from '../../../core/types.js';
 import { isDesignMdDocument } from '../../../tokens/design-md/files.js';
 import { webDependencies } from '../graph.js';
 import { kindsOf, MARKUP_EXT, type WebProject } from '../project.js';
-import { pseudoLocaleOf, type WebOptions } from '../options.js';
+import { catalogFile, pseudoLocaleOf, type WebOptions } from '../options.js';
 import { pseudoFiles } from '../pseudo/catalogs.js';
 import { catalogNames, copyUnits } from './copy.js';
 import { choosePacks } from './eslint-packs.js';
@@ -38,7 +37,7 @@ import { markupLocals } from './feeds.js';
 import { generatedOf, narrow, readTexts, runScope, sourceFiles, summaryOf, webProjectOf, wholeSourceFiles, withResolvedStylesheets, type ParseCache, type RunScope, type SourceFiles } from './files.js';
 import { designLookups, type DesignLookup } from './impeccable-design.js';
 import { runImpeccable, sourceFindings } from './impeccable-run.js';
-import { markupStyleBlocks } from './preprocessor-compile.js';
+import { markupStyleBlocks, SASS_EXTENSIONS } from './preprocessor-compile.js';
 import { runStylelint, type ToolRun } from './stylelint-run.js';
 import { annotate, suppressionsOf } from './suppressions.js';
 import { mergedFacts } from './tailwind-compile.js';
@@ -127,29 +126,42 @@ function naming({ root, run }: Pick<AdapterContext<WebOptions>, 'root' | 'run'>,
   return files.filter((f) => find(f).length > 0);
 }
 
+// neither a stylesheet, a template nor a script: a kind the stage reports as unsupported is one of these
+const ofNoKind = (file: string) => {
+  const kinds = kindsOf([file]);
+  return kinds.css.length + kinds.markup.length + kinds.scripts.length === 0;
+};
+
 /**
  * The files of the scope that need a tool (Adapter.filesForTools): those the source walk takes, and those only a compile
- * reads, which the walk need not take or find: a stylesheet (one `generated` leaves out, or a deleted one that another still
- * imports), a `preprocessor.prepend` file, and a script a Tailwind entry may load. A catalog needs none, whatever else the
- * project holds.
+ * reads, which the walk need not take or find (one `generated` leaves out, or a deleted one that another file still
+ * imports): a stylesheet or a file of a kind Sass reads; a `preprocessor.prepend` file; a script a Tailwind entry may load;
+ * and, as Less and a Tailwind entry read an import whatever its name, a file of the source globs that is of no kind the
+ * walk knows. Those only a compile reads count where the edit holds a path of the source set, a link or a name no path can
+ * hold included: an edit of catalogs alone starts no tool for a path beside them. A catalog needs none, whatever else the
+ * project holds, unless the walk takes it as a file of its own.
  */
 export async function filesForWebTools(ctx: AdapterContext<WebOptions>): Promise<string[]> {
   if (ctx.scope.all) return filesOf(await sourceFiles(ctx));
   const { files } = ctx.scope;
   const whole = await wholeSourceFiles(ctx);
   const needed = new Set(naming(ctx, files, filesOf(whole)));
+  const globbed = (f: string) => repoPaths(ctx.root, ctx.run).matches(f, ctx.config.platforms.web?.source ?? []);
+  if (![...files, ...(ctx.rejected ?? [])].some(globbed) && naming(ctx, files, whole.links.map((l) => l.path)).length === 0) return [];
   const links = new Set(linksOf(ctx.root, files)); // the stage names a link, and gives it to no tool
   const others = files.filter((f) => !needed.has(f) && !links.has(f));
-  const source = ctx.config.platforms.web?.source ?? [];
-  const sheets = others.filter((f) => kindsOf([f]).css.length > 0);
-  const scripts = others.filter((f) => /\.[cm]?[jt]s$/i.test(f) && repoPaths(ctx.root, ctx.run).matches(f, source));
+  const catalogs = new Set(catalogsAmong(ctx, others));
+  const sheets = others.filter((f) => kindsOf([f]).css.length > 0 || SASS_EXTENSIONS.has(extOf(f)));
+  const scripts = others.filter((f) => /\.[cm]?[jt]s$/i.test(f) && globbed(f));
+  const anyName = others.filter((f) => ofNoKind(f) && !catalogs.has(f) && globbed(f));
   const prepended = naming(ctx, others, ctx.options.preprocessor?.prepend ?? []);
-  if (sheets.length + scripts.length + prepended.length > 0) {
+  if (sheets.length + scripts.length + anyName.length + prepended.length > 0) {
     const texts = new Map<string, string>();
     const tailwind = (await findTailwindEntry(ctx, await webProjectOf(ctx), whole.css, cachedReader(ctx.root, texts))) !== null;
     await readTexts(ctx.root, whole.markup, texts);
     const compiles = preprocessorEntries(whole, texts).length > 0;
-    for (const f of [...(tailwind || compiles ? sheets : []), ...(tailwind ? scripts : []), ...(compiles ? prepended : [])]) needed.add(f);
+    const less = preprocessorEntries(whole, texts, ['less']).length > 0;
+    for (const f of [...(tailwind || compiles ? sheets : []), ...(tailwind ? scripts : []), ...(tailwind || less ? anyName : []), ...(compiles ? prepended : [])]) needed.add(f);
   }
   return files.filter((f) => needed.has(f));
 }
@@ -238,17 +250,15 @@ async function stylelintUnits(
   return { units: [...units, ...toolUnits('stylelint', lint, run)], feeds: run.feeds ?? scope.feeds };
 }
 
-const isPreprocessed = (file: string) => extOf(file) === '.scss' || extOf(file) === '.less';
-
 /**
  * Every entry of the whole source set, a superset: each `.scss` and `.less` file, and each markup file with a scss or
- * less `<style>` block (compileEntries applies the entry rule).
+ * less `<style>` block (compileEntries applies the entry rule). `langs` narrows them to those languages.
  */
-const preprocessorEntries = (whole: SourceFiles, texts: Map<string, string>): string[] => [
-  ...whole.css.filter(isPreprocessed),
+const preprocessorEntries = (whole: SourceFiles, texts: Map<string, string>, langs: readonly string[] = ['scss', 'less']): string[] => [
+  ...whole.css.filter((file) => langs.includes(extOf(file).slice(1))),
   ...whole.markup.filter((file) => {
     const text = texts.get(file);
-    return text !== undefined && markupStyleBlocks(text, extOf(file) === '.astro').some((b) => !b.external && (b.lang === 'scss' || b.lang === 'less'));
+    return text !== undefined && markupStyleBlocks(text, extOf(file) === '.astro').some((b) => !b.external && langs.includes(b.lang));
   }),
 ];
 
@@ -512,8 +522,6 @@ async function impeccableUnits(
 
 // ---- the pseudo-locale ----
 
-const inPackage = (config: Config, rel: string) => (config.packageDir === '.' ? rel : path.posix.join(config.packageDir, rel));
-
 /**
  * One unit per pseudo-locale file: `fail` (web/pseudo-locale-stale) when its committed bytes differ from what
  * `pseudoFiles` derives from the source catalogs. This is the pseudo files' only staleness report (the generator is
@@ -524,8 +532,8 @@ async function pseudoUnits(ctx: AdapterContext<WebOptions>): Promise<CheckUnitRe
   if (catalogs.length === 0) return [];
   const pseudo = pseudoLocaleOf(ctx.options, ctx.config);
   const pairs = catalogs.map((c) => ({
-    source: inPackage(ctx.config, c.path.replaceAll('{locale}', ctx.config.sourceLocale)),
-    pseudo: inPackage(ctx.config, c.path.replaceAll('{locale}', pseudo)),
+    source: catalogFile(ctx.config, c, ctx.config.sourceLocale),
+    pseudo: catalogFile(ctx.config, c, pseudo),
   }));
   const scoped = ctx.scope.all ? null : new Set(repoPaths(ctx.root, ctx.run).named(pairs.flatMap((x) => [x.source, x.pseudo]), ctx.scope.files));
   const wanted = (pair: { source: string; pseudo: string }) => scoped === null || scoped.has(pair.source) || scoped.has(pair.pseudo);

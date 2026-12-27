@@ -12,16 +12,13 @@ import path from 'node:path';
 import { COPY_RULE, copyTellMessage, copyTells, type CopyTell } from '../../../check/copy-tells.js';
 import { repoPaths } from '../../../core/glob.js';
 import type { AdapterContext } from '../../../core/adapter.js';
-import type { Config } from '../../../core/config.js';
 import { isRepoPath, readTextSafe, resolveInside, sha256 } from '../../../core/safe-fs.js';
 import type { CheckUnitResult, Finding } from '../../../core/types.js';
-import { pseudoLocaleOf, type WebOptions } from '../options.js';
+import { catalogFile, pseudoLocaleOf, type WebOptions } from '../options.js';
 import { byCodePoint } from '../../../core/order.js';
 import { locate, positions, type Located } from '../../../check/json-locate.js';
 
 const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err));
-// normalised: the options allow `src/./i18n` and `src//i18n`, which scope.files and stored paths never spell
-const inPackage = (config: Config, rel: string) => path.posix.normalize(config.packageDir === '.' ? rel : path.posix.join(config.packageDir, rel));
 const FIELD = 'platforms.web.options.i18n.catalogs';
 
 const result = (unit: string, findings: Finding[]): CheckUnitResult => ({
@@ -68,7 +65,7 @@ async function catalogFiles(ctx: AdapterContext<WebOptions>): Promise<Catalog[]>
     if (id === undefined) identities.set(file, (id = fileIdentity(ctx.root, file)));
     return id;
   };
-  const pseudoPaths = new Set(catalogs.map((c) => inPackage(ctx.config, c.path.replaceAll('{locale}', pseudo))));
+  const pseudoPaths = new Set(catalogs.map((c) => catalogFile(ctx.config, c, pseudo)));
   const pseudoFiles = new Set<string>();
   for (const file of pseudoPaths) {
     const id = isRepoPath(file) ? await identity(file) : 'unknown';
@@ -78,7 +75,7 @@ async function catalogFiles(ctx: AdapterContext<WebOptions>): Promise<Catalog[]>
   for (const catalog of catalogs) {
     for (const locale of [ctx.config.sourceLocale, ...ctx.config.locales]) {
       if (locale.toLowerCase() === pseudo.toLowerCase()) continue;
-      const file = inPackage(ctx.config, catalog.path.replaceAll('{locale}', locale));
+      const file = catalogFile(ctx.config, catalog, locale);
       if (pseudoPaths.has(file)) continue;
       const id = isRepoPath(file) ? await identity(file) : 'unknown';
       if (id === 'missing' || pseudoFiles.has(id)) continue;
@@ -94,7 +91,7 @@ async function catalogFiles(ctx: AdapterContext<WebOptions>): Promise<Catalog[]>
 /** Every name the config gives a catalog, whether or not a file is there: each locale's (the source's is one), and the pseudo-locale's. */
 export function catalogNames(ctx: Pick<AdapterContext<WebOptions>, 'config' | 'options'>): string[] {
   const locales = [...ctx.config.locales, pseudoLocaleOf(ctx.options, ctx.config)];
-  return ctx.options.i18n.catalogs.flatMap((c) => locales.map((locale) => inPackage(ctx.config, c.path.replaceAll('{locale}', locale))));
+  return ctx.options.i18n.catalogs.flatMap((c) => locales.map((locale) => catalogFile(ctx.config, c, locale)));
 }
 
 // A JSON Pointer up to POINTER_MAX characters is a finding's symbol as it is, so the identity a baseline holds for it never

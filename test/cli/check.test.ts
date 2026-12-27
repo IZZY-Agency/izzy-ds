@@ -163,6 +163,19 @@ describe('output', () => {
     expect(parseStoredReport(JSON.stringify(without))?.results).toEqual(without.results);
   });
 
+  // review 1 of #327, finding 6: a name that reads like the launcher is no command to rewrite
+  it('a deleted path is named the same in the human report and in --json', async () => {
+    const root = await repo();
+    const files = [`src/run npx izzy-ds@${VERSION} check.css`, `src/say " run npx izzy-ds@${VERSION} check.css`];
+    const opts: Partial<CheckCliOptions> = { tier: 'edit', files };
+    const report = JSON.parse((await check(root, { ...opts, json: true }, { adapters: [adapter('web', [])] })).out) as CheckReport;
+    const { advice } = report.results.find((u) => u.unit === 'web:source:deleted')!;
+    for (const f of files) expect(advice).toContain(JSON.stringify(f));
+    const human = await check(root, opts, { adapters: [adapter('web', [])] });
+    expect(human.out.split('\n').filter((l) => l.startsWith('ADVICE'))).toEqual([`ADVICE   web:source:deleted  ${advice}`]);
+    expect(human.code).toBe(0);
+  });
+
   // PR #10 C8: JSON.stringify leaves these literal, and a terminal acts on them.
   it('--json escapes C1 and bidi controls, U+2028, U+2029 and DEL as \\uXXXX, and still parses to the same report', async () => {
     const root = await repo();

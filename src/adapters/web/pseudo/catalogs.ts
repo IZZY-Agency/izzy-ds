@@ -5,7 +5,7 @@ import type { Config } from '../../../core/config.js';
 import { ConfigError } from '../../../core/config.js';
 import { readTextSafe, resolveInside, UnsafePathError } from '../../../core/safe-fs.js';
 import type { GeneratedFile } from '../../../core/seams.js';
-import { pseudoLocaleOf, webOptionsSchema, type WebOptions } from '../options.js';
+import { catalogFile, pseudoLocaleOf, webOptionsSchema, type WebOptions } from '../options.js';
 import { pseudoString } from './transform.js';
 
 const FIELD = 'platforms.web.options.i18n.catalogs';
@@ -22,9 +22,6 @@ export function pseudoCatalog(json: unknown, keep: readonly string[]): unknown {
   }
   return json;
 }
-
-const withPackageDir = (config: Config, rel: string): string =>
-  config.packageDir === '.' ? rel : path.posix.join(config.packageDir, rel);
 
 /**
  * The pseudo-locale (pseudoLocaleOf), refused with a ConfigError when it is the source locale or a configured locale:
@@ -96,14 +93,14 @@ export async function pseudoFiles(root: string, config: Config): Promise<Generat
   const real = new Map<string, string>();
   for (const catalog of options.i18n.catalogs) {
     for (const locale of [config.sourceLocale, ...config.locales]) {
-      const file = withPackageDir(config, catalog.path.replaceAll('{locale}', locale));
+      const file = catalogFile(config, catalog, locale);
       if (!real.has(fold(file))) real.set(fold(file), file);
     }
   }
   const pairs = options.i18n.catalogs.map((catalog) => ({
     catalog,
-    source: withPackageDir(config, catalog.path.replaceAll('{locale}', config.sourceLocale)),
-    destination: withPackageDir(config, catalog.path.replaceAll('{locale}', pseudo)),
+    source: catalogFile(config, catalog, config.sourceLocale),
+    destination: catalogFile(config, catalog, pseudo),
   }));
   const refuse = (source: string, destination: string, why: string) =>
     new BuildError(`the ${pseudo} pseudo-locale of ${source} would be written to ${destination}, ${why}; change ${FIELD} so no catalog path is another's pseudo-locale path`, {

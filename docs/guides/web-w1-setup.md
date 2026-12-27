@@ -799,7 +799,12 @@ The `edit` tier checks only the files you name, with the source stage only. It t
 npx --no-install izzy-ds check --tier edit --files src/components/Card.tsx
 ```
 
-A translation catalog listed in `platforms.web.options.i18n.catalogs` is checked too, wherever it is, and needs none of the npm tools. An edit of the source catalog also reports the pseudo-locale as stale until you run `izzy-ds build`. A deleted file fails nothing by itself: an `ADVICE` line names it. What still needs it, such as a stylesheet that imports it, can fail.
+A translation catalog listed in `platforms.web.options.i18n.catalogs` is checked too, wherever it is. A catalog needs no npm tool unless `source` also takes it as a file of its own, such as a catalog that ends in `.js`. When an edit of the source catalog changes what the pseudo-locale should hold, the pseudo-locale is reported as stale until you run `izzy-ds build`.
+
+A deleted file fails nothing by itself: an `ADVICE` line names it, on any host. These deletions can still fail:
+
+- the source catalog or the pseudo-locale file, as the config lists them;
+- a file that a Sass, Less or Tailwind stylesheet still imports: the error is on the stylesheet that lost it. In a project with such a stylesheet, a deleted file that one could import needs the npm tools, and a tool that is missing is an error, as for any edit.
 
 ### Tailwind classes
 
