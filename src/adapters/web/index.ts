@@ -29,6 +29,7 @@ async function detect(root: string): Promise<boolean> {
 export const webAdapter = defineAdapter<WebOptions>({
   platform: 'web',
   optionsSchema: webOptionsSchema,
+  sourceNamesLinkedFolders: true,
   outputOptionsSchema: webOutputOptionsSchema,
   // A spec's rendered-exceptions may cover only axe's audit (issue #160): a third-party judge that can be wrong on an
   // element. Never a screenshot comparison, a hard-coded string, motion, impeccable (it has its own reasoned marker) or

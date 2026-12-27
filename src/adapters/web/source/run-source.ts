@@ -44,6 +44,7 @@ import { prepareTailwind, tailwindUnitsOf } from './tailwind-judge.js';
 import { motionFailure } from './stylelint-rules.js';
 import { checkSites } from './templates/index.js';
 import { gapUnits } from '../../../check/gaps.js';
+import { linkUnits } from '../../../check/links.js';
 import { withHint } from '../../../check/hints.js';
 import { byCodePoint } from '../../../core/order.js';
 import { cliCommand } from '../../../lifecycle/package.js';
@@ -114,6 +115,7 @@ export async function runSource(ctx: AdapterContext<WebOptions>): Promise<CheckU
   const reported = [...stylelint.units, ...templates].flatMap((u) => u.findings);
   const units = [
     ...gapUnits(files.gaps, { prefix: 'web:source', scope: 'web', stage: 'source', globs: 'platforms.web.source' }),
+    ...linkUnits('web', files.links),
     ...stylelint.units,
     ...unsupportedUnits(files.unsupported, 'templates'),
     ...templates,

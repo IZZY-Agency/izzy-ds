@@ -35,6 +35,9 @@ export interface Adapter<O = unknown> {
   // true when its source stage also reads the platform's `translations` (iOS: the copy units over String Catalogs), so a
   // scoped edit of a translation file runs that stage (review codex-1 R14); absent: only `source` files do
   sourceReadsTranslations?: true;
+  // true when its source stage names a link to a folder its globs could match below (web, Android), so a scoped edit of such
+  // a link runs that stage; absent: only a file the globs match does (issue #252)
+  sourceNamesLinkedFolders?: true;
   // the rendered rules a spec's `rendered-exceptions` may cover on this platform (issue #160): a platform's own audit
   // that can be wrong on an element. Absent: none. Never a screenshot comparison, a crash or a missing render. A refused
   // rule says why, in words the `<p>/rendered-exception-rule` finding prints.

@@ -1,6 +1,6 @@
 // Configs, registries, specs, adapter results, compat pins, baseline entries, reasons, hosts and environments below
 // are test inputs.
-import { readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, symlinkSync } from 'node:fs';
 import { readdir, symlink } from 'node:fs/promises';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -195,6 +195,22 @@ describe('runCheck: stages and tiers', () => {
     const webOnly = passing('web');
     await go(root, { tier: 'edit', scope: { all: false, files: ['src/en.json'], components: [] } }, { deps: { adapters: [webOnly, passing('ios', { sourceReadsTranslations: true })] } });
     expect(webOnly.calls).toEqual([]);
+  });
+
+  // issue #252: git names a changed link to a folder by the link's own path, which no file glob matches
+  it.skipIf(process.platform === 'win32')('edit with only a link to a folder a source glob could match below runs the source stage of the adapter that names such links, and only it', async () => {
+    const root = await repo(WEB_IOS);
+    for (const dir of ['src/real', 'docs', 'Sources', 'shared']) mkdirSync(path.join(root, dir), { recursive: true });
+    for (const link of ['src/linkeddir', 'docs/linkeddir', 'Sources/linkeddir']) symlinkSync('../shared', path.join(root, link));
+    const edit = async (...files: string[]) => {
+      const [web, ios] = [stubAdapter('web', { sourceNamesLinkedFolders: true }), passing('ios')];
+      const r = await go(root, { tier: 'edit', scope: { all: false, files, components: [] } }, { deps: { adapters: [web, ios] } });
+      expect(ios.calls).toEqual([]);
+      return { asked: web.calls.some((c) => c.method === 'run'), units: r.results.length, code: r.evaluation.exitCode };
+    };
+    expect(await edit('src/linkeddir')).toEqual({ asked: true, units: 0, code: 0 }); // the adapter's answer, nothing here, stands
+    expect(await edit('src/real', 'src/gone')).toMatchObject({ asked: false });
+    expect(await edit('docs/linkeddir', 'Sources/linkeddir')).toMatchObject({ asked: false });
   });
 
   it('pr records call order: freshness check, spec check, web source with {all:true}, web rendered with the graph-selected scope', async () => {

@@ -11,8 +11,9 @@ import { XMLValidator } from 'fast-xml-parser';
 import path from 'node:path';
 import { COPY_RULE, copyTellMessage, copyTells } from '../../check/copy-tells.js';
 import { gapsInScope } from '../../check/gaps.js';
+import { linksInScope, sourceLinks, type SourceLink } from '../../check/links.js';
 import type { AdapterContext } from '../../core/adapter.js';
-import { takesFile, walkRepo, type RepoGap } from '../../core/glob.js';
+import { couldReach, takesFile, walkRepo, type RepoGap } from '../../core/glob.js';
 import { isRepoPath, readTextSafe } from '../../core/safe-fs.js';
 import type { CheckUnitResult, Finding } from '../../core/types.js';
 import { lineAt, lineStartsOf } from './kotlin-text.js';
@@ -111,17 +112,22 @@ function findingsOf(file: string, locale: string, src: string): Finding[] {
 const localeOf = (dir: string) => folderLocale(path.posix.basename(dir));
 const isPseudo = (dir: string) => PSEUDO.has(localeOf(dir) ?? '');
 
-/** The copy units of the files in scope, and the gaps of the walk that found them (see the header). */
-export async function copyUnits(ctx: AdapterContext<AndroidOptions>): Promise<{ units: CheckUnitResult[]; gaps: RepoGap[] }> {
+/** The copy units of the files in scope, and the gaps and links of the walk that found them (see the header). */
+export async function copyUnits(ctx: AdapterContext<AndroidOptions>): Promise<{ units: CheckUnitResult[]; gaps: RepoGap[]; links: SourceLink[] }> {
   const globs = ctx.config.platforms.android?.translations ?? [];
-  if (globs.length === 0) return { units: [], gaps: [] };
+  if (globs.length === 0) return { units: [], gaps: [], links: [] };
   const keep = (f: string) => !isPseudo(path.posix.dirname(f));
   const takes = (f: string) => takesFile(f, globs, [], keep);
-  // a scoped run walks only for a changed name no path can hold: a file of its scope that can't be read is that file's own
-  // error below
+  // a scoped run walks only for a changed name no path can hold, and for a file of its scope the globs take, or could match
+  // below: that one may be a link or lie below one. A file of its scope that can't be read is that file's own error below
   const odd = ctx.scope.all ? [] : (ctx.rejected ?? []).filter(takes);
-  const { files: found, gaps: met } = ctx.scope.all || odd.length > 0 ? await walkRepo(ctx.root, globs, [], { keep, rejectsIn: isPseudo }) : { files: [], gaps: [] };
-  const files = ctx.scope.all ? found : ctx.scope.files.filter((f) => isRepoPath(f) && takes(f));
+  const walks = ctx.scope.all || odd.length > 0 || ctx.scope.files.some((f) => takes(f) || couldReach(f, globs));
+  const { files: found, links: matched, linkedFolders, gaps: met } = walks ? await walkRepo(ctx.root, globs, [], { keep, rejectsIn: isPseudo, linkedFolders: true }) : { files: [], links: [], linkedFolders: [], gaps: [] };
+  const allLinks = sourceLinks(matched, linkedFolders);
+  const links = linksInScope(ctx.root, allLinks, ctx.scope, takes, odd);
+  // the read below follows a link inside the repository: a file at or below one is said by the link's unit alone
+  const linked = (f: string) => linksInScope(ctx.root, allLinks, { all: false, files: [f], components: [] }, takes).length > 0;
+  const files = ctx.scope.all ? found : ctx.scope.files.filter((f) => isRepoPath(f) && takes(f) && !linked(f));
   const gaps = ctx.scope.all ? met : gapsInScope(ctx.root, met, { all: false, files: odd, components: [] }, takes);
   const configured = [ctx.config.sourceLocale, ...ctx.config.locales];
   const units: CheckUnitResult[] = [];
@@ -152,5 +158,5 @@ export async function copyUnits(ctx: AdapterContext<AndroidOptions>): Promise<{ 
     }
     units.push({ unit, scope: 'android', stage: 'source', outcome: findings.length > 0 ? 'fail' : 'pass', findings });
   }
-  return { units, gaps };
+  return { units, gaps, links };
 }

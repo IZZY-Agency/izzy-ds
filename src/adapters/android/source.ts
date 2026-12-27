@@ -38,6 +38,7 @@ import type { CheckUnitResult, Finding } from '../../core/types.js';
 import { cliCommand } from '../../lifecycle/package.js';
 import { trustRecord, verifyTrust } from '../../lifecycle/trust/store.js';
 import { gapsInScope, unreadUnits } from '../../check/gaps.js';
+import { linksInScope, linkUnits, sourceLinks, type SourceLink } from '../../check/links.js';
 import { copyUnits } from './copy.js';
 import { renderDetektYaml } from './detekt-config.js';
 import type { Runner } from './exec.js';
@@ -161,15 +162,17 @@ const notChecked = (ctx: AdapterContext<AndroidOptions>) => [...(ctx.config.plat
 
 /**
  * The files in scope: `platforms.android.source`, less `generated`, the kit's folder and the kit's own output folder, and
- * what the walk could not look at.
+ * what the walk could not look at, and the links it did not follow.
  */
-async function sourceFiles(ctx: AdapterContext<AndroidOptions>): Promise<{ files: string[]; gaps: RepoGap[] }> {
+async function sourceFiles(ctx: AdapterContext<AndroidOptions>): Promise<{ files: string[]; gaps: RepoGap[]; links: SourceLink[] }> {
   const globs = ctx.config.platforms.android?.source ?? [];
   const keep = (f: string) => isKotlin(f) || f.endsWith('.xml');
-  const { files: whole, gaps } = await walkRepo(ctx.root, globs, notChecked(ctx), { keep });
-  if (ctx.scope.all) return { files: whole, gaps };
+  const { files: whole, links: matched, linkedFolders, gaps } = await walkRepo(ctx.root, globs, notChecked(ctx), { keep, linkedFolders: true });
+  const links = sourceLinks(matched, linkedFolders);
+  if (ctx.scope.all) return { files: whole, gaps, links };
+  const takes = (f: string) => takesFile(f, globs, notChecked(ctx), keep);
   const scoped = new Set(ctx.scope.files);
-  return { files: whole.filter((f) => scoped.has(f)), gaps: gapsInScope(ctx.root, gaps, ctx.scope, (f) => takesFile(f, globs, notChecked(ctx), keep), ctx.rejected) };
+  return { files: whole.filter((f) => scoped.has(f)), gaps: gapsInScope(ctx.root, gaps, ctx.scope, takes, ctx.rejected), links: linksInScope(ctx.root, links, ctx.scope, takes, ctx.rejected) };
 }
 
 type Java = { bin: string; home: string } | { problem: string };
@@ -882,7 +885,7 @@ async function lintUnits(stage: Stage): Promise<CheckUnitResult[]> {
 
 /** The source stage (see the header). */
 export async function runAndroidSource(ctx: AdapterContext<AndroidOptions>, deps: SourceDeps): Promise<CheckUnitResult[]> {
-  const { files, gaps } = await sourceFiles(ctx);
+  const { files, gaps, links } = await sourceFiles(ctx);
   const kotlin = files.filter(isKotlin);
   const xml = files.filter((f) => f.endsWith('.xml'));
   const units: CheckUnitResult[] = [];
@@ -929,5 +932,5 @@ export async function runAndroidSource(ctx: AdapterContext<AndroidOptions>, deps
     units.push(errorUnit('android:source:paths', `a tool reported locations that are not files of this repository, so their findings could not be placed:\n${paths.join('\n')}`));
   }
   const copy = await copyUnits(ctx);
-  return [...unreadUnits('android', gaps, copy.gaps), ...units, ...copy.units];
+  return [...unreadUnits('android', gaps, copy.gaps), ...linkUnits('android', links, copy.links), ...units, ...copy.units];
 }
