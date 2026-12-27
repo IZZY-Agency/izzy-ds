@@ -59,12 +59,17 @@ function suffixesOf(glob: string): string[] {
 export const couldEndWith = (glob: string, ext: string): boolean => suffixesOf(glob).some((s) => s.endsWith(ext) || ext.endsWith(s));
 
 /**
- * What a walk could not look at (issue #121), below or on the way to where one of its globs could match:
+ * What a walk, or a search for a project, could not look at (issue #121), below or on the way to where one of its globs
+ * could match:
  * - `unreadable`: a folder that can't be listed (`code`: EACCES or EPERM), a glob's start folder included; with `listed`,
- *   a folder that can be listed and not entered (mode 644): its own mode keeps the walk out of those in it;
+ *   a folder that can be listed and not entered (mode 644): its own mode keeps the walk out of those in it. Of kind
+ *   `file`, a project file a search could not read (issue #307, project-files.ts); a walk reads no file, so it gives none;
  * - `name`: a file, or the topmost folder on its way, whose name `isRepoPath` rejects (a control character, a backslash,
  *   a Windows drive prefix), so no tool can be given the path and no result can store it.
  * `path` is repo-relative, '.' for the root. The walk only says it; what it means is each caller's decision.
+ * `owner` and `link` are of an unreadable one, for what a person can do about it: another user owns it, so only they or an
+ * administrator can change its mode, or a look at it did not show whose it is; the project file is a link, and what it leads
+ * to is what can't be read. Without either, a look showed what `kind` says, and that this user owns it (not told on Windows).
  */
 export interface RepoGap {
   path: string;
@@ -72,6 +77,21 @@ export interface RepoGap {
   why: 'unreadable' | 'name';
   code?: string;
   listed?: true;
+  owner?: 'other' | 'unknown';
+  link?: true;
+}
+
+/**
+ * RepoGap's `owner` and `link` of the entry `abs`, by one look at it, so its kind and its owner are of the same entry. A
+ * folder is looked at through a link, as a chmod acts on it: only the root can be reached by one (`--root`), as neither the
+ * walk nor a search follows any other.
+ */
+export async function entryFacts(abs: string, kind: RepoGap['kind']): Promise<Pick<RepoGap, 'owner' | 'link'>> {
+  const entry = await (kind === 'folder' ? fsp.stat(abs) : fsp.lstat(abs)).catch(() => null);
+  if (entry?.isSymbolicLink()) return { link: true };
+  if (entry === null || !(kind === 'folder' ? entry.isDirectory() : entry.isFile())) return { owner: 'unknown' };
+  const uid = process.geteuid?.();
+  return uid === undefined || entry.uid === uid ? {} : { owner: 'other' };
 }
 
 export interface RepoWalk {
@@ -132,8 +152,9 @@ function oddPart(rel: string): string {
 
 // The gap of a folder that can't be entered. Whether it can be listed only words it.
 async function closedGap(root: string, closed: { path: string; code: string }): Promise<RepoGap> {
-  const listed = await fsp.readdir(path.join(root, ...closed.path.split('/'))).then(() => true, () => false);
-  return { path: closed.path === '' ? '.' : closed.path, kind: 'folder', why: 'unreadable', code: closed.code, ...(listed ? { listed } : {}) };
+  const abs = path.join(root, ...closed.path.split('/'));
+  const listed = await fsp.readdir(abs).then(() => true, () => false);
+  return { path: closed.path === '' ? '.' : closed.path, kind: 'folder', why: 'unreadable', code: closed.code, ...(listed ? { listed } : {}), ...(await entryFacts(abs, 'folder')) };
 }
 
 // The gap of the folder `rel` ('' for the root) whose listing was refused with `code`: the folder on the way that can't be
@@ -142,7 +163,7 @@ async function unlistedGap(root: string, rel: string, code: string): Promise<Rep
   const closed = await closedAbove(root, rel);
   if (closed !== null && (closed.path === '' || isRepoPath(closed.path))) return closedGap(root, closed);
   if (rel !== '' && !isRepoPath(rel)) return { path: oddPart(rel), kind: 'folder', why: 'name' };
-  return { path: rel === '' ? '.' : rel, kind: 'folder', why: 'unreadable', code };
+  return { path: rel === '' ? '.' : rel, kind: 'folder', why: 'unreadable', code, ...(await entryFacts(path.join(root, ...rel.split('/')), 'folder')) };
 }
 
 const refusedCode = (err: unknown): string | null => {
@@ -178,13 +199,20 @@ export const gapsOnce = (gaps: readonly RepoGap[]): RepoGap[] => [...new Map(gap
 /** A path as a message quotes it: where it starts and ends is plain, and a control character in it is an escape. */
 export const quoted = (p: string) => JSON.stringify(p).replaceAll('\u007f', '\\u007f');
 
-/** What is wrong at a gap, without what follows from it or what to do: `src/a can't be listed (EACCES)`. */
-export function gapProblem(gap: RepoGap): string {
-  if (gap.why === 'unreadable') return `${gap.path === '.' ? "the project's root folder" : gap.path} can't be ${gap.listed ? 'entered' : 'listed'} (${gap.code})`;
-  if (/[\u0000-\u001f\u007f]/.test(gap.path)) return `${quoted(gap.path)} has a control character in its name`;
-  if (gap.path.includes('\\')) return `${quoted(gap.path)} has a backslash in its name`;
-  return `${quoted(gap.path)} has a name that starts like a Windows drive`;
+/** A gap's place as a message names it. */
+export const gapName = (gap: RepoGap): string => (gap.why === 'name' ? quoted(gap.path) : gap.path === '.' ? "the project's root folder" : gap.path);
+
+/** What is wrong there, after its name: `can't be listed (EACCES)`. */
+export function gapFault(gap: RepoGap): string {
+  if (gap.why === 'unreadable' && gap.kind === 'file') return `${gap.link ? 'leads to a file that ' : ''}can't be read (${gap.code})`;
+  if (gap.why === 'unreadable') return `can't be ${gap.listed ? 'entered' : 'listed'} (${gap.code})`;
+  if (/[\u0000-\u001f\u007f]/.test(gap.path)) return 'has a control character in its name';
+  if (gap.path.includes('\\')) return 'has a backslash in its name';
+  return 'has a name that starts like a Windows drive';
 }
+
+/** What is wrong at a gap, without what follows from it or what to do: `src/a can't be listed (EACCES)`. */
+export const gapProblem = (gap: RepoGap): string => `${gapName(gap)} ${gapFault(gap)}`;
 
 /** walkRepoWhole's refusal: every gap, for the caller to word with what to do about it. */
 export class WalkGapError extends Error {

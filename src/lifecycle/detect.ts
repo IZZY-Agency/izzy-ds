@@ -7,7 +7,7 @@
 import { lstat, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { parse as parseYaml } from 'yaml';
-import { gapNote } from '../check/gaps.js';
+import { alikeGaps, gapNote, gapPlace } from '../check/gaps.js';
 import { withHint } from '../check/hints.js';
 import type { Adapter } from '../core/adapter.js';
 import { gapsOnce, type RepoGap } from '../core/glob.js';
@@ -39,14 +39,17 @@ export async function detectAgents(root: string): Promise<AgentId[]> {
   return found;
 }
 
-/** A folder detection could not look in, and the platforms whose search it left incomplete, in the adapters' order. */
+/**
+ * A folder detection could not look in, or a project file it could not read, and the platforms whose search it left
+ * incomplete, in the adapters' order.
+ */
 export interface DetectionGap extends RepoGap {
   platforms: Platform[];
 }
 
 export interface DetectedPlatforms {
   platforms: Platform[]; // whose adapter detects the repo, in the adapters' order
-  gaps: DetectionGap[]; // the folders any adapter would have looked in and could not, each once
+  gaps: DetectionGap[]; // the folders and project files any adapter would have looked in and could not, each once
 }
 
 export async function detectPlatforms(root: string, adapters: readonly Adapter[]): Promise<DetectedPlatforms> {
@@ -61,7 +64,7 @@ export async function detectPlatforms(root: string, adapters: readonly Adapter[]
   return { platforms, gaps: detectionGaps(met) };
 }
 
-/** What several detections could not look at: each folder once, with the platforms it was met by. */
+/** What several detections could not look at: each folder or file once, with the platforms it was met by. */
 export function detectionGaps(met: readonly { platform: Platform; gaps: readonly RepoGap[] }[]): DetectionGap[] {
   const by = (path: string) => [...new Set(met.filter((m) => m.gaps.some((g) => g.path === path)).map((m) => m.platform))];
   return gapsOnce(met.flatMap((m) => m.gaps)).map((g) => ({ ...g, platforms: by(g.path) }));
@@ -69,30 +72,40 @@ export function detectionGaps(met: readonly { platform: Platform; gaps: readonly
 
 const PLATFORM_NAMES: Record<Platform, string> = { web: 'web', ios: 'iOS', android: 'Android' };
 
-// Which projects detection could not look for in a folder: another platform's may have been found in it by name.
+// Which projects detection could not look for in a folder or a project file: another platform's may have been found in
+// the folder by name.
 function detectionNote(gap: DetectionGap): InstallGap {
   const names = gap.platforms.map((p) => PLATFORM_NAMES[p]);
   const list = names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} or ${names.at(-1)}`;
-  return { gap, so: `izzy-ds could not look for ${list.startsWith('web') ? 'a' : 'an'} ${list} project there`, again: 'run this again' };
+  const so = (several: boolean) => `izzy-ds could not look for ${list.startsWith('web') ? 'a' : 'an'} ${list} project ${gapPlace(gap, several)}`;
+  return { gap, so: so(false), soOfSeveral: so(true), again: 'run this again' };
 }
 
-/** What detection says of a folder it could not look in (issue #253). */
-export const detectionGap = (gap: DetectionGap): string => gapNote([detectionNote(gap)]);
+/**
+ * What detection says of the folders it could not look in (issue #253) and the project files it could not read (issue #307):
+ * one line for all that are alike, with the remedy once. `most`: how many of them a line names (gapNote); the report, a file,
+ * names each, as it is the one place that says them.
+ */
+export const detectionLines = (gaps: readonly DetectionGap[], most?: number): string[] =>
+  alikeGaps(gaps, (g) => g, (g) => g.platforms).map((alike) => gapNote([detectionNote(alike[0]!)], alike, most));
 
 /**
- * A plan's notes of what could not be looked at: one line per folder, sorted, with everything that follows from it, and the
- * installers' platforms it is about. What detection says of a platform gives way to what its installer says of the folder.
+ * A plan's notes of what could not be looked at: one line per folder or file, sorted, or for all that are alike, with
+ * everything that follows from it, and the installers' platforms it is about. What detection says of a platform gives way to what its installer says of the folder.
  */
 export function planGapNotes(detected: readonly DetectionGap[], installs: ReadonlyMap<Platform, readonly InstallGap[]>): { platforms: Platform[]; line: string }[] {
   const own = [...installs].flatMap(([platform, list]) => list.map((note) => ({ platform, note })));
-  return gapsOnce([...detected, ...own.map((o) => o.note.gap)]).map((gap) => {
+  const places = gapsOnce([...detected, ...own.map((o) => o.note.gap)]).map((gap) => {
     const here = own.filter((o) => o.note.gap.path === gap.path);
     const left = (detected.find((g) => g.path === gap.path)?.platforms ?? []).filter((p) => !here.some((o) => o.platform === p));
     return {
+      gap,
       platforms: [...new Set(here.map((o) => o.platform))],
-      line: gapNote([...(left.length === 0 ? [] : [detectionNote({ ...gap, platforms: left })]), ...here.map((o) => o.note)]),
+      notes: [...(left.length === 0 ? [] : [detectionNote({ ...gap, platforms: left })]), ...here.map((o) => o.note)],
     };
   });
+  const said = ({ platforms, notes }: (typeof places)[number]) => [platforms, notes.map(({ gap: _gap, ...note }) => note)];
+  return alikeGaps(places, (p) => p.gap, said).map((alike) => ({ platforms: alike[0]!.platforms, line: gapNote(alike[0]!.notes, alike.map((p) => p.gap)) }));
 }
 
 /**
@@ -102,7 +115,7 @@ export function planGapNotes(detected: readonly DetectionGap[], installs: Readon
  */
 export function assertLooked({ platforms, gaps }: DetectedPlatforms, otherwise = ''): void {
   if (platforms.length > 0 || gaps.length === 0) return;
-  throw new PlanError('invalid', withHint(`no supported platform was detected, and izzy-ds could not look everywhere: ${gaps.map(detectionGap).join('\n')}`, otherwise));
+  throw new PlanError('invalid', withHint(`no supported platform was detected, and izzy-ds could not look everywhere: ${detectionLines(gaps).join('\n')}`, otherwise));
 }
 
 export class PackageManagerError extends Error {

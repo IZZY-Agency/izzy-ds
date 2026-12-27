@@ -16,9 +16,10 @@ import { readdir } from 'node:fs/promises';
 import path from 'node:path';
 import type { Detection } from '../../core/adapter.js';
 import { ConfigError, FILE_FIELD, loadConfig } from '../../core/config.js';
-import { gapsOnce, listingGap, readingGap, type RepoGap } from '../../core/glob.js';
+import { gapsOnce, listingGap, type RepoGap } from '../../core/glob.js';
+import { projectFileGap } from '../project-files.js';
 import { readTextSafe } from '../../core/safe-fs.js';
-import { blocksNamed, dialectOf, GradleScriptError, lexGradle, type Token } from './gradle-script.js';
+import { blocksNamed, dialectOf, endsStatement, GradleScriptError, lexGradle, mentions, startsStatement, type Token } from './gradle-script.js';
 import { parseCatalog } from './install-catalog.js';
 import { applyFalseAfter, libsUnreadable, scanTokens, settingsMembership, type CatalogRef } from './install-project.js';
 
@@ -66,26 +67,28 @@ const COMPOSE_PLUGIN = 'org.jetbrains.kotlin.plugin.compose';
 // The walk, when the settings can't be read for certain: every Gradle script under the Gradle root, at any depth (the
 // depth limit is findGradleRoot's), never inside a folder holding a settings file of its own (another build); links are
 // not followed. It stops at the first script `found` accepts.
-async function walkScripts(root: string, rel: string, gaps: RepoGap[], found: (file: string, text: string) => Promise<boolean>, nested = false): Promise<boolean> {
+async function walkScripts(root: string, rel: string, gaps: RepoGap[], named: ReadonlySet<string>, found: (file: string, text: string) => Promise<boolean>, nested = false): Promise<boolean> {
   const join = (n: string) => (rel === '.' ? n : `${rel}/${n}`);
   const list = await entries(root, rel, gaps);
   if (nested && list.some((e) => e.file && SETTINGS.has(e.name))) return false;
   for (const e of list) {
     if (!e.file || !(e.name.endsWith('.gradle') || e.name.endsWith('.gradle.kts')) || SETTINGS.has(e.name)) continue;
-    const text = await textOrNull(root, join(e.name), gaps);
+    const text = await textOrNull(root, join(e.name), gaps, named);
     if (text !== null && (await found(join(e.name), text))) return true;
   }
-  for (const e of list) if (e.dir && !SKIP.has(e.name) && (await walkScripts(root, join(e.name), gaps, found, true))) return true;
+  for (const e of list) if (e.dir && !SKIP.has(e.name) && (await walkScripts(root, join(e.name), gaps, named, found, true))) return true;
   return false;
 }
 
-async function textOrNull(root: string, rel: string, gaps: RepoGap[]): Promise<string | null> {
+// `named`: the build files the settings name themselves (namedBuildFiles). A file in a folder detection
+// never enters is no gap, though settings may include a module from one (review 1 of #329, finding 6).
+async function textOrNull(root: string, rel: string, gaps: RepoGap[], named?: ReadonlySet<string>): Promise<string | null> {
   try {
     return await readTextSafe(root, rel);
   } catch (err) {
-    const gap = await readingGap(root, rel, err); // a module's folder is read by name, never listed
+    const gap = await projectFileGap(root, rel, err, { generated: SKIP, named: named?.has(rel) }); // a module's folder is read by name, never listed
     if (gap !== null) gaps.push(gap);
-    return null; // missing or unreadable: not evidence
+    return null; // not evidence
   }
 }
 
@@ -141,11 +144,73 @@ async function settingsOf(root: string, gradleRoot: string, gaps: RepoGap[]): Pr
   return only === null || only.tokens === null ? null : { file: only.file, tokens: only.tokens };
 }
 
+// The value a statement gives `buildFileName` at token k: a complete literal that is a plain file name, else null (a template,
+// a longer expression, a path).
+function buildFileNameAt(tokens: readonly Token[], k: number): string | null {
+  const v = tokens[k + 1]?.text === '=' ? k + 2 : k + 1;
+  const value = tokens[v]?.kind === 'string' && endsStatement(tokens, v) ? tokens[v]!.value : null;
+  return typeof value === 'string' && !value.includes('/') ? value : null;
+}
+
+// The path of the project whose member token k is: `project(":app").<k>`; ':' for `rootProject.<k>`; null for any other.
+// `at` is where that expression starts.
+function projectOf(tokens: readonly Token[], k: number): { project: string; at: number } | null {
+  if (tokens[k - 1]?.text !== '.') return null;
+  if (tokens[k - 2]?.text === 'rootProject') return { project: ':', at: k - 2 };
+  const project = tokens[k - 3]?.value;
+  const called = tokens[k - 2]?.text === ')' && tokens[k - 4]?.text === '(' && tokens[k - 5]?.text === 'project';
+  return called && typeof project === 'string' && project.startsWith(':') ? { project, at: k - 5 } : null;
+}
+
+// Where `rootProject.children.forEach {` starts (or `.each {`), when what its block does to each child, `it` or the name the
+// block gives it, is the statement that sets the member at token k; else null.
+function everyChildAt(tokens: readonly Token[], k: number): number | null {
+  if (tokens[k]!.depth !== 1 || tokens[k - 1]?.text !== '.') return null;
+  let open = k;
+  while (tokens[open]!.depth !== 0) open--;
+  const at = open - 5;
+  if (at < 0 || !/^rootProject\.children\.(each|forEach)\{$/.test(tokens.slice(at, open + 1).map((t) => t.text).join('')) || !startsStatement(tokens, at)) return null;
+  const named = tokens[open + 2]?.text === '-' && tokens[open + 3]?.text === '>';
+  if (tokens[k - 2]?.text !== (named ? tokens[open + 1]!.text : 'it')) return null;
+  if (k - 2 !== open + (named ? 4 : 1) && !startsStatement(tokens, k - 2)) return null;
+  return tokens.slice(open, k).some((t) => t.text === 'return') ? null : at; // it may leave a child out
+}
+
+/**
+ * The build files (repo-relative POSIX) the settings give a project by name: `project(":app").buildFileName = "app.gradle.kts"`,
+ * the same of `rootProject`, or of every child of the root project (`rootProject.children.forEach { it.buildFileName = … }`).
+ * Only what is certain: the last word on a project is a statement no condition holds, with a complete literal that is a plain
+ * file name, and the project's folder is the one its path gives. Any other mention of a build file name may be of any project,
+ * so what was said before it does not count (review 2 of #329, finding 1).
+ */
+function namedBuildFiles({ file, tokens }: { file: string; tokens: Token[] }, gradleRoot: string): Set<string> {
+  const moved: string[] = [];
+  for (const k of mentions(tokens, 'projectDir')) {
+    const of = projectOf(tokens, k);
+    if (of?.project === ':' && tokens[k + 1]?.text !== '=') continue; // the root's folder, read
+    if (of === null || of.project === ':') return new Set(); // it may move any project
+    moved.push(of.project);
+  }
+  if (mentions(tokens, 'includeFlat').length > 0) return new Set(); // a project beside the root's folder
+  const names = new Map<string, string | null>();
+  for (const k of mentions(tokens, 'buildFileName')) {
+    const name = buildFileNameAt(tokens, k);
+    const of = projectOf(tokens, k);
+    const every = everyChildAt(tokens, k);
+    const modules = every === null ? null : settingsMembership(file, tokens.slice(0, every), gradleRoot).modules; // those included by then
+    if (of !== null && tokens[of.at]!.depth === 0 && startsStatement(tokens, of.at)) names.set(of.project, name);
+    else if (modules !== null) for (const child of [...modules.keys()].filter((p) => p.lastIndexOf(':') === 0)) names.set(child, name);
+    else names.clear();
+  }
+  const known = [...names].filter(([p, name]) => name !== null && !moved.some((m) => p === m || p.startsWith(`${m}:`)));
+  return new Set(known.map(([p, name]) => path.posix.join(gradleRoot, ...p.split(':'), name!)));
+}
+
 /**
  * The folders (repo-relative POSIX) of the root project and of every project the settings at `gradleRoot` include, root
  * first, read by the install's membership reader; null when the settings can't be read for certain (no settings file,
  * both names, a lexer failure, an include that is not literal, or a statement that moves a project). Without `settings`
- * it reads them itself, and a folder that keeps it from that goes to `gaps`.
+ * it reads them itself, and what keeps it from that goes to `gaps`.
  */
 export async function buildProjectFolders(root: string, gradleRoot: string, gaps: RepoGap[], settings?: { file: string; tokens: Token[] } | null): Promise<string[] | null> {
   const read = settings === undefined ? await settingsOf(root, gradleRoot, gaps) : settings;
@@ -189,7 +254,7 @@ async function holdsComposeApp(root: string, gaps: RepoGap[]): Promise<boolean> 
     return tokens !== null && isComposeApp(f, tokens, libs);
   };
   const folders = await buildProjectFolders(root, gradleRoot, gaps, settings);
-  if (folders === null) return walkScripts(root, gradleRoot, gaps, isApp);
+  if (folders === null) return walkScripts(root, gradleRoot, gaps, settings === null ? new Set() : namedBuildFiles(settings, gradleRoot), isApp);
   for (const dir of folders) {
     const join = (n: string) => (dir === '.' ? n : `${dir}/${n}`);
     // Gradle's default build file names, the Kotlin one first (the install's buildFileIn)

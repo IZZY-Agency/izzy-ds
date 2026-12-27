@@ -48,7 +48,7 @@ describe.skipIf(!asUser)('the search for the Xcode project, with a folder it can
 
   it('none found: refused, naming each folder and the option', async () => {
     expect(await withLocked([], [LOCKED, 'other'], refusal)).toBe(
-      `no Xcode project with an iOS application target was found, and izzy-ds could not look everywhere (${closed(LOCKED)}; ${closed('other')}): set platforms.ios.options.project by hand`);
+      `no Xcode project with an iOS application target was found, and izzy-ds could not look everywhere (each of ${LOCKED} and other can't be listed (EACCES): make each readable (run chmod u+rx ${LOCKED} other from the repository root)): set platforms.ios.options.project by hand`);
     expect(await withLocked([], [], refusal)).toBe('no Xcode project outside .izzy-ds, Pods, node_modules and .build has an iOS application target: set platforms.ios.options.project by hand');
   });
 
@@ -82,7 +82,8 @@ describe.skipIf(!asUser)("the plan's notes: the search for the project and the c
     return { root, config, mode: 'adopt', packageManager: 'npm' } as InstallContext;
   };
   const configStep = (steps: PlanStep[]) => steps.filter((s) => s.kind === 'set-platform-config').map((s) => ({ patch: s.patch, notes: gapLines([s]), next: s.next }));
-  const line = (dir: string) => `${dir} can't be listed (EACCES), so the time limit of the CI job in .github/workflows/izzy-ds-ios.yml does not count the files there; make the folder readable (run chmod u+rx ${dir} from the repository root), then plan again`;
+  const time = 'so the time limit of the CI job in .github/workflows/izzy-ds-ios.yml does not count the files there';
+  const line = (dir: string) => `${dir} can't be listed (EACCES), ${time}; make the folder readable (run chmod u+rx ${dir} from the repository root), then plan again`;
 
   it('is a note; with nothing to set in the config the step carries the lines alone, and none when nothing is missed', async () => {
     const full = await withLocked(['.'], [], async (root) => configStep(await iosInstallSteps(ictx(root), d()))[0]!.patch);
@@ -90,7 +91,7 @@ describe.skipIf(!asUser)("the plan's notes: the search for the project and the c
     const run = (locked: string[]) => withLocked(['.'], locked, async (root) => configStep(await iosInstallSteps(ictx(root, ios), d())));
     expect(await run([])).toEqual([]);
     expect(await run(['AppPods/Pods', LOCKED])).toEqual([]);
-    expect(await run(['AppCode', 'Strings/fr'])).toEqual([{ patch: {}, notes: [line('AppCode'), line('Strings/fr')], next: undefined }]);
+    expect(await run(['AppCode', 'Strings/fr'])).toEqual([{ patch: {}, notes: [`each of AppCode and Strings/fr can't be listed (EACCES), ${time}; make each readable (run chmod u+rx AppCode Strings/fr from the repository root), then plan again`], next: undefined }]);
   });
 
   // review 1 of #273, finding 8: one folder, one line, whichever of the two met it

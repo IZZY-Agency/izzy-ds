@@ -287,6 +287,24 @@ describe('webInstallSteps when the web app is not in packageDir', () => {
       ]);
     });
 
+    it('a package.json it cannot read is said the same way (issue #307)', async () => {
+      const root = lock(toolingRoot(), 'site/package.json');
+      const fix = 'make the file readable (run chmod u+r site/package.json from the repository root)';
+      await expect(webInstallSteps({ ...ctxOf(root, configFor('.')), packageDirDefaulted: true })).rejects.toThrow(`no other package with one was found, and izzy-ds could not look everywhere (site/package.json can't be read (EACCES): ${fix}); then run this again`);
+      expect(gapLines(await webInstallSteps(ctxOf(root, configFor('.'))))).toEqual([
+        `site/package.json can't be read (EACCES), so izzy-ds could not look for a web app in it and took packageDir ".", which has no web framework in its package.json; if the app is there, ${fix} and set packageDir to its folder (init --package-dir, or .izzy-ds/config.json on a re-run)`,
+      ]);
+    });
+
+    it('two of them are said in one line, in the plural', async () => {
+      const root = toolingRoot();
+      mkdirSync(path.join(root, 'other'), { recursive: true });
+      writeFileSync(path.join(root, 'other/package.json'), '{}');
+      expect(gapLines(await webInstallSteps(ctxOf(lock(lock(root, 'site/package.json'), 'other/package.json'), configFor('.'))))).toEqual([
+        expect.stringMatching(/^each of other\/package\.json and site\/package\.json can't be read \(EACCES\), so izzy-ds could not look for a web app in them and took packageDir/),
+      ]);
+    });
+
     it('the refusal that names the app it found names the folder too', async () => {
       const root = toolingRoot();
       cpSync(fixture('web-install-react'), path.join(root, 'admin'), { recursive: true });

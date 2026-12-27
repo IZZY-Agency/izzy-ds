@@ -59,6 +59,6 @@ export const webAdapter = defineAdapter<WebOptions>({
   filesForCompile: filesForWebCompile,
   tokenUsage: webTokenUsage,
   dependencies: webDependencies,
-  scan: (root) => webScan(root),
+  scan: (root, said) => webScan(root, {}, said),
   installSteps: webInstallSteps,
 });

@@ -18,6 +18,10 @@ import { renderDetektYaml } from '../../../src/adapters/android/detekt-config.js
 import { COMMAND_CHARS_WIN32, detektArgs, detektChunks, detektPathProblem, fromCheckout, INPUT_BYTES_POSIX, makeRunDir, runAndroidSource, type SourceDeps } from '../../../src/adapters/android/source.js';
 import { COMPOSE_LINTS_IDS } from '../../../src/adapters/android/suppressions.js';
 import { ANDROID_EXTERNAL_TOOLS, type Engine, type ExternalTool } from '../../../src/adapters/android/tools.js';
+import { androidAdapter } from '../../../src/adapters/android/index.js';
+import type { CheckReport } from '../../../src/check/report.js';
+import { runCheck } from '../../../src/check/run.js';
+import { runDoctor } from '../../../src/lifecycle/doctor.js';
 import type { AdapterContext } from '../../../src/core/adapter.js';
 import type { Config } from '../../../src/core/config.js';
 import { NativeIntegrityError } from '../../../src/core/native.js';
@@ -30,6 +34,20 @@ import { androidConfig, fixtureRoles } from './fixtures.js';
 import { formsAreOne } from '../../support/unicode.js';
 import { limit } from '../../helpers/limits.js';
 
+// A file whose open answers EMFILE (test input: no test can use up the machine's file handles); every other open is real.
+const short = vi.hoisted(() => ({ file: '', met: 0 }));
+vi.mock('node:fs/promises', async (original) => {
+  const fs = await original<typeof import('node:fs/promises')>();
+  const open = async (...a: Parameters<typeof fs.open>) => {
+    if (short.file !== '' && String(a[0]).endsWith(short.file)) {
+      short.met++;
+      throw Object.assign(new Error('EMFILE: test input'), { code: 'EMFILE' });
+    }
+    return fs.open(...a);
+  };
+  return { ...fs, open, default: { ...fs, open } };
+});
+
 let root: string;
 let cache: string;
 let jdk: string;
@@ -39,6 +57,7 @@ beforeEach(() => {
   jdk = realpathSync(tempDir('izzy-android-source-jdk-'));
 });
 afterEach(() => {
+  Object.assign(short, { file: '', met: 0 });
   for (const d of [root, cache, jdk]) rmSync(d, { recursive: true, force: true });
 });
 
@@ -1056,6 +1075,36 @@ describe('runAndroidSource: Lint', () => {
     write('settings.gradle.kts', 'include(modules)\n'); // test input: an include izzy-ds cannot read as literal paths
     expect((await run()).detail).toMatch(/^[^\n]*Lint did not check[^\n]*: app\/feature$/);
   });
+
+  // Review 2 of #329, finding 2: detection ends at a shortage of file handles; here the settings only place Lint's findings,
+  // so the check, and doctor's one check, go on with the folders of the record, as where the settings can't be read for certain.
+  it.each(['check', 'doctor', 'doctor --rendered'])('%s: a shortage of file handles at the settings gives the units and the exit code of settings it cannot read', async (command) => {
+    withGradle();
+    write('app/feature/src/main/res/layout/screen.xml', '<LinearLayout/>\n'); // test input
+    const cfg = config({}, {}, { source: ['app/src/main/**/*.kt', '**/src/main/res/layout*/**/*.xml'], translations: [] });
+    write('.izzy-ds/config.json', JSON.stringify(cfg));
+    write('tokens-dist/registry.json', JSON.stringify(REGISTRY));
+    const adapter = {
+      ...androidAdapter,
+      toolVersions: async () => ({}), // the tools are the fakes above
+      run: (c: AdapterContext<AndroidOptions>) => runAndroidSource(c, deps(fake({ gradle: () => ({ xml: hardcodedIn(['app/feature/src/main/res/layout/screen.xml', A_XML]) }) }).run)),
+    };
+    const answer = async (settings: string) => {
+      write('settings.gradle.kts', settings);
+      let report: CheckReport | undefined;
+      const check: typeof runCheck = async (o, extras) => (report = await runCheck({ ...o, stages: ['source'] }, { ...extras, builds: true, env: {}, deps: { adapters: [adapter], coreChecks: [] } }));
+      // doctor's platforms area reads the settings for itself, and words what it could not read there
+      const items = command === 'check' ? [] : (await runDoctor(root, { rendered: command !== 'doctor', offline: true }, { runCheck: check, adapters: [adapter], env: {} })).filter((i) => i.area !== 'platforms');
+      if (command === 'check') await check({ root, tier: 'pr', scope: { all: true } }, { readOnly: true });
+      return { units: report!.results.map(({ unit, outcome, findings, detail }) => ({ unit, outcome, findings, detail })), exitCode: report!.evaluation.exitCode, items };
+    };
+    const unread = await answer('include(modules)\n'); // test input: an include izzy-ds cannot read as literal paths
+    expect(unread.units.find((u) => u.unit === INVOCATION)).toMatchObject({ outcome: 'pass' });
+    expect(unread.units.filter((u) => u.outcome === 'error')).toEqual([]);
+    short.file = 'settings.gradle.kts';
+    expect(await answer('include(":app", ":app:feature")\n')).toEqual(unread);
+    expect(short.met).toBeGreaterThan(0);
+  }, limit(60_000));
 
   it('ruling 3: the Compose lints run on the app only, so the invocation names the modules it depends on whose Kotlin they did not check', async () => {
     withGradle();
