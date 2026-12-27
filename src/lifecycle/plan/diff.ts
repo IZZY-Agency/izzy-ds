@@ -7,7 +7,7 @@ import { mergePlatformPatch } from './platform-patch.js';
 import type { ApplyStep, Plan } from './types.js';
 import { isMissing } from '../errno.js';
 import { diffTexts } from '../package.js';
-import { SAFE_ARG, shellWord } from '../shell.js';
+import { SAFE_ARG, printedWord } from '../shell.js';
 
 // Visible escapes for C0 controls except LF and TAB, DEL, C1 and bidi controls, so plan text can't move the
 // cursor, erase lines or reorder what the reader sees.
@@ -149,8 +149,8 @@ export async function renderPlanDiff(root: string, plan: Plan): Promise<string> 
       case 'run':
         // round 9, row 4: what changes while it runs can't be told from what it changes
         // review L05: each argument so its limits can be read; one the run allowlist's characters cover as it is (no
-        // allowlisted command's preview changes), any other as one shell word
-        out.push(`$ ${s.command.map((a) => (SAFE_ARG.test(a) ? a : shellWord(a))).join(' ')}`, `# ${s.description}`, "# don't edit files while it runs: izzy-ds counts every change made meanwhile as the command's", '');
+        // allowlisted command's preview changes), any other as one word of the reader's shell (issue #325)
+        out.push(`$ ${s.command.map((a) => (SAFE_ARG.test(a) ? a : printedWord(a))).join(' ')}`, `# ${s.description}`, "# don't edit files while it runs: izzy-ds counts every change made meanwhile as the command's", '');
         break;
       case 'managed-block': {
         const before = await current(s.path);

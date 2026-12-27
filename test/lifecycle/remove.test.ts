@@ -32,7 +32,7 @@ import { AGENTS_MARKER, agentsBlock, CLAUDE_IMPORT } from '../../src/lifecycle/w
 import { printedCli } from '../../src/lifecycle/package.js';
 import { devDependencyPinsStep, installStep } from '../../src/lifecycle/wire/deps.js';
 import { planWire } from '../../src/lifecycle/wire/wire.js';
-import { shellWord } from '../../src/lifecycle/user-dir.js';
+import { printedWord } from '../../src/lifecycle/shell.js';
 import { tempDir } from '../helpers/temp.js';
 import { copyFixture } from '../helpers/tokens-fixture.js';
 import { fakeIO } from '../support/repo.js';
@@ -707,8 +707,8 @@ describe('review 1: finishing a remove needs its record', { timeout: SLOW }, () 
       expect((err as PlanError).message).toMatch(UNPROVEN);
       // Z05: both ways out, rooted: finish by deleting the state files, or keep the setup with git
       const real = fs.realpathSync.native(r.root);
-      expect((err as PlanError).message).toContain(`To finish the removal, delete ${shellWord(path.join(real, JOURNAL_PATH))} and ${shellWord(path.join(real, MANIFEST_PATH))} yourself`);
-      expect((err as PlanError).message).toContain(`to keep izzy-ds set up, bring both back from git as they were before that entry: git -C ${shellWord(real)} checkout HEAD -- ${JOURNAL_PATH} ${MANIFEST_PATH}`);
+      expect((err as PlanError).message).toContain(`To finish the removal, delete ${printedWord(path.join(real, JOURNAL_PATH))} and ${printedWord(path.join(real, MANIFEST_PATH))} yourself`);
+      expect((err as PlanError).message).toContain(`to keep izzy-ds set up, bring both back from git as they were before that entry: git -C ${printedWord(real)} checkout HEAD -- ${JOURNAL_PATH} ${MANIFEST_PATH}`);
     }
     expect(await treeDigest(r.root)).toBe(before);
   });
@@ -771,7 +771,7 @@ describe('review 1: finishing a remove needs its record', { timeout: SLOW }, () 
     const said = io.stderr.join('') + io.stdout.join('');
     const real = fs.realpathSync.native(r.root);
     const files = [JOURNAL_PATH, ...(when === 'before the manifest is deleted' ? [MANIFEST_PATH] : [])].map((p) => path.join(real, p));
-    expect(said).toContain(`To finish the removal, delete ${files.map(shellWord).join(' and ')} yourself; to set izzy-ds up again, do that first, then run `);
+    expect(said).toContain(`To finish the removal, delete ${files.map((file) => printedWord(file)).join(' and ')} yourself; to set izzy-ds up again, do that first, then run `);
     expect(said).not.toContain('git ');
     for (const p of files) fs.rmSync(p);
     for (const p of [JOURNAL_PATH, MANIFEST_PATH, PLAN_PATH, PLAN_DIFF_PATH, '.izzy-ds/staging']) expect(exists(r.root, p), p).toBe(false);

@@ -308,9 +308,13 @@ describe('renderPlanDiff', () => {
     // eslint-disable-next-line no-control-regex
     expect(out).not.toMatch(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/);
     expect(out).toContain('a\\u001b[2Jb\\u000dc\\u202ed');
-    // review L05: an argument the run allowlist's characters don't cover is one shell word (shellWord), each unsafe
-    // character as its printf bytes, so the raw escape never reaches the output (asserted above) and the word stays one
-    expect(out).toContain(`$ echo 'x'"$(printf '\\033')"'[1Ay'"$(printf '\\342\\200\\256')"'z'"$(printf '\\015')"'w'`);
+    // review L05: an argument the run allowlist's characters don't cover is one word of the reader's shell (printedWord), each
+    // unsafe character in that shell's own escape, so the raw escape never reaches the output (asserted above) and the word stays one
+    expect(out).toContain(
+      process.platform === 'win32'
+        ? '$ echo "x$([char]0x001b)[1Ay$([char]0x202e)z$([char]0x000d)w"'
+        : `$ echo 'x'"$(printf '\\033')"'[1Ay'"$(printf '\\342\\200\\256')"'z'"$(printf '\\015')"'w'`,
+    );
     expect(out).toContain('n\\u001b[2J');
     expect(out).toContain('go\\u202e');
     expect(out).toContain('cmd\\u000dx\\u202e');

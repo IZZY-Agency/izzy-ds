@@ -2,7 +2,7 @@
 // builds its help from it, the wire plan's next steps and every recovery that names a setup command render from it
 // (setupLine, setupRetry), so a flag or role is accepted, documented and suggested in one place.
 import type { Platform } from '../../core/types.js';
-import { printedWord, printShell } from '../shell.js';
+import { printedUnless } from '../shell.js';
 import { PREFIX_FLAG, PREFIX_SENTENCE } from '../prefix.js';
 import { A11Y_LEVELS, ROLES, SCAFFOLD_REQUIRED } from '../scaffold-flags.js';
 import type { AgentId } from '../plan/types.js';
@@ -61,11 +61,10 @@ export interface SetupValues {
 // `@` or `#` as syntax and, for a script (not a native program), a bare comma as an array, so there each is quoted (psWord).
 // Limit: PowerShell hands a `.cmd` launcher its arguments through cmd.exe as one raw string, in every version (about_Parsing:
 // 5.1 always, 7.3 and later for `.cmd`), so a `"` inside a value is right for PowerShell and may still not reach izzy-ds.
-const bare = (s: string, plain: RegExp) => (printShell() === 'posix' && plain.test(s) ? s : printedWord(s));
 /** One value of a printed setup command, for the reader's shell. */
-export const setupWord = (s: string): string => bare(s, /^[A-Za-z0-9@+._/,:#-]+$/);
+export const setupWord = (s: string): string => printedUnless(/^[A-Za-z0-9@+._/,:#-]+$/, s);
 /** `--option <platform>.<key>=<value>`, its value one word of the reader's shell. */
-export const optionArg = (text: string): string => `--option ${bare(text, /^[A-Za-z0-9@+._/,:#=-]+$/)}`;
+export const optionArg = (text: string): string => `--option ${printedUnless(/^[A-Za-z0-9@+._/,:#=-]+$/, text)}`;
 
 /**
  * The setup command that runs again with `values` (review D07): `<cli> init --scaffold …` or `<cli> adopt --import …` /

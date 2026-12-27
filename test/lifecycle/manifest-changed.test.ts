@@ -13,7 +13,7 @@ import { JOURNAL_PATH, loadJournal } from '../../src/lifecycle/plan/journal.js';
 import { MANIFEST_PATH, loadManifest, saveManifest } from '../../src/lifecycle/plan/manifest.js';
 import { backupPath } from '../../src/lifecycle/plan/paths.js';
 import type { ApplyStep, Plan } from '../../src/lifecycle/plan/types.js';
-import { shellWord } from '../../src/lifecycle/shell.js';
+import { printedWord } from '../../src/lifecycle/shell.js';
 import { pendingRecordPath } from '../../src/lifecycle/user-dir.js';
 import { limit } from '../helpers/limits.js';
 import { writeRepoFile } from '../support/repo.js';
@@ -410,7 +410,7 @@ describe('a remove stopped after its journal was saved, then a changed manifest'
       expect(text(MANIFEST_PATH)).toBe(merged);
       expect(message(err)).toContain(`the remove ${plan.digest} was applied, but ${MANIFEST_PATH} changed since`);
       // the whole way out: the file to delete, by its path, and the command to run
-      const manifest = shellWord(path.join(realpathSync.native(f.root), ...MANIFEST_PATH.split('/')));
+      const manifest = printedWord(path.join(realpathSync.native(f.root), ...MANIFEST_PATH.split('/')));
       expect(message(err)).toContain(
         `so izzy-ds deleted neither it nor ${JOURNAL_PATH}. A remove deletes this file as its last step, so to finish, save what you need from it, ` +
           `delete ${manifest} and run ${cliAt(f.root)} apply --rollback; the version from before the remove is ${copy} until then`,

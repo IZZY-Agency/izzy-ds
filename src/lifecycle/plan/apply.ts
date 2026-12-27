@@ -3136,8 +3136,8 @@ async function removeUnproven(root: string, id: string): Promise<PlanError> {
 async function bothWaysOut(root: string): Promise<string> {
   const realRoot = await realpath(root).catch(() => path.resolve(root));
   const left = [];
-  for (const rel of [JOURNAL_PATH, MANIFEST_PATH]) if ((await readOrNull(root, rel)) !== null) left.push(shellWord(path.join(realRoot, ...rel.split('/'))));
-  return `To finish the removal, delete ${left.join(' and ')} yourself; to keep izzy-ds set up, bring both back from git as they were before that entry: git -C ${shellWord(realRoot)} checkout HEAD -- ${JOURNAL_PATH} ${MANIFEST_PATH}`;
+  for (const rel of [JOURNAL_PATH, MANIFEST_PATH]) if ((await readOrNull(root, rel)) !== null) left.push(printedWord(path.join(realRoot, ...rel.split('/'))));
+  return `To finish the removal, delete ${left.join(' and ')} yourself; to keep izzy-ds set up, bring both back from git as they were before that entry: git -C ${printedWord(realRoot)} checkout HEAD -- ${JOURNAL_PATH} ${MANIFEST_PATH}`;
 }
 // Issue #234: this user's record proves the remove, and something else changed the journal since its commit: neither state
 // file is izzy-ds's to delete then. An apply refuses (removeJournalChanged); --rollback ends it (finishRemoveKept).
@@ -3189,7 +3189,7 @@ async function finishRemoveKept(root: string, record: PendingRecord, env: NodeJS
   for (const rel of [JOURNAL_PATH, MANIFEST_PATH]) if ((await stateDigest(root, rel)) !== null) left.push(rel);
   const failure =
     `the remove ${record.id} was applied, but ${JOURNAL_PATH} changed since, ${SOMETHING_ELSE}, so izzy-ds kept ${left.join(' and ')} and finished the rest${await manifestDeleted(root)}. ` +
-    `To finish the removal, delete ${left.map((rel) => shellWord(path.join(real, ...rel.split('/')))).join(' and ')} yourself; to set izzy-ds up again, do that first, then run ${cli()} init`;
+    `To finish the removal, delete ${left.map((rel) => printedWord(path.join(real, ...rel.split('/')))).join(' and ')} yourself; to set izzy-ds up again, do that first, then run ${cli()} init`;
   const error = new ApplyError(failure, { stepIndex: null, restored: [], ran: [] });
   await reportEnd({ error, restored: [] }); // issue #309: its record is what makes the next run say this again
   await dropRemovalRecord(root, env, record.id);
@@ -3213,7 +3213,7 @@ async function removeManifestChanged(root: string, id: string): Promise<PlanErro
   const there = (await lstat(path.join(realRoot, ...copy.split('/'))).catch(() => null))?.isFile() === true;
   const failure =
     `the remove ${id} was applied, but ${MANIFEST_PATH} changed since, ${SOMETHING_ELSE}, so izzy-ds deleted neither it nor ${JOURNAL_PATH}. ` +
-    `A remove deletes this file as its last step, so to finish, save what you need from it, delete ${shellWord(path.join(realRoot, ...MANIFEST_PATH.split('/')))} and run ${cli()} apply --rollback`;
+    `A remove deletes this file as its last step, so to finish, save what you need from it, delete ${printedWord(path.join(realRoot, ...MANIFEST_PATH.split('/')))} and run ${cli()} apply --rollback`;
   return new PlanError('pending', withHint(failure, there ? `the version from before the remove is ${copy} until then` : ''));
 }
 async function finishRemove(root: string, entry: JournalEntry, env: NodeJS.ProcessEnv, claimed: PendingRecord | null, stopped = true): Promise<void> {

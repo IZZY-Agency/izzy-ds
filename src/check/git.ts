@@ -14,6 +14,7 @@ import { accessSync, constants as fsConstants, existsSync, lstatSync, readFileSy
 import { realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { isRepoPath } from '../core/safe-fs.js';
+import { printedUnless, printedWord } from '../lifecycle/shell.js';
 import { fold } from './files.js';
 
 export class GitError extends Error {
@@ -800,7 +801,8 @@ function ownRepository(folder: string, mode: GitEnv = 'own'): boolean {
   }
 }
 
-const shellWord = (s: string) => (/^[\w@%+=:,./-]+$/.test(s) ? s : `'${s.replaceAll("'", "'\\''")}'`);
+// One word of a printed git command, for the reader's shell (issue #325)
+const gitWord = (s: string) => printedUnless(/^[\w@%+=:,./-]+$/, s);
 
 /**
  * The folder a refusal names for the listing's `entry`, relative to the outermost top in the index's spelling: the
@@ -840,7 +842,7 @@ export function untrackCommand(top: string, entry: TrackedEntry): string {
     } catch {
       // git can't say: the enclosing work tree's command
     }
-    return `git -C ${shellWord(owner)} rm -r --cached ${shellWord(path.relative(owner, folder).split(path.sep).join('/'))}`;
+    return `git -C ${gitWord(owner)} rm -r --cached ${gitWord(path.relative(owner, folder).split(path.sep).join('/'))}`;
   }
   const segments = entry.path.split('/');
   // the work tree that tracks it holds its folder (a gitlink's is the one around it); the nearest folder on disk asks
@@ -856,7 +858,7 @@ export function untrackCommand(top: string, entry: TrackedEntry): string {
   const owner = below === '' ? 0 : below.split('/').length;
   const named = committedPath(entry).split('/');
   const folder = (named.length > owner ? named : segments).slice(owner).join('/');
-  return owner === 0 ? `git rm -r --cached '${`:(top)${folder}`.replaceAll("'", "'\\''")}'` : `git -C ${shellWord(below)} rm -r --cached ${shellWord(folder)}`;
+  return owner === 0 ? `git rm -r --cached ${printedWord(`:(top)${folder}`)}` : `git -C ${gitWord(below)} rm -r --cached ${gitWord(folder)}`;
 }
 /** A refusal's way out for one tracked entry (untrackWayOut). */
 export interface UntrackWayOut {
