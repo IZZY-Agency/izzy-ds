@@ -857,6 +857,12 @@ describe('a file the apply created that is not there, the link where it was (iss
   });
 
   // Windows moves no folder that holds an open file
+  it.skipIf(process.platform === 'win32')("the file's folder moved away right after the rollback opened the file, before the delete looks for it: listed", async () => {
+    await written();
+    expect(entries(await movedAt('open', () => caught(rollbackPending(f.root, f.env)), true))).toEqual([SKILL]);
+    expect(readFileSync(at('tools/away/SKILL.md'), 'utf8')).toBe(NEW);
+  });
+
   it.skipIf(process.platform === 'win32')("the team's own change in the file, its folder moved away right after the rollback opened it: listed once", async () => {
     await written();
     writeFileSync(at(FILE), TEAM);
