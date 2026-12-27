@@ -1033,7 +1033,8 @@ describe('a file the apply created that is not there, the link where it was (iss
     expect((await rolledBack(p)).kept).toEqual([SKILL]);
   });
 
-  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)("a folder that can not be read and holds the team's file, on a file system with no birth time, the rollback killed as it tries to remove it: still known for the apply's", async () => {
+  /** Test input: every file system reads as one that keeps no birth time. Returns the undo. */
+  const noBirthTimes = (): (() => void) => {
     const real = promises.lstat as (...args: unknown[]) => Promise<{ birthtimeNs?: bigint }>;
     promises.lstat = (async (...args: unknown[]) => {
       const st = await real(...args);
@@ -1041,6 +1042,14 @@ describe('a file the apply created that is not there, the link where it was (iss
       return st;
     }) as typeof promises.lstat;
     syncBuiltinESMExports();
+    return () => {
+      promises.lstat = real as unknown as typeof promises.lstat;
+      syncBuiltinESMExports();
+    };
+  };
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)("a folder that can not be read and holds the team's file, on a file system with no birth time, the rollback killed as it tries to remove it: still known for the apply's", async () => {
+    const undoBirth = noBirthTimes();
     try {
       await written();
       writeFileSync(at(`${MADE[1]}/team.md`), TEAM);
@@ -1051,8 +1060,7 @@ describe('a file the apply created that is not there, the link where it was (iss
       expect(said).not.toContain('never placed');
     } finally {
       chmodSync(at(MADE[1]!), 0o755);
-      promises.lstat = real as unknown as typeof promises.lstat;
-      syncBuiltinESMExports();
+      undoBirth();
     }
   });
 
@@ -1110,13 +1118,27 @@ describe('a file the apply created that is not there, the link where it was (iss
     expect(await cli()).toEqual({ code: 0, said: 'izzy-ds apply --rollback: restored 0 files\n' });
   });
 
-  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('a folder that can not be read, though files in it can be deleted: nothing is said after a kill either', async () => {
-    const p = await planned(f, draft('update', [CREATE, { ...CREATE, path: OTHERS } as ApplyStep]));
-    await stopped(p, (op, args) => op === 'rename' && path.basename(args[1]!) === 'c.md', true);
-    chmodSync(at(`${A}/other`), 0o300);
-    await killedRollback((op, args) => op === 'rmdir' && args[0]!.startsWith(realpathSync.native(at(A))), true, 3);
-    expect(tree(A)).toEqual({});
-    expect(await cli()).toEqual({ code: 0, said: 'izzy-ds apply --rollback: restored 0 files\n' });
+  // review 2 of #282, finding 6: marked, and so quiet after a kill, only where a birth time tells the folder apart
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0).each([
+    ['on this file system', () => () => {}],
+    ['on a file system with no birth time', noBirthTimes],
+  ])('a folder that can not be read, though files in it can be deleted, %s: after a kill the file is listed only where there is no birth time', async (_, as) => {
+    const undoBirth = as();
+    try {
+      const births = (await promises.lstat(at(A), { bigint: true })).birthtimeNs !== 0n; // as the apply itself tells
+      const p = await planned(f, draft('update', [CREATE, { ...CREATE, path: OTHERS } as ApplyStep]));
+      await stopped(p, (op, args) => op === 'rename' && path.basename(args[1]!) === 'c.md', true);
+      chmodSync(at(`${A}/other`), 0o300);
+      await killedRollback((op, args) => op === 'rmdir' && args[0]!.startsWith(realpathSync.native(at(A))), true, 3);
+      expect(tree(A)).toEqual({});
+      const { code, said } = await cli();
+      if (births) return expect({ code, said }).toEqual({ code: 0, said: 'izzy-ds apply --rollback: restored 0 files\n' });
+      expect(code).toBe(2);
+      expect(said).toContain(`${OTHERS}: its folder ${A}/other is gone`);
+      expect(said).not.toContain(SKILL);
+    } finally {
+      undoBirth();
+    }
   });
 
   it('a folder whose birth time moved back since the apply made it (APFS, with an older mtime), the rollback killed before it removed it: the next one removes it', async () => {
