@@ -13,6 +13,7 @@ import type { AdapterContext } from '../../../src/core/adapter.js';
 import { loadConfig } from '../../../src/core/config.js';
 import { packageRoot } from '../../../src/core/package-root.js';
 import { loadRegistry } from '../../../src/core/registry.js';
+import { formsAreOne } from '../../support/unicode.js';
 import { copyFixture } from '../../helpers/tokens-fixture.js';
 
 const CSS = '/* Test input */\n.a {\n  color: var(--fx-color-text-default);\n}\n';
@@ -102,6 +103,14 @@ describe('an edited translation catalog at edit (issue #285)', () => {
     configure({ options: { i18n: { catalogs: [{ path: 'locales/a\u0001{locale}.json' }] } } });
     expect((await edit([], ['locales/a\u0001fr.json'])).results).toEqual([['web:source:copy', 'error']]);
     expect((await edit([], ['locales/b\u0001fr.json'])).results).toEqual([]);
+  });
+
+  it.runIf(formsAreOne())('named in the other Unicode form it is found, as is a file that needs the tools', async () => {
+    configure({ options: { i18n: { catalogs: [{ path: 'textes/\u00e9/{locale}.json' }] } } });
+    write('textes/\u00e9/fr.json', '{ "saved": "Enregistr\u00e9 !" }\n');
+    write('src/\u00e9.css', CSS);
+    const r = await edit(['textes/e\u0301/fr.json', 'src/e\u0301.css']);
+    expect(r.results.filter(([u]) => !u.startsWith('web:compat'))).toEqual([['web:source:not-checked', 'error'], copy('textes/\u00e9/fr.json')]);
   });
 
   it.skipIf(process.platform === 'win32')('a linked one is checked too', async () => {

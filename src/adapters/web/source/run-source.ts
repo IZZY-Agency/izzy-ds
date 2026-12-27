@@ -118,7 +118,14 @@ async function unitsWithoutTools(ctx: AdapterContext<WebOptions>): Promise<Check
 const filesOf = (files: SourceFiles) => sorted([...files.css, ...files.markup, ...files.scripts, ...files.unsupported]);
 
 /** The changed paths that name a catalog of `options.i18n.catalogs` (Adapter.sourceAlsoReads): no source glob has to match one. */
-export const catalogsAmong = (ctx: AdapterContext<WebOptions>, files: readonly string[]): string[] => repoPaths(ctx.root, ctx.run).named(files, catalogNames(ctx));
+export const catalogsAmong = (ctx: AdapterContext<WebOptions>, files: readonly string[]): string[] => naming(ctx, files, catalogNames(ctx));
+
+// Those of `files` that name one of `listed`: each pair is compared the way round the stage does it (finder), so what the file
+// system says of a name is asked once for both.
+function naming({ root, run }: Pick<AdapterContext<WebOptions>, 'root' | 'run'>, files: readonly string[], listed: readonly string[]): string[] {
+  const find = repoPaths(root, run).finder(listed);
+  return files.filter((f) => find(f).length > 0);
+}
 
 /**
  * The files of the scope that need a tool (Adapter.filesForTools): those the source walk takes, and those only a compile
@@ -129,15 +136,14 @@ export const catalogsAmong = (ctx: AdapterContext<WebOptions>, files: readonly s
 export async function filesForWebTools(ctx: AdapterContext<WebOptions>): Promise<string[]> {
   if (ctx.scope.all) return filesOf(await sourceFiles(ctx));
   const { files } = ctx.scope;
-  const paths = repoPaths(ctx.root, ctx.run);
   const whole = await wholeSourceFiles(ctx);
-  const needed = new Set(paths.named(files, filesOf(whole)));
+  const needed = new Set(naming(ctx, files, filesOf(whole)));
   const links = new Set(linksOf(ctx.root, files)); // the stage names a link, and gives it to no tool
   const others = files.filter((f) => !needed.has(f) && !links.has(f));
   const source = ctx.config.platforms.web?.source ?? [];
   const sheets = others.filter((f) => kindsOf([f]).css.length > 0);
-  const scripts = others.filter((f) => /\.[cm]?[jt]s$/i.test(f) && paths.matches(f, source));
-  const prepended = paths.named(others, ctx.options.preprocessor?.prepend ?? []);
+  const scripts = others.filter((f) => /\.[cm]?[jt]s$/i.test(f) && repoPaths(ctx.root, ctx.run).matches(f, source));
+  const prepended = naming(ctx, others, ctx.options.preprocessor?.prepend ?? []);
   if (sheets.length + scripts.length + prepended.length > 0) {
     const texts = new Map<string, string>();
     const tailwind = (await findTailwindEntry(ctx, await webProjectOf(ctx), whole.css, cachedReader(ctx.root, texts))) !== null;
