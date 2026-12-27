@@ -60,6 +60,8 @@ export interface FollowOptions {
 }
 
 const child = path.join(path.dirname(fileURLToPath(import.meta.url)), 'cli-child.mjs');
+/** The arguments that make node the CLI's apply from the sources (cli-child.mjs). */
+export const cliChild = ['--experimental-transform-types', '--no-warnings', child];
 const shq = (w: string) => `'${w.replace(/'/g, `'\\''`)}'`;
 // made on first use in a test (not when the file loads: a file whose tests are all skipped never runs its afterAll, and
 // would leave the folder behind), and removed with that test (helpers/temp.ts)

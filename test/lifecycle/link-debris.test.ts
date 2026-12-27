@@ -1510,17 +1510,12 @@ describe('an apply that makes a folder it had placed anew: a file may have gone 
     expect(existsSync(pendingRecordPath(f.env))).toBe(false); // it held this transaction alone, and goes with it
   };
 
-  /** `--rollback` after a kill, as a user runs it: a lock's takeover that was killed too is deleted first, as izzy-ds then says. */
+  /** `--rollback` after a kill, as a user runs it. A lock's takeover that was killed too asks for nothing by hand (issue #300). */
   const STRIDE = process.env.IZZY_KILL_SWEEP === '1' ? 1 : 23;
-  let takeovers = 0;
   const rollbackAfterKill = async (): Promise<unknown> => {
     const said = await caught(rollbackPending(f.root, f.env));
-    const lock = /^(.*\.takeover) was left by a stopped run; if no izzy-ds apply is running, delete it and re-run$/.exec(said instanceof Error ? said.message : '')?.[1];
-    if (lock === undefined) return said;
-    expect([path.dirname(pendingRecordPath(f.env)), path.join(realpathSync.native(f.root), '.izzy-ds')]).toContain(path.dirname(lock)); // the user's lock, or the repository's
-    rmSync(lock, { recursive: true });
-    takeovers++;
-    return rollbackAfterKill();
+    expect(said instanceof Error ? said.message : '').not.toContain('.takeover');
+    return said;
   };
 
   /** The disk-changing calls of a run, in the repository and in the user's own folder. */
@@ -1714,7 +1709,7 @@ describe('an apply that makes a folder it had placed anew: a file may have gone 
         expect(tree(A)).toEqual({});
       });
       expect(Math.min(seen.listed, seen.silent)).toBeGreaterThan(2);
-      console.info(`sweep of the command's: ${seen.listed} listed, ${seen.silent} silent, ${takeovers} over a lock's takeover so far`);
+      console.info(`sweep of the command's: ${seen.listed} listed, ${seen.silent} silent`);
     });
   });
 
@@ -1816,7 +1811,7 @@ describe('an apply that makes a folder it had placed anew: a file may have gone 
     });
     expect(seen.listed).toBeGreaterThan(4);
     expect([...seen.saved].sort()).toEqual([false, true]); // stops before the new entry was saved, and after
-    console.info(`sweep of the resume: ${seen.listed} listed, ${seen.applied} applied, ${takeovers} over a lock's takeover so far`);
+    console.info(`sweep of the resume: ${seen.listed} listed, ${seen.applied} applied`);
   });
 
   it('its rollback killed at any call: the next one lists the file, once', { timeout: limit(1_800_000) }, async () => {
@@ -1837,7 +1832,7 @@ describe('an apply that makes a folder it had placed anew: a file may have gone 
       seen.listed++;
     });
     expect(seen.listed).toBeGreaterThan(4);
-    console.info(`sweep of the rollback: ${seen.listed} listed, ${seen.retired} retired, ${takeovers} over a lock's takeover so far`);
+    console.info(`sweep of the rollback: ${seen.listed} listed, ${seen.retired} retired`);
   });
 
   describe('killed at a boundary: the line, once', () => {
@@ -1874,7 +1869,7 @@ describe('an apply that makes a folder it had placed anew: a file may have gone 
     });
 
     // a known limit of every line of a rollback, not of this one alone: the record goes, then the list is printed
-    it('the rollback, after its record is gone and before it says anything: the line is lost, as every other one', async () => {
+    it('the rollback of a caller with no `report`, after its record is gone and before it says anything: the line is lost, as every other one (issue #309: the CLI says it first)', async () => {
       const p = await written();
       away();
       await stopped(p, renaming(p), true);
@@ -2006,7 +2001,7 @@ describe('an apply that makes a folder it had placed anew: a file may have gone 
       const APPLIED = { [HOST]: NEW, [MADE[0]!]: null, [MADE[1]!]: null, [FILE]: NEW };
       const BEFORE = { [HOST]: OLD };
       const ofJournal: When = (op, args) => op === 'rename' && path.basename(args[1]!) === 'journal.json';
-      const says = (p: Plan) => `the apply ${p.digest} may have been applied in full, but ${JOURNAL} doesn't list it, and the copies izzy-ds made before it are gone, so izzy-ds changed none of its files: ${SKILL}, ${HOST}; izzy-ds no longer counts it as pending; to keep it, plan the command again; to undo it, bring those files back as they were before it (git status --ignored shows what is new or changed). ${LINE()}`;
+      const says = (p: Plan) => `the apply ${p.digest} may have been applied in full, but ${JOURNAL} doesn't list it, and the copies izzy-ds made before it are gone (of ${HOST}), so izzy-ds changed none of its files: ${SKILL}, ${HOST}; izzy-ds no longer counts it as pending; to keep it, plan the command again; to undo it, delete the files it created (${SKILL}) and bring the others back as they were before it (git -C ${realpathSync.native(f.root)} status --ignored shows what is new or changed). ${LINE()}`;
       const savesCompleted: When = (op, args) => op === 'rename' && path.basename(args[1]!) === 'pending.json' && !path.dirname(args[1]!).endsWith('.lock') && readFileSync(args[0]!, 'utf8').includes('"completed"');
 
       const sweptCopies = (p: Plan): When => (op, args) => op === 'rm' && args[0]!.endsWith(path.basename(stagingDir(p.digest)));
@@ -2067,13 +2062,24 @@ describe('an apply that makes a folder it had placed anew: a file may have gone 
         expect((await loadJournal(f.root)).pending?.id).toBe(OTHER);
       });
 
-      it('no entry in its record: nothing is said, as before, and no file is changed', async () => {
+      it('no entry in its record, and no copy it needs, as it only created a file: undone whole (issue #314)', async () => {
         const p = await planned(f, draft('update', [CREATE]));
         expect((await stopAt(scope(), { n: 1, after: true }, () => resume(p), sweptCopies(p))).stopped).toBe(true);
         expect(record().displaced).toBeUndefined();
         rmSync(at(JOURNAL));
-        expect(await caught(rollbackPending(f.root, f.env))).toEqual([]);
-        expect(tree(A)).toEqual({ [MADE[0]!]: null, [MADE[1]!]: null, [FILE]: NEW });
+        expect(await caught(rollbackPending(f.root, f.env))).toContain(SKILL);
+        expect(tree(A)).toEqual({});
+        await over();
+      });
+
+      it('an entry in its record, and no copy it needs: undone whole, and the entry is said', async () => {
+        const p = await resumedOnce();
+        expect((await stopAt(scope(), { n: 1, after: true }, () => resume(p), sweptCopies(p))).stopped).toBe(true);
+        rmSync(at(JOURNAL));
+        const said = await caught(rollbackPending(f.root, f.env));
+        expect(entries(said)).toEqual([SKILL]);
+        expect(times(messageOf(said), LINE())).toBe(1);
+        expect(tree(A)).toEqual({});
         await over();
       });
 
@@ -2134,7 +2140,7 @@ describe('an apply that makes a folder it had placed anew: a file may have gone 
           seen[copies ? 'undone' : pending ? 'stays' : 'over']++;
         }, cleanUp, Math.min(STRIDE, 5)); // under 80 calls: every 5th
         expect(Math.min(...Object.values(seen)), JSON.stringify(seen)).toBeGreaterThan(0);
-        console.info(`sweep of the clean-up: ${seen.stays} stay, ${seen.undone} undone, ${seen.over} with the record gone, ${takeovers} over a lock's takeover so far`);
+        console.info(`sweep of the clean-up: ${seen.stays} stay, ${seen.undone} undone, ${seen.over} with the record gone`);
       });
     });
 

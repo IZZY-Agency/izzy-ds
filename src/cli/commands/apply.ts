@@ -6,11 +6,12 @@
 import { lstat, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { createInterface } from 'node:readline/promises';
+import { setTimeout as pause } from 'node:timers/promises';
 import type { Command } from 'commander';
 import { GitError } from '../../check/git.js';
 import { ConfigError } from '../../core/config.js';
 import { UnsafePathError } from '../../core/safe-fs.js';
-import { ApplyError, adoptPending, applyPlan, assertApplyMayStart, finishStoppedRemove, printingFrom, rollbackPending, type ApplyOptions } from '../../lifecycle/plan/apply.js';
+import { ApplyError, NotSaid, adoptPending, applyPlan, assertApplyMayStart, finishStoppedRemove, printingFrom, rollbackPending, type ApplyOptions, type RollbackEnd } from '../../lifecycle/plan/apply.js';
 import { applyConfirmation } from '../../lifecycle/plan/consent.js';
 import { printedCli, printedSteps, readerPath, shellElsewhere } from '../../lifecycle/package.js';
 import { leftAfterRemove } from '../../lifecycle/remove.js';
@@ -21,7 +22,7 @@ import { assertDiffOfPlan, readPlan } from '../../lifecycle/plan/plan-file.js';
 import type { CommandRunner } from '../../lifecycle/plan/run.js';
 import { PLAN_DIFF_PATH, PLAN_PATH, PlanError, type Plan } from '../../lifecycle/plan/types.js';
 import { printedWord } from '../../lifecycle/shell.js';
-import { exitCodeTwo, line, plural, processIO, type CommandIO } from '../command-io.js';
+import { exitCodeTwo, leave, line, plural, processIO, type CommandIO } from '../command-io.js';
 import { printedTexts } from './init.js';
 
 export interface ApplyCliOptions {
@@ -41,6 +42,7 @@ export interface ApplyDeps {
   confirm?: ConfirmDeps;
   runner?: CommandRunner; // tests
   pkgRoot?: string; // tests
+  reportMs?: number; // tests: how long a rollback's report may take
 }
 
 /** The default ConfirmDeps: a readline question on the terminal. */
@@ -60,6 +62,7 @@ export function terminalConfirm(): ConfirmDeps {
 
 // Messages carry repo text (paths, a command's stderr): every terminal control is escaped.
 const STATE_DIR = '.izzy-ds';
+const NOT_SAID_MS = 5_000; // one line, for a stream somebody reads
 const RUNS_EXECUTE = "they execute this project's install scripts and package-manager config (.npmrc, .pnpmfile.cjs, .yarnrc.yml)";
 
 // The project root apply works in (PR #21 review): found as sync finds it (the walk up to .izzy-ds/config.json, or the
@@ -105,6 +108,21 @@ async function applyBody(opts: ApplyCliOptions, io: CommandIO, deps: ApplyDeps):
   // printedTexts). A way out the engine rendered already names its root and stays; one a failed step's own izzy-ds printed
   // at the root doesn't.
   const said = async (e: Error) => (await printedTexts([e.message], root, packageDir, deps.pkgRoot, io.root))[0]!;
+  // issue #309: a rollback's end is printed in one write while its record is there, and the record goes once that is out
+  let reported: RollbackEnd | null = null;
+  const report = async (end: RollbackEnd, late: AbortSignal) => {
+    const rest = lines.splice(0).join(''); // gone from `lines`, so a write that failed isn't followed by half of it elsewhere
+    const failed = end.error === null ? null : line(`izzy-ds apply: ${await said(end.error)}`);
+    if (late.aborted) return; // its time ended while it was rendered: the locks are gone, and the next run says it
+    if (failed !== null) await print('err', failed + rest);
+    else await print('out', [`izzy-ds apply --rollback: restored ${plural(end.restored.length, 'file')}`, ...end.restored.map((p) => `  ${p}`)].map(line).join('') + rest);
+    reported = end;
+  };
+  let printedOn: 'out' | 'err' = 'err'; // the last print's stream: the one a report didn't get out on
+  const print = async (to: 'out' | 'err', s: string) => {
+    printedOn = to;
+    await (io.print?.(to, s) ?? io[to](s));
+  };
   try {
     if (opts.adopt && !opts.rollback) {
       io.err(line('izzy-ds apply: --adopt goes only with --rollback (apply --rollback --adopt)'));
@@ -122,8 +140,10 @@ async function applyBody(opts: ApplyCliOptions, io: CommandIO, deps: ApplyDeps):
     const confirmedPlan = reviewed === undefined ? undefined : `sha256:${reviewed}`;
     root = await applyRoot(io);
     const pkg = deps.pkgRoot === undefined ? {} : { pkgRoot: deps.pkgRoot }; // the printed commands' version (tests)
+    const within = deps.reportMs === undefined ? {} : { reportMs: deps.reportMs };
     if (opts.rollback) {
-      const restored = opts.adopt ? await adoptPending(root, io.env, { note, left, ...pkg }) : await rollbackPending(root, io.env, { note, left, ...pkg });
+      const restored = opts.adopt ? await adoptPending(root, io.env, { note, left, report, ...within, ...pkg }) : await rollbackPending(root, io.env, { note, left, report, ...within, ...pkg });
+      if (reported !== null) return 0;
       io.out(line(`izzy-ds apply --rollback: restored ${plural(restored.length, 'file')}`));
       for (const p of restored) io.out(line(`  ${p}`));
       for (const s of lines) io.out(s);
@@ -201,6 +221,8 @@ async function applyBody(opts: ApplyCliOptions, io: CommandIO, deps: ApplyDeps):
       ...review,
       note,
       left,
+      report,
+      ...within,
     };
     const result = await applyPlan(root, applyOpts);
     if (result.status === 'nothing-to-apply') io.out(line('izzy-ds apply: nothing to apply'));
@@ -223,6 +245,13 @@ async function applyBody(opts: ApplyCliOptions, io: CommandIO, deps: ApplyDeps):
     }
     return 0;
   } catch (e) {
+    if (reported !== null && (reported as RollbackEnd).error === e) return 2; // printed already
+    if (e instanceof NotSaid) {
+      // on the stream that may still be read; bounded too, as it can be the same pipe. The locks are gone, the record says it all
+      const text = line(`izzy-ds apply: ${e.message}`); // complete as it is: rendering it could wait for what the report waited for
+      await Promise.race([print(printedOn === 'err' ? 'out' : 'err', text).catch(() => undefined), pause(deps.reportMs ?? NOT_SAID_MS, undefined, { ref: false })]);
+      return 2;
+    }
     if (e instanceof ApplyError) {
       io.err(line(`izzy-ds apply: ${await said(e)}`));
       for (const s of lines) io.err(s);
@@ -246,6 +275,6 @@ export function register(program: Command): void {
     .option('--adopt', "with --rollback: take over an interrupted apply whose record is lost or out of reach, then roll it back")
     .exitOverride(exitCodeTwo)
     .action(async (opts: ApplyCliOptions, command: Command) => {
-      process.exitCode = await applyCommand(opts, processIO((command.optsWithGlobals() as { root?: string }).root));
+      leave(await applyCommand(opts, processIO((command.optsWithGlobals() as { root?: string }).root)));
     });
 }

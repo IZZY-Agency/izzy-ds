@@ -717,15 +717,14 @@ describe.skipIf(process.platform === 'win32')('row 1: each refusal left after a 
     await follow([{ message: `${lock} has no owner record; if no izzy-ds apply is running, delete it and re-run`, fix: () => fs.rmdirSync(lock) }], ['docs/x.md']);
   });
 
-  it("a stopped run's takeover lock: delete it", async () => {
+  it("a stopped run's takeover lock: cleared, with nothing to do by hand (issue #300)", async () => {
     await base();
     const lock = applyLockPath(realpathSync.native(f.root), f.env);
     mkdirSync(lock);
     writeFileSync(path.join(lock, 'owner.json'), ownerJson(deadPid()));
     mkdirSync(`${lock}.takeover`);
     writeFileSync(path.join(`${lock}.takeover`, 'owner.json'), ownerJson(deadPid()));
-    const message = `${lock}.takeover was left by a stopped run; if no izzy-ds apply is running, delete it and re-run`;
-    await follow([{ message, fix: () => rmSync(`${lock}.takeover`, { recursive: true }) }], ['docs/x.md']);
+    await follow([], ['docs/x.md']);
   });
 
   it("the repo's apply lock is held by a live process: delete it once no apply runs", async () => {
@@ -749,16 +748,6 @@ describe.skipIf(process.platform === 'win32')('row 1: each refusal left after a 
   for (const [what, plant, why] of [
     ['has no owner record', (lock: string) => mkdirSync(lock), (lock: string) => `${lock} has no owner record; if no izzy-ds run is running, delete it and re-run`],
     [
-      "is a stopped run's takeover lock",
-      (lock: string) => {
-        mkdirSync(lock);
-        writeFileSync(path.join(lock, 'owner.json'), ownerJson(deadPid()));
-        mkdirSync(`${lock}.takeover`);
-        writeFileSync(path.join(`${lock}.takeover`, 'owner.json'), ownerJson(deadPid()));
-      },
-      (lock: string) => `${lock}.takeover was left by a stopped run; if no izzy-ds run is running, delete it and re-run`,
-    ],
-    [
       'is held by a live process',
       (lock: string) => {
         mkdirSync(lock);
@@ -772,10 +761,7 @@ describe.skipIf(process.platform === 'win32')('row 1: each refusal left after a 
       await base();
       const lock = `${pendingRecordPath(f.env)}.lock`;
       plant(lock);
-      const fix = () => {
-        rmSync(lock, { recursive: true });
-        rmSync(`${lock}.takeover`, { recursive: true, force: true });
-      };
+      const fix = () => rmSync(lock, { recursive: true });
       await follow([{ message: why(lock), fix }], ['docs/x.md']);
       expect(existsSync(pendingRecordPath(f.env))).toBe(false);
     }, limit(20_000)); // a live holder of a record lock is waited for 10 s

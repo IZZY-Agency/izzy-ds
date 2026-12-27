@@ -569,13 +569,18 @@ describe.skipIf(process.platform === 'win32')("a link put in the manifest's plac
 
 // The target holds what the manifest held before the apply: read through the link, there would be nothing to restore
 describe.skipIf(process.platform === 'win32')("a link in the manifest's place at a rollback's first read of it", { timeout: SLOW }, () => {
-  it.each(['usable', 'gone'])('the staged copy %s: the link stays and is reported', async (copy) => {
+  // gone: only an apply that was never committed is undone without one of its copies (issue #314), so that one is stopped before
+  // it saves its manifest, which then holds what it held before
+  it.each([
+    ['usable', JOURNAL_PATH, 'The version from before the apply is'],
+    ['gone', MANIFEST_PATH, `${MANIFEST_PATH}: its copy from before the apply is gone; izzy-ds left it as it is`],
+  ])('the staged copy %s: the link stays and is reported', async (copy, before, says) => {
     const plan = await make('create');
-    const before = text(MANIFEST_PATH)!;
-    await killedBefore(plan, JOURNAL_PATH);
+    const was = text(MANIFEST_PATH)!;
+    await killedBefore(plan, before);
     if (copy === 'gone') rmSync(at(backupPath(plan.digest, MANIFEST_PATH)));
     const link = () => {
-      writeFileSync(at('elsewhere.json'), before);
+      writeFileSync(at('elsewhere.json'), was);
       rmSync(at(MANIFEST_PATH));
       symlinkSync('../elsewhere.json', at(MANIFEST_PATH));
     };
@@ -583,6 +588,7 @@ describe.skipIf(process.platform === 'win32')("a link in the manifest's place at
     const said = message(await acting(() => rollbackPending(f.root, f.env), opens(plan, KIT), link));
     expect(lstatSync(at(MANIFEST_PATH)).isSymbolicLink()).toBe(true);
     expect(said).toContain(`${MANIFEST_PATH}: `);
+    expect(said).toContain(says);
     expect(text(KIT)).toBe('old\n');
   });
 });

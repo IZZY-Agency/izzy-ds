@@ -352,19 +352,16 @@ describe('row 7: takeovers of a dead lock are serialised', () => {
     expect(refusal).toMatchObject({ name: 'PlanError', code: 'locked', message: expect.stringContaining(lock) as string });
   }, limit(30_000));
 
-  it('never takes over a takeover lock a stopped run left; it names the way out', async () => {
+  it('clears a takeover lock a stopped run left (issue #300)', async () => {
     const plan = await planned(f, draft('init', [{ kind: 'create', path: 'docs/a.md', contents: 'a\n', owner: 'project' }]));
     const lock = applyLockPath(realpathSync.native(f.root), f.env);
     await mkdir(lock, { recursive: true });
     await writeRepoFile(lock, 'owner.json', ownerJson(deadPid()));
     await mkdir(`${lock}.takeover`);
     await writeRepoFile(`${lock}.takeover`, 'owner.json', ownerJson(deadPid()));
-    await expect(applyPlan(f.root, applyOpts(f, plan))).rejects.toMatchObject({
-      name: 'PlanError',
-      code: 'locked',
-      message: `${lock}.takeover was left by a stopped run; if no izzy-ds apply is running, delete it and re-run`,
-    });
-    expect(existsSync(path.join(f.root, 'docs/a.md'))).toBe(false);
+    expect(await applyPlan(f.root, applyOpts(f, plan))).toMatchObject({ status: 'applied' });
+    expect(existsSync(path.join(f.root, 'docs/a.md'))).toBe(true);
+    expect(readdirSync(path.dirname(lock)).filter((n) => n.includes('.lock'))).toEqual([]);
   });
 });
 
