@@ -38,6 +38,7 @@ import type { CheckUnitResult, Finding } from '../../core/types.js';
 import { cliCommand } from '../../lifecycle/package.js';
 import { trustRecord, verifyTrust } from '../../lifecycle/trust/store.js';
 import { gapsInScope, unreadUnits } from '../../check/gaps.js';
+import { withHint } from '../../check/hints.js';
 import { copyUnits } from './copy.js';
 import { renderDetektYaml } from './detekt-config.js';
 import type { Runner } from './exec.js';
@@ -86,6 +87,7 @@ const unit = (id: string, outcome: CheckUnitResult['outcome'], findings: Finding
 const errorUnit = (id: string, detail: string) => unit(id, 'error', [], detail);
 const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err));
 const lastLines = (text: string) => text.trimEnd().split(/\r?\n/).slice(-STDERR_LINES).join('\n');
+/** What detekt judges: Kotlin sources and Kotlin scripts. */
 const isKotlin = (f: string) => f.endsWith('.kt') || f.endsWith('.kts');
 
 /**
@@ -157,20 +159,26 @@ export function trustedByStore(root: string, env: NodeJS.ProcessEnv): (candidate
 
 // The kit's own output folder is left out as a folder, not by the registry's `generated.android` list: a pull request
 // can edit that list, so it must not be able to take a user's file out of the checks (as src/adapters/web/source/files.ts).
-const notChecked = (ctx: AdapterContext<AndroidOptions>) => [...(ctx.config.platforms.android?.generated ?? []), '.izzy-ds/**', `${androidDistDir(ctx.config)}/**`];
+const notChecked = (ctx: Pick<AdapterContext<AndroidOptions>, 'config'>) => [...(ctx.config.platforms.android?.generated ?? []), '.izzy-ds/**', `${androidDistDir(ctx.config)}/**`];
+
+type Selection = Pick<AdapterContext<AndroidOptions>, 'root' | 'config' | 'scope' | 'rejected'>;
 
 /**
  * The files in scope: `platforms.android.source`, less `generated`, the kit's folder and the kit's own output folder, and
- * what the walk could not look at.
+ * what the walk could not look at. `kotlin` is what detekt gets.
  */
-async function sourceFiles(ctx: AdapterContext<AndroidOptions>): Promise<{ files: string[]; gaps: RepoGap[] }> {
+async function sourceFiles(ctx: Selection): Promise<{ kotlin: string[]; xml: string[]; gaps: RepoGap[] }> {
   const globs = ctx.config.platforms.android?.source ?? [];
   const keep = (f: string) => isKotlin(f) || f.endsWith('.xml');
   const { files: whole, gaps } = await walkRepo(ctx.root, globs, notChecked(ctx), { keep });
-  if (ctx.scope.all) return { files: whole, gaps };
+  const kinds = (files: string[]) => ({ kotlin: files.filter(isKotlin), xml: files.filter((f) => f.endsWith('.xml')) });
+  if (ctx.scope.all) return { ...kinds(whole), gaps };
   const scoped = new Set(ctx.scope.files);
-  return { files: whole.filter((f) => scoped.has(f)), gaps: gapsInScope(ctx.root, gaps, ctx.scope, (f) => takesFile(f, globs, notChecked(ctx), keep), ctx.rejected) };
+  return { ...kinds(whole.filter((f) => scoped.has(f))), gaps: gapsInScope(ctx.root, gaps, ctx.scope, (f) => takesFile(f, globs, notChecked(ctx), keep), ctx.rejected) };
 }
+
+/** The files the stage gives to detekt over this scope (Adapter.filesForTools): its own selection, asked before it runs. */
+export const kotlinForDetekt = async (ctx: Selection): Promise<string[]> => (await sourceFiles(ctx)).kotlin;
 
 type Java = { bin: string; home: string } | { problem: string };
 
@@ -882,9 +890,7 @@ async function lintUnits(stage: Stage): Promise<CheckUnitResult[]> {
 
 /** The source stage (see the header). */
 export async function runAndroidSource(ctx: AdapterContext<AndroidOptions>, deps: SourceDeps): Promise<CheckUnitResult[]> {
-  const { files, gaps } = await sourceFiles(ctx);
-  const kotlin = files.filter(isKotlin);
-  const xml = files.filter((f) => f.endsWith('.xml'));
+  const { kotlin, xml, gaps } = await sourceFiles(ctx);
   const units: CheckUnitResult[] = [];
 
   const ids = suppressionIds(ctx.options);
@@ -909,7 +915,10 @@ export async function runAndroidSource(ctx: AdapterContext<AndroidOptions>, deps
   const stage = new Stage(ctx, deps, cli, realRoot, scratch?.dir);
   let done = new Set<string>();
   try {
-    if (noPlace !== undefined) units.push(errorUnit('android:source:detekt', `detekt was not run: its files have no place outside the project: ${noPlace}`));
+    if (ctx.noTools) {
+      // the check holds back every Kotlin file it knows of, so one here came to light after it asked (a file made meanwhile)
+      for (const f of kotlin) units.push(errorUnit(`android:source:detekt:${f}`, withHint('detekt did not check this file: the tools were not compared with compat.json for it', 'run the check again')));
+    } else if (noPlace !== undefined) units.push(errorUnit('android:source:detekt', `detekt was not run: its files have no place outside the project: ${noPlace}`));
     else if (kotlin.length > 0) {
       const detekt = await detektUnits(stage, kotlin, suppressions, kitOff);
       units.push(...detekt.units);
