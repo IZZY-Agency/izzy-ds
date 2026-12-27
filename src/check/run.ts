@@ -15,7 +15,7 @@
 //   <p>:<stage>:none (no units); off-host <p>:source and <p>:rendered (not-run, ci-environment);
 //   <p>:rendered in a read-only run without builds (not-run, build);
 //   <p>:source:not-checked (error): at edit, the files in scope a refused tool held back while the stage ran on the
-//   others (Adapter.checkedWithoutTools).
+//   others (Adapter.filesForTools).
 // The rendered stage (rendered.ts) adds <p>:rendered for a digest it can't compute and <p>:coverage:<Name>/<state>.
 // Evaluation turns a unit into an error, dropping its findings, when a finding's file isn't a repo path (so no such
 // path is ever stored) or when two findings in the run share one baseline id (so one accepted entry can never cover
@@ -31,8 +31,6 @@
 // checks, spec-less gallery entries; not a spec'd component's own units or coverage units) all passed or failed. A unit
 // served from the cache is a pass or fail of identical inputs, so it counts exactly as the fresh unit it reuses.
 // --update-baseline prunes nothing at all after a run that exits 2 (baseline-ops.ts).
-import { lstat } from 'node:fs/promises';
-import path from 'node:path';
 import { adapters as registeredAdapters } from '../adapters/index.js';
 import type { Adapter } from '../core/adapter.js';
 import { compareTools, loadCompat, type Compat } from '../core/compat.js';
@@ -104,12 +102,11 @@ const SCOPE_ORDER: readonly Scope[] = ['core', ...PLATFORM_ORDER];
 
 type AdapterStage = (typeof ADAPTER_STAGES)[number];
 
-/** An edit scope as a platform's tools divide it (Adapter.checkedWithoutTools). */
+/** An edit scope as a platform's tools divide it (Adapter.filesForTools). */
 interface ToolSplit {
-  needed: boolean; // a changed file of the platform needs the tools
-  others: boolean; // a changed file of the platform needs none
-  held: string[]; // the files of the scope that need the tools
-  rest: CheckScope; // the scope without them
+  held: string[]; // the files of the scope the source stage would give to a tool
+  others: boolean; // the scope has something else for the stage
+  rest: CheckScope; // the scope without `held`
 }
 
 /** edit → source only; pr and nightly → all four. `requested` narrows that list and never reorders it. */
@@ -226,24 +223,15 @@ export async function checkRun(opts: RunCheckOptions, extras: RunCheckExtras = {
     if (stage === 'source' && tier === 'edit' && !scope.all) return editsSource(pa, [...scope.files, ...(opts.rejected ?? [])]);
     return true;
   };
-  // At edit over a scope: the changed files of the source stage, split by whether it checks them without a tool (issue
-  // #145). Undefined everywhere else, where the stage checks the whole project and needs every tool. A path that is no
-  // file now (deleted, a folder, a link, one that can't be looked at) needs no tool: no walk gives it to the stage, which
-  // still hears of it and says itself what it could not look at.
+  // At edit over a scope: the files the source stage would give to a tool, as the adapter's own selection finds them, and
+  // the rest, which stays with the stage unchanged (issue #145). Undefined everywhere else, where the stage checks the
+  // whole project and needs every tool. A selection that fails says nothing, so the tools are then compared as for any scope.
   const splitByTools = async (pa: PreparedAdapter): Promise<ToolSplit | undefined> => {
-    const free = pa.adapter.checkedWithoutTools;
-    if (tier !== 'edit' || scope.all || free === undefined) return undefined;
-    const globs = sourceGlobs(pa);
-    const needsTools = (f: string) => matchesAny(f, globs) && !free(f, config);
-    const held = new Set<string>();
-    for (const f of scope.files) if (needsTools(f) && (await isFileNow(root, f))) held.add(f);
-    const rejected = (opts.rejected ?? []).filter((f) => matchesAny(f, globs));
-    return {
-      needed: held.size > 0 || rejected.some(needsTools),
-      others: scope.files.some((f) => matchesAny(f, globs) && !held.has(f)) || rejected.some((f) => !needsTools(f)),
-      held: [...held],
-      rest: { ...scope, files: scope.files.filter((f) => !held.has(f)) },
-    };
+    if (tier !== 'edit' || scope.all || pa.adapter.filesForTools === undefined) return undefined;
+    const named = await pa.adapter.filesForTools(root, config, scope).then((files) => new Set(files), () => undefined);
+    if (named === undefined) return undefined;
+    const rest = scope.files.filter((f) => !named.has(f));
+    return { held: scope.files.filter((f) => named.has(f)), others: editsSource(pa, [...rest, ...(opts.rejected ?? [])]), rest: { ...scope, files: rest } };
   };
   const toRun: { pa: PreparedAdapter; stages: AdapterStage[] }[] = [];
   for (const pa of ready) {
@@ -262,20 +250,21 @@ export async function checkRun(opts: RunCheckOptions, extras: RunCheckExtras = {
   const compat = () => (pinned ??= deps.compat ? Promise.resolve(deps.compat) : loadCompat());
   const splits = await Promise.all(toRun.map(({ pa }) => splitByTools(pa)));
   const compared = await Promise.all(
-    toRun.map(({ pa, stages: st }, i) => (splits[i]?.needed === false ? { tools: {}, errors: [] } : compareCompat(pa, root, compat, st, tier))),
+    toRun.map(({ pa, stages: st }, i) => (splits[i]?.held.length === 0 ? { tools: {}, errors: [] } : compareCompat(pa, root, compat, st, tier))),
   );
   // `tools` is also the rendered stage's tool versions (Task 11): toolVersions runs at most once per platform.
-  // `rest`: what the source stage still checks when a refused tool holds the other files back.
-  const passed: { pa: PreparedAdapter; stages: AdapterStage[]; tools: Record<string, string | null>; rest?: CheckScope }[] = [];
+  // `rest`: what the source stage still checks when a refused tool holds the other files back. `noTools`: no comparison
+  // stands behind the stage, so it may start no tool (AdapterContext.noTools).
+  const passed: { pa: PreparedAdapter; stages: AdapterStage[]; tools: Record<string, string | null>; rest?: CheckScope; noTools?: true }[] = [];
   toRun.forEach((entry, i) => {
     const { tools, errors } = compared[i]!;
     results.push(...errors);
     const split = splits[i];
-    if (tools && errors.length === 0) passed.push({ ...entry, tools });
+    if (split?.held.length === 0) passed.push({ ...entry, tools: {}, noTools: true });
+    else if (tools && errors.length === 0) passed.push({ ...entry, tools });
     else if (split?.others) {
-      // a held name no path can hold is not listed: the stage is told of it (`rejected`) and answers for it itself
-      if (split.held.length > 0) results.push(notCheckedUnit(entry.pa.platform, split.held, errors));
-      passed.push({ ...entry, tools: {}, rest: split.rest });
+      results.push(notCheckedUnit(entry.pa.platform, split.held, errors));
+      passed.push({ ...entry, tools: {}, rest: split.rest, noTools: true });
     }
   });
 
@@ -322,17 +311,17 @@ export async function checkRun(opts: RunCheckOptions, extras: RunCheckExtras = {
   if (!has('freshness')) results.push(...(await copyIntegrityUnits(root, config, selection, run)));
 
   // 6. Source (the edit scope, or everything), on-host platforms that passed compat.
-  for (const { pa, stages: st, rest } of passed) {
+  for (const { pa, stages: st, rest, noTools } of passed) {
     if (!st.includes('source')) continue;
     if (rest !== undefined) {
       // the refusal is an answer already, so a stage with nothing to say of these files adds nothing
-      results.push(...(await runStage(pa, 'source', rest, true)));
+      results.push(...(await runStage(pa, 'source', rest, { mayBeEmpty: true, noTools })));
       continue;
     }
     // selected only by a changed name no path can hold: the adapter says whether it would check that file, and nothing is
     // an answer (issue #121)
     const mayBeEmpty = tier === 'edit' && !scope.all && !editsSource(pa, scope.files);
-    results.push(...(await runStage(pa, 'source', tier === 'edit' ? scope : { all: true }, mayBeEmpty)));
+    results.push(...(await runStage(pa, 'source', tier === 'edit' ? scope : { all: true }, { mayBeEmpty, noTools })));
   }
   // 7. Rendered, on the same platforms: the components the graph selects, with cached results reused (rendered.ts).
   // Without a graph nothing is selected or cached: everything renders. Only a resolved platform uses the cache, and
@@ -441,9 +430,6 @@ export async function compareCompat(
   }
 }
 
-// a regular file, as a walk takes one: never through a link
-const isFileNow = (root: string, file: string): Promise<boolean> => lstat(path.join(root, file)).then((s) => s.isFile(), () => false);
-
 // An error, as every other thing a check could not look at: the human report prints it under every policy, and no gap
 // excuses it. `errors`: what compareCompat answered; a refusal of one tool names it in its unit id
 function notCheckedUnit(p: Platform, files: readonly string[], errors: readonly CheckUnitResult[]): CheckUnitResult {
@@ -463,10 +449,10 @@ const notBuiltUnit = (p: Platform, cli: string): CheckUnitResult => ({
   detail: `the rendered checks build the project, which writes into it, and this run writes nothing there; run ${cli} check`,
 });
 
-async function runStage(pa: PreparedAdapter, stage: AdapterStage, scope: CheckScope, mayBeEmpty = false): Promise<CheckUnitResult[]> {
+async function runStage(pa: PreparedAdapter, stage: AdapterStage, scope: CheckScope, { mayBeEmpty, noTools }: { mayBeEmpty?: boolean; noTools?: true } = {}): Promise<CheckUnitResult[]> {
   const p = pa.platform;
   try {
-    const units = [...(await pa.adapter.run({ ...pa.ctx, scope }, stage))];
+    const units = [...(await pa.adapter.run({ ...pa.ctx, scope, ...(noTools ? { noTools } : {}) }, stage))];
     if (units.length > 0 || mayBeEmpty) return units;
     return [{ unit: `${p}:${stage}:none`, scope: p, stage, outcome: 'not-run', findings: [], detail: 'adapter returned no results' }];
   } catch (err) {

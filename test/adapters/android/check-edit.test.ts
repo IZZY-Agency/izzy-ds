@@ -4,7 +4,7 @@
 // source.test.ts passes them through SourceDeps.tools), so the cache check runs for real; the JDK is a fake answered by a
 // fake runner, which starts nothing. Issue #145: with the tools absent (no JDK, an empty tools cache, an empty PATH) every
 // file the stage checks without a tool is still checked, alone and beside a Kotlin file that is refused.
-import { chmodSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import type { Runner } from '../../../src/adapters/android/exec.js';
@@ -42,7 +42,7 @@ const WIDE = ['app/**/*', 'gradle/**/*', 'scripts/**/*', '*.kts']; // test input
 
 interface Edit {
   files?: string[];
-  tools?: 'there' | 'absent';
+  tools?: 'there' | 'absent' | 'no detekt 2'; // the last: the JDK and detekt 1 are there, detekt 2 is not
   source?: string[];
   generated?: string[];
   prepare?: (root: string) => void;
@@ -59,7 +59,7 @@ async function edit({ files = [FILE], tools = 'there', source = ['app/src/main/k
   const { ANDROID_EXTERNAL_TOOLS } = await import('../../../src/adapters/android/tools.js');
   for (const t of ANDROID_EXTERNAL_TOOLS) {
     expect(t.sha256).toBe(sha256(stand(t))); // the stand-ins are in place
-    if (tools === 'there') write(cache, `tools/${t.file}`, stand(t));
+    if (tools === 'there' || (tools === 'no detekt 2' && t.engine === 'v1')) write(cache, `tools/${t.file}`, stand(t));
   }
   mkdirSync(path.join(cache, 'tools'), { recursive: true });
   chmodSync(cache, 0o700);
@@ -95,7 +95,7 @@ async function edit({ files = [FILE], tools = 'there', source = ['app/src/main/k
     if (args[0] === '-version') return { code: 0, stdout: '', stderr: 'openjdk version "21.0.5" 2024-10-15\n', timedOut: false, cut: [] };
     return { code: 1, stdout: '', stderr: 'test input: nothing else is started here', timedOut: false, cut: [] };
   };
-  const env = { IZZY_DS_CACHE_DIR: cache, PATH: '', ...(tools === 'there' ? { IZZY_DS_JAVA_HOME: jdk } : {}) };
+  const env = { IZZY_DS_CACHE_DIR: cache, PATH: '', ...(tools === 'absent' ? {} : { IZZY_DS_JAVA_HOME: jdk }) };
   const trusted = async () => false;
   const adapter = {
     ...androidAdapter,
@@ -175,6 +175,44 @@ describe('check --tier edit with the Android tools absent (issue #145)', () => {
     expect(results).toEqual([[`android:source:copy:${FILE}`, 'fail']]);
     expect(calls).toEqual([]);
     expect(exitCode).toBe(1);
+  });
+
+  // review 2 of #284: the files that need a tool are those the stage's own walk gives to detekt, not those a glob names
+  const ON_THE_FOLDER = { source: ['app/**/*.kt'], generated: [`${KT}/**`] }; // test input: takes out the folder Screen.kt, and Screen.kt is a file
+  it('a Kotlin file at the path of an excluded folder is one the stage takes: held back, and no detekt starts', async () => {
+    const { units, results, calls, exitCode } = await edit({ tools: 'no detekt 2', files: [KT, FILE], ...ON_THE_FOLDER });
+    expect(calls.filter((c) => c.includes('-jar'))).toEqual([]);
+    expect(results).toEqual([['android:compat:detekt-2', 'error'], ['android:source:not-checked', 'error'], [`android:source:copy:${FILE}`, 'fail']]);
+    expect(units[1]!.detail).toContain(KT);
+    expect(exitCode).toBe(2);
+    expect((await edit({ tools: 'absent', files: [KT, FILE], ...ON_THE_FOLDER })).results).toEqual([...REFUSED, ['android:source:not-checked', 'error'], [`android:source:copy:${FILE}`, 'fail']]);
+  });
+
+  it('a Kotlin file below a linked folder: the stage takes none, so no refusal and nothing held back', async () => {
+    const linked = 'app/src/main/linked/Screen.kt';
+    const prepare = (root: string) => {
+      mkdirSync(path.join(root, 'elsewhere'));
+      renameSync(path.join(root, KT), path.join(root, 'elsewhere/Screen.kt'));
+      symlinkSync('../../../elsewhere', path.join(root, path.dirname(linked)));
+    };
+    expect(await edit({ tools: 'absent', files: [linked, FILE], source: ['app/**/*.kt'], prepare })).toMatchObject({
+      results: [[`android:source:copy:${FILE}`, 'fail']], calls: [], exitCode: 1,
+    });
+  });
+
+  // a folder that can be entered and not listed; root lists it all the same
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('a Kotlin file in a folder that cannot be listed: the stage says which folder, and no tool is asked for', async () => {
+    const folder = path.dirname(KT);
+    let locked = '';
+    const prepare = (root: string) => chmodSync((locked = path.join(root, folder)), 0o311);
+    try {
+      const { results, calls, exitCode } = await edit({ tools: 'absent', files: [KT, FILE], prepare });
+      expect(results).toEqual([[`android:source:unread:${folder}`, 'error'], [`android:source:copy:${FILE}`, 'fail']]);
+      expect(calls).toEqual([]);
+      expect(exitCode).toBe(2);
+    } finally {
+      chmodSync(locked, 0o755);
+    }
   });
 
   // every kind of file the stage's globs can reach. Without a tool at edit: XML (its suppression markers and its strings

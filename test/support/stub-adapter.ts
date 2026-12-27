@@ -15,10 +15,10 @@ export interface StubInit {
   toolVersions?: Record<string, string | null> | Error;
   hosts?: NodeJS.Platform[];
   sourceReadsTranslations?: true;
-  checkedWithoutTools?: (file: string, config: Config) => boolean;
+  filesForTools?: (root: string, config: Config, scope: CheckScope) => Promise<string[]>;
 }
 export interface StubAdapter extends Adapter {
-  calls: { method: string; stage?: string; stages?: readonly Stage[]; scope?: CheckScope; files?: string[] }[];
+  calls: { method: string; stage?: string; stages?: readonly Stage[]; scope?: CheckScope; files?: string[]; noTools?: true }[];
 }
 
 function restrict(rec: Record<string, string[]>, files: string[]): Record<string, string[]> {
@@ -42,7 +42,7 @@ export function stubAdapter(platform: Platform, init: StubInit = {}): StubAdapte
       return init.toolVersions ?? {};
     },
     async run(ctx, stage) {
-      calls.push({ method: 'run', stage, scope: ctx.scope });
+      calls.push({ method: 'run', stage, scope: ctx.scope, ...(ctx.noTools ? { noTools: true } : {}) });
       if (!init.run) return [];
       const r = init.run(stage, ctx.scope);
       if (r instanceof Error) throw r;
@@ -68,6 +68,6 @@ export function stubAdapter(platform: Platform, init: StubInit = {}): StubAdapte
   };
   if (init.hosts) adapter.hosts = init.hosts;
   if (init.sourceReadsTranslations) adapter.sourceReadsTranslations = true;
-  if (init.checkedWithoutTools) adapter.checkedWithoutTools = init.checkedWithoutTools;
+  if (init.filesForTools) adapter.filesForTools = init.filesForTools;
   return adapter;
 }

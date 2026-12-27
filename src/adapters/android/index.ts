@@ -13,7 +13,7 @@ import { androidInstallSteps } from './install.js';
 import { androidOptionsSchema, androidOutputOptionsSchema, type AndroidOptions } from './options.js';
 import { runAndroidRendered } from './rendered.js';
 import { scanAndroid } from './scan.js';
-import { runAndroidSource, takesKotlin, trustedByStore } from './source.js';
+import { kotlinForDetekt, runAndroidSource, trustedByStore } from './source.js';
 import { androidAliases } from './suppressions.js';
 import { rulesJarPath } from './tools.js';
 import { androidTokenOutput, loadMaterialRoles } from './tokens/output.js';
@@ -43,7 +43,7 @@ export const androidAdapter = defineAdapter<AndroidOptions>({
   sourceReadsTranslations: true,
   // at edit only detekt runs, over the Kotlin files (build scripts too): izzy-ds reads an XML file's suppression markers
   // and strings itself, Lint starts no Gradle there, and the stage takes no other kind of file (issue #145)
-  checkedWithoutTools: (file, config) => !takesKotlin(file, config),
+  filesForTools: (root, config, scope) => kotlinForDetekt({ root, config, scope }),
   // a configured javaHome is probed only when the trust store holds it (the source stage's own check); the stages the
   // check runs say which tools it needs (review F9)
   toolVersions: (root, stages) => androidToolVersions(root, { env: process.env, run: runProcess, trusted: trustedByStore(root, process.env) }, stages),

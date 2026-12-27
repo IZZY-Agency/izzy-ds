@@ -624,6 +624,31 @@ describe('runAndroidSource: detekt', () => {
     expect(inputFiles(detektCalls(calls)[0]!.args)).toEqual(['app/src/main/kotlin/demo/Clean.kt']);
     expect(units.filter((u) => u.unit.startsWith('android:source:detekt:')).map((u) => u.unit)).toEqual(['android:source:detekt:app/src/main/kotlin/demo/Clean.kt']);
   });
+
+  // review 2 of #284: the check holds Kotlin back when no compatibility check stands behind the stage. Were its choice wrong,
+  // a file that comes through is an error, never judged by a detekt nobody compared; here every tool is there to start
+  it.each([['edit', undefined], ['edit, read-only', true]] as const)('with noTools (%s) a Kotlin file in scope is an error unit and nothing is started; XML is still read', async (_name, readOnly) => {
+    roles();
+    cacheTools();
+    makeJdk();
+    write('app/A.kt', 'package demo\n');
+    write('app/res/layout/main.xml', '<LinearLayout xmlns:tools="http://schemas.android.com/tools" tools:ignore="HardcodedText" />\n'); // test input: a marker with no reason
+    const cfg = config({}, {}, { source: ['app/**/*'] });
+    const scope: CheckScope = { all: false, files: ['app/A.kt', 'app/res/layout/main.xml'], components: [] };
+    const run = async (noTools?: true) => {
+      const f = fake();
+      const units = await runAndroidSource({ ...ctx({ cfg, scope }), ...(readOnly ? { readOnly } : {}), ...(noTools ? { noTools } : {}) }, deps(f.run));
+      return { calls: f.calls.length, units: units.map((u) => [u.unit, u.outcome]), detail: units.find((u) => u.unit.endsWith('A.kt'))?.detail };
+    };
+    const xml = ['android:source:suppressions:app/res/layout/main.xml', 'fail'];
+    expect(await run(true)).toEqual({
+      calls: 0, units: [['android:source:detekt:app/A.kt', 'error'], xml],
+      detail: 'detekt did not check this file: the tools were not compared with compat.json for it; run the check again',
+    });
+    const free = await run(); // the same call without it starts detekt
+    expect(free.calls).toBeGreaterThan(0);
+    expect(free.units).toContainEqual(['android:source:detekt:app/A.kt', 'pass']);
+  });
 });
 
 describe('runAndroidSource: Lint', () => {

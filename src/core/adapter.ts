@@ -23,6 +23,10 @@ export interface AdapterContext<O> {
   // own files in the system temp folder; a unit that needs a build is `not-run` with `requires: 'build'`. The
   // engine never calls the rendered stage with it (that stage is a build). Absent: the run may write
   readOnly?: true;
+  // no compatibility check of the platform's tools stands behind this source stage: none was asked for, as
+  // `filesForTools` named no file, or it refused and the files it named were held back. The stage starts no tool then: a
+  // file it would give to one is an error unit, never a checked file. Set only for an adapter with `filesForTools`
+  noTools?: true;
 }
 
 export interface Adapter<O = unknown> {
@@ -35,14 +39,14 @@ export interface Adapter<O = unknown> {
   // true when its source stage also reads the platform's `translations` (iOS: the copy units over String Catalogs), so a
   // scoped edit of a translation file runs that stage (review codex-1 R14); absent: only `source` files do
   sourceReadsTranslations?: true;
-  // whether, at the edit tier, the source stage starts no tool and reads no tool's output for `file`. The check then asks
-  // for no tool version for its sake, and a refused tool holds back only the other files in scope (issue #145). Asked of
-  // files under the globs the stage reads, by name alone, and at no other tier: a file the stage's own exclusions take out
-  // (`generated`) needs no tool either. `file` is repo-relative with forward slashes; a changed name the scope refused
-  // (AdapterContext.rejected) is passed as it is. The promise rests on the stage honouring the scope it gets: with a tool
-  // refused it runs on the files that need none, and may look at no other file with a tool. Absent: every file needs the
-  // tools
-  checkedWithoutTools?: (file: string, config: Config) => boolean;
+  // the files of `scope` that the source stage would give to a tool at the edit tier, spelled as the scope spells them. It
+  // is the stage's own selection (the same walk, exclusions and scope, by the same code), never a second judgement of a
+  // path. The check then asks for tool versions only when it names a file, and a refused tool holds back those files
+  // alone (issue #145). All else in scope stays with the stage, which says of it what it always says: a file it checks by
+  // itself, one that is gone, one its walk could not reach. Two things hold up the promise: the stage honours the scope
+  // it gets, and it starts no tool under AdapterContext.noTools. Asked at no other tier and never of a whole project.
+  // Absent: every file needs the tools
+  filesForTools?: (root: string, config: Config, scope: CheckScope) => Promise<string[]>;
   // the rendered rules a spec's `rendered-exceptions` may cover on this platform (issue #160): a platform's own audit
   // that can be wrong on an element. Absent: none. Never a screenshot comparison, a crash or a missing render. A refused
   // rule says why, in words the `<p>/rendered-exception-rule` finding prints.
