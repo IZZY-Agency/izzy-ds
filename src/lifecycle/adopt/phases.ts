@@ -57,8 +57,8 @@ export interface SetupValues {
   options?: readonly string[]; // each --option as given, <platform>.<key>=<value> (issue #143)
 }
 // Issue #154. Invariant: an argument is one word of the shell the launcher is printed for (printShell), equal to the value.
-// A POSIX shell also takes `, : #` (and `=` after the command's name) inside a word as they are; PowerShell reads a bare
-// comma as an array and a leading `@` or `#` as syntax, so there every such word is quoted (psWord).
+// A POSIX shell also takes `, : #` (and `=` after the command's name) inside a word as they are; PowerShell reads a leading
+// `@` or `#` as syntax and, for a script (not a native program), a bare comma as an array, so there each is quoted (psWord).
 // Limit: PowerShell hands a `.cmd` launcher its arguments through cmd.exe as one raw string, in every version (about_Parsing:
 // 5.1 always, 7.3 and later for `.cmd`), so a `"` inside a value is right for PowerShell and may still not reach izzy-ds.
 const bare = (s: string, plain: RegExp) => (printShell() === 'posix' && plain.test(s) ? s : printedWord(s));

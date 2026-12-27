@@ -144,6 +144,7 @@ describe('a stored prefix inside an argument or a quoted value stays', () => {
     ['a value shown through JSON.stringify', `ios.appTarget "a \\"b\\" ${plain} QA" contradicts; run ${plain} init`, `ios.appTarget "a \\"b\\" ${plain} QA" contradicts; run ${printed} init`],
     ['a flag inside a quoted value', `--owners "x --foo 'y" isn't there; run ${plain} init --owners 'z'`, `--owners "x --foo 'y" isn't there; run ${printed} init --owners 'z'`],
     ['a quote inside an argument', `drop --owners 'a "b'; run ${plain} init --prefix "c d"`, `drop --owners 'a "b'; run ${printed} init --prefix "c d"`],
+    ['a file name after --, in a printed git command', `run git add -f -- 'specs/run ${plain} notes.md', then run ${plain} build`, `run git add -f -- 'specs/run ${plain} notes.md', then run ${printed} build`],
     ['a PowerShell argument with a doubled quote', `run ${plain} init --owners 'O''Brien ${plain} QA' again`, `run ${printed} init --owners 'O''Brien ${plain} QA' again`],
     ['a quote that never closes is prose', `the folder 'x is odd; run ${plain} init`, `the folder 'x is odd; run ${printed} init`],
     ['a double quote that never closes is prose', `Unexpected token in "{ x; run ${plain} init`, `Unexpected token in "{ x; run ${printed} init`],
