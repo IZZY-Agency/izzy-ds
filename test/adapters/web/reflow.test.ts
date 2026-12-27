@@ -3,7 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Config } from '../../../src/core/config.js';
 import { renderedUnitId } from '../../../src/check/units.js';
-import { BUDGETS, readPageContent, type ContentItem, type PageContent } from '../../../src/adapters/web/rendered/cut-content.js';
+import { BUDGETS, readPageContent, type ContentItem, type PageContent, type UnsureItem } from '../../../src/adapters/web/rendered/cut-content.js';
 import { defaultLooks } from '../../../src/adapters/web/rendered/matrix.js';
 import type { RenderUnit } from '../../../src/adapters/web/rendered/plan-file.js';
 import { doubtfulCount, firstMove, parkedCount, reflowFaults, unjudgedNote } from '../../../src/adapters/web/rendered/reflow.js';
@@ -157,11 +157,13 @@ describe('reflowFaults', () => {
     expect(parkedCount(content({}), null)).toBe(0);
   });
 
-  it('fails nothing by a wide page that has the item and cannot judge it, and counts it; what a shape holds is as if not there', () => {
+  it('fails nothing by a wide page that has the item and cannot judge it, whatever the reason, and counts it', () => {
     const narrow = content({ cut: [cut('k', 'x', 9), cut('l', 'x', 9, { place: 'l#0' }), cut('m', 'x', 9, { place: 'l#2' })] });
-    const wide = (why: 'blank' | 'shape') => content({ unsure: ['k', 'l', 'm'].map((name) => ({ ...item(name), why })) });
-    expect([reflowFaults(narrow, wide('blank')), doubtfulCount(narrow, wide('blank')), parkedCount(narrow, wide('blank'))]).toEqual([[], 2, 0]);
-    expect([reflowFaults(narrow, wide('shape')), doubtfulCount(narrow, wide('shape'))]).toEqual([[{ element: 'x', by: 9, why: 'unmatched', text: 'k' }], 0]);
+    const wide = (why: UnsureItem['why']) => content({ unsure: ['k', 'l', 'm'].map((name) => ({ ...item(name), why })) });
+    for (const why of ['shape', 'blank', 'margin', 'spacing'] as const) expect([why, reflowFaults(narrow, wide(why)), doubtfulCount(narrow, wide(why)), parkedCount(narrow, wide(why))]).toEqual([why, [], 2, 0]);
+    // one that is judged and one that isn't, alike in all but their place: which it is can't be told, so it has no match
+    const both = content({ whole: [item('k', { place: 'p' })], unsure: [{ ...item('k', { place: 'q' }), why: 'shape' }] });
+    expect([reflowFaults(content({ cut: [cut('k', 'x', 9)] }), both), doubtfulCount(content({ cut: [cut('k', 'x', 9)] }), both)]).toEqual([[{ element: 'x', by: 9, why: 'unmatched', text: 'k' }], 0]);
     expect([doubtfulCount(narrow, content({})), doubtfulCount(content({}), null)]).toEqual([0, 0]);
   });
 

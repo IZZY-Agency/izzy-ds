@@ -16,11 +16,11 @@ export interface ReflowFault {
  * id that one element has decides first and alone: the same is the element with that id, whatever it says, and nothing when
  * the wide page has none. Without one the same is the element or role with its text (or accessible name), one with the
  * same shared id, or none as the item, before the others. Among equals that the wide page doesn't treat alike (one shown,
- * one in a closed menu) the text decides, then the place. 'unsure': it is there, and whether it is whole can't be told.
+ * one in a closed menu) the text decides, then the place. 'unsure': it is there, and whether it is whole can't be told,
+ * whatever the reason.
  */
 function matcher(narrow: PageContent, wide: PageContent): (item: ContentItem) => boolean | 'unsure' | null {
   type Seen = ContentItem & { whole: boolean | 'unsure' };
-  const met = (c: PageContent) => c.unsure.filter((u) => u.why !== 'shape'); // what a shape holds is looked past whole
   const nameKey = (i: ContentItem) => JSON.stringify([i.kind, i.name]);
   const group = <T extends ContentItem>(items: T[], key: (i: T) => string) => {
     const by = new Map<string, T[]>();
@@ -31,8 +31,8 @@ function matcher(narrow: PageContent, wide: PageContent): (item: ContentItem) =>
     }
     return by;
   };
-  const all: Seen[] = [...wide.whole.map((w) => ({ ...w, whole: true })), ...wide.cut.map((w) => ({ ...w, whole: false })), ...met(wide).map((w) => ({ ...w, whole: 'unsure' as const }))];
-  const [ids, names, here] = [group(all, (i) => i.id), group(all, nameKey), group([...narrow.whole, ...narrow.cut, ...met(narrow)], (i) => i.id)];
+  const all: Seen[] = [...wide.whole.map((w) => ({ ...w, whole: true })), ...wide.cut.map((w) => ({ ...w, whole: false })), ...wide.unsure.map((w) => ({ ...w, whole: 'unsure' as const }))];
+  const [ids, names, here] = [group(all, (i) => i.id), group(all, nameKey), group([...narrow.whole, ...narrow.cut, ...narrow.unsure], (i) => i.id)];
   const elements = (items: ContentItem[]) => new Set(items.map(elementOf)).size;
   return (item) => {
     const byId = ids.get(item.id) ?? [];

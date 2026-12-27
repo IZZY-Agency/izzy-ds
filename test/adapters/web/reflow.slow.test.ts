@@ -85,6 +85,9 @@ beforeAll(async () => {
   variant('Card', 'default', 'mixed-spacing', '</body>', turned('letter-spacing: calc(3px + 10%)', 'width', 'innerWidth > 640 ? null : 4'));
   // the same title, 20 px too wide for a box that shows 30 px more than it holds, at 320 px
   variant('Card', 'default', 'clip-margin', '</body>', turned('letter-spacing: 0; overflow: clip; overflow-clip-margin: 30px', 'width', 'innerWidth > 640 ? null : 20'));
+  // the title 9 px too wide for its box at 320 px, and under a clip-path at 1280 px alone
+  variant('Card', 'default', 'title-cut', '</body>', turned('letter-spacing: 0', 'width', 'innerWidth > 640 ? null : 9'));
+  variant('Card', 'title-cut', 'title-cut-shaped', '</head>', '<style>@media (width > 640px) { .title { clip-path: inset(0); } }</style></head>');
   // a page that embeds another one
   variant('Card', 'default', 'framed', '</article>', '</article><iframe src="../default/" title="Test input" style="inline-size:100%"></iframe>');
   // a page that changes what the measurement uses, and one too large to measure
@@ -247,6 +250,12 @@ describe.concurrent('what the reflow check does not judge', () => {
   it('is what goes past the edge of a box with a clip margin, where the browser may show it', async () => {
     const o = await reflowAt('Card', 'clip-margin');
     expect([o.error, o.reflow, o.reflowNotes]).toEqual([undefined, [], ['not judged for being cut off at 320 px: content past the edge of a box with an overflow-clip-margin (1 on this page)']]);
+  });
+
+  it('is what is cut off at 320 px where a shape holds it at 1280 px, which is said; without the shape it fails', async () => {
+    const [cut, shaped] = [await reflowAt('Card', 'title-cut'), await reflowAt('Card', 'title-cut-shaped')];
+    expect([cut.reflow, cut.reflowNotes]).toEqual([[{ element: `${CARD} > h2:nth-of-type(1)`, by: 9, why: 'cut', text: 'Corporate AI Training' }], undefined]);
+    expect([shaped.error, shaped.reflow, shaped.reflowNotes]).toEqual([undefined, [], ["not judged for being cut off at 320 px: 1 element is cut off there and can't be judged at 1280 px"]]);
   });
 
   it('is said in a note when the page has it, and changes no outcome', async () => {

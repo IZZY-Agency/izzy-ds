@@ -978,7 +978,7 @@ It measures the page; it doesn't rebuild the browser's layout. A person still lo
 - content in a frame, in an open shadow root, or under a `clip-path` or a mask. When the page has any, the unit's detail says so;
 - content in a closed shadow root. The check can't see that there is one, so the unit's detail says nothing;
 - content that only the narrow page has and that lies wholly out of view there. The unit's detail says how many elements;
-- content that is cut off at 320 px and could not be judged at 1280. The unit's detail says how many elements;
+- content that is cut off at 320 px and could not be judged at 1280, for any reason in this list. The unit's detail says how many elements;
 - a text that is mirrored, turned by a transform or written vertically, when no more of it is cut off than its letter spacing. That loss may be the blank after the last letter, and the check doesn't know on which side the browser put it. A larger loss fails. The unit's detail says how many texts;
 - a text whose letter spacing adds a length and a percentage (`calc(1px + 10%)`), when it is cut off along its lines. The unit's detail says how many;
 - what goes past the edge of a box with an `overflow-clip-margin` (under `overflow: clip` or paint containment), since such a box shows more than it holds. The unit's detail says how many texts and controls;
