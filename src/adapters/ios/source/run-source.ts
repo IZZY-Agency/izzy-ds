@@ -1,7 +1,7 @@
 // The iOS source stage (Plan 5 Task 5). In order:
 // - what the walks of the source and the translations globs could not look at (issue #121): one `error` unit per folder or
 //   name (check/gaps.ts), whatever the rest of the stage does. The links they did not follow (issue #291): one `error` unit
-//   per linked file or folder (check/links.ts), whatever the tools do;
+//   per link, `ios:source:link:<path>` (check/links.ts), whatever the tools do;
 // - the copy units over the String Catalogs (copy.ts), at every tier;
 // - the tools: the developer dir, the pinned SwiftLint and the verified checker. One that can't be had is one `error`
 //   unit `ios:source:<tool>` (`xcode`, `swiftlint`, `checker`) whose detail says what to do, and no per-file unit, so

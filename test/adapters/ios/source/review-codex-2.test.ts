@@ -74,7 +74,7 @@ describe("a SwiftLint config that can't be written keeps the units already known
       const { exec, calls } = tools();
       const units = await runIosSource(ctx(root), deps(exec));
       expect(outcomes(units)).toEqual([
-        ['ios:source:swiftlint', 'error'], ['ios:source:checker', 'error'], ['ios:source:ios/App/Bad.swift', 'error'], ['ios:source:ios/App/Linked.swift', 'error'],
+        ['ios:source:swiftlint', 'error'], ['ios:source:checker', 'error'], ['ios:source:ios/App/Bad.swift', 'error'], ['ios:source:link:ios/App/Linked.swift', 'error'],
       ]);
       expect(units[0]!.detail).toContain(SWIFTLINT_CONFIG);
       expect(units[2]!.detail).toContain('not valid UTF-8');

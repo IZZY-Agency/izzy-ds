@@ -1,7 +1,7 @@
 // What a source stage says of a symbolic link (issue #252). The walk (src/core/glob.ts) never follows one, so what it leads
 // to is not checked there: each link the source globs match, or could match below, is an `error` unit that names it,
 // `<platform>:source:link:<path>`, also when the same run checks the file at its real place: izzy-ds never has to work out
-// where a link leads. A linked Swift file alone keeps the id it had before, `ios:source:<path>` (linkId).
+// where a link leads.
 import { lstatSync } from 'node:fs';
 import path from 'node:path';
 import { isConfigGlob } from '../core/config.js';
@@ -63,10 +63,6 @@ function linkMessage({ path: at, file, folder }: SourceLink, platform: Platform,
   );
 }
 
-// iOS named a linked Swift file before the other platforms named any link, by the id of the file it stands for: a file has
-// one id, link or not. A linked folder or String Catalog is no Swift file, so it has the id every platform gives.
-const linkId = (platform: Platform, at: string, sourceFile: boolean) => (platform === 'ios' && sourceFile ? `ios:source:${at}` : `${platform}:source:link:${at}`);
-
 /**
  * One `error` unit per link of a platform's source stage, sorted by path. `copy` are those of a native platform's second
  * walk, `translations`: the id is the link's whichever walk met it, and the detail names the config keys that reach it.
@@ -80,7 +76,7 @@ export function linkUnits(platform: Platform, source: readonly SourceLink[], cop
     return { path: p, file: both.some((l) => l?.file), folder: both.some((l) => l?.folder) };
   };
   return [...new Set([...own.keys(), ...second.keys()])].sort().map((p) => ({
-    unit: linkId(platform, p, own.get(p)?.file === true), scope: platform, stage: 'source', outcome: 'error', findings: [],
+    unit: `${platform}:source:link:${p}`, scope: platform, stage: 'source', outcome: 'error', findings: [],
     detail: linkMessage(merged(p), platform, own.has(p), second.has(p)),
   }));
 }

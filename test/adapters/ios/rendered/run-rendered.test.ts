@@ -1044,15 +1044,15 @@ describe('runIosRendered', () => {
   it('a linked source: the gallery may be incomplete, naming the link', async () => {
     const t = await setup();
     symlinkSync('Gallery.swift', path.join(t.root, 'ios/App/Linked.swift'));
-    expect(galleryUnit(await t.run())).toEqual([['error', incomplete('ios/App/Linked.swift')]]);
+    expect(galleryUnit(await t.run())).toEqual([['error', incomplete('the link ios/App/Linked.swift')]]);
   });
 
-  it.skipIf(process.platform === 'win32')('a linked folder of Swift sources: the gallery may be incomplete, naming the folder (issue #291)', async () => {
+  it.skipIf(process.platform === 'win32')('a linked folder of Swift sources: the gallery may be incomplete, naming the link (issue #291)', async () => {
     const t = await setup();
     symlinkSync(tempDirOutside(), path.join(t.root, 'ios/App/Shared'));
-    expect(galleryUnit(await t.run())).toEqual([['error', incomplete('the linked folder ios/App/Shared')]]);
+    expect(galleryUnit(await t.run())).toEqual([['error', incomplete('the link ios/App/Shared')]]);
     symlinkSync('Gallery.swift', path.join(t.root, 'ios/App/Linked.swift'));
-    expect(galleryUnit(await t.run())).toEqual([['error', incomplete('ios/App/Linked.swift, the linked folder ios/App/Shared')]]);
+    expect(galleryUnit(await t.run())).toEqual([['error', incomplete('the link ios/App/Linked.swift, the link ios/App/Shared')]]);
   });
 
   it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('a folder that cannot be listed and a name no path can hold: named in the same error, beside the states that ran', async () => {
@@ -1063,7 +1063,7 @@ describe('runIosRendered', () => {
     chmodSync(path.join(t.root, 'ios/Locked'), 0o000);
     try {
       const r = await t.run();
-      expect(galleryUnit(r)).toEqual([['error', [incomplete('ios/App/Linked.swift'),
+      expect(galleryUnit(r)).toEqual([['error', [incomplete('the link ios/App/Linked.swift'),
         '"ios/App/o\\\\dd.swift" has a backslash in its name, so izzy-ds can\'t check it; rename it, then check again', lockedText('ios/Locked')].join('; ')]]);
       expect(r.some((u) => u.outcome === 'pass')).toBe(true);
     } finally {

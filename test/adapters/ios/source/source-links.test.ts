@@ -60,10 +60,11 @@ const NARROW = 'narrow platforms.ios.translations';
 const COPY = 'platforms.ios.translations';
 // [what, the project, the link's unit, its words, a file the globs take below the link]
 const LINKS: [string, Project, string, string, string?][] = [
-  ['a linked Swift file', { links: { 'ios/App/L.swift': 'Shared/B.swift' } }, 'ios:source:ios/App/L.swift', said('ios/App/L.swift', 'add ios/App/L.swift to platforms.ios.generated')],
+  ['a linked Swift file', { links: { 'ios/App/L.swift': 'Shared/B.swift' } }, 'ios:source:link:ios/App/L.swift', said('ios/App/L.swift', 'add ios/App/L.swift to platforms.ios.generated')],
   ['a linked folder below a glob', { links: { 'ios/App/Shared': 'Shared' } }, 'ios:source:link:ios/App/Shared', said('ios/App/Shared', 'add ios/App/Shared/** to platforms.ios.generated'), 'ios/App/Shared/B.swift'],
   ['a glob whose start folder is the link', { links: { 'mac/Kit': 'Shared' }, source: ['ios/**/*.swift', 'mac/Kit/**/*.swift'] }, 'ios:source:link:mac/Kit', said('mac/Kit', 'add mac/Kit/** to platforms.ios.generated'), 'mac/Kit/B.swift'],
-  ['a folder link named like a Swift file', { links: { 'ios/App/Dir.swift': 'Shared' } }, 'ios:source:ios/App/Dir.swift', said('ios/App/Dir.swift', 'add ios/App/Dir.swift and ios/App/Dir.swift/** to platforms.ios.generated'), 'ios/App/Dir.swift/B.swift'],
+  // a link to a file and one to a folder have one id, whatever the link is named
+  ['a folder link named like a Swift file', { links: { 'ios/App/Dir.swift': 'Shared' } }, 'ios:source:link:ios/App/Dir.swift', said('ios/App/Dir.swift', 'add ios/App/Dir.swift and ios/App/Dir.swift/** to platforms.ios.generated'), 'ios/App/Dir.swift/B.swift'],
   ['a linked String Catalog', { links: { 'ios/App/Words.xcstrings': 'Shared/Words.xcstrings' }, translations: CATALOGS }, 'ios:source:link:ios/App/Words.xcstrings', said('ios/App/Words.xcstrings', NARROW, COPY)],
   ['a linked folder of String Catalogs', { links: { 'strings/Shared': 'Shared' }, translations: ['strings/**/*.xcstrings'] }, 'ios:source:link:strings/Shared', said('strings/Shared', NARROW, COPY), 'strings/Shared/Words.xcstrings'],
   ['a linked folder both keys reach', { links: { 'ios/App/Shared': 'Shared' }, translations: CATALOGS }, 'ios:source:link:ios/App/Shared',

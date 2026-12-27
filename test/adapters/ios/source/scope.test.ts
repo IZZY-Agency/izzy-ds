@@ -42,8 +42,8 @@ describe('a linked Swift source is an error unit, never followed (V07)', () => {
     symlinkSync('../Shared/Real.swift', path.join(root, 'ios/App/A.swift'));
     const { exec, calls } = tools();
     const units = await runIosSource(ctx(root), deps(exec));
-    expect(outcomes(units)).toEqual([['ios:source:ios/App/A.swift', 'error'], ['ios:source:ios/App/B.swift', 'pass'], ['ios:source:ios/Shared/Real.swift', 'pass']]);
-    expect(units[0]!.detail).toContain('symbolic link');
+    expect(outcomes(units)).toEqual([['ios:source:ios/App/B.swift', 'pass'], ['ios:source:ios/Shared/Real.swift', 'pass'], ['ios:source:link:ios/App/A.swift', 'error']]);
+    expect(units[2]!.detail).toContain('symbolic link');
     expect(calls.filter((c) => isSwiftLint(c) && c.args[0] === 'lint').flatMap(lintFiles)).not.toContain('ios/App/A.swift');
   });
 
@@ -62,6 +62,6 @@ describe('a linked Swift source is an error unit, never followed (V07)', () => {
     symlinkSync('/etc/hosts', path.join(root, 'ios/App/Hosts.swift'));
     const { exec } = tools();
     const units = await runIosSource(ctx(root), deps(exec));
-    expect(outcomes(units)).toEqual([['ios:source:ios/App/B.swift', 'pass'], ['ios:source:ios/App/Hosts.swift', 'error']]);
+    expect(outcomes(units)).toEqual([['ios:source:ios/App/B.swift', 'pass'], ['ios:source:link:ios/App/Hosts.swift', 'error']]);
   });
 });
