@@ -1047,6 +1047,14 @@ describe('runIosRendered', () => {
     expect(galleryUnit(await t.run())).toEqual([['error', incomplete('ios/App/Linked.swift')]]);
   });
 
+  it.skipIf(process.platform === 'win32')('a linked folder of Swift sources: the gallery may be incomplete, naming the folder (issue #291)', async () => {
+    const t = await setup();
+    symlinkSync(tempDirOutside(), path.join(t.root, 'ios/App/Shared'));
+    expect(galleryUnit(await t.run())).toEqual([['error', incomplete('the linked folder ios/App/Shared')]]);
+    symlinkSync('Gallery.swift', path.join(t.root, 'ios/App/Linked.swift'));
+    expect(galleryUnit(await t.run())).toEqual([['error', incomplete('ios/App/Linked.swift, the linked folder ios/App/Shared')]]);
+  });
+
   it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('a folder that cannot be listed and a name no path can hold: named in the same error, beside the states that ran', async () => {
     const t = await setup();
     mkdirSync(path.join(t.root, 'ios/Locked'));

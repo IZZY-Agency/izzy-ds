@@ -47,13 +47,13 @@ describe('a linked Swift source is an error unit, never followed (V07)', () => {
     expect(calls.filter((c) => isSwiftLint(c) && c.args[0] === 'lint').flatMap(lintFiles)).not.toContain('ios/App/A.swift');
   });
 
-  it('a file named in the scope under a linked folder', async () => {
+  it('a file named in the scope under a linked folder: the folder is said (issue #291)', async () => {
     const root = await repo({ 'elsewhere/Real.swift': SWIFT });
     mkdirSync(path.join(root, 'ios'), { recursive: true });
     symlinkSync('../elsewhere', path.join(root, 'ios/App'));
     const { exec } = tools();
     const units = await runIosSource(ctx(root, { scope: { all: false, files: ['ios/App/Real.swift'], components: [] } }), deps(exec));
-    expect(outcomes(units)).toEqual([['ios:source:ios/App/Real.swift', 'error']]);
+    expect(outcomes(units)).toEqual([['ios:source:link:ios/App', 'error']]);
     expect(units[0]!.detail).toContain('symbolic link');
   });
 
