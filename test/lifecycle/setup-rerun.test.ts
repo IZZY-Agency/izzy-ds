@@ -23,7 +23,7 @@ import { limit } from '../helpers/limits.js';
 import { copyFixture } from '../helpers/tokens-fixture.js';
 import { fakeIO } from '../support/repo.js';
 import { fakeRunner } from './helpers/apply-fixture.js';
-import { impeccableHookDoc, impeccableHookFile, writeImpeccableHooks } from './helpers/impeccable-hooks.js';
+import { DECLINED_CONFIG, capturedHooks, impeccableHookDoc, impeccableHookFile, replayInstaller, writeImpeccableHooks } from './helpers/impeccable-hooks.js';
 import { installKit } from './helpers/install-kit.js';
 
 const DATE = '2026-12-05'; // test input
@@ -45,15 +45,14 @@ const write = (root: string, rel: string, data: string) => {
 const read = (root: string, rel: string) => fs.readFileSync(path.join(root, rel), 'utf8');
 const isInstall = (argv: readonly string[]) => argv.some((a) => a.startsWith('impeccable@'));
 
-// The impeccable install writes the hook file where none of its hooks is, and says "already installed" over the skill, as the
-// real installer does over an intact bundle (a real run, 2026-12-27).
+// The impeccable install leaves the hook file a real run left over the same file (captured, 2026-12-27), and doesn't touch
+// the skill, as the real one doesn't touch an intact bundle.
 async function applied(r: Repo, plan: Plan): Promise<void> {
   expect(plan.conflicts).toEqual([]);
   await recordPlan(r.root, plan, r.env);
   await writePlan(r.root, plan);
   const runner = fakeRunner(async (argv) => {
-    const agents = installOf(argv)?.agents ?? [];
-    for (const agent of agents) if (!fs.existsSync(path.join(r.root, impeccableHookFile(agent)))) writeImpeccableHooks(r.root, agent);
+    for (const agent of installOf(argv)?.agents ?? []) replayInstaller(r.root, agent);
     return 0;
   });
   const result = await applyPlan(r.root, { confirmedDigest: plan.digest, consented: true, env: r.env, today: () => DATE, runner: runner.runner });
@@ -173,6 +172,47 @@ describe("setup's re-run and the izzy-ds hook group already there (issue #75)", 
   });
 });
 
+// Issue #77 (V03): two of the kit's own groups run the check twice on each edit.
+describe('repeated izzy-ds hook groups', { timeout: SLOW }, () => {
+  type Handler = Record<string, unknown>;
+  const stock = (agent: 'claude-code' | 'codex') => (JSON.parse((hookConfigStep(agent, null) as { after: string }).after) as { hooks: { PostToolUse: { matcher: string; hooks: Handler[] }[] } }).hooks.PostToolUse[0]!;
+  const text = (...groups: unknown[]) => JSON.stringify({ permissions: {}, hooks: { PostToolUse: groups, Stop: [] } }, null, 2) + '\n';
+  const team = { matcher: 'Edit', hooks: [{ type: 'command', command: 'echo team' }] }; // test input
+
+  for (const agent of ['claude-code', 'codex'] as const) {
+    it(`${agent}: exact copies are collapsed to one, and what differs in a field of the team's stays`, () => {
+      const g = stock(agent);
+      const tuned = { ...g, hooks: [{ ...g.hooks[0], timeout: 60 }] };
+      const matched = { ...g, matcher: 'Write' };
+      const after = (current: string) => {
+        const { made } = updateHookStep(agent, current);
+        return made !== undefined && 'kind' in made && made.kind === 'integrate' ? made.after : null;
+      };
+      expect(after(text(g, team, g))).toBe(text(g, team));
+      expect(after(text(g, g, g))).toBe(text(g));
+      expect(after(text({ ...g, hooks: [g.hooks[0], g.hooks[0]] }))).toBe(text(g));
+      expect(after(text(tuned, g, team, g))).toBe(text(tuned, g, team));
+      expect(updateHookStep(agent, text(tuned, g, g)).note).toContain('as the team set it (timeout)');
+      for (const kept of [text(g), text(g, tuned), text(tuned, tuned), text(g, matched), text(matched, matched)]) expect(after(kept), kept).toBeNull();
+    });
+  }
+
+  it('init --scaffold and update each remove the copy, and plan nothing after it', async () => {
+    const r = await setUp();
+    const one = read(r.root, HOST);
+    for (const plan of [setup, update]) {
+      const doc = JSON.parse(one) as { hooks: { PostToolUse: unknown[] } };
+      doc.hooks.PostToolUse.push(doc.hooks.PostToolUse[0]);
+      write(r.root, HOST, JSON.stringify(doc, null, 2) + '\n');
+      const repair = await plan(r);
+      expect(hostStep(repair)).toMatchObject({ after: one });
+      await applied(r, repair);
+      expect(read(r.root, HOST)).toBe(one);
+      for (const next of [setup, update]) expect(hostStep(await next(r))).toBeUndefined();
+    }
+  });
+});
+
 describe('an impeccable hook file deleted while the skill is in place (issue #83)', { timeout: SLOW }, () => {
   const installs = (plan: Plan) => plan.steps.flatMap((s) => (s.kind === 'run' && isInstall(s.command) ? [s.command] : []));
   const missing = `impeccable's hooks are missing from ${LOCAL}`;
@@ -200,19 +240,46 @@ describe('an impeccable hook file deleted while the skill is in place (issue #83
     });
   }
 
-  // a plan that changed nothing would be planned again by every later run
-  for (const agent of ['claude-code', 'codex', 'cursor'] as const) {
-    it(`${agent}: once the install ran, neither init nor update plans it again`, async () => {
+  // A plan that changed nothing would be planned again by every later run. Each file is one a real run was captured over.
+  const found: [AgentId, string, string | null][] = [
+    ...(['claude-code', 'codex', 'cursor'] as const).flatMap((a): [AgentId, string, string | null][] => [[a, 'no file', null], [a, '{}', '{}\n']]),
+    ['codex', 'only the izzy-ds hook', capturedHooks('codex.izzy-ds-only.json')],
+  ];
+  for (const [agent, name, text] of found) {
+    it(`${agent}, ${name}: once the install ran, neither init nor update plans it again`, async () => {
       const r = await setUp([agent]);
-      const file = path.join(r.root, impeccableHookFile(agent));
       for (const plan of [wire, update]) {
-        fs.rmSync(file);
+        if (text === null) fs.rmSync(path.join(r.root, impeccableHookFile(agent)));
+        else write(r.root, impeccableHookFile(agent), text);
         const repair = await plan(r, [agent]);
         expect(installs(repair)).toHaveLength(1);
         await applied(r, repair);
+        const doc = JSON.parse(read(r.root, impeccableHookFile(agent))) as { hooks: Record<string, unknown[]> };
+        for (const [event, entries] of Object.entries(impeccableHookDoc(agent).hooks)) expect(doc.hooks[event]).toEqual(expect.arrayContaining(entries));
         for (const next of [wire, update]) expect(installs(await next(r, [agent])), next.name).toEqual([]);
       }
       expect((await wire(r, [agent])).steps).toEqual([]);
+    });
+  }
+
+  it("the captured runs over an izzy-ds hook were over the files the kit writes", () => {
+    expect((hookConfigStep('codex', '{}\n') as { after: string }).after).toBe(capturedHooks('codex.izzy-ds-in-empty.json'));
+    expect((hookConfigStep('codex', null) as { after: string }).after).toBe(capturedHooks('codex.izzy-ds-only.json'));
+  });
+
+  // the installer asked "Install the design hook?" and a person said no: it writes no hook from then on (captured)
+  for (const agent of ['claude-code', 'codex', 'cursor'] as const) {
+    it(`${agent}: hooks the team declined in impeccable's own config are not planned, by init or update`, async () => {
+      const r = await setUp([agent]);
+      fs.rmSync(path.join(r.root, impeccableHookFile(agent)));
+      write(r.root, DECLINED_CONFIG, capturedHooks('declined.config.local.json'));
+      for (const plan of [wire, update]) {
+        const next = await plan(r, [agent]);
+        expect(installs(next), plan.name).toEqual([]);
+        expect(next.notes.filter((n) => n.includes('impeccable'))).toEqual([]);
+      }
+      fs.rmSync(path.join(r.root, DECLINED_CONFIG));
+      expect(installs(await wire(r, [agent]))).toHaveLength(1);
     });
   }
 
@@ -258,12 +325,57 @@ describe('an impeccable hook file deleted while the skill is in place (issue #83
     expect(await state({ '.codex/hooks.json': json(windows) }, 'codex')).toBe('ok');
   });
 
+  // What the installer did over a file holding only this, for each line: a real run of 4.7.0 on 2026-12-27.
+  it("takes for impeccable's hook exactly what its installer takes for one", async () => {
+    const at = '.claude/skills/impeccable/scripts/';
+    const stock = (doc().hooks['Stop'] as { hooks: { command: string }[] }[])[0]!.hooks[0]!.command;
+    const stop = (h: Record<string, unknown>) => ({ hooks: { Stop: [{ hooks: [{ type: 'command', ...h }] }] } });
+    const wroteItsHooks = [
+      stop({ command: 'echo .claude/skills/impeccable/SKILL.md' }),
+      stop({ command: `echo ${at}impeccable` }),
+      stop({ command: `${at}impeccable detect` }),
+      stop({ command: 'sh', args: [`${at}impeccable`, 'hook'] }),
+      { note: stock },
+      { hooks: {} },
+    ];
+    const wroteNone = [
+      stop({ command: stock }),
+      stop({ command: `${stock} --quiet` }),
+      stop({ command: `my-wrapper ${at}impeccable hook` }),
+      stop({ command: `cat ${at}hook.mjs` }),
+      stop({ command: 'true', statusMessage: stock }),
+      { hooks: { Stop: [{ type: 'command', command: stock }] } },
+      { hooks: { PreCompact: [{ hooks: [{ type: 'command', command: stock }] }] } },
+    ];
+    for (const d of wroteItsHooks) expect(await state({ [LOCAL]: json(d) }), json(d)).toBe('no-hooks');
+    for (const d of wroteNone) expect(await state({ [LOCAL]: json(d) }), json(d)).toBe('ok');
+    const codex = (impeccableHookDoc('codex').hooks['Stop'] as { hooks: { command: string; commandWindows: string }[] }[])[0]!.hooks[0]!;
+    expect(await state({ '.codex/hooks.json': json(stop({ command: 'echo .agents/skills/impeccable/SKILL.md' })) }, 'codex')).toBe('no-hooks');
+    expect(await state({ '.codex/hooks.json': json(stop({ command: 'true', commandWindows: codex.commandWindows })) }, 'codex')).toBe('ok');
+    expect(await state({ '.codex/hooks.json': json(stop({ command: codex.command, commandWindows: 'my.cmd' })) }, 'codex')).toBe('ok');
+    const cursor = (command: string) => json({ version: 1, hooks: { postToolUse: [{ command }] } });
+    expect(await state({ '.cursor/hooks.json': cursor('echo .cursor/skills/impeccable/SKILL.md') }, 'cursor')).toBe('no-hooks');
+    expect(await state({ '.cursor/hooks.json': cursor(`${(impeccableHookDoc('cursor').hooks['postToolUse'] as { command: string }[])[0]!.command} --quiet`) }, 'cursor')).toBe('ok');
+  });
+
+  it('reads the recorded answer as the installer does: the local config over the shared one, and nothing from a file it cannot read', async () => {
+    const SHARED_CONFIG = '.impeccable/config.json';
+    const answer = (consent: string) => json({ hook: { consent } });
+    expect(await state({ [SHARED_CONFIG]: answer('declined') })).toBe('ok');
+    expect(await state({ [SHARED_CONFIG]: answer('declined'), [DECLINED_CONFIG]: answer('accepted') })).toBe('no-hooks');
+    expect(await state({ [SHARED_CONFIG]: answer('accepted'), [DECLINED_CONFIG]: answer('declined') })).toBe('ok');
+    expect(await state({ [SHARED_CONFIG]: answer('declined'), [DECLINED_CONFIG]: '{ (test input)' })).toBe('ok');
+    for (const unread of ['{ (test input)', '[]', '{"hook":[]}', answer('other'), `${answer('declined')}${' '.repeat(1024 * 1024)}`]) expect(await state({ [DECLINED_CONFIG]: unread }), unread.slice(0, 40)).toBe('no-hooks');
+    expect(await state({ [`${DECLINED_CONFIG}/x`]: '' })).toBe('no-hooks'); // a folder at the path
+  });
+
   it("leaves a hook file it can't read, and a release it has no hook table for, to doctor", async () => {
     expect(await state({ [LOCAL]: '{ // a comment (test input)\n}' })).toBe('ok');
     expect(await state({ [LOCAL]: '{"hooks": []}' })).toBe('ok');
     expect(await state({ [`${LOCAL}/x`]: '' })).toBe('ok'); // a folder at the path
     expect(await state({ [LOCAL]: `{}${' '.repeat(1024 * 1024)}` })).toBe('ok'); // over the size a hook file is read at
     expect(await state({ [HOST]: '{ // a comment (test input)\n}' })).toBe('ok');
+    expect(await state({ [HOST]: '{"hooks": {"Stop": {}}}' })).toBe('ok'); // the shared settings, by the local file's rules
     expect(await state({}, 'claude-code', '4.6.0')).toBe('ok');
   });
 });

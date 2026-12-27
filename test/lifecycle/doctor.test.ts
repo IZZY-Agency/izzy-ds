@@ -23,7 +23,9 @@ import { kitVersion, printedCli } from '../../src/lifecycle/package.js';
 import { upsertBlock } from '../../src/lifecycle/plan/blocks.js';
 import { productFactsBlock } from '../../src/lifecycle/wire/product-facts.js';
 import { hookConfigStep } from '../../src/lifecycle/wire/hooks.js';
-import { impeccableHookDoc } from './helpers/impeccable-hooks.js';
+import { DECLINED_CONFIG, capturedHooks, impeccableHookDoc, impeccableHookFile } from './helpers/impeccable-hooks.js';
+import { IMPECCABLE_SKILL_FILES } from '../../src/lifecycle/impeccable.js';
+import type { AgentId } from '../../src/lifecycle/plan/types.js';
 import { computeTrustSnapshot, recordTrust } from '../../src/lifecycle/trust/store.js';
 import { trustExecutables } from '../../src/core/trust-executables.js';
 import { limit } from '../helpers/limits.js';
@@ -1467,78 +1469,106 @@ describe('review 1: hooks as update recognises them, and advice that works (D05,
     expect(msgs).toEqual(['.claude/settings.json: cannot merge a file whose top level is not an object; make it a JSON object']);
   });
 
-  // D05, issue #83: three states of impeccable's hooks, each with the advice that repairs it (real runs of the advice: the
-  // installer writes only where none of its hooks is; `hooks on` puts one back, and every value a team changed too).
+  // D05, issue #83: the states of impeccable's hooks, each with the advice that repairs it (the installer writes only where
+  // none of its hooks is). impeccable's own `hooks on` is never named: it resets what a team changed, in every agent's file.
   describe("D05: impeccable's hooks", () => {
     const LOCAL = '.claude/settings.local.json';
     const SHARED = '.claude/settings.json';
-    const HOOKS_ON = process.platform === 'win32' ? '.claude/skills/impeccable/scripts/impeccable.cmd hooks on' : '.claude/skills/impeccable/scripts/impeccable hooks on';
-    const doc = () => impeccableHookDoc('claude-code') as { hooks: Record<string, { matcher?: string; hooks: { command: string; timeout: number }[] }[]> };
-    const withHooks = async (files: Record<string, unknown>, packageDir?: string) => {
+    type Handler = { command: string; commandWindows?: string; timeout: number };
+    type Doc = { hooks: Record<string, { matcher?: string; hooks: Handler[] }[]> };
+    const doc = (agent: AgentId = 'claude-code') => impeccableHookDoc(agent) as Doc;
+    const setUpFor = async (files: Record<string, unknown>, agent: AgentId = 'claude-code', packageDir?: string) => {
       const r = await setUp({
         ...(packageDir === undefined ? {} : { config: configJson({ packageDir }) }),
-        manifest: { version: 1, kit: KIT, files: {}, blocks: {}, impeccable: { installer: '4.7.0', bundles: { 'claude-code': '4.7.0' } } },
+        manifest: { version: 1, kit: KIT, files: {}, blocks: {}, impeccable: { installer: '4.7.0', bundles: { [agent]: '4.7.0' } } },
       });
-      await writeRepoFile(r.root, '.claude/skills/impeccable/SKILL.md', '---\nname: impeccable\nversion: 4.7.0\n---\n(test input)\n');
+      await writeRepoFile(r.root, IMPECCABLE_SKILL_FILES[agent], '---\nname: impeccable\nversion: 4.7.0\n---\n(test input)\n');
       for (const [p, d] of Object.entries(files)) await writeRepoFile(r.root, p, typeof d === 'string' ? d : JSON.stringify(d));
-      return (await hookItems(r)).filter((i) => i.message.includes('impeccable')).map((i) => [i.status, i.message]);
+      return r;
     };
-    const stop = doc().hooks['Stop']![0]!.hooks[0]!;
+    const said = async (r: Awaited<ReturnType<typeof setUpFor>>) => (await hookItems(r)).filter((i) => i.message.includes('impeccable')).map((i) => [i.status, i.message]);
+    const withHooks = async (files: Record<string, unknown>, packageDir?: string) => said(await setUpFor(files, 'claude-code', packageDir));
+    const missingStop = (file: string) => ['problem', expect.stringContaining(`${file} is missing impeccable's Stop hook; to put it back, add this entry to the list hooks.Stop of that file`)];
 
     it('the file gone, or holding nothing of impeccable: the init that installs them again', async () => {
       expect(await withHooks({})).toEqual([['problem', HOOKS_GONE(LOCAL, 'claude-code')]]);
       expect(await withHooks({ [LOCAL]: { permissions: {} } })).toEqual([['problem', HOOKS_GONE(LOCAL, 'claude-code')]]);
+      expect(await withHooks({ [LOCAL]: { hooks: { Stop: [{ hooks: [{ type: 'command', command: 'echo .claude/skills/impeccable/SKILL.md' }] }] } } })).toEqual([['problem', HOOKS_GONE(LOCAL, 'claude-code')]]); // a team's hook that mentions the folder
       expect(await withHooks({ [LOCAL]: doc() })).toEqual([]);
       expect(await withHooks({ [SHARED]: doc() })).toEqual([]); // the shared settings hold them: the installer leaves them there
     });
 
-    it("one hook gone from a file that holds the others: impeccable's own hooks on", async () => {
-      const part = doc();
-      delete part.hooks['Stop'];
-      expect(await withHooks({ [LOCAL]: part })).toEqual([['problem', `${LOCAL} is missing impeccable's Stop hook; to put it back, run ${HOOKS_ON} from the repo's root (it also turns impeccable's hooks on where they were switched off)`]]);
-      // hooks on writes every agent's file: a hook the team changed in another one would be reset (a real run)
-      const codex = impeccableHookDoc('codex') as ReturnType<typeof doc>;
-      expect((await withHooks({ [LOCAL]: part, '.codex/hooks.json': codex }))[0]![1]).toContain('hooks on from');
-      codex.hooks['Stop']![0]!.hooks[0]!.timeout = 9; // the team's timeout (test input)
-      expect((await withHooks({ [LOCAL]: part, '.codex/hooks.json': codex }))[0]![1]).toContain('add it there by hand');
+    it('hooks the team declined: a fact, with the file that records it and the way back', async () => {
+      for (const agent of ['claude-code', 'codex', 'cursor'] as const) {
+        const file = impeccableHookFile(agent);
+        const r = await setUpFor({ [DECLINED_CONFIG]: capturedHooks('declined.config.local.json') }, agent);
+        expect(await said(r)).toEqual([
+          ['info', `impeccable's hooks are not in ${file}, and izzy-ds doesn't install them: ${DECLINED_CONFIG} records that they were declined; to take that back, remove "consent" from "hook" there, then run ${STORED_CLI} init --agents ${agent}`],
+        ]);
+      }
     });
 
-    it("a hook the team changed is left to them, and no advice would undo it", async () => {
+    // Each event the installer writes, taken out of its real file and put back from doctor's line alone.
+    for (const agent of ['claude-code', 'codex', 'cursor'] as const) {
+      it(`${agent}: the entry printed for a missing hook, pasted as it stands, is the one the installer writes`, async () => {
+        const file = impeccableHookFile(agent);
+        const whole = doc(agent);
+        for (const event of Object.keys(whole.hooks)) {
+          const part = doc(agent);
+          delete part.hooks[event];
+          // Cursor's file holds one hook: with it under another event the file still has one of impeccable's
+          if (Object.keys(part.hooks).length === 0) part.hooks['afterFileEdit'] = whole.hooks[event]!;
+          const r = await setUpFor({ [file]: part }, agent);
+          const lines = await said(r);
+          expect(lines).toHaveLength(1);
+          const [, target, entry] = /add this entry to the list (\S+) of that file \(make the list if there is none\): (.*)$/.exec(lines[0]![1]!)!;
+          expect(target).toBe(`hooks.${event}`);
+          (part.hooks[event] ??= []).push(JSON.parse(entry!) as Doc['hooks'][string][number]);
+          await writeRepoFile(r.root, file, JSON.stringify(part));
+          expect(await said(r)).toEqual([]);
+          expect(JSON.stringify(part.hooks[event]!.map((e) => Object.entries(e).sort()))).toBe(JSON.stringify(whole.hooks[event]!.map((e) => Object.entries(e).sort())));
+        }
+      });
+    }
+
+    it("a hook the team changed is left to them, named in the file it is in, and no advice would undo it", async () => {
+      const kept = (file: string, what = 'another command') => ['info', `${file}: impeccable's PostToolUse hook runs ${what} than impeccable's installer writes; izzy-ds leaves it as the team set it`];
       const edited = doc();
       edited.hooks['PostToolUse']![0]!.hooks[0]!.command += ' --quiet'; // the team's edit (test input)
-      const kept = ['info', `${LOCAL}: impeccable's PostToolUse hook runs another command than impeccable's installer writes; izzy-ds leaves it as the team set it`];
-      expect(await withHooks({ [LOCAL]: edited })).toEqual([kept]);
-      const byHand = (file: string) => ['problem', `${file} is missing impeccable's Stop hook; add it there by hand ("command": ${JSON.stringify(stop.command)}, "timeout": 30), as impeccable's own repair (hooks on) would also reset or repeat the hooks the team set`];
+      expect(await withHooks({ [LOCAL]: edited })).toEqual([kept(LOCAL)]);
+      const { PostToolUse, ...others } = edited.hooks;
+      expect(await withHooks({ [LOCAL]: { hooks: others }, [SHARED]: { hooks: { PostToolUse } } })).toEqual([kept(SHARED)]);
       delete edited.hooks['Stop'];
-      expect(await withHooks({ [LOCAL]: edited })).toEqual([kept, byHand(LOCAL)]);
-      for (const change of [(d: ReturnType<typeof doc>) => void (d.hooks['PostToolUse']![0]!.hooks[0]!.timeout = 9), (d: ReturnType<typeof doc>) => void (d.hooks['PostToolUse']![0]!.matcher = 'Write')]) {
-        const tuned = doc();
-        delete tuned.hooks['Stop'];
-        change(tuned);
-        expect(await withHooks({ [LOCAL]: tuned })).toEqual([byHand(LOCAL)]);
-      }
+      const lines = await withHooks({ [LOCAL]: edited });
+      expect(lines).toEqual([kept(LOCAL), missingStop(LOCAL)]);
+      expect(JSON.stringify(lines)).not.toContain('hooks on');
       const part = doc();
       delete part.hooks['Stop'];
-      expect(await withHooks({ [SHARED]: part })).toEqual([byHand(SHARED)]); // hooks on would repeat the others in the local file
+      expect(await withHooks({ [SHARED]: part })).toEqual([missingStop(SHARED)]);
+      for (const [change, what] of [
+        [(h: Handler) => void (h.commandWindows = 'my-wrapper.cmd'), 'another Windows command (commandWindows)'],
+        [(h: Handler) => void delete h.commandWindows, 'another Windows command (commandWindows)'],
+        [(h: Handler) => void (h.command += ' --quiet'), 'another command'],
+      ] as const) {
+        const codex = doc('codex');
+        change(codex.hooks['PostToolUse']![0]!.hooks[0]!);
+        expect(await said(await setUpFor({ '.codex/hooks.json': codex }, 'codex'))).toEqual([kept('.codex/hooks.json', what)]);
+      }
     });
 
-    it('the entry to add by hand is whole: its matcher, and for Codex its Windows command', async () => {
-      const r = await setUp({ manifest: { version: 1, kit: KIT, files: {}, blocks: {}, impeccable: { installer: '4.7.0', bundles: { codex: '4.7.0' } } } });
-      const codex = impeccableHookDoc('codex') as { hooks: Record<string, { hooks: { command: string; timeout: number }[] }[]> };
-      const { command } = codex.hooks['PostToolUse']![0]!.hooks[0]!;
-      delete codex.hooks['PostToolUse'];
-      codex.hooks['Stop']![0]!.hooks[0]!.timeout = 9; // the team's timeout (test input)
-      await writeRepoFile(r.root, '.codex/hooks.json', JSON.stringify(codex));
-      const [line] = (await hookItems(r)).map((i) => i.message).filter((m) => m.includes("impeccable's PostToolUse hook"));
-      const windows = 'cmd /c if exist ".agents\\skills\\impeccable\\scripts\\impeccable.cmd" ".agents\\skills\\impeccable\\scripts\\impeccable.cmd" hook';
-      expect(line).toContain(`add it there by hand ("matcher": "Edit|Write|apply_patch", "command": ${JSON.stringify(command)}, "commandWindows": ${JSON.stringify(windows)}, "timeout": 5), as`);
-    });
-
-    it("a file that can't be read as a hook file is named, with no advice about its hooks", async () => {
-      expect(await withHooks({ [LOCAL]: { hooks: [] } })).toEqual([['problem', `${LOCAL} doesn't have a hook file's form (or is over 1 MiB), so impeccable's hooks can't be checked in it`]]);
-      const both = await setUp({ manifest: { version: 1, kit: KIT, files: {}, blocks: {}, impeccable: { installer: '4.7.0', bundles: { 'claude-code': '4.7.0' } } } });
-      await writeRepoFile(both.root, SHARED, '{ (test input)');
-      expect((await hookItems(both)).map((i) => i.message)).toEqual([`${SHARED}: cannot merge a commented or invalid JSON file; make it valid JSON without comments`]); // said once
+    it("a file that can't be read as a hook file is named once, with why, and no advice about its hooks", async () => {
+      const big = `{}${' '.repeat(1024 * 1024)}`; // over the size a hook file is read at
+      const messages = async (files: Record<string, unknown>, agent: AgentId = 'claude-code') => (await hookItems(await setUpFor(files, agent))).filter((i) => i.status === 'problem').map((i) => i.message);
+      const noHost = async (files: Record<string, unknown>) => (await messages(files)).filter((m) => m.includes(LOCAL));
+      expect(await noHost({ [LOCAL]: { hooks: [] } })).toEqual([`${LOCAL} doesn't have a hook file's form, so impeccable's hooks can't be checked in it`]);
+      expect(await noHost({ [LOCAL]: big })).toEqual([`${LOCAL} is larger than 1 MiB, so impeccable's hooks can't be checked in it`]);
+      expect(await noHost({ [LOCAL]: '{ (test input)' })).toEqual([expect.stringMatching(/^\.claude\/settings\.local\.json can't be read as JSON: /)]);
+      expect(await noHost({ [`${LOCAL}/x`]: '' })).toEqual([expect.stringMatching(/^\.claude\/settings\.local\.json can't be read: /)]);
+      // the kit's own hook hosts: its line says it already
+      expect(await messages({ [SHARED]: '{ (test input)' })).toEqual([`${SHARED}: cannot merge a commented or invalid JSON file; make it valid JSON without comments`]);
+      expect(await messages({ '.codex/hooks.json': big }, 'codex')).toEqual(['.codex/hooks.json: cannot merge a file larger than 1 MiB; make it smaller than 1 MiB']);
+      // a form the kit can merge into and impeccable's hooks can't be read from
+      expect(await messages({ [SHARED]: { hooks: { Stop: {} } } })).toContainEqual(`${SHARED} doesn't have a hook file's form, so impeccable's hooks can't be checked in it`);
     });
 
     it("names the package folder in the init of a nested package", async () => {

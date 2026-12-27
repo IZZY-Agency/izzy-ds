@@ -1,5 +1,5 @@
 import { lineIndent, readJsonSpans, type JsonSpan } from '../json.js';
-import { IZZY_HOOK_MARKER, applyReversal, isKitHookHandler } from '../plan/ownership.js';
+import { IZZY_HOOK_MARKER, applyReversal, cutChild, isKitHookHandler } from '../plan/ownership.js';
 import type { ApplyStep, Conflict, HookListing } from '../plan/types.js';
 
 export type HookAgent = 'claude-code' | 'codex';
@@ -214,12 +214,31 @@ function kitHandlersOn(agent: HookAgent, doc: unknown, packageDir: string): { cu
   return found ? { current, exact, changed: [...changed] } : null;
 }
 
+// `text` with one of the kit's exact groups where it holds copies of it (issue #77, V03: each copy runs the check again), or
+// `text` itself. A group that differs in a field of the team's is no copy. Whole copies go first, the last one at a time,
+// then a handler repeated inside the group that is left; every other byte stays.
+function withoutCopies(agent: HookAgent, text: string, packageDir: string): string {
+  for (let out = text; ; ) {
+    const read = readJsonSpans(out);
+    const list = read.ok ? eventList(read.tree) : undefined;
+    if (list?.kind !== 'array') return out;
+    const copies = list.items.flatMap((g, index) => {
+      const on = kitHandlersOn(agent, { hooks: { [EVENT]: [parseAt(out, g)] } }, packageDir);
+      return on !== null && on.current && on.exact && on.changed.length === 0 ? [index] : [];
+    });
+    const handlers = copies.length === 1 ? memberOf(list.items[copies[0]!]!, 'hooks') : undefined;
+    if (copies.length > 1) out = cutChild(out, { container: list, index: copies.at(-1)! });
+    else if (handlers?.kind === 'array' && handlers.items.length > 1) out = cutChild(out, { container: handlers, index: handlers.items.length - 1 });
+    else return out;
+  }
+}
+
 /**
  * What `by`, a run over a repo already set up (update; setup's re-run, issue #75), does with a hook host (review 1 U02,
  * review 2 V02). The command is the kit's; every other field of an izzy-ds hook group or handler the team set is theirs.
  * With no izzy-ds handler the group is merged in, as at a first setup. A planned command already there leaves the group
  * alone, a different one is replaced only where the rest is the kit's default, and otherwise the note names the command
- * to set by hand.
+ * to set by hand. Exact copies of the kit's group are collapsed to one.
  */
 export function updateHookStep(agent: HookAgent, current: string | null | typeof TOO_LARGE, packageDir = '.', by: 'update' | 'init' | 'adopt' = 'update'): { made?: ApplyStep | Conflict; note?: string } {
   const made = hookConfigStep(agent, current, packageDir);
@@ -228,9 +247,14 @@ export function updateHookStep(agent: HookAgent, current: string | null | typeof
   const on = kitHandlersOn(agent, JSON.parse(current), packageDir);
   if (on === null) return { made };
   const kept = `${HOSTS[agent]}: the izzy-ds hook is kept ${on.changed.length === 0 ? 'as it is' : `as the team set it (${on.changed.join(', ')})`}`;
-  if (on.current) return on.changed.length === 0 ? {} : { note: kept };
-  if (on.changed.length === 0 && on.exact) return { made };
-  return { note: `${kept}, so ${by} doesn't change its command; set it by hand to ${commandOf(agent, handlerFor(agent, packageDir))}` };
+  if (!on.current && on.changed.length === 0 && on.exact) return { made };
+  const after = withoutCopies(agent, current, packageDir);
+  const once: { made?: ApplyStep } =
+    after === current
+      ? {}
+      : { made: { kind: 'integrate', path: HOSTS[agent], before: current, after, description: `remove the repeated izzy-ds hook from ${HOSTS[agent]}`, reverse: { kind: 'json-hook-strip', marker: IZZY_HOOK_MARKER, created: [] } } };
+  if (on.current) return on.changed.length === 0 ? once : { ...once, note: kept };
+  return { ...once, note: `${kept}, so ${by} doesn't change its command; set it by hand to ${commandOf(agent, handlerFor(agent, packageDir))}` };
 }
 
 /**
