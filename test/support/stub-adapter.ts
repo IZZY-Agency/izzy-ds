@@ -2,6 +2,7 @@
 import type { RepoGap } from '../../src/core/glob.js';
 import { z } from 'zod';
 import type { Adapter } from '../../src/core/adapter.js';
+import type { Config } from '../../src/core/config.js';
 import type { CheckScope } from '../../src/core/seams.js';
 import type { CheckUnitResult, Platform, Stage } from '../../src/core/types.js';
 
@@ -15,9 +16,10 @@ export interface StubInit {
   hosts?: NodeJS.Platform[];
   sourceReadsTranslations?: true;
   sourceLinkUnits?: NonNullable<Adapter['sourceLinkUnits']>;
+  filesForTools?: (root: string, config: Config, scope: CheckScope) => Promise<string[]>;
 }
 export interface StubAdapter extends Adapter {
-  calls: { method: string; stage?: string; stages?: readonly Stage[]; scope?: CheckScope; files?: string[] }[];
+  calls: { method: string; stage?: string; stages?: readonly Stage[]; scope?: CheckScope; files?: string[]; noTools?: true }[];
 }
 
 function restrict(rec: Record<string, string[]>, files: string[]): Record<string, string[]> {
@@ -41,7 +43,7 @@ export function stubAdapter(platform: Platform, init: StubInit = {}): StubAdapte
       return init.toolVersions ?? {};
     },
     async run(ctx, stage) {
-      calls.push({ method: 'run', stage, scope: ctx.scope });
+      calls.push({ method: 'run', stage, scope: ctx.scope, ...(ctx.noTools ? { noTools: true } : {}) });
       if (!init.run) return [];
       const r = init.run(stage, ctx.scope);
       if (r instanceof Error) throw r;
@@ -68,5 +70,6 @@ export function stubAdapter(platform: Platform, init: StubInit = {}): StubAdapte
   if (init.hosts) adapter.hosts = init.hosts;
   if (init.sourceReadsTranslations) adapter.sourceReadsTranslations = true;
   if (init.sourceLinkUnits) adapter.sourceLinkUnits = init.sourceLinkUnits;
+  if (init.filesForTools) adapter.filesForTools = init.filesForTools;
   return adapter;
 }

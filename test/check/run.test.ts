@@ -1,7 +1,7 @@
 // Configs, registries, specs, adapter results, compat pins, baseline entries, reasons, hosts and environments below
 // are test inputs.
-import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
-import { readdir, symlink } from 'node:fs/promises';
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdir, readdir, rm, symlink } from 'node:fs/promises';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -9,18 +9,19 @@ import {
 } from '../../src/check/baseline.js';
 import { ranSuccessfullyIn } from '../../src/check/baseline-ops.js';
 import { getGraph } from '../../src/check/graph.js';
+import { formatHuman } from '../../src/check/format.js';
 import { prepareAdapters, selectionOf, type SelectedCoreCheckContext } from '../../src/check/prepare.js';
 import { buildCoverage, type CheckReport } from '../../src/check/report.js';
 import { LAST_REPORT_PATH, runCheck, stagesFor, type RunCheckExtras } from '../../src/check/run.js';
 import { loadCompat, type Compat } from '../../src/core/compat.js';
 import { ConfigError } from '../../src/core/config.js';
+import { walkRepo } from '../../src/core/glob.js';
 import { loadRegistry, RegistryError } from '../../src/core/registry.js';
 import { readTextSafe } from '../../src/core/safe-fs.js';
 import type { CheckScope, CoreCheck, CoreCheckContext, RunCheckOptions } from '../../src/core/seams.js';
 import type { CheckUnitResult, Finding, Platform, RenderConfig, Scope, Stage } from '../../src/core/types.js';
 import { loadSpecs } from '../../src/spec/load.js';
 import { linksInScope, linkUnits, sourceLinks } from '../../src/check/links.js';
-import { walkRepo } from '../../src/core/glob.js';
 import { testRegistry } from '../support/fixtures.js';
 import { makeRepo, removeRepo } from '../support/repo.js';
 import { stubAdapter, type StubAdapter, type StubInit } from '../support/stub-adapter.js';
@@ -411,6 +412,198 @@ describe('runCheck: compat', () => {
     });
     expect(runCalls(web)).toEqual([]);
     expect(r.evaluation.exitCode).toBe(2);
+  });
+
+  // issue #145: at edit the adapter says which files its source stage checks with no tool; a refused tool holds back the rest
+  describe('files the source stage checks without a tool (Adapter.filesForTools)', () => {
+    const CATALOG = 'src/fr.xml'; // test input
+    const CODE = ['src/b.css', 'src/a.css'];
+    const wide = { platforms: { web: { ...WEB, source: ['src/**/*'] } } };
+    // as an adapter's own stage chooses its files: a walk of the globs, then the scope. All but XML goes to a tool
+    const forTools: NonNullable<StubInit['filesForTools']> = async (root, config, scope) => {
+      const { files } = await walkRepo(root, config.platforms.web?.source ?? [], [], { keep: (f) => !f.endsWith('.xml') });
+      return scope.all ? files : files.filter((f) => scope.files.includes(f));
+    };
+    const run = (stage: Stage, scope: CheckScope) => (scope.all ? [sourceUnit('web')] : scope.files.map((f) => unit(`web:source:${f}`, 'web', stage)));
+    const OLD = { stylelint: '17.15.0' };
+    // the files in scope are there, but those `prepare` takes away or puts in another form
+    const at = async (files: string[], init: StubInit, opts: Partial<RunCheckOptions> = {}, prepare?: (root: string) => Promise<unknown>) => {
+      const root = await repo(wide, Object.fromEntries(files.map((f) => [f, ''])));
+      await prepare?.(root);
+      const web = stubAdapter('web', { run, filesForTools: forTools, ...init });
+      const r = await go(root, { tier: 'edit', scope: { all: false, files, components: [] }, ...opts }, { deps: { adapters: [web] } });
+      return { web, r, asked: callsOf(web, 'toolVersions').length };
+    };
+
+    it('only such files: no tool version is asked for and the stage runs', async () => {
+      const { r, asked } = await at([CATALOG], { toolVersions: OLD });
+      expect(asked).toBe(0);
+      expect(units(r)).toEqual([`web:source:${CATALOG}`]);
+      expect(r.evaluation.exitCode).toBe(0);
+    });
+
+    it("another platform's changed file, or one of no platform, does not make this one ask for its tools", async () => {
+      const { r, asked } = await at([CATALOG, 'app/A.kt'], { toolVersions: OLD });
+      expect(asked).toBe(0);
+      expect(units(r)).toContain(`web:source:${CATALOG}`);
+      expect(units(r)).not.toContain('web:source:not-checked');
+    });
+
+    it('a refused tool: its error, the files held back named once, and the stage over the others only; exit 2', async () => {
+      const { web, r } = await at([...CODE, CATALOG], { toolVersions: OLD });
+      expect(units(r)).toEqual(['web:compat:stylelint', 'web:source:not-checked', `web:source:${CATALOG}`]);
+      expect(byUnit(r, 'web:source:not-checked')).toEqual({
+        unit: 'web:source:not-checked', scope: 'web', stage: 'source', outcome: 'error', findings: [],
+        detail: "these files in scope were not checked, as compatibility checks of the platform failed (stylelint): \"src/a.css\", \"src/b.css\"; fix the web:compat errors and run the check again",
+      });
+      expect(runCalls(web).map((c) => c.scope)).toEqual([{ all: false, files: [CATALOG], components: [] }]);
+      expect(r.evaluation.exitCode).toBe(2);
+    });
+
+    it('one file with a comma in its name does not read as two', async () => {
+      const list = async (...files: string[]) => byUnit((await at([...files, CATALOG], { toolVersions: OLD })).r, 'web:source:not-checked')?.detail;
+      expect(await list('src/a.css, b.css')).toContain(': "src/a.css, b.css"; fix');
+      expect(await list('src/a.css', 'src/b.css')).toContain(': "src/a.css", "src/b.css"; fix');
+    });
+
+    // an error, as every other thing a check could not look at: printed whatever the policy, and no gap can excuse it
+    it.each([
+      ['strict', { level: 'strict' }],
+      ['observe', { level: 'observe' }],
+      ['baseline with a gap for it', { level: 'baseline', gaps: [{ unit: 'web:source:not-checked', reason: 'test input: known' }] }],
+    ])('the human report names the files held back at %s', async (_name, policy) => {
+      const root = await repo({ platforms: { web: { ...WEB, source: ['src/**/*'], ...policy } } }, { 'src/a.css': '', [CATALOG]: '' });
+      const web = stubAdapter('web', { run, filesForTools: forTools, toolVersions: OLD });
+      const r = await go(root, { tier: 'edit', scope: { all: false, files: ['src/a.css', CATALOG], components: [] } }, { deps: { adapters: [web] } });
+      const lines = formatHuman(r).split('\n').filter((l) => l.includes('web:source:not-checked'));
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toMatch(/^ERROR .*"src\/a\.css"/);
+      expect(r.evaluation.exitCode).toBe(2);
+    });
+
+    it('the tool versions failing as a whole hold the same files back, with no tool to name', async () => {
+      const { r } = await at(['src/a.css', CATALOG], { toolVersions: new Error('npx exited 1') });
+      expect(units(r)).toEqual(['web:compat', 'web:source:not-checked', `web:source:${CATALOG}`]);
+      expect(byUnit(r, 'web:source:not-checked')?.detail).toBe(
+        "these files in scope were not checked, as the compatibility check of the platform failed: \"src/a.css\"; fix the web:compat errors and run the check again",
+      );
+    });
+
+    // what is no file now is nothing a tool could check: the stage takes none of these, so none asks for a tool or is held back
+    it.each([
+      ['a deleted file', (abs: string) => rm(abs)],
+      ['a folder', (abs: string) => rm(abs).then(() => mkdir(abs))],
+      ['a link', (abs: string) => rm(abs).then(() => symlink('fr.xml', abs))],
+    ])('%s with the name of a file that needs the tools needs none', async (_what, turn) => {
+      const { web, r, asked } = await at(['src/a.css', CATALOG], { toolVersions: OLD }, {}, (root) => turn(path.join(root, 'src/a.css')));
+      expect(asked).toBe(0);
+      expect(units(r).filter((u) => u.includes('compat') || u.includes('not-checked'))).toEqual([]);
+      expect(runCalls(web).map((c) => c.scope)).toEqual([{ all: false, files: ['src/a.css', CATALOG], components: [] }]); // the stage still hears of it
+      const beside = await at(['src/a.css', 'src/b.css', CATALOG], { toolVersions: OLD }, {}, (root) => turn(path.join(root, 'src/a.css')));
+      expect(byUnit(beside.r, 'web:source:not-checked')?.detail).toContain(': "src/b.css";');
+    });
+
+    // the stage says itself what it could not look at, so it runs for such a path or name also when all else is held back
+    it('beside a file held back, the stage still hears of a path that is no file now, and of a name no path can hold', async () => {
+      const gone = await at(['src/a.css', 'src/b.css'], { toolVersions: OLD }, {}, (root) => rm(path.join(root, 'src/b.css')));
+      expect(runCalls(gone.web).map((c) => c.scope)).toEqual([{ all: false, files: ['src/b.css'], components: [] }]);
+      expect(byUnit(gone.r, 'web:source:not-checked')?.detail).toContain(': "src/a.css";');
+      const named = await at(['src/a.css'], { toolVersions: OLD }, { rejected: ['src/f\\r.xml'] });
+      expect(runCalls(named.web).map((c) => c.scope)).toEqual([{ all: false, files: [], components: [] }]);
+      expect(byUnit(named.r, 'web:source:not-checked')?.detail).toContain(': "src/a.css";');
+    });
+
+    it('the adapter is asked once, with the root, the config and the scope of the run', async () => {
+      const seen: unknown[] = [];
+      const ask: StubInit['filesForTools'] = async (root, config, scope) => (seen.push([existsSync(path.join(root, 'src/a.css')), config.platforms.web?.source, scope]), []);
+      await at(['src/a.css'], { toolVersions: OLD, filesForTools: ask });
+      expect(seen).toEqual([[true, ['src/**/*'], { all: false, files: ['src/a.css'], components: [] }]]);
+    });
+
+    // Where it meets Adapter.sourceLinkUnits (issue #252). No glob matches a link's own path here, so only the adapter's
+    // answer brings the stage to it, and both the gate and the split need that answer
+    it.skipIf(process.platform === 'win32')('beside a file held back, a changed link the stage names still reaches it, and each platform is asked each question once', async () => {
+      const root = await repo(WEB_IOS, { 'src/a.css': '', 'Sources/A.swift': '' });
+      const files = ['Sources/A.swift', 'Sources/dir', 'src/a.css', 'src/dir'];
+      for (const link of ['Sources/dir', 'src/dir']) symlinkSync('nowhere', path.join(root, link));
+      const asked: string[] = [];
+      const stub = (p: 'web' | 'ios', code: string, answer: StubInit['sourceLinkUnits']) => stubAdapter(p, {
+        toolVersions: new Error('test input: no tool'),
+        filesForTools: async () => (asked.push(`${p} files`), [code]),
+        sourceLinkUnits: async (ctx) => (asked.push(`${p} links`), answer!(ctx)),
+        run: (stage, scope) => (scope.all ? [] : scope.files.filter((f) => f.endsWith('dir')).map((f) => unit(`${p}:source:link:${f}`, p, stage, { outcome: 'error' }))),
+      });
+      const web = stub('web', 'src/a.css', async () => [unit('web:source:link:src/dir', 'web', 'source')]);
+      const ios = stub('ios', 'Sources/A.swift', () => Promise.reject(new Error('EIO: test input'))); // it cannot tell: the stage does
+      const r = await go(root, { tier: 'edit', scope: { all: false, files, components: [] } }, { deps: { adapters: [web, ios] } });
+      expect(units(r)).toEqual(expect.arrayContaining(['web:source:not-checked', 'web:source:link:src/dir', 'ios:source:not-checked', 'ios:source:link:Sources/dir']));
+      expect(byUnit(r, 'web:source:not-checked')?.detail).toContain(': "src/a.css";');
+      expect([...asked].sort()).toEqual(['ios files', 'ios links', 'web files', 'web links']);
+      expect([...runCalls(web), ...runCalls(ios)].map((c) => c.noTools)).toEqual([true, true]);
+      expect(r.evaluation.exitCode).toBe(2);
+    });
+
+    // AdapterContext.noTools: with no comparison behind it, the stage must start no tool, whatever it finds in its scope
+    it('the stage is told when no compatibility check stands behind it, and only then', async () => {
+      const told = async (files: string[], stylelint: string, init: StubInit = {}) => runCalls((await at(files, { toolVersions: { stylelint }, ...init })).web).map((c) => c.noTools);
+      expect(await told([CATALOG], '17.16.0')).toEqual([true]); // none was asked for
+      expect(await told(['src/a.css', CATALOG], '17.15.0')).toEqual([true]); // it refused
+      expect(await told(['src/a.css', CATALOG], '17.16.0')).toEqual([undefined]);
+      expect(await told(['src/a.css', CATALOG], '17.16.0', { filesForTools: undefined })).toEqual([undefined]);
+    });
+
+    it('a selection that fails holds nothing back: the tools are compared, and a refusal stops the platform', async () => {
+      const filesForTools = async () => Promise.reject(new Error('test input: the walk failed'));
+      const { web, r, asked } = await at(['src/a.css', CATALOG], { toolVersions: OLD, filesForTools });
+      expect(asked).toBe(1);
+      expect(units(r)).toEqual(['web:compat:stylelint']);
+      expect(runCalls(web)).toEqual([]);
+      expect(runCalls((await at([CATALOG], { toolVersions: { stylelint: '17.16.0' }, filesForTools })).web).map((c) => c.noTools)).toEqual([undefined]);
+    });
+
+    it('a stage with nothing to say of the others adds no "no results" unit beside the refusal', async () => {
+      const { r } = await at(['src/a.css', CATALOG], { toolVersions: OLD, run: () => [] });
+      expect(units(r)).toEqual(['web:compat:stylelint', 'web:source:not-checked']);
+    });
+
+    it('the tools in order: one run over the whole scope', async () => {
+      const { web, r, asked } = await at(['src/a.css', CATALOG], { toolVersions: { stylelint: '17.16.0' } });
+      expect(asked).toBe(1);
+      expect(runCalls(web).map((c) => c.scope)).toEqual([{ all: false, files: ['src/a.css', CATALOG], components: [] }]);
+      expect(r.evaluation.exitCode).toBe(0);
+    });
+
+    it.each([
+      ['every file in scope needs the tools', ['src/a.css'], {}],
+      ['the adapter does not say (web and iOS today)', ['src/a.css', CATALOG], { filesForTools: undefined }],
+      ['a file outside the globs needs none', ['src/a.css', 'docs/x.xml'], {}],
+    ] as [string, string[], StubInit][])('a refusal stops the platform as before when %s', async (_why, files, init) => {
+      const { web, r } = await at(files, { toolVersions: OLD, ...init });
+      expect(units(r)).toEqual(['web:compat:stylelint']);
+      expect(runCalls(web)).toEqual([]);
+    });
+
+    // no walk gives such a name to a stage, so none reaches a tool whatever its ending; the stage answers for it by itself
+    it.each(['src/f\\r.xml', 'src/a\\b.css'])('a changed name no path can hold (%s) asks for no tool: the stage answers for it', async (name) => {
+      const { web, asked } = await at([], { toolVersions: OLD }, { rejected: [name] });
+      expect(asked).toBe(0);
+      expect(runCalls(web)).toHaveLength(1);
+      const { r, asked: beside } = await at([CATALOG], { toolVersions: OLD }, { rejected: [name] });
+      expect(beside).toBe(0);
+      expect(units(r)).toEqual([`web:source:${CATALOG}`]);
+    });
+
+    // these stages check the whole project whatever the scope names, so the tools are always asked for
+    it.each([
+      ['pr', { tier: 'pr' }],
+      ['nightly', { tier: 'nightly' }],
+      ['edit over everything', { tier: 'edit', scope: { all: true } }],
+    ] as [string, Partial<RunCheckOptions>][])('%s: unchanged, the refusal stops the platform', async (_name, opts) => {
+      const { web, r, asked } = await at([CATALOG], { toolVersions: OLD }, { stages: ['source'], ...opts });
+      expect(asked).toBe(1);
+      expect(units(r).filter((u) => u.startsWith('web:'))).toEqual(['web:compat:stylelint']);
+      expect(runCalls(web)).toEqual([]);
+    });
   });
 
   it('toolVersions is called once per platform, though source and rendered both run', async () => {

@@ -1,6 +1,7 @@
 // Issue #252, review 2 of #283, on `izzy-ds check` with the registered Android adapter: what a scoped run says of a link is what
-// the whole run says of it. No case has a Kotlin file, so no tool runs; `toolVersions` only counts how often a run asks for the
-// tools, which a project that lacks them would answer with exit 2. The string files are test inputs.
+// the whole run says of it. No case has a Kotlin file the stage takes, so no tool runs and an edit asks for none (issue #145);
+// `toolVersions` only counts how often a run asks, which a project that lacks the tools would answer with exit 2. The
+// string files are test inputs.
 import { chmodSync, existsSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
@@ -42,14 +43,14 @@ const check = (tier: 'pr' | 'edit', scope: CheckScope) =>
 const edit = (...files: string[]) => check('edit', { all: false, files, components: [] });
 const NONE = { unit: 'android:source:none', scope: 'android', stage: 'source', outcome: 'not-run', findings: [], detail: 'adapter returned no results' };
 
-// `named`: the ids both runs give. An edit the whole run says nothing of a link of asks for no tool.
+// `named`: the ids both runs give. The edit asks for no tool: a link is no file the stage gives to one.
 const same = async (files: string[], named: string[]) => {
   const kept = keptToScope((await check('pr', { all: true })).results, files);
   expect(kept.map((u) => u.unit)).toEqual(named);
   asked = 0;
   const r = await edit(...files);
   expect(r.results).toEqual(kept);
-  expect(asked).toBe(named.length > 0 ? 1 : 0);
+  expect(asked).toBe(0);
 };
 
 describe.skipIf(process.platform === 'win32')("Android: a scoped run gives the whole run's answer, kept to the scope", () => {
