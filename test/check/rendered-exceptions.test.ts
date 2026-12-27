@@ -373,19 +373,23 @@ describe('matched, unmatched and not-judged', () => {
     });
 
     // what the unit lists besides names, and where a finding would name just the element listed
+    const MORE = 'everything for web/reflow, and its list of that is not complete: there was more than it holds, or something it has no name for';
     const listed = (over: object) => [{ rule: 'web/reflow', why: WHY, elements: [] as string[], ...over }];
     it.each([
-      ['more than it names', { elements: ['main'] }, listed({ more: true }), 'not-judged', "elements it can't name"],
-      ['more than it names, for all', {}, listed({ more: true }), 'not-judged', "elements it can't name"],
-      ['what no exception can name, for all', {}, listed({ unnamed: true }), 'not-judged', 'elements no exception can name'],
-      ['several, for all', {}, listed({ elements: ['main', 'nav'] }), 'not-judged', 'main and others'],
-      ['one beside what no exception can name, for all', {}, listed({ elements: ['main'], unnamed: true }), 'not-judged', 'main and others'],
+      ['more than it names', { elements: ['main'] }, listed({ more: true }), 'not-judged', MORE],
+      ['more than it names, for all', {}, listed({ more: true }), 'not-judged', MORE],
+      ['more than it names, beside another element', { elements: ['main'] }, listed({ elements: ['nav'], more: true }), 'not-judged', MORE],
+      ['more than it names, before the entry that names it', { elements: ['main'] }, [...listed({ more: true }), { rule: 'web/reflow', why: 'the reason of main', elements: ['main'] }], 'not-judged', 'main for web/reflow: the reason of main'],
+      ['more than it names, before an entry for all', {}, [...listed({ more: true }), { rule: 'web/reflow', why: 'the reason of main', elements: ['main'] }], 'not-judged', 'main for web/reflow: the reason of main'],
+      ['what no exception can name, for all', {}, listed({ unnamed: true }), 'not-judged', `elements no exception can name for web/reflow: ${WHY}`],
+      ['several, for all', {}, listed({ elements: ['main', 'nav'] }), 'not-judged', `main and others for web/reflow: ${WHY}`],
+      ['one beside what no exception can name, for all', {}, listed({ elements: ['main'], unnamed: true }), 'not-judged', `main and others for web/reflow: ${WHY}`],
       ['what no exception can name, for one it names', { elements: ['main'] }, listed({ unnamed: true }), 'unmatched', undefined],
       ['an element a finding would name itself, for one around it', { elements: ['body > main'] }, listed({ elements: ['body > main > a'] }), 'unmatched', undefined],
     ])('left unjudged: %s', async (_what, ex, items, status, says) => {
       const r = await run(ex, unit(items));
       expect(r.exceptions[0]!.status).toBe(status);
-      if (says !== undefined) expect(r.exceptions[0]!.detail).toBe(`${unitId('default', DARK)}#reflow could not judge ${says} for web/reflow: ${WHY}; the exception may still cover it, so keep it`);
+      if (says !== undefined) expect(r.exceptions[0]!.detail).toBe(`${unitId('default', DARK)}#reflow could not judge ${says}; the exception may still cover it, so keep it`);
     });
 
     it('is unmatched where only a configuration, a state or a unit it does not select left something', async () => {

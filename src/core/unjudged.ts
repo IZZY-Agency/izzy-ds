@@ -10,11 +10,23 @@ export interface UnjudgedItems {
   // a finding on one of `elements` may name an element around it: they are paths, and an ancestor's is the start of its own
   inside?: true;
   unnamed?: true; // some have no name an exception can use, so only `elements: all` covers them
-  more?: true; // there are others whose names are not here: past UNJUDGED_MOST, or not known
+  more?: true; // there are others whose names are not here: past UNJUDGED_MOST, or not known. It speaks of the rule, not of `why`
 }
 
-/** The most a unit lists for one rule, elements and reasons together: a unit's result goes into the report and the cache. */
-export const UNJUDGED_MOST = 200;
+/**
+ * What a unit keeps of it at most (review 1 of #345): the names are a page's own, so nothing else bounds them, and a run's units
+ * all go into one report, one string of Node's, at most some 500 million characters. What is left out is told by `more`.
+ */
+export const UNJUDGED_MOST = {
+  items: 200, // elements and reasons together, for one rule: more than a component's state has
+  name: 2_000, // characters of an element's name: a DOM path of some 80 levels. A name isn't cut, as that would be another's
+  why: 2_000, // characters of a reason, as many as the Android kit may give; a longer one is cut
+  size: 50_000, // characters of the whole field, by `unjudgedSize`: thousands of units stay far below the limit of a string
+} as const;
+
+/** How many characters the names and reasons of a unit's field have. */
+export const unjudgedSize = (field: readonly Pick<UnjudgedItems, 'rule' | 'why' | 'elements'>[]): number =>
+  field.reduce((n, g) => n + g.rule.length + g.why.length + g.elements.reduce((m, el) => m + el.length, 0), 0);
 
 /** One item left unjudged; without `element` no exception can name it, or with `unknown` nobody knows what it is called. */
 export interface UnjudgedItem {
@@ -24,31 +36,51 @@ export interface UnjudgedItem {
   unknown?: true;
 }
 
-/** `items` of `rule` by reason, each element once and at most `most` in all; past it, a group says there are more. */
-export function unjudgedItems(rule: string, items: readonly UnjudgedItem[], most = UNJUDGED_MOST): UnjudgedItems[] {
-  const groups = new Map<string, UnjudgedItems>();
-  const seen = new Set<string>();
-  let listed = 0;
+/** `items` of one rule: `unjudgedField` of it alone. */
+export const unjudgedItems = (rule: string, items: readonly UnjudgedItem[]): UnjudgedItems[] => unjudgedField([{ rule, items }]);
+
+/**
+ * A unit's whole field, by rule and reason, within UNJUDGED_MOST: each element once for its rule, and a group that says `more`
+ * for each rule something is left out of. Every rule given with an item has a group, so none goes unsaid.
+ */
+export function unjudgedField(lists: readonly { rule: string; items: readonly UnjudgedItem[] }[]): UnjudgedItems[] {
+  const out: UnjudgedItems[] = [];
   // `inside` first: it is the wider of the two for an element that is given both ways
-  for (const item of [...items.filter((i) => i.inside), ...items.filter((i) => !i.inside)]) {
-    if (item.element !== undefined && seen.has(item.element)) continue;
-    const key = JSON.stringify([item.why, item.inside === true]);
-    let group = groups.get(key);
-    if (listed + (group === undefined ? 1 : 0) + (item.element === undefined ? 0 : 1) > most) {
-      const said = group ?? [...groups.values()].at(-1);
-      if (said !== undefined) said.more = true;
-      continue;
+  const rules = lists.filter((l) => l.items.length > 0).map(({ rule, items }) => ({
+    rule, items: [...items.filter((i) => i.inside), ...items.filter((i) => !i.inside)].map((i) => ({ ...i, why: i.why.slice(0, UNJUDGED_MOST.why) })),
+  }));
+  // the first group of each rule is paid for before anything is listed
+  let size = rules.reduce((n, { rule, items }) => n + rule.length + items[0]!.why.length, 0);
+  for (const { rule, items } of rules) {
+    const groups = new Map<string, UnjudgedItems>();
+    const seen = new Set<string>();
+    let listed = 0;
+    for (const { why, element, inside, unknown } of items) {
+      if (element !== undefined && seen.has(element)) continue;
+      const key = JSON.stringify([why, inside === true]);
+      let group = groups.get(key);
+      if (group === undefined) {
+        const cost = groups.size === 0 ? 0 : rule.length + why.length;
+        if (listed + 1 > UNJUDGED_MOST.items || size + cost > UNJUDGED_MOST.size) {
+          [...groups.values()].at(-1)!.more = true;
+          continue;
+        }
+        groups.set(key, (group = { rule, why, elements: [], ...(inside ? { inside: true } : {}) }));
+        listed += 1;
+        size += cost;
+      }
+      if (element === undefined) {
+        if (unknown) group.more = true;
+        else group.unnamed = true;
+      } else if (element.length > UNJUDGED_MOST.name || listed + 1 > UNJUDGED_MOST.items || size + element.length > UNJUDGED_MOST.size) group.more = true;
+      else {
+        seen.add(element);
+        group.elements.push(element);
+        listed += 1;
+        size += element.length;
+      }
     }
-    if (group === undefined) {
-      groups.set(key, (group = { rule, why: item.why, elements: [], ...(item.inside ? { inside: true } : {}) }));
-      listed += 1;
-    }
-    if (item.element !== undefined) {
-      seen.add(item.element);
-      group.elements.push(item.element);
-      listed += 1;
-    } else if (item.unknown) group.more = true;
-    else group.unnamed = true;
+    out.push(...groups.values());
   }
-  return [...groups.values()];
+  return out;
 }

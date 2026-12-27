@@ -269,17 +269,15 @@ export function applyExceptions(results: readonly CheckUnitResult[], inForce: re
   return { results: out, coveredBy };
 }
 
-/** Which of `left`, that a unit left unjudged, `e` selects, in words; undefined when it selects none. */
+/** Which of those that `left` names `e` selects, in words; undefined when it selects none. */
 function selects(e: RenderedException, left: UnjudgedItems): string | undefined {
   if (e.elements === 'all') {
     const [first, ...rest] = left.elements;
     if (first !== undefined) return rest.length === 0 && left.more === undefined && left.unnamed === undefined ? first : `${first} and others`;
-    return left.more ? "elements it can't name" : 'elements no exception can name';
+    return left.unnamed ? 'elements no exception can name' : undefined;
   }
   const named = e.elements;
-  const hit = left.elements.find((el) => named.some((n) => n === el || (left.inside === true && el.startsWith(`${n} > `))));
-  // others are there whose names aren't: one of them may be the exception's
-  return hit ?? (left.more ? "elements it can't name" : undefined);
+  return left.elements.find((el) => named.some((n) => n === el || (left.inside === true && el.startsWith(`${n} > `))));
 }
 
 /**
@@ -290,11 +288,14 @@ function selects(e: RenderedException, left: UnjudgedItems): string | undefined 
  * container is so never called stale while anything inside it is unjudged.
  */
 function leftUnjudged(e: RenderedException, r: CheckUnitResult): string | undefined {
-  for (const left of r.unjudged ?? []) {
-    const what = left.rule === e.rule ? selects(e, left) : undefined;
-    if (what !== undefined) return withHint(`${r.unit} could not judge ${what} for ${e.rule}: ${left.why}`, 'the exception may still cover it, so keep it');
+  const own = (r.unjudged ?? []).filter((left) => left.rule === e.rule);
+  const say = (what: string) => withHint(`${r.unit} could not judge ${what}`, 'the exception may still cover it, so keep it');
+  for (const left of own) {
+    const what = selects(e, left);
+    if (what !== undefined) return say(`${what} for ${e.rule}: ${left.why}`);
   }
-  return undefined;
+  // others are there that aren't listed, so one of them may be the exception's; the reason beside `more` is not theirs
+  return own.some((left) => left.more) ? say(`everything for ${e.rule}, and its list of that is not complete: there was more than it holds, or something it has no name for`) : undefined;
 }
 
 const ran = (r: CheckUnitResult): boolean => r.outcome === 'pass' || r.outcome === 'fail';

@@ -10,6 +10,7 @@ import { z } from 'zod';
 import { isCI } from '../core/env.js';
 import { readTextSafe, removeFileSafe, sha256, writeFileSafe } from '../core/safe-fs.js';
 import type { CheckUnitResult, Platform, Tier } from '../core/types.js';
+import { UNJUDGED_MOST, unjudgedSize } from '../core/unjudged.js';
 import { GitError, trackedCacheFiles } from './git.js';
 
 export const CACHE_DIR = '.izzy-ds/cache';
@@ -112,16 +113,23 @@ const finding = z
   })
   .strict();
 
+// within the bounds a check keeps (core/unjudged.ts), so an entry can't bring back more than a run would give
 const unjudgedItems = z
   .object({
     rule: z.string(),
-    why: z.string(),
-    elements: z.array(z.string()),
+    why: z.string().max(UNJUDGED_MOST.why),
+    elements: z.array(z.string().max(UNJUDGED_MOST.name)),
     inside: z.literal(true).optional(),
     unnamed: z.literal(true).optional(),
     more: z.literal(true).optional(),
   })
   .strict();
+
+const unjudgedField = z.array(unjudgedItems).refine((field) => {
+  const listed = new Map<string, number>();
+  for (const g of field) listed.set(g.rule, (listed.get(g.rule) ?? 0) + 1 + g.elements.length);
+  return unjudgedSize(field) <= UNJUDGED_MOST.size && [...listed.values()].every((n) => n <= UNJUDGED_MOST.items);
+});
 
 // Only pass and fail are ever cached, so only they are ever accepted back.
 const unitResult = z
@@ -133,7 +141,7 @@ const unitResult = z
     findings: z.array(finding),
     detail: z.string().optional(),
     advice: z.string().optional(),
-    unjudged: z.array(unjudgedItems).optional(),
+    unjudged: unjudgedField.optional(),
     requires: z.literal('ci-environment').optional(),
   })
   .strict();

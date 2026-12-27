@@ -213,6 +213,20 @@ describe('axe at 320 px', () => {
     expect([all.outcome, all.findings, all.detail]).toEqual(['pass', [], "2 faults that axe found at 320 CSS px are there at 1280 too, and are findings of the state's own unit"]);
   });
 
+  // review 1 of #345, finding 1: a finding for such a target would be left out here, so no exception for it can ever match
+  it("leaves out of what axe can't tell at 320 px what it found at 1280, by rule and element", () => {
+    const why = 'test input';
+    const left = [{ rule: 'color-contrast', why, elements: ['a', 'b'] }, { rule: 'label', why, elements: ['a'] }, { rule: 'image-alt', why, elements: ['a'], more: true as const }];
+    const narrow = { id: own.id, axe: [], axeUnjudged: left };
+    const wide = { id: state.id, axe: ['color-contrast', 'label', 'image-alt'].map((rule) => node(rule, 'a')) };
+    const r = judge([state, own], wide, narrow);
+    expect(r.unjudged).toEqual([{ rule: 'web/axe-320/color-contrast', why, elements: ['b'] }, { rule: 'web/axe-320/image-alt', why, elements: [], more: true }]);
+    expect([r.outcome, r.detail]).toEqual(['pass', undefined]);
+    expect(judge([state, own], { id: state.id, axe: [node('color-contrast', 'a')] }, { ...narrow, axeUnjudged: [left[1]!] }).unjudged).toEqual([{ rule: 'web/axe-320/label', why, elements: ['a'] }]);
+    expect(judge([state, own], { id: state.id, axe: [node('label', 'a')] }, { ...narrow, axeUnjudged: [left[1]!] })).not.toHaveProperty('unjudged');
+    expect(judge([own], narrow).unjudged!.map((l) => l.elements)).toEqual([['a', 'b'], ['a'], ['a']]);
+  });
+
   // nothing to compare with: every fault is reported, and none is said to be absent at 1280 px
   it.each<[string, RenderUnit[], UnitOutcome[]]>([
     ["the state's unit is not in this run (a stored pass)", [own], []],

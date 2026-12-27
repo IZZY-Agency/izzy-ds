@@ -182,17 +182,28 @@ export function textSpacingNote(before: PageContent, after: PageContent, held = 
  */
 export function textSpacingUnjudged(before: PageContent, after: PageContent, held = NOTHING_HELD): UnjudgedItem[] {
   const [there, meant] = [keysOf(before), new Set(before.cut.map((i) => i.key))];
-  const out = [...unjudgedOn(before), ...unjudgedOn(after, after.unsure.filter((i) => !meant.has(i.key)))];
+  // the page may put an item elsewhere with the spacing, and a finding names where it is then: the element that is cut there, or
+  // whose loss is a finding, else its own. Where it was counts only for what the page doesn't have any more
+  const now = new Map<string, { element: string; inside?: true }>([
+    ...after.missing.filter((m) => m.element !== '').map((m) => [m.key, m.how === 'lost' ? { element: m.element } : { element: m.element, inside: true }] as const),
+    ...[...after.whole, ...after.unsure].map((i) => [i.key, { element: elementOf(i), inside: true }] as const),
+    ...after.cut.map((c) => [c.key, { element: c.element }] as const),
+  ]);
+  const placeOf = (key: string, was: string) => now.get(key) ?? { element: was, inside: true as const };
+  const out: UnjudgedItem[] = [
+    ...unjudgedOn(before, before.unsure).map((i, n) => (n < before.unsure.length ? { why: i.why, ...placeOf(before.unsure[n]!.key, i.element!) } : i)),
+    ...unjudgedOn(after, after.unsure.filter((i) => !meant.has(i.key))),
+  ];
   for (const c of after.cut) if (!there.has(c.key)) out.push({ why: 'content that is there only with the spacing, and cut off', element: c.element });
   const asked = new Map([...before.whole, ...before.unsure].map((i) => [i.key, elementOf(i)]));
   for (const { key, property, how } of held.texts) {
     const element = asked.get(key);
-    if (element !== undefined) out.push({ why: how === 'kept' ? `text whose own ${property} kept the spacing out` : `text whose ${property} can't be told`, element, inside: true });
+    if (element !== undefined) out.push({ why: how === 'kept' ? `text whose own ${property} kept the spacing out` : `text whose ${property} can't be told`, ...placeOf(key, element) });
   }
   const whole = new Map(before.whole.map((i) => [i.key, elementOf(i)]));
   for (const { key, how } of after.missing) {
     const element = whole.get(key);
-    if (element !== undefined && how !== 'lost') out.push({ why: how === 'removed' ? 'content that is not in the page any more with the spacing' : 'content that the page hides with the spacing', element, inside: true });
+    if (element !== undefined && how !== 'lost') out.push({ why: how === 'removed' ? 'content that is not in the page any more with the spacing' : 'content that the page hides with the spacing', ...placeOf(key, element) });
   }
   return out;
 }

@@ -16,7 +16,7 @@ import { hardCoded, pseudoPresent } from '../pseudo/classify.js';
 import { appearanceAttributes } from '../tokens/appearance.js';
 import { decoratorRegistration } from '../storybook-registration.js';
 import type { RenderConfig } from '../../../core/types.js';
-import { unjudgedItems, type UnjudgedItems } from '../../../core/unjudged.js';
+import { unjudgedField, unjudgedItems, type UnjudgedItems } from '../../../core/unjudged.js';
 import { collectTexts } from './collect-text.js';
 import { contentAt, readPageContent, type Known, type PageContent } from './cut-content.js';
 import { endEntrances, loopingAnimations, settle } from './looping-animations.js';
@@ -38,10 +38,10 @@ const AXE_CANNOT_TELL = "axe can't tell whether it passes, and asks for a person
 
 /** What axe can't tell, by rule. One that threw is here too, and then the elements it names are not all it would have looked at. */
 export const axeUnjudged = (incomplete: readonly { id: string; error?: unknown; nodes: readonly { target: unknown }[] }[]): UnjudgedItems[] =>
-  incomplete.flatMap((r) => unjudgedItems(r.id, [
+  unjudgedField(incomplete.map((r) => ({ rule: r.id, items: [
     ...(r.error !== undefined || r.nodes.length === 0 ? [{ why: AXE_CANNOT_TELL, unknown: true as const }] : []),
     ...r.nodes.map((n) => ({ why: AXE_CANNOT_TELL, element: targetText(n.target) })),
-  ]));
+  ] })));
 
 /** axe's own answer at the page's width: what fails, and by rule what it can't tell (`incomplete`), which no unit fails for. */
 async function axe(page: Page, tags: string[]): Promise<{ axe: AxeResult[]; axeUnjudged?: UnjudgedItems[] }> {

@@ -293,6 +293,19 @@ function axeNarrowFindings(u: RenderUnit, narrow: readonly AxeNode[], atRest: bo
     ],
   };
 }
+/**
+ * What axe can't tell at 320 px, without the elements it found the same fault of at 1280: a finding of those is left out here
+ * (axeNarrowFindings), so an exception for web/axe-320/<rule> can never match one, and none may be kept for it (issue #324).
+ * They are compared in the same way, by the id a finding of each would have.
+ */
+function axeNarrowUnjudged(u: RenderUnit, narrow: readonly UnjudgedItems[], wide: AxeAtWide | undefined): UnjudgedItems[] {
+  const twins = narrow.map((l) => l.elements.map((target) => ({ target, twin: axeFinding(u, { rule: l.rule, impact: null, target, help: '' }) })));
+  const ids = fingerprintAll([...twins.flat().map((x) => x.twin), ...(wide?.findings ?? [])]);
+  const wideIds = new Set((wide?.findings ?? []).map((f) => ids.get(f)!.id));
+  return narrow
+    .map((l, i): UnjudgedItems => ({ ...l, rule: `web/axe-320/${l.rule}`, elements: twins[i]!.filter((x) => !wideIds.has(ids.get(x.twin)!.id)).map((x) => x.target) }))
+    .filter((l) => l.elements.length > 0 || l.unnamed === true || l.more === true);
+}
 const hardCodedFinding = (u: RenderUnit, t: TextItem): Finding => ({
   rule: 'web/hard-coded-string', scope: 'web', stage: 'rendered',
   message: `"${t.text}" renders outside the pseudo-locale's brackets, so it doesn't come from a translation catalog; move it into the catalog, or mark runtime data translate="no"`,
@@ -356,8 +369,7 @@ export function unitResults(u: RenderUnit, o: UnitOutcome, imp: Impeccable | und
     if (o.error !== undefined && carried.length > 0) main.errors.push(o.error);
     else {
       if (o.axeUnrest !== undefined) main.notes.push(UNREST[o.axeUnrest]);
-      const axeRule = carried.includes('axe-320') ? 'web/axe-320/' : AXE_RULE;
-      main.unjudged.push(...(o.axeUnjudged ?? []).map((l) => ({ ...l, rule: `${axeRule}${l.rule}` })), ...(o.reflowUnjudged ?? []), ...(o.textSpacingUnjudged ?? []));
+      main.unjudged.push(...(carried.includes('axe-320') ? axeNarrowUnjudged(u, o.axeUnjudged ?? [], axeWide) : (o.axeUnjudged ?? []).map((l) => ({ ...l, rule: `${AXE_RULE}${l.rule}` }))), ...(o.reflowUnjudged ?? []), ...(o.textSpacingUnjudged ?? []));
       if (carried.includes('axe')) {
         if (o.axe === undefined) main.errors.push('axe recorded no result');
         else main.findings.push(...o.axe.map((a) => axeFinding(u, a)));

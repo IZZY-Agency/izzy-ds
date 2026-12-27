@@ -52,6 +52,13 @@ beforeAll(async () => {
   // holds a button, an element has an open shadow root, and a frame holds what no check looks into
   mkdirSync(path.join(site, 'doubt'));
   writeFileSync(path.join(site, 'doubt/index.html'), `<!doctype html><html lang="en" data-brand="fx" data-theme="dark" dir="ltr"><head><meta charset="utf-8"><title>Doubt</title></head><body style="background:#fff;color:#000"><main><p style="background:linear-gradient(#fff,#ccc);color:#999">Test input</p><div style="clip-path:inset(0)"><button>Clipped</button></div><section><x-a></x-a></section><iframe title="Test input" srcdoc="x"></iframe></main><script>document.querySelector('x-a').attachShadow({mode:'open'}).innerHTML='<b>Test input</b>'</script></body></html>`);
+  // test input: a frame whose path in the page has more than 10,000 characters, and 201 frames side by side
+  const framed = (body: string) => `<!doctype html><html lang="en" data-brand="fx" data-theme="dark" dir="ltr"><head><meta charset="utf-8"><title>Frames</title></head><body><main><p>Test input</p>${body}</main></body></html>`;
+  const frame = '<iframe title="Test input" style="width:20px;height:20px;border:0"></iframe>';
+  for (const [name, body] of [['deep', `${'<section>'.repeat(450)}${frame}${'</section>'.repeat(450)}`], ['many', frame.repeat(201)]] as const) {
+    mkdirSync(path.join(site, name));
+    writeFileSync(path.join(site, name, 'index.html'), framed(body));
+  }
   server = await serveStatic(site);
 }, 60_000);
 afterAll(async () => {
@@ -113,6 +120,22 @@ describe('renderUnit', () => {
       ]);
     }
   }, 60_000);
+
+  // review 1 of #345, finding 3: what the page can't name in full it counts, and the unit's outcome and words stay
+  it('a frame deeper than a name may be, and more of them than are listed, fail nothing and leave the count', async () => {
+    for (const [page, count] of [['deep', 1], ['many', 201]] as const) {
+      for (const [check, words] of [['reflow', 'at 320 px'], ['text-spacing', 'by text spacing']] as const) {
+        const u = unitAt(`${server.url}/${page}/`, [check]);
+        const outcome = await renderUnit(browser, u, planOf(u), infoWith(30_000), false, Date.now());
+        expect([page, outcome.error]).toEqual([page, undefined]);
+        expect(outcome.reflow ?? outcome.textSpacing).toEqual([]);
+        expect(outcome.reflowNotes ?? outcome.textSpacingNotes).toEqual([`not judged for being cut off ${words}: content in a frame (${count} on this page)`]);
+        const left = outcome.reflowUnjudged ?? outcome.textSpacingUnjudged;
+        expect(left).toEqual([expect.objectContaining({ why: 'content in a frame', more: true })]);
+        expect(left![0]!.elements).toHaveLength(page === 'deep' ? 0 : 199);
+      }
+    }
+  }, 120_000);
 
   it('gives nothing of the kind for a page that was judged whole', async () => {
     const u = unitAt(`${server.url}/few/`, ['reflow']);

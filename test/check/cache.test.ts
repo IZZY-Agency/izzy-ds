@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { CACHE_DIR, cacheKey, cacheUse, readCache, writeCache } from '../../src/check/cache.js';
+import { UNJUDGED_MOST } from '../../src/core/unjudged.js';
 import { readTextSafe, sha256, writeFileSafe } from '../../src/core/safe-fs.js';
 import type { CheckUnitResult } from '../../src/core/types.js';
 import { git, initRepo, isolateGit } from '../support/git.js';
@@ -230,6 +231,26 @@ describe('rendered-result cache', () => {
     const left = [{ ...PASS, unjudged: [{ rule: 'web/reflow', why: 'test input', elements: ['body > a'], inside: true as const, unnamed: true as const, more: true as const }] }];
     expect(await writeCache(root, KEY, D1, left)).toBe(true);
     expect(await readCache(root, KEY, D1)).toEqual(left);
+  });
+
+  // review 1 of #345, finding 4: a stored entry holds no more than a check gives
+  it('misses an entry whose unit lists more than a unit may', async () => {
+    const root = await repo();
+    const { items, name, why, size } = UNJUDGED_MOST;
+    const group = (over: object) => ({ rule: 'web/reflow', why: 'w', elements: ['a'], ...over });
+    const read = async (unjudged: object[]) => {
+      await writeFileSafe(root, rel(KEY), JSON.stringify({ version: 11, key: KEY, digest: D1, results: [{ ...PASS, unjudged }] }));
+      return (await readCache(root, KEY, D1)) !== null;
+    };
+    const names = (n: number, length = 5) => Array.from({ length: n }, (_, i) => `${i}`.padEnd(length, 'x'));
+    expect([await read([group({ elements: ['x'.repeat(name)] })]), await read([group({ elements: ['x'.repeat(name + 1)] })])]).toEqual([true, false]);
+    expect([await read([group({ why: 'x'.repeat(why) })]), await read([group({ why: 'x'.repeat(why + 1) })])]).toEqual([true, false]);
+    expect([await read([group({ elements: names(items - 1) })]), await read([group({ elements: names(items) })])]).toEqual([true, false]);
+    // elements and reasons count together, for each rule
+    const [half, rest] = [group({ elements: names(100) }), group({ why: 'v', elements: names(99) })];
+    expect([await read([half, rest]), await read([half, { ...rest, rule: 'web/text-spacing' }])]).toEqual([false, true]);
+    const full = Math.floor(size / 1_000);
+    expect([await read([group({ elements: names(full - 1, 1_000) })]), await read([group({ elements: names(full, 1_000) })])]).toEqual([true, false]);
   });
 
   it('results containing an error or a not-run are not written (returns false, no file)', async () => {

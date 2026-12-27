@@ -178,9 +178,23 @@ describe('textSpacingUnjudged', () => {
     ]);
   });
 
+  // review 1 of #345, finding 2: the page may put a text elsewhere with the spacing, and a finding names where it is then
+  it('names an item by where it is with the spacing, and by where it was only when it is gone', () => {
+    const texts = ['cut', 'whole', 'unsure', 'hidden', 'lost', 'gone', 'never'];
+    const held: HeldSpacing = { texts: texts.map((n) => ({ key: `${n}#0`, property: 'line-height', how: 'kept' })), paragraphs: NO_PARAGRAPH };
+    const moved = (n: string) => ({ place: `after-${n}#0`, key: `${n}#0` });
+    const before = content({ whole: texts.map((n) => item(n)), unsure: [unsure('doubt')], unjudged: { ...NONE, edge: 1 } });
+    const after = content({
+      cut: [cut('cut', 'section', 5, moved('cut')), cut('doubt', 'nav', 5, moved('doubt'))], whole: [item('whole', moved('whole'))], unsure: [{ ...item('unsure', moved('unsure')), why: 'edge' }],
+      missing: [missing('hidden#0', 'hidden', 'after-hidden'), missing('lost#0', 'lost', 'box'), missing('gone#0', 'removed')], unjudged: { ...NONE, edge: 1 },
+    });
+    const names = textSpacingUnjudged(before, after, held).map((i) => `${i.element}${i.inside ? ' or around it' : ''}`);
+    expect([...new Set(names)].sort()).toEqual(['nav', 'section', ...['after-hidden', 'after-unsure', 'after-whole', 'gone', 'never'].map((n) => `${n} or around it`), 'box'].sort());
+  });
+
   it('names what was whole and is removed or hidden with the spacing by where it was; what is lost is a finding', () => {
     const before = content({ whole: ['a', 'b', 'c'].map((n) => item(n)), cut: [cut('d', 'x', 5)] });
-    const after = content({ missing: [missing('a#0', 'removed'), missing('b#0', 'hidden', 'z'), missing('c#0', 'lost', 'z'), missing('d#0', 'removed')] });
+    const after = content({ missing: [missing('a#0', 'removed'), missing('b#0', 'hidden', 'b'), missing('c#0', 'lost', 'z'), missing('d#0', 'removed')] });
     expect(textSpacingUnjudged(before, after)).toEqual([
       { why: 'content that is not in the page any more with the spacing', element: 'a', inside: true }, { why: 'content that the page hides with the spacing', element: 'b', inside: true },
     ]);
