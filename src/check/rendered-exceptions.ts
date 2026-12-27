@@ -276,12 +276,22 @@ export interface JudgeInput {
 }
 
 /**
+ * The rules whose check has rendered units of its own (`…#<check>`), at some of the configurations: only those units show
+ * that such a rule was judged somewhere, and they show it of no other rule. The other rules' units are the rest of a
+ * state's.
+ */
+const OWN_CHECK: Readonly<Record<string, string>> = { 'web/reflow': 'reflow' };
+const OWNED: ReadonlySet<string | undefined> = new Set(Object.values(OWN_CHECK));
+
+/**
  * Why an exception that matched nothing can't be called stale in this run, or null when every unit it selects was
  * judged: a nightly run, the platform's rendered stage whole, and at each listed state at least one unit, every unit
- * at a selected configuration passed or failed, and no coverage gap.
+ * at a selected configuration passed or failed, and no coverage gap. For a rule of OWN_CHECK only its check's units count,
+ * and for the others none of those.
  */
 export function notJudgedBecause(x: InForce, input: JudgeInput): string | null {
-  const { platform } = x.exception;
+  const { platform, rule } = x.exception;
+  const own = OWN_CHECK[rule];
   if (!input.renderedRan) return 'the rendered stage did not run';
   if (input.tier !== 'nightly') {
     return `a ${input.tier} run renders part of the matrix; only a nightly run renders every configuration, so only a nightly run can find an exception that matches nothing`;
@@ -293,8 +303,9 @@ export function notJudgedBecause(x: InForce, input: JudgeInput): string | null {
     }
     const at = input.results.filter((r) => {
       const u = parseRenderedUnitId(r.unit);
-      return u !== null && u.platform === platform && u.component === x.spec.name && u.state === state;
+      return u !== null && u.platform === platform && u.component === x.spec.name && u.state === state && (own === undefined ? !OWNED.has(u.check) : u.check === own && u.config !== null && selectsConfig(x.exception, u.config));
     });
+    if (own !== undefined && at.length === 0) return `no ${rule} unit rendered ${x.spec.name}/${state} at a selected configuration`;
     if (at.length === 0) return `no ${platform} unit rendered ${x.spec.name}/${state}`;
     const bad = at.find((r) => {
       const u = parseRenderedUnitId(r.unit)!;

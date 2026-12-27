@@ -134,7 +134,9 @@ const unitResult = z
 // rule and element; the digest holds the kit's version, which builds of one release share, so no format 3 entry is read.
 // Format 5 (#160 review 2, finding 2): a format 4 entry may hold a fail unit that also stands for a check that didn't run,
 // which now is a not-run outcome of its own and never cached; a reasoned exception would pass that unit.
-const CACHE_FORMAT = 5;
+// Format 6 (#125): a format 5 entry holds a state's results from before its reflow was judged; reused, the state would have
+// no `#reflow` unit and nothing would say so.
+const CACHE_FORMAT = 6;
 const entry = z.object({ version: z.literal(CACHE_FORMAT), key: z.string(), digest: z.string().min(1), results: z.array(unitResult) }).strict();
 
 interface OddPath {

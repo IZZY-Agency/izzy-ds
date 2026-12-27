@@ -1,0 +1,4 @@
+/* test input: Card under a mask, its title one line that ends in an ellipsis where it does not fit */
+.card { max-inline-size: 100%; }
+.title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.card { mask-image: linear-gradient(#000, #000); }

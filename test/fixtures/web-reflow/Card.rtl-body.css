@@ -1,0 +1,2 @@
+/* test input: the same, set on <body>, which gives the page its direction too */
+body { direction: rtl !important; }

@@ -17,9 +17,11 @@ import { appearanceAttributes } from '../tokens/appearance.js';
 import { decoratorRegistration } from '../storybook-registration.js';
 import type { RenderConfig } from '../../../core/types.js';
 import { collectTexts } from './collect-text.js';
-import { loopingAnimations } from './looping-animations.js';
-import { viewportFor } from './matrix.js';
+import { contentAt, readPageContent, type PageContent } from './cut-content.js';
+import { loopingAnimations, settle } from './looping-animations.js';
+import { REFLOW_VIEWPORTS, viewportFor } from './matrix.js';
 import { PLAN_ENV, STORYBOOK_CHROME, resultFile, screenshotsComparable, UPDATE_ENV, type RenderPlan, type RenderUnit, type UnitOutcome } from './plan-file.js';
+import { firstMove, parkedCount, reflowFaults, unjudgedNote } from './reflow.js';
 
 // the ANSI colour codes Playwright's expect messages carry
 const ANSI = /\u001b\[[0-9;]*m/g;
@@ -128,13 +130,10 @@ export function pageConfigProblem(had: PageConfig, c: RenderConfig, storybook: b
   );
 }
 
-// One unit: a context in its configuration (reduced motion, as every check but the motion pass wants), one page visit.
-async function render(browser: Browser, unit: RenderUnit, plan: RenderPlan, testInfo: SuiteTestInfo, update: boolean, started: number): Promise<UnitOutcome> {
-  const outcome: UnitOutcome = { id: unit.id };
-  const comparable = screenshotsComparable(process.platform);
-  const runs = unit.checks.filter((c) => c !== 'visual' || comparable);
-  if (runs.length === 0) return outcome; // nothing to check here (a screenshot off linux, or impeccable's unit only)
-  const vp = viewportFor(unit.config);
+// One page visit: `use` gets the unit's page, loaded and in the unit's configuration (reduced motion, as every check but
+// the motion pass wants), in a context of its own at the viewport `vp`. `thrown` gathers what the page throws and doesn't
+// catch, from the visit's start to its end.
+async function visit<T>(browser: Browser, unit: RenderUnit, vp: ReturnType<typeof viewportFor>, use: (page: Page, thrown: readonly string[]) => Promise<T>): Promise<T> {
   const attrs = appearanceAttributes(unit.config.appearance);
   const context = await browser.newContext({
     viewport: { width: vp.width, height: vp.height },
@@ -148,6 +147,8 @@ async function render(browser: Browser, unit: RenderUnit, plan: RenderPlan, test
   });
   try {
     const page = await context.newPage();
+    const thrown: string[] = [];
+    page.on('pageerror', (err) => thrown.push(messageOf(err).split('\n')[0]!));
     const response = await page.goto(unit.url);
     if (response !== null && response.status() >= 400) throw new Error(`${unit.url} answered HTTP ${response.status()}`);
     if (unit.gallery === 'storybook') await storyRendered(page);
@@ -158,6 +159,62 @@ async function render(browser: Browser, unit: RenderUnit, plan: RenderPlan, test
     });
     const problem = pageConfigProblem(had, unit.config, unit.gallery === 'storybook');
     if (problem !== null) throw new Error(problem); // the unit's error, as for a page that answered HTTP >= 400
+    return await use(page, thrown);
+  } finally {
+    // after a timeout Playwright has closed the page already: a failed close never hides the error that ended the unit
+    await context.close().catch(() => undefined);
+  }
+}
+
+export const SETTLE_MS = 3000; // a layout still moving then is an error
+const SAMPLE_MS = 100; // between two measurements
+
+/**
+ * What `contentAt` gives when two measurements in a row, SAMPLE_MS apart and with every animation at its end, agree on all
+ * that counts (firstMove): how `toHaveScreenshot` waits for a page (animations disabled, two screenshots alike). Throws
+ * when a script still moves the layout after SETTLE_MS.
+ */
+async function settledContent(page: Page, chrome: string | null, width: number): Promise<PageContent> {
+  let last: PageContent | null = null;
+  for (const end = Date.now() + SETTLE_MS; ; await page.waitForTimeout(SAMPLE_MS)) {
+    await page.evaluate(settle);
+    const content = readPageContent(await page.evaluate(contentAt, chrome));
+    const moved = last === null ? '' : firstMove(last, content, width === REFLOW_VIEWPORTS.wide.width);
+    if (moved === null) return content;
+    if (last !== null && Date.now() > end) {
+      throw new Error(`the layout did not settle at ${width} px: two measurements ${SAMPLE_MS} ms apart still differ after ${SETTLE_MS / 1000} s, so nothing was checked; the first difference is ${moved}`);
+    }
+    last = content;
+  }
+}
+
+// The reflow check's unit: the page at 320 px, and once more at 1280 px only when something is cut off at 320. A page that
+// threw may not have rendered, and an empty page has nothing to cut and nothing to compare with: the unit is an error.
+async function reflow(browser: Browser, unit: RenderUnit): Promise<UnitOutcome> {
+  const at = (vp: ReturnType<typeof viewportFor>): Promise<PageContent> =>
+    visit(browser, unit, vp, async (page, thrown) => {
+      // the attribute is checked already; the measurement takes the left edge for the one no scrolling passes
+      if (await page.evaluate(() => [document.documentElement, document.body].some((el) => getComputedStyle(el).direction === 'rtl'))) {
+        throw new Error('the page runs right to left by its CSS (direction: rtl on <html> or <body>), not left to right as its dir attribute says, so nothing was checked; set the direction with the dir attribute');
+      }
+      const content = await settledContent(page, unit.gallery === 'storybook' ? STORYBOOK_CHROME : null, vp.width);
+      if (thrown.length > 0) throw new Error(`the page threw an error, so nothing was checked: ${thrown[0]}`);
+      return content;
+    });
+  const narrow = await at(REFLOW_VIEWPORTS.narrow);
+  const wide = narrow.cut.length > 0 ? await at(REFLOW_VIEWPORTS.wide) : null;
+  const note = unjudgedNote(narrow.unjudged, parkedCount(narrow, wide));
+  return { id: unit.id, reflow: reflowFaults(narrow, wide), ...(note === null ? {} : { reflowNotes: [note] }) };
+}
+
+// One unit: one page visit in its configuration, which each of its checks reads.
+async function render(browser: Browser, unit: RenderUnit, plan: RenderPlan, testInfo: SuiteTestInfo, update: boolean, started: number): Promise<UnitOutcome> {
+  if (unit.checks.includes('reflow')) return reflow(browser, unit);
+  const outcome: UnitOutcome = { id: unit.id };
+  const comparable = screenshotsComparable(process.platform);
+  const runs = unit.checks.filter((c) => c !== 'visual' || comparable);
+  if (runs.length === 0) return outcome; // nothing to check here (a screenshot off linux, or impeccable's unit only)
+  return visit(browser, unit, viewportFor(unit.config), async (page) => {
     if (runs.includes('axe')) outcome.axe = await axe(page, plan.a11yTags);
     if (runs.includes('pseudo')) {
       const items = await page.evaluate(collectTexts, unit.gallery === 'storybook' ? STORYBOOK_CHROME : null);
@@ -172,10 +229,7 @@ async function render(browser: Browser, unit: RenderUnit, plan: RenderPlan, test
       if (notes.length > 0) outcome.motionNotes = notes;
     }
     return outcome;
-  } finally {
-    // after a timeout Playwright has closed the page already: a failed close never hides the error that ended the unit
-    await context.close().catch(() => undefined);
-  }
+  });
 }
 
 /**
