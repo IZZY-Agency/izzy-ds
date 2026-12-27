@@ -60,6 +60,7 @@ export interface PageContent {
   unsure: UnsureItem[]; // what is there and can't be judged; `unjudged` counts what makes it so
   missing: MissingItem[]; // only when contentAt was given what an earlier measurement knew
   unjudged: Unjudged;
+  rtl: boolean; // the page runs right to left: then its left edge isn't the one no scrolling passes, and nothing here holds
   incomplete: { what: (typeof BUDGETS)[number]; most: number } | null; // the bound the walk stopped at; the rest is then empty
 }
 
@@ -77,6 +78,7 @@ const CONTENT = z.strictObject({
   unsure: z.array(z.strictObject({ ...ITEM, why: z.enum(WHY) })).max(2 * MOST), // texts and controls
   missing: z.array(z.strictObject({ key: ITEM.key, element: text(10_000), how: z.enum(['lost', 'hidden', 'removed', 'texts']) })).max(2 * MOST),
   unjudged: z.strictObject({ shadow: count, shape: count, frame: count, blank: count, margin: count, spacing: count }),
+  rtl: z.boolean(),
   incomplete: z.strictObject({ what: z.enum(BUDGETS), most: px }).nullable(),
 }) satisfies z.ZodType<PageContent>;
 
@@ -111,6 +113,8 @@ export function readPageContent(answer: unknown, check: Check): PageContent {
   if (!read.success) throw unreadable(check, read.error);
   const wrong = impossible(read.data);
   if (wrong !== null) throw refused(check, wrong);
+  // the attribute is checked when the page is opened; this is what its style sheets make of it, at each measurement
+  if (read.data.rtl) throw new Error('the page runs right to left by its CSS (direction: rtl on <html> or <body>), not left to right as its dir attribute says, so nothing was checked; set the direction with the dir attribute');
   const over = read.data.incomplete;
   if (over !== null) throw new Error(`the page has more than ${over.most} ${over.what}, more than the ${check} check measures, so nothing was checked`);
   return read.data;
@@ -387,7 +391,7 @@ export function contentAt({ chrome = null, known = new Map() }: { chrome?: strin
     return out;
   };
 
-  const none = (): PageContent => ({ scrolls: [], cut: [], whole: [], unsure: [], missing: [], unjudged: { shadow: 0, shape: 0, frame: 0, blank: 0, margin: 0, spacing: 0 }, incomplete: null });
+  const none = (): PageContent => ({ scrolls: [], cut: [], whole: [], unsure: [], missing: [], unjudged: { shadow: 0, shape: 0, frame: 0, blank: 0, margin: 0, spacing: 0 }, rtl: htmlStyle.direction === 'rtl' || bodyStyle.direction === 'rtl', incomplete: null });
   const out = none();
   const cutsShape = (style: CSSStyleDeclaration) => style.clipPath !== 'none' || style.maskImage !== 'none';
   const shaped = new Set<Element>(); // with a clip-path or a mask, around content that is therefore not judged

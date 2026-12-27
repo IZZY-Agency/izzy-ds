@@ -115,6 +115,8 @@ beforeAll(async () => {
   // what the check doesn't look into
   variant('default', 'shadow', '</article>', '</article><x-test><template shadowrootmode="open">Test input</template></x-test>');
   variant('default', 'rtl-body', '</head>', '<style>body { direction: rtl; }</style></head>');
+  variant('default', 'rtl-spaced', '</body>', spaced("document.body.style.direction = 'rtl';"));
+  variant('default', 'rtl-html-spaced', '</body>', spaced("document.documentElement.style.direction = 'rtl';"));
   variant('default', 'huge', '</body>', "<script>for (let i = 0; i < 20001; i += 1) document.body.append(document.createElement('i'));</script></body>");
   server = await serveStatic(site);
   browser = await chromium.launch();
@@ -247,6 +249,7 @@ describe.concurrent('a page the text spacing check cannot judge is an error, nev
     ['vanishes-on', /^the layout did not settle with the text spacing added: .* the first difference is .* > i:nth-of-type\(\d+\): not cut off, then nowhere in view$/],
     ['odd-numbers', /^the page's answer to the text spacing measurement can't be read, so nothing was checked: cut\.0\.by: /],
     ['rtl-body', /^the page runs right to left by its CSS/],
+    ['rtl-spaced', /^the page runs right to left by its CSS/], ['rtl-html-spaced', /^the page runs right to left by its CSS/],
     ['huge', /^the page has more than 20000 elements, more than the text spacing check measures, so nothing was checked$/],
   ])('%s', async (state, error) => {
     const o = await spacingAt('Card', state);

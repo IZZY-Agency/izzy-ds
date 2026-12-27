@@ -200,10 +200,6 @@ async function settledContent(page: Page, unit: RenderUnit, check: 'reflow' | 't
 // and nothing to compare with: the unit is an error.
 const measured = <T>(browser: Browser, unit: RenderUnit, vp: ReturnType<typeof viewportFor>, use: (page: Page) => Promise<T>, bypassCSP = false): Promise<T> =>
   visit(browser, unit, vp, async (page, thrown) => {
-    // the attribute is checked already; the measurement takes the left edge for the one no scrolling passes
-    if (await page.evaluate(() => [document.documentElement, document.body].some((el) => getComputedStyle(el).direction === 'rtl'))) {
-      throw new Error('the page runs right to left by its CSS (direction: rtl on <html> or <body>), not left to right as its dir attribute says, so nothing was checked; set the direction with the dir attribute');
-    }
     const result = await use(page);
     if (thrown.length > 0) throw new Error(`the page threw an error, so nothing was checked: ${thrown[0]}`);
     return result;
