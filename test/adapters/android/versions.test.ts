@@ -6,6 +6,7 @@ import type { Runner } from '../../../src/adapters/android/exec.js';
 import { ToolRefusals } from '../../../src/check/tool-refusals.js';
 import { javaLauncherName } from '../../../src/adapters/android/java.js';
 import { androidToolVersions, KIT_DIR, parseVersionCatalog } from '../../../src/adapters/android/versions.js';
+import type { Stage, Tier } from '../../../src/core/types.js';
 
 let tmp: string;
 beforeEach(() => {
@@ -56,9 +57,9 @@ const noJava: Runner = async () => {
   throw Object.assign(new Error('spawn java ENOENT'), { code: 'ENOENT' });
 };
 /** What androidToolVersions says: the versions it knows, and the tools it refuses (a ToolRefusals) with their messages. */
-async function seen(root: string, d: Parameters<typeof androidToolVersions>[1]): Promise<{ versions: Record<string, string | null>; refusals: Map<string, string> }> {
+async function seen(root: string, d: Parameters<typeof androidToolVersions>[1], ...run: [stages?: readonly Stage[], tier?: Tier]): Promise<{ versions: Record<string, string | null>; refusals: Map<string, string> }> {
   try {
-    return { versions: await androidToolVersions(root, d), refusals: new Map() };
+    return { versions: await androidToolVersions(root, d, ...run), refusals: new Map() };
   } catch (err) {
     if (!(err instanceof ToolRefusals)) throw err;
     return { versions: { ...err.versions }, refusals: new Map(err.refusals) };
@@ -118,6 +119,13 @@ describe('androidToolVersions', () => {
     const v = (await seen(tmp, deps())).versions;
     expect(v.roborazzi).toBeNull();
     expect(v.kotlin).toBeNull();
+  });
+
+  // which run reads the catalog, by its stages and tier: test/adapters/android/adapter.test.ts, through the adapter
+  it('asks for every tool when the stages are not named, the catalog versions at edit too (issue #286)', async () => {
+    project(true);
+    expect((await seen(tmp, deps(), undefined, 'edit')).versions).toEqual((await seen(tmp, deps())).versions);
+    expect((await seen(tmp, deps(), undefined, 'edit')).versions.roborazzi).toBe('1.77.0');
   });
 
   const jdk = (name: string) => {

@@ -1,7 +1,7 @@
 import { posix } from 'node:path';
 import { ToolRefusals } from '../../check/tool-refusals.js';
 import { loadCompat } from '../../core/compat.js';
-import type { Stage } from '../../core/types.js';
+import type { Stage, Tier } from '../../core/types.js';
 import { ConfigError, loadConfig } from '../../core/config.js';
 import { readTextSafe } from '../../core/safe-fs.js';
 import { cliCommand } from '../../lifecycle/package.js';
@@ -78,6 +78,25 @@ async function cliAt(root: string): Promise<string> {
 }
 
 /**
+ * Whether a run of these stages at this tier starts Gradle with the kit, the one reader of the kit's version catalog: the
+ * rendered stage always, the source stage for Android Lint, which it leaves out at edit (runAndroidSource). A run that
+ * starts none is not refused for a missing or older kit (issue #286): that is doctor's and update's to say. Stages or a
+ * tier not named: it may.
+ */
+function startsKitGradle(stages?: readonly Stage[], tier?: Tier): boolean {
+  return stages === undefined || stages.includes('rendered') || tier !== 'edit';
+}
+
+/** The versions the kit's installed catalog holds, null for one it lacks: every key read from it is made here. */
+async function kitVersions(root: string, options: AndroidOptions): Promise<Record<string, string | null>> {
+  const text = await readOrNull(root, `${KIT_DIR}/gradle/libs.versions.toml`);
+  const catalog = text === null ? {} : parseVersionCatalog(text);
+  const keys = ['roborazzi', 'robolectric', 'accessibility-test-framework', 'composable-preview-scanner', 'kotlin', 'android-gradle-plugin-api'];
+  if (options.composeLints) keys.push('compose-lint-checks');
+  return Object.fromEntries(keys.map((key) => [key, Object.hasOwn(catalog, key) ? catalog[key]! : null]));
+}
+
+/**
  * A key for every pinned tool the adapter drives; each is also a compat.json key. A tool izzy-ds can explain is a refusal
  * (ToolRefusals, thrown with the versions it does know), so the developer is told what is missing and how to fix it where
  * a null reads only "not installed": no JDK, a JDK of another major, a JDK the repository chose and nobody trusted yet, and
@@ -96,6 +115,8 @@ export async function androidToolVersions(
   // rendering never uses them (review F9). The JDK is probed for `source` (detekt runs on it) and for `rendered` (the stage
   // runs the app's Gradle for the kit's preview tester, Plan 6 Task 22). Not named: every tool.
   stages?: readonly Stage[],
+  // the run's tier: with the stages it says whether the kit's catalog is read (startsKitGradle)
+  tier?: Tier,
 ): Promise<Record<string, string | null>> {
   const source = stages === undefined || stages.includes('source');
   const env = deps.env ?? process.env;
@@ -124,11 +145,7 @@ export async function androidToolVersions(
     } else java = String(probed.major);
   }
 
-  const catalogText = await readOrNull(root, `${KIT_DIR}/gradle/libs.versions.toml`);
-  const catalog = catalogText === null ? {} : parseVersionCatalog(catalogText);
-  const fromCatalog = (key: string): string | null => (Object.hasOwn(catalog, key) ? catalog[key]! : null);
-
-  const out: Record<string, string | null> = {};
+  const out: Record<string, string | null> = startsKitGradle(stages, tier) ? await kitVersions(root, options) : {};
   if (java !== null) out['java'] = java;
   // the fetched files: one short instruction, the same for each engine
   const fetched = async (key: string, tools: ExternalTool[]) => {
@@ -143,14 +160,10 @@ export async function androidToolVersions(
     await fetched('detekt', pin('detekt-cli', 'v1'));
     await fetched('detekt-2', pin('detekt-cli', 'v2'));
   }
-  for (const key of ['roborazzi', 'robolectric', 'accessibility-test-framework', 'composable-preview-scanner', 'kotlin', 'android-gradle-plugin-api']) {
-    out[key] = fromCatalog(key);
-  }
   if (source && options.composeRules) {
     await fetched('compose-rules', [...pin('compose-rules-detekt', 'v1'), ...pin('compose-rules-common-detekt', 'v1')]);
     await fetched('compose-rules-2', [...pin('compose-rules-detekt', 'v2'), ...pin('compose-rules-common-detekt', 'v2')]);
   }
-  if (options.composeLints) out['compose-lint-checks'] = fromCatalog('compose-lint-checks');
   if (refusals.size > 0) throw new ToolRefusals(out, refusals);
   return out;
 }
