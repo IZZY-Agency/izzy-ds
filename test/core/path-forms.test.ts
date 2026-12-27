@@ -89,6 +89,18 @@ describe.each(orders)('a folder listed in %s, a glob typed in %s', (_d, _t, disk
     }
   });
 
+  it.runIf(one && locks)('also where the glob holds one name in each form', async () => {
+    const at = `src/${disk}/${disk}`;
+    const root = await makeRepo({ [`${at}/Sub/A.swift`]: '' });
+    chmodSync(path.join(root, at), 0);
+    try {
+      const only = { keep: (f: string) => f.endsWith('.swift'), rejectsIn: () => true };
+      expect((await walkRepo(root, [`src/${NFC}/${NFD}/*/*.swift`], [], only)).gaps).toEqual([{ path: at, kind: 'folder', why: 'unreadable', code: 'EACCES' }]);
+    } finally {
+      chmodSync(path.join(root, at), 0o755);
+    }
+  });
+
   it.runIf(one && process.platform !== 'win32')('a link on the way is named as the folder lists it', async () => {
     const root = await makeRepo({ 'other/A.swift': '' });
     mkdirSync(path.join(root, 'src'));
