@@ -38,7 +38,10 @@ export interface Adapter<O = unknown> {
   // whether, at the edit tier, the source stage starts no tool and reads no tool's output for `file`. The check then asks
   // for no tool version for its sake, and a refused tool holds back only the other files in scope (issue #145). Asked of
   // files under the globs the stage reads, by name alone, and at no other tier: a file the stage's own exclusions take out
-  // (`generated`) needs no tool either. Absent: every file needs the tools
+  // (`generated`) needs no tool either. `file` is repo-relative with forward slashes; a changed name the scope refused
+  // (AdapterContext.rejected) is passed as it is. The promise rests on the stage honouring the scope it gets: with a tool
+  // refused it runs on the files that need none, and may look at no other file with a tool. Absent: every file needs the
+  // tools
   checkedWithoutTools?: (file: string, config: Config) => boolean;
   // the rendered rules a spec's `rendered-exceptions` may cover on this platform (issue #160): a platform's own audit
   // that can be wrong on an element. Absent: none. Never a screenshot comparison, a crash or a missing render. A refused
