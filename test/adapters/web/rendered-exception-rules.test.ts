@@ -19,8 +19,13 @@ describe('web renderedExceptionRules', () => {
     expect(verdict('web/text-spacing')).toEqual({ allowed: true });
   });
 
+  it('allows an axe rule at 320 px, web/axe-320/<rule>, by the same list (issue #270)', () => {
+    expect(verdict('web/axe-320/target-size')).toEqual({ allowed: true });
+    expect(verdict('web/axe-320/taget-size')).toEqual({ allowed: false, why: `taget-size is not a rule of axe-core ${AXE_VERSION}` });
+  });
+
   it.each([
-    'web/reflow/x', 'web/text-spacing/x',
+    'web/axe-320/', 'web/axe-320/target-size/x', 'web/axe-640/target-size', 'web/reflow/x', 'web/text-spacing/x',
     'web/visual-diff', // a screenshot comparison: update the golden instead
     'web/screenshot-missing',
     'web/hard-coded-string',
@@ -34,7 +39,7 @@ describe('web renderedExceptionRules', () => {
     'ios/a11y-contrast',
     'web/rendered-exception-unmatched',
   ])('refuses %s', (rule) => {
-    expect(verdict(rule)).toEqual({ allowed: false, why: "only axe's audit, web/axe/<rule>, web/reflow and web/text-spacing can be excepted on web" });
+    expect(verdict(rule)).toEqual({ allowed: false, why: "only axe's audit, web/axe/<rule> and web/axe-320/<rule>, web/reflow and web/text-spacing can be excepted on web" });
   });
 
   // review finding 8: a misspelt axe rule is refused, never left to match nothing

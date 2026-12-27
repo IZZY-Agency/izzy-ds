@@ -12,6 +12,7 @@ import { loadManifest, saveManifest } from '../../src/lifecycle/plan/manifest.js
 import { backupPath, stagingDir } from '../../src/lifecycle/plan/paths.js';
 import type { ApplyStep, Plan } from '../../src/lifecycle/plan/types.js';
 import { pendingRecordPath } from '../../src/lifecycle/user-dir.js';
+import { limit } from '../helpers/limits.js';
 import { writeRepoFile } from '../support/repo.js';
 import { TODAY, applyOpts, draft, dropFixture, fakeRunner, makeFixture, planned, releaseStops, selfReadsAsDead, stopAt, type Fixture } from './helpers/apply-fixture.js';
 import { rollsBackByTheRule } from './helpers/rollback-rule.js';
@@ -645,28 +646,6 @@ describe('a file the apply created that is not there, the link where it was (iss
     expect(readFileSync(at('tools/away/SKILL.md'), 'utf8')).toBe(NEW);
   });
 
-  // a known gap (issue #251): the record keeps a folder's last identity alone, so nothing tells that there was a first one with
-  // the file in it. Before issue #246's fix the rollback printed SKILL.md's line here
-  it('written, its folder moved away with it, and a resumed apply stopped before the folder it made again is in its place: nothing is said of the file', async () => {
-    const segment = () => {
-      const all = JSON.parse(readFileSync(pendingRecordPath(f.env), 'utf8')) as { transactions: Record<string, { segments: Record<string, { ino: string; placed?: boolean }> }> };
-      return Object.values(all.transactions)[0]!.segments['.claude/skills/izzy-ds']!;
-    };
-    const p = await written();
-    const first = segment();
-    expect(first.placed).toBe(true);
-    renameSync(at(MADE[1]!), at('tools/away'));
-    await stopped(p, placingInner, false);
-    expect(segment()).toMatchObject({ placed: false });
-    expect(segment().ino).not.toBe(first.ino);
-    mkdirSync(at(MADE[1]!));
-    const { code, said } = await cli();
-    expect(code).toBe(2);
-    expect((await loadJournal(f.root)).pending).toBeNull();
-    expect(entries(said)).toEqual([`.claude/skills/izzy-ds: izzy-ds never placed it there${LEFT}`, holds('skills')]);
-    expect(readFileSync(at('tools/away/SKILL.md'), 'utf8')).toBe(NEW);
-  });
-
   it('an apply whose command renames the first folder and fails: its own rollback could not take the file back, so --rollback still lists it', async () => {
     const p = await planned(f, draft('update', [CREATE, INSTALL], { packageManager: 'npm' }));
     const { runner } = fakeRunner(() => (renameSync(at(A), at('tools/copy-c')), mkdirSync(at(A)), 1));
@@ -1035,7 +1014,7 @@ describe('a file the apply created that is not there, the link where it was (iss
       }
     }
     expect(points).toBeGreaterThan(4);
-  }, 60_000); // a whole apply and two rollbacks a point: under 3 s alone, over 5 on a busy machine
+  }, limit(60_000)); // a whole apply and two rollbacks a point: under 3 s alone, over 5 on a busy machine
 
   it("the file's folder moved by the apply's command, its own rollback killed before it removed the folder above, and the first put back: the next rollback deletes the file", async () => {
     const p = await planned(f, draft('update', [CREATE, INSTALL], { packageManager: 'npm' }));
@@ -1507,6 +1486,721 @@ describe.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('with 
     expect((await loadJournal(f.root)).pending).not.toBeNull();
     expect(await caught(rollbackPending(f.root, f.env))).toEqual([SKILL]);
     expect(tree('.claude')).toEqual({});
+  });
+});
+
+describe('an apply that makes a folder it had placed anew: a file may have gone with the first one, so a rollback lists it (issues #251 and #299)', () => {
+  const WENT = (folder = MADE[1]!) => `copy the apply wrote may have gone with the folder that was at ${folder} earlier in the apply; izzy-ds doesn't know where that folder is now`;
+  /** With what is left to do: the file by its path in that folder. */
+  const FULL = (folder = MADE[1]!, rel = SKILL) => `${WENT(folder)}. To undo it, find that folder and delete ${rel.replace('.claude', A).slice(folder.length + 1)} in it, if the apply created it`;
+  /** The whole line: no advice for the path itself, which the rollback has dealt with. */
+  const LINE = (folder = MADE[1]!, rel = SKILL) => `${rel}: a ${FULL(folder, rel)}`;
+  /** The rollback's own reason for the path, when the folder is gone as it looks. */
+  const GONE = () => `its folder ${MADE[1]} is gone (through the symlink .claude, which leads to ${realpathSync.native(at(A))})`;
+  const times = (text: string, part: string) => text.split(part).length - 1;
+  const away = (rel = MADE[1]!) => renameSync(at(rel), at('tools/away'));
+  const record = () => {
+    const all = JSON.parse(readFileSync(pendingRecordPath(f.env), 'utf8')) as { transactions: Record<string, { displaced?: object[]; segments: Record<string, { ino: string; placed?: boolean }> }> };
+    return Object.values(all.transactions)[0]!;
+  };
+  const resume = (p: Plan, over: Parameters<typeof applyOpts>[2] = {}) => applyPlan(f.root, applyOpts(f, p, over));
+  const ENTRY = { path: SKILL, why: `a ${FULL()}`, copy: null };
+  const over = async () => {
+    expect((await loadJournal(f.root)).pending).toBeNull();
+    expect(existsSync(pendingRecordPath(f.env))).toBe(false); // it held this transaction alone, and goes with it
+  };
+
+  /** `--rollback` after a kill, as a user runs it: a lock's takeover that was killed too is deleted first, as izzy-ds then says. */
+  const STRIDE = process.env.IZZY_KILL_SWEEP === '1' ? 1 : 23;
+  let takeovers = 0;
+  const rollbackAfterKill = async (): Promise<unknown> => {
+    const said = await caught(rollbackPending(f.root, f.env));
+    const lock = /^(.*\.takeover) was left by a stopped run; if no izzy-ds apply is running, delete it and re-run$/.exec(said instanceof Error ? said.message : '')?.[1];
+    if (lock === undefined) return said;
+    expect([path.dirname(pendingRecordPath(f.env)), path.join(realpathSync.native(f.root), '.izzy-ds')]).toContain(path.dirname(lock)); // the user's lock, or the repository's
+    rmSync(lock, { recursive: true });
+    takeovers++;
+    return rollbackAfterKill();
+  };
+
+  /** The disk-changing calls of a run, in the repository and in the user's own folder. */
+  const scope = () => [f.root, path.dirname(pendingRecordPath(f.env))].flatMap((d) => [d, realpathSync.native(d)]);
+  const recordText = () => (existsSync(pendingRecordPath(f.env)) ? readFileSync(pendingRecordPath(f.env), 'utf8') : null);
+  /** The rollback after a kill lists the file, once, whichever of its two reasons it has, and it is over. */
+  const listsItOnce = async (where: object) => {
+    const said = await rollbackAfterKill();
+    const text = said instanceof Error ? said.message : '';
+    expect({ ...where, paths: times(text, `${SKILL}: `), reason: text.includes(LINE()) || text.includes(`${SKILL}: ${GONE()}`) }, String(said)).toEqual({ ...where, paths: 1, reason: true });
+    expect(tree(A)).toEqual({});
+    await over();
+  };
+  /** `run` stopped before and after its calls, STRIDE apart, each time from a fresh `prepare`, then `check`. `last`: the record as the stopped run last had it.
+   *  `ended`: how the run ends when nothing stops it, asked of each one that ran to its end. `when`: the calls that count. */
+  type End = NonNullable<Awaited<ReturnType<typeof stopAt>>['end']>;
+  const applied = (end: End) => expect(end).toMatchObject({ value: { status: 'applied' } });
+  const failed = (text: string) => (end: End) => expect('error' in end ? messageOf(end.error) : end).toContain(text);
+  /** A call's folder or file by its path in the repository, whichever way the path was written (a link, a short name of Windows). */
+  const nameOf = (target: string) => {
+    const real = (p: string) => (existsSync(p) ? realpathSync.native(p) : p);
+    return real(target) === real(path.dirname(pendingRecordPath(f.env))) ? "the user's own folder" : path.relative(real(f.root), real(target));
+  };
+  const sweep = async <T>(prepare: () => Promise<T>, run: (t: T) => Promise<unknown>, ended: (end: End) => void, check: (where: { n: number; after: boolean }, last: string) => Promise<void>, when: () => When = () => () => true, stride = STRIDE) => {
+    for (const after of [false, true]) {
+      for (let n = 1; ; n += stride) {
+        await dropFixture(f);
+        f = await makeFixture();
+        mkdirSync(at(A), { recursive: true });
+        linkTo(A);
+        const t = await prepare();
+        let last = '';
+        const calls: [op: string, target: string][] = [];
+        const counts = when();
+        const { stopped: killed, ops, refused, end } = await stopAt(scope(), { n, after }, () => run(t), (op, args) => {
+          if (!counts(op, args)) return false;
+          last = recordText() ?? last;
+          calls.push([op, args[0]!]);
+          return true;
+        });
+        if (killed) {
+          await check({ n, after }, last);
+          continue;
+        }
+        ended(end!);
+        if (ops < n) break;
+        // call n was refused, so the run was never stopped after it, and it is not the end: only a folder an apply makes sure
+        // of, which is there: .izzy-ds or the user's own. An EACCES, say, is another thing. The user's own is refused on
+        // Windows alone: ensureUserFolder calls mkdir there each time and takes the EEXIST, where on macOS and Linux it looks
+        // first and makes only what is missing
+        const [op, target] = calls[n - 1]!;
+        expect({ n, after, call: `${op} ${nameOf(target)}`, code: (refused as NodeJS.ErrnoException | undefined)?.code }).toEqual({ n, after: true, call: expect.stringMatching(/^mkdir (\.izzy-ds|the user's own folder)$/), code: 'EEXIST' });
+      }
+    }
+  };
+
+  it("a sweep fails on a refused call that is not the folder that is there, and on a run that ends another way than it should", async () => {
+    let refusing = false; // from the apply on: the plan is saved below .izzy-ds too
+    const prepare = async () => ((refusing = false), planned(f, draft('update', [CREATE])));
+    const refused = (p: Plan) => ((refusing = true), resume(p));
+    const swallowed = (p: Plan) => refused(p).catch(() => ({ status: 'applied' }));
+    const makes = () => ((op, args) => op === 'mkdir' && path.basename(args[0]!) === '.izzy-ds') as When;
+    const all = (run: (p: Plan) => Promise<unknown>) => caught(sweep(prepare, run, applied, async () => {}, makes, 1));
+    const real = promises.mkdir;
+    promises.mkdir = (async (...args: Parameters<typeof real>) => {
+      if (refusing && path.basename(String(args[0])) === '.izzy-ds') throw Object.assign(new Error('EACCES'), { code: 'EACCES' }); // test input
+      return real(...args);
+    }) as typeof real;
+    syncBuiltinESMExports();
+    try {
+      expect(await all(swallowed)).toMatchObject({ actual: { n: 1, after: true, call: 'mkdir .izzy-ds', code: 'EACCES' } });
+      expect(await all(refused)).toMatchObject({ actual: { error: expect.any(Error) } });
+    } finally {
+      promises.mkdir = real;
+      syncBuiltinESMExports();
+    }
+  });
+
+  it("a sweep goes on past a refused mkdir of the user's own folder, which Windows asks for each time, and of no other folder", async () => {
+    const own = () => path.dirname(pendingRecordPath(f.env));
+    const run = (dir: () => string) => () => promises.mkdir(dir()).catch(() => undefined).then(() => ({ status: 'applied' }));
+    const all = (dir: () => string) => caught(sweep(() => planned(f, draft('update', [CREATE])), run(dir), applied, async () => {}, undefined, 1));
+    expect(await all(own)).toBeUndefined();
+    expect(await all(() => at(A))).toMatchObject({ actual: { n: 1, after: true, call: `mkdir ${path.normalize(A)}`, code: 'EEXIST' } });
+  });
+
+  it('stopped before the folder it made again is in its place, an empty one put there', async () => {
+    const segment = () => record().segments['.claude/skills/izzy-ds']!;
+    const p = await written();
+    const first = segment();
+    expect(first.placed).toBe(true);
+    away();
+    await stopped(p, placingInner, false);
+    expect(segment()).toMatchObject({ placed: false });
+    expect(segment().ino).not.toBe(first.ino);
+    expect(record().displaced).toEqual([ENTRY]);
+    mkdirSync(at(MADE[1]!));
+    const { code, said } = await cli();
+    expect(code).toBe(2);
+    await over();
+    expect(entries(said)).toEqual([`.claude/skills/izzy-ds: izzy-ds never placed it there${LEFT}`, holds('skills'), SKILL]);
+    expect(said).toContain(LINE());
+    expect(readFileSync(at('tools/away/SKILL.md'), 'utf8')).toBe(NEW);
+  });
+
+  it.each([
+    ['its own folder', MADE[1]!],
+    ['the folder above it', MADE[0]!],
+  ])('%s moved away, resumed and stopped after its write: the new file goes, the first is listed, once', async (_, folder) => {
+    const p = await written();
+    away(folder);
+    await stopped(p, renaming(p), true);
+    const { said, kept } = await rolledBack(p);
+    expect(kept).toEqual([SKILL]);
+    expect(entries(said)).toEqual([SKILL]);
+    expect(messageOf(said)).toContain(LINE(folder));
+    expect(tree(A)).toEqual({});
+  });
+
+  it('resumed twice, the folder gone each time: one entry', async () => {
+    const p = await written();
+    away();
+    await stopped(p, renaming(p), true);
+    rmSync(at(MADE[0]!), { recursive: true });
+    await stopped(p, renaming(p), true);
+    expect(record().displaced).toEqual([ENTRY]);
+    expect(entries((await rolledBack(p)).said)).toEqual([SKILL]);
+  });
+
+  it('two files, each one\'s folder gone at a resume of its own: both are listed', async () => {
+    const other = '.claude/other/c.md';
+    const p = await planned(f, draft('update', [CREATE, { ...CREATE, path: other } as ApplyStep]));
+    await stopped(p, renaming(p), true);
+    away();
+    const writing: When = (op, args) => op === 'rename' && path.basename(args[1]!) === 'c.md';
+    await stopped(p, writing, true);
+    renameSync(at(`${A}/other`), at('tools/away-too'));
+    await stopped(p, writing, true);
+    expect(record().displaced).toEqual([ENTRY, { path: other, why: `a ${FULL(`${A}/other`, other)}`, copy: null }]);
+    expect(entries(await caught(rollbackPending(f.root, f.env)))).toEqual([SKILL, LINE(`${A}/other`, other)]);
+    await over();
+  });
+
+  it('a file in another folder, and one that a skipped step found there with its bytes: no entry for either', async () => {
+    const [elsewhere, found, third] = ['.claude/other/c.md', '.claude/skills/izzy-ds/found.md', '.claude/skills/izzy-ds/third.md'];
+    const create = (rel: string) => ({ ...CREATE, path: rel }) as ApplyStep;
+    const p = await planned(f, draft('update', [CREATE, create(elsewhere), INSTALL, create(found), INSTALL, create(third)], { packageManager: 'npm' }));
+    // test input: the first command writes the very bytes the plan has for found.md, the second one takes the folder away
+    const { runner } = fakeRunner((_, n) => (n === 1 ? writeFileSync(at(`${MADE[1]}/found.md`), NEW) : away(), 0));
+    expect((await stopAt(scope(), { n: 1, after: true }, () => resume(p, { runner }), (op, args) => op === 'rename' && path.basename(args[1]!) === 'third.md')).stopped).toBe(true);
+    expect(Object.keys(tree('tools/away')).sort()).toEqual(['tools/away/SKILL.md', 'tools/away/found.md']);
+    expect(record().displaced).toEqual([ENTRY]);
+  });
+
+  // issue #299: no stop between the two folders. A command of the plan (a stand-in, test input) takes the first one away
+  describe('a command of the plan takes the folder away, and a later step makes it anew for another file', () => {
+    const second = '.claude/skills/izzy-ds/second.md';
+    const plan = () => planned(f, draft('update', [CREATE, INSTALL, { ...CREATE, path: second } as ApplyStep, INSTALL], { packageManager: 'npm' }));
+    const runner = () => fakeRunner((_, n) => (n === 1 ? (away(), 0) : 1)).runner;
+
+    it('the plan fails: its own rollback is not finished, and --rollback lists the first file alone', async () => {
+      const p = await plan();
+      expect(messageOf(await caught(resume(p, { runner: runner() })))).toContain(`the rollback is not finished: it restored ${second} but couldn't restore ${SKILL}: a ${WENT()}; run `);
+      expect(record().displaced).toEqual([ENTRY]);
+      const { code, said } = await cli();
+      expect({ code, entries: entries(said) }).toEqual({ code: 2, entries: [SKILL] });
+      expect(said).toContain(LINE());
+      expect(tree(A)).toEqual({});
+      await over();
+    });
+
+    it('killed right after the second file was written: --rollback lists the first', async () => {
+      const p = await plan();
+      expect((await stopAt(scope(), { n: 1, after: true }, () => resume(p, { runner: runner() }), (op, args) => op === 'rename' && path.basename(args[1]!) === 'second.md')).stopped).toBe(true);
+      const said = await caught(rollbackPending(f.root, f.env));
+      expect({ entries: entries(said), restored: (said as ApplyError).restored }).toEqual({ entries: [SKILL], restored: [second] });
+      expect(messageOf(said)).toContain(LINE());
+      await over();
+    });
+
+    it('killed at any call: the rollback lists the first file once its folder went, and nothing before that', { timeout: limit(1_800_000) }, async () => {
+      const seen = { listed: 0, silent: 0 };
+      await sweep(plan, (p) => resume(p, { runner: runner() }), failed('the rollback is not finished'), async (where) => {
+        if (existsSync(at('tools/away'))) {
+          await listsItOnce(where);
+          seen.listed++;
+        } else {
+          expect(await rollbackAfterKill(), JSON.stringify(where)).toBeInstanceOf(Array);
+          seen.silent++;
+        }
+        expect(tree(A)).toEqual({});
+      });
+      expect(Math.min(seen.listed, seen.silent)).toBeGreaterThan(2);
+      console.info(`sweep of the command's: ${seen.listed} listed, ${seen.silent} silent, ${takeovers} over a lock's takeover so far`);
+    });
+  });
+
+  it.each([
+    ['is deleted', () => rmSync(at(MADE[1]!), { recursive: true })],
+    ['is moved away', () => away()],
+  ])('its folder %s, and the resumed apply runs to its end: applied, and nothing is left pending', async (_, then) => {
+    const p = await written();
+    then();
+    expect(await resume(p)).toMatchObject({ status: 'applied' });
+    expect(readFileSync(at(FILE), 'utf8')).toBe(NEW);
+    await over();
+  });
+
+  it('a stop before any folder was in its place, and one with the folder there: no entry', async () => {
+    const p = await planned(f, draft('update', [CREATE]));
+    await stopped(p, placingFolder, false);
+    await stopped(p, renaming(p), true);
+    unlinkSync(at(FILE)); // the file alone deleted, its folder as it was
+    await stopped(p, renaming(p), true);
+    expect(record().displaced).toBeUndefined();
+    expect(await caught(rollbackPending(f.root, f.env))).toEqual([SKILL]);
+  });
+
+  it("the resumed apply's own rollback: not finished while the first file is unsaid, and --rollback finishes it with the line", async () => {
+    const p = await planned(f, draft('update', [CREATE, INSTALL], { packageManager: 'npm' }));
+    await stopped(p, renaming(p), true);
+    away();
+    const said = messageOf(await caught(resume(p, { runner: fakeRunner(() => 1).runner })));
+    expect(said).toContain(`the rollback is not finished: it restored ${SKILL} but couldn't restore ${SKILL}: a ${WENT()}; run `);
+    expect((await loadJournal(f.root)).pending).not.toBeNull();
+    expect(tree(A)).toEqual({});
+    const last = await cli();
+    expect(last.code).toBe(2);
+    expect(entries(last.said)).toEqual([SKILL]);
+    expect(last.said).toContain(LINE());
+    await over();
+  });
+
+  describe('a rollback that lists the path itself too: one line, with both reasons', () => {
+    it('its folder moved away again', async () => {
+      const p = await written();
+      away();
+      await stopped(p, renaming(p), true);
+      renameSync(at(MADE[1]!), at('tools/again'));
+      const { said } = await rolledBack(p);
+      expect(times(messageOf(said), `${SKILL}: `)).toBe(1);
+      expect(messageOf(said)).toContain(`${SKILL}: ${GONE()}${LEFT}${toUndo(FILE)}. A ${FULL()}.`);
+    });
+
+    it("the team's own change in the new file", async () => {
+      const p = await written();
+      away();
+      await stopped(p, renaming(p), true);
+      writeFileSync(at(FILE), TEAM);
+      const said = messageOf(await caught(rollbackPending(f.root, f.env)));
+      expect(times(said, `${SKILL}: `)).toBe(1);
+      expect(said).toContain(`${SKILL}: changed since the apply stopped; izzy-ds kept your version (the apply had created it). A ${FULL()}.`);
+      expect(readFileSync(at(FILE), 'utf8')).toBe(TEAM);
+      await over();
+    });
+
+    it("in the apply's own rollback", async () => {
+      const p = await planned(f, draft('update', [CREATE, INSTALL], { packageManager: 'npm' }));
+      await stopped(p, renaming(p), true);
+      away();
+      const runner = fakeRunner(() => (renameSync(at(MADE[1]!), at('tools/again')), 1)).runner;
+      const said = messageOf(await caught(resume(p, { runner })));
+      expect(times(said, `${SKILL}: `)).toBe(1);
+      expect(said).toContain(`${SKILL}: ${GONE()}; also, a ${WENT()}; run `);
+      expect(times(messageOf((await rolledBack(p)).said), `${SKILL}: `)).toBe(1);
+    });
+  });
+
+  it('no link on the path: no entry, and the rollback says nothing of the file, as before', async () => {
+    unlinkSync(at('.claude'));
+    mkdirSync(at('.claude'));
+    const p = await written();
+    renameSync(at('.claude/skills/izzy-ds'), at('tools/away'));
+    await stopped(p, renaming(p), true);
+    expect(record().displaced).toBeUndefined();
+    expect(await caught(rollbackPending(f.root, f.env))).toEqual([SKILL]);
+  });
+
+  // wherever the resume is killed, the apply is applied or its rollback lists the file. Every 23rd call; the nightly run every one
+  it('killed at any call of the resume: the rollback lists the file, once', { timeout: limit(1_800_000) }, async () => {
+    const seen = { listed: 0, applied: 0, saved: new Set<boolean>() };
+    const prepare = async () => {
+      const p = await written();
+      away();
+      return p;
+    };
+    await sweep(prepare, (p) => resume(p), applied, async (where) => {
+      const { pending, entries: applied } = await loadJournal(f.root);
+      if (pending === null && applied.length > 0) return void seen.applied++;
+      seen.saved.add(record().displaced !== undefined);
+      await listsItOnce(where);
+      seen.listed++;
+    });
+    expect(seen.listed).toBeGreaterThan(4);
+    expect([...seen.saved].sort()).toEqual([false, true]); // stops before the new entry was saved, and after
+    console.info(`sweep of the resume: ${seen.listed} listed, ${seen.applied} applied, ${takeovers} over a lock's takeover so far`);
+  });
+
+  it('its rollback killed at any call: the next one lists the file, once', { timeout: limit(1_800_000) }, async () => {
+    const seen = { listed: 0, retired: 0 };
+    const prepare = async () => {
+      const p = await written();
+      away();
+      await stopped(p, renaming(p), true);
+    };
+    await sweep(prepare, () => rollbackPending(f.root, f.env), failed(LINE()), async (where, last) => {
+      if (recordText() === null) {
+        // retired: the line was in the list the rollback was about to print (a known limit of every line, the test below)
+        expect((await loadJournal(f.root)).pending).toBeNull();
+        expect(Object.values((JSON.parse(last) as { transactions: Record<string, { kept?: object[] }> }).transactions)[0]!.kept, JSON.stringify(where)).toEqual([ENTRY]);
+        return void seen.retired++;
+      }
+      await listsItOnce(where);
+      seen.listed++;
+    });
+    expect(seen.listed).toBeGreaterThan(4);
+    console.info(`sweep of the rollback: ${seen.listed} listed, ${seen.retired} retired, ${takeovers} over a lock's takeover so far`);
+  });
+
+  describe('killed at a boundary: the line, once', () => {
+    const onRecord = (args: readonly string[]) => path.basename(args[0]!) === 'pending.json' && !path.dirname(args[0]!).endsWith('.lock');
+    const saves = (has: string): When => (op, args) => op === 'rename' && path.basename(args[1]!) === 'pending.json' && !path.dirname(args[1]!).endsWith('.lock') && readFileSync(args[0]!, 'utf8').includes(has);
+    const PLACED = () => {
+      let there = false;
+      return ((op, args) => ((there ||= placingInner(op, args)), there && saves('"displaced"')(op, args))) as When;
+    };
+
+    it.each<[string, () => When, boolean]>([
+      ['before the folder made anew is in its place', () => placingInner, false],
+      ['after it is in its place', () => placingInner, true],
+      ['before that is saved', PLACED, false],
+      ['after that is saved', PLACED, true],
+    ])('the resume, %s', async (_, when, after) => {
+      const p = await written();
+      away();
+      expect((await stopAt(scope(), { n: 1, after }, () => resume(p), when())).stopped).toBe(true);
+      expect(record().displaced).toEqual([ENTRY]);
+      await listsItOnce({});
+    });
+
+    it.each<[string, When, boolean]>([
+      ['before its list is saved', saves('"kept"'), false],
+      ['after its list is saved', saves('"kept"'), true],
+      ['before its record goes', (op, args) => op === 'unlink' && onRecord(args), false],
+    ])('the rollback, %s', async (_, when, after) => {
+      const p = await written();
+      away();
+      await stopped(p, renaming(p), true);
+      expect((await stopAt(scope(), { n: 1, after }, () => rollbackPending(f.root, f.env), when)).stopped).toBe(true);
+      await listsItOnce({});
+    });
+
+    // a known limit of every line of a rollback, not of this one alone: the record goes, then the list is printed
+    it('the rollback, after its record is gone and before it says anything: the line is lost, as every other one', async () => {
+      const p = await written();
+      away();
+      await stopped(p, renaming(p), true);
+      const { stopped: killed } = await stopAt(scope(), { n: 1, after: true }, () => rollbackPending(f.root, f.env), (op, args) => op === 'unlink' && onRecord(args));
+      expect({ killed, record: recordText() }).toEqual({ killed: true, record: null });
+      expect(await caught(rollbackPending(f.root, f.env))).toEqual([]);
+    });
+  });
+
+  it('never written: its own folder was not made yet when the one above it was moved away: no entry', async () => {
+    const p = await planned(f, draft('update', [CREATE]));
+    await stopped(p, (op, args) => makingFolder(op, args) && existsSync(at(MADE[0]!)), false);
+    expect(record().segments).toMatchObject({ '.claude/skills': { placed: true } });
+    expect(record().segments['.claude/skills/izzy-ds']).toBeUndefined();
+    away(MADE[0]);
+    await stopped(p, renaming(p), true);
+    expect(record().displaced).toBeUndefined();
+    expect(await caught(rollbackPending(f.root, f.env))).toEqual([SKILL]);
+  });
+
+  describe('a stop between two steps: the one the resume starts at was never begun', () => {
+    const second = '.claude/skills/izzy-ds/second.md';
+    /** SKILL.md written, its folder moved away by the command, and the run stopped once its checkpoint says so. */
+    const between = async () => {
+      const p = await planned(f, draft('update', [CREATE, INSTALL, { ...CREATE, path: second } as ApplyStep], { packageManager: 'npm' }));
+      const checkpoint: When = (op, args) => op === 'rename' && existsSync(at('tools/away')) && path.basename(args[1]!) === 'progress.json' && /"done": ?2/.test(readFileSync(args[0]!, 'utf8'));
+      const { runner } = fakeRunner(() => (away(), 0));
+      expect((await stopAt(scope(), { n: 1, after: true }, () => resume(p, { runner }), checkpoint)).stopped).toBe(true);
+      return p;
+    };
+    const writing: When = (op, args) => op === 'rename' && path.basename(args[1]!) === 'second.md';
+
+    it('no entry for its file', async () => {
+      const p = await between();
+      await stopped(p, writing, true);
+      expect(record().displaced).toEqual([ENTRY]);
+      expect(entries(await caught(rollbackPending(f.root, f.env)))).toEqual([SKILL]);
+      await over();
+    });
+
+    it('the checkpoint lost: izzy-ds can not tell, so the file the resume starts at is listed', async () => {
+      const p = await written();
+      for (const dir of [path.dirname(pendingRecordPath(f.env)), at(stagingDir(p.digest))]) {
+        for (const e of readdirSync(dir, { withFileTypes: true, recursive: true })) {
+          const file = path.join(e.parentPath, e.name);
+          if (e.isFile() && /"done": ?\d/.test(readFileSync(file, 'utf8'))) rmSync(file);
+        }
+      }
+      away();
+      await stopped(p, renaming(p), true);
+      expect(record().displaced).toEqual([ENTRY]);
+    });
+  });
+
+  it('two files in the folder, one written by a step that is done, and it goes after the resume looked: both are listed', async () => {
+    const second = '.claude/skills/izzy-ds/second.md';
+    const p = await planned(f, draft('update', [CREATE, { ...CREATE, path: second } as ApplyStep]));
+    const writing: When = (op, args) => op === 'rename' && path.basename(args[1]!) === 'second.md';
+    await stopped(p, writing, false);
+    // the resume finds SKILL.md where it wrote it, removes the temporary file of the second, and the folder goes right then
+    const real = promises.unlink;
+    let gone = false;
+    promises.unlink = (async (file: Parameters<typeof real>[0]) => {
+      await real(file);
+      if (!gone && path.basename(path.dirname(String(file))) === 'izzy-ds' && path.basename(String(file)).startsWith('.izzy-tmp-')) (gone = true), away();
+    }) as typeof real;
+    syncBuiltinESMExports();
+    try {
+      await stopped(p, writing, true);
+    } finally {
+      promises.unlink = real;
+      syncBuiltinESMExports();
+    }
+    expect(gone).toBe(true);
+    expect(tree('tools/away')).toEqual({ 'tools/away/SKILL.md': NEW });
+    expect(entries(await caught(rollbackPending(f.root, f.env)))).toEqual([SKILL, LINE(MADE[1], second)]);
+    await over();
+  });
+
+  describe('a record that is replaced or dropped: its entries are said first, or go with it', () => {
+    const resumedOnce = async () => {
+      const p = await written();
+      away();
+      await stopped(p, renaming(p), true);
+      expect(record().displaced).toEqual([ENTRY]);
+      return p;
+    };
+    const editJournal = (edit: (pending: { id: string; backups: Record<string, string | null> }) => void) => {
+      const file = at('.izzy-ds/journal.json');
+      const journal = JSON.parse(readFileSync(file, 'utf8')) as { pending: Parameters<typeof edit>[0] };
+      edit(journal.pending);
+      writeFileSync(file, JSON.stringify(journal));
+    };
+
+    it("the journal's backups aren't the recorded ones: the listing says it", async () => {
+      await resumedOnce();
+      editJournal((pending) => (pending.backups['docs/x.md'] = null));
+      const said = await caught(rollbackPending(f.root, f.env));
+      expect(String(said)).toContain("whose backups in the journal aren't the ones izzy-ds recorded");
+      expect(times(String(said), LINE())).toBe(1);
+      await over();
+    });
+
+    it('.izzy-ds deleted, the journal and the copies with it: the rollback is done from the record, and says it', async () => {
+      await resumedOnce();
+      rmSync(at('.izzy-ds'), { recursive: true });
+      const said = await caught(rollbackPending(f.root, f.env));
+      expect(entries(said)).toEqual([SKILL]);
+      expect(messageOf(said)).toContain(LINE());
+      expect(tree(A)).toEqual({});
+      await over();
+    });
+
+    // An apply that may have been committed: its record says it had done every step, and with the journal and the copies gone
+    // nothing says whether it was. Undone from the record, what it created would go and what it wrote over would stay
+    describe('the commit, and the journal gone after a stop beside it', () => {
+      const HOST = 'docs/host.md';
+      const JOURNAL = '.izzy-ds/journal.json';
+      /** A plan that writes over a file and creates one, stopped once the second was written, and that one's folder moved away. */
+      const twoFiles = async () => {
+        await writeRepoFile(f.root, HOST, OLD);
+        await writeRepoFile(f.root, 'src/read.md', TEAM); // one the plan only reads: no file of the apply's
+        const p = await planned(f, draft('init', [{ kind: 'integrate', path: HOST, before: OLD, after: NEW, description: 'change' }, CREATE], { reads: ['src/read.md'] }));
+        await stopped(p, renaming(p), true);
+        away();
+        return p;
+      };
+      const files = () => ({ ...tree('docs'), ...tree(A) });
+      const APPLIED = { [HOST]: NEW, [MADE[0]!]: null, [MADE[1]!]: null, [FILE]: NEW };
+      const BEFORE = { [HOST]: OLD };
+      const ofJournal: When = (op, args) => op === 'rename' && path.basename(args[1]!) === 'journal.json';
+      const says = (p: Plan) => `the apply ${p.digest} may have been applied in full, but ${JOURNAL} doesn't list it, and the copies izzy-ds made before it are gone, so izzy-ds changed none of its files: ${SKILL}, ${HOST}; izzy-ds no longer counts it as pending; to keep it, plan the command again; to undo it, bring those files back as they were before it (git status --ignored shows what is new or changed). ${LINE()}`;
+      const savesCompleted: When = (op, args) => op === 'rename' && path.basename(args[1]!) === 'pending.json' && !path.dirname(args[1]!).endsWith('.lock') && readFileSync(args[0]!, 'utf8').includes('"completed"');
+
+      const sweptCopies = (p: Plan): When => (op, args) => op === 'rm' && args[0]!.endsWith(path.basename(stagingDir(p.digest)));
+
+      it.each<[string, When, boolean, boolean]>([
+        ['right before its record says it had done every step', savesCompleted, false, false],
+        ['right after that', savesCompleted, true, true],
+        ['right before the journal is saved', ofJournal, false, true],
+        ['right after that', ofJournal, true, true],
+      ])('stopped %s, and .izzy-ds deleted', async (_, when, after, maybe) => {
+        const p = await twoFiles();
+        expect((await stopAt(scope(), { n: 1, after }, () => resume(p), when)).stopped).toBe(true);
+        expect(files()).toEqual(APPLIED);
+        rmSync(at('.izzy-ds'), { recursive: true });
+        const said = await caught(rollbackPending(f.root, f.env));
+        if (maybe) {
+          expect((said as Error).message).toBe(says(p));
+          expect(files()).toEqual(APPLIED);
+        } else {
+          // never committed, as the record proves: what is still the apply's own goes, and the file whose copy went is listed
+          expect(entries(said).map((e) => e.split(': ')[0])).toEqual([HOST, SKILL]);
+          expect(messageOf(said)).toContain(LINE());
+          expect(files()).toEqual({ [HOST]: NEW });
+        }
+        await over();
+      });
+
+      it('through the CLI: exit 2; stopped once the listing is saved, the next one says the same', async () => {
+        const p = await twoFiles();
+        expect((await stopAt(scope(), { n: 1, after: true }, () => resume(p), sweptCopies(p))).stopped).toBe(true);
+        rmSync(at(JOURNAL));
+        const saved: When = (op, args) => op === 'rename' && path.basename(args[1]!) === 'pending.json' && !path.dirname(args[1]!).endsWith('.lock');
+        expect((await stopAt(scope(), { n: 1, after: true }, () => rollbackPending(f.root, f.env), saved)).stopped).toBe(true);
+        const { code, said } = await cli();
+        expect({ code, said }).toEqual({ code: 2, said: expect.stringContaining(says(p)) });
+        expect(files()).toEqual(APPLIED);
+        await over();
+      });
+
+      it('the journal still names it: applied, and nothing is said or changed', async () => {
+        const p = await twoFiles();
+        expect((await stopAt(scope(), { n: 1, after: true }, () => resume(p), sweptCopies(p))).stopped).toBe(true);
+        expect(await caught(rollbackPending(f.root, f.env))).toEqual([]);
+        expect(files()).toEqual(APPLIED);
+        await over();
+      });
+
+      it("the journal names another's apply as pending: the listing, and what is still pending with its way out", async () => {
+        const p = await twoFiles();
+        const other = { ...(await loadJournal(f.root)).pending!, id: OTHER, backups: {}, stateDir: '/nowhere/izzy-ds' }; // test input: a teammate's, checked out
+        expect((await stopAt(scope(), { n: 1, after: true }, () => resume(p), sweptCopies(p))).stopped).toBe(true);
+        writeFileSync(at(JOURNAL), JSON.stringify({ version: 1, entries: [], pending: other }));
+        const notes: string[] = [];
+        const said = await caught(rollbackPending(f.root, f.env, { note: (n) => void notes.push(n) }));
+        expect((said as Error).message).toBe(says(p));
+        expect(notes.join('\n')).toContain(OTHER);
+        expect(files()).toEqual(APPLIED);
+        expect((await loadJournal(f.root)).pending?.id).toBe(OTHER);
+      });
+
+      it('no entry in its record: nothing is said, as before, and no file is changed', async () => {
+        const p = await planned(f, draft('update', [CREATE]));
+        expect((await stopAt(scope(), { n: 1, after: true }, () => resume(p), sweptCopies(p))).stopped).toBe(true);
+        expect(record().displaced).toBeUndefined();
+        rmSync(at(JOURNAL));
+        expect(await caught(rollbackPending(f.root, f.env))).toEqual([]);
+        expect(tree(A)).toEqual({ [MADE[0]!]: null, [MADE[1]!]: null, [FILE]: NEW });
+        await over();
+      });
+
+      it("the journal's temporary file goes too", async () => {
+        const p = await twoFiles();
+        expect((await stopAt(scope(), { n: 1, after: false }, () => resume(p), ofJournal)).stopped).toBe(true);
+        for (const rel of [JOURNAL, '.izzy-ds/staging']) rmSync(at(rel), { recursive: true });
+        const temps = () => readdirSync(at('.izzy-ds')).filter((n) => n.startsWith('.izzy-tmp-'));
+        expect(temps()).toHaveLength(1);
+        expect(((await caught(rollbackPending(f.root, f.env))) as Error).message).toBe(says(p));
+        expect(temps()).toEqual([]);
+        await over();
+      });
+
+      it('its copies there, so it is undone, and that rollback stopped once they are gone: the next one finishes it, and does not say it changed nothing', async () => {
+        const p = await twoFiles();
+        expect((await stopAt(scope(), { n: 1, after: true }, () => resume(p), ofJournal)).stopped).toBe(true);
+        rmSync(at(JOURNAL));
+        expect((await stopAt(scope(), { n: 1, after: true }, () => rollbackPending(f.root, f.env), sweptCopies(p))).stopped).toBe(true);
+        expect(files()).toEqual(BEFORE);
+        expect(entries(await caught(rollbackPending(f.root, f.env)))).toEqual([SKILL]);
+        await over();
+      });
+
+      it("a record that can't tell (an older izzy-ds's, or one --adopt took over): the same", async () => {
+        const p = await twoFiles();
+        await stopped(p, renaming(p), true);
+        const file = pendingRecordPath(f.env);
+        const all = JSON.parse(readFileSync(file, 'utf8')) as { transactions: Record<string, { marksCompletion?: true }> };
+        for (const r of Object.values(all.transactions)) delete r.marksCompletion; // test input: as such a record is
+        writeFileSync(file, JSON.stringify(all));
+        rmSync(at('.izzy-ds'), { recursive: true });
+        expect(((await caught(rollbackPending(f.root, f.env))) as Error).message).toBe(says(p));
+        expect(files()).toEqual(APPLIED);
+        await over();
+      });
+
+      // every call from the journal's save on: nothing of the apply is changed, or, with every copy there, all of it is undone
+      it('killed at any call of the clean-up after it, and the journal gone: all of it stays or all of it is undone', { timeout: limit(1_800_000) }, async () => {
+        const seen = { stays: 0, undone: 0, over: 0 };
+        const cleanUp = () => {
+          let committed = false;
+          return ((op, args) => {
+            const now = committed;
+            committed ||= ofJournal(op, args);
+            return now;
+          }) as When;
+        };
+        await sweep(twoFiles, (p) => resume(p), applied, async (where) => {
+          expect(files(), JSON.stringify(where)).toEqual(APPLIED);
+          rmSync(at(JOURNAL));
+          const copies = existsSync(at('.izzy-ds/staging')) && readdirSync(at('.izzy-ds/staging')).length > 0;
+          const pending = recordText() !== null;
+          const said = await rollbackAfterKill();
+          const text = said instanceof Error ? said.message : '';
+          expect({ ...where, tree: files(), lines: times(text, `${SKILL}: `) }, String(said)).toEqual({ ...where, tree: copies ? BEFORE : APPLIED, lines: pending ? 1 : 0 });
+          await over();
+          seen[copies ? 'undone' : pending ? 'stays' : 'over']++;
+        }, cleanUp, Math.min(STRIDE, 5)); // under 80 calls: every 5th
+        expect(Math.min(...Object.values(seen)), JSON.stringify(seen)).toBeGreaterThan(0);
+        console.info(`sweep of the clean-up: ${seen.stays} stay, ${seen.undone} undone, ${seen.over} with the record gone, ${takeovers} over a lock's takeover so far`);
+      });
+    });
+
+    it('.izzy-ds deleted, and a new apply instead: it does not start over the record', async () => {
+      const p = await resumedOnce();
+      rmSync(at('.izzy-ds'), { recursive: true });
+      const said = await caught(resume(p));
+      expect(record().displaced, String(said)).toEqual([ENTRY]);
+    });
+
+    const OTHER = `sha256:${'e'.repeat(64)}`;
+    it("--adopt of the journal's transaction, and this user's record is another unfinished one's: that one is rolled back first, and says it", async () => {
+      await resumedOnce();
+      const file = pendingRecordPath(f.env);
+      const all = JSON.parse(readFileSync(file, 'utf8')) as { transactions: Record<string, { id: string }> };
+      for (const r of Object.values(all.transactions)) r.id = OTHER; // test input: the record is another transaction's
+      writeFileSync(file, JSON.stringify(all));
+      const said = await caught(adoptPending(f.root, f.env));
+      expect(times(messageOf(said), WENT())).toBe(1);
+      expect(existsSync(file)).toBe(false);
+      expect((await loadJournal(f.root)).pending).not.toBeNull(); // the journal's own is still to be adopted
+    });
+  });
+
+  it('one file by two spellings of the link, on a disk that takes them for one: one entry, one line', async ({ skip }) => {
+    if (!existsSync(at('.Claude'))) skip('this disk tells .claude and .Claude apart');
+    const other = SKILL.replace('.claude', '.Claude');
+    const p = await planned(f, draft('update', [CREATE, INSTALL, { ...CREATE, path: other } as ApplyStep], { packageManager: 'npm' }));
+    const { runner } = fakeRunner(() => (away(), 0));
+    const writing: When = (op, args) => op === 'rename' && path.basename(args[0]!) === tempNameFor(p.digest, 'file', other);
+    for (const again of [false, true]) {
+      if (again) renameSync(at(MADE[1]!), at('tools/away-too'));
+      expect((await stopAt(scope(), { n: 1, after: true }, () => resume(p, { runner }), writing)).stopped).toBe(true);
+      expect(record().displaced).toEqual([ENTRY]);
+    }
+    const said = messageOf(await caught(rollbackPending(f.root, f.env)));
+    expect(times(said, WENT()), said).toBe(1);
+    expect(tree(A)).toEqual({});
+    await over();
+  });
+
+  it('two files in one folder whose names differ in case alone, on a disk that tells them apart: two entries', async ({ skip }) => {
+    if (existsSync(at('.Claude'))) skip('this disk takes the two names for one');
+    const [other, third] = ['.claude/skills/izzy-ds/skill.md', '.claude/skills/izzy-ds/third.md'];
+    const p = await planned(f, draft('update', [CREATE, { ...CREATE, path: other } as ApplyStep, INSTALL, { ...CREATE, path: third } as ApplyStep], { packageManager: 'npm' }));
+    const { runner } = fakeRunner(() => (away(), 0));
+    await stopAt(scope(), { n: 1, after: true }, () => resume(p, { runner }), (op, args) => op === 'rename' && path.basename(args[1]!) === 'third.md');
+    expect(record().displaced).toEqual([ENTRY, { ...ENTRY, path: other, why: `a ${FULL(MADE[1], other)}` }]);
+  });
+
+  it.each([['before', false], ['after', true]])('killed right %s the save that records the folder made anew: the line, once', async (_, after) => {
+    const p = await written();
+    away();
+    const state = path.dirname(pendingRecordPath(f.env));
+    let made = false;
+    const saving: When = (op, args) => {
+      made ||= makingFolder(op, args);
+      return made && op === 'rename' && path.basename(args[1]!) === 'pending.json' && !path.dirname(args[1]!).endsWith('.lock'); // onto the record itself, not into its lock's folder first
+    };
+    expect((await stopAt([f.root, state].flatMap((d) => [d, realpathSync.native(d)]), { n: 1, after }, () => resume(p), saving)).stopped).toBe(true);
+    expect(record().displaced).toEqual(after ? [ENTRY] : undefined);
+    const said = await caught(rollbackPending(f.root, f.env));
+    await over();
+    expect(tree(A)).toEqual({}); // the temporary folder too
+    expect(entries(said)).toEqual([SKILL]);
+    expect(messageOf(said)).toContain(after ? LINE() : `${SKILL}: ${GONE()}${LEFT}`);
   });
 });
 

@@ -1,6 +1,7 @@
 // The iOS source stage (Plan 5 Task 5). In order:
 // - what the walks of the source and the translations globs could not look at (issue #121): one `error` unit per folder or
-//   name (check/gaps.ts), whatever the rest of the stage does;
+//   name (check/gaps.ts), whatever the rest of the stage does. The links they did not follow (issue #291): one `error` unit
+//   per link, `ios:source:link:<path>` (check/links.ts), whatever the tools do;
 // - the copy units over the String Catalogs (copy.ts), at every tier;
 // - the tools: the developer dir, the pinned SwiftLint and the verified checker. One that can't be had is one `error`
 //   unit `ios:source:<tool>` (`xcode`, `swiftlint`, `checker`) whose detail says what to do, and no per-file unit, so
@@ -25,6 +26,7 @@
 import { realpath } from 'node:fs/promises';
 import { unreadUnits } from '../../../check/gaps.js';
 import { withHint } from '../../../check/hints.js';
+import { linksInScope, linkUnits } from '../../../check/links.js';
 import type { AdapterContext } from '../../../core/adapter.js';
 import { UnsafePathError } from '../../../core/safe-fs.js';
 import type { CheckUnitResult, Finding } from '../../../core/types.js';
@@ -34,7 +36,7 @@ import type { IosOptions } from '../options.js';
 import { cleanResults, ownOf } from '../tool-output.js';
 import { IosToolError, resolveChecker, tierDeveloperDir } from '../toolchain.js';
 import { checkerRegistry, checkerRequest, runCheckerRequest } from './checker.js';
-import { iosCopyUnits } from './copy.js';
+import { iosCatalogs, iosCopyUnits, type LinkWalk } from './copy.js';
 import { iosSourceFiles, type IosSourceFiles } from './files.js';
 import { CHANGED_DURING_CHECK, fileIdentity, readySwiftFiles, sameIdentity } from './inputs.js';
 import { lintFiles, pinnedSwiftLint } from './swiftlint.js';
@@ -72,17 +74,30 @@ export function dedupe(checker: Finding[], swiftlint: Finding[]): Finding[] {
   });
 }
 
-async function toolUnits(ctx: AdapterContext<IosOptions>, deps: IosDeps, files: IosSourceFiles): Promise<CheckUnitResult[]> {
-  const linkUnits = files.links.map((file) => errorUnit(`ios:source:${file}`, `${file} is a symbolic link or lies under one: izzy-ds does not follow links, so it is not checked; check the file at its real place instead`));
+// The links in scope that either walk met, as units: the whole run's, kept to the scope. Which walks met a link is told
+// before the scope is, as the unit's words name their keys.
+function linksOfRun(ctx: AdapterContext<IosOptions>, source: LinkWalk, copy: LinkWalk): CheckUnitResult[] {
+  const met = new Set([source, copy].flatMap((w) => linksInScope(ctx.root, w.links, ctx.scope, w.takes, ctx.rejected)).map((l) => l.path));
+  const kept = (w: LinkWalk) => w.links.filter((l) => met.has(l.path));
+  return linkUnits('ios', kept(source), kept(copy));
+}
+
+/** What the stage says of the links in scope: Adapter.sourceLinkUnits. */
+export async function iosLinkUnits(ctx: AdapterContext<IosOptions>): Promise<CheckUnitResult[]> {
+  return linksOfRun(ctx, await iosSourceFiles(ctx), await iosCatalogs(ctx));
+}
+
+/** The units of the files in scope, and `links`, those of the links, which stand whatever the tools do. */
+async function toolUnits(ctx: AdapterContext<IosOptions>, deps: IosDeps, files: IosSourceFiles, links: CheckUnitResult[]): Promise<CheckUnitResult[]> {
   const byUnit = (units: CheckUnitResult[]) => units.sort((a, b) => (a.unit < b.unit ? -1 : a.unit > b.unit ? 1 : 0));
-  if (files.inScope.length === 0) return linkUnits;
+  if (files.inScope.length === 0) return links;
   if (ctx.noTools) {
     // the check holds back every Swift file it knows of, so one here came to light after it asked (a file made meanwhile)
     const why = withHint('SwiftLint and the Swift checker did not check this file: the tools were not compared with compat.json for it', 'run the check again');
-    return byUnit([...linkUnits, ...files.inScope.map((file) => errorUnit(`ios:source:${file}`, why))]);
+    return byUnit([...links, ...files.inScope.map((file) => errorUnit(`ios:source:${file}`, why))]);
   }
   // the units known before any tool runs (linked and refused sources): a tool that fails costs only its own unit (W08)
-  let known = linkUnits;
+  let known = links;
   try {
     const realRoot = await realpath(ctx.root);
     const inputs = await readySwiftFiles(ctx.root, files.inScope);
@@ -90,7 +105,7 @@ async function toolUnits(ctx: AdapterContext<IosOptions>, deps: IosDeps, files: 
     // a refused file is context the checker did not have: values defined in it could not be followed, so its verdict
     // on the other files is not proven (review codex-2, W02); their own units stay as judged
     const contextUnit = inputs.refused.size === 0 ? [] : [errorUnit(CHECKER_UNIT, `the checker judged the other files without ${[...inputs.refused.keys()].join(', ')}, which izzy-ds could not read as Swift source, so values defined there could not be followed; fix ${inputs.refused.size === 1 ? 'that file' : 'those files'} (see ${inputs.refused.size === 1 ? 'its unit' : 'their units'}) and run the check again`)];
-    known = [...contextUnit, ...byUnit([...refusedUnits, ...linkUnits])];
+    known = [...contextUnit, ...byUnit([...refusedUnits, ...links])];
     const ready = files.inScope.filter((f) => inputs.ready.has(f));
     const context = files.all.filter((f) => !inputs.refused.has(f));
     // the tier's developer dir: at edit the option is refused unless DEVELOPER_DIR is set, as the refusal advises (R03)
@@ -114,7 +129,7 @@ async function toolUnits(ctx: AdapterContext<IosOptions>, deps: IosDeps, files: 
       const findings = byFile.get(file)!.sort((a, b) => (a.line ?? 0) - (b.line ?? 0) || a.rule.localeCompare(b.rule));
       return { unit: `ios:source:${file}`, scope: 'ios', stage: 'source', outcome: findings.length > 0 ? 'fail' : 'pass', findings };
     });
-    units.push(...refusedUnits, ...linkUnits);
+    units.push(...refusedUnits, ...links);
     byUnit(units);
     units.unshift(...contextUnit);
     if (linted.unplaced.length > 0) {
@@ -153,7 +168,7 @@ export async function runIosSource(ctx: AdapterContext<IosOptions>, deps: IosDep
   const own = ownOf([await realpath(ctx.root).catch(() => ctx.root), ctx.root], deps.env);
   const copy = await iosCopyUnits(ctx);
   const files = await iosSourceFiles(ctx);
-  const units = [...unreadUnits('ios', files.gaps, copy.gaps), ...copy.units, ...(await toolUnits(ctx, deps, files))];
+  const units = [...unreadUnits('ios', files.gaps, copy.gaps), ...copy.units, ...(await toolUnits(ctx, deps, files, linksOfRun(ctx, files, copy)))];
   if (ctx.tier === 'edit') return cleanResults(units, own);
   // a gate that rejects for an operational reason (it reports its refusals as units; a throw is an unexpected failure,
   // such as EACCES reading a catalog) costs only its own unit, never the units collected above (review codex-1, V17).

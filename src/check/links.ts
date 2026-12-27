@@ -1,13 +1,13 @@
 // What a source stage says of a symbolic link (issue #252). The walk (src/core/glob.ts) never follows one, so what it leads
 // to is not checked there: each link the source globs match, or could match below, is an `error` unit that names it,
 // `<platform>:source:link:<path>`, also when the same run checks the file at its real place: izzy-ds never has to work out
-// where a link leads. The iOS stage words its own (src/adapters/ios/source/run-source.ts).
+// where a link leads.
 import { lstatSync } from 'node:fs';
 import path from 'node:path';
 import { isConfigGlob } from '../core/config.js';
 import { literalGlobPrefix } from '../core/glob.js';
 import type { CheckScope } from '../core/seams.js';
-import type { CheckUnitResult } from '../core/types.js';
+import type { CheckUnitResult, Platform } from '../core/types.js';
 import { gapsInScope, pathsNamed } from './gaps.js';
 import { withHint } from './hints.js';
 
@@ -50,7 +50,7 @@ export function linksInScope(root: string, links: readonly SourceLink[], scope: 
 // one out of `translations`. A path a glob would read as a pattern (`[slug]`), or that the config takes no glob for, can't be
 // written there as it is, so the way out is a narrower glob.
 // A link that is both a file and a folder to the globs needs both entries: each alone leaves the other's error.
-function linkMessage({ path: at, file, folder }: SourceLink, platform: 'web' | 'android', source: boolean, copy: boolean): string {
+function linkMessage({ path: at, file, folder }: SourceLink, platform: Platform, source: boolean, copy: boolean): string {
   const [ownKey, copyKey] = [`platforms.${platform}.source`, `platforms.${platform}.translations`];
   const keys = [...(source ? [ownKey] : []), ...(copy ? [copyKey] : [])];
   const entries = [...(file ? [at] : []), ...(folder ? [`${at}/**`] : [])];
@@ -64,10 +64,10 @@ function linkMessage({ path: at, file, folder }: SourceLink, platform: 'web' | '
 }
 
 /**
- * One `error` unit per link of a platform's source stage, sorted by path. `copy` are those of Android's second walk,
- * `translations`: the id is the link's whichever walk met it, and the detail names the config keys that reach it.
+ * One `error` unit per link of a platform's source stage, sorted by path. `copy` are those of a native platform's second
+ * walk, `translations`: the id is the link's whichever walk met it, and the detail names the config keys that reach it.
  */
-export function linkUnits(platform: 'web' | 'android', source: readonly SourceLink[], copy: readonly SourceLink[] = []): CheckUnitResult[] {
+export function linkUnits(platform: Platform, source: readonly SourceLink[], copy: readonly SourceLink[] = []): CheckUnitResult[] {
   const at = (links: readonly SourceLink[]) => new Map(links.map((l) => [l.path, l]));
   const [own, second] = [at(source), at(copy)];
   // a walk's own globs decide what the link is to it: a file to one may be a folder to the other

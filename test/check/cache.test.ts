@@ -129,6 +129,13 @@ describe('rendered-result cache', () => {
     expect(await readCache(root, KEY, D1)).toBeNull();
   });
 
+  // Issue #270: the same of a format 7 entry, from before axe ran at 320 px.
+  it('ignores an entry in format 7, written before axe ran at 320 px', async () => {
+    const root = await repo();
+    await writeFileSafe(root, rel(KEY), JSON.stringify({ version: 7, key: KEY, digest: D1, results: [PASS] }));
+    expect(await readCache(root, KEY, D1)).toBeNull();
+  });
+
   // Issue #306: an older entry may hold a finding that was an artefact of the measurement, or lack the note on what couldn't
   // be judged.
   it('ignores an entry in format 7 or 8, written before the page walk was corrected', async () => {
@@ -152,8 +159,8 @@ describe('rendered-result cache', () => {
       JSON.stringify({ ...good, version: 4 }), // format 4: may hold a not-run check inside a fail unit (#160 review 2)
       JSON.stringify({ ...good, version: 5 }), // format 5: may lack a state's `#reflow` unit (issue #125)
       JSON.stringify({ ...good, version: 6 }), // format 6: may lack a state's `#text-spacing` unit (issue #126)
-      JSON.stringify({ ...good, version: 7 }), // format 7 and 8: may hold a false failure of the page walk (issue #306)
-      JSON.stringify({ ...good, version: 8 }),
+      JSON.stringify({ ...good, version: 7 }), // format 7: may lack a state's `#axe-320` unit (issue #270)
+      JSON.stringify({ ...good, version: 8 }), // format 7 and 8: may hold a false failure of the page walk (issue #306)
       JSON.stringify({ ...good, version: 10 }),
       JSON.stringify({ ...good, results: [{ unit: 'x' }] }),
       JSON.stringify({ ...good, results: [{ ...PASS, outcome: 'error' }] }),

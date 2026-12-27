@@ -9,6 +9,7 @@ import { pathKey } from './files.js';
 import { gapsInScope } from '../../../check/gaps.js';
 import { COPY_RULE, copyTellMessage, copyTells } from '../../../check/copy-tells.js';
 import { locate, positions, type Located } from '../../../check/json-locate.js';
+import type { SourceLink } from '../../../check/links.js';
 import type { AdapterContext } from '../../../core/adapter.js';
 import { takesFile, type RepoGap } from '../../../core/glob.js';
 import { readBytesCapped } from '../../../core/safe-fs.js';
@@ -93,14 +94,24 @@ export function catalogCopyFindings(text: string, rel: string): Finding[] {
   return out.sort((a, b) => a.line - b.line || a.column - b.column).map((o) => o.f);
 }
 
+/** The links of one of the stage's two walks, whatever the scope, and whether that walk takes a file of this path. */
+export interface LinkWalk {
+  links: SourceLink[];
+  takes: (file: string) => boolean;
+}
+
+/** The walk of `platforms.ios.translations`, whatever the scope. */
+export async function iosCatalogs(ctx: AdapterContext<IosOptions>): Promise<{ files: string[]; gaps: RepoGap[] } & LinkWalk> {
+  const translations = ctx.config.platforms.ios?.translations ?? [];
+  return { ...(await catalogFiles(ctx.root, translations)), takes: (f) => takesFile(f, translations, [], isCatalog) };
+}
+
 /**
  * The copy units (see the header): every matching catalog in a full run, the matching ones in `scope.files` otherwise. And
- * the gaps of the walk this run answers for, which the stage gives their units.
+ * of the walk, the gaps this run answers for and every link, which the stage gives their units.
  */
-export async function iosCopyUnits(ctx: AdapterContext<IosOptions>): Promise<{ units: CheckUnitResult[]; gaps: RepoGap[] }> {
-  const translations = ctx.config.platforms.ios?.translations ?? [];
-  if (translations.length === 0) return { units: [], gaps: [] };
-  const { files: all, gaps } = await catalogFiles(ctx.root, translations);
+export async function iosCopyUnits(ctx: AdapterContext<IosOptions>): Promise<{ units: CheckUnitResult[]; gaps: RepoGap[] } & LinkWalk> {
+  const { files: all, gaps, links, takes } = await iosCatalogs(ctx);
   const scoped = ctx.scope.all ? null : new Set(ctx.scope.files.map(pathKey));
   const catalogs = scoped === null ? all : all.filter((f) => scoped.has(pathKey(f))); // V06: one file, either Unicode form
   const units: CheckUnitResult[] = [];
@@ -115,5 +126,5 @@ export async function iosCopyUnits(ctx: AdapterContext<IosOptions>): Promise<{ u
       units.push({ unit: copyUnit(rel), scope: 'ios', stage: 'source', outcome: 'error', findings: [], detail });
     }
   }
-  return { units, gaps: gapsInScope(ctx.root, gaps, ctx.scope, (f) => takesFile(f, translations, [], isCatalog), ctx.rejected) };
+  return { units, gaps: gapsInScope(ctx.root, gaps, ctx.scope, takes, ctx.rejected), links, takes };
 }
