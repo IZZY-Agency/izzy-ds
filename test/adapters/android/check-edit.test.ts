@@ -147,7 +147,7 @@ describe('check --tier edit with the Android tools absent (issue #145)', () => {
     };
     const { units } = await edit({ files: [KT, FILE], prepare: stale });
     expect(units.map((u) => u.unit)).toEqual(['android:compat:roborazzi', 'android:source:not-checked', `android:source:copy:${FILE}`]);
-    expect(units[1]!.detail).toBe(`these files in scope were not checked, as compatibility checks of the platform failed (roborazzi): ${KT}; fix the android:compat errors and run the check again`);
+    expect(units[1]!.detail).toBe(`these files in scope were not checked, as compatibility checks of the platform failed (roborazzi): "${KT}"; fix the android:compat errors and run the check again`);
   });
 
   it('a Kotlin file alone: the refusals and nothing else, as before', async () => {

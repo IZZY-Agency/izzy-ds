@@ -388,10 +388,16 @@ describe('runCheck: compat', () => {
       expect(units(r)).toEqual(['web:compat:stylelint', 'web:source:not-checked', `web:source:${CATALOG}`]);
       expect(byUnit(r, 'web:source:not-checked')).toEqual({
         unit: 'web:source:not-checked', scope: 'web', stage: 'source', outcome: 'error', findings: [],
-        detail: "these files in scope were not checked, as compatibility checks of the platform failed (stylelint): src/a.css, src/b.css; fix the web:compat errors and run the check again",
+        detail: "these files in scope were not checked, as compatibility checks of the platform failed (stylelint): \"src/a.css\", \"src/b.css\"; fix the web:compat errors and run the check again",
       });
       expect(runCalls(web).map((c) => c.scope)).toEqual([{ all: false, files: [CATALOG], components: [] }]);
       expect(r.evaluation.exitCode).toBe(2);
+    });
+
+    it('one file with a comma in its name does not read as two', async () => {
+      const list = async (...files: string[]) => byUnit((await at([...files, CATALOG], { toolVersions: OLD })).r, 'web:source:not-checked')?.detail;
+      expect(await list('src/a.css, b.css')).toContain(': "src/a.css, b.css"; fix');
+      expect(await list('src/a.css', 'src/b.css')).toContain(': "src/a.css", "src/b.css"; fix');
     });
 
     // an error, as every other thing a check could not look at: printed whatever the policy, and no gap can excuse it
@@ -405,7 +411,7 @@ describe('runCheck: compat', () => {
       const r = await go(root, { tier: 'edit', scope: { all: false, files: ['src/a.css', CATALOG], components: [] } }, { deps: { adapters: [web] } });
       const lines = formatHuman(r).split('\n').filter((l) => l.includes('web:source:not-checked'));
       expect(lines).toHaveLength(1);
-      expect(lines[0]).toMatch(/^ERROR .*src\/a\.css/);
+      expect(lines[0]).toMatch(/^ERROR .*"src\/a\.css"/);
       expect(r.evaluation.exitCode).toBe(2);
     });
 
@@ -413,7 +419,7 @@ describe('runCheck: compat', () => {
       const { r } = await at(['src/a.css', CATALOG], { toolVersions: new Error('npx exited 1') });
       expect(units(r)).toEqual(['web:compat', 'web:source:not-checked', `web:source:${CATALOG}`]);
       expect(byUnit(r, 'web:source:not-checked')?.detail).toBe(
-        "these files in scope were not checked, as the compatibility check of the platform failed: src/a.css; fix the web:compat errors and run the check again",
+        "these files in scope were not checked, as the compatibility check of the platform failed: \"src/a.css\"; fix the web:compat errors and run the check again",
       );
     });
 
@@ -428,17 +434,17 @@ describe('runCheck: compat', () => {
       expect(units(r).filter((u) => u.includes('compat') || u.includes('not-checked'))).toEqual([]);
       expect(runCalls(web).map((c) => c.scope)).toEqual([{ all: false, files: ['src/a.css', CATALOG], components: [] }]); // the stage still hears of it
       const beside = await at(['src/a.css', 'src/b.css', CATALOG], { toolVersions: OLD }, {}, (root) => turn(path.join(root, 'src/a.css')));
-      expect(byUnit(beside.r, 'web:source:not-checked')?.detail).toContain(': src/b.css;');
+      expect(byUnit(beside.r, 'web:source:not-checked')?.detail).toContain(': "src/b.css";');
     });
 
     // the stage says itself what it could not look at, so it runs for such a path or name also when all else is held back
     it('beside a file held back, the stage still hears of a path that is no file now, and of a name no path can hold', async () => {
       const gone = await at(['src/a.css', 'src/b.css'], { toolVersions: OLD }, {}, (root) => rm(path.join(root, 'src/b.css')));
       expect(runCalls(gone.web).map((c) => c.scope)).toEqual([{ all: false, files: ['src/b.css'], components: [] }]);
-      expect(byUnit(gone.r, 'web:source:not-checked')?.detail).toContain(': src/a.css;');
+      expect(byUnit(gone.r, 'web:source:not-checked')?.detail).toContain(': "src/a.css";');
       const named = await at(['src/a.css'], { toolVersions: OLD }, { rejected: ['src/f\\r.xml'] });
       expect(runCalls(named.web).map((c) => c.scope)).toEqual([{ all: false, files: [], components: [] }]);
-      expect(byUnit(named.r, 'web:source:not-checked')?.detail).toContain(': src/a.css;');
+      expect(byUnit(named.r, 'web:source:not-checked')?.detail).toContain(': "src/a.css";');
     });
 
     it('the adapter is asked once, with the root, the config and the scope of the run', async () => {
