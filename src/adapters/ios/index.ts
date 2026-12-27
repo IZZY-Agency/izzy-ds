@@ -13,6 +13,7 @@ import { iosOptionsSchema, iosOutputOptionsSchema, type IosOptions } from './opt
 import { iosExceptionRules } from './rendered/exception-rules.js';
 import { runIosRendered } from './rendered/run-rendered.js';
 import { scanIos } from './scan.js';
+import { swiftForTools } from './source/files.js';
 import { runIosSource } from './source/run-source.js';
 import { iosTokenUsage } from './source/token-usage.js';
 import { failureText, ownOf } from './tool-output.js';
@@ -52,6 +53,8 @@ export function createIosAdapter(deps: () => IosDeps = defaultIosDeps) {
     hosts: ['darwin'],
     // the copy units read the String Catalogs (`translations`), so an edited catalog runs the source stage at edit (R14)
     sourceReadsTranslations: true,
+    // at edit only SwiftLint and the checker run, over the Swift files: izzy-ds reads the String Catalogs itself (issue #145)
+    filesForTools: (ctx) => swiftForTools(ctx),
     renderedExceptionRules: iosExceptionRules,
     tokenOutput: iosTokenOutput,
     detect: detectIos,

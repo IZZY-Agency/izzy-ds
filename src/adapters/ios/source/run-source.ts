@@ -19,9 +19,12 @@
 // a developer dir the config names is refused there unless DEVELOPER_DIR is set, because the trust record can't hold what
 // SwiftLint loads from it (trust.ts). Compat applies the same policy (toolchain.ts tierDeveloperDir), so `check` gives
 // one error, `ios:compat:xcode`, before this stage; the stage on its own gives `ios:source:xcode`.
+// Under AdapterContext.noTools (at edit, no compatibility check stands behind the run) no tool is looked for or started: a
+// Swift file in scope is one `error` unit.
 // Off macOS nothing is spawned: the stage reports itself `not-run`, as runCheck does for a darwin-only adapter.
 import { realpath } from 'node:fs/promises';
 import { unreadUnits } from '../../../check/gaps.js';
+import { withHint } from '../../../check/hints.js';
 import type { AdapterContext } from '../../../core/adapter.js';
 import { UnsafePathError } from '../../../core/safe-fs.js';
 import type { CheckUnitResult, Finding } from '../../../core/types.js';
@@ -73,6 +76,11 @@ async function toolUnits(ctx: AdapterContext<IosOptions>, deps: IosDeps, files: 
   const linkUnits = files.links.map((file) => errorUnit(`ios:source:${file}`, `${file} is a symbolic link or lies under one: izzy-ds does not follow links, so it is not checked; check the file at its real place instead`));
   const byUnit = (units: CheckUnitResult[]) => units.sort((a, b) => (a.unit < b.unit ? -1 : a.unit > b.unit ? 1 : 0));
   if (files.inScope.length === 0) return linkUnits;
+  if (ctx.noTools) {
+    // the check holds back every Swift file it knows of, so one here came to light after it asked (a file made meanwhile)
+    const why = withHint('SwiftLint and the Swift checker did not check this file: the tools were not compared with compat.json for it', 'run the check again');
+    return byUnit([...linkUnits, ...files.inScope.map((file) => errorUnit(`ios:source:${file}`, why))]);
+  }
   // the units known before any tool runs (linked and refused sources): a tool that fails costs only its own unit (W08)
   let known = linkUnits;
   try {
