@@ -7,6 +7,7 @@ import { loadManifest, MANIFEST_PATH, parseManifest, saveManifest, type KitManif
 import { PlanError, type ApplyStep } from '../../src/lifecycle/plan/types.js';
 import { writeRepoFile } from '../support/repo.js';
 import { applyOpts, draft, dropFixture, fakeRunner, makeFixture, planned, type Fixture } from './helpers/apply-fixture.js';
+import { writeImpeccableHooks } from './helpers/impeccable-hooks.js';
 
 // Owner ruling 2026-11-27, option A: `npx impeccable@<pin> install` downloads the current skill bundle, so the SKILL.md
 // version is never the pin. The manifest records what was installed; later reads compare the files with that record.
@@ -143,6 +144,7 @@ describe('checkImpeccableRecord compares the files on disk with the recorded bun
 
   it('is fine when the file holds the recorded version', async () => {
     await writeRepoFile(f.root, CLAUDE_FILE, CLAUDE_SKILL('4.11.1'));
+    writeImpeccableHooks(f.root, 'claude-code');
     expect(await checkImpeccableRecord(f.root, recorded({ 'claude-code': '4.11.1' }), CLI)).toEqual([{ agent: 'claude-code', state: 'ok', recorded: '4.11.1', onDisk: '4.11.1', message: null }]);
   });
 
@@ -175,6 +177,7 @@ describe('checkImpeccableRecord compares the files on disk with the recorded bun
 
   it('never compares the bundle with the installer pin', async () => {
     await writeRepoFile(f.root, CLAUDE_FILE, CLAUDE_SKILL('4.11.1'));
+    writeImpeccableHooks(f.root, 'claude-code');
     const manifest = recorded({ 'claude-code': '4.11.1' }); // installer 4.7.0 differs from the bundle, and that is fine
     expect((await checkImpeccableRecord(f.root, manifest, CLI)).map((x) => x.state)).toEqual(['ok']);
   });

@@ -47,6 +47,7 @@ import { fakeXcode } from '../adapters/ios/source/support.js';
 import { lifecycleStub } from './helpers/adapter-stub.js';
 import { iosWithoutXcode, macWithoutXcode, xcodeMessage } from './helpers/ios-without-xcode.js';
 import { fakeRunner } from './helpers/apply-fixture.js';
+import { writeImpeccableHooks } from './helpers/impeccable-hooks.js';
 import { readTreeAndFolders } from './helpers/tree.js';
 
 const DATE = '2026-12-05'; // test input
@@ -268,6 +269,7 @@ describe('planUpdate', { timeout: SLOW }, () => {
 
   it('is up to date the second time, once the impeccable skill is the recorded bundle', async () => {
     const r = await setUp();
+    writeImpeccableHooks(r.root, 'claude-code');
     await saveManifest(r.root, { ...(await loadManifest(r.root)), impeccable: { installer: '4.7.0', bundles: { 'claude-code': '4.11.1' } } });
     write(r.root, '.claude/skills/impeccable/SKILL.md', '---\nname: impeccable\nversion: 4.11.1\n---\n# impeccable (test input)\n');
     const next = pkgRootAt(VERSION);
@@ -526,6 +528,7 @@ describe('update, review 1', { timeout: SLOW }, () => {
 
   it('V01: an impeccable repair that really writes the skill applies; the journal and the manifest record it, and the next update plans nothing', async () => {
     const r = await setUp();
+    writeImpeccableHooks(r.root, 'claude-code');
     await saveManifest(r.root, { ...(await loadManifest(r.root)), impeccable: { installer: '4.7.0', bundles: { 'claude-code': '4.11.1' } } });
     write(r.root, SKILL, skillAt('4.10.0'));
     const install = impeccableInstall(await loadCompat(), ['claude-code']).step.command;
@@ -550,6 +553,7 @@ describe('update, review 1', { timeout: SLOW }, () => {
 
   it('U03: with no impeccable run, the plan binds the skill it read; apply refuses it once the skill changed', async () => {
     const r = await setUp();
+    writeImpeccableHooks(r.root, 'claude-code');
     await saveManifest(r.root, { ...(await loadManifest(r.root)), impeccable: { installer: '4.7.0', bundles: { 'claude-code': '4.11.1' } } });
     write(r.root, SKILL, skillAt('4.11.1'));
     const next = pkgRootAt(VERSION);

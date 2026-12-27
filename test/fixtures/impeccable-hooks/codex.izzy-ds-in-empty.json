@@ -1,0 +1,1 @@
+{"hooks": {"PostToolUse":[{"matcher":"apply_patch|Edit|Write","hooks":[{"type":"command","command":"F=\"$(git rev-parse --show-toplevel)/node_modules/izzy-ds/dist/cli/index.js\"; [ ! -f \"$F\" ] || node \"$F\" hook --agent codex","commandWindows":"node node_modules/izzy-ds/dist/cli/index.js hook --agent codex","timeout":30,"statusMessage":"izzy-ds edit-tier check"}]}]}}

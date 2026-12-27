@@ -18,6 +18,7 @@ import { fakeIO } from '../support/repo.js';
 import { fakeRunner } from './helpers/apply-fixture.js';
 import { CMD_SHIM } from './helpers/install-kit.js';
 import { limit } from '../helpers/limits.js';
+import { writeImpeccableHooks } from './helpers/impeccable-hooks.js';
 
 const SLOW = limit(60_000);
 const VERSION = kitVersion();
@@ -65,8 +66,10 @@ function installKit(root: string, dir: string, parts: { launcher: boolean; scrip
     else fs.symlinkSync('../izzy-ds/dist/cli/index.js', path.join(mods, '.bin/izzy-ds'));
   }
 }
-const recordSkill = async (r: Repo, bundle: string) =>
-  saveManifest(r.root, { ...(await loadManifest(r.root)), impeccable: { installer: '4.7.0', bundles: { 'claude-code': bundle } } });
+const recordSkill = async (r: Repo, bundle: string) => {
+  writeImpeccableHooks(r.root, 'claude-code');
+  await saveManifest(r.root, { ...(await loadManifest(r.root)), impeccable: { installer: '4.7.0', bundles: { 'claude-code': bundle } } });
+};
 
 beforeEach(() => isolateGit());
 afterEach(() => undefined);
@@ -142,6 +145,7 @@ describe('IMP-2 / IMP-3: init reports drift as an error and an unrecorded instal
   it('unrecorded: a note; applying the plan records the bundle, so the next init leaves the installer out', async () => {
     const r = repo();
     write(r.root, SKILL_FILE, SKILL('4.11.1')); // installed by hand before izzy-ds
+    writeImpeccableHooks(r.root, 'claude-code');
     const first = await wire(r);
     expect(first.notes).toContain(
       `impeccable 4.11.1 in ${SKILL_FILE} is not recorded in the manifest (an older manifest, or installed by hand); run npx izzy-ds@${VERSION} init --agents claude-code to install it again and record it`,

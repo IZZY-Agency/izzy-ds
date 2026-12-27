@@ -772,7 +772,7 @@ function withinDepth(value: unknown): boolean {
 }
 
 // A cut out of a JSON text: the `index`th member or element of `container`.
-interface Cut {
+export interface Cut {
   container: JsonSpan;
   index: number;
 }
@@ -782,7 +782,7 @@ interface Cut {
 // before. The only one takes the space inside the brackets (so `{ "a": 1 }` becomes `{}`), or with `keepInside` only the
 // space before it, so a container the team had gets its own inside back (`[ ]` stays `[ ]` once the kit's
 // `[\n  {…} ]` loses its group: Task 5 inserts right after the bracket).
-function cutChild(text: string, { container, index }: Cut, keepInside = false): string {
+export function cutChild(text: string, { container, index }: Cut, keepInside = false): string {
   const kids =
     container.kind === 'object'
       ? container.members.map((m) => ({ start: m.start, end: m.value.end }))
