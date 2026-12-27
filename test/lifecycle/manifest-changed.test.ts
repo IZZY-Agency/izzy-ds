@@ -573,8 +573,9 @@ describe.skipIf(process.platform === 'win32')("a link in the manifest's place at
     const plan = await make('create');
     const before = text(MANIFEST_PATH)!;
     await killedBefore(plan, JOURNAL_PATH);
-    if (copy === 'gone') rmSync(at(backupPath(plan.digest, MANIFEST_PATH)));
+    // gone from under the rollback: gone before it, the apply may have been committed (issue #314), and nothing is undone
     const link = () => {
+      if (copy === 'gone') rmSync(at(backupPath(plan.digest, MANIFEST_PATH)));
       writeFileSync(at('elsewhere.json'), before);
       rmSync(at(MANIFEST_PATH));
       symlinkSync('../elsewhere.json', at(MANIFEST_PATH));

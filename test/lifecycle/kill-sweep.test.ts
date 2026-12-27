@@ -200,7 +200,8 @@ const sameState = (s: Scenario, tree: Record<string, TreeEntry>): Record<string,
 // The expected points at STRIDE 1 (the self-check asserts the exact count): they only size each test's limit. Counted on
 // 2026-12-26, every one but the remove's corrected: the others had stayed at older counts (a failing apply's at 600 for 861). The rollback's
 // and the adopt's hold one call more since issue #139, the read of plan.json for what the commands left.
-const POINTS = { clean: 847, failing: 861, rollback: 232, rollbackLinked: 260, kept: 214, adopt: 264, runStep: 483, remove: 1259, overLocks: 0, report: 0 };
+// `report` is the largest of its five (281, 294, 202, 190, 253).
+const POINTS = { clean: 847, failing: 861, rollback: 232, rollbackLinked: 260, kept: 214, adopt: 264, runStep: 483, remove: 1259, overLocks: 296, report: 294 };
 
 describe.skipIf(process.platform === 'win32')('the kill sweep', () => {
   for (const recover of ['rollback', 'apply'] as const) {

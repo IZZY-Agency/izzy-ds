@@ -592,6 +592,9 @@ describe('what the commands left, after apply --rollback', () => {
   });
 });
 
+/** The lines of what a command printed: a report goes out in one write (issue #309). */
+const printed = (chunks: readonly string[]) => chunks.join('').trimEnd().split('\n');
+
 describe("a note that can't be worked out never touches the rollback's result", () => {
   const UNKNOWN = "a command at step 2, and izzy-ds can't tell what it left; look at git status, ignored files too";
   it("the apply's own rollback: the same failure, and the general line", async () => {
@@ -607,7 +610,7 @@ describe("a note that can't be worked out never touches the rollback's result", 
     const io = fakeIO(f.root, f.env);
     expect(await applyCommand({ rollback: true }, io)).toBe(0);
     expect(io.stderr).toEqual([]);
-    expect(io.stdout.map((s) => s.trimEnd())).toEqual([
+    expect(printed(io.stdout)).toEqual([
       'izzy-ds apply --rollback: restored 1 file',
       '  docs/x.md',
       `izzy-ds apply: ${LEAD}`,
@@ -623,7 +626,7 @@ describe('the lines as izzy-ds apply prints them', () => {
     const io = fakeIO(f.root, f.env);
     expect(await applyCommand({ rollback: true }, io)).toBe(0);
     expect(io.stderr).toEqual([]);
-    expect(io.stdout.map((s) => s.trimEnd())).toEqual([
+    expect(printed(io.stdout)).toEqual([
       'izzy-ds apply --rollback: restored 1 file',
       '  docs/x.md',
       `izzy-ds apply: ${LEAD}`,
@@ -637,10 +640,11 @@ describe('the lines as izzy-ds apply prints them', () => {
     const io = fakeIO(f.root, f.env);
     expect(await applyCommand({ rollback: true }, io)).toBe(2);
     expect(io.stdout).toEqual([]);
-    expect(io.stderr).toHaveLength(3);
-    expect(io.stderr[0]).toContain('the rollback finished, but');
-    expect(io.stderr[1]).toContain(LEAD);
-    expect(io.stderr[2]).toContain('step 2 may have run npx impeccable@4.7.0');
+    const said = io.stderr.join('').split(/\n(?=izzy-ds apply)/);
+    expect(said).toHaveLength(3);
+    expect(said[0]).toContain('the rollback finished, but');
+    expect(said[1]).toContain(LEAD);
+    expect(said[2]).toContain('step 2 may have run npx impeccable@4.7.0');
   });
 
   it('a rollback of a plan with no run step prints what it printed before', async () => {
@@ -649,6 +653,6 @@ describe('the lines as izzy-ds apply prints them', () => {
     await applyStepAt(f.root, plan, 0, applyOpts(f, plan));
     const io = fakeIO(f.root, f.env);
     expect(await applyCommand({ rollback: true }, io)).toBe(0);
-    expect(io.stdout.map((s) => s.trimEnd())).toEqual(['izzy-ds apply --rollback: restored 1 file', '  docs/x.md']);
+    expect(printed(io.stdout)).toEqual(['izzy-ds apply --rollback: restored 1 file', '  docs/x.md']);
   });
 });
