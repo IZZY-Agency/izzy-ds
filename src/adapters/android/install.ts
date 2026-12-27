@@ -532,18 +532,19 @@ export async function androidInstallSteps(ctx: InstallContext, kitDir = path.joi
   // read as the build file is once this plan is applied, which is when a next line is read: with the BOM the plan gives the instrumented tests
   const after = plan.planned === null ? { moduleText, moduleTokens } : { moduleText: plan.planned.after, moduleTokens: lexGradle(plan.planned.after, dialect) };
   const needsNext = (await appNeeds(files, { module, gradleRoot, moduleDir, moduleFile, ...after, variant, libs: scan.libs, libsUnread: libsUnreadable(settingsFile, settingsTokens), wired: true }, 'install')).map((n) => n.message);
-  // what could not be looked at, one meaning for each folder: the later of two is the more specific.
+  // what could not be looked at, one meaning for each folder: the later of two is the more specific. One that may hold another Gradle root, or another
+  // app module, than the one taken says so and names the option that chooses (as iOS does, issue #121)
   const blocked = (hiddenProjects ?? []).map((h) => h.gap);
   const notRead: InstallGap[] = [
     ...gapsOnce(outside).map((gap): InstallGap => ({
       gap,
-      so: `izzy-ds could not look for a Gradle project there and took ${gradleRoot === '.' ? 'the one in the repository root' : gradleRoot}`,
+      so: `izzy-ds took ${gradleRoot === '.' ? 'the Gradle project in the repository root' : `${gradleRoot} as the Gradle root`}, and another may be in that folder`,
       if: { there: "the app's project", then: 'set platforms.android.options.gradleRoot to it' },
     })),
     ...gapsOnce([...inside, ...blocked]).map((gap): InstallGap =>
       Object.hasOwn(raw, 'module') || !blocked.some((b) => b.path === gap.path)
         ? { gap, so: 'izzy-ds did not read the Gradle files there' }
-        : { gap, so: `izzy-ds did not read the Gradle files there and took ${module} for the app` }),
+        : { gap, so: `izzy-ds took ${module} as the app module, and another may be in that folder`, if: { there: 'the app', then: 'set platforms.android.options.module to its module' } }),
     ...galleryGaps,
   ];
   const unread = [...new Map(notRead.map((n) => [n.gap.path, n])).values()];

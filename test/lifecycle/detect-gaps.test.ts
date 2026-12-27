@@ -186,12 +186,12 @@ describe.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('the s
     const found = await planSetup(root, opts({ prefix: 'izzy' }), deps);
     expect(about(found.notes)).toEqual([
       expect.stringMatching(new RegExp(`^${hidden} can't be listed \\(EACCES\\), so izzy-ds could not look for an iOS project there, and ${gallery}; make the folder readable`)),
-      `other can't be listed (EACCES), so izzy-ds could not look for a web or iOS project there, and izzy-ds could not look for a Gradle project there and took android; ${readable('other')}; if the app's project is there, set platforms.android.options.gradleRoot to it; then plan again`,
+      `other can't be listed (EACCES), so izzy-ds could not look for a web or iOS project there, and izzy-ds took android as the Gradle root, and another may be in that folder; ${readable('other')}; if the app's project is there, set platforms.android.options.gradleRoot to it; then plan again`,
     ]);
     expect(about(found.next)).toEqual([]);
     expect(found.notes.slice(0, 2)).toEqual(about(found.notes)); // before every other note
     const named = await planSetup(root, opts({ platforms: ['android'], prefix: 'izzy' }), deps);
-    expect(about(named.notes)).toEqual([expect.stringMatching(new RegExp(`, so ${gallery}; `)), expect.stringMatching(/, so izzy-ds could not look for a Gradle project there and took android/)]);
+    expect(about(named.notes)).toEqual([expect.stringMatching(new RegExp(`, so ${gallery}; `)), expect.stringMatching(/, so izzy-ds took android as the Gradle root/)]);
     expect(about(named.next)).toEqual([]);
   });
 });
