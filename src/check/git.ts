@@ -239,10 +239,11 @@ const OTHER_PATHSPECS = ['GIT_ICASE_PATHSPECS', 'GIT_GLOB_PATHSPECS', 'GIT_NOGLO
  * GIT_ASKPASS and SSH_ASKPASS stay as the environment has them: they are the developer's or CI's own, like git's
  * configuration (design §7.2), and may supply a token without asking (Task 9 fix round 1 ruling); a credential helper that
  * answers without prompting, and an http.extraHeader token, keep working too. A path given to git is that path, never a
- * pattern: GIT_LITERAL_PATHSPECS=1, and none of the variables that would read it otherwise.
+ * pattern: GIT_LITERAL_PATHSPECS=1, and none of the variables that would read it otherwise. GIT_CONFIG goes too: `git
+ * config` alone reads the file it names, in place of the settings every other command goes by (#272).
  */
 export function remoteGitEnv(base: NodeJS.ProcessEnv, protocol: RemoteProtocol | undefined): NodeJS.ProcessEnv {
-  const kept = Object.entries(discoveryEnv(base)).filter(([key]) => !REMOTE_SET.includes(key.toUpperCase()) && !OTHER_PATHSPECS.includes(key.toUpperCase()));
+  const kept = Object.entries(discoveryEnv(base)).filter(([key]) => !REMOTE_SET.includes(key.toUpperCase()) && !OTHER_PATHSPECS.includes(key.toUpperCase()) && key.toUpperCase() !== 'GIT_CONFIG');
   return { ...Object.fromEntries(kept), GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never', GIT_ALLOW_PROTOCOL: protocol ?? '', GIT_LITERAL_PATHSPECS: '1' };
 }
 

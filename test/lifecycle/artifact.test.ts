@@ -328,7 +328,9 @@ describe('homeArtifactGenerator', () => {
       await refused('specs', /symlink/);
     });
 
-    it('refuses a spec, a PRODUCT.md and a token file with an executable bit', async () => {
+    it('refuses a spec, a PRODUCT.md and a token file with an executable bit git would record', async () => {
+      initRepo(root);
+      git(root, 'config', 'core.fileMode', 'true');
       fs.chmodSync(path.join(root, 'specs/components/button.md'), 0o755);
       await refused('specs/components/button.md', /executable/);
       fs.chmodSync(path.join(root, 'specs/components/button.md'), 0o644);

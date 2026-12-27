@@ -25,7 +25,7 @@ import { remoteGit, type RemoteGitOptions, type RemoteProtocol } from '../../che
 import { isGitRef, isHomeUrl } from '../../core/config.js';
 import { resolveInside, sha256, UnsafePathError } from '../../core/safe-fs.js';
 import { PlanError } from '../plan/types.js';
-import { ARTIFACT_PATH, ArtifactError, parseArtifact, type HomeArtifact } from './artifact.js';
+import { ARTIFACT_PATH, ArtifactError, parseArtifact, releaseEntryProblem, type HomeArtifact } from './artifact.js';
 import { byCodePoint } from '../../core/order.js';
 import { MAX_HOME_FILE_BYTES, MAX_HOME_FILES, MAX_HOME_TOTAL_BYTES, utf8OrNull } from './limits.js';
 // the limits live in limits.ts so the home build (artifact.ts) checks the same ones without importing this module
@@ -306,14 +306,16 @@ async function fetchInto(
   const tree = parseTree(await must(git, [...scratch(), 'ls-tree', '-r', '-z', '--full-tree', commit], local, `listing ${home}`), home);
 
   const refused = (p: string, why: string) => invalid(`${home} (commit ${commit}): ${p} ${why}; nothing was planned or written`);
-  // a listed path must be a mode 100644 blob of the tree
+  // a listed path must be what a release takes (releaseEntryProblem, the rule the home's build applies too): a mode 100644
+  // blob of the tree
   const entryOf = (p: string): TreeEntry => {
     const entry = tree.get(p);
     if (entry === undefined) throw refused(p, "is listed but isn't in the home's tree");
-    if (entry.mode === '120000') throw refused(p, 'is a symlink; a home artifact holds plain files only');
-    if (entry.mode === '160000') throw refused(p, 'is a submodule entry; a home artifact holds plain files only');
-    if (entry.mode === '100755') throw refused(p, 'is committed executable (mode 100755); a home artifact holds data files only (mode 100644)');
-    if (entry.mode !== '100644' || entry.type !== 'blob') throw refused(p, `is a ${entry.type} of mode ${entry.mode}; a home artifact holds mode 100644 files only`);
+    const problem = releaseEntryProblem(p, (at) => tree.get(at)?.mode);
+    if (problem?.kind === 'link') throw refused(p, 'is a symlink; a home artifact holds plain files only');
+    if (problem?.kind === 'submodule') throw refused(p, 'is a submodule entry; a home artifact holds plain files only');
+    if (problem?.kind === 'executable') throw refused(p, 'is committed executable (mode 100755); a home artifact holds data files only (mode 100644)');
+    if (problem !== null || entry.type !== 'blob') throw refused(p, `is a ${entry.type} of mode ${entry.mode}; a home artifact holds mode 100644 files only`);
     return entry;
   };
 

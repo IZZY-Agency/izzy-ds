@@ -553,11 +553,15 @@ describe("a home file git's index holds with other bytes (issue #262)", { timeou
       ['ls-files', 'no stage', `H 100644 ${oid}\\tPRODUCT.md\\0`],
       ['ls-files', 'a path that was not asked for', `H 100644 ${oid} 0\\tother.md\\0`],
       ['ls-files', 'one path twice', `H 100644 ${oid} 0\\tPRODUCT.md\\0H 100644 ${oid} 0\\tPRODUCT.md\\0`],
+      ['ls-files', 'a mode no index holds', `H 100664 ${oid} 0\\tPRODUCT.md\\0`],
+      ['config', 'neither true nor false', 'perhaps\\0'],
+      ['config', 'nothing', ''],
       ['diff-files', 'no closing NUL', 'PRODUCT.md'],
       ['diff-files', 'a path that was not asked for', 'PRODUCT.md\\0other.md\\0'],
     ];
     for (const [command, what, answer] of faults) {
       const home = await unfilteredHome('PRODUCT.md');
+      if (command === 'config') git(home, 'update-index', '--chmod=+x', 'PRODUCT.md'); // the build asks core.fileMode only then
       const bin = fs.realpathSync.native(tempDir('izzy-ds-git-'));
       write(bin, 'git', `#!/bin/sh\nreal='${real}'\ncase " $* " in *" ${command} "*) ${typeof answer === 'string' ? `printf '${answer}'` : answer.from}; exit 0;; esac\nexec "$real" "$@"\n`);
       fs.chmodSync(path.join(bin, 'git'), 0o755);
