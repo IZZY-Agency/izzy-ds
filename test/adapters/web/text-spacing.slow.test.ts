@@ -17,8 +17,9 @@ import { contentAt, type Known } from '../../../src/adapters/web/rendered/cut-co
 import { addTextSpacing, heldSpacing, TEXT_SPACING } from '../../../src/adapters/web/rendered/text-spacing.js';
 import { EXAMPLE_STATES as STATES, buildExample, exampleFolder, statePage } from '../../support/example-site.js';
 import { past, type Side } from '../../support/past-edge.js';
+import { limit } from '../../helpers/limits.js';
 
-vi.setConfig({ testTimeout: 30_000, hookTimeout: 180_000 });
+vi.setConfig({ testTimeout: limit(30_000), hookTimeout: 180_000 });
 
 const FIXTURES = path.join(import.meta.dirname, '../../fixtures/web-text-spacing');
 const config: RenderConfig = { brand: 'izzy', appearance: 'dark', direction: 'ltr', textSize: 'default', locale: 'en' };

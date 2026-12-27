@@ -10,6 +10,7 @@ import { loadRegistry } from '../../../src/core/registry.js';
 import { gone } from '../../helpers/processes.js';
 import { tempDir } from '../../helpers/temp.js';
 import { fixtureRoot } from './run-on.js';
+import { limit } from '../../helpers/limits.js';
 
 // PR #13 row 10: the compiled check compiles in a child process with a deadline, so a stylesheet whose compile never
 // ends can't hang the check. Every stylesheet below is a test input.
@@ -160,7 +161,7 @@ export async function compileStringAsync() {
     expect(COMPILE_TIMEOUT_SECONDS).toBe(60);
   });
 
-  it('takes the deadline from the web option preprocessor.timeoutSeconds, through runStylelint', { timeout: 30_000 }, async () => {
+  it('takes the deadline from the web option preprocessor.timeoutSeconds, through runStylelint', { timeout: limit(30_000) }, async () => {
     const root = tempRoot('izzy-compile-option-');
     writeFileSync(path.join(root, 'hang.scss'), '@while true {}\n');
     const p: WebProject = { ...classifyProject({}, {}), root, dir: packageRoot() };

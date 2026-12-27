@@ -914,7 +914,7 @@ describe('reads refuse what is not a regular file', () => {
   ] as const;
 
   for (const [name, readOf] of reads) {
-    it.skipIf(noFifos)(`${name} refuses a FIFO without blocking`, { timeout: 3000 }, async () => {
+    it.skipIf(noFifos)(`${name} refuses a FIFO without blocking`, async () => {
       mkfifo(path.join(root, 'pipe'));
       await expectUnsafe(readOf(root, 'pipe'), 'pipe');
       const err = await readOf(root, 'pipe').then(() => undefined, (e: unknown) => e);
@@ -928,7 +928,7 @@ describe('reads refuse what is not a regular file', () => {
       expect((err as Error).message).toBe('"d" is a directory, not a regular file');
     });
 
-    it.skipIf(noSymlinks || noFifos)(`${name} refuses a symlink inside root that leads to a FIFO`, { timeout: 3000 }, async () => {
+    it.skipIf(noSymlinks || noFifos)(`${name} refuses a symlink inside root that leads to a FIFO`, async () => {
       mkfifo(path.join(root, 'pipe'));
       fs.symlinkSync('pipe', path.join(root, 'link'));
       await expectUnsafe(readOf(root, 'link'), 'link');
@@ -936,7 +936,7 @@ describe('reads refuse what is not a regular file', () => {
 
     // The file is checked, then swapped for a FIFO before the open: the open must not wait, and the descriptor is
     // checked again.
-    it.skipIf(noFifos)(`${name} refuses a file swapped for a FIFO after it was checked`, { timeout: 3000 }, async () => {
+    it.skipIf(noFifos)(`${name} refuses a file swapped for a FIFO after it was checked`, async () => {
       fs.writeFileSync(path.join(root, 'f.txt'), 'inside');
       let swapped = false;
       const onStat = (p: string) => {

@@ -7,6 +7,7 @@ import { runIosSource } from '../../../../src/adapters/ios/source/run-source.js'
 import { SWIFTLINT_CONFIG } from '../../../../src/adapters/ios/source/swiftlint.js';
 import { SWIFTLINT_BIN } from '../../../../src/adapters/ios/toolchain.js';
 import { ctx, deps, isChecker, isSwiftLint, lintFiles, repo, tools } from './support.js';
+import { limit } from '../../../helpers/limits.js';
 
 const outcomes = (units: { unit: string; outcome: string }[]) => units.map((u) => [u.unit, u.outcome]);
 
@@ -26,7 +27,7 @@ describe('a file saved after its own SwiftLint chunk is never pass (W01)', () =>
     expect(byUnit.get('ios:source:ios/App/F000.swift')!.detail).toContain('changed during the check; run it again');
     expect(byUnit.get('ios:source:ios/App/F001.swift')?.outcome).toBe('pass');
     expect(byUnit.get('ios:source:ios/App/F200.swift')?.outcome).toBe('pass');
-  }, 30_000); // 201 files written and read: a few seconds under the shared machine's load
+  }, limit(30_000)); // 201 files written and read: a few seconds under the shared machine's load
 });
 
 describe('a refused Swift file is context the checker judged the others without (W02)', () => {

@@ -29,6 +29,7 @@ import { makeRepo } from '../../support/repo.js';
 import { stubAdapter } from '../../support/stub-adapter.js';
 import { NAMELESS_ELEMENT, asTheKit, atfTsv } from './atf-fixtures.js';
 import { androidConfig, fixtureSet } from './fixtures.js';
+import { limit } from '../../helpers/limits.js';
 
 // test input: two specs
 const spec = (name: string, states: string[]): Spec => ({
@@ -2183,7 +2184,7 @@ describe('a rendered finding a spec excepts (#173)', () => {
     // the count is over both windows, so no exception can name either
     const both = await check(scene({ a11y: [ROW(1), ROW(1, { elementWindow: 2 })] }), entry(RULE, '[row]'));
     expect(both.report.suppressions).toEqual([]);
-  }, 30_000);
+  }, limit(30_000));
 
   // Issue #214, cases 2 and 4: a tag can hold any text, also one written like a name izzy-ds makes. test input: an element
   // whose own tag is [tag]
@@ -2252,7 +2253,7 @@ describe('a rendered finding a spec excepts (#173)', () => {
     expect((await check(scene({ a11y: two }), entry(RULE, JSON.stringify(found.map((f) => f.render!.element))))).report.suppressions).toEqual([]);
     // one for all elements names none, so it needs no place: as the core has it for every platform (rendered-exceptions.ts, covers)
     expect((await check(scene({ a11y: two }), entry(RULE, 'all'))).report.suppressions).toHaveLength(2);
-  }, 30_000);
+  }, limit(30_000));
 
   // review 2 of #233, finding 1. test input: a View and a part another view draws, of one resource name; and an element without a
   // name beside one whose tag is its class label, letter for letter
@@ -2301,7 +2302,7 @@ describe('a rendered finding a spec excepts (#173)', () => {
     // with every element placed, all that is not found goes
     const placed = await check(scene({ a11y: [ROW(1)] }), rule, { baseline });
     expect(await removed(placed.report, placed.root)).toEqual(['android/a11y.SpeakableTextPresentCheck row', `${RULE} row (2)`, `${RULE} row (place not known, element 7)`]);
-  }, 30_000);
+  }, limit(30_000));
 
   // Issue #235. test inputs: one element's real results by the kit before it and by the kit of today, and the baseline izzy-ds
   // wrote then (test/fixtures/android/rendered/names)
@@ -2378,7 +2379,7 @@ describe('a rendered finding a spec excepts (#173)', () => {
     expect(withAccepted(none, [all[1]!], 'test: input', '2026-12-25').entries.map((e) => e.id)).toEqual([all[1]!.id]);
     const [unknown] = await found({ ...ROW(1), elementPlace: null, elementUnplaced: 'virtual' });
     expect(() => withAccepted(none, [unknown!], 'test: input', '2026-12-25')).toThrow(BaselineError);
-  }, 30_000);
+  }, limit(30_000));
 
   it('an element the kit placed says nothing of a baseline', async () => {
     const { before } = await check(scene({ a11y: [ROW(1), ROW(2), NAMELESS] }), entry(RULE, '[nothing]'));
@@ -2428,7 +2429,7 @@ describe('a rendered finding a spec excepts (#173)', () => {
       expect([policy.level, report.evaluation.exitCode]).toEqual([policy.level, 2]);
       expect(text).toMatch(/^ERROR .*older than this izzy-ds; run .* update/m);
     }
-  }, 30_000);
+  }, limit(30_000));
 
   // review 2 of #233, finding 3. test input: an entry of the core's whose finding is gone, in a run where core's check completed
   it('with results of an older kit, or of another ATF, --update-baseline removes nothing, in no scope', async () => {
@@ -2468,7 +2469,7 @@ describe('a rendered finding a spec excepts (#173)', () => {
         expect([policy.level, (await check(s, entry(RULE, 'all'), { env, policy })).report.evaluation.exitCode]).toEqual([policy.level, 2]);
       }
     }
-  }, 30_000);
+  }, limit(30_000));
 
   it('names each that asked for the version, or says that none did', async () => {
     const said = async (atf: RunAtf) => [...(await check(scene(undefined, { emuRecord: { atf } }))).before.values()].map((u) => u.detail);

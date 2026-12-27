@@ -7,6 +7,7 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { WebOptions } from '../../../src/adapters/web/options.js';
 import type { AdapterContext } from '../../../src/core/adapter.js';
 import { tempDir } from '../../helpers/temp.js';
+import { limit } from '../../helpers/limits.js';
 
 // counters on the comparator every closure is sorted with, and on every contained read
 const calls = vi.hoisted(() => ({ compare: 0, reads: [] as string[] }));
@@ -48,7 +49,7 @@ describe('Z05: after the first unresolved file, the walk is linear', () => {
     const files = ['src/chain/bad.ts', ...Array.from({ length: N }, (_, i) => `src/chain/c${i}.ts`)];
     expect(await report(root, files)).toEqual({ deps: null, named: ['src/chain/bad.ts'] });
     expect(calls.compare).toBeLessThan(10 * N); // the old walk sorted every suffix closure: about N^2/2 * log N comparisons
-  }, 30_000); // 400 files written: slow under load, and the bound is a count, not a time
+  }, limit(30_000)); // 400 files written: slow under load, and the bound is a count, not a time
   it('a file whose reader threw is read once, however many files import it, after an unresolved one', async () => {
     await write(root, 'src/thrown/s.svelte', '<script>\nlet a = 1;\n</script>\n'); // this temp project has no svelte
     for (let i = 0; i < 5; i++) await write(root, `src/thrown/u${i}.ts`, "import s from './s.svelte';\n");
