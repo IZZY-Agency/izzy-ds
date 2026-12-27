@@ -383,7 +383,7 @@ describe('runCheck: compat', () => {
       expect(units(r)).toEqual(['web:compat:stylelint', 'web:source:not-checked', `web:source:${CATALOG}`]);
       expect(byUnit(r, 'web:source:not-checked')).toEqual({
         unit: 'web:source:not-checked', scope: 'web', stage: 'source', outcome: 'error', findings: [],
-        detail: "these files in scope were not checked, as they need a tool this run can't use (stylelint): src/a.css, src/b.css; fix the web:compat errors and run the check again",
+        detail: "these files in scope were not checked, as compatibility checks of the platform failed (stylelint): src/a.css, src/b.css; fix the web:compat errors and run the check again",
       });
       expect(runCalls(web).map((c) => c.scope)).toEqual([{ all: false, files: [CATALOG], components: [] }]);
       expect(r.evaluation.exitCode).toBe(2);
@@ -408,7 +408,7 @@ describe('runCheck: compat', () => {
       const { r } = await at(['src/a.css', CATALOG], { toolVersions: new Error('npx exited 1') });
       expect(units(r)).toEqual(['web:compat', 'web:source:not-checked', `web:source:${CATALOG}`]);
       expect(byUnit(r, 'web:source:not-checked')?.detail).toBe(
-        "these files in scope were not checked, as they need a tool this run can't use: src/a.css; fix the web:compat errors and run the check again",
+        "these files in scope were not checked, as the compatibility check of the platform failed: src/a.css; fix the web:compat errors and run the check again",
       );
     });
 

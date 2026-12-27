@@ -449,8 +449,9 @@ const isFileNow = (root: string, file: string): Promise<boolean> => lstat(path.j
 function notCheckedUnit(p: Platform, files: readonly string[], errors: readonly CheckUnitResult[]): CheckUnitResult {
   const prefix = `${p}:compat:`;
   const tools = errors.filter((e) => e.unit.startsWith(prefix)).map((e) => e.unit.slice(prefix.length));
-  const named = tools.length === 0 ? '' : ` (${tools.join(', ')})`;
-  const detail = `these files in scope were not checked, as they need a tool this run can't use${named}: ${[...files].sort(compare).join(', ')}`;
+  // the checks that failed, not tools the files need: a file may use none of what one of them compares
+  const why = tools.length === 0 ? 'the compatibility check of the platform failed' : `compatibility checks of the platform failed (${tools.join(', ')})`;
+  const detail = `these files in scope were not checked, as ${why}: ${[...files].sort(compare).join(', ')}`;
   return {
     unit: `${p}:source:not-checked`, scope: p, stage: 'source', outcome: 'error', findings: [],
     detail: withHint(detail, `fix the ${p}:compat errors and run the check again`),

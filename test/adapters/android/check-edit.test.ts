@@ -4,7 +4,7 @@
 // source.test.ts passes them through SourceDeps.tools), so the cache check runs for real; the JDK is a fake answered by a
 // fake runner, which starts nothing. Issue #145: with the tools absent (no JDK, an empty tools cache, an empty PATH) every
 // file the stage checks without a tool is still checked, alone and beside a Kotlin file that is refused.
-import { chmodSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import type { Runner } from '../../../src/adapters/android/exec.js';
@@ -126,10 +126,20 @@ describe('check --tier edit with the Android tools absent (issue #145)', () => {
     expect(results).toEqual([...REFUSED, ['android:source:not-checked', 'error'], [`android:source:copy:${FILE}`, 'fail']]);
     const detail = units.find((u) => u.unit === 'android:source:not-checked')!.detail!;
     expect(detail).toContain(KT);
-    expect(detail).toContain('detekt, detekt-2, java');
+    expect(detail).toContain('compatibility checks of the platform failed (detekt, detekt-2, java)');
     expect(detail).not.toContain(FILE);
     expect(calls).toEqual([]);
     expect(exitCode).toBe(2);
+  });
+
+  it('a stale kit pin: named as a failed compatibility check, never as a tool the file needs', async () => {
+    const stale = (root: string) => {
+      const toml = path.join(root, '.izzy-ds/android/gradle/libs.versions.toml');
+      writeFileSync(toml, readFileSync(toml, 'utf8').replace(/^roborazzi = .*$/m, 'roborazzi = "0.0.1"'));
+    };
+    const { units } = await edit({ files: [KT, FILE], prepare: stale });
+    expect(units.map((u) => u.unit)).toEqual(['android:compat:roborazzi', 'android:source:not-checked', `android:source:copy:${FILE}`]);
+    expect(units[1]!.detail).toBe(`these files in scope were not checked, as compatibility checks of the platform failed (roborazzi): ${KT}; fix the android:compat errors and run the check again`);
   });
 
   it('a Kotlin file alone: the refusals and nothing else, as before', async () => {
