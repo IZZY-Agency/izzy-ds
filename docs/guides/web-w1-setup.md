@@ -799,6 +799,13 @@ The `edit` tier checks only the files you name, with the source stage only. It t
 npx --no-install izzy-ds check --tier edit --files src/components/Card.tsx
 ```
 
+A translation catalog listed in `platforms.web.options.i18n.catalogs` is checked too, wherever it is. A catalog needs no npm tool unless `source` also takes it as a file of its own, such as a catalog that ends in `.js`. When an edit of the source catalog changes what the pseudo-locale should hold, the pseudo-locale is reported as stale until you run `izzy-ds build`.
+
+A deleted file fails nothing by itself: an `ADVICE` line names it, on any host. These deletions can still fail:
+
+- the source catalog or the pseudo-locale file, as the config lists them;
+- a file that a Sass, Less or Tailwind stylesheet still imports: the error is on the stylesheet that lost it. In a project with such a stylesheet, a deleted file that one could import needs the npm tools, and a tool that is missing is an error that names the file and says why. At edit a template, a script or a catalog that a stylesheet imports by its full name is not looked for; the `pr` tier compiles every stylesheet and finds it.
+
 ### Tailwind classes
 
 `izzy-ds check` compiles each class it finds with your own Tailwind, from your Tailwind entry (the stylesheet that imports `tailwindcss`, here `src/app/globals.css`), and judges the CSS that comes out with the same rules as a stylesheet. A raw value fails with `web/tailwind-utility-value`, on the class's file and line, with the column in the message:

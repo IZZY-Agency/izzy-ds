@@ -84,6 +84,7 @@ describe.skipIf(process.platform === 'win32')("Android: a scoped run gives the w
   it('a file below a link both walks reach: the link is said with both keys, as the whole run says it', async () => {
     configure({ translations: ['app/**/strings.xml'] });
     write('shared/strings.xml', LOUD);
+    write('shared/A.kt', 'package demo\n'); // test input
     link('shared', 'app/linked');
     await same(['app/linked/strings.xml'], ['android:source:link:app/linked']);
     await same(['app/linked/A.kt'], ['android:source:link:app/linked']);
@@ -106,15 +107,17 @@ describe.skipIf(process.platform === 'win32')("Android: a scoped run gives the w
     }
   });
 
-  // as before #252: a changed path the walk does not return and no link covers is answered as a deleted one is
-  it('a string file that is gone, or that is in a folder the walk never enters, is no answer alone and nothing beside another', async () => {
+  // as before #252: a changed path that is there, that the walk does not return and no link covers
+  it('a string file in a folder the walk never enters is no answer alone and nothing beside another; one that is gone is named and fails nothing', async () => {
     configure({ translations: ['**/strings.xml'] });
     write('node_modules/pkg/strings.xml', LOUD);
     write('app/real/strings.xml', LOUD);
-    for (const file of ['app/gone/strings.xml', 'node_modules/pkg/strings.xml']) {
-      const alone = await edit(file);
-      expect([alone.results, alone.evaluation.exitCode], file).toEqual([[NONE], 1]);
-      await same([file, 'app/real/strings.xml'], ['android:source:copy:app/real/strings.xml']);
-    }
+    const [inside, gone] = ['node_modules/pkg/strings.xml', 'app/gone/strings.xml'];
+    const alone = await edit(inside);
+    expect([alone.results, alone.evaluation.exitCode]).toEqual([[NONE], 1]);
+    await same([inside, 'app/real/strings.xml'], ['android:source:copy:app/real/strings.xml']);
+    const deleted = await edit(gone); // issue #295
+    expect([deleted.results.map((u) => [u.unit, u.outcome]), deleted.evaluation.exitCode]).toEqual([[['android:source:deleted', 'pass']], 0]);
+    expect((await edit(gone, 'app/real/strings.xml')).results.map((u) => u.unit)).toEqual(['android:source:deleted', 'android:source:copy:app/real/strings.xml']);
   });
 });

@@ -49,6 +49,10 @@ export interface Adapter<O = unknown> {
   // true when its source stage also reads the platform's `translations` (iOS: the copy units over String Catalogs), so a
   // scoped edit of a translation file runs that stage (review codex-1 R14); absent: only `source` files do
   sourceReadsTranslations?: true;
+  // Those of `files` (changed paths, also ones no scope can hold) that its source stage reads besides `source` and
+  // `translations`, by the name its options give them, as `files` spells them and whether or not one is there: web's
+  // translation catalogs. A scoped edit of one runs that stage (issue #285). Absent: there are none
+  sourceAlsoReads?(ctx: AdapterContext<O>, files: readonly string[]): string[];
   // What its source stage says of the symbolic links among the files of `ctx.scope`, found by that stage's own walk and
   // without a tool (all three): a scoped edit of a link runs the stage only where this names one (issue #252). Absent:
   // where a glob matches the link's own path, as for any file
@@ -62,6 +66,10 @@ export interface Adapter<O = unknown> {
   // `ctx` is the context of the run it is asked for, as the stage will get it, but without `noTools`: that is what the
   // answer decides. Absent: every file needs the tools
   filesForTools?(ctx: AdapterContext<O>): Promise<string[]>;
+  // those of filesForTools' answer that need a tool only because a stylesheet that is compiled may read them: nothing in
+  // such a path (a README, a deleted partial) shows why a tool is asked for, so a refused tool's report names it and says
+  // that. Asked only then, with the same `ctx`. Absent: there is none
+  filesForCompile?(ctx: AdapterContext<O>): Promise<string[]>;
   // the rendered rules a spec's `rendered-exceptions` may cover on this platform (issue #160): a platform's own audit
   // that can be wrong on an element. Absent: none. Never a screenshot comparison, a crash or a missing render. A refused
   // rule says why, in words the `<p>/rendered-exception-rule` finding prints.

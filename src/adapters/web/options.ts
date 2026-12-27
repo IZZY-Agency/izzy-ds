@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { z } from 'zod';
 import type { Config } from '../../core/config.js';
 import { isRepoPath } from '../../core/safe-fs.js';
@@ -114,4 +115,16 @@ export const webOutputOptionsSchema: z.ZodType<WebOutputOptions> = z.strictObjec
 // The pseudo-locale: the option, or `${language(sourceLocale)}-XA`.
 export function pseudoLocaleOf(options: WebOptions, config: Config): string {
   return options.i18n.pseudoLocale ?? `${config.sourceLocale.split('-')[0]}-XA`;
+}
+
+/**
+ * The repo path of a catalog for one locale, normalised by the join: the options allow `src/./i18n` and `src//i18n`, which an edit's
+ * paths and stored paths never spell. Whoever builds or checks a catalog expands it here, so all name one file alike.
+ * The pseudo-locale can be any text: one that brings in a `..` leaves the path as written, no repo path, which every
+ * reader and writer refuses. Normalised, it could name a file that is no catalog, and a build would replace that one.
+ */
+export function catalogFile(config: Config, catalog: CatalogSpec, locale: string): string {
+  const file = catalog.path.replaceAll('{locale}', locale);
+  if (file.split('/').includes('..')) return config.packageDir === '.' ? file : `${config.packageDir}/${file}`;
+  return path.posix.join(config.packageDir, file);
 }

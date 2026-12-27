@@ -15,7 +15,8 @@
 //   <p>:<stage>:none (no units); off-host <p>:source and <p>:rendered (not-run, ci-environment);
 //   <p>:rendered in a read-only run without builds (not-run, build);
 //   <p>:source:not-checked (error): at edit, the files in scope a refused tool held back while the stage ran on the
-//   others (Adapter.filesForTools).
+//   others (Adapter.filesForTools);
+//   <p>:source:deleted (pass, with an advice): at edit, the changed paths of the platform that are not there (issue #295).
 // The rendered stage (rendered.ts) adds <p>:rendered for a digest it can't compute and <p>:coverage:<Name>/<state>.
 // Evaluation turns a unit into an error, dropping its findings, when a finding's file isn't a repo path (so no such
 // path is ever stored) or when two findings in the run share one baseline id (so one accepted entry can never cover
@@ -57,7 +58,7 @@ import { CLOSURE_PLATFORMS, getGraph, type DependencyGraph, type DigestExtras } 
 import { gapUnitId } from './gaps.js';
 import { withHint } from './hints.js';
 import { installHint } from './install-hint.js';
-import { linksOf } from './links.js';
+import { goneOf, linksOf } from './links.js';
 import {
   applyExceptions, exceptionsOf, isExceptionRule, judgeValidity, misnamed, notJudgedBecause, unmatchedUnit, type ExceptionReport, type InForce, type Validity,
 } from './rendered-exceptions.js';
@@ -219,7 +220,13 @@ export async function checkRun(opts: RunCheckOptions, extras: RunCheckExtras = {
     const pc = config.platforms[pa.platform];
     return [...(pc?.source ?? []), ...(pa.adapter.sourceReadsTranslations === true ? (pc?.translations ?? []) : [])];
   };
-  const editsSource = (pa: PreparedAdapter, files: readonly string[]) => files.some((f) => repoPaths(root, run).matches(f, sourceGlobs(pa)));
+  // Those of `files` the source stage may have something to say of: a glob matches them, or the adapter names them (issue
+  // #285). Off its host an adapter is asked nothing
+  const forSource = (pa: PreparedAdapter, files: readonly string[]): string[] => {
+    const also = new Set(pa.onHost ? pa.adapter.sourceAlsoReads?.(pa.ctx, files) : []);
+    return files.filter((f) => also.has(f) || repoPaths(root, run).matches(f, sourceGlobs(pa)));
+  };
+  const editsSource = (pa: PreparedAdapter, files: readonly string[]) => forSource(pa, files).length > 0;
   // Whether a changed link is a link the source stage names, only that stage's own walk can tell: the adapter is asked, and
   // a link it says nothing of starts nothing. An adapter that can't be asked goes by its globs, as for any file (issue #252)
   const changed = scope.all ? [] : scope.files;
@@ -241,6 +248,11 @@ export async function checkRun(opts: RunCheckOptions, extras: RunCheckExtras = {
     linkAnswers.set(pa, answer);
     return answer;
   };
+  // The changed paths that are not there: nothing in them can be checked, which is said and fails no run (issue #295). They stay
+  // in the stage's scope, as it may still have something to say: of a link above one, of a file that has lost its import
+  const gone = new Set(tier === 'edit' && has('source') ? goneOf(root, changed) : []);
+  // whether the source stage has a changed path that is there, or a name no path can hold
+  const editsMore = (pa: PreparedAdapter) => editsSource(pa, [...editedFiles(pa).filter((f) => !gone.has(f)), ...(opts.rejected ?? [])]);
   const runsStage = async (pa: PreparedAdapter, stage: AdapterStage): Promise<boolean> => {
     if (!has(stage)) return false;
     if (stage === 'source' && tier === 'edit' && !scope.all) return editsSource(pa, [...editedFiles(pa), ...(opts.rejected ?? [])]) || editsLink(pa);
@@ -262,9 +274,13 @@ export async function checkRun(opts: RunCheckOptions, extras: RunCheckExtras = {
   for (const pa of ready) {
     const st: AdapterStage[] = [];
     for (const s of ADAPTER_STAGES) if (await runsStage(pa, s)) st.push(s);
-    // Off-host: none of its methods is called and its tools are never compared.
+    // said on any host: a path that is not there needs none to be named
+    const deleted = st.includes('source') ? forSource(pa, [...gone]) : [];
+    if (deleted.length > 0) results.push(deletedUnit(pa.platform, deleted));
+    // Off-host: none of its methods is called and its tools are never compared. Where every file of the edit is gone, no
+    // work is left that needs the host
     if (!pa.onHost) {
-      for (const s of st) results.push(offHostUnit(pa, `${pa.platform}:${s}`, s));
+      for (const s of st) if (deleted.length === 0 || editsMore(pa)) results.push(offHostUnit(pa, `${pa.platform}:${s}`, s));
       continue;
     }
     // The rendered stage is a build: a run that may start none leaves it out here, whoever the caller is (issue #172).
@@ -278,6 +294,17 @@ export async function checkRun(opts: RunCheckOptions, extras: RunCheckExtras = {
   const compared = await Promise.all(
     toRun.map(({ pa, stages: st }, i) => (splits[i]?.held.length === 0 ? { tools: {}, errors: [] } : compareCompat(pa, root, compat, st, tier))),
   );
+  // Of the files a refused tool holds back, those it is asked for only as a compile may read them. An adapter that fails to
+  // say leaves the refusal to stand alone
+  const forCompile = await Promise.all(toRun.map(async ({ pa }, i): Promise<string[]> => {
+    const held = splits[i]?.held ?? [];
+    if (compared[i]!.errors.length === 0 || held.length === 0) return [];
+    try {
+      return (await pa.adapter.filesForCompile?.({ ...pa.ctx, scope })) ?? [];
+    } catch {
+      return [];
+    }
+  }));
   // `tools` is also the rendered stage's tool versions (Task 11): toolVersions runs at most once per platform.
   // `rest`: what the source stage still checks when a refused tool holds the other files back. `noTools`: no comparison
   // stands behind the stage, so it may start no tool (AdapterContext.noTools).
@@ -288,9 +315,12 @@ export async function checkRun(opts: RunCheckOptions, extras: RunCheckExtras = {
     const split = splits[i];
     if (split?.held.length === 0) passed.push({ ...entry, tools: {}, noTools: true });
     else if (tools && errors.length === 0) passed.push({ ...entry, tools });
-    else if (split?.others) {
-      results.push(notCheckedUnit(entry.pa.platform, split.held, errors));
-      passed.push({ ...entry, tools: {}, rest: split.rest, noTools: true });
+    else if (split !== undefined) {
+      const held = split.held.filter((f) => !gone.has(f)); // said above
+      const compiled = forCompile[i]!;
+      // with no other work the refusal is the whole answer, but where nothing in a path shows why a tool is asked for
+      if (compiled.length > 0 || (split.others && held.length > 0)) results.push(notCheckedUnit(entry.pa.platform, held, compiled, errors));
+      if (split.others) passed.push({ ...entry, tools: {}, rest: split.rest, noTools: true });
     }
   });
 
@@ -345,8 +375,8 @@ export async function checkRun(opts: RunCheckOptions, extras: RunCheckExtras = {
       continue;
     }
     // selected only by a changed name no path can hold, or by a changed link: the adapter says whether it would check
-    // that file, or what that link leads to, and nothing is an answer (issues #121 and #252)
-    const mayBeEmpty = tier === 'edit' && !scope.all && !editsSource(pa, editedFiles(pa));
+    // that file, or what that link leads to, and nothing is an answer (issues #121 and #252). So it is where every file is gone
+    const mayBeEmpty = tier === 'edit' && !scope.all && !editsSource(pa, editedFiles(pa).filter((f) => !gone.has(f)));
     results.push(...(await runStage(pa, 'source', tier === 'edit' ? scope : { all: true }, { mayBeEmpty, noTools })));
   }
   // 7. Rendered, on the same platforms: the components the graph selects, with cached results reused (rendered.ts).
@@ -457,16 +487,34 @@ export async function compareCompat(
 }
 
 // An error, as every other thing a check could not look at: the human report prints it under every policy, and no gap
-// excuses it. `errors`: what compareCompat answered; a refusal of one tool names it in its unit id
-function notCheckedUnit(p: Platform, files: readonly string[], errors: readonly CheckUnitResult[]): CheckUnitResult {
+// excuses it. `errors`: what compareCompat answered; a refusal of one tool names it in its unit id. `compiled`: the paths
+// that need a tool only as a compile may read them, deleted ones too (Adapter.filesForCompile)
+function notCheckedUnit(p: Platform, files: readonly string[], compiled: readonly string[], errors: readonly CheckUnitResult[]): CheckUnitResult {
   const prefix = `${p}:compat:`;
   const tools = errors.filter((e) => e.unit.startsWith(prefix)).map((e) => e.unit.slice(prefix.length));
   // the checks that failed, not tools the files need: a file may use none of what one of them compares
   const why = tools.length === 0 ? 'the compatibility check of the platform failed' : `compatibility checks of the platform failed (${tools.join(', ')})`;
-  const detail = `these files in scope were not checked, as ${why}: ${[...files].sort(compare).map(quoted).join(', ')}`;
+  const named = (list: readonly string[]) => [...list].sort(compare).map(quoted).join(', ');
+  const detail = [
+    files.length > 0 ? `these files in scope were not checked, as ${why}: ${named(files)}` : why,
+    ...(compiled.length > 0 ? [`a stylesheet that is compiled may read these paths, so they need the tools: ${named(compiled)}`] : []),
+  ].join('; ');
   return {
     unit: `${p}:source:not-checked`, scope: p, stage: 'source', outcome: 'error', findings: [],
     detail: withHint(detail, `fix the ${p}:compat errors and run the check again`),
+  };
+}
+
+const MAX_NAMED = 20; // how many of the paths that are gone are named, the rest counted
+
+// It passes, as nothing is wrong with a deleted file, and its advice is printed under every policy. Without git, which a hook may
+// not have, a path that is gone can't be told from one that never was, so the words hold for both.
+function deletedUnit(p: Platform, files: readonly string[]): CheckUnitResult {
+  const more = files.length > MAX_NAMED ? `, and ${files.length - MAX_NAMED} more` : '';
+  const names = [...files].sort(compare).slice(0, MAX_NAMED).map(quoted).join(', ');
+  return {
+    unit: `${p}:source:deleted`, scope: p, stage: 'source', outcome: 'pass', findings: [],
+    advice: `these changed paths are not there now (deleted or moved, or never there), so nothing in them was checked: ${names}${more}`,
   };
 }
 

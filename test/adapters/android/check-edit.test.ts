@@ -141,6 +141,20 @@ async function edit({ files = [FILE], tools = 'there', source = ['app/src/main/k
   return { units, results: units.map((r): [string, string] => [r.unit, r.outcome]), calls, asked, forTools, exitCode: report.evaluation.exitCode };
 }
 
+describe('a deleted file at edit, on Android (issue #295)', () => {
+  it.each([FILE, KT, LAYOUT])('%s alone is named and fails nothing, and no tool is asked for', async (file) => {
+    const { units, asked, calls, exitCode } = await edit({ tools: 'absent', files: [file], source: WIDE, prepare: (root) => rmSync(path.join(root, file)) });
+    expect(units.map((u) => [u.unit, u.outcome])).toEqual([['android:source:deleted', 'pass']]);
+    expect(units[0]!.advice).toContain(`: "${file}"`);
+    expect([asked.versions, calls, exitCode]).toEqual([0, [], 0]);
+  });
+
+  it('beside a changed file both are said', async () => {
+    const { results } = await edit({ tools: 'absent', files: [KT, FILE], prepare: (root) => rmSync(path.join(root, KT)) });
+    expect(results).toEqual([['android:source:deleted', 'pass'], [`android:source:copy:${FILE}`, 'fail']]);
+  });
+});
+
 describe('check --tier edit on a Compose app (review 2 S4)', () => {
   it('an edited strings.xml alone reaches its copy unit when the tools are there; no tool is probed', async () => {
     const { results, calls } = await edit();
@@ -208,9 +222,8 @@ describe('check --tier edit with the Android tools absent (issue #145)', () => {
     expect(await edit({ tools: 'absent', files: [KT] })).toMatchObject({ results: REFUSED, calls: [], exitCode: 2 });
   });
 
-  // Kotlin the stage would not take (its own exclusions, or no file there now) needs no tool and is not held back
+  // Kotlin the stage would not take (its own exclusions; a deleted file: issue #295 above) needs no tool and is not held back
   const NOT_TAKEN: [string, string, Edit][] = [
-    ['deleted', KT, { prepare: (root) => rmSync(path.join(root, KT)) }],
     ['under platforms.android.generated', KT, { generated: ['app/src/main/kotlin/demo/**'] }],
     ["in the kit's own folder", '.izzy-ds/android/build.gradle.kts', { source: ['.izzy-ds/**/*.kts'] }],
     ['in the generated tokens', 'tokens-dist/android/Tokens.kt', {}],
