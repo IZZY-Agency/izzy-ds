@@ -5,13 +5,12 @@
 // `stringUnit.value` of every locale, plural, device and substitution variations included; in the source locale a key
 // with no unit is its own value. A key with `shouldTranslate: false` is skipped. Lines come from the catalog's text
 // through the same JSON locator the web copy rules use. Nothing here needs a build, so it runs in every tier.
-import { pathKey } from './files.js';
 import { gapsInScope } from '../../../check/gaps.js';
 import { COPY_RULE, copyTellMessage, copyTells } from '../../../check/copy-tells.js';
 import { locate, positions, type Located } from '../../../check/json-locate.js';
 import type { SourceLink } from '../../../check/links.js';
 import type { AdapterContext } from '../../../core/adapter.js';
-import { takesFile, type RepoGap } from '../../../core/glob.js';
+import { repoPaths, type RepoGap } from '../../../core/glob.js';
 import { readBytesCapped } from '../../../core/safe-fs.js';
 import type { CheckUnitResult, Finding } from '../../../core/types.js';
 import { catalogFiles, isCatalog } from '../catalog/gate.js';
@@ -103,7 +102,7 @@ export interface LinkWalk {
 /** The walk of `platforms.ios.translations`, whatever the scope. */
 export async function iosCatalogs(ctx: AdapterContext<IosOptions>): Promise<{ files: string[]; gaps: RepoGap[] } & LinkWalk> {
   const translations = ctx.config.platforms.ios?.translations ?? [];
-  return { ...(await catalogFiles(ctx.root, translations)), takes: (f) => takesFile(f, translations, [], isCatalog) };
+  return { ...(await catalogFiles(ctx.root, translations, ctx.run)), takes: (f) => repoPaths(ctx.root, ctx.run).takes(f, translations, [], isCatalog) };
 }
 
 /**
@@ -112,8 +111,7 @@ export async function iosCatalogs(ctx: AdapterContext<IosOptions>): Promise<{ fi
  */
 export async function iosCopyUnits(ctx: AdapterContext<IosOptions>): Promise<{ units: CheckUnitResult[]; gaps: RepoGap[] } & LinkWalk> {
   const { files: all, gaps, links, takes } = await iosCatalogs(ctx);
-  const scoped = ctx.scope.all ? null : new Set(ctx.scope.files.map(pathKey));
-  const catalogs = scoped === null ? all : all.filter((f) => scoped.has(pathKey(f))); // V06: one file, either Unicode form
+  const catalogs = ctx.scope.all ? all : repoPaths(ctx.root, ctx.run).named(all, ctx.scope.files); // V06: one file, either Unicode form
   const units: CheckUnitResult[] = [];
   for (const rel of catalogs) {
     try {

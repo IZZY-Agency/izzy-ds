@@ -8,6 +8,7 @@ import { webOptionsSchema } from '../../../src/adapters/web/options.js';
 import { compiledRows, LINTERS, linkKitPackages, runOn } from './run-on.js';
 import { oneName } from '../../helpers/mac-only.js';
 import { tempDir } from '../../helpers/temp.js';
+import { formsAreOne } from '../../support/unicode.js';
 
 // Every source below is a test input.
 const fnLeak = (name: string) => ['@function gap() {', '  @return 13px;', '}', `.${name} {`, '  padding: gap();', '}', ''].join('\n');
@@ -111,6 +112,14 @@ describe('the compiled check: where findings go', () => {
       { variables: 'run', compile: true, run: ['main.scss', 'gen.scss'], generated: ['lib/_gen.scss'] },
     );
     expect(compiledRows(run)).toEqual([['main.scss', 2, 'web/registry-only', 'padding: 13px', '(in the compiled CSS of main.scss, from lib/_x.scss)']]);
+  });
+
+  // issue #277
+  it.runIf(formsAreOne()).each([['ge\u0301ne\u0301re\u0301', 'g\u00e9n\u00e9r\u00e9'], ['g\u00e9n\u00e9r\u00e9', 'ge\u0301ne\u0301re\u0301']])('drops one in a generated file listed under %j when the config holds %j', async (disk, typed) => {
+    const files = { 'main.scss': `@use '${disk}/x';\n`, [`${disk}/_x.scss`]: '.g {\n  padding: 13px;\n}\n' }; // test input
+    const rows = async (generated: string[]) => compiledRows(await runOn(files, { variables: 'run', compile: true, run: ['main.scss'], generated }));
+    expect(await rows([])).toHaveLength(1);
+    expect(await rows([`${typed}/_x.scss`])).toEqual([]);
   });
 
   it('sends a node_modules finding to the line that imports the package, matched exactly', async () => {

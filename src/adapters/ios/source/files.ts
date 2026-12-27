@@ -6,18 +6,11 @@ import path from 'node:path';
 import { gapsInScope } from '../../../check/gaps.js';
 import { sourceLinks, type SourceLink } from '../../../check/links.js';
 import type { AdapterContext } from '../../../core/adapter.js';
-import { takesFile, walkRepo, type RepoGap } from '../../../core/glob.js';
+import { repoPaths, walkRepo, type RepoGap } from '../../../core/glob.js';
 import { homeLayout } from '../../../core/layout.js';
 import type { IosOptions } from '../options.js';
 
 export const NEVER_SOURCE_DIRS: readonly string[] = Object.freeze(['.izzy-ds', '.build', 'DerivedData', 'Pods']);
-
-/**
- * The key two spellings of one path share (review codex-1, V06): a name in `scope.files` and the name the file system
- * lists may differ in Unicode form (É precomposed or E + combining accent), so they are compared in NFC. What is passed
- * to the tools and reported is always the on-disk spelling.
- */
-export const pathKey = (p: string): string => p.normalize('NFC');
 
 export interface IosSourceFiles {
   all: string[]; // the whole source set (the checker's context)
@@ -30,7 +23,11 @@ export interface IosSourceFiles {
   takes: (file: string) => boolean; // whether the walk takes a file of this path
 }
 
-/** The lists sorted. */
+/**
+ * The lists sorted. A name in `scope.files` and the one the file system lists may differ in Unicode form (É precomposed or E +
+ * combining accent; review codex-1, V06): repoPaths tells whether they are one file. What is passed to the tools and
+ * reported is always the on-disk spelling.
+ */
 export async function iosSourceFiles(ctx: AdapterContext<IosOptions>): Promise<IosSourceFiles> {
   const platform = ctx.config.platforms.ios;
   const source = platform?.source ?? [];
@@ -40,23 +37,22 @@ export async function iosSourceFiles(ctx: AdapterContext<IosOptions>): Promise<I
   const generated = platform?.generated ?? [];
   // `node_modules` too: the walk never enters one, and a scoped name is judged by this filter alone
   const isSource = (f: string) => f.endsWith('.swift') && !emitted.has(f) && !f.split('/').some((seg) => NEVER_SOURCE_DIRS.includes(seg) || seg === 'node_modules');
-  const { files: all, links: linkedFiles, linkedFolders, gaps } = await walkRepo(ctx.root, source, generated, { skipNames: NEVER_SOURCE_DIRS, keep: isSource, linkedFolders: true });
+  const { files: all, links: linkedFiles, linkedFolders, gaps } = await walkRepo(ctx.root, source, generated, { skipNames: NEVER_SOURCE_DIRS, keep: isSource, linkedFolders: true, run: ctx.run });
   const links = sourceLinks(linkedFiles, linkedFolders);
-  const takes = (f: string) => takesFile(f, source, generated, isSource);
+  const paths = repoPaths(ctx.root, ctx.run);
+  const takes = (f: string) => paths.takes(f, source, generated, isSource);
   if (ctx.scope.all) return { all, inScope: all, links, gaps, takes };
-  const wanted = new Set(ctx.scope.files.map(pathKey));
-  const inScope = all.filter((f) => wanted.has(pathKey(f)));
+  const inScope = paths.named(all, ctx.scope.files); // V06: one file, either Unicode form
   const met = gapsInScope(ctx.root, gaps, ctx.scope, takes, ctx.rejected);
   return { all, inScope, links, gaps: met, takes };
 }
 
 /**
  * The files the stage gives to SwiftLint and the checker over this scope (Adapter.filesForTools): its own selection, asked
- * before it runs, in the scope's spelling (pathKey). A linked source is not one: the stage reports it without a tool.
+ * before it runs, in the scope's spelling. A linked source is not one: the stage reports it without a tool.
  */
 export async function swiftForTools(ctx: AdapterContext<IosOptions>): Promise<string[]> {
   const { inScope } = await iosSourceFiles(ctx);
   if (ctx.scope.all) return inScope;
-  const taken = new Set(inScope.map(pathKey));
-  return ctx.scope.files.filter((f) => taken.has(pathKey(f)));
+  return repoPaths(ctx.root, ctx.run).named(ctx.scope.files, inScope);
 }

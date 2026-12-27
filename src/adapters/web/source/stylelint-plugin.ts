@@ -5,6 +5,7 @@ import { readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import type { ChildNode, Declaration, Root } from 'postcss';
 import stylelint from 'stylelint';
+import { repoPaths } from '../../../core/glob.js';
 import { indexRegistry, type Registry, type RegistryToken } from '../../../core/registry.js';
 import {
   addFeed,
@@ -45,6 +46,7 @@ export interface PluginOptions {
   unknownVariables?: 'report' | 'skip'; // 'skip' in an editor, where `variables` holds only the open file's definitions
   generated?: string[]; // globs, relative to `root`: generated files are exempt
   root?: string; // the directory `generated` is relative to (the repo root); default process.cwd()
+  run?: object; // the izzy-ds run the lint is part of (AdapterContext.run): what it asks of the file system is asked once
 }
 
 // An option set to undefined counts as absent.
@@ -57,6 +59,7 @@ const POSSIBLE_OPTIONS = {
   feeds: [isObject],
   generated: [isString],
   root: [isString],
+  run: [isObject],
   variables: [isObject],
   functions: [isString],
   unknownVariables: ['report', 'skip'],
@@ -88,11 +91,13 @@ function indexOf(registry: Registry, tailwind: Record<string, string> | undefine
   return index;
 }
 
-function isGenerated(root: Root, generated: string[] | undefined, base: string | undefined): boolean {
+// What the file system says of an accented name is kept for the izzy-ds run the lint is part of; by itself, Stylelint gives each
+// sheet one result, for all its rules.
+function isGenerated(root: Root, { generated, root: base, run }: PluginOptions, result: stylelint.PostcssResult): boolean {
   const file = root.source?.input.file;
   if (!file || !generated || generated.length === 0) return false;
-  const rel = path.relative(path.resolve(base ?? process.cwd()), file).split(path.sep).join('/');
-  return generated.some((g) => path.posix.matchesGlob(rel, g));
+  const dir = path.resolve(base ?? process.cwd());
+  return repoPaths(dir, run ?? result).leavesOut(path.relative(dir, file).split(path.sep).join('/'), generated);
 }
 
 // A declaration's property as the browser reads it (`--a\62` is `--ab`, `\2d\2d x` is `--x`): every rule compares this.
@@ -151,7 +156,7 @@ function defineRule(ruleName: string, check: Check, extraFeeds: boolean) {
       );
       if (!valid) return;
       const options = (secondary ?? {}) as PluginOptions;
-      if (isGenerated(root, options.generated, options.root)) return;
+      if (isGenerated(root, options, result)) return;
       let registry = options.registry;
       if (!registry && options.registryPath) {
         try {
@@ -312,7 +317,7 @@ function defineMotionRule(ruleName: string, motionRule: MotionRule) {
       );
       if (!valid) return;
       const options = (secondary ?? {}) as PluginOptions;
-      if (isGenerated(root, options.generated, options.root)) return;
+      if (isGenerated(root, options, result)) return;
       const found = readMotion(root);
       if ('failed' in found) {
         if (failureReported.has(root)) return;

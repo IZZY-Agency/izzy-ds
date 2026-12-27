@@ -157,14 +157,16 @@ describe.skipIf(!canLink)('a web source that is a symbolic link', () => {
       await same(['src/theme.css'], []);
     }, 120_000);
 
-    it('finding 2: `generated` is asked for the name the folder lists, not for the other Unicode form git gives', async () => {
+    // turned around by #277: the walk knew one form of a name only, so `generated` in the other left nothing out
+    it('finding 2: `generated` leaves out the name the folder lists in either Unicode form, whichever form git gives', async () => {
       const [listed, named] = ['src/cafe\u0301.css', 'src/caf\u00e9.css'];
       link('../shared/bad.css', listed);
       if (!existsSync(at(named))) return; // this volume keeps the two forms apart
-      configure({ generated: [...GENERATED, named] });
       await same([named], [`web:source:link:${listed}`]);
-      configure({ generated: [...GENERATED, listed] });
-      await same([named], []);
+      for (const generated of [named, listed]) {
+        configure({ generated: [...GENERATED, generated] });
+        await same([named], []);
+      }
     }, 120_000);
 
     it('finding 3: a catalog the config names is checked wherever it is, a linked one too', async () => {

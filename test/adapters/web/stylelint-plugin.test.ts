@@ -1,9 +1,10 @@
 import { execFileSync } from 'node:child_process';
-import { createRequire } from 'node:module';
-import { rmSync, writeFileSync } from 'node:fs';
+import { createRequire, syncBuiltinESMExports } from 'node:module';
+import fs, { mkdirSync, rmSync, writeFileSync, type BigIntStats } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import stylelint from 'stylelint';
+import { formsAreOne } from '../../support/unicode.js';
 import { describe, expect, it } from 'vitest';
 import type { Registry } from '../../../src/core/registry.js';
 import { pluginPath, RULES } from '../../../src/adapters/web/source/stylelint-plugin.js';
@@ -117,6 +118,59 @@ describe('izzy-ds stylelint plugin', () => {
     };
     expect(await run('src/gen/a.css')).toEqual([]);
     expect(await run('src/a.css')).toEqual(expected);
+  });
+
+  // issue #277: a stylesheet of the run is judged by the plugin too, in either Unicode form of its name
+  it.runIf(formsAreOne()).each([['Cafe\u0301', 'Caf\u00e9'], ['Caf\u00e9', 'Cafe\u0301']])('a generated glob takes out a folder listed as %j when it holds %j', async (disk, typed) => {
+    const projectRoot = tempDir('izzy-plugin-forms-');
+    mkdirSync(join(projectRoot, 'src', disk), { recursive: true });
+    writeFileSync(join(projectRoot, 'src', disk, 'a.css'), code); // test input
+    const run = async (generated: string[]) => {
+      const res = await stylelint.lint({
+        code, codeFilename: join(projectRoot, 'src', disk, 'a.css'),
+        config: { plugins: [pluginPath()], rules: { [RULES.use]: [true, { registry, generated, root: projectRoot }] } },
+      });
+      return res.results[0]!.warnings.length;
+    };
+    expect(await run([`src/${typed}/**`])).toBe(0);
+    expect(await run(['src/other/**'])).toBeGreaterThan(0);
+  });
+
+  // The plugin runs from dist, so node:fs itself is counted. The folder in the other form is not there, as on a volume that keeps
+  // the forms apart, so each rule goes on to judge the sheet.
+  it('asks the file system of a folder once for a sheet, whatever its rules, and once for a run', async () => {
+    const [disk, typed] = ['Cafe\u0301', 'Caf\u00e9'];
+    const projectRoot = tempDir('izzy-plugin-asks-');
+    mkdirSync(join(projectRoot, 'src', disk), { recursive: true });
+    const other = join(projectRoot, 'src', typed);
+    const real = fs.lstatSync;
+    let calls = 0;
+    fs.lstatSync = ((p: string, o?: { bigint: true }): BigIntStats => {
+      if (o?.bigint === true) calls++;
+      if (p === other) throw Object.assign(new Error('ENOENT: test input'), { code: 'ENOENT' });
+      return real(p, o!);
+    }) as typeof real;
+    syncBuiltinESMExports();
+    const asks = async (options: Record<string, unknown>) => {
+      calls = 0;
+      for (const file of ['a.css', 'b.css', 'c.css']) {
+        const on = [true, { registry, generated: [`src/${typed}/**`], root: projectRoot, ...options }];
+        const res = await stylelint.lint({
+          code, codeFilename: join(projectRoot, 'src', disk, file), // test input
+          config: { plugins: [pluginPath()], rules: { [RULES.use]: on, [RULES.declaration]: on, [RULES.redeclare]: on, [RULES.transitionAll]: on } } as never,
+        });
+        expect(res.results[0]!.invalidOptionWarnings).toEqual([]);
+        expect(res.results[0]!.warnings.length).toBeGreaterThan(0);
+      }
+      return calls;
+    };
+    try {
+      expect(await asks({})).toBe(3 * 2); // by itself, Stylelint is asked of one sheet at a time
+      expect(await asks({ run: {} })).toBe(2);
+    } finally {
+      fs.lstatSync = real;
+      syncBuiltinESMExports();
+    }
   });
 
   it('reads the registry from registryPath relative to the working directory', async () => {

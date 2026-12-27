@@ -24,6 +24,8 @@ import { guardedSource } from '../../../src/adapters/web/tool-guard.js';
 import { tempDir } from '../../helpers/temp.js';
 import { git, isolateGit } from '../../support/git.js';
 import { limit } from '../../helpers/limits.js';
+import { resolvedAdditions } from '../../../src/adapters/web/source/files.js';
+import { formsAreOne } from '../../support/unicode.js';
 
 const fixture = realpathSync(path.join(import.meta.dirname, '../../fixtures/web-tailwind'));
 
@@ -509,6 +511,28 @@ describe('round 4, row 3: a repo file is judged in any context', () => {
     // Tailwind's own keyframes (animate-spin, from the package) raise nothing
     expect(units.filter((u) => u.unit.includes('node_modules'))).toEqual([]);
   }, 60_000);
+});
+
+// issues #277 and #296: the disk lists a file in one Unicode form, the config or the changed path holds the other
+describe.runIf(formsAreOne()).each([['ge\u0301ne\u0301re\u0301', 'g\u00e9n\u00e9r\u00e9'], ['g\u00e9n\u00e9r\u00e9', 'ge\u0301ne\u0301re\u0301']])('a stylesheet Tailwind loads, listed as %j and named %j', (disk, typed) => {
+  const RAW = '/* test input */\n@layer base {\n  .badge {\n    padding: 13px;\n  }\n}\n';
+  const rootWith = (ext: string) =>
+    copyOf((r) => {
+      write(r, `src/app/${disk}.${ext}`, RAW);
+      importIntoEntry(r, `./${disk}.${ext}`);
+      write(r, 'src/components/Badge.tsx', '// test input\nexport const B = () => <p className="badge" />;\n');
+    });
+  it('is judged by an edit that names it', async () => {
+    const units = runSource(await ctxOf(rootWith('txt'), { all: false, files: [`src/app/${typed}.txt`], components: [] }));
+    expect(linesOf(await units, `web:source:tailwind:src/app/${disk}.txt`)).toEqual([['web/registry-only', 4]]);
+  }, 60_000);
+  it('is not scanned as one of the source set where `generated` names it', async () => {
+    const generated = { globs: [`src/app/${typed}.css`], files: new Set<string>(), tokenDefinitions: new Set<string>() };
+    const whole = { css: [], markup: [], scripts: [], unsupported: [], gaps: [], links: [] };
+    const root = rootWith('css');
+    expect(resolvedAdditions({ root }, generated, whole, [`src/app/${disk}.css`])).toEqual([]);
+    expect(resolvedAdditions({ root }, { ...generated, globs: [] }, whole, [`src/app/${disk}.css`])).toEqual([`src/app/${disk}.css`]);
+  });
 });
 
 describe('round 4, row 4: an escaped reset is still a reset', () => {

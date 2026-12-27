@@ -10,10 +10,9 @@
 import { XMLValidator } from 'fast-xml-parser';
 import path from 'node:path';
 import { COPY_RULE, copyTellMessage, copyTells } from '../../check/copy-tells.js';
-import { pathsNamed } from '../../check/gaps.js';
 import { sourceLinks, type SourceLink } from '../../check/links.js';
 import type { AdapterContext } from '../../core/adapter.js';
-import { takesFile, walkRepo, type RepoGap } from '../../core/glob.js';
+import { repoPaths, walkRepo, type RepoGap } from '../../core/glob.js';
 import { readTextSafe } from '../../core/safe-fs.js';
 import type { CheckUnitResult, Finding } from '../../core/types.js';
 import { lineAt, lineStartsOf } from './kotlin-text.js';
@@ -124,8 +123,8 @@ export interface AndroidWalk {
 export async function stringFiles(ctx: AdapterContext<AndroidOptions>): Promise<AndroidWalk> {
   const globs = ctx.config.platforms.android?.translations ?? [];
   const keep = (f: string) => !isPseudo(path.posix.dirname(f));
-  const { files, links, linkedFolders, gaps } = await walkRepo(ctx.root, globs, [], { keep, rejectsIn: isPseudo, linkedFolders: true });
-  return { files, gaps, links: sourceLinks(links, linkedFolders), takes: (f) => takesFile(f, globs, [], keep) };
+  const { files, links, linkedFolders, gaps } = await walkRepo(ctx.root, globs, [], { keep, rejectsIn: isPseudo, linkedFolders: true, run: ctx.run });
+  return { files, gaps, links: sourceLinks(links, linkedFolders), takes: (f) => repoPaths(ctx.root, ctx.run).takes(f, globs, [], keep) };
 }
 
 /**
@@ -133,7 +132,7 @@ export async function stringFiles(ctx: AdapterContext<AndroidOptions>): Promise<
  * opens nothing else.
  */
 export async function copyUnits(ctx: AdapterContext<AndroidOptions>, found: readonly string[]): Promise<CheckUnitResult[]> {
-  const files = ctx.scope.all ? found : pathsNamed(ctx.root, found, ctx.scope.files);
+  const files = ctx.scope.all ? found : repoPaths(ctx.root, ctx.run).named(found, ctx.scope.files);
   const configured = [ctx.config.sourceLocale, ...ctx.config.locales];
   const units: CheckUnitResult[] = [];
   for (const file of files) {
