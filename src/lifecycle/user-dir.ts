@@ -941,7 +941,8 @@ const ownerlessError = (lock: string, what: string) =>
 // inside, so the lock's name never holds a folder without one; only then are the record and the folder deleted. The
 // released name is random and checked with lstat first, so nothing planted is ever renamed onto (round 3, row 8).
 // A rename that fails is tried again (review of #282): what the lock guarded is saved by then, and a lock this live run left
-// behind would hold up its own next save until that one gives up. Only while the folder at the name is still the one released.
+// behind would hold up its own next save until that one gives up. Only while the folder at the name is still the one released;
+// one that can't be looked at isn't known to be gone, so the release fails with the rename's error. The last try is looked at too.
 async function releaseLock(lock: string, shared = false): Promise<void> {
   const held = await lstat(lock, { bigint: true }).catch(() => null);
   if (!held?.isDirectory()) return; // not there any more
@@ -952,10 +953,13 @@ async function releaseLock(lock: string, shared = false): Promise<void> {
       await renameRetrying(lock, away);
       return await removeLockFolder(away, shared).catch(() => undefined); // a leftover is swept once this pid is gone
     } catch (e) {
-      if (left === 0) throw e;
-      await sleep(RELEASE_PAUSE_MS);
-      const now = await lstat(lock, { bigint: true }).catch(() => null);
+      if (left > 0) await sleep(RELEASE_PAUSE_MS);
+      const now = await lstat(lock, { bigint: true }).catch((x: unknown) => {
+        if (codeOf(x) === 'ENOENT') return null;
+        throw e;
+      });
       if (now === null || now.dev !== held.dev || now.ino !== held.ino) return; // it went after all
+      if (left === 0) throw e;
     }
   }
 }
