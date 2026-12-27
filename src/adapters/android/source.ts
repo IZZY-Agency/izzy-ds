@@ -883,6 +883,11 @@ async function lintUnits(stage: Stage): Promise<CheckUnitResult[]> {
   return [unit(invocation, outcome, [], incomplete.length > 0 ? incomplete.join('\n') : undefined), ...files];
 }
 
+/** What the stage says of the links in scope: Adapter.sourceLinkUnits. */
+export async function androidLinkUnits(ctx: AdapterContext<AndroidOptions>): Promise<CheckUnitResult[]> {
+  return linkUnits('android', (await sourceFiles(ctx)).links, (await copyUnits(ctx)).links);
+}
+
 /** The source stage (see the header). */
 export async function runAndroidSource(ctx: AdapterContext<AndroidOptions>, deps: SourceDeps): Promise<CheckUnitResult[]> {
   const { files, gaps, links } = await sourceFiles(ctx);

@@ -19,6 +19,8 @@ import { readTextSafe } from '../../src/core/safe-fs.js';
 import type { CheckScope, CoreCheck, CoreCheckContext, RunCheckOptions } from '../../src/core/seams.js';
 import type { CheckUnitResult, Finding, Platform, RenderConfig, Scope, Stage } from '../../src/core/types.js';
 import { loadSpecs } from '../../src/spec/load.js';
+import { linksInScope, linkUnits, sourceLinks } from '../../src/check/links.js';
+import { walkRepo } from '../../src/core/glob.js';
 import { testRegistry } from '../support/fixtures.js';
 import { makeRepo, removeRepo } from '../support/repo.js';
 import { stubAdapter, type StubAdapter, type StubInit } from '../support/stub-adapter.js';
@@ -59,6 +61,15 @@ function configText(over: Record<string, unknown> = {}): string {
   });
 }
 
+// a stub's answer for the changed links, from real walks of the config's globs, as web's and Android's own
+const linksOfWalk = (translations = false): StubInit['sourceLinkUnits'] => async ({ root, config, scope }) => {
+  const { source = [], generated = [], translations: strings = [] } = config.platforms.web ?? {};
+  const walk = async (globs: string[], exclude: string[]) => {
+    const { links, linkedFolders } = await walkRepo(root, globs, exclude, { linkedFolders: true });
+    return linksInScope(root, sourceLinks(links, linkedFolders), scope, () => true);
+  };
+  return linkUnits('web', await walk(source, generated), translations ? await walk(strings, []) : []);
+};
 const cleanup: string[] = [];
 async function tracked(files: Record<string, string>): Promise<string> {
   const root = await makeRepo(files);
@@ -203,7 +214,7 @@ describe('runCheck: stages and tiers', () => {
     for (const dir of ['src/real', 'docs', 'Sources', 'shared']) mkdirSync(path.join(root, dir), { recursive: true });
     for (const link of ['src/linkeddir', 'docs/linkeddir', 'Sources/linkeddir']) symlinkSync('../shared', path.join(root, link));
     const edit = async (...files: string[]) => {
-      const [web, ios] = [stubAdapter('web', { sourceNamesLinkedFolders: true }), passing('ios')];
+      const [web, ios] = [stubAdapter('web', { sourceLinkUnits: linksOfWalk() }), passing('ios')];
       const r = await go(root, { tier: 'edit', scope: { all: false, files, components: [] } }, { deps: { adapters: [web, ios] } });
       expect(ios.calls).toEqual([]);
       return { asked: web.calls.some((c) => c.method === 'run'), units: r.results.length, code: r.evaluation.exitCode };
@@ -224,7 +235,7 @@ describe('runCheck: stages and tiers', () => {
     const links = { 'src/linked.css': 'shared/a.txt', 'src/dir': 'shared', 'src/gone': 'nowhere', 'src/README': 'shared/a.txt', 'src/gen': 'shared', 'src/gen.css': 'shared/a.txt', 'src/node_modules': 'shared', 'i18n/fr': 'shared', 'i18n/en.json': 'shared/a.txt' };
     for (const [at, target] of Object.entries(links)) symlinkSync(path.join(root, target), path.join(root, at));
     const started = async (file: string, init: StubInit = {}) => {
-      const [web, ios] = [stubAdapter('web', { sourceNamesLinkedFolders: true, ...init }), passing('ios')];
+      const [web, ios] = [stubAdapter('web', { sourceLinkUnits: linksOfWalk(init.sourceReadsTranslations), ...init }), passing('ios')];
       const r = await go(root, { tier: 'edit', scope: { all: false, files: [file], components: [] } }, { deps: { adapters: [web, ios] } });
       return [web.calls.length > 0, r.results.some((x) => x.unit === 'web:source:none'), ios.calls.length > 0];
     };
@@ -235,8 +246,22 @@ describe('runCheck: stages and tiers', () => {
     expect(await started('src/gen.css')).toEqual([false, false, true]);
     // `generated` takes nothing out of translations, for an adapter that reads them
     for (const file of ['i18n/fr', 'i18n/en.json']) expect(await started(file, { sourceReadsTranslations: true }), file).toEqual([true, false, false]);
-    // a path in a folder the walk never enters starts nothing either
-    expect(await started('src/node_modules/a.css')).toEqual([false, false, true]);
+    // a path a glob matches starts the stage whatever its name, and one the walk does not return is answered as a deleted file is
+    for (const file of ['src/node_modules/a.css', 'src/deleted.css']) expect(await started(file), file).toEqual([true, true, true]);
+  });
+
+  it.skipIf(process.platform === 'win32')('edit with a changed link starts the source stage when the adapter cannot tell, and asks nothing of an adapter off its host', async () => {
+    const root = await repo();
+    mkdirSync(path.join(root, 'src'), { recursive: true });
+    symlinkSync('nowhere', path.join(root, 'src/dir'));
+    const fails = () => Promise.reject(new Error('EIO: test input'));
+    const scope: CheckScope = { all: false, files: ['src/dir'], components: [] };
+    const web = stubAdapter('web', { sourceLinkUnits: fails, run: withSource(new Error('EIO: test input')) });
+    const r = await go(root, { tier: 'edit', scope }, { deps: { adapters: [web] } });
+    expect(r.results.map((x) => [x.unit, x.detail])).toEqual([['web:source', 'EIO: test input']]);
+    const away = stubAdapter('web', { sourceLinkUnits: fails, hosts: ['darwin'] });
+    expect((await go(root, { tier: 'edit', scope }, { host: 'linux', deps: { adapters: [away] } })).results).toEqual([]);
+    expect(away.calls).toEqual([]);
   });
 
   it('pr records call order: freshness check, spec check, web source with {all:true}, web rendered with the graph-selected scope', async () => {

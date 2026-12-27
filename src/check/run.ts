@@ -37,7 +37,6 @@ import { isCI } from '../core/env.js';
 import { homeLayout } from '../core/layout.js';
 import { evaluate } from '../core/outcomes.js';
 import { loadRegistry, RegistryError, type Registry } from '../core/registry.js';
-import { neverEntered } from '../core/glob.js';
 import { isRepoPath, resolveInside, sha256, writeFileSafe } from '../core/safe-fs.js';
 import type { CheckScope, CoreCheck, RunCheckOptions, Spec } from '../core/seams.js';
 import { ALL_STAGES, type CheckUnitResult, type Finding, type Platform, type Scope, type ScopePolicy, type Stage, type Tier } from '../core/types.js';
@@ -55,7 +54,7 @@ import { CLOSURE_PLATFORMS, getGraph, type DependencyGraph, type DigestExtras } 
 import { gapUnitId } from './gaps.js';
 import { withHint } from './hints.js';
 import { installHint } from './install-hint.js';
-import { changedLinks, namesLink } from './links.js';
+import { linksOf } from './links.js';
 import {
   applyExceptions, exceptionsOf, isExceptionRule, judgeValidity, misnamed, notJudgedBecause, unmatchedUnit, type ExceptionReport, type InForce, type Validity,
 } from './rendered-exceptions.js';
@@ -211,25 +210,29 @@ export async function checkRun(opts: RunCheckOptions, extras: RunCheckExtras = {
     return [...(pc?.source ?? []), ...(pa.adapter.sourceReadsTranslations === true ? (pc?.translations ?? []) : [])];
   };
   const editsSource = (pa: PreparedAdapter, files: readonly string[]) => files.some((f) => matchesAny(f, sourceGlobs(pa)));
-  // An adapter that names linked folders is asked for a changed link where its walk would answer it (a link to a folder
-  // matches no file glob itself), and for no path its walk never comes to; any other, by its globs alone (issue #252)
-  const namesLinks = (pa: PreparedAdapter) => pa.adapter.sourceNamesLinkedFolders === true;
+  // Whether a changed link is a link the source stage names, only that stage's own walk can tell: the adapter is asked, and
+  // a link it says nothing of starts nothing. An adapter that can't be asked goes by its globs, as for any file (issue #252)
   const changed = scope.all ? [] : scope.files;
-  const links = tier === 'edit' && has('source') && ready.some(namesLinks) ? await changedLinks(root, changed) : new Map<string, boolean>();
-  const editedFiles = (pa: PreparedAdapter) => (namesLinks(pa) ? changed.filter((f) => !links.has(f) && !neverEntered(f)) : changed);
-  const editsLink = (pa: PreparedAdapter) => {
-    const pc = config.platforms[pa.platform];
-    const translations = pa.adapter.sourceReadsTranslations === true ? (pc?.translations ?? []) : [];
-    return namesLinks(pa) && [...links].some(([f, folder]) => namesLink(f, folder, pc?.source ?? [], pc?.generated ?? []) || namesLink(f, folder, translations, []));
+  const asksLinks = (pa: PreparedAdapter) => pa.onHost && pa.adapter.sourceLinkUnits !== undefined;
+  const links = new Set(tier === 'edit' && has('source') && ready.some(asksLinks) ? linksOf(root, changed) : []);
+  const editedFiles = (pa: PreparedAdapter) => (asksLinks(pa) ? changed.filter((f) => !links.has(f)) : changed);
+  const editsLink = async (pa: PreparedAdapter): Promise<boolean> => {
+    if (links.size === 0 || !asksLinks(pa)) return false;
+    try {
+      return (await pa.adapter.sourceLinkUnits!({ ...pa.ctx, scope: { all: false, files: [...links], components: [] } })).length > 0;
+    } catch {
+      return true; // the stage meets the same failure, and says it
+    }
   };
-  const runsStage = (pa: PreparedAdapter, stage: AdapterStage): boolean => {
+  const runsStage = async (pa: PreparedAdapter, stage: AdapterStage): Promise<boolean> => {
     if (!has(stage)) return false;
     if (stage === 'source' && tier === 'edit' && !scope.all) return editsSource(pa, [...editedFiles(pa), ...(opts.rejected ?? [])]) || editsLink(pa);
     return true;
   };
   const toRun: { pa: PreparedAdapter; stages: AdapterStage[] }[] = [];
   for (const pa of ready) {
-    const st = ADAPTER_STAGES.filter((s) => runsStage(pa, s));
+    const st: AdapterStage[] = [];
+    for (const s of ADAPTER_STAGES) if (await runsStage(pa, s)) st.push(s);
     // Off-host: none of its methods is called and its tools are never compared.
     if (!pa.onHost) {
       for (const s of st) results.push(offHostUnit(pa, `${pa.platform}:${s}`, s));

@@ -13,7 +13,7 @@ import { androidInstallSteps } from './install.js';
 import { androidOptionsSchema, androidOutputOptionsSchema, type AndroidOptions } from './options.js';
 import { runAndroidRendered } from './rendered.js';
 import { scanAndroid } from './scan.js';
-import { runAndroidSource, trustedByStore } from './source.js';
+import { androidLinkUnits, runAndroidSource, trustedByStore } from './source.js';
 import { androidAliases } from './suppressions.js';
 import { rulesJarPath } from './tools.js';
 import { androidTokenOutput, loadMaterialRoles } from './tokens/output.js';
@@ -41,7 +41,7 @@ export const androidAdapter = defineAdapter<AndroidOptions>({
   // the copy units read the string resources (platforms.android.translations, copy.ts), so an edited strings.xml runs
   // the source stage at edit (R14)
   sourceReadsTranslations: true,
-  sourceNamesLinkedFolders: true,
+  sourceLinkUnits: androidLinkUnits,
   // a configured javaHome is probed only when the trust store holds it (the source stage's own check); the stages the
   // check runs say which tools it needs (review F9)
   toolVersions: (root, stages) => androidToolVersions(root, { env: process.env, run: runProcess, trusted: trustedByStore(root, process.env) }, stages),

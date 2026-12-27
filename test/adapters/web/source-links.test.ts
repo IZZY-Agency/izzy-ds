@@ -1,15 +1,16 @@
 // Issue #252, on `izzy-ds check` with the registered web adapter and core checks: a source file that is a symbolic link, or
 // lies below a linked folder, is an error that names the link; before, the check passed on a file nobody looked at. The token
 // documents are the test/fixtures/tokens/basic test inputs (prefix fx); the web files below are test inputs too.
-import { mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { runBuild } from '../../../src/build/run-build.js';
 import type { CheckReport } from '../../../src/check/report.js';
 import { runCheck } from '../../../src/check/run.js';
 import { loadConfig } from '../../../src/core/config.js';
 import { packageRoot } from '../../../src/core/package-root.js';
 import type { RunCheckOptions } from '../../../src/core/seams.js';
+import { keptToScope } from '../../helpers/scoped-run.js';
 import { copyFixture } from '../../helpers/tokens-fixture.js';
 
 const canLink = process.platform !== 'win32'; // Windows makes a link only with a right a test can't count on
@@ -126,6 +127,68 @@ describe.skipIf(!canLink)('a web source that is a symbolic link', () => {
     const odd = await check({ tier: 'edit', scope: { all: false, files: [], components: [] }, rejected: ['src/linkeddir/o\\dd.css'] });
     expect(errors(odd)).toEqual([FOLDER]);
   }, 120_000);
+
+  // Review 2 of #283: the edit tier decided for itself what the walk decides, and differed. `named` are the ids both give.
+  describe('a scoped run gives the whole run\'s answer, kept to the scope', () => {
+    const PSEUDO = 'web:source:pseudo-locale:'; // about the pseudo file, which an edit of its source starts as well
+    const sameBut = async (other: string | null, files: string[], named: string[]) => {
+      const kept = keptToScope((await check()).results, files);
+      expect(kept.map((u) => u.unit)).toEqual(named);
+      const r = await edit(...files);
+      expect(r.results.filter((u) => other === null || !u.unit.startsWith(other))).toEqual(kept);
+      expect(r.evaluation.exitCode).toBe(kept.some((u) => u.outcome === 'error') ? 2 : kept.some((u) => u.outcome === 'fail') ? 1 : 0);
+    };
+    const same = (files: string[], named: string[]) => sameBut(null, files, named);
+    const made: string[] = [];
+    const link = (target: string, rel: string) => {
+      symlinkSync(target, at(rel));
+      made.push(rel);
+    };
+    afterEach(() => {
+      for (const rel of made.splice(0)) rmSync(at(rel), { recursive: true, force: true });
+      configure({ source: SOURCE, generated: GENERATED, options: {} });
+    });
+
+    it('finding 1: `generated` takes out what is below a link named like a file, not the link', async () => {
+      link('../shared', 'src/theme.css');
+      configure({ generated: [...GENERATED, 'src/theme.css/**'] });
+      await same(['src/theme.css'], ['web:source:link:src/theme.css']);
+      configure({ generated: [...GENERATED, 'src/theme.css/**', 'src/theme.css'] });
+      await same(['src/theme.css'], []);
+    }, 120_000);
+
+    it('finding 2: `generated` is asked for the name the folder lists, not for the other Unicode form git gives', async () => {
+      const [listed, named] = ['src/cafe\u0301.css', 'src/caf\u00e9.css'];
+      link('../shared/bad.css', listed);
+      if (!existsSync(at(named))) return; // this volume keeps the two forms apart
+      configure({ generated: [...GENERATED, named] });
+      await same([named], [`web:source:link:${listed}`]);
+      configure({ generated: [...GENERATED, listed] });
+      await same([named], []);
+    }, 120_000);
+
+    it('finding 3: a catalog the config names is checked wherever it is, a linked one too', async () => {
+      const dir = 'packages/a/node_modules/vendor';
+      write(`${dir}/en.json`, '{ "loud": "Saved!" }\n'); // test input
+      made.push('packages');
+      const options = { i18n: { catalogs: [{ path: `${dir}/{locale}.json` }] } };
+      configure({ source: [...SOURCE, `${dir}/*.json`], options });
+      const copy = `web:source:copy:${dir}/en.json`;
+      await sameBut(PSEUDO, [`${dir}/en.json`], [copy]);
+      renameSync(at(`${dir}/en.json`), at(`${dir}/shared.json`));
+      symlinkSync('shared.json', at(`${dir}/en.json`));
+      await sameBut(PSEUDO, [`${dir}/en.json`], [copy]);
+      configure({ source: SOURCE, options }); // no source glob matches it: an edit starts nothing, for a link as for a file
+      expect((await edit(`${dir}/en.json`)).results).toEqual([]);
+    }, 120_000);
+
+    it('finding 5: a file below a link and below a folder the walk leaves out is the link, alone or beside another file', async () => {
+      const below = 'src/linkeddir/node_modules/dep.css';
+      await same([below], ['web:source:link:src/linkeddir']);
+      const kept = keptToScope((await check()).results, [below]);
+      expect((await edit(below, 'src/a.css')).results.filter((u) => u.unit.includes(':link:'))).toEqual(kept);
+    }, 120_000);
+  });
 
   it('the start folder of the globs as a link is an error', async () => {
     renameSync(at('src'), at('real-src'));

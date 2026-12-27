@@ -5,7 +5,7 @@
 import { lstatSync } from 'node:fs';
 import path from 'node:path';
 import { isConfigGlob } from '../core/config.js';
-import { couldReach, leadsToFolder, literalGlobPrefix, neverEntered, takesFile } from '../core/glob.js';
+import { literalGlobPrefix } from '../core/glob.js';
 import type { CheckScope } from '../core/seams.js';
 import type { CheckUnitResult } from '../core/types.js';
 import { gapsInScope, isAnother } from './gaps.js';
@@ -31,14 +31,6 @@ export const linksOf = (root: string, files: readonly string[]): string[] =>
       return false;
     }
   });
-
-/** The changed paths of a scope that are links now, each with whether it leads to a folder (or to what can't be told). */
-export const changedLinks = async (root: string, files: readonly string[]): Promise<Map<string, boolean>> =>
-  new Map(await Promise.all(linksOf(root, files).map(async (f) => [f, await leadsToFolder(root, f)] as const)));
-
-/** Whether a walk of `globs` less `exclude` would answer the link `rel`: matched as a file, or as a folder they could match below. */
-export const namesLink = (rel: string, folder: boolean, globs: readonly string[], exclude: readonly string[]): boolean =>
-  !neverEntered(rel) && (takesFile(rel, globs, exclude) || (folder && couldReach(rel, globs, exclude)));
 
 /** True when a folder on the way to `rel`, or `rel` itself, is a symbolic link: a reader that opens it would follow that. */
 export const throughLink = (root: string, rel: string): boolean => {
