@@ -216,8 +216,8 @@ const transactionSchema = z.strictObject({
   listed: z.string().optional(),
   // Round 17, row 2: another transaction this user's record held for this repo, which the journal didn't name, when --adopt
   // took the journal's over: its staging folder, kept and never swept, reported with the rollback's kept list.
-  // Issue #251: also each file that may have gone with a folder the apply had placed below a link, which was gone when the apply
-  // was resumed and was made anew (goneWith). Every rollback says each entry, and none ends the transaction before it has.
+  // Issues #251 and #299: also each file that may have gone with a folder the apply had placed below a link and then had to make
+  // anew (goneWith). Every rollback says each entry, and so does the listing that replaces the record (keepUntied).
   displaced: z.array(keptSchema).optional(),
   // Round 16: taken over by `izzy-ds apply --rollback --adopt` (adoptPending), from staging's copy of the steps: no folder
   // identities came with it (another machine's, or lost with the record), so its rollback writes nothing through a link
@@ -461,14 +461,27 @@ async function recordFolders(root: string, record: PendingRecord, env: NodeJS.Pr
   return next;
 }
 
-// Issue #251: what the record forgets when the resumed apply makes the folder `rel` (at `place`) anew: the apply had placed one
-// there, so it may have written `p` in it before it was stopped, and the file may have gone with that folder. Below a link only,
-// as absentBelow, and once for a path, however often the apply is resumed. A folder that was never placed held no file of it.
-function goneWith(record: PendingRecord, p: string, rel: string, place: string): Kept[] {
-  const at = linkedPlace(record, p);
-  if (at === undefined || recordOfFolder(record, rel)?.placed !== true || record.displaced?.some((d) => d.path === p) === true) return [];
-  return [{ path: p, why: `its folder ${place} was gone when the apply was resumed, and izzy-ds made it anew`, copy: null, at }];
+// Issues #251 and #299: what the record forgets when the apply makes the folder at `place` anew: it had placed one there, so the
+// files it may have written below it (`written`) may have gone with that one. Asked before the old identities are replaced, and
+// saved with the new one. Only a file below a link (as absentBelow) whose every folder was placed: without that it was never
+// written. One entry for a file, however often its folder is made and by whichever spelling of the link.
+const WENT = 'a copy the apply wrote may have gone with the folder that was at '; // how keptLine knows such an entry
+const FIND_IT = '. To undo it, find that folder and delete '; // what is left to do: said by --rollback, as every other remedy
+function goneWith(record: PendingRecord, written: readonly string[], place: string): Kept[] {
+  const gone: Kept[] = [];
+  for (const p of written) {
+    const at = linkedPlace(record, p);
+    if (at?.startsWith(`${place}/`) !== true) continue;
+    const folders = p.split('/').slice(0, -1).map((_, i, all) => all.slice(0, i + 1).join('/')).filter((rel) => madeByPlan(record, rel));
+    if (!folders.every((rel) => recordOfFolder(record, rel)?.placed === true)) continue;
+    if ([...(record.displaced ?? []), ...gone].some((d) => sameFile(record, d.path, p))) continue;
+    gone.push({ path: p, why: `${WENT}${place} earlier in the apply; izzy-ds doesn't know where that folder is now${FIND_IT}${at.slice(place.length + 1)} in it, if the apply created it`, copy: null });
+  }
+  return gone;
 }
+// Whether two paths of the plan are one file: one path, or two spellings of it (`foldsTo`) with the same recorded place, as
+// onePlace says of folders. Two names in one folder that differ in case are two places, and two files where the disk says so.
+const sameFile = (record: PendingRecord, a: string, b: string): boolean => a === b || (foldsTo(a, b) && linkedPlace(record, a) !== undefined && linkedPlace(record, a) === linkedPlace(record, b));
 
 // Checks each folder level `p` needs against the per-user record before a step writes (`make`) or deletes `p` (round 6,
 // row 1), and, for a write, makes each missing level the plan needed, one at a time: mkdirSafe makes it under its derived
@@ -487,8 +500,8 @@ function goneWith(record: PendingRecord, p: string, rel: string, place: string):
 //   the spelled real path; never its birth time, round 8, row 1).
 // - A folder the plan needed is looked at and made in `at`, `p`'s place (issue #224): it is below any link, so a link moved
 //   meanwhile gets nothing made in the folder it leads to now. The record keeps it by its spelled path.
-// - `resumed`: the step is the one a stopped run was at, so it may have written `p` already (goneWith, issue #251).
-async function checkFolders(root: string, record: PendingRecord, env: NodeJS.ProcessEnv, p: string, at: string, make: boolean, resumed = false): Promise<PendingRecord> {
+// - `written`: the files the apply may have written before this step (goneWith).
+async function checkFolders(root: string, record: PendingRecord, env: NodeJS.ProcessEnv, p: string, at: string, make: boolean, written: readonly string[] = []): Promise<PendingRecord> {
   const realRoot = await resolveInside(root, '.');
   const segments = p.split('/').slice(0, -1);
   const nothing = make ? 'izzy-ds writes nothing into it' : 'izzy-ds deletes nothing in it';
@@ -510,7 +523,7 @@ async function checkFolders(root: string, record: PendingRecord, env: NodeJS.Pro
         temp: tempNameFor(record.id, 'dir', rel),
         placing: async (made) => {
           const id: SegmentId = { dev: String(made.dev), ino: String(made.ino), link: false, birth: String(made.birth), placed: false };
-          record = await recordFolders(root, record, env, { [rel]: id }, resumed ? goneWith(record, p, rel, place) : []);
+          record = await recordFolders(root, record, env, { [rel]: id }, goneWith(record, written, place));
         },
       });
       await markPlaced(rel);
@@ -2723,7 +2736,7 @@ async function rollBack(root: string, record: PendingRecord, was: JournalOnDisk,
     if (afterStop) outcome.kept.push({ path: rel, why, copy: null, ...(at === undefined ? {} : { at }) });
     else outcome.left.push(`${rel}: ${why}; izzy-ds left it as it is`);
   }
-  for (const d of record.displaced ?? []) sayDisplaced(outcome, d, afterStop); // round 17, row 2: kept and reported, never swept
+  for (const d of record.displaced ?? []) sayDisplaced(record, outcome, d, afterStop); // round 17, row 2: kept and reported, never swept
   if (edit.changed && afterStop) outcome.kept = withJournal(outcome.kept, journalKept(record.id, edit)); // issue #234
   if (outcome.left.length > 0) {
     // issue #246: the folders this rollback removed leave the record, so the --rollback that finishes it doesn't take them, and
@@ -2738,19 +2751,19 @@ async function rollBack(root: string, record: PendingRecord, was: JournalOnDisk,
 
 // An entry of the record's `displaced` list joins what the rollback says: its kept list after a stop; in the process that applied
 // what it left, so it isn't finished and `izzy-ds apply --rollback` says it again (issue #251: that one's message is the last
-// that names the file). A path the rollback lists itself stays one line, with both reasons.
-function sayDisplaced(outcome: Restored, d: Kept, afterStop: boolean): void {
+// that names the file). A path the rollback lists itself stays one line, with both reasons: the entry is its note, as a file
+// with such an entry was the apply's to create and so has no copy, and no other note.
+function sayDisplaced(record: PendingRecord, outcome: Restored, d: Kept, afterStop: boolean): void {
   if (!afterStop) {
-    const own = outcome.left.findIndex((l) => l.startsWith(`${d.path}: `));
-    if (own === -1) outcome.left.push(`${d.path}: ${d.why}`);
-    else outcome.left[own] = withHint(outcome.left[own]!, `before that, ${d.why}`);
+    const why = d.why?.split(FIND_IT)[0];
+    const own = outcome.left.findIndex((l) => sameFile(record, l.slice(0, l.indexOf(': ')), d.path));
+    if (own === -1) outcome.left.push(`${d.path}: ${why}`);
+    else outcome.left[own] = withHint(outcome.left[own]!, `also, ${why}`);
     return;
   }
-  const own = outcome.kept.findIndex((k) => k.path === d.path);
-  const k = outcome.kept[own];
-  if (k === undefined) outcome.kept.push(d);
-  else if (k.why === null) outcome.kept[own] = { ...k, note: d.why ?? '' };
-  else outcome.kept[own] = { ...k, why: withHint(k.why, `before that, ${d.why}`) };
+  const own = outcome.kept.findIndex((k) => sameFile(record, k.path, d.path));
+  if (own === -1 || d.why === null) outcome.kept.push(d);
+  else outcome.kept[own] = { ...outcome.kept[own]!, note: d.why };
 }
 
 // Round 11, row 3: the full kept list, every item with its reason and its copy, written durably in the per-user record
@@ -2852,6 +2865,10 @@ async function isKept(root: string, id: string): Promise<boolean> {
 const sentence = (s: string) => `${s[0]!.toUpperCase()}${s.slice(1)}`;
 const keptLine = (k: Kept): string => {
   if (k.path === JOURNAL_PATH) return `${k.path}: ${k.why}`; // issue #234: journalKept says what was done with it
+  // goneWith: not about the file at the path, so nothing was left there, and nothing is to be undone there
+  if (k.why?.startsWith(WENT) === true) return `${k.path}: ${k.why}`;
+  const { note, ...own } = k;
+  if (note?.startsWith(WENT) === true) return `${keptLine(own)}. ${sentence(note)}`;
   const copy = k.copy !== null ? `. The version from before the apply is ${k.copy}` : k.note !== undefined ? `. ${sentence(k.note)}` : '';
   if (k.why === null) {
     // the apply may have stopped before it saved a manifest of its own, so the one there is never called its creation
@@ -3537,8 +3554,8 @@ async function prepareRun(ctx: Context, step: RunStep, record: PendingRecord): P
 // Writes (or, for null, removes) a file step's result. Right before it, the step's ownership is checked again with
 // its folder resolved as it is now (the Note for Task 3: writeFileSafe only checks the folder didn't change since its
 // own lookup, not what class it is in). Each folder it needs is checked against the record first, and, for a write, made
-// and recorded when missing (checkFolders); the record as it is after that. `resumed`: the step a stopped run was at.
-async function writeStep(ctx: Context, step: FileStep, after: Bytes | null, record: PendingRecord, env: NodeJS.ProcessEnv, resumed: boolean): Promise<PendingRecord> {
+// and recorded when missing (checkFolders); the record as it is after that. `written`: the files the apply may have written before.
+async function writeStep(ctx: Context, step: FileStep, after: Bytes | null, record: PendingRecord, env: NodeJS.ProcessEnv, written: readonly string[]): Promise<PendingRecord> {
   const p = stepPath(step)!;
   try {
     await assertPlanAllowed(ctx.root, ctx.plan.command, [step], ctx.journal, ctx.links);
@@ -3560,7 +3577,7 @@ async function writeStep(ctx: Context, step: FileStep, after: Bytes | null, reco
     await removeFileSafe(ctx.root, at);
     return record;
   }
-  record = await checkFolders(ctx.root, record, env, p, at, true, resumed);
+  record = await checkFolders(ctx.root, record, env, p, at, true, written);
   await writeFileSafe(ctx.root, at, after, { temp: tempNameFor(record.id, 'file', p) });
   await ownLikeFolder(ctx.root, at);
   return record;
@@ -3872,7 +3889,7 @@ async function stepAt(root: string, plan: Plan, index: number, opts?: ApplyOptio
       await launch.recheck();
       return launch.start();
     }
-    await writeStep(ctx, step, stepResult(step, await readOrNull(root, stepPath(step)!), index), record, env, cp?.writing === index);
+    await writeStep(ctx, step, stepResult(step, await readOrNull(root, stepPath(step)!), index), record, env, cp?.writing === index ? [stepPath(step)!] : []);
   }, undefined, reservedClaim(root, env));
 }
 
@@ -4112,6 +4129,7 @@ async function copyList(root: string, id: string): Promise<string> {
 // takes the journal's over. The journal is the repo's truth, one pending transaction at a time, so that one is moved to the
 // kept list: its staging folder is marked kept where this run may write in it (never deleted; and no record claims it, so no
 // run sweeps it), and it is reported with what --adopt keeps. Null when the record holds no other.
+// That other one is over (issue #234: this user's own unfinished apply is rolled back first), so its own list has nothing to say.
 async function displace(root: string, env: NodeJS.ProcessEnv, taken: string): Promise<Kept | null> {
   const there = await recordNow(root, env);
   if (there === null || there.id === taken) return null;
@@ -4137,6 +4155,9 @@ async function keepUntied(root: string, env: NodeJS.ProcessEnv, was: JournalOnDi
   await assertStagingReal(root, id);
   const exists = await stagingExists(root, id);
   const displaced = await displace(root, env, id);
+  // issue #251: this transaction's own record is replaced below, and no rollback has said the entries of its list
+  const there = await recordNow(root, env);
+  const unsaid = there?.id === id ? (there.displaced ?? []) : [];
   let text: string;
   if (!exists) {
     text =
@@ -4149,7 +4170,7 @@ async function keepUntied(root: string, env: NodeJS.ProcessEnv, was: JournalOnDi
       await markKept(root, id, text);
     } else text = `${head}izzy-ds never takes this folder over or deletes it, and no longer counts the apply as pending`;
   }
-  if (displaced !== null) text = `${text}. ${keptLine(displaced)}`;
+  for (const d of [...(displaced === null ? [] : [displaced]), ...unsaid]) text = `${text}. ${keptLine(d)}`;
   const record: PendingRecord = { id, startedAt: pending.startedAt, backups: pending.backups, base: {}, listed: text };
   await updateRecords(root, env, (all, key) => void all.set(key, record));
   return finishListed(root, record, was, env);
@@ -4243,8 +4264,9 @@ async function rollbackLocked(root: string, env: NodeJS.ProcessEnv): Promise<str
     const record = await ownRecord(root, env);
     if (record !== null && !isMarked(record) && legacyCompletion(record, journal) && (await stagingExists(root, record.id))) throw completionUnknown(record.id);
     // issue #234: a remove that reached its commit, with no entry of its id in the journal, is undone even with its copies gone:
-    // nothing proves it was applied, and each path that isn't as before is listed (removalLeft: both its deletes are done)
-    if (record !== null && (isMarked(record) || (!completedIn(record, journal) && ((await stagingExists(root, record.id)) || (record.removing !== undefined && !(await removalLeft(root, record))))))) {
+    // nothing proves it was applied, and each path that isn't as before is listed (removalLeft: both its deletes are done).
+    // Issue #251: so is an apply whose record has something to say that no rollback has said yet
+    if (record !== null && (isMarked(record) || (!completedIn(record, journal) && ((await stagingExists(root, record.id)) || record.displaced !== undefined || (record.removing !== undefined && !(await removalLeft(root, record))))))) {
       const known = await stepsResults(root, record); // round 17, row 4
       return finishedAfterStop(root, known, await rollBackStopped(root, known, disk, env));
     }
@@ -4766,7 +4788,9 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
           // Codex re-check 4, T2-2: the checkpoint names the step before its write, so a stop part way, or right after it,
           // leaves evidence that the apply wrote it (evidenceOf), and a team save of a later step's bytes never does
           await writeProgress(root, record.id, { done: i, writing: i, skipped }, env);
-          record = await writeStep({ ...ctx, journal }, step, e.after, record, env, i === resumedAt);
+          // what the checkpoint calls done was written, but for a step it calls skipped; the step a stopped run was at may have been
+          const written = expected.flatMap((x, n) => (x && x.after !== null && ((done.has(n) && !skipped.includes(n)) || (n === i && i === resumedAt)) ? [x.path] : []));
+          record = await writeStep({ ...ctx, journal }, step, e.after, record, env, written);
         } else if (prior?.writing !== i) {
           // T2-2: its bytes were there before this apply wrote them (the stopped run named no write of it): done, and never
           // the apply's own, so a rollback leaves them
