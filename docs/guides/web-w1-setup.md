@@ -787,7 +787,7 @@ What each stage checks:
 | `freshness` | the committed generated files match what `izzy-ds build` would write now |
 | `spec` | the token source, the token tests, contrast in every brand and appearance, and the specs |
 | `source` | each source file with stylelint and the izzy-ds rules, the template and JSX scanner, ESLint's accessibility pack, and impeccable |
-| `rendered` | each gallery state and route in Playwright's Chromium: axe, the pseudo-locale pass, looping animations, reflow at 320 px, text spacing, screenshots (compared on linux only) and impeccable at the DESIGN.md look |
+| `rendered` | each gallery state and route in Playwright's Chromium: axe, the pseudo-locale pass, looping animations, reflow at 320 px (and axe there), text spacing, screenshots (compared on linux only) and impeccable at the DESIGN.md look |
 
 Add `--json` for the full report, with every unit and finding.
 
@@ -970,6 +970,28 @@ The summary line then reads `1 suppressed (1 by exception)`. Every run with the 
 An exception is for content the page shows another way, such as links that move into a drawer with a button at a narrow width, or a title cut by an ellipsis whose full text is one click away. It needs what every exception needs: the states, the configurations, the element as the finding prints it, a reason that says where the content is, and evidence. A route has no spec, so its finding goes to the baseline: `check --accept <id> --reason '<who decided>: <why>'`.
 
 The unit is an error, not a pass, when the page can't be judged: it throws an uncaught error, a script still moves its layout after 3 seconds, its CSS turns it right to left while `<html dir>` says left to right, or it is too large to measure (more than 20,000 elements, 20,000 text nodes, 50,000 lines of text, 50,000 words in text that keeps its spaces, or 20,000 texts and controls).
+
+#### axe at 320 px
+
+A narrow layout has faults of its own: buttons that move too close together, or a menu button that only it shows. So axe runs at these widths:
+
+| What is rendered | axe runs at | Rule |
+|---|---|---|
+| a gallery state, in every combination of the tier | 1280 px, and 640 px for the largest text (a 200% zoom) | `web/axe/<rule>` |
+| a gallery state, in the default look | 320 px, on the page `web/reflow` measured | `web/axe-320/<rule>` |
+| a route | nowhere | none |
+| a Storybook story | wherever Storybook's accessibility addon renders it, and not at 320 px through izzy-ds | `web/storybook-a11y/<rule>` |
+
+Every WCAG rule of your `a11yLevel` runs at 320 px, not only the rules about size. The findings are in the state's `…#reflow` unit:
+
+- **A fault that is only there at 320 px** is a `web/axe-320/<rule>` finding, and its message starts `at 320 CSS px wide, and not at 1280`. The two widths are compared by rule and by the element as axe prints it.
+- **A fault that is there at 1280 px too**, in the same look, is reported once, as `web/axe/<rule>` in the state's own unit. The `…#reflow` unit's detail counts it.
+- **When axe has no result at 1280 px in the same run**, every fault at 320 px is reported, and the detail says that it may be there at 1280 px too.
+- **When axe fails at 320 px**, or needs more than half of the test's time, the reflow result still counts. axe is then `NOT-RUN`: in the `…#reflow` unit, or in a unit `…#axe-320` beside it when that one has findings.
+
+An exception or a baseline entry for `web/axe/<rule>` does not cover `web/axe-320/<rule>`, nor the other way round, so accepting a fault at one width can't hide it at the other. An exception names the rule as printed, for example `rule: web/axe-320/target-size`.
+
+In a Storybook gallery the detail of each story's `…#reflow` unit says that axe did not run at 320 px.
 
 #### What `web/reflow` does not judge
 

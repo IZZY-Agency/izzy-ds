@@ -137,7 +137,8 @@ const unitResult = z
 // Format 6 (#125): a format 5 entry holds a state's results from before its reflow was judged; reused, the state would have
 // no `#reflow` unit and nothing would say so.
 // Format 7 (#126): the same of a format 6 entry and the `#text-spacing` unit.
-const CACHE_FORMAT = 7;
+// Format 8 (#270): a format 7 entry's `#reflow` unit is from before axe ran at 320 px.
+const CACHE_FORMAT = 8;
 const entry = z.object({ version: z.literal(CACHE_FORMAT), key: z.string(), digest: z.string().min(1), results: z.array(unitResult) }).strict();
 
 interface OddPath {

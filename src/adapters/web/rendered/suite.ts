@@ -63,7 +63,7 @@ async function visual(page: Page, unit: RenderUnit, testInfo: SuiteTestInfo, upd
 }
 
 /**
- * When the hover step stops: half of the test's timeout after the test's start, `started` (`Date.now()`). A timeout of 0
+ * When the hover step, and axe at 320 px, stop: half of the test's timeout after the test's start, `started` (`Date.now()`). A timeout of 0
  * is Playwright's "no timeout" (`--timeout 0`, `--debug`/PWDEBUG, `test.setTimeout(0)`), so the step then has no deadline.
  */
 export function hoverDeadline(started: number, timeout: number): number {
@@ -198,22 +198,44 @@ async function settledContent(page: Page, unit: RenderUnit, check: 'reflow' | 't
 }
 
 // A visit whose page is measured (contentAt). A page that threw may not have rendered, and an empty page has nothing to cut
-// and nothing to compare with: the unit is an error.
-const measured = <T>(browser: Browser, unit: RenderUnit, vp: ReturnType<typeof viewportFor>, use: (page: Page) => Promise<T>, bypassCSP = false): Promise<T> =>
+// and nothing to compare with: the unit is an error. `then` gets the page once the measurement stands; what the page throws
+// from there on changes nothing of it.
+const measured = <T>(browser: Browser, unit: RenderUnit, vp: ReturnType<typeof viewportFor>, use: (page: Page) => Promise<T>, bypassCSP = false, then?: (page: Page) => Promise<void>): Promise<T> =>
   visit(browser, unit, vp, async (page, thrown) => {
     const result = await use(page);
     if (thrown.length > 0) throw new Error(`the page threw an error, so nothing was checked: ${thrown[0]}`);
+    await then?.(page);
     return result;
   }, bypassCSP);
 
-// The reflow check's unit: the page at 320 px, and once more at 1280 px only when something is cut off at 320.
-async function reflow(browser: Browser, unit: RenderUnit): Promise<UnitOutcome> {
-  const at = (vp: ReturnType<typeof viewportFor>): Promise<PageContent> =>
-    measured(browser, unit, vp, (page) => settledContent(page, unit, 'reflow', `at ${vp.width} px`, vp === REFLOW_VIEWPORTS.wide));
-  const narrow = await at(REFLOW_VIEWPORTS.narrow);
+/**
+ * axe on the page the reflow check has open at 320 px (issue #270), never a throw: an axe that fails there, or isn't done by
+ * `deadline`, takes nothing from the reflow result, which needs the rest of the test's time for its page at 1280 px.
+ */
+async function axeAtNarrow(page: Page, tags: string[], deadline: number): Promise<Pick<UnitOutcome, 'axe320' | 'axe320Error'>> {
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<never>((_, reject) => {
+    if (deadline !== Infinity) timer = setTimeout(() => reject(new Error("it was not done by half of the test's time")), Math.max(0, deadline - Date.now()));
+  });
+  try {
+    return { axe320: await Promise.race([axe(page, tags), late]) };
+  } catch (err) {
+    return { axe320Error: messageOf(err).split('\n')[0]! };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// The reflow check's unit: the page at 320 px, where axe runs too when the unit asks for it, and once more at 1280 px only
+// when something is cut off at 320.
+async function reflow(browser: Browser, unit: RenderUnit, tags: string[], deadline: number): Promise<UnitOutcome> {
+  const at = (vp: ReturnType<typeof viewportFor>, then?: (page: Page) => Promise<void>): Promise<PageContent> =>
+    measured(browser, unit, vp, (page) => settledContent(page, unit, 'reflow', `at ${vp.width} px`, vp === REFLOW_VIEWPORTS.wide), false, then);
+  let axed: Awaited<ReturnType<typeof axeAtNarrow>> = {};
+  const narrow = await at(REFLOW_VIEWPORTS.narrow, unit.checks.includes('axe-320') ? async (page) => { axed = await axeAtNarrow(page, tags, deadline); } : undefined);
   const wide = narrow.cut.length > 0 ? await at(REFLOW_VIEWPORTS.wide) : null;
   const note = unjudgedNote(narrow.unjudged, parkedCount(narrow, wide), doubtfulCount(narrow, wide));
-  return { id: unit.id, reflow: reflowFaults(narrow, wide), ...(note === null ? {} : { reflowNotes: [note] }) };
+  return { id: unit.id, reflow: reflowFaults(narrow, wide), ...(note === null ? {} : { reflowNotes: [note] }), ...axed };
 }
 
 // The text spacing check's unit: one visit, measured as the page is and again with the spacing a reader may set.
@@ -230,7 +252,7 @@ const textSpacing = (browser: Browser, unit: RenderUnit): Promise<UnitOutcome> =
 
 // One unit: one page visit in its configuration, which each of its checks reads.
 async function render(browser: Browser, unit: RenderUnit, plan: RenderPlan, testInfo: SuiteTestInfo, update: boolean, started: number): Promise<UnitOutcome> {
-  if (unit.checks.includes('reflow')) return reflow(browser, unit);
+  if (unit.checks.includes('reflow')) return reflow(browser, unit, plan.a11yTags, hoverDeadline(started, testInfo.timeout));
   if (unit.checks.includes('text-spacing')) return textSpacing(browser, unit);
   const outcome: UnitOutcome = { id: unit.id };
   const comparable = screenshotsComparable(process.platform);

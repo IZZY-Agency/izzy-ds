@@ -47,6 +47,17 @@ describe('rendered exception configuration selector', () => {
   });
 });
 
+// issue #270: `elements: all` for a rule at the usual widths does not widen to what axe finds only at 320 px, nor the reverse
+describe('an exception for web/axe/<rule> and a finding of web/axe-320/<rule>', () => {
+  it('are two rules: neither covers the other', () => {
+    const narrow: Finding = { ...finding(base), rule: 'web/axe-320/color-contrast' };
+    const forNarrow: RenderedException = { ...exception('all'), rule: 'web/axe-320/color-contrast' };
+    expect(covers(spec, exception('all'), narrow)).toBe(false);
+    expect(covers(spec, forNarrow, finding(base))).toBe(false);
+    expect(covers(spec, forNarrow, narrow)).toBe(true);
+  });
+});
+
 // review finding 17: every field of a finding the core checks before it suppresses
 describe('what a rendered exception covers', () => {
   const f = finding(base);

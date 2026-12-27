@@ -77,13 +77,20 @@ describe('planUnits with the default looks', () => {
     const plan = (looks: RenderConfig[]) => planUnits(ctx, themes, configs, [{ component: 'Button', state: 'default' }], ['/{locale}/list/'], BASE, looks).units;
     const extra = plan([DARK_EN]).filter((u) => !plan([]).some((v) => v.id === u.id));
     expect(extra.map((u) => [u.id, u.checks, u.screenshot, u.config])).toEqual([
-      [renderedUnitId('web', 'Button', 'default', DARK_EN, 'reflow'), ['reflow'], '', DARK_EN],
+      [renderedUnitId('web', 'Button', 'default', DARK_EN, 'reflow'), ['reflow', 'axe-320'], '', DARK_EN], // axe judges no route (#79), at 320 px either
       ['web:rendered:route:/{locale}/list/@fx,dark,ltr,default,en#reflow', ['reflow'], '', DARK_EN],
       [renderedUnitId('web', 'Button', 'default', DARK_EN, 'text-spacing'), ['text-spacing'], '', DARK_EN],
       ['web:rendered:route:/{locale}/list/@fx,dark,ltr,default,en#text-spacing', ['text-spacing'], '', DARK_EN],
     ]);
     const urls = plan([]).filter((u) => u.config.appearance === 'dark' && u.config.locale === 'en' && u.config.textSize === 'default').map((u) => u.url);
     expect(extra.map((u) => u.url)).toEqual([...urls, ...urls]);
+  });
+
+  it("asks for no axe at 320 px in a Storybook gallery, whose axe is Storybook's addon (issue #270)", async () => {
+    const ctx = await ctxOf('pr');
+    const storybook = { ...ctx, options: webOptionsSchema.parse({ ...ctx.options, rendered: { ...ctx.options.rendered, serve: null, baseUrl: null, gallery: { kind: 'storybook', configDir: '.storybook', staticDir: 'storybook-static' } } }) };
+    const { units } = planUnits(storybook, HC_PROJECTION, [], [{ component: 'Button', state: 'default', storyId: 'button--default' }], [], BASE, [DARK_EN]);
+    expect(units.filter((u) => u.id.endsWith('#reflow')).map((u) => [u.checks, u.gallery])).toEqual([[['reflow'], 'storybook']]);
   });
 });
 
@@ -179,6 +186,54 @@ describe('plannedResults', () => {
       ['error', 'test input: Playwright wrote no result for this unit'],
       ['error', 'test input: Playwright wrote no result for this unit'],
     ]);
+  });
+});
+
+// issue #270: axe at 320 px, in the visit of the `#reflow` unit
+describe('axe at 320 px', () => {
+  const node = (rule: string, target: string) => ({ rule, impact: 'serious', target, help: 'test input' });
+  const state = unitWith(['visual', 'axe']);
+  const reflow = unitWith(['reflow', 'axe-320'], { id: renderedUnitId('web', 'Button', 'default', DARK_EN, 'reflow'), screenshot: '' });
+  const NARROW: UnitOutcome = { id: reflow.id, reflow: [], axe320: [node('target-size', 'a'), node('image-alt', 'img')] };
+  const judge = (units: RenderUnit[], ...outcomes: UnitOutcome[]) => {
+    const by = new Map<string, UnitOutcome | null>(units.map((u) => [u.id, outcomes.find((o) => o.id === u.id) ?? null]));
+    return plannedResults(units, by, () => 'test input: no result', new Map(), true, CLI).find((r) => r.unit === reflow.id)!;
+  };
+  const rules = (r: { findings: Finding[] }) => r.findings.map((f) => `${f.rule} ${f.render!.element}`);
+  const ALONE = ['web/axe-320/target-size a', 'web/axe-320/image-alt img'];
+
+  it('leaves out what axe found at 1280 px too, by rule and element, and counts it', () => {
+    const r = judge([state, reflow], { id: state.id, axe: [node('image-alt', 'img'), node('target-size', 'b'), node('link-name', 'a')] }, NARROW);
+    expect(rules(r)).toEqual(['web/axe-320/target-size a']);
+    expect(r.findings[0]).toMatchObject({ message: 'at 320 CSS px wide, and not at 1280: test input (axe target-size, serious)', render: { config: DARK_EN, check: 'axe-320' } });
+    expect(r.detail).toBe("1 fault that axe found at 320 CSS px is there at 1280 too, and is a finding of the state's own unit");
+    const all = judge([state, reflow], { id: state.id, axe: NARROW.axe320! }, NARROW);
+    expect([all.outcome, all.findings, all.detail]).toEqual(['pass', [], "2 faults that axe found at 320 CSS px are there at 1280 too, and are findings of the state's own unit"]);
+  });
+
+  // nothing to compare with: every fault is reported, and none is said to be absent at 1280 px
+  it.each<[string, RenderUnit[], UnitOutcome[]]>([
+    ["the state's unit is not in this run (a stored pass)", [reflow], []],
+    ["the state's unit is an error", [state, reflow], [{ id: state.id, error: 'test input' }]],
+    ["the state's unit has no result", [state, reflow], []],
+    ['axe did not run in it', [unitWith(['visual']), reflow], [{ id: state.id, visual: { status: 'match' } }]],
+    ['axe ran in another look alone', [unitWith(['axe'], { id: 'web:rendered:Button/default@fx,light,ltr,default,en', config: { ...DARK_EN, appearance: 'light' } }), reflow],
+      [{ id: 'web:rendered:Button/default@fx,light,ltr,default,en', axe: NARROW.axe320! }]],
+  ])('drops nothing where %s', (_, units, outcomes) => {
+    const r = judge(units, ...outcomes, NARROW);
+    expect(rules(r)).toEqual(ALONE);
+    for (const f of r.findings) expect(f.message).toBe(`at 320 CSS px wide: test input (axe ${f.rule.split('/')[2]}, serious)`);
+    expect(r.detail).toBe("axe has no result at 1280 CSS px in this run, so these faults may be there too");
+  });
+
+  it("a Storybook story's unit says that axe did not run at 320 px, and still passes", () => {
+    const story = { ...reflow, checks: ['reflow' as const], gallery: 'storybook' as const };
+    const [r] = unitResults(story, { id: story.id, reflow: [] }, undefined, true, CLI);
+    expect([r!.outcome, r!.detail]).toEqual(['pass', "axe did not run at 320 CSS px wide: in a Storybook gallery Storybook's own addon runs it, at its own width"]);
+  });
+
+  it('no result at all is an error', () => {
+    expect(judge([reflow], { id: reflow.id, reflow: [] })).toMatchObject({ outcome: 'error', detail: 'axe recorded no result at 320 CSS px wide' });
   });
 });
 
