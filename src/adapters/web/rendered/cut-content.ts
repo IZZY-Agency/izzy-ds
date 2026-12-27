@@ -232,13 +232,20 @@ export function contentAt({ chrome = null, known = new Map(), first = false }: {
       right: b.right - edge(style.borderRightWidth, style.paddingRight) * x, bottom: b.bottom - edge(style.borderBottomWidth, style.paddingBottom) * y,
     };
   };
-  // how large one px of the element is drawn, from side to side. Not by offsetWidth, a whole number: over a scrollWidth of
-  // thousands its rounding is many px; and a padding as the browser lays it out, in 64ths of a px, which its style isn't
-  const scaleOf = (el: Element, style: CSSStyleDeclaration, drawn: number): number => {
-    const steps = 64 * el.currentCSSZoom;
-    const padding = [style.paddingLeft, style.paddingRight].map((px) => Math.floor(parseFloat(px) * steps) / steps);
-    const around = [...padding, parseFloat(style.borderLeftWidth), parseFloat(style.borderRightWidth)];
-    return drawn / (style.boxSizing === 'border-box' ? [] : around).reduce((sum, px) => sum + px, parseFloat(style.width));
+  // read past a form's own fields: one that is named so stands in for the property. The walk's older
+  // reads of a form (scrollLeft, offsetWidth, offsetHeight) are open to that
+  const zoomOf = (el: Element) => Reflect.get(Element.prototype, 'currentCSSZoom', el) as number;
+  // how large one px of the element is drawn, from side to side, and how wide it is in px of its zoom. Not by offsetWidth, a
+  // whole number: over a scrollWidth of thousands its rounding is many px; and a padding as the browser lays it out, in 64ths
+  // of a px, which its style isn't. A style's px are written with six digits, so each is off by 5 millionths of itself at
+  // most: `part` is what to take of each
+  const sizeOf = (el: Element, style: CSSStyleDeclaration, drawn: number, part: number): { scale: number; wide: number } => {
+    const steps = 64 * zoomOf(el);
+    const px = (length: string) => parseFloat(length) * part;
+    const padding = [style.paddingLeft, style.paddingRight].map((length) => Math.floor(px(length) * steps) / steps);
+    const around = style.boxSizing === 'border-box' ? [] : [...padding, px(style.borderLeftWidth), px(style.borderRightWidth)];
+    const width = around.reduce((sum, length) => sum + length, px(style.width));
+    return { scale: drawn / width, wide: (width * steps) / 64 };
   };
   const clips = (el: Element, display: string) => !(el === document.body && fromBody) && display !== 'inline' && display !== 'contents';
   const past = (box: Box, edge: Box): { side: Side; by: number }[] => [
@@ -349,13 +356,15 @@ export function contentAt({ chrome = null, known = new Map(), first = false }: {
     const seen = { ...box }; // what every edge so far leaves of it
     let gone = false;
     let held = false; // in a box with layout containment, inside the nearest region that scrolls sideways
-    // `give`: how much farther out than `edge` the true edge may be, to the sides
-    const lose = (edge: Box, hider: Element | null, give = 0) => {
-      Object.assign(seen, { left: Math.max(seen.left, edge.left), right: Math.min(seen.right, edge.right), top: Math.max(seen.top, edge.top), bottom: Math.min(seen.bottom, edge.bottom) });
+    let placed = true; // whether the boxes of this walk are known to hold the content
+    // how far from `edge` the true edge may be, for one that has sides alone: `out`, away from the content, and `back`. A loss
+    // is what lies past the farthest it can be, and in view is what lies within the nearest: what may be parked fails nothing
+    const lose = (edge: Box, hider: Element | null, out = 0, back = 0) => {
+      Object.assign(seen, { left: Math.max(seen.left, edge.left + back), right: Math.min(seen.right, edge.right - back), top: Math.max(seen.top, edge.top), bottom: Math.min(seen.bottom, edge.bottom) });
       gone ||= seen.right - seen.left <= slack.x || seen.bottom - seen.top <= slack.y;
       for (const { side, by } of past(box, edge)) {
-        if (by <= (side === 'left' || side === 'right' ? slack.x + give : slack.y)) continue;
-        if (may !== null && by <= doubt[side] + SLACK) doubted ??= may.why;
+        if (by <= (side === 'left' || side === 'right' ? slack.x : slack.y) + out) continue;
+        if (may !== null && by <= doubt[side] + SLACK + out) doubted ??= may.why;
         else if (found === null || (found.hider === hider && by > found.by)) found = { by, side, edge, hider };
       }
     };
@@ -382,13 +391,25 @@ export function contentAt({ chrome = null, known = new Map(), first = false }: {
             const fromRight = (style.direction === 'rtl') !== flows('row-reverse');
             const origin = -el.scrollLeft * (el instanceof HTMLElement && el.offsetWidth > 0 ? drawnAt.width / el.offsetWidth : 1);
             lose({ left: fromRight ? -Infinity : own.left + origin, right: fromRight ? own.right + origin : Infinity, top: -Infinity, bottom: Infinity }, el);
-            // a table's rows scroll nothing, whatever their style says, and some boxes tell no size (a <ruby>): then nothing is known
-            if (held && el.clientWidth > 0 && !/^table-(row|header|footer)/.test(style.display) && turnOf(el).upright) {
-              const scale = scaleOf(el, style, drawnAt.width);
-              const [scrolled, far] = [el.scrollLeft * scale, el.scrollWidth * scale];
-              // a scrollWidth is a whole number, which the browser rounds: the true end is within half a px of it, in the
-              // region's own px. What ends there may lie that much past it. Where the scrolling starts, the edge above is the nearer one
-              lose({ left: own.right - scrolled - far, right: own.left - scrolled + far, top: -Infinity, bottom: Infinity }, el, scale / 2);
+            // a table's rows scroll nothing, whatever their style says
+            if (held && placed && !/^table-(row|header|footer)/.test(style.display) && turnOf(el).upright) {
+              const region = el;
+              const size = (part: number) => sizeOf(region, style, drawnAt.width, part);
+              const [{ scale, wide }, more, less] = [size(1), size(1 - 5e-6), size(1 + 5e-6)];
+              const [zoom, told] = [zoomOf(el), el.scrollWidth];
+              const [scrolled, far] = [el.scrollLeft * scale, told * scale];
+              // The browser lays out in px of the zoom, tells the end in the region's own px, rounded, and scrolls by whole px of
+              // the zoom: as many as the end has, rounded (`first` to `last`, by what it tells), less the region's own width,
+              // rounded too (its borders are whole px). So it shows as much more than that end as the region is wider than its
+              // rounded width, half a px at most, or as much less, and from the right one px less again. What ends at the true
+              // end is no loss, whether it shows or not
+              const [first, last] = [Math.floor((told - 0.5) * zoom + 0.5), Math.ceil((told + 0.5) * zoom - 0.5)];
+              const shown = Math.max((told + 0.5) * zoom, last + wide - Math.floor(more.wide + 0.5));
+              const [out, back] = [(shown / zoom) * more.scale - far, far - ((first - 1.5) / zoom) * less.scale];
+              // Where the scrolling starts, the edge above is the nearer one
+              const [left, right] = [own.right - scrolled - far, own.left - scrolled + far];
+              // no number, where a form's field stands in for one, or the box tells no width (a <ruby>): then nothing is known
+              if ([left, right, out, back].every(Number.isFinite)) lose({ left, right, top: -Infinity, bottom: Infinity }, el, out, back);
             }
             held = false; // from here on it is the region's own box
             for (const b of [box, seen]) Object.assign(b, { left: own.left, right: own.right });
@@ -412,12 +433,16 @@ export function contentAt({ chrome = null, known = new Map(), first = false }: {
       }
       // its own box isn't its overflow: a control's, or that of a region, which scrolls what it holds
       if (style.contain.includes('layout') && !(whole && el === start) && !scrolls(style.overflowX)) held = true;
-      el = style.position === 'absolute' && el instanceof HTMLElement ? el.offsetParent : el.parentElement;
+      const up: Element | null = style.position === 'absolute' && el instanceof HTMLElement ? el.offsetParent : el.parentElement;
+      // the browser stops at a box of another zoom too, which holds an absolute box only if it is positioned itself (or
+      // transformed, say, which isn't asked): from there on no end of a scrolling is known to be this content's
+      if (style.position === 'absolute' && up !== null && zoomOf(up) !== zoomOf(el) && getComputedStyle(up).position === 'static') placed = false;
+      el = up;
     }
     // the page itself, by its sides alone: nothing scrolls past its start edge, nor past the end one when it hides its
     // overflow or the content is fixed. What is higher than the window is a matter of the window's height, not its width.
     // Its scrollWidth is rounded too, by half a px at most, which SLACK takes: the page is drawn at its own size, a region may not be
-    const reach = held || htmlStyle.contain.includes('layout') ? html.scrollWidth - window.scrollX : Infinity;
+    const reach = placed && (held || htmlStyle.contain.includes('layout')) ? html.scrollWidth - window.scrollX : Infinity;
     lose({ left: 0, right: fixed || hides(pageStyle.overflowX) || paints(htmlStyle) ? page.width : reach, top: -Infinity, bottom: Infinity }, null);
     if (found === null) return doubted === null ? 'whole' : { unsure: doubted };
     return { ...(found as Cut), gone };
