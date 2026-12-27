@@ -426,6 +426,16 @@ describe('runCheck: compat', () => {
       expect(byUnit(beside.r, 'web:source:not-checked')?.detail).toContain(': src/b.css;');
     });
 
+    // the stage says itself what it could not look at, so it runs for such a path or name also when all else is held back
+    it('beside a file held back, the stage still hears of a path that is no file now, and of a name no path can hold', async () => {
+      const gone = await at(['src/a.css', 'src/b.css'], { toolVersions: OLD }, {}, (root) => rm(path.join(root, 'src/b.css')));
+      expect(runCalls(gone.web).map((c) => c.scope)).toEqual([{ all: false, files: ['src/b.css'], components: [] }]);
+      expect(byUnit(gone.r, 'web:source:not-checked')?.detail).toContain(': src/a.css;');
+      const named = await at(['src/a.css'], { toolVersions: OLD }, { rejected: ['src/f\\r.xml'] });
+      expect(runCalls(named.web).map((c) => c.scope)).toEqual([{ all: false, files: [], components: [] }]);
+      expect(byUnit(named.r, 'web:source:not-checked')?.detail).toContain(': src/a.css;');
+    });
+
     it('the adapter is asked with the config of the run', async () => {
       const seen: unknown[] = [];
       await at(['src/a.css'], { toolVersions: OLD, checkedWithoutTools: (_f, config) => (seen.push(config.platforms.web?.source), true) });
