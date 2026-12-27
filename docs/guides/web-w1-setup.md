@@ -787,7 +787,7 @@ What each stage checks:
 | `freshness` | the committed generated files match what `izzy-ds build` would write now |
 | `spec` | the token source, the token tests, contrast in every brand and appearance, and the specs |
 | `source` | each source file with stylelint and the izzy-ds rules, the template and JSX scanner, ESLint's accessibility pack, and impeccable |
-| `rendered` | each gallery state and route in Playwright's Chromium: axe, the pseudo-locale pass, looping animations, reflow at 320 px, text spacing, screenshots (compared on linux only) and impeccable at the DESIGN.md look |
+| `rendered` | each gallery state and route in Playwright's Chromium: axe, the pseudo-locale pass, looping animations, reflow at 320 px (and axe there), text spacing, screenshots (compared on linux only) and impeccable at the DESIGN.md look |
 
 Add `--json` for the full report, with every unit and finding.
 
@@ -964,12 +964,42 @@ The summary line then reads `1 suppressed (1 by exception)`. Every run with the 
 `web/reflow` (WCAG 1.4.10) can be excepted in the same way. It opens each state and route once more at 320 CSS px wide, in the default look, and fails in three cases:
 
 - **The page scrolls sideways.** The finding names each outermost element past the page's edge, or `html` for what no element accounts for. Let it wrap or shrink. WCAG exempts only the part of a page that needs two dimensions (a table, a map, code): put that part in a region that scrolls by itself (`overflow-x: auto`), and it passes with no exception.
-- **A text or a control is cut off** at 320 px and whole at 1280, because a box or the page hides its overflow, or because it runs off an edge no scrolling reaches. Hiding the overflow of a page that is too wide doesn't make it pass. What is cut off at both widths (a skip link, a closed drawer, the next slide of a carousel) is taken as hidden on purpose, and so is what is `inert`, `aria-hidden`, fully transparent (`opacity: 0`), or in a box of 1 px. A loss above or below counts only inside a box that hides it, never against the window's height.
+- **A text or a control is cut off** at 320 px and whole at 1280, because a box or the page hides its overflow, or because it runs off an edge no scrolling reaches. That edge can be the end of the page, or of a region that scrolls: what overflows a box with `contain: layout` isn't part of what they scroll. Let it wrap, or give the box the width of what it holds. Hiding the overflow of a page that is too wide doesn't make it pass. What is cut off at both widths (a skip link, a closed drawer, the next slide of a carousel) is taken as hidden on purpose, and so is what is `inert`, `aria-hidden`, fully transparent (`opacity: 0`), or in a box of 1 px. A loss above or below counts only inside a box that hides it, never against the window's height.
 - **A text or a control is cut off at 320 px, partly in view, and nothing at 1280 px is clearly the same.** The two widths are compared by what an item is: its id or test id when no other element has it, else its element or role with its text or accessible name. Markup that only the narrow page has fails here when a part of it is in view and the rest is cut off. What lies wholly out of view there is taken as parked (a closed drawer, a skip link that waits for the focus).
 
 An exception is for content the page shows another way, such as links that move into a drawer with a button at a narrow width, or a title cut by an ellipsis whose full text is one click away. It needs what every exception needs: the states, the configurations, the element as the finding prints it, a reason that says where the content is, and evidence. A route has no spec, so its finding goes to the baseline: `check --accept <id> --reason '<who decided>: <why>'`.
 
 The unit is an error, not a pass, when the page can't be judged: it throws an uncaught error, a script still moves its layout after 3 seconds, its CSS turns it right to left while `<html dir>` says left to right, or it is too large to measure (more than 20,000 elements, 20,000 text nodes, 50,000 lines of text, 50,000 words in text that keeps its spaces, or 20,000 texts and controls).
+
+#### axe at 320 px
+
+A narrow layout has faults of its own: buttons that move too close together, or a menu button that only it shows. So axe runs at these widths:
+
+| What is rendered | axe runs at | Rule |
+|---|---|---|
+| a gallery state, in every combination of the tier | 1280 px, and 640 px for the largest text (a 200% zoom) | `web/axe/<rule>` |
+| a gallery state, in the default look | 320 px, in a page visit of its own | `web/axe-320/<rule>` |
+| a route | nowhere | none |
+| a Storybook story | wherever Storybook's accessibility addon renders it, and not at 320 px through izzy-ds | `web/storybook-a11y/<rule>` |
+
+Every WCAG rule of your `a11yLevel` runs at 320 px, not only the rules about size. The findings are in a unit of its own, `…#axe-320`:
+
+- **A fault that is only there at 320 px** is a `web/axe-320/<rule>` finding, and its message starts `at 320 CSS px wide, and not at 1280`. The two widths are compared by rule and by the element as axe prints it.
+- **A fault that is there at 1280 px too**, in the same look, is reported once, as `web/axe/<rule>` in the state's own unit. The `…#axe-320` unit's detail counts it.
+- **When axe has no result at 1280 px in the same run**, every fault at 320 px is reported, and the detail says that it may be there at 1280 px too.
+- **When the page was not at rest at one of the widths** (see below), a fault found only at 320 px is reported without `and not at 1280`, since the moment may be the difference.
+
+At both widths axe judges the page with its entrance animations over: before it reads the page, izzy-ds brings every running animation and transition that has an end to that end, so a text in the middle of a fade-in is judged as it stays. An animation without end keeps running, so what axe finds on an element under one can depend on the moment. A paused animation keeps its frame, and animations inside a frame (`<iframe>`) are left alone.
+
+When such an end starts another animation, that one is brought to its end too, ten times at most. If one still runs then, or the page gives no animation frame within 3 seconds, axe judges the page as it is, and the unit's detail says so. (A page that never gives a frame, such as a story with a fake clock, still stops the motion check, which waits for one itself. So the state's own unit in the default look is an error there.)
+
+Two things axe does not judge here: a transition that a script starts later, after izzy-ds has looked for running animations, may be in the middle when axe reads the page, and the detail can't say so. And what is shown only during an entrance, such as a label that a script removes at its end, is gone by then.
+
+A page that throws an uncaught error is still judged; its `…#reflow` unit is the error. When axe itself fails, the `…#axe-320` unit is an error.
+
+An exception or a baseline entry for `web/axe/<rule>` does not cover `web/axe-320/<rule>`, nor the other way round, so accepting a fault at one width can't hide it at the other. An exception names the rule as printed, for example `rule: web/axe-320/target-size`.
+
+In a Storybook gallery the detail of each story's `…#reflow` unit says that axe did not run at 320 px.
 
 #### What `web/reflow` does not judge
 
@@ -984,13 +1014,17 @@ It measures the page; it doesn't rebuild the browser's layout. A person still lo
 - a text whose letter spacing adds a length and a percentage (`calc(1px + 10%)`), when it is cut off along its lines. The unit's detail says how many;
 - what goes past the padding edge of a box with an `overflow-clip-margin` (under `overflow: clip` or paint containment), or past its content edge when the margin is of the `content-box`: the check can't tell where such a box clips. What stays inside is judged. The unit's detail says how many texts and controls;
 - a loss above or below a text that is smaller than a quarter of its font size, since a line's box is taller than its letters. In vertical writing that is a loss at its sides. A text turned by a transform counts as one whose lines run across;
-- content whose element is fixed inside an ancestor with a `transform`: it is judged against the window, not against that ancestor;
+- content whose element is fixed inside an ancestor with a `transform` or `contain: layout`: it is judged against the window, not against that ancestor;
 - a button or link whose text is whole while part of its box is cut off;
 - a text already shortened at 1280 px, by an ellipsis for example, however much shorter it is at 320;
 - content that is transparent when the page loads, such as a section that fades in as it is scrolled to;
 - texts or controls that overlap;
 - whether content that isn't rendered at 320 px at all can be reached some other way;
-- content past the page's edge inside an ancestor with layout containment (`contain: layout`, `strict` or `content`, `content-visibility: auto`, or a size container): nothing clips it, and the page doesn't scroll to it ([#276](https://github.com/IZZY-Agency/izzy-ds/issues/276)).
+- content that a box with `contain: layout` lets out below the end of the page, or of a region that scrolls: no scrolling reaches it there either, but a loss below counts only inside a box that hides it;
+- some of what a box with `contain: layout` lets out sideways, where the box or one around it is `position: sticky`, in a page or a region that scrolls sideways. It moves with the scrolling. The check measures it where it is when the page loads: past the farthest the scrolling goes, it fails, since no scrolling brings it nearer. Nearer than that it passes, though it may never come into view. A page that scrolls sideways fails anyway;
+- the same past the end of a region that scrolls and is scaled, zoomed, turned or inside an `<svg>`, or is a `<form>` with a field named `scrollWidth` or `clientWidth`, and past the end of any region, or of the page, that reaches farther than a million px from the window. The browser doesn't tell such an end exactly enough. What runs out of the box towards such an end isn't judged, whether it is lost or not, unless something else cuts it off. The unit's detail says how many texts and controls;
+- the same, at the page's edge too, where the box is `position: absolute` and has another `zoom` than the element around it, and that element isn't positioned: the browser doesn't say what the box is placed in. The unit's detail counts these with the ones above;
+- a loss of that kind that is no larger than what the browser rounds: about 1 px, and at most about 2. A text or a control that only the page at 320 px has, and that shows by no more than about 2 px at the end of such a region, is taken as parked.
 
 Three things can make content fail that is all in view, here and in `web/text-spacing`, and need an exception: a box that clips an empty part of a scrolling region inside it; a scrolling region that is mirrored or turned, since the check takes its scrolling to start where it would without that; and letter spacing in an SVG drawn larger than its own size, since the blank after the last letter is taken off at the size it is written.
 
@@ -998,9 +1032,9 @@ A text is judged by its letters, in both rules. The letter spacing after a line'
 
 #### Text spacing
 
-`web/text-spacing` (WCAG 1.4.12) opens each state and route once more, in the default look at 1280 px, measures it, adds the spacing a reader may set, and measures again. The spacing is WCAG's: line height 1.5, letter spacing 0.12em, word spacing 0.16em, and 2em after a paragraph (`<p>`), each by the text's own font size. A value your page sets higher is kept. The check fails for **a text or a control that is whole without the spacing and cut off with it**, because a box or the page hides its overflow. It also fails when nothing of it is left in view: its box has shrunk to nothing, or the page takes it away (`display: none`). A text is followed wherever the page puts it. Let the box grow with its text: `min-height` in place of a set height, and no set width.
+`web/text-spacing` (WCAG 1.4.12) opens each state and route once more, in the default look at 1280 px, measures it, adds the spacing a reader may set, and measures again. The spacing is WCAG's: line height 1.5, letter spacing 0.12em, word spacing 0.16em, and 2em after a paragraph (`<p>`), each by the text's own font size. A value your page sets higher is kept. The check fails for **a text or a control that is whole without the spacing and cut off with it**, because a box or the page hides its overflow, or because it then runs past the end of what the page or a region scrolls, out of a box with `contain: layout`. It also fails when nothing of it is left in view: its box has shrunk to nothing, or the page takes it away (`display: none`). A text is followed wherever the page puts it. Let the box grow with its text: `min-height` in place of a set height, and no set width.
 
-What is cut off without the spacing too (a title that already ends in an ellipsis, a closed drawer) is taken as meant, and so is what is hidden on purpose, as for `web/reflow`. A box that scrolls loses nothing. Both criteria are level AA, so both rules apply at either `a11yLevel`.
+What is cut off without the spacing too (a title that already ends in an ellipsis, a closed drawer) is taken as meant, and so is what is hidden on purpose, as for `web/reflow`. A box that scrolls keeps what lies within the range it scrolls. What lies before the start of that range is lost, and so is what a box with `contain: layout` lets out past its far end. Both criteria are level AA, so both rules apply at either `a11yLevel`.
 
 An exception is for a text the page shows in full another way, for example a title cut by an ellipsis whose full text is one click away. It needs what an exception for `web/reflow` needs, and a route's finding goes to the baseline in the same way. The unit is an error for the same reasons, and also when the page lets no style sheet in. A content security policy doesn't cause that: the check opens the page with the policy off.
 
@@ -1016,6 +1050,7 @@ A person still looks at:
 - a text whose letter or word spacing adds a length and a percentage (`calc(1px + 10%)`): how large it is can't be told, so it stays as it is. The unit's detail says how many elements;
 - a mirrored, turned or vertical text cut off by no more than its letter spacing, or by any amount under a 3D transform or a `zoom`; what goes past a box with an `overflow-clip-margin`, and a loss smaller than a quarter of the font size across the lines: as for `web/reflow`;
 - a text already cut off without the spacing, however much more of it is lost with it;
+- content that a box with `contain: layout` lets out below the end of the page or of a region that scrolls, and the other cases of such a box in the list for `web/reflow`;
 - content that is transparent when the page loads, and content fixed inside an ancestor with a `transform`, which is judged against the window;
 - text that overlaps other text, or runs out of its box with nothing cutting it off;
 - the text inside a field, which is judged by its box, and text drawn by CSS (`::before`, `::after`);

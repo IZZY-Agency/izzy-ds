@@ -7,6 +7,7 @@ import path from 'node:path';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { generators } from '../../src/build/generators.js';
 import { runBuild } from '../../src/build/run-build.js';
+import { remoteGit } from '../../src/check/git.js';
 import { applyCommand } from '../../src/cli/commands/apply.js';
 import { syncCommand } from '../../src/cli/commands/sync.js';
 import type { CommandIO } from '../../src/cli/command-io.js';
@@ -15,19 +16,21 @@ import { CONFIG_PATH, loadConfig } from '../../src/core/config.js';
 import { HOME_DIR } from '../../src/core/layout.js';
 import { sha256 } from '../../src/core/safe-fs.js';
 import { ARTIFACT_PATH } from '../../src/lifecycle/home/artifact.js';
-import { cliCommand } from '../../src/lifecycle/package.js';
+import type { GitRunner } from '../../src/lifecycle/home/git.js';
+import { cliCommand, localCli } from '../../src/lifecycle/package.js';
 import { readPlan } from '../../src/lifecycle/plan/plan-file.js';
 import { printedWord } from '../../src/lifecycle/shell.js';
 import { applyStepAt, beginTransaction } from '../../src/lifecycle/plan/apply.js';
 import { loadJournal } from '../../src/lifecycle/plan/journal.js';
-import { PLAN_PATH } from '../../src/lifecycle/plan/types.js';
+import { onlyDeleteArg, onlyWriteArg } from '../../src/lifecycle/plan/run.js';
+import { PLAN_PATH, PlanError } from '../../src/lifecycle/plan/types.js';
 import { applyOpts, draft, dropFixture, makeFixture, planned } from '../lifecycle/helpers/apply-fixture.js';
 import { tempDir } from '../helpers/temp.js';
 import { testConfig } from '../support/fixtures.js';
 import { copyFixture } from '../helpers/tokens-fixture.js';
 import { git, isolateGit } from '../support/git.js';
 import { fakeIO } from '../support/repo.js';
-import { cliAt } from '../lifecycle/helpers/printed.js';
+import { cliAt, STORED_CLI } from '../lifecycle/helpers/printed.js';
 import { limit } from '../helpers/limits.js';
 
 const HOME_URL = 'vendor/home'; // test input: where the consumer holds its copy of the fixture home
@@ -205,5 +208,52 @@ describe("a sync plan's next line", { timeout: limit(60_000) }, () => {
     expect(out).toMatch(/^izzy-ds apply: applied \d+ steps\n/);
     expect(out).not.toMatch(/ apply\n$/);
     expect(out).not.toContain(`${cli} apply`);
+  });
+});
+
+// Issue #71. Invariant: a command an error of sync or apply names is the one its reader runs: from a shell in another
+// checkout, with the project chosen by --root, it names that root, as init, adopt and migrate print theirs.
+describe('a command named in an error, read from another checkout', { timeout: limit(60_000) }, () => {
+  const elsewhere = () => fs.realpathSync.native(tempDir('izzy-ds-elsewhere-'));
+
+  it("sync: the finalizer's way out, for a config that broke while the home was fetched", async () => {
+    const c = consumer('.');
+    const io = cliIO(elsewhere(), c.env, c.root);
+    const breaking: GitRunner = (args, opts) => {
+      fs.writeFileSync(path.join(c.root, CONFIG_PATH), '{ not json'); // test input: an edit half saved, after sync read the config
+      return remoteGit(args, opts);
+    };
+    expect(await syncCommand({}, io, { git: breaking })).toBe(2);
+    expect(io.stderr.join('')).toContain(`fix or delete ${CONFIG_PATH}, then re-run ${cliAt(c.root)} init\n`);
+  });
+
+  const configured = { [CONFIG_PATH]: `${JSON.stringify(testConfig(), null, 2)}\n` };
+  // the second plan's package folder is one the config doesn't name (a first setup's, whose config the rollback took back)
+  it.each([['.', STORED_CLI], ['apps/web', localCli('apps/web')]])("apply: a failed step's error, quoting the way out the izzy-ds the plan ran printed at the root (package folder %s)", async (packageDir, stored) => {
+    const f = await makeFixture({ ...configured, 'apps/web/package.json': '{}\n' });
+    try {
+      await planned(f, draft('init', [{ kind: 'run', command: ['izzy-ds', 'build', onlyDeleteArg([]), onlyWriteArg(['specs/index.md'])], description: 'test input' }], { packageDir }));
+      const io = cliIO(elsewhere(), f.env, f.root);
+      const runner = async () => ({ code: 2, stderr: `izzy-ds build: a registry it can't read; run ${stored} build again\n` }); // test input
+      expect(await applyCommand({ yes: true }, io, { confirm: noTTY, runner })).toBe(2);
+      expect(io.stderr.join('')).toContain(`; run ${cliAt(f.root)} build again`);
+      expect(io.stderr.join('')).not.toContain(stored);
+    } finally {
+      await dropFixture(f);
+    }
+  });
+
+  it('apply: a refusal before the apply begins', async () => {
+    const f = await makeFixture({ ...configured, 'AGENTS.md': '<!-- izzy-ds:begin izzy-ds -->\nedited\n<!-- izzy-ds:end izzy-ds -->\n' });
+    try {
+      await planned(f, draft('adopt', [{ kind: 'managed-block', path: 'AGENTS.md', marker: 'izzy-ds', block: 'test input' }]));
+      const io = cliIO(elsewhere(), f.env, f.root);
+      // test input: no refusal of the engine is stored unrendered today; the prompt's stands for one
+      const confirm = { isTTY: true, confirm: () => Promise.reject(new PlanError('invalid', `test input; run ${STORED_CLI} doctor again`)) };
+      expect(await applyCommand({}, io, { confirm })).toBe(2);
+      expect(io.stderr.join('')).toBe(`izzy-ds apply: test input; run ${cliAt(f.root)} doctor again\n`);
+    } finally {
+      await dropFixture(f);
+    }
   });
 });

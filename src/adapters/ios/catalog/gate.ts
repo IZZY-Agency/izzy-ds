@@ -24,6 +24,7 @@ import { hostname } from 'node:os';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import type { AdapterContext } from '../../../core/adapter.js';
+import { sourceLinks, type SourceLink } from '../../../check/links.js';
 import { walkRepo, type RepoWalk } from '../../../core/glob.js';
 import {
   mkdirSafe, readBytesCapped, readTextCapped, readTextHeadSafe, removeTreeSafe, resolveInside, sha256, UnsafePathError, writeFileSafe,
@@ -178,12 +179,12 @@ async function codeFolderOf(bundleDir: string, graph: Map<string, Set<string>>):
 export const isCatalog = (p: string): boolean => p.endsWith('.xcstrings') && !p.split('/').some((seg) => seg === '.izzy-ds' || seg === 'node_modules');
 
 /**
- * The catalogs the translations globs name, and what the walk could not look at. No `.izzy-ds` folder is ever entered: the
- * kit's holds the gate's own copies and package checkouts, which are not the project's catalogs.
+ * The catalogs the translations globs name, what the walk could not look at, and the links it did not follow. No `.izzy-ds`
+ * folder is ever entered: the kit's holds the gate's own copies and package checkouts, which are not the project's catalogs.
  */
-export async function catalogFiles(root: string, globs: string[]): Promise<Pick<RepoWalk, 'files' | 'gaps'>> {
-  const { files, gaps } = await walkRepo(root, globs, [], { skipNames: ['.izzy-ds'], keep: isCatalog });
-  return { files, gaps };
+export async function catalogFiles(root: string, globs: string[], run?: object): Promise<Pick<RepoWalk, 'files' | 'gaps'> & { links: SourceLink[] }> {
+  const { files, links, linkedFolders, gaps } = await walkRepo(root, globs, [], { skipNames: ['.izzy-ds'], keep: isCatalog, linkedFolders: true, run });
+  return { files, gaps, links: sourceLinks(links, linkedFolders) };
 }
 
 // ---- the run folder ----
@@ -418,7 +419,8 @@ export async function runCatalogGate(ctx: AdapterContext<IosOptions>, deps: IosD
   const { root, config, options } = ctx;
   const translations = config.platforms.ios?.translations ?? [];
   if (!ctx.readOnly) await sweepRuns(root); // before discovery: a stopped run's copies are gone before any glob is expanded
-  // gaps: the copy rules of this same stage (source/copy.ts) walk these globs in every run that gets here, and name each gap
+  // gaps and links: the copy rules of this same stage (source/copy.ts) walk these globs in every run that gets here, and the
+  // stage names each
   const { files: catalogs } = await catalogFiles(root, translations);
   if (catalogs.length === 0) return [];
   if (deps.os !== 'darwin') {

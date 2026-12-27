@@ -1,7 +1,7 @@
 // Config-glob helpers for the dependency graph (spec §7.1). Expansion is Plan 0's contained walk (src/core/glob.ts):
 // config patterns never reach fs.glob, and nothing outside the root or behind a symlinked directory is traversed.
-// Matching a single path (a changed or deleted file) uses the same matcher the walk uses, path.posix.matchesGlob, so a
-// file classifies the same way whether or not it still exists.
+// A single path (a changed or deleted file) is matched by the walk's own comparison, repoPaths there, so a file classifies
+// the same way whether or not it still exists, in either Unicode form of its name.
 import type { Dirent } from 'node:fs';
 import { lstat, readdir } from 'node:fs/promises';
 import path from 'node:path';
@@ -100,6 +100,7 @@ const quote = (s: string): string => JSON.stringify(s);
 const quoteAscii = (s: string): string =>
   JSON.stringify(s).replace(/[^\x20-\x7e]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
 
+/** Whether one of `globs` matches `file` as written: for names the kit itself lists. A path a person or git names: repoPaths. */
 export function matchesAny(file: string, globs: string[]): boolean {
   return globs.some((g) => path.posix.matchesGlob(file, g));
 }

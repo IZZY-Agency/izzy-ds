@@ -47,6 +47,7 @@ export interface Unjudged {
   bound: number; // the same where how large the blank is drawn isn't known either (Turn), whatever the loss
   margin: number; // a text or control that goes past a box with an overflow-clip-margin, which may show it
   spacing: number; // a text cut along its lines whose letter spacing is no one length (`calc(1px + 10%)`): so its blank isn't known
+  end: number; // a text or control that layout containment may put past the end of a scrolling, where that end isn't known (FAR, Turn)
 }
 /** What contentAt takes only so many of, on one page. */
 export const BUDGETS = ['elements', 'text nodes', 'lines of text', 'words in text that keeps its spaces', 'texts and controls'] as const;
@@ -71,7 +72,7 @@ const MOST = 20_000; // elements in <body>, text nodes, and texts and controls: 
 const ITEMS = 2 * MOST + 1; // the most it can meet, where a shape holds them: each text node, and as controls each element and <body>
 const count = (most = MOST) => z.number().int().min(0).max(most);
 const ITEM = { id: text(200), kind: text(200), name: text(200), place: text(10_000), key: z.string().regex(/^\d{1,6}(#\d{1,6})?$/) };
-const OWN = ['blank', 'bound', 'margin', 'spacing'] as const satisfies UnsureItem['why'][]; // counted by text and control, a shape by itself
+const OWN = ['blank', 'bound', 'margin', 'spacing', 'end'] as const satisfies UnsureItem['why'][]; // counted by text and control, a shape by itself
 // shape alone here; what one list says about another is checked in `impossible`
 const CONTENT = z.strictObject({
   scrolls: z.array(z.strictObject({ element: text(10_000), by: px })).max(MOST + 2), // <body> and `html` too
@@ -79,7 +80,7 @@ const CONTENT = z.strictObject({
   whole: z.array(z.strictObject(ITEM)).max(MOST),
   unsure: z.array(z.strictObject({ ...ITEM, why: z.enum(['shape', ...OWN]) })).max(ITEMS),
   missing: z.array(z.strictObject({ key: ITEM.key, element: text(10_000), how: z.enum(['lost', 'hidden', 'removed']) })).max(ITEMS),
-  unjudged: z.strictObject({ shadow: count(MOST + 1), shape: count(MOST + 2), frame: count(), blank: count(), bound: count(), margin: count(), spacing: count() }),
+  unjudged: z.strictObject({ shadow: count(MOST + 1), shape: count(MOST + 2), frame: count(), blank: count(), bound: count(), margin: count(), spacing: count(), end: count() }),
   rtl: z.boolean(),
   incomplete: z.strictObject({ what: z.enum(BUDGETS), most: px }).nullable(),
 }) satisfies z.ZodType<PageContent>;
@@ -139,6 +140,7 @@ const KINDS: Record<keyof Unjudged, string> = {
   bound: 'letter-spaced text cut off in a box that is turned in three dimensions, or zoomed and mirrored, turned or vertical',
   margin: "content in a box with an overflow-clip-margin, whose clip edge can't be told",
   spacing: "text cut off along its lines whose letter-spacing can't be told",
+  end: "content that runs out of a box with layout containment, where how far a region or the page scrolls to it can't be told",
 };
 /** What contentAt didn't judge on this page, a phrase for each kind. */
 export const lookedPast = (u: Unjudged): string[] =>
@@ -163,6 +165,13 @@ export function contentAt({ chrome = null, known = new Map(), first = false }: {
   interface Box { left: number; top: number; right: number; bottom: number }
   type Side = keyof Box;
   const SLACK = 0.5;
+  // The end of a scrolling is judged where it lies no farther than this from the window's start. getBoundingClientRect gives
+  // positions in single precision: up to 2^20 px (1,048,576) in steps of 1/16 px or finer, a small part of the half px that is
+  // no loss (SLACK). From there the steps double with the distance, to a whole px, which would be told as a loss. What is
+  // `scrolled` counts: the browser takes it off a position that was rounded before. Else, and for no number, where a form's
+  // field stands in for a property, the end isn't known: null
+  const FAR = 1_000_000;
+  const near = (end: number, scrolled: number) => (Math.abs(end) + Math.abs(scrolled) <= FAR ? end : null);
   // the walk stops when one of them runs out: a page that is too large is an error, not a long wait or a pass
   const MOST: Record<(typeof BUDGETS)[number], number> = { elements: 20_000, 'text nodes': 20_000, 'lines of text': 50_000, 'words in text that keeps its spaces': 50_000, 'texts and controls': 20_000 };
   const used = { elements: 0, 'text nodes': 0, 'lines of text': 0, 'words in text that keeps its spaces': 0, 'texts and controls': 0 };
@@ -232,6 +241,9 @@ export function contentAt({ chrome = null, known = new Map(), first = false }: {
       right: b.right - edge(style.borderRightWidth, style.paddingRight) * x, bottom: b.bottom - edge(style.borderBottomWidth, style.paddingBottom) * y,
     };
   };
+  // read past a form's own fields: one that is named so stands in for the property. The walk's other
+  // reads of a form (scrollLeft, scrollWidth, clientWidth, offsetWidth, offsetHeight) are open to that
+  const zoomOf = (el: Element) => Reflect.get(Element.prototype, 'currentCSSZoom', el) as number;
   const clips = (el: Element, display: string) => !(el === document.body && fromBody) && display !== 'inline' && display !== 'contents';
   const past = (box: Box, edge: Box): { side: Side; by: number }[] => [
     { side: 'left', by: edge.left - box.left }, { side: 'right', by: box.right - edge.right },
@@ -263,28 +275,31 @@ export function contentAt({ chrome = null, known = new Map(), first = false }: {
     return box;
   };
   // how an element is drawn, from its own transform and zoom and those around it. `upright`: with its axes and their
-  // directions as they are, moved and scaled at most; `zoomed`: by a CSS zoom; `most`: how many times as large as its own px
-  // anything in it can be, by transforms alone, so without a zoom
-  interface Turn { upright: boolean; zoomed: boolean; most: number }
+  // directions as they are, moved and scaled at most; `plain`: at its own size too, moved at most; `zoomed`: by a CSS zoom;
+  // `most`: how many times as large as its own px anything in it can be, by transforms alone, so without a zoom
+  interface Turn { upright: boolean; plain: boolean; zoomed: boolean; most: number }
   const turns = new Map<Element, Turn>();
   const turnOf = (el: Element): Turn => {
     const known = turns.get(el);
     if (known !== undefined) return known;
-    const around = el.parentElement === null ? { upright: true, zoomed: false, most: 1 } : turnOf(el.parentElement);
+    const around = el.parentElement === null ? { upright: true, plain: true, zoomed: false, most: 1 } : turnOf(el.parentElement);
     const style = getComputedStyle(el);
-    let own = { upright: true, most: 1 };
+    let own = { upright: true, plain: el instanceof HTMLElement, most: 1 }; // an <svg> may draw what it holds at any size
     // a transform does nothing to an inline element, nor to one without a box
     if (!(el instanceof HTMLElement && (style.display === 'inline' || style.display === 'contents'))) {
       const [rotate, scale] = [style.rotate === 'none' ? '0deg' : style.rotate, style.scale === 'none' ? '1' : style.scale];
       const deep = rotate.includes(' ') || scale.split(' ').length > 2; // about another axis than the page's
       const m = deep ? null : new DOMMatrix(`rotate(${rotate}) scale(${scale.split(' ').join(', ')}) ${style.transform === 'none' ? '' : style.transform}`);
-      if (m === null || !m.is2D) own = { upright: false, most: Infinity };
+      if (m === null || !m.is2D) own = { upright: false, plain: false, most: Infinity };
       else {
         const [sum, det] = [m.a ** 2 + m.b ** 2 + m.c ** 2 + m.d ** 2, m.a * m.d - m.b * m.c];
-        own = { upright: m.a > 0 && m.d > 0 && m.b === 0 && m.c === 0 && style.offsetPath === 'none', most: Math.sqrt((sum + Math.sqrt(Math.max(0, sum ** 2 - 4 * det ** 2))) / 2) };
+        const upright = m.a > 0 && m.d > 0 && m.b === 0 && m.c === 0 && style.offsetPath === 'none';
+        // a move towards the eye is told by a third length, and enlarges in a perspective
+        own = { upright, plain: own.plain && upright && m.a === 1 && m.d === 1 && style.translate.split(' ').length < 3, most: Math.sqrt((sum + Math.sqrt(Math.max(0, sum ** 2 - 4 * det ** 2))) / 2) };
       }
     }
-    const turn = { upright: around.upright && own.upright, zoomed: around.zoomed || parseFloat(style.zoom) !== 1, most: around.most * own.most };
+    const zoomed = around.zoomed || parseFloat(style.zoom) !== 1;
+    const turn = { upright: around.upright && own.upright, plain: around.plain && own.plain && !zoomed, zoomed, most: around.most * own.most };
     turns.set(el, turn);
     return turn;
   };
@@ -321,7 +336,8 @@ export function contentAt({ chrome = null, known = new Map(), first = false }: {
     return { box: { ...box, right: box.right - spacing * scale }, doubt: null };
   };
 
-  type Verdict = { hidden: Element } | 'whole' | { unsure: 'blank' | 'bound' | 'margin' | 'spacing' } | Cut;
+  type Own = Exclude<UnsureItem['why'], 'shape'>;
+  type Verdict = { hidden: Element } | 'whole' | { unsure: Own } | Cut;
   type Cut = { by: number; side: Side; edge: Box; hider: Element | null; gone: boolean };
   // whether the box shows more, or less, than its padding box: Chromium reads the margin where `overflow: clip` or paint
   // containment alone does the clipping
@@ -331,19 +347,31 @@ export function contentAt({ chrome = null, known = new Map(), first = false }: {
   // Walks from `start` through the boxes that can clip it: an absolutely placed element is clipped by its containing block
   // (offsetParent), a fixed one by the window alone. `whole`: `drawn` is the element's own box, which its own overflow
   // doesn't clip. A loss no larger than `may` be blank is no verdict.
+  // Layout containment keeps what overflows a box out of every scrollable area, and nothing clips it: past the edge that
+  // scrolling reaches it is lost. That edge is the page's own answer, a scrollWidth, which holds the box and not its overflow.
   const judge = (start: Element, drawn: Box, slack: Slack, whole: boolean, may: Doubt | null): Verdict => {
     const doubt = { left: 0, right: 0, top: 0, bottom: 0, ...may }; // none on an axis that scrolls: what counts there is the region's own box
-    let doubted: 'blank' | 'bound' | 'margin' | 'spacing' | null = null;
+    let doubted: Own | null = null;
     const box = { left: drawn.left, top: drawn.top, right: drawn.right, bottom: drawn.bottom };
     let found: Omit<Cut, 'gone'> | null = null;
     const seen = { ...box }; // what every edge so far leaves of it
     let gone = false;
-    const lose = (edge: Box, hider: Element | null) => {
-      Object.assign(seen, { left: Math.max(seen.left, edge.left), right: Math.min(seen.right, edge.right), top: Math.max(seen.top, edge.top), bottom: Math.min(seen.bottom, edge.bottom) });
+    let held = false; // in a box with layout containment, inside the nearest region that scrolls sideways
+    // the sides where the content runs out of such a box. What doesn't is in what a scrolling holds; what does is lost past its
+    // end, and where that end isn't known it isn't `whole`: the text spacing can make it known, at a loss that was there before
+    let free = { left: false, right: false };
+    const leaves = (holder: Element) => past(box, holder.getBoundingClientRect()).forEach(({ side, by }) => {
+      if ((side === 'left' || side === 'right') && by > slack.x) free[side] = true;
+    });
+    let placed = true; // whether the boxes of this walk are known to hold the content
+    // how far from `edge` the true edge may be, for one that has sides alone: `out`, away from the content, and `back`. A loss
+    // is what lies past the farthest it can be, and in view is what lies within the nearest: what may be parked fails nothing
+    const lose = (edge: Box, hider: Element | null, out = 0, back = 0) => {
+      Object.assign(seen, { left: Math.max(seen.left, edge.left + back), right: Math.min(seen.right, edge.right - back), top: Math.max(seen.top, edge.top), bottom: Math.min(seen.bottom, edge.bottom) });
       gone ||= seen.right - seen.left <= slack.x || seen.bottom - seen.top <= slack.y;
       for (const { side, by } of past(box, edge)) {
-        if (by <= (side === 'left' || side === 'right' ? slack.x : slack.y)) continue;
-        if (may !== null && by <= doubt[side] + SLACK) doubted ??= may.why;
+        if (by <= (side === 'left' || side === 'right' ? slack.x : slack.y) + out) continue;
+        if (may !== null && by <= doubt[side] + SLACK + out) doubted ??= may.why;
         else if (found === null || (found.hider === hider && by > found.by)) found = { by, side, edge, hider };
       }
     };
@@ -370,6 +398,19 @@ export function contentAt({ chrome = null, known = new Map(), first = false }: {
             const fromRight = (style.direction === 'rtl') !== flows('row-reverse');
             const origin = -el.scrollLeft * (el instanceof HTMLElement && el.offsetWidth > 0 ? drawnAt.width / el.offsetWidth : 1);
             lose({ left: fromRight ? -Infinity : own.left + origin, right: fromRight ? own.right + origin : Infinity, top: -Infinity, bottom: Infinity }, el);
+            if (held) {
+              // Exact where the region is drawn at its own size alone: how the browser rounds in one that isn't is not worked out.
+              // A table's rows scroll nothing, whatever their style says, and some boxes tell no size (a <ruby>)
+              const exact = placed && el.clientWidth > 0 && !/^table-(row|header|footer)/.test(style.display) && turnOf(el).plain;
+              const end = exact ? near(fromRight ? own.right - el.scrollLeft - el.scrollWidth : own.left - el.scrollLeft + el.scrollWidth, el.scrollLeft) : null;
+              // A scrollWidth is a whole number: the true end is within half a px of it. The region scrolls by whole px, as many as
+              // the scrollWidth less its own width, rounded too: so it shows as much past that end as it is wider than its rounded
+              // width, half a px at most, or as much less, and from the right one px less again. The start is the edge above
+              if (end !== null) lose({ left: fromRight ? end : -Infinity, right: fromRight ? Infinity : end, top: -Infinity, bottom: Infinity }, el, 0.5, 1.5);
+              else if (free[fromRight ? 'left' : 'right']) doubted ??= 'end';
+            }
+            held = false; // from here on it is the region's own box
+            free = { left: false, right: false };
             for (const b of [box, seen]) Object.assign(b, { left: own.left, right: own.right });
             Object.assign(doubt, { left: 0, right: 0 });
           }
@@ -389,11 +430,28 @@ export function contentAt({ chrome = null, known = new Map(), first = false }: {
         fixed = true;
         break;
       }
-      el = style.position === 'absolute' && el instanceof HTMLElement ? el.offsetParent : el.parentElement;
+      // its own box isn't its overflow: a control's, or that of a region, which scrolls what it holds
+      if (style.contain.includes('layout') && !(whole && el === start) && !scrolls(style.overflowX)) {
+        held = true;
+        leaves(el);
+      }
+      const up: Element | null = style.position === 'absolute' && el instanceof HTMLElement ? el.offsetParent : el.parentElement;
+      // the browser stops at a box of another zoom too, which holds an absolute box only if it is positioned itself (or
+      // transformed, say, which isn't asked): from there on no end of a scrolling is known to be this content's
+      if (style.position === 'absolute' && up !== null && zoomOf(up) !== zoomOf(el) && getComputedStyle(up).position === 'static') placed = false;
+      el = up;
     }
     // the page itself, by its sides alone: nothing scrolls past its start edge, nor past the end one when it hides its
-    // overflow or the content is fixed. What is higher than the window is a matter of the window's height, not its width
-    lose({ left: 0, right: fixed || hides(pageStyle.overflowX) || paints(htmlStyle) ? page.width : Infinity, top: -Infinity, bottom: Infinity }, null);
+    // overflow or the content is fixed. What is higher than the window is a matter of the window's height, not its width.
+    // Its scrollWidth is rounded too, by half a px at most, which SLACK takes
+    const ends = fixed || hides(pageStyle.overflowX) || paints(htmlStyle);
+    if (htmlStyle.contain.includes('layout')) {
+      held = true;
+      leaves(html);
+    }
+    const reach = held && placed ? near(html.scrollWidth - window.scrollX, window.scrollX) : null;
+    if (!ends && reach === null && free.right) doubted ??= 'end';
+    lose({ left: 0, right: ends ? page.width : reach ?? Infinity, top: -Infinity, bottom: Infinity }, null);
     if (found === null) return doubted === null ? 'whole' : { unsure: doubted };
     return { ...(found as Cut), gone };
   };
@@ -406,7 +464,7 @@ export function contentAt({ chrome = null, known = new Map(), first = false }: {
     return out;
   };
 
-  const none = (): PageContent => ({ scrolls: [], cut: [], whole: [], unsure: [], missing: [], unjudged: { shadow: 0, shape: 0, frame: 0, blank: 0, bound: 0, margin: 0, spacing: 0 }, rtl: htmlStyle.direction === 'rtl' || bodyStyle.direction === 'rtl', incomplete: null });
+  const none = (): PageContent => ({ scrolls: [], cut: [], whole: [], unsure: [], missing: [], unjudged: { shadow: 0, shape: 0, frame: 0, blank: 0, bound: 0, margin: 0, spacing: 0, end: 0 }, rtl: htmlStyle.direction === 'rtl' || bodyStyle.direction === 'rtl', incomplete: null });
   const out = none();
   const cutsShape = (style: CSSStyleDeclaration) => style.clipPath !== 'none' || style.maskImage !== 'none';
   const shaped = new Set<Element>(); // with a clip-path or a mask, around content that is therefore not judged

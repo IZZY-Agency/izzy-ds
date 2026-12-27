@@ -13,6 +13,7 @@ import type { Compat } from '../../../../src/core/compat.js';
 import type { CheckScope } from '../../../../src/core/seams.js';
 import { testRegistry } from '../../../support/fixtures.js';
 import { makeRepo } from '../../../support/repo.js';
+import { formsAreOne } from '../../../support/unicode.js';
 import { tempDir } from '../../../helpers/temp.js';
 import { ctx, deps, fakeXcode, OPTIONS, repo, tools } from './support.js';
 
@@ -81,10 +82,12 @@ describe('check --tier edit with the iOS tools absent (issue #145)', () => {
     expect(calls.length).toBeGreaterThan(0);
   });
 
-  // the stage compares a scoped name with the listed one in NFC (review codex-1, V06), so the name it holds back is the scope's
+  // the stage takes a scoped name for the listed one where the file system finds it by either form (review codex-1, V06; issue
+  // #277), so the name it holds back is the scope's; on a volume that keeps the forms apart it names no file, and nothing is held back
   it('a Swift file whose scoped name is in another Unicode form is held back, by the name the scope gives it', async () => {
     const [listed, scoped] = ['ios/App/\u00c9cran.swift', 'ios/App/E\u0301cran.swift'];
     const { units, results } = await edit({ files: [scoped, CATALOG], more: { [listed]: CODE } });
+    if (!formsAreOne()) return expect(results).toEqual([COPY]);
     expect(results).toEqual([['ios:compat:xcode', 'error'], HELD, COPY]);
     expect(units[1]!.detail).toContain(`: "${scoped}"; fix`);
   });
@@ -105,8 +108,8 @@ describe('check --tier edit with the iOS tools absent (issue #145)', () => {
     ['a token file the registry names', TOKENS, {}, []],
     ['in Pods', 'ios/Pods/P.swift', { more: { 'ios/Pods/P.swift': CODE } }, []],
     ['a folder of that name', 'ios/Dir.swift', { prepare: (root) => mkdirSync(path.join(root, 'ios/Dir.swift')) }, []],
-    ['a link', SWIFT, { prepare: link(SWIFT) }, [[`ios:source:${SWIFT}`, 'error']]],
-    ['below a linked folder', 'ios/Linked/A.swift', { prepare: linkedFolder }, [['ios:source:ios/Linked/A.swift', 'error']]],
+    ['a link', SWIFT, { prepare: link(SWIFT) }, [[`ios:source:link:${SWIFT}`, 'error']]],
+    ['below a linked folder', 'ios/Linked/A.swift', { prepare: linkedFolder }, [['ios:source:link:ios/Linked', 'error']]],
   ] as [string, string, Partial<Edit>, [string, string][]][])('Swift that is %s asks for no tool', async (_what, file, over, said) => {
     const { results, calls } = await edit({ files: [file, CATALOG], ...over });
     expect(results).toEqual([COPY, ...said]);
@@ -149,7 +152,7 @@ describe('runIosSource with noTools', () => {
       const units = await runIosSource({ ...ctx(root, { scope, translations: ['ios/**/*.xcstrings'] }), ...(noTools ? { noTools } : {}) }, deps(exec));
       return { calls: calls.length, results: units.map((u) => [u.unit, u.outcome]), detail: units.find((u) => u.unit === `ios:source:${SWIFT}`)?.detail };
     };
-    const linked = ['ios:source:ios/App/Link.swift', 'error'];
+    const linked = ['ios:source:link:ios/App/Link.swift', 'error'];
     expect(await run(true)).toEqual({
       calls: 0, results: [COPY, [`ios:source:${SWIFT}`, 'error'], linked],
       detail: 'SwiftLint and the Swift checker did not check this file: the tools were not compared with compat.json for it; run the check again',

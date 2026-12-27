@@ -6,7 +6,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CACHE_DIR } from '../../src/check/cache.js';
 import { canonicalJson, createDigester } from '../../src/check/digest.js';
-import { getGraph, type DigestExtras } from '../../src/check/graph.js';
+import { affectedComponents, getGraph, type DigestExtras } from '../../src/check/graph.js';
 import { prepareAdapters } from '../../src/check/prepare.js';
 import { runRenderedStage, stateCoverage, type RenderedStageInput } from '../../src/check/rendered.js';
 import type { CheckReport } from '../../src/check/report.js';
@@ -23,6 +23,7 @@ import { git, initRepo, isolateGit } from '../support/git.js';
 import { makeRepo, removeRepo, writeRepoFile } from '../support/repo.js';
 import { stubAdapter, type StubAdapter, type StubInit } from '../support/stub-adapter.js';
 import { tempDir } from '../helpers/temp.js';
+import { formsAreOne } from '../support/unicode.js';
 
 // The real getGraph, wrapped so a test can make one call reject.
 vi.mock(import('../../src/check/graph.js'), async (importOriginal) => {
@@ -193,6 +194,68 @@ async function cacheEntry(root: string, subject: string): Promise<{ results: Che
 }
 const keysOf = (p: Platform, names: string[], tier: Tier): string[][] =>
   [...names, '@platform'].map((n) => ['rendered', p, n, tier]).sort((a, b) => (a.join() < b.join() ? -1 : a.join() > b.join() ? 1 : 0));
+
+// issues #277 and #296: a name in two Unicode forms (NFC \u00f4, NFD o\u0302). A change named in the other form than the disk's
+// selected no component and nothing platform-wide, so a changed component was never rendered
+describe.runIf(formsAreOne()).each([
+  ['NFD', 'NFC', 'Ico\u0302ne', 'Ic\u00f4ne'],
+  ['NFC', 'NFD', 'Ic\u00f4ne', 'Ico\u0302ne'],
+])('a file listed in %s and changed, or matched by a glob, in %s', (_d, _o, disk, other) => {
+  const FULL = ['Button', 'FormRow', 'Icon'];
+  const pr = async (root: string, files: string[], deps: Record<string, string[]>) => {
+    const web = webStub({ dependencies: deps });
+    const r = await go(root, { scope: { all: false, files, components: [] } }, { deps: { adapters: [web] } });
+    return { affected: r.coverage.affected, calls: renderedCalls(web) };
+  };
+  const icon = `src/components/${disk}.tsx`;
+  // the spec names the file in either form, as a person typed it
+  it.each([['the disk', disk], ['the change', other]])('a changed implementation, its spec in the form of %s, selects the component and who is built from it', async (_what, typed) => {
+    const spec = testSpec({ ...SPECS[0]!, implementations: { ...SPECS[0]!.implementations, web: `src/components/${typed}.tsx` } });
+    const root = await repo({ 'src/components/Icon.tsx': null, [icon]: 'export const Icon = 1;\n', [spec.file]: specText(spec) });
+    const out = await pr(root, [`src/components/${other}.tsx`], { 'src/components/Button.tsx': [icon] });
+    expect(out.affected).toEqual({ web: FULL });
+    expect(out.calls).toEqual([{ all: false, files: [`src/components/${other}.tsx`, 'src/components/Button.tsx'].sort(), components: FULL }]);
+  });
+  it('a changed data file reaches the source file that imports it', async () => {
+    const root = await repo({ [`src/data/${disk}.json`]: '{}\n' });
+    const out = await pr(root, [`src/data/${other}.json`], { 'src/app/page.tsx': [`src/data/${disk}.json`] });
+    expect(out.calls).toEqual([{ all: false, files: ['src/app/page.tsx'], components: [] }]);
+  });
+  it('a gallery glob in the other form finds the gallery file, and its change selects the component', async () => {
+    const web = { ...WEB, galleries: [`gallery/${other}/<component>.stories.tsx`] };
+    const made = () => repo({ '.izzy-ds/config.json': configText({ web }), [`gallery/${disk}/Card.stories.tsx`]: 'export default {};\n' });
+    for (const form of [disk, other]) {
+      const file = `gallery/${form}/Card.stories.tsx`;
+      expect(await pr(await made(), [file], {})).toEqual({ affected: { web: ['Card'] }, calls: [{ all: false, files: [file], components: ['Card'] }] });
+      const graph = await vi.mocked(getGraph).mock.results.at(-1)!.value;
+      expect(graph.components.Card!.inputs.web!.galleries).toEqual([`gallery/${disk}/Card.stories.tsx`]);
+    }
+    const root = await made();
+    await rm(path.join(root, `gallery/${disk}/Card.stories.tsx`)); // deleted: only the glob tells whose it was
+    expect((await pr(root, [`gallery/${disk}/Card.stories.tsx`], {})).affected).toEqual({ web: ['Card'] });
+  });
+  it('a global stylesheet, matched by a glob in the other form, touches every component', async () => {
+    const config = JSON.stringify({ ...(JSON.parse(configText()) as object), globalStyles: [`styles/${other}/*.css`] });
+    const root = await repo({ '.izzy-ds/config.json': config, [`styles/${disk}/a.css`]: 'a {}\n' });
+    for (const form of [disk, other]) expect((await pr(root, [`styles/${form}/a.css`], {})).affected).toEqual({ web: ALL_WEB });
+  });
+  it('what a shared gallery file imports, matched by a glob in the other form, touches every component', async () => {
+    const web = { ...WEB, galleries: [`gallery/${other}/index.tsx`] };
+    const root = await repo({ '.izzy-ds/config.json': configText({ web }), [`gallery/${disk}/index.tsx`]: 'export {};\n', 'shared/data.json': '{}\n' });
+    expect((await pr(root, ['shared/data.json'], { [`gallery/${disk}/index.tsx`]: ['shared/data.json'] })).affected).toEqual({ web: ALL_WEB });
+  });
+  it('a source file of a platform whose imports are not known, matched by a glob in the other form, affects every component', async () => {
+    const root = await repo({ '.izzy-ds/config.json': configText({ web: { ...WEB, source: [`pages/${other}/*.tsx`] } }), [`pages/${disk}/a.tsx`]: 'export {};\n' });
+    await go(root, {}, { deps: { adapters: [webStub({ dependencies: null })] } });
+    const graph = await vi.mocked(getGraph).mock.results.at(-1)!.value;
+    for (const form of [disk, other]) expect(affectedComponents(graph, [`pages/${form}/a.tsx`])).toEqual({ web: ALL_WEB });
+  });
+  it('a translation, matched by a glob in the other form, touches every component', async () => {
+    const web = { ...WEB, translations: [`i18n/${other}/*.json`] };
+    const root = await repo({ '.izzy-ds/config.json': configText({ web }), [`i18n/${disk}/en.json`]: '{}\n' });
+    for (const form of [disk, other]) expect((await pr(root, [`i18n/${form}/en.json`], {})).affected).toEqual({ web: ALL_WEB });
+  });
+});
 
 describe('runRenderedStage through runCheck: targets and the adapter scope', () => {
   it("pr with files ['src/components/Icon.tsx'] → run called once with the graph's affected components", async () => {

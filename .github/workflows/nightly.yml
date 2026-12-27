@@ -15,7 +15,8 @@ jobs:
   # Every kill point of an apply, a rollback and a remove, where ci.yml's jobs run each 9th. One job a file.
   kill-sweep:
     runs-on: ubuntu-24.04
-    # 3 times the longest file: kill-sweep.test.ts took 66 minutes on 26 December 2026, the other three under 3 each
+    # 3 times the longest file: kill-sweep.test.ts took 66 minutes on 26 December 2026; journal-changed, manifest-changed and
+    # record-digest under 3 each
     timeout-minutes: 200
     strategy:
       fail-fast: false
@@ -23,6 +24,7 @@ jobs:
         file:
           - test/lifecycle/journal-changed.test.ts
           - test/lifecycle/kill-sweep.test.ts
+          - test/lifecycle/link-debris.test.ts
           - test/lifecycle/manifest-changed.test.ts
           - test/lifecycle/record-digest.test.ts
     steps:
@@ -132,6 +134,7 @@ jobs:
           FILES: |
             test/lifecycle/journal-changed.test.ts
             test/lifecycle/kill-sweep.test.ts
+            test/lifecycle/link-debris.test.ts
             test/lifecycle/manifest-changed.test.ts
             test/lifecycle/record-digest.test.ts
             test/lifecycle/apply-round8.test.ts

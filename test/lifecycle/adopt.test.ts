@@ -27,6 +27,7 @@ import { plansMadeHere } from '../../src/lifecycle/plan/consent.js';
 import { PLAN_DIFF_PATH, PLAN_PATH, type Plan } from '../../src/lifecycle/plan/types.js';
 import { kitVersion } from '../../src/lifecycle/package.js';
 import { printedWord } from '../../src/lifecycle/shell.js';
+import { hostWord } from './helpers/printed.js';
 import { sha256 } from '../../src/core/safe-fs.js';
 import { tempDir } from '../helpers/temp.js';
 import { copyFixture } from '../helpers/tokens-fixture.js';
@@ -573,7 +574,7 @@ describe('adopt --import and --home', { timeout: SLOW }, () => {
     expect(await adoptCommand({ home: `${HOME_URL}#izzy-ds-home@0.2.0`, locales: 'en', sourceLocale: 'en', a11y: 'AA' }, o, { adapters: [] })).toBe(2);
     const err = o.stderr.join('');
     expect(err).toContain('sync --ref <tag>');
-    expect(err).toContain(`adopt --home ${HOME_URL}#${HOME_TAG} --locales en --source-locale en --a11y AA`);
+    expect(err).toContain(`adopt --home ${hostWord(`${HOME_URL}#${HOME_TAG}`)} --locales en --source-locale en --a11y AA`);
   });
 
   it('D10: a re-run that resolves the mirror from the pinned config binds the config to the plan', async () => {

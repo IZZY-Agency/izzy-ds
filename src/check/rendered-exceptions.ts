@@ -281,17 +281,19 @@ export interface JudgeInput {
  * state's.
  */
 const OWN_CHECK: Readonly<Record<string, string>> = { 'web/reflow': 'reflow', 'web/text-spacing': 'text-spacing' };
-const OWNED: ReadonlySet<string | undefined> = new Set(Object.values(OWN_CHECK));
+const AXE_320 = 'axe-320'; // the check of every web/axe-320/<rule> (issue #270)
+const ownCheck = (rule: string): string | undefined => (rule.startsWith(`web/${AXE_320}/`) ? AXE_320 : OWN_CHECK[rule]);
+const OWNED: ReadonlySet<string | undefined> = new Set([...Object.values(OWN_CHECK), AXE_320]);
 
 /**
  * Why an exception that matched nothing can't be called stale in this run, or null when every unit it selects was
  * judged: a nightly run, the platform's rendered stage whole, and at each listed state at least one unit, every unit
- * at a selected configuration passed or failed, and no coverage gap. For a rule of OWN_CHECK only its check's units count,
+ * at a selected configuration passed or failed, and no coverage gap. For a rule whose check has units of its own (ownCheck) only those count,
  * and for the others none of those.
  */
 export function notJudgedBecause(x: InForce, input: JudgeInput): string | null {
   const { platform, rule } = x.exception;
-  const own = OWN_CHECK[rule];
+  const own = ownCheck(rule);
   if (!input.renderedRan) return 'the rendered stage did not run';
   if (input.tier !== 'nightly') {
     return `a ${input.tier} run renders part of the matrix; only a nightly run renders every configuration, so only a nightly run can find an exception that matches nothing`;

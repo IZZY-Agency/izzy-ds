@@ -5,6 +5,7 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { iosCopyUnits } from '../../../../src/adapters/ios/source/copy.js';
 import { runIosSource } from '../../../../src/adapters/ios/source/run-source.js';
+import { formsAreOne } from '../../../support/unicode.js';
 import { ctx, deps, isSwiftLint, lintFiles, repo, tools } from './support.js';
 
 const NFC = 'ios/App/\u00C9cran.swift';
@@ -15,23 +16,25 @@ const SWIFT = '// test input\nlet a = 1\n';
 const CATALOG = '{"sourceLanguage":"en","strings":{"Hello":{}},"version":"1.0"}';
 const outcomes = (units: { unit: string; outcome: string }[]) => units.map((u) => [u.unit, u.outcome]);
 
-describe('a scope name and a discovered file are one file whatever their Unicode form (V06)', () => {
+// Where the file system finds a name by either form (macOS); on a volume that keeps the two apart, the scope names a file that is
+// not there, and the listed one is another (issue #277).
+const one = formsAreOne();
+describe('a scope name and a discovered file are one file in either Unicode form, where the file system says so (V06)', () => {
   for (const [onDisk, inScope] of [[NFD, NFC], [NFC, NFD]] as const) {
-    it(`${onDisk === NFD ? 'decomposed on disk, precomposed in scope' : 'precomposed on disk, decomposed in scope'}: checked under the on-disk spelling`, async () => {
+    it(`${onDisk === NFD ? 'decomposed on disk, precomposed in scope' : 'precomposed on disk, decomposed in scope'}: ${one ? 'checked under the on-disk spelling' : 'another file, not checked'}`, async () => {
       const root = await repo({ [onDisk]: SWIFT, 'ios/App/Other.swift': SWIFT });
       const { exec, calls } = tools();
       const units = await runIosSource(ctx(root, { scope: { all: false, files: [inScope], components: [] } }), deps(exec));
-      expect(outcomes(units)).toEqual([[`ios:source:${onDisk}`, 'pass']]);
-      expect(calls.filter((c) => isSwiftLint(c) && c.args[0] === 'lint').flatMap(lintFiles)).toEqual([onDisk]);
+      expect(outcomes(units)).toEqual(one ? [[`ios:source:${onDisk}`, 'pass']] : []);
+      expect(calls.filter((c) => isSwiftLint(c) && c.args[0] === 'lint').flatMap(lintFiles)).toEqual(one ? [onDisk] : []);
     });
   }
 
   for (const [onDisk, inScope] of [[CAT_NFD, CAT_NFC], [CAT_NFC, CAT_NFD]] as const) {
-    it(`a scoped catalog ${onDisk === CAT_NFD ? 'decomposed on disk' : 'precomposed on disk'} is checked`, async () => {
+    it(`a scoped catalog ${onDisk === CAT_NFD ? 'decomposed on disk' : 'precomposed on disk'} is ${one ? 'checked' : 'another file, not checked'}`, async () => {
       const root = await repo({ [onDisk]: CATALOG });
       const { units } = await iosCopyUnits(ctx(root, { scope: { all: false, files: [inScope], components: [] }, translations: ['ios/**/*.xcstrings'] }));
-      expect(units).toHaveLength(1);
-      expect(units[0]!.unit).toContain(onDisk);
+      expect(units.map((u) => u.unit)).toEqual(one ? [expect.stringContaining(onDisk)] : []);
     });
   }
 });
@@ -42,18 +45,18 @@ describe('a linked Swift source is an error unit, never followed (V07)', () => {
     symlinkSync('../Shared/Real.swift', path.join(root, 'ios/App/A.swift'));
     const { exec, calls } = tools();
     const units = await runIosSource(ctx(root), deps(exec));
-    expect(outcomes(units)).toEqual([['ios:source:ios/App/A.swift', 'error'], ['ios:source:ios/App/B.swift', 'pass'], ['ios:source:ios/Shared/Real.swift', 'pass']]);
-    expect(units[0]!.detail).toContain('symbolic link');
+    expect(outcomes(units)).toEqual([['ios:source:ios/App/B.swift', 'pass'], ['ios:source:ios/Shared/Real.swift', 'pass'], ['ios:source:link:ios/App/A.swift', 'error']]);
+    expect(units[2]!.detail).toContain('symbolic link');
     expect(calls.filter((c) => isSwiftLint(c) && c.args[0] === 'lint').flatMap(lintFiles)).not.toContain('ios/App/A.swift');
   });
 
-  it('a file named in the scope under a linked folder', async () => {
+  it('a file named in the scope under a linked folder: the folder is said (issue #291)', async () => {
     const root = await repo({ 'elsewhere/Real.swift': SWIFT });
     mkdirSync(path.join(root, 'ios'), { recursive: true });
     symlinkSync('../elsewhere', path.join(root, 'ios/App'));
     const { exec } = tools();
     const units = await runIosSource(ctx(root, { scope: { all: false, files: ['ios/App/Real.swift'], components: [] } }), deps(exec));
-    expect(outcomes(units)).toEqual([['ios:source:ios/App/Real.swift', 'error']]);
+    expect(outcomes(units)).toEqual([['ios:source:link:ios/App', 'error']]);
     expect(units[0]!.detail).toContain('symbolic link');
   });
 
@@ -62,6 +65,6 @@ describe('a linked Swift source is an error unit, never followed (V07)', () => {
     symlinkSync('/etc/hosts', path.join(root, 'ios/App/Hosts.swift'));
     const { exec } = tools();
     const units = await runIosSource(ctx(root), deps(exec));
-    expect(outcomes(units)).toEqual([['ios:source:ios/App/B.swift', 'pass'], ['ios:source:ios/App/Hosts.swift', 'error']]);
+    expect(outcomes(units)).toEqual([['ios:source:ios/App/B.swift', 'pass'], ['ios:source:link:ios/App/Hosts.swift', 'error']]);
   });
 });

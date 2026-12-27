@@ -1267,6 +1267,26 @@ describe('runAndroidSource: copy tells in string resources', () => {
     }
   });
 
+  // issue #277: the globs hold the other form than the disk and the changed path do
+  it.runIf(formsAreOne() && process.platform !== 'win32' && process.getuid?.() !== 0).each([['E\u0301cran', '\u00c9cran'], ['\u00c9cran', 'E\u0301cran']])('at edit, a locked folder listed as %j is an error where the globs hold %j', async (disk, typed) => {
+    const dir = (name: string) => `app/src/main/${name}`;
+    write(`${dir(disk)}/A.kt`, KT);
+    roles();
+    chmodSync(path.join(root, dir(disk)), 0o000);
+    try {
+      for (const [key, file] of [['source', 'A.kt'], ['translations', 'strings.xml']] as const) {
+        const cfg = copyCfg();
+        Object.assign(cfg.platforms.android!, { source: [], translations: [], [key]: [`${dir(typed)}/*`] });
+        for (const name of [disk, typed]) {
+          const units = await runAndroidSource(ctx({ cfg, tier: 'edit', scope: { all: false, files: [`${dir(name)}/${file}`], components: [] } }), deps(fake().run));
+          expect(units.map((u) => [u.outcome, u.unit.endsWith(`unread:${dir(disk)}`)])).toEqual([['error', true]]);
+        }
+      }
+    } finally {
+      chmodSync(path.join(root, dir(disk)), 0o755);
+    }
+  });
+
   // review 2 of #255, finding 1: the scope can't hold these names, so the run hands them over beside it (AdapterContext.rejected)
   it.skipIf(process.platform === 'win32')('at edit, a changed file whose name no path can hold is an error where the source or the copy rules would read it', async () => {
     strings();

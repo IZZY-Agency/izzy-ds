@@ -57,6 +57,16 @@ describe('linkUnits', () => {
     expect(cases.map(([u]) => ['source', 'translations'].filter((k) => u!.detail!.includes(`platforms.android.${k}`)))).toEqual([['source'], ['translations'], ['source', 'translations']]);
   });
 
+  // review 1 of #310, finding 5: `folder` says that a glob could match below the link, not always what it leads to, so the id
+  // does not go by it
+  it.each(['web', 'android', 'ios'] as const)('%s: one id for every link, whatever the globs make of its name', (platform) => {
+    const at = 'a/Dir.swift';
+    const both: SourceLink = { path: at, file: true, folder: true };
+    for (const units of [linkUnits(platform, [link(at)]), linkUnits(platform, [link(at, true)]), linkUnits(platform, [both]), linkUnits(platform, [link(at)], [link(at, true)])]) {
+      expect(units.map((u) => u.unit)).toEqual([`${platform}:source:link:${at}`]);
+    }
+  });
+
   it('a link that is a file to one walk and a folder to the other is said as both', () => {
     const at = 'res/values/x.xml';
     const [unit, ...rest] = linkUnits('android', [link(at)], [link(at, true)]);

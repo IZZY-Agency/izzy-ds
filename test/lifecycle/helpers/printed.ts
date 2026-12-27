@@ -4,7 +4,10 @@
 // prints for. The follow helper maps it back to the test's CLI.
 import { realpathSync } from 'node:fs';
 import { kitVersion, neutralNpx } from '../../../src/lifecycle/package.js';
-import { printShell, shellWord } from '../../../src/lifecycle/shell.js';
+import { printShell, psWord, shellWord } from '../../../src/lifecycle/shell.js';
+
+/** An argument of a printed setup retry that a POSIX shell takes as it is (`en,fr`, `a=b`), as this host's reader gets it (issue #154). */
+export const hostWord = (word: string): string => (printShell() === 'posix' ? word : psWord(word));
 
 /** The printed fallback for the project at `root` (any spelling of it; the real path is named). */
 export const cliAt = (root: string): string => neutralNpx(kitVersion(), realpathSync.native(root), printShell());

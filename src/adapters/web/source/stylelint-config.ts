@@ -42,6 +42,7 @@ export interface KitStylelintInput {
   feeds: Record<string, string[]>; // what each custom property and preprocessor variable feeds (value-check's FeedKey)
   generated: string[]; // globs, relative to `root`
   root: string; // the repo root
+  run?: object; // the check run (AdapterContext.run); none in an editor
   // Preprocessor variable definitions seen across the run; null in an editor, where only the open file's are known,
   // so a variable it doesn't define is unknown and not reported (only izzy-ds check reports undefined variables).
   variables: Record<string, string[]> | null;
@@ -90,6 +91,7 @@ export function kitStylelintConfig(input: KitStylelintInput): StylelintConfig {
     feeds: input.feeds,
     generated: input.generated,
     root: input.root,
+    ...(input.run ? { run: input.run } : {}),
     variables: input.variables ?? {},
     functions: input.functions,
     unknownVariables: input.variables === null ? 'skip' : 'report',
@@ -124,9 +126,9 @@ export function kitStylelintConfig(input: KitStylelintInput): StylelintConfig {
  * never read through (PR #16 round 5).
  */
 export function compiledStylelintConfig(
-  input: Pick<KitStylelintInput, 'izzyPlugin' | 'tailwind' | 'root' | 'generated' | 'feeds'> & { registry: Registry },
+  input: Pick<KitStylelintInput, 'izzyPlugin' | 'tailwind' | 'root' | 'run' | 'generated' | 'feeds'> & { registry: Registry },
 ): StylelintConfig {
-  const options = { registry: input.registry, tailwind: input.tailwind, feeds: input.feeds, root: input.root, generated: input.generated };
+  const options = { registry: input.registry, tailwind: input.tailwind, feeds: input.feeds, root: input.root, generated: input.generated, ...(input.run ? { run: input.run } : {}) };
   return {
     customSyntax: cssSyntax, // never reads the map a compiled `/*# sourceMappingURL=… */` (kept by Less) names
     plugins: [input.izzyPlugin],
