@@ -81,6 +81,8 @@ beforeAll(async () => {
   variant('Card', 'default', 'vertical-tight', '</body>', turned(down, 'height', 'innerWidth > 640 ? null : 0'));
   // more words than the check measures lines, on far fewer lines: one text that keeps its line breaks and not its spaces
   variant('Card', 'default', 'many-words', '</body>', "<script>const p = document.querySelector('.subtitle'); p.style.whiteSpace = 'pre-line'; p.textContent = 'x '.repeat(50001);</script></body>");
+  // the same title with a letter spacing that is a length and a share of the font size, 4 px too wide at 320 px
+  variant('Card', 'default', 'mixed-spacing', '</body>', turned('letter-spacing: calc(3px + 10%)', 'width', 'innerWidth > 640 ? null : 4'));
   // the same title, 20 px too wide for a box that shows 30 px more than it holds, at 320 px
   variant('Card', 'default', 'clip-margin', '</body>', turned('letter-spacing: 0; overflow: clip; overflow-clip-margin: 30px', 'width', 'innerWidth > 640 ? null : 20'));
   // a page that embeds another one
@@ -116,7 +118,7 @@ async function pastIn(component: string, state: string, ...measured: [what: stri
     await page.close();
   }
 }
-const NONE = { shadow: 0, shape: 0, frame: 0, blank: 0, margin: 0 };
+const NONE = { shadow: 0, shape: 0, frame: 0, blank: 0, margin: 0, spacing: 0 };
 const HEADER = 'body > div:nth-of-type(1) > header:nth-of-type(1)';
 const CARD = 'body > div:nth-of-type(1) > article:nth-of-type(1)';
 
@@ -235,6 +237,11 @@ describe.concurrent('what the reflow check does not judge', () => {
       [undefined, [{ element: `${CARD} > h2:nth-of-type(1)`, by: 6, why: 'cut', text: 'Corporate AI Training' }], undefined],
       [undefined, [], ["not judged for being cut off at 320 px: 1 element is cut off there and can't be judged at 1280 px"]],
     ]);
+  });
+
+  it('is a loss at the end of the lines where what the letter spacing is can not be told', async () => {
+    const o = await reflowAt('Card', 'mixed-spacing');
+    expect([o.error, o.reflow, o.reflowNotes]).toEqual([undefined, [], ["not judged for being cut off at 320 px: text cut off along its lines whose letter-spacing can't be told (1 on this page)"]]);
   });
 
   it('is what goes past the edge of a box with a clip margin, where the browser may show it', async () => {
@@ -556,6 +563,17 @@ describe.concurrent('contentAt', () => {
       return [c.whole.length, c.cut.map((i) => i.by), c.unsure];
     });
     expect(by).toEqual([1, [5], []]);
+  });
+
+  it('does not judge a loss along the lines of a text whose letter spacing is no one length, and every other', async () => {
+    const mixed = (style: string) => at(`<div style="overflow:hidden;white-space:nowrap;letter-spacing:calc(1px + 10%);${style}">Test input</div>`);
+    const says = async (style: string) => { const c = await mixed(style); return [c.whole.length, c.unsure.map((i) => i.why), c.cut.length]; };
+    // up and down it is no matter in lines that run across, and to the sides in lines that run down
+    expect([await says(''), await says('width:9px'), await says('height:9px'), await says('width:9px;height:9px')]).toEqual([[1, [], 0], [0, ['spacing'], 0], [0, [], 1], [0, [], 1]]);
+    expect([await says('writing-mode:vertical-rl;height:9px'), await says('writing-mode:vertical-rl;width:9px'), await says('writing-mode:vertical-lr;width:9px')]).toEqual([[0, ['spacing'], 0], [0, [], 1], [0, [], 1]]);
+    // the blank is at the right of lines that run across: what is cut at their left is letters
+    expect(await says('text-indent:-9px')).toEqual([0, [], 1]);
+    expect([await says('transform:scaleX(-1);width:9px'), await says('transform:rotate(180deg);height:9px')]).toEqual([[0, ['spacing'], 0], [0, ['spacing'], 0]]);
   });
 
   it('does not judge what goes past the edge of a box with a clip margin, whatever the margin is of', async () => {

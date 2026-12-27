@@ -25,7 +25,7 @@ describe('defaultLooks', () => {
   });
 });
 
-const NONE = { shadow: 0, shape: 0, frame: 0, blank: 0, margin: 0 };
+const NONE = { shadow: 0, shape: 0, frame: 0, blank: 0, margin: 0, spacing: 0 };
 const content = (c: Partial<PageContent>): PageContent => ({ scrolls: [], cut: [], whole: [], unsure: [], missing: [], unjudged: NONE, incomplete: null, ...c });
 const item = (name: string, more: Partial<ContentItem> = {}): ContentItem => ({ id: '', kind: 'a', name, place: name, key: '0', ...more });
 const cut = (name: string, element: string, by: number, more: Partial<ContentItem> = {}) => ({ ...item(name, more), element, by, gone: false });

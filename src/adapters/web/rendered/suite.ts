@@ -22,7 +22,7 @@ import { loopingAnimations, settle } from './looping-animations.js';
 import { REFLOW_VIEWPORTS, viewportFor } from './matrix.js';
 import { PLAN_ENV, STORYBOOK_CHROME, resultFile, screenshotsComparable, UPDATE_ENV, type RenderPlan, type RenderUnit, type UnitOutcome } from './plan-file.js';
 import { firstMove, doubtfulCount, parkedCount, reflowFaults, unjudgedNote } from './reflow.js';
-import { addTextSpacing, TEXT_SPACING, textSpacingFaults, textSpacingNote } from './text-spacing.js';
+import { addTextSpacing, heldSpacing, readHeld, TEXT_SPACING, textSpacingFaults, textSpacingNote } from './text-spacing.js';
 
 // the ANSI colour codes Playwright's expect messages carry
 const ANSI = /\u001b\[[0-9;]*m/g;
@@ -226,8 +226,9 @@ const textSpacing = (browser: Browser, unit: RenderUnit): Promise<UnitOutcome> =
     const before = await settledContent(page, unit, 'text spacing', 'before the text spacing was added', true, known, true);
     await page.evaluate(addTextSpacing, TEXT_SPACING);
     const after = await settledContent(page, unit, 'text spacing', 'with the text spacing added', false, known);
-    const note = textSpacingNote(before, after);
-    return { id: unit.id, textSpacing: textSpacingFaults(before, after), ...(note === null ? {} : { textSpacingNotes: [note] }) };
+    const held = readHeld(await page.evaluate(heldSpacing, { known }));
+    const note = textSpacingNote(before, after, held);
+    return { id: unit.id, textSpacing: textSpacingFaults(before, after, held), ...(note === null ? {} : { textSpacingNotes: [note] }) };
   }, true);
 
 // One unit: one page visit in its configuration, which each of its checks reads.

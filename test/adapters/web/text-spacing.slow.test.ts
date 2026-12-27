@@ -13,7 +13,8 @@ import type { RenderPlan, RenderUnit, UnitOutcome } from '../../../src/adapters/
 import type { Running } from '../../../src/adapters/web/rendered/server.js';
 import { serveStatic } from '../../../src/adapters/web/rendered/static-server.js';
 import { renderUnit } from '../../../src/adapters/web/rendered/suite.js';
-import { addTextSpacing, TEXT_SPACING } from '../../../src/adapters/web/rendered/text-spacing.js';
+import { contentAt, type Known } from '../../../src/adapters/web/rendered/cut-content.js';
+import { addTextSpacing, heldSpacing, TEXT_SPACING } from '../../../src/adapters/web/rendered/text-spacing.js';
 import { EXAMPLE_STATES as STATES, buildExample, exampleFolder, statePage } from '../../support/example-site.js';
 import { past, type Side } from '../../support/past-edge.js';
 
@@ -64,6 +65,8 @@ beforeAll(async () => {
   const down = 'writing-mode:vertical-rl;font-size:40px;line-height:1';
   variant('default', 'vertical-end', '</body>', turned(down, 'height', true, 4));
   variant('default', 'vertical-tight', '</body>', turned(down, 'height', true, -6));
+  // a title whose letter spacing is a length and a share of the font size, more than the least there is
+  variant('default', 'mixed-spacing', '</body>', script(`$('.title').style.letterSpacing = 'calc(10px + 10%)'; ${oneLine}`));
   // the title's box shows 90 px more than it holds: the letters that no longer fit may be seen
   variant('default', 'clip-margin', '</body>', script(`${oneLine} t.style.overflow = 'clip'; t.style.overflowClipMargin = '90px';`));
   // the page's own rule for the line height has an id and !important; a policy that lets no other style sheet in
@@ -248,6 +251,7 @@ describe.concurrent('what the text spacing check does not judge', () => {
     ['comes-spaced', '1 element that is there only with the spacing, and cut off'],
     ['mirrored-last-letter', 'text in a mirrored, turned or vertical box, cut off by no more than its letter spacing (1 on this page)'],
     ['vertical-last-letter', 'text in a mirrored, turned or vertical box, cut off by no more than its letter spacing (1 on this page)'],
+    ['mixed-spacing', "1 element whose letter-spacing can't be told"],
     ['clip-margin', 'content past the edge of a box with an overflow-clip-margin (1 on this page)'],
     ['removed', '1 element that is not in the page any more with the spacing'],
     ['veiled', '2 elements that the page hides with the spacing'],
@@ -296,6 +300,10 @@ describe.concurrent('addTextSpacing', () => {
     });
   });
 
+  it('keeps a value that is no one length as it is', async () => {
+    expect(await values('<p id="a" style="font-size:10px;letter-spacing:calc(9px + 10%);word-spacing:calc(9px + 10%)">Test</p>')).toEqual({ a: ['15px', 'calc(10% + 9px)', 'calc(10% + 9px)', '20px'] });
+  });
+
   it('marks no element but those with a higher value of their own', async () => {
     const marked = await on('<div style="margin-bottom:90px">Test</div><p style="margin-bottom:90px">input</p>', async (page) => {
       await page.evaluate(addTextSpacing, TEXT_SPACING);
@@ -308,5 +316,15 @@ describe.concurrent('addTextSpacing', () => {
     await on('<meta http-equiv="Content-Security-Policy" content="style-src \'none\'"><p>Test input</p>', async (page) => {
       await expect(page.evaluate(addTextSpacing, TEXT_SPACING)).rejects.toThrow(/the page let no style sheet in, so the text spacing could not be added/);
     });
+  });
+
+  it('is read back for the texts that were met, in the page\'s own words where it is no one length', async () => {
+    const held = await on('<p id="a" style="letter-spacing:calc(9px + 10%);word-spacing:calc(9px + 10%)">Test</p><p>input</p><input style="letter-spacing:calc(9px + 10%)">', async (page) => {
+      const known = await page.evaluateHandle((): Known => new Map());
+      await page.evaluate(contentAt, { known });
+      await page.evaluate(addTextSpacing, TEXT_SPACING);
+      return page.evaluate(heldSpacing, { known });
+    });
+    expect(held).toEqual([{ key: '0', property: 'letter-spacing', how: 'unread' }, { key: '0', property: 'word-spacing', how: 'unread' }]);
   });
 });

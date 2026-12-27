@@ -5,9 +5,9 @@ import { renderedUnitId } from '../../../src/check/units.js';
 import { readPageContent, type ContentItem, type CutItem, type MissingItem, type PageContent } from '../../../src/adapters/web/rendered/cut-content.js';
 import type { RenderUnit, UnitOutcome } from '../../../src/adapters/web/rendered/plan-file.js';
 import { impeccableUnits, unitResults } from '../../../src/adapters/web/rendered/run-rendered.js';
-import { textSpacingFaults, textSpacingNote } from '../../../src/adapters/web/rendered/text-spacing.js';
+import { readHeld, textSpacingFaults, textSpacingNote, type HeldSpacing } from '../../../src/adapters/web/rendered/text-spacing.js';
 
-const NONE = { shadow: 0, shape: 0, frame: 0, blank: 0, margin: 0 };
+const NONE = { shadow: 0, shape: 0, frame: 0, blank: 0, margin: 0, spacing: 0 };
 const content = (c: Partial<PageContent>): PageContent => ({ scrolls: [], cut: [], whole: [], unsure: [], missing: [], unjudged: NONE, incomplete: null, ...c });
 const item = (name: string, more: Partial<ContentItem> = {}): ContentItem => ({ id: '', kind: 'p', name, place: `${name}#0`, key: more.place ?? `${name}#0`, ...more });
 const cut = (name: string, element: string, by: number, more: Partial<CutItem> = {}): CutItem => ({ ...item(name, more), element, by, gone: false, ...more });
@@ -36,6 +36,19 @@ describe('textSpacingFaults', () => {
     const before = content({ whole: [item('a'), item('b'), item('c'), item('', { place: 'icon' })], cut: [cut('d', 'x', 5)] });
     const after = content({ cut: [cut('c', 'x', 50)], missing: [missing('a#0', 'lost', 'x'), missing('b#0', 'lost', 'x'), missing('icon', 'lost', 'y'), missing('d#0', 'lost', 'z')] });
     expect(textSpacingFaults(before, after)).toEqual([{ element: 'x', by: null, text: 'a' }, { element: 'y', by: null }]);
+  });
+
+  it('fails nothing of an element whose spacing is not the one asked for, and says which property that is, once for each', () => {
+    const before = content({ whole: ['1#0', '1#1', '2#0', '3#0'].map((key) => item(key, { key })), unsure: [{ ...item('u', { key: '4#0' }), why: 'spacing' }], cut: [cut('c', 'x', 5, { key: '5#0' })], unjudged: { ...NONE, spacing: 1 } });
+    const after = content({ cut: [cut('1', 'x', 5, { key: '1#1' }), cut('3', 'y', 5, { key: '3#0' })], missing: [missing('2#0', 'lost', 'z')], unjudged: { ...NONE, spacing: 3 } });
+    const held: HeldSpacing[] = ['1', '2', '4', '5', '9'].map((key) => ({ key, property: 'letter-spacing', how: 'unread' }));
+    held.push({ key: '1', property: 'word-spacing', how: 'unread' });
+    expect(textSpacingFaults(before, after, held)).toEqual([{ element: 'y', by: 5, text: '3' }]);
+    expect(textSpacingNote(before, after, held)).toBe("not judged for being cut off by text spacing: 3 elements whose letter-spacing can't be told, 1 element whose word-spacing can't be told");
+  });
+
+  it.each([['x'], [[{ key: '1', property: 'color', how: 'unread' }]], [[{ key: '1#0', property: 'letter-spacing', how: 'unread' }]], [[{ key: '1', property: 'letter-spacing', how: 'fine' }]]])('refuses an answer on the spacing that is none: %j', (answer) => {
+    expect(() => readHeld(answer)).toThrow(/^the page's answer to the text spacing measurement can't be read, so nothing was checked: /);
   });
 
   it('fails nothing that the page removed, hid, or gave other texts', () => {

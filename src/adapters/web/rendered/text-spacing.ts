@@ -1,6 +1,7 @@
 // The text spacing check (WCAG 2.2 SC 1.4.12, AA; issue #126): the spacing a reader may set, how it is added to a page, and
 // the one place that decides what fails. The suite measures the page (contentAt) before and after, in one visit.
-import { lookedPast, numberOf, type PageContent, type Unjudged } from './cut-content.js';
+import { z } from 'zod';
+import { lookedPast, numberOf, unreadable, type Known, type PageContent, type Unjudged } from './cut-content.js';
 
 export const TEXT_SPACING_RULE = 'web/text-spacing';
 
@@ -16,7 +17,8 @@ export interface TextSpacingFault {
 /**
  * Adds the spacing to every element of the page. Runs in the page (`page.evaluate(addTextSpacing, TEXT_SPACING)`), so it
  * uses nothing from outside its own body. The criterion says "at least": a value the page sets higher is kept, or the
- * check would make some text smaller and hide a loss. `line-height: normal` counts as below the minimum.
+ * check would make some text smaller and hide a loss. `line-height: normal` counts as below the minimum. A value that is
+ * no one length (a letter spacing of `calc(1px + 10%)`) is kept too: how high it is isn't known (heldSpacing says so).
  *
  * Playwright adds no style sheet of a reader's own, whose !important wins over the page's. This one comes close: in the
  * page's first cascade layer, where !important wins over every other sheet's. A style attribute with !important still
@@ -24,8 +26,8 @@ export interface TextSpacingFault {
  */
 export function addTextSpacing(least: typeof TEXT_SPACING): void {
   const MARK = 'data-izzy-ds-text-spacing';
-  // a percentage of these two is one of the font size
-  const px = (value: string, size: number) => (value.endsWith('%') ? (parseFloat(value) / 100) * size : parseFloat(value) || 0);
+  // a percentage of these two is one of the font size; NaN for what is no one length
+  const px = (value: string, size: number) => (value === 'normal' ? 0 : value.endsWith('%') ? (parseFloat(value) / 100) * size : parseFloat(value));
   const kept = new Map<string, Element[]>(); // the declarations that keep an element's higher values, and who has them
   // read everything before anything is written: what is inherited would change under the reading
   for (const el of document.querySelectorAll('html, body, body *')) {
@@ -34,7 +36,7 @@ export function addTextSpacing(least: typeof TEXT_SPACING): void {
     const higher = [
       ['line-height', style.lineHeight, least.lineHeight], ['letter-spacing', style.letterSpacing, least.letterSpacing],
       ['word-spacing', style.wordSpacing, least.wordSpacing], ...(el.localName === 'p' ? [['margin-block-end', style.marginBlockEnd, least.afterParagraph] as const] : []),
-    ].filter(([, value, min]) => px(value as string, size) > (min as number) * size).map(([name, value]) => `${name}: ${value} !important;`).join(' ');
+    ].filter(([, value, min]) => !(px(value as string, size) <= (min as number) * size)).map(([name, value]) => `${name}: ${value} !important;`).join(' ');
     if (higher !== '') kept.set(higher, [...(kept.get(higher) ?? []), el]);
   }
   const rules = [
@@ -53,14 +55,48 @@ export function addTextSpacing(least: typeof TEXT_SPACING): void {
   if (sheet.sheet === null) throw new Error('the page let no style sheet in, so the text spacing could not be added and nothing was checked');
 }
 
+/** A property of a met text's element whose value isn't the one asked for: `unread`, no one length, so it can't be told. */
+export interface HeldSpacing {
+  key: string; // the element's number in Known
+  property: 'line-height' | 'letter-spacing' | 'word-spacing';
+  how: 'unread';
+}
+
+/** Reads the spacing back, for each element with a text that was met. Runs in the page, as addTextSpacing. */
+export function heldSpacing({ known }: { known: Known }): HeldSpacing[] {
+  const held: HeldSpacing[] = [];
+  for (const [el, { n, items }] of known) {
+    // a control is judged by its box, and an element the page removed is counted as such
+    if (!el.isConnected || ![...items].some((key) => key.includes('#'))) continue;
+    const style = getComputedStyle(el);
+    for (const [property, value] of [['line-height', style.lineHeight], ['letter-spacing', style.letterSpacing], ['word-spacing', style.wordSpacing]] as const) {
+      if (value !== 'normal' && Number.isNaN(parseFloat(value))) held.push({ key: String(n), property, how: 'unread' });
+    }
+  }
+  return held;
+}
+
+const HELD = z.array(z.strictObject({
+  key: z.string().regex(/^\d{1,6}$/), property: z.enum(['line-height', 'letter-spacing', 'word-spacing']), how: z.enum(['unread']),
+})).max(80_000) satisfies z.ZodType<HeldSpacing[]>;
+
+/** What `heldSpacing` answered, checked before it is believed. */
+export function readHeld(answer: unknown): HeldSpacing[] {
+  const read = HELD.safeParse(answer);
+  if (read.success) return read.data;
+  throw unreadable('text spacing', read.error);
+}
+
 /**
  * What the added spacing cuts off: each element whose text or control is whole before and loses something after, or is
  * still in the page and shows nothing. Both are one visit of one page, so an item is told by its element and which of its
  * texts it is, wherever the page puts it by then. What is cut off without the spacing too is taken as meant (an ellipsis,
- * a clamped text, a closed drawer). What can't be compared is counted in the note (textSpacingNote).
+ * a clamped text, a closed drawer). What can't be compared, and what didn't get the spacing (`held`), is counted in the note
+ * (textSpacingNote).
  */
-export function textSpacingFaults(before: PageContent, after: PageContent): TextSpacingFault[] {
-  const whole = new Map(before.whole.map((i) => [i.key, i.name]));
+export function textSpacingFaults(before: PageContent, after: PageContent, held: readonly HeldSpacing[] = []): TextSpacingFault[] {
+  const not = new Set(held.map((h) => h.key));
+  const whole = new Map(before.whole.filter((i) => !not.has(numberOf(i))).map((i) => [i.key, i.name]));
   const faults = new Map<string, TextSpacingFault>();
   const fault = (element: string, by: number | null, name: string) => faults.set(element, { element, by, ...(name === '' ? {} : { text: name.slice(0, 80) }) });
   for (const c of after.cut) if (whole.has(c.key) && (faults.get(c.element)?.by ?? 0) < c.by) fault(c.element, c.by, c.name);
@@ -69,8 +105,9 @@ export function textSpacingFaults(before: PageContent, after: PageContent): Text
 }
 
 /** What the check couldn't judge on this page, in one sentence for the unit's detail; null when there is none. */
-export function textSpacingNote(before: PageContent, after: PageContent): string | null {
-  const kinds = Object.keys(after.unjudged) as (keyof Unjudged)[];
+export function textSpacingNote(before: PageContent, after: PageContent, held: readonly HeldSpacing[] = []): string | null {
+  // the letter spacing that can't be told is counted below, for each text that has it
+  const kinds = (Object.keys(after.unjudged) as (keyof Unjudged)[]).filter((k) => k !== 'spacing');
   const has = lookedPast(Object.fromEntries(kinds.map((k) => [k, Math.max(before.unjudged[k], after.unjudged[k])])) as unknown as Unjudged);
   const say = (items: { key: string }[], one: string, more: string) => {
     const n = new Set(items.map(numberOf)).size;
@@ -78,6 +115,11 @@ export function textSpacingNote(before: PageContent, after: PageContent): string
   };
   const there = new Set([...before.whole, ...before.cut, ...before.unsure].map(numberOf));
   say(after.cut.filter((c) => !there.has(numberOf(c))), 'that is there only with the spacing, and cut off', 'that are there only with the spacing, and cut off');
+  const asked = new Set([...before.whole, ...before.unsure].map(numberOf));
+  for (const property of ['line-height', 'letter-spacing', 'word-spacing'] as const) {
+    const of = (how: string) => held.filter((h) => h.property === property && h.how === how && asked.has(h.key));
+    say(of('unread'), `whose ${property} can't be told`, `whose ${property} can't be told`);
+  }
   const whole = new Set(before.whole.map((i) => i.key));
   const missing = (how: string) => after.missing.filter((m) => m.how === how && whole.has(m.key));
   say(missing('removed'), 'that is not in the page any more with the spacing', 'that are not in the page any more with the spacing');
