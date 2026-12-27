@@ -8,6 +8,8 @@ export const TEXT_SPACING_RULE = 'web/text-spacing';
 /** The four values of WCAG 1.4.12, set together, each relative to the text's own font size. */
 export const TEXT_SPACING = { lineHeight: 1.5, letterSpacing: 0.12, wordSpacing: 0.16, afterParagraph: 2 } as const;
 
+const PROPERTIES = ['line-height', 'letter-spacing', 'word-spacing', 'margin-block-end'] as const;
+
 export interface TextSpacingFault {
   element: string;
   by: number | null; // CSS px; null when nothing of it is shown at all: it has no box, or sits in one that shows nothing
@@ -21,8 +23,8 @@ export interface TextSpacingFault {
  * no one length (a letter spacing of `calc(1px + 10%)`) is kept too: how high it is isn't known (heldSpacing says so).
  *
  * Playwright adds no style sheet of a reader's own, whose !important wins over the page's. This one comes close: in the
- * page's first cascade layer, where !important wins over every other sheet's. A style attribute with !important still
- * wins; axe's avoid-inline-spacing reports those.
+ * page's first cascade layer, where !important wins over every other sheet's; the layer has no name, so no rule of the page
+ * is in it. A style attribute with !important still wins: heldSpacing finds those.
  */
 export function addTextSpacing(least: typeof TEXT_SPACING): void {
   const MARK = 'data-izzy-ds-text-spacing';
@@ -50,34 +52,45 @@ export function addTextSpacing(least: typeof TEXT_SPACING): void {
     for (const el of elements) el.setAttribute(MARK, String(n));
   }
   const sheet = document.createElement('style');
-  sheet.textContent = `@layer izzy-ds-text-spacing { ${rules.join('\n')} }`;
+  sheet.textContent = `@layer { ${rules.join('\n')} }`;
   document.head.prepend(sheet);
   if (sheet.sheet === null) throw new Error('the page let no style sheet in, so the text spacing could not be added and nothing was checked');
 }
 
-/** A property of a met text's element whose value isn't the one asked for: `unread`, no one length, so it can't be told. */
+/**
+ * A property of a met text's element (or, for the space after it, of its paragraph) whose value isn't the one asked for:
+ * `kept`, less, since the page's own won; `unread`, no one length, so it can't be told.
+ */
 export interface HeldSpacing {
   key: string; // the element's number in Known
-  property: 'line-height' | 'letter-spacing' | 'word-spacing';
-  how: 'unread';
+  property: (typeof PROPERTIES)[number];
+  how: 'kept' | 'unread';
 }
 
 /** Reads the spacing back, for each element with a text that was met. Runs in the page, as addTextSpacing. */
-export function heldSpacing({ known }: { known: Known }): HeldSpacing[] {
+export function heldSpacing({ least, known }: { least: typeof TEXT_SPACING; known: Known }): HeldSpacing[] {
+  const ROUNDING = 0.02; // px: the browser keeps lengths in 64ths
   const held: HeldSpacing[] = [];
   for (const [el, { n, items }] of known) {
     // a control is judged by its box, and an element the page removed is counted as such
     if (!el.isConnected || ![...items].some((key) => key.includes('#'))) continue;
     const style = getComputedStyle(el);
-    for (const [property, value] of [['line-height', style.lineHeight], ['letter-spacing', style.letterSpacing], ['word-spacing', style.wordSpacing]] as const) {
-      if (value !== 'normal' && Number.isNaN(parseFloat(value))) held.push({ key: String(n), property, how: 'unread' });
+    const paragraph = el.closest('p');
+    const after = paragraph === null ? null : getComputedStyle(paragraph);
+    for (const [property, value, min, of] of [
+      ['line-height', style.lineHeight, least.lineHeight, style], ['letter-spacing', style.letterSpacing, least.letterSpacing, style],
+      ['word-spacing', style.wordSpacing, least.wordSpacing, style], ...(after === null ? [] : [['margin-block-end', after.marginBlockEnd, least.afterParagraph, after] as const]),
+    ] as const) {
+      const size = parseFloat(of.fontSize);
+      const is = value === 'normal' ? 0 : value.endsWith('%') ? (parseFloat(value) / 100) * size : parseFloat(value);
+      if (!(is >= min * size - ROUNDING)) held.push({ key: String(n), property, how: Number.isNaN(is) ? 'unread' : 'kept' });
     }
   }
   return held;
 }
 
 const HELD = z.array(z.strictObject({
-  key: z.string().regex(/^\d{1,6}$/), property: z.enum(['line-height', 'letter-spacing', 'word-spacing']), how: z.enum(['unread']),
+  key: z.string().regex(/^\d{1,6}$/), property: z.enum(PROPERTIES), how: z.enum(['kept', 'unread']),
 })).max(80_000) satisfies z.ZodType<HeldSpacing[]>;
 
 /** What `heldSpacing` answered, checked before it is believed. */
@@ -116,8 +129,9 @@ export function textSpacingNote(before: PageContent, after: PageContent, held: r
   const there = new Set([...before.whole, ...before.cut, ...before.unsure].map(numberOf));
   say(after.cut.filter((c) => !there.has(numberOf(c))), 'that is there only with the spacing, and cut off', 'that are there only with the spacing, and cut off');
   const asked = new Set([...before.whole, ...before.unsure].map(numberOf));
-  for (const property of ['line-height', 'letter-spacing', 'word-spacing'] as const) {
+  for (const property of PROPERTIES) {
     const of = (how: string) => held.filter((h) => h.property === property && h.how === how && asked.has(h.key));
+    say(of('kept'), `whose own ${property} kept the spacing out`, `whose own ${property} kept the spacing out`);
     say(of('unread'), `whose ${property} can't be told`, `whose ${property} can't be told`);
   }
   const whole = new Set(before.whole.map((i) => i.key));

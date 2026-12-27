@@ -226,7 +226,7 @@ const textSpacing = (browser: Browser, unit: RenderUnit): Promise<UnitOutcome> =
     const before = await settledContent(page, unit, 'text spacing', 'before the text spacing was added', true, known, true);
     await page.evaluate(addTextSpacing, TEXT_SPACING);
     const after = await settledContent(page, unit, 'text spacing', 'with the text spacing added', false, known);
-    const held = readHeld(await page.evaluate(heldSpacing, { known }));
+    const held = readHeld(await page.evaluate(heldSpacing, { least: TEXT_SPACING, known }));
     const note = textSpacingNote(before, after, held);
     return { id: unit.id, textSpacing: textSpacingFaults(before, after, held), ...(note === null ? {} : { textSpacingNotes: [note] }) };
   }, true);

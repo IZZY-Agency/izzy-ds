@@ -42,9 +42,9 @@ describe('textSpacingFaults', () => {
     const before = content({ whole: ['1#0', '1#1', '2#0', '3#0'].map((key) => item(key, { key })), unsure: [{ ...item('u', { key: '4#0' }), why: 'spacing' }], cut: [cut('c', 'x', 5, { key: '5#0' })], unjudged: { ...NONE, spacing: 1 } });
     const after = content({ cut: [cut('1', 'x', 5, { key: '1#1' }), cut('3', 'y', 5, { key: '3#0' })], missing: [missing('2#0', 'lost', 'z')], unjudged: { ...NONE, spacing: 3 } });
     const held: HeldSpacing[] = ['1', '2', '4', '5', '9'].map((key) => ({ key, property: 'letter-spacing', how: 'unread' }));
-    held.push({ key: '1', property: 'word-spacing', how: 'unread' });
+    held.push({ key: '1', property: 'word-spacing', how: 'unread' }, { key: '1', property: 'margin-block-end', how: 'kept' }, { key: '2', property: 'letter-spacing', how: 'kept' });
     expect(textSpacingFaults(before, after, held)).toEqual([{ element: 'y', by: 5, text: '3' }]);
-    expect(textSpacingNote(before, after, held)).toBe("not judged for being cut off by text spacing: 3 elements whose letter-spacing can't be told, 1 element whose word-spacing can't be told");
+    expect(textSpacingNote(before, after, held)).toBe("not judged for being cut off by text spacing: 1 element whose own letter-spacing kept the spacing out, 3 elements whose letter-spacing can't be told, 1 element whose word-spacing can't be told, 1 element whose own margin-block-end kept the spacing out");
   });
 
   it.each([['x'], [[{ key: '1', property: 'color', how: 'unread' }]], [[{ key: '1#0', property: 'letter-spacing', how: 'unread' }]], [[{ key: '1', property: 'letter-spacing', how: 'fine' }]]])('refuses an answer on the spacing that is none: %j', (answer) => {

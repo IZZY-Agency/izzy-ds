@@ -65,6 +65,12 @@ beforeAll(async () => {
   const down = 'writing-mode:vertical-rl;font-size:40px;line-height:1';
   variant('default', 'vertical-end', '</body>', turned(down, 'height', true, 4));
   variant('default', 'vertical-tight', '</body>', turned(down, 'height', true, -6));
+  // the title's own zero spacing with !important: in a layer that has the name this kit's once had, and in its style attribute
+  variant('one-line', 'same-layer', '</head>', '<style>@layer izzy-ds-text-spacing { body .card .title { letter-spacing: 0 !important; word-spacing: 0 !important; } }</style></head>');
+  const insists = (what: string, css: string) => script(`$('${what}').style.cssText = '${css}'; ${oneLine}`);
+  variant('default', 'insists', '</body>', insists('.title', 'line-height: 1 !important; letter-spacing: 0 !important; word-spacing: 0 !important'));
+  variant('default', 'insists-on-more', '</body>', insists('.title', 'line-height: 3 !important; letter-spacing: 1em !important; word-spacing: 1em !important'));
+  variant('full-card', 'insists-on-margin', '</body>', script("$('.subtitle').style.setProperty('margin-block-end', '0', 'important');"));
   // a title whose letter spacing is a length and a share of the font size, more than the least there is
   variant('default', 'mixed-spacing', '</body>', script(`$('.title').style.letterSpacing = 'calc(10px + 10%)'; ${oneLine}`));
   // the title's box shows 90 px more than it holds: the letters that no longer fit may be seen
@@ -151,6 +157,10 @@ describe.concurrent('the text spacing check on the example', () => {
 
   it.each(['one-line', 'ellipsis'])('fails a text whose letters and words no longer fit a box of a set width: %s', async (state) => {
     expect((await spacingAt('Card', state)).textSpacing).toEqual([{ element: `${CARD} > h2:nth-of-type(1)`, by: await cutBySpacing(state, '.title', 'right', '.title'), text: 'Corporate AI Training' }]);
+  });
+
+  it('is not kept out by a layer of the page, whatever its name', async () => {
+    expect((await spacingAt('Card', 'same-layer')).textSpacing).toEqual([{ element: `${CARD} > h2:nth-of-type(1)`, by: await cutBySpacing('one-line', '.title', 'right', '.title'), text: 'Corporate AI Training' }]);
   });
 
   it.each([['mirrored', 'left'], ['vertical', 'bottom']] as const)('fails a text whose letters no longer fit, where it is %s', async (state, side) => {
@@ -251,6 +261,7 @@ describe.concurrent('what the text spacing check does not judge', () => {
     ['comes-spaced', '1 element that is there only with the spacing, and cut off'],
     ['mirrored-last-letter', 'text in a mirrored, turned or vertical box, cut off by no more than its letter spacing (1 on this page)'],
     ['vertical-last-letter', 'text in a mirrored, turned or vertical box, cut off by no more than its letter spacing (1 on this page)'],
+    ['insists', '1 element whose own line-height kept the spacing out, 1 element whose own letter-spacing kept the spacing out, 1 element whose own word-spacing kept the spacing out'],
     ['mixed-spacing', "1 element whose letter-spacing can't be told"],
     ['clip-margin', 'content past the edge of a box with an overflow-clip-margin (1 on this page)'],
     ['removed', '1 element that is not in the page any more with the spacing'],
@@ -259,6 +270,17 @@ describe.concurrent('what the text spacing check does not judge', () => {
   ])('is said in a note, and changes no outcome: %s', async (state, says) => {
     const o = await spacingAt('Card', state);
     expect([o.error, o.textSpacing, o.textSpacingNotes]).toEqual([undefined, [], [`not judged for being cut off by text spacing: ${says}`]]);
+  });
+
+  it('is nothing where the page insists on more than the spacing', async () => {
+    const o = await spacingAt('Card', 'insists-on-more');
+    expect([o.error, o.textSpacing, o.textSpacingNotes]).toEqual([undefined, [], undefined]);
+  });
+
+  it('names the space after a paragraph that the page keeps out', async () => {
+    // the rest of the card is judged, and its link is still pushed out by the lines above
+    const o = await spacingAt('Card', 'insists-on-margin');
+    expect([o.error, o.textSpacingNotes]).toEqual([undefined, ['not judged for being cut off by text spacing: 1 element whose own margin-block-end kept the spacing out']]);
   });
 
   it('is nothing where a control gets a label with the spacing', async () => {
@@ -318,12 +340,24 @@ describe.concurrent('addTextSpacing', () => {
     });
   });
 
+  it('is read back for the texts that were met, by the size of each and as what the page kept out', async () => {
+    const held = await on('<p id="a" style="font-size:13.33px">Test</p><p style="margin-block-end:1px !important">Test <b>input</b></p><div style="line-height:normal !important;letter-spacing:.11em !important;word-spacing:15% !important;margin:0 !important">Test</div><p style="font-size:10px">Test <b style="font-size:40px">input</b></p>', async (page) => {
+      const known = await page.evaluateHandle((): Known => new Map());
+      await page.evaluate(contentAt, { known });
+      await page.evaluate(addTextSpacing, TEXT_SPACING);
+      return page.evaluate(heldSpacing, { least: TEXT_SPACING, known });
+    });
+    expect(held.map((h) => [h.key, h.property, h.how])).toEqual([
+      ['1', 'margin-block-end', 'kept'], ['2', 'margin-block-end', 'kept'], ['3', 'line-height', 'kept'], ['3', 'letter-spacing', 'kept'], ['3', 'word-spacing', 'kept'],
+    ]);
+  });
+
   it('is read back for the texts that were met, in the page\'s own words where it is no one length', async () => {
     const held = await on('<p id="a" style="letter-spacing:calc(9px + 10%);word-spacing:calc(9px + 10%)">Test</p><p>input</p><input style="letter-spacing:calc(9px + 10%)">', async (page) => {
       const known = await page.evaluateHandle((): Known => new Map());
       await page.evaluate(contentAt, { known });
       await page.evaluate(addTextSpacing, TEXT_SPACING);
-      return page.evaluate(heldSpacing, { known });
+      return page.evaluate(heldSpacing, { least: TEXT_SPACING, known });
     });
     expect(held).toEqual([{ key: '0', property: 'letter-spacing', how: 'unread' }, { key: '0', property: 'word-spacing', how: 'unread' }]);
   });
