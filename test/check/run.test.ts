@@ -1,6 +1,6 @@
 // Configs, registries, specs, adapter results, compat pins, baseline entries, reasons, hosts and environments below
 // are test inputs.
-import { mkdirSync, readFileSync, symlinkSync } from 'node:fs';
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { readdir, symlink } from 'node:fs/promises';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -211,6 +211,32 @@ describe('runCheck: stages and tiers', () => {
     expect(await edit('src/linkeddir')).toEqual({ asked: true, units: 0, code: 0 }); // the adapter's answer, nothing here, stands
     expect(await edit('src/real', 'src/gone')).toMatchObject({ asked: false });
     expect(await edit('docs/linkeddir', 'Sources/linkeddir')).toMatchObject({ asked: false });
+  });
+
+  // review 1 of #283, finding 4: a stage started for nothing asks for tools the project may not have, and the run exits 2
+  it.skipIf(process.platform === 'win32')('edit with a changed link starts the source stage only where the stage would name it', async () => {
+    const root = await repo({
+      platforms: { web: { ...WEB, source: ['src/**/*.css'], generated: ['src/gen/**', 'src/gen.css'], translations: ['i18n/**/*.json'] }, ios: { ...IOS, source: ['src/**/*.css'], generated: ['src/gen.css'] } },
+      outputs: ['web', 'ios'],
+    });
+    for (const dir of ['src', 'i18n', 'shared/below']) mkdirSync(path.join(root, dir), { recursive: true });
+    writeFileSync(path.join(root, 'shared/a.txt'), '');
+    const links = { 'src/linked.css': 'shared/a.txt', 'src/dir': 'shared', 'src/gone': 'nowhere', 'src/README': 'shared/a.txt', 'src/gen': 'shared', 'src/gen.css': 'shared/a.txt', 'src/node_modules': 'shared', 'i18n/fr': 'shared', 'i18n/en.json': 'shared/a.txt' };
+    for (const [at, target] of Object.entries(links)) symlinkSync(path.join(root, target), path.join(root, at));
+    const started = async (file: string, init: StubInit = {}) => {
+      const [web, ios] = [stubAdapter('web', { sourceNamesLinkedFolders: true, ...init }), passing('ios')];
+      const r = await go(root, { tier: 'edit', scope: { all: false, files: [file], components: [] } }, { deps: { adapters: [web, ios] } });
+      return [web.calls.length > 0, r.results.some((x) => x.unit === 'web:source:none'), ios.calls.length > 0];
+    };
+    // [web asked, its empty answer refused, iOS asked]: iOS names no folder link, and is asked by its globs alone, as before
+    for (const file of ['src/dir', 'src/gone']) expect(await started(file), file).toEqual([true, false, false]);
+    expect(await started('src/linked.css')).toEqual([true, false, true]);
+    for (const file of ['src/README', 'src/gen', 'src/node_modules', 'i18n/fr', 'i18n/en.json']) expect(await started(file), file).toEqual([false, false, false]);
+    expect(await started('src/gen.css')).toEqual([false, false, true]);
+    // `generated` takes nothing out of translations, for an adapter that reads them
+    for (const file of ['i18n/fr', 'i18n/en.json']) expect(await started(file, { sourceReadsTranslations: true }), file).toEqual([true, false, false]);
+    // a path in a folder the walk never enters starts nothing either
+    expect(await started('src/node_modules/a.css')).toEqual([false, false, true]);
   });
 
   it('pr records call order: freshness check, spec check, web source with {all:true}, web rendered with the graph-selected scope', async () => {

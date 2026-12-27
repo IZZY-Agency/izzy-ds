@@ -224,6 +224,10 @@ export function takesFile(file: string, globs: readonly string[], exclude: reado
   return globs.some(matches) && !exclude.some(matches) && !prunedBy(exclude).some((d) => under(file, d)) && keep(file);
 }
 
+/** Whether the link `rel` leads to a folder, or to what can't be told. Only the kind of its target is asked, never what it holds. */
+export const leadsToFolder = (root: string, rel: string): Promise<boolean> =>
+  fsp.stat(path.join(root, ...rel.split('/'))).then((s) => s.isDirectory(), () => true);
+
 /** True for a path the walk never comes to, whatever the globs: `node_modules` at any depth, the root's `.git`, and what is below them. */
 export const neverEntered = (rel: string): boolean => rel === '.git' || rel.startsWith('.git/') || rel.split('/').includes('node_modules');
 
@@ -353,8 +357,7 @@ export async function walkRepo(root: string, globs: readonly string[], exclude: 
   const linkedFolders: string[] = [];
   for (const rel of [...new Set([...linkEntries, ...linksOnWay])].sort()) {
     if (!isRepoPath(rel) || skipDir(rel, path.posix.basename(rel)) || !reached(rel)) continue;
-    // only the kind of its target is asked, never what it holds; one that can't be told counts as a folder
-    if (await fsp.stat(path.join(root, ...rel.split('/'))).then((s) => s.isDirectory(), () => true)) linkedFolders.push(rel);
+    if (await leadsToFolder(root, rel)) linkedFolders.push(rel);
   }
   return { ...walk, linkedFolders };
 }

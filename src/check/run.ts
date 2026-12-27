@@ -37,7 +37,7 @@ import { isCI } from '../core/env.js';
 import { homeLayout } from '../core/layout.js';
 import { evaluate } from '../core/outcomes.js';
 import { loadRegistry, RegistryError, type Registry } from '../core/registry.js';
-import { couldReach } from '../core/glob.js';
+import { neverEntered } from '../core/glob.js';
 import { isRepoPath, resolveInside, sha256, writeFileSafe } from '../core/safe-fs.js';
 import type { CheckScope, CoreCheck, RunCheckOptions, Spec } from '../core/seams.js';
 import { ALL_STAGES, type CheckUnitResult, type Finding, type Platform, type Scope, type ScopePolicy, type Stage, type Tier } from '../core/types.js';
@@ -55,7 +55,7 @@ import { CLOSURE_PLATFORMS, getGraph, type DependencyGraph, type DigestExtras } 
 import { gapUnitId } from './gaps.js';
 import { withHint } from './hints.js';
 import { installHint } from './install-hint.js';
-import { linksOf } from './links.js';
+import { changedLinks, namesLink } from './links.js';
 import {
   applyExceptions, exceptionsOf, isExceptionRule, judgeValidity, misnamed, notJudgedBecause, unmatchedUnit, type ExceptionReport, type InForce, type Validity,
 } from './rendered-exceptions.js';
@@ -211,12 +211,20 @@ export async function checkRun(opts: RunCheckOptions, extras: RunCheckExtras = {
     return [...(pc?.source ?? []), ...(pa.adapter.sourceReadsTranslations === true ? (pc?.translations ?? []) : [])];
   };
   const editsSource = (pa: PreparedAdapter, files: readonly string[]) => files.some((f) => matchesAny(f, sourceGlobs(pa)));
-  // A changed link to a folder matches no file glob itself; the stage of an adapter that names such a link runs for it (issue #252)
-  const editsLinkedFolder = (pa: PreparedAdapter) =>
-    pa.adapter.sourceNamesLinkedFolders === true && !scope.all && linksOf(root, scope.files.filter((f) => couldReach(f, sourceGlobs(pa)))).length > 0;
+  // An adapter that names linked folders is asked for a changed link where its walk would answer it (a link to a folder
+  // matches no file glob itself), and for no path its walk never comes to; any other, by its globs alone (issue #252)
+  const namesLinks = (pa: PreparedAdapter) => pa.adapter.sourceNamesLinkedFolders === true;
+  const changed = scope.all ? [] : scope.files;
+  const links = tier === 'edit' && has('source') && ready.some(namesLinks) ? await changedLinks(root, changed) : new Map<string, boolean>();
+  const editedFiles = (pa: PreparedAdapter) => (namesLinks(pa) ? changed.filter((f) => !links.has(f) && !neverEntered(f)) : changed);
+  const editsLink = (pa: PreparedAdapter) => {
+    const pc = config.platforms[pa.platform];
+    const translations = pa.adapter.sourceReadsTranslations === true ? (pc?.translations ?? []) : [];
+    return namesLinks(pa) && [...links].some(([f, folder]) => namesLink(f, folder, pc?.source ?? [], pc?.generated ?? []) || namesLink(f, folder, translations, []));
+  };
   const runsStage = (pa: PreparedAdapter, stage: AdapterStage): boolean => {
     if (!has(stage)) return false;
-    if (stage === 'source' && tier === 'edit' && !scope.all) return editsSource(pa, [...scope.files, ...(opts.rejected ?? [])]) || editsLinkedFolder(pa);
+    if (stage === 'source' && tier === 'edit' && !scope.all) return editsSource(pa, [...editedFiles(pa), ...(opts.rejected ?? [])]) || editsLink(pa);
     return true;
   };
   const toRun: { pa: PreparedAdapter; stages: AdapterStage[] }[] = [];
@@ -288,9 +296,9 @@ export async function checkRun(opts: RunCheckOptions, extras: RunCheckExtras = {
   // 6. Source (the edit scope, or everything), on-host platforms that passed compat.
   for (const { pa, stages: st } of passed) {
     if (!st.includes('source')) continue;
-    // selected only by a changed name no path can hold, or by a changed link to a folder: the adapter says whether it would
-    // check that file, or what is below that link, and nothing is an answer (issues #121 and #252)
-    const mayBeEmpty = tier === 'edit' && !scope.all && !editsSource(pa, scope.files);
+    // selected only by a changed name no path can hold, or by a changed link: the adapter says whether it would check
+    // that file, or what that link leads to, and nothing is an answer (issues #121 and #252)
+    const mayBeEmpty = tier === 'edit' && !scope.all && !editsSource(pa, editedFiles(pa));
     results.push(...(await runStage(pa, 'source', tier === 'edit' ? scope : { all: true }, mayBeEmpty)));
   }
   // 7. Rendered, on the same platforms: the components the graph selects, with cached results reused (rendered.ts).
