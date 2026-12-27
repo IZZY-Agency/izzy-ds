@@ -3,7 +3,7 @@
 import { readdirSync } from 'node:fs';
 import path from 'node:path';
 import { AxeBuilder } from '@axe-core/playwright';
-import { chromium, type Browser } from '@playwright/test';
+import { chromium, type Browser, type BrowserContextOptions } from '@playwright/test';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { CheckUnitResult, RenderConfig } from '../../../src/core/types.js';
 import { renderedUnitId } from '../../../src/check/units.js';
@@ -27,6 +27,12 @@ const IMAGE = '<img id="ti-img" src="data:image/gif;base64,R0lGODlhAQABAAAAACw="
 const ANIMATED = '<style>@keyframes ti-ink{from,to{color:#000}}</style><p id="ti-ink" style="color:#bbb;background:#fff;animation:ti-ink 1s linear infinite !important">Test input</p>';
 // test input: a text on white with `color` as its own style and an animation
 const paragraph = (id: string, color: string, animation: string) => `<style>#${id}{color:${color};background:#fff;animation:${animation}}</style><p id="${id}">Test input</p>`;
+// test input: `count` fades of a text, each a minute long and started by a script at the end of the one before it
+const chain = (id: string, count: number) => `<p id="${id}" style="color:#000;background:#fff">Test input</p><script>{
+  let left = ${count}; const next = () => { if (left-- > 0) document.getElementById('${id}').animate([{ color: '#bbb' }, { color: '#000' }], 60_000).onfinish = next; }; next();
+}</script>`;
+// test input: a page that holds back every animation frame its scripts ask for, as a story with a fake clock does
+const NO_FRAMES = '<script>window.requestAnimationFrame = () => 0;</script>';
 const NO_AXE = "<script>if (innerWidth < 640) Object.defineProperty(window, 'axe', { get: () => undefined, set: () => { throw new Error('test input: no axe here'); } });</script>";
 
 let browser: Browser;
@@ -47,6 +53,9 @@ beforeAll(async () => {
   page('chained', `${paragraph('ti-chained', '#000', 'ti-fade 60s')}<style>@keyframes ti-fade{from{color:#bbb}}</style><script>{
     const p = document.getElementById('ti-chained'); p.addEventListener('animationend', () => { p.animate([{ color: '#bbb' }, { color: '#000' }], 60_000); }, { once: true });
   }</script>`);
+  page('ten', chain('ti-ten', 10));
+  page('eleven', SMALL + chain('ti-eleven', 11));
+  page('no-frames', `${paragraph('ti-no-frames', '#000', 'ti-fade 60s')}<style>@keyframes ti-fade{from{color:#bbb}}</style>${SMALL}${NO_FRAMES}`);
   page('held', paragraph('ti-held', '#000', 'ti-fade 60s paused') + '<style>@keyframes ti-fade{from{color:#bbb}}</style>');
   page('no-finish', `${paragraph('ti-no-finish', '#000', 'none')}<script>{
     const a = document.getElementById('ti-no-finish').animate([{ color: '#bbb' }, { color: '#bbb' }], 60_000); a.finish = () => { throw new DOMException('test input', 'InvalidStateError'); };
@@ -68,11 +77,14 @@ const url = (component: string, state: string) => `${server.url}/${STATES}/${com
 const unitOf = (component: string, state: string, checks: RenderUnit['checks']): RenderUnit => ({
   id: renderedUnitId('web', component, state, config, checks[0] === 'axe' || checks[0] === 'motion' ? undefined : checks[0]), component, state, config, url: url(component, state), checks, screenshot: '',
 });
-const render = (u: RenderUnit): Promise<UnitOutcome> => {
+const render = (u: RenderUnit, on: Browser = browser): Promise<UnitOutcome> => {
   const plan: RenderPlan = { v: 1, root: site, results: 'results', a11yTags: TAGS, units: [u] };
-  return renderUnit(browser, u, plan, { timeout: 0, snapshotPath: () => path.join(site, 'unused.png') }, false, Date.now());
+  return renderUnit(on, u, plan, { timeout: 0, snapshotPath: () => path.join(site, 'unused.png') }, false, Date.now());
 };
-const narrow = (state: string, component = 'Card') => render(unitOf(component, state, ['axe-320']));
+const narrow = (state: string, component = 'Card', on?: Browser) => render(unitOf(component, state, ['axe-320']), on);
+/** The browser with every window 800 px high: a visit in it differs from the suite's own by the height alone. */
+const tallBrowser = () => ({ newContext: (o: BrowserContextOptions) => browser.newContext({ ...o, viewport: { width: o.viewport!.width, height: 800 } }) }) as unknown as Browser;
+const RUNNING = 'axe read the page while an animation was still running, so what it found can depend on the moment';
 const found = (o: UnitOutcome) => (o.axe ?? []).map((a) => `${a.rule} ${a.target}`).sort();
 /** The state's unit, its `#axe-320` and its `#reflow` unit, rendered and judged as a run judges them. */
 async function judged(state: string): Promise<CheckUnitResult[]> {
@@ -84,18 +96,16 @@ async function judged(state: string): Promise<CheckUnitResult[]> {
 describe('axe at 320 px on the example', () => {
   it('finds nothing in any state, and nothing that comes from the low window alone', async () => {
     expect(states.length).toBeGreaterThan(10);
-    const queue = [...states, { component: 'Card', state: 'small' }, { component: 'Card', state: 'small-and-image' }];
+    // the last one fades a text in: it differs between two visits unless both bring it to its end (review 2 of #311, finding 8)
+    const queue = [...states, ...['small', 'small-and-image', 'fading'].map((state) => ({ component: 'Card', state }))];
     await Promise.all(Array.from({ length: 4 }, async () => {
       for (let s = queue.shift(); s !== undefined; s = queue.shift()) {
         const at256 = await narrow(s.state, s.component);
         expect(at256.error, `${s.component}/${s.state}`).toBeUndefined();
-        const context = await browser.newContext({ viewport: { width: 320, height: 800 }, colorScheme: 'dark', reducedMotion: 'reduce' });
-        const page = await context.newPage();
-        await page.goto(url(s.component, s.state));
-        const tall = await new AxeBuilder({ page }).withTags(TAGS).analyze();
-        await context.close();
-        expect(found(at256), `${s.component}/${s.state}`).toEqual(tall.violations.flatMap((v) => v.nodes.map((n) => `${v.id} ${n.target.join(' >>> ')}`)).sort());
-        if (states.includes(s)) expect(found(at256), `${s.component}/${s.state}`).toEqual([]);
+        const at800 = await narrow(s.state, s.component, tallBrowser());
+        expect(at800.error, `${s.component}/${s.state}`).toBeUndefined();
+        expect(found(at256), `${s.component}/${s.state}`).toEqual(found(at800));
+        if (states.includes(s) || s.state === 'fading') expect(found(at256), `${s.component}/${s.state}`).toEqual([]);
         else expect(found(at256)).toContain('target-size #ti-a');
       }
     }));
@@ -145,6 +155,26 @@ describe('axe at 320 px on the example', () => {
     const [state, own] = await judged(name);
     expect([elements(state!), own!.outcome]).toEqual([[`web/axe/color-contrast #ti-${name}`], 'pass']);
     expect(own!.detail).toContain('is there at 1280 too');
+  });
+
+  // review 2 of #311, finding 3: a page that starts an animation at each end is judged in the middle of one, and it says so
+  it('says so when an animation still runs after ten ends, and then claims nothing about the other width', async () => {
+    const [state, own] = await judged('eleven');
+    expect(elements(state!)).toEqual(['web/axe/color-contrast #ti-eleven']);
+    expect(state!.detail).toBe(RUNNING);
+    expect(elements(own!).sort()).toEqual(['web/axe-320/target-size #ti-a', 'web/axe-320/target-size #ti-b']);
+    for (const f of own!.findings) expect(f.message).toMatch(/^at 320 CSS px wide: /);
+    expect(own!.detail).toContain(RUNNING);
+  });
+  it('says nothing when the tenth end was the last', async () => {
+    const [state, own] = await judged('ten');
+    expect([state!.outcome, state!.detail, own!.outcome, own!.detail]).toEqual(['pass', undefined, 'pass', undefined]);
+  });
+
+  // review 2 of #311, finding 4: the page's frames may never come, so the wait for them has a bound, and it is the runner's
+  it.each([[['axe', 'pseudo'], []], [['axe-320'], ['target-size #ti-a', 'target-size #ti-b']]] as const)('a page that gives no animation frame loses no result of its visit: %j', async (checks, faults) => {
+    const o = await render(unitOf('Card', 'no-frames', [...checks]));
+    expect([o.error, o.axeUnrest, found(o), o.pseudo !== undefined]).toEqual([undefined, 'no-frame', faults, checks.length === 2]);
   });
 
   it('takes nothing from the motion check after it: only an animation without end is reported, and it still is', async () => {

@@ -45,6 +45,7 @@ export interface UnitOutcome {
   id: string;
   error?: string;
   axe?: { rule: string; impact: string | null; target: string; help: string }[]; // at the width of the unit's visit
+  axeUnrest?: 'running' | 'no-frame'; // why the page may not have been at rest when axe read it (endEntrances); absent: it was
   pseudo?: { wired: boolean; hardCoded: TextItem[] };
   motion?: Finding[]; // loopingAnimations' findings
   motionNotes?: string[]; // what the motion pass couldn't judge (a hover that failed, a covered parking point)

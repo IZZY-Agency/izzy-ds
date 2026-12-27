@@ -108,30 +108,55 @@ export function settle(): void {
   }
 }
 
-/**
- * In the page, before axe reads it: every running animation that has an end, CSS transitions included, is brought to it, so
- * axe's answer doesn't hang on the moment it came (issue #270: a fade-in gave a contrast finding in 32 of 40 renderings). What
- * an end starts (a next fade) is ended too, ENDS times at most (a script may start one at each end). The page is only ever put in a state it shows by itself:
- * an animation without end keeps running, one that is paused keeps its frame, and one that `finish()` refuses (it throws an
- * InvalidStateError) runs on as it did, never cancelled, which would show the element's own style in place of a frame.
- */
-export async function endEntrances(): Promise<void> {
-  const ENDS = 10;
-  for (let i = 0; i < ENDS; i++) {
-    const ending = document.getAnimations().filter((a) => {
-      const end = a.effect?.getComputedTiming().endTime;
-      return a.playState === 'running' && typeof end === 'number' && Number.isFinite(end);
-    });
-    if (ending.length === 0) return;
-    for (const a of ending) {
-      try {
-        a.finish();
-      } catch {
-        // left as it is: the frame the page shows
-      }
+// In the page: how many running animations have an end, CSS transitions included; with `finish`, each is brought to it. One
+// that `finish()` refuses (it throws an InvalidStateError) is left as it is, never cancelled, which would show the
+// element's own style in place of a frame.
+function runningToAnEnd(finish: boolean): number {
+  const ending = document.getAnimations().filter((a) => {
+    const end = a.effect?.getComputedTiming().endTime;
+    return a.playState === 'running' && typeof end === 'number' && Number.isFinite(end);
+  });
+  for (const a of finish ? ending : []) {
+    try {
+      a.finish();
+    } catch {
+      // the frame the page shows
     }
-    // two frames: the first gives the page the events of these ends, the second shows what they started
-    await new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done())));
+  }
+  return ending.length;
+}
+
+const ENDS = 10; // a script may start an animation at each end of another
+/**
+ * How long `endEntrances` waits for the page's animation frames, all its rounds together. Measured with 9 pages at a time: 42 ms
+ * at most for one round, 341 ms for ten. So a page that is only slow has almost nine times that, and one that holds its
+ * frames back (a story with a fake clock) costs the visit a tenth of Playwright's default test timeout.
+ */
+export const ENTRANCES_MS = 3000;
+
+/**
+ * Before axe reads the page: every running animation that has an end is brought to it, so axe's answer doesn't hang on the
+ * moment it came (issue #270: a fade-in gave a contrast finding in 32 of 40 renderings). What an end starts (a next fade) is
+ * ended too, ENDS times at most. The page is only ever put in a state it shows by itself: an animation without end keeps
+ * running, one that is paused keeps its frame, and one that can't be finished runs on.
+ *
+ * Gives null when the page came to rest (an animation without end apart), or why that isn't known: `running`, one that has
+ * an end still runs after the last round; `no-frame`, the page gave no animation frame within `bound`. The rounds and the
+ * bound are the runner's: the page may hold back its timers as well, and nothing goes on in it once this has answered.
+ */
+export async function endEntrances(page: Page, bound = ENTRANCES_MS): Promise<'running' | 'no-frame' | null> {
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<'late'>((resolve) => { timer = setTimeout(() => resolve('late'), bound); });
+  try {
+    for (let i = 0; i < ENDS; i++) {
+      if ((await page.evaluate(runningToAnEnd, true)) === 0) return null;
+      // two frames: the first gives the page the events of these ends, the second shows what they started
+      const frames = page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+      if ((await Promise.race([frames, late])) === 'late') return 'no-frame';
+    }
+    return (await page.evaluate(runningToAnEnd, false)) === 0 ? null : 'running';
+  } finally {
+    clearTimeout(timer);
   }
 }
 

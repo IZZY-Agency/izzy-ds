@@ -240,7 +240,8 @@ async function render(browser: Browser, unit: RenderUnit, plan: RenderPlan, test
   const narrow = runs.includes('axe-320');
   return visit(browser, unit, narrow ? REFLOW_VIEWPORTS.narrow : viewportFor(unit.config), async (page) => {
     if (narrow || runs.includes('axe')) {
-      await page.evaluate(endEntrances);
+      const unrest = await endEntrances(page);
+      if (unrest !== null) outcome.axeUnrest = unrest;
       outcome.axe = await axe(page, plan.a11yTags);
     }
     if (runs.includes('pseudo')) {
