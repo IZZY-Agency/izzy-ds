@@ -969,7 +969,7 @@ The summary line then reads `1 suppressed (1 by exception)`. Every run with the 
 
 An exception is for content the page shows another way, such as links that move into a drawer with a button at a narrow width, or a title cut by an ellipsis whose full text is one click away. It needs what every exception needs: the states, the configurations, the element as the finding prints it, a reason that says where the content is, and evidence. A route has no spec, so its finding goes to the baseline: `check --accept <id> --reason '<who decided>: <why>'`.
 
-The unit is an error, not a pass, when the page can't be judged: it throws an uncaught error, a script still moves its layout after 3 seconds, its CSS turns it right to left while `<html dir>` says left to right, or it is too large to measure (more than 20,000 elements, 20,000 text nodes, 50,000 lines of text, or 20,000 texts and controls).
+The unit is an error, not a pass, when the page can't be judged: it throws an uncaught error, a script still moves its layout after 3 seconds, its CSS turns it right to left while `<html dir>` says left to right, or it is too large to measure (more than 20,000 elements, 20,000 text nodes, 50,000 lines of text, 50,000 words in text that keeps its spaces, or 20,000 texts and controls).
 
 #### What `web/reflow` does not judge
 
@@ -978,6 +978,11 @@ It measures the page; it doesn't rebuild the browser's layout. A person still lo
 - content in a frame, in an open shadow root, or under a `clip-path` or a mask. When the page has any, the unit's detail says so;
 - content in a closed shadow root. The check can't see that there is one, so the unit's detail says nothing;
 - content that only the narrow page has and that lies wholly out of view there. The unit's detail says how many elements;
+- content that is cut off at 320 px and could not be judged at 1280. The unit's detail says how many elements;
+- a text that is mirrored, turned by a transform or written vertically, when no more of it is cut off than its letter spacing. That loss may be the blank after the last letter, and the check doesn't know on which side the browser put it. A larger loss fails. The unit's detail says how many texts;
+- a text whose letter spacing adds a length and a percentage (`calc(1px + 10%)`), when it is cut off along its lines. The unit's detail says how many;
+- what goes past the edge of a box with an `overflow-clip-margin` (under `overflow: clip` or paint containment), since such a box shows more than it holds. The unit's detail says how many texts and controls;
+- a loss above or below a text that is smaller than a quarter of its font size, since a line's box is taller than its letters. In vertical writing that is a loss at its sides. A text turned by a transform counts as one whose lines run across;
 - content whose element is fixed inside an ancestor with a `transform`: it is judged against the window, not against that ancestor;
 - a button or link whose text is whole while part of its box is cut off;
 - a text already shortened at 1280 px, by an ellipsis for example, however much shorter it is at 320;
@@ -986,13 +991,13 @@ It measures the page; it doesn't rebuild the browser's layout. A person still lo
 - whether content that isn't rendered at 320 px at all can be reached some other way;
 - content past the page's edge inside an ancestor with layout containment (`contain: layout`, `strict` or `content`, `content-visibility: auto`, or a size container): nothing clips it, and the page doesn't scroll to it ([#276](https://github.com/IZZY-Agency/izzy-ds/issues/276)).
 
-A box that clips an empty part of a scrolling region inside it can make content fail that is all in view. That one needs an exception.
+Three things can make content fail that is all in view, here and in `web/text-spacing`, and need an exception: a box that clips an empty part of a scrolling region inside it; a scrolling region that is mirrored or turned, since the check takes its scrolling to start where it would without that; and letter spacing in an SVG drawn larger than its own size, since the blank after the last letter is taken off at the size it is written.
 
-A text is judged by its letters, here and in `web/text-spacing`. The letter spacing after a line's last letter, and a space kept at a line's end, show nothing and don't count as cut off.
+A text is judged by its letters, in both rules. The letter spacing after a line's last letter, and a space kept at a line's end, show nothing and don't count as cut off. That holds for text as it is usually drawn, moved or scaled; the list above has the cases where the check can't tell.
 
 #### Text spacing
 
-`web/text-spacing` (WCAG 1.4.12) opens each state and route once more, in the default look at 1280 px, measures it, adds the spacing a reader may set, and measures again. The spacing is WCAG's: line height 1.5, letter spacing 0.12em, word spacing 0.16em, and 2em after a paragraph (`<p>`), each by the text's own font size. A value your page sets higher is kept. The check fails for **a text or a control that is whole without the spacing and cut off with it**, because a box or the page hides its overflow. Let the box grow with its text: `min-height` in place of a set height, and no set width.
+`web/text-spacing` (WCAG 1.4.12) opens each state and route once more, in the default look at 1280 px, measures it, adds the spacing a reader may set, and measures again. The spacing is WCAG's: line height 1.5, letter spacing 0.12em, word spacing 0.16em, and 2em after a paragraph (`<p>`), each by the text's own font size. A value your page sets higher is kept. The check fails for **a text or a control that is whole without the spacing and cut off with it**, because a box or the page hides its overflow. It also fails when nothing of it is left in view: its box has shrunk to nothing, or the page takes it away (`display: none`). A text is followed by its element, so a page may put it elsewhere. Let the box grow with its text: `min-height` in place of a set height, and no set width.
 
 What is cut off without the spacing too (a title that already ends in an ellipsis, a closed drawer) is taken as meant, and so is what is hidden on purpose, as for `web/reflow`. A box that scrolls loses nothing. Both criteria are level AA, so both rules apply at either `a11yLevel`.
 
@@ -1005,12 +1010,15 @@ A person still looks at:
 - content in a frame, in an open shadow root, or under a `clip-path` or a mask. When the page has any, the unit's detail says so;
 - content in a closed shadow root. The check can't see that there is one, so the unit's detail says nothing;
 - content that is there only once the spacing is added, and cut off. The unit's detail says how many elements;
+- a text or control that was whole and that the page then removes from the document, or hides by `visibility`, `opacity`, `inert` or `aria-hidden`; and an element that has more or fewer texts by then, since which is which can't be told. The unit's detail says how many elements;
+- a text that keeps a spacing of its own below the one added, as one in a `style` attribute with `!important` does. The unit's detail names the property and says how many elements. Where axe runs too (gallery states, not routes), its `avoid-inline-spacing` reports the attribute;
+- a text whose letter or word spacing adds a length and a percentage (`calc(1px + 10%)`): how large it is can't be told, so it stays as it is. The unit's detail says how many elements;
+- a mirrored, turned or vertical text cut off by no more than its letter spacing, what goes past the edge of a box with an `overflow-clip-margin`, and a loss smaller than a quarter of the font size across the lines: as for `web/reflow`;
 - a text already cut off without the spacing, however much more of it is lost with it;
 - content that is transparent when the page loads, and content fixed inside an ancestor with a `transform`, which is judged against the window;
 - text that overlaps other text, or runs out of its box with nothing cutting it off;
 - the text inside a field, which is judged by its box, and text drawn by CSS (`::before`, `::after`);
 - a button or link whose text is whole while part of its box is cut off;
-- spacing set in a `style` attribute with `!important`, which the added spacing can't change. axe's `avoid-inline-spacing` reports it;
 - a font whose own line height (`line-height: normal`) is above 1.5: it is set to 1.5, so its lines get closer together, not farther apart;
 - in a script whose letters join, such as Arabic, a loss smaller than the letter spacing: the browser adds none there, and the check takes it off all the same.
 
