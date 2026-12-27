@@ -163,6 +163,13 @@ export function contentAt({ chrome = null, known = new Map(), first = false }: {
   interface Box { left: number; top: number; right: number; bottom: number }
   type Side = keyof Box;
   const SLACK = 0.5;
+  // The end of a scrolling is judged where it lies no farther than this from the window's start. getBoundingClientRect gives
+  // positions in single precision: up to 2^20 px (1,048,576) in steps of 1/16 px or finer, a small part of the half px that is
+  // no loss (SLACK). From there the steps double with the distance, to a whole px, which would be told as a loss. What is
+  // `scrolled` counts: the browser takes it off a position that was rounded before. Else, and for no number, where a form's
+  // field stands in for a property, there is no end to judge by: `far`, an infinity
+  const FAR = 1_000_000;
+  const near = (end: number, scrolled: number, far: number) => (Math.abs(end) + Math.abs(scrolled) <= FAR ? end : far);
   // the walk stops when one of them runs out: a page that is too large is an error, not a long wait or a pass
   const MOST: Record<(typeof BUDGETS)[number], number> = { elements: 20_000, 'text nodes': 20_000, 'lines of text': 50_000, 'words in text that keeps its spaces': 50_000, 'texts and controls': 20_000 };
   const used = { elements: 0, 'text nodes': 0, 'lines of text': 0, 'words in text that keeps its spaces': 0, 'texts and controls': 0 };
@@ -232,21 +239,9 @@ export function contentAt({ chrome = null, known = new Map(), first = false }: {
       right: b.right - edge(style.borderRightWidth, style.paddingRight) * x, bottom: b.bottom - edge(style.borderBottomWidth, style.paddingBottom) * y,
     };
   };
-  // read past a form's own fields: one that is named so stands in for the property. The walk's older
-  // reads of a form (scrollLeft, offsetWidth, offsetHeight) are open to that
+  // read past a form's own fields: one that is named so stands in for the property. The walk's other
+  // reads of a form (scrollLeft, scrollWidth, clientWidth, offsetWidth, offsetHeight) are open to that
   const zoomOf = (el: Element) => Reflect.get(Element.prototype, 'currentCSSZoom', el) as number;
-  // how large one px of the element is drawn, from side to side, and how wide it is in px of its zoom. Not by offsetWidth, a
-  // whole number: over a scrollWidth of thousands its rounding is many px; and a padding as the browser lays it out, in 64ths
-  // of a px, which its style isn't. A style's px are written with six digits, so each is off by 5 millionths of itself at
-  // most: `part` is what to take of each
-  const sizeOf = (el: Element, style: CSSStyleDeclaration, drawn: number, part: number): { scale: number; wide: number } => {
-    const steps = 64 * zoomOf(el);
-    const px = (length: string) => parseFloat(length) * part;
-    const padding = [style.paddingLeft, style.paddingRight].map((length) => Math.floor(px(length) * steps) / steps);
-    const around = style.boxSizing === 'border-box' ? [] : [...padding, px(style.borderLeftWidth), px(style.borderRightWidth)];
-    const width = around.reduce((sum, length) => sum + length, px(style.width));
-    return { scale: drawn / width, wide: (width * steps) / 64 };
-  };
   const clips = (el: Element, display: string) => !(el === document.body && fromBody) && display !== 'inline' && display !== 'contents';
   const past = (box: Box, edge: Box): { side: Side; by: number }[] => [
     { side: 'left', by: edge.left - box.left }, { side: 'right', by: box.right - edge.right },
@@ -278,28 +273,31 @@ export function contentAt({ chrome = null, known = new Map(), first = false }: {
     return box;
   };
   // how an element is drawn, from its own transform and zoom and those around it. `upright`: with its axes and their
-  // directions as they are, moved and scaled at most; `zoomed`: by a CSS zoom; `most`: how many times as large as its own px
-  // anything in it can be, by transforms alone, so without a zoom
-  interface Turn { upright: boolean; zoomed: boolean; most: number }
+  // directions as they are, moved and scaled at most; `plain`: at its own size too, moved at most; `zoomed`: by a CSS zoom;
+  // `most`: how many times as large as its own px anything in it can be, by transforms alone, so without a zoom
+  interface Turn { upright: boolean; plain: boolean; zoomed: boolean; most: number }
   const turns = new Map<Element, Turn>();
   const turnOf = (el: Element): Turn => {
     const known = turns.get(el);
     if (known !== undefined) return known;
-    const around = el.parentElement === null ? { upright: true, zoomed: false, most: 1 } : turnOf(el.parentElement);
+    const around = el.parentElement === null ? { upright: true, plain: true, zoomed: false, most: 1 } : turnOf(el.parentElement);
     const style = getComputedStyle(el);
-    let own = { upright: true, most: 1 };
+    let own = { upright: true, plain: el instanceof HTMLElement, most: 1 }; // an <svg> may draw what it holds at any size
     // a transform does nothing to an inline element, nor to one without a box
     if (!(el instanceof HTMLElement && (style.display === 'inline' || style.display === 'contents'))) {
       const [rotate, scale] = [style.rotate === 'none' ? '0deg' : style.rotate, style.scale === 'none' ? '1' : style.scale];
       const deep = rotate.includes(' ') || scale.split(' ').length > 2; // about another axis than the page's
       const m = deep ? null : new DOMMatrix(`rotate(${rotate}) scale(${scale.split(' ').join(', ')}) ${style.transform === 'none' ? '' : style.transform}`);
-      if (m === null || !m.is2D) own = { upright: false, most: Infinity };
+      if (m === null || !m.is2D) own = { upright: false, plain: false, most: Infinity };
       else {
         const [sum, det] = [m.a ** 2 + m.b ** 2 + m.c ** 2 + m.d ** 2, m.a * m.d - m.b * m.c];
-        own = { upright: m.a > 0 && m.d > 0 && m.b === 0 && m.c === 0 && style.offsetPath === 'none', most: Math.sqrt((sum + Math.sqrt(Math.max(0, sum ** 2 - 4 * det ** 2))) / 2) };
+        const upright = m.a > 0 && m.d > 0 && m.b === 0 && m.c === 0 && style.offsetPath === 'none';
+        // a move towards the eye is told by a third length, and enlarges in a perspective
+        own = { upright, plain: own.plain && upright && m.a === 1 && m.d === 1 && style.translate.split(' ').length < 3, most: Math.sqrt((sum + Math.sqrt(Math.max(0, sum ** 2 - 4 * det ** 2))) / 2) };
       }
     }
-    const turn = { upright: around.upright && own.upright, zoomed: around.zoomed || parseFloat(style.zoom) !== 1, most: around.most * own.most };
+    const zoomed = around.zoomed || parseFloat(style.zoom) !== 1;
+    const turn = { upright: around.upright && own.upright, plain: around.plain && own.plain && !zoomed, zoomed, most: around.most * own.most };
     turns.set(el, turn);
     return turn;
   };
@@ -391,25 +389,15 @@ export function contentAt({ chrome = null, known = new Map(), first = false }: {
             const fromRight = (style.direction === 'rtl') !== flows('row-reverse');
             const origin = -el.scrollLeft * (el instanceof HTMLElement && el.offsetWidth > 0 ? drawnAt.width / el.offsetWidth : 1);
             lose({ left: fromRight ? -Infinity : own.left + origin, right: fromRight ? own.right + origin : Infinity, top: -Infinity, bottom: Infinity }, el);
-            // a table's rows scroll nothing, whatever their style says
-            if (held && placed && !/^table-(row|header|footer)/.test(style.display) && turnOf(el).upright) {
-              const region = el;
-              const size = (part: number) => sizeOf(region, style, drawnAt.width, part);
-              const [{ scale, wide }, more, less] = [size(1), size(1 - 5e-6), size(1 + 5e-6)];
-              const [zoom, told] = [zoomOf(el), el.scrollWidth];
-              const [scrolled, far] = [el.scrollLeft * scale, told * scale];
-              // The browser lays out in px of the zoom, tells the end in the region's own px, rounded, and scrolls by whole px of
-              // the zoom: as many as the end has, rounded (`first` to `last`, by what it tells), less the region's own width,
-              // rounded too (its borders are whole px). So it shows as much more than that end as the region is wider than its
-              // rounded width, half a px at most, or as much less, and from the right one px less again. What ends at the true
-              // end is no loss, whether it shows or not
-              const [first, last] = [Math.floor((told - 0.5) * zoom + 0.5), Math.ceil((told + 0.5) * zoom - 0.5)];
-              const shown = Math.max((told + 0.5) * zoom, last + wide - Math.floor(more.wide + 0.5));
-              const [out, back] = [(shown / zoom) * more.scale - far, far - ((first - 1.5) / zoom) * less.scale];
-              // Where the scrolling starts, the edge above is the nearer one
-              const [left, right] = [own.right - scrolled - far, own.left - scrolled + far];
-              // no number, where a form's field stands in for one, or the box tells no width (a <ruby>): then nothing is known
-              if ([left, right, out, back].every(Number.isFinite)) lose({ left, right, top: -Infinity, bottom: Infinity }, el, out, back);
+            // Judged where the region is drawn at its own size alone: how the browser rounds in one that isn't is not worked out.
+            // A table's rows scroll nothing, whatever their style says, and some boxes tell no size (a <ruby>): nothing is known
+            if (held && placed && el.clientWidth > 0 && !/^table-(row|header|footer)/.test(style.display) && turnOf(el).plain) {
+              const [left, right] = [near(own.right - el.scrollLeft - el.scrollWidth, el.scrollLeft, -Infinity), near(own.left - el.scrollLeft + el.scrollWidth, el.scrollLeft, Infinity)];
+              // A scrollWidth is a whole number: the true end is within half a px of it. The region scrolls by whole px, as many as
+              // the scrollWidth less its own width, rounded too: so it shows as much past that end as it is wider than its rounded
+              // width, half a px at most, or as much less, and from the right one px less again. Where the scrolling starts, the
+              // edge above is the nearer one
+              lose({ left, right, top: -Infinity, bottom: Infinity }, el, 0.5, 1.5);
             }
             held = false; // from here on it is the region's own box
             for (const b of [box, seen]) Object.assign(b, { left: own.left, right: own.right });
@@ -441,8 +429,8 @@ export function contentAt({ chrome = null, known = new Map(), first = false }: {
     }
     // the page itself, by its sides alone: nothing scrolls past its start edge, nor past the end one when it hides its
     // overflow or the content is fixed. What is higher than the window is a matter of the window's height, not its width.
-    // Its scrollWidth is rounded too, by half a px at most, which SLACK takes: the page is drawn at its own size, a region may not be
-    const reach = placed && (held || htmlStyle.contain.includes('layout')) ? html.scrollWidth - window.scrollX : Infinity;
+    // Its scrollWidth is rounded too, by half a px at most, which SLACK takes
+    const reach = placed && (held || htmlStyle.contain.includes('layout')) ? near(html.scrollWidth - window.scrollX, window.scrollX, Infinity) : Infinity;
     lose({ left: 0, right: fixed || hides(pageStyle.overflowX) || paints(htmlStyle) ? page.width : reach, top: -Infinity, bottom: Infinity }, null);
     if (found === null) return doubted === null ? 'whole' : { unsure: doubted };
     return { ...(found as Cut), gone };

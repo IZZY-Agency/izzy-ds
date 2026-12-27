@@ -5,7 +5,8 @@
 // Slow-tier file: it needs Chromium.
 import { chromium, type Browser, type Page } from '@playwright/test';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { contentAt, readPageContent, type PageContent } from '../../../src/adapters/web/rendered/cut-content.js';
+import { contentAt, readPageContent, type Known, type PageContent } from '../../../src/adapters/web/rendered/cut-content.js';
+import { addTextSpacing, TEXT_SPACING, textSpacingFaults } from '../../../src/adapters/web/rendered/text-spacing.js';
 
 vi.setConfig({ testTimeout: 30_000, hookTimeout: 60_000 });
 
@@ -80,8 +81,7 @@ describe.concurrent('content past the end of a region that scrolls, in a box wit
     ['the region runs right to left', box(`${REGION}direction:rtl`, box(`${LAYOUT}width:250px`, button(300))), 50],
     ['the region runs right to left and a script has scrolled it', `${box(`${REGION}direction:rtl`, box(`${LAYOUT}width:250px`, button(300)))}<script>document.querySelector('div').scrollLeft = -30</script>`, 50],
     ['the region has a border and room inside', box(`${REGION}border:5px solid;padding:0 7px`, box(`${LAYOUT}width:250px`, button(300))), 43],
-    ['the region is drawn twice as large', box('width:100px;transform:scale(2);transform-origin:0 0', box('overflow-x:auto;width:100px', box(LAYOUT, button(150)))), 100],
-    ['the region is zoomed', box('zoom:2', box('overflow-x:auto;width:100px', box(LAYOUT, button(150)))), 100],
+    ['the region is moved', box('width:200px;transform:translateX(9px);translate:3px 0', box(REGION, box(LAYOUT, button(300)))), 100],
   ])('is judged by how far the region scrolls: %s', async (_, body, is) => {
     expect(await said(body)).toBe(is);
   });
@@ -108,15 +108,9 @@ describe.concurrent('content past the end of a region that scrolls, in a box wit
   it.each([
     ['plain', flush('margin-left:0.160684px', 'width:72.8462px;padding:0 0.0154241px;border:2.18328px solid', 1.90581, 703.608)],
     ['plain, right to left', flush('margin-left:0.160684px', 'direction:rtl;width:72.8462px;padding:0 0.0154241px;border:2.18328px solid', 1.90581, 703.608)],
-    ['drawn larger', flush('margin-left:0.160684px;transform:scale(3.59562);transform-origin:0 0', 'width:72.8462px;padding:0 0.0154241px;border:2.18328px solid', 1.90581, 703.608)],
-    ['drawn larger, no padding', flush('margin-left:1.56792px;transform:scale(3.6);transform-origin:0 0', 'width:119.703px;border:0.695425px solid', 20.1562, 2386.36)],
-    ['zoomed, no padding', flush('margin-left:5.51736px;zoom:5.95302', 'width:103.537px;border:1.35349px solid', 24.5288, 1353.97)],
-    ['zoomed', flush('margin-left:3.92384px;zoom:5.91142', 'width:178.416px;padding:0 0.00655054px;border:1.52483px solid', 25.5939, 718.899)],
     ['a width that rounds up, of a region that scrolls far', flush('', 'width:80.5px', 0, 1500)],
-    ['zoomed out, a padding that is laid out as none', flush('zoom:0.5', 'width:20px;padding:0 0.03px', 0, 3000)],
     ['a script has scrolled it far', `${flush('', 'width:80.4px', 0, 1500)}<script>document.querySelector('div > div').scrollLeft = 1400</script>`],
     ['its padding counts in its width', flush('', 'width:80.5px;padding:0 9px;box-sizing:border-box', 0, 1500)],
-    ['in a picture that is drawn larger', `<svg width="300" height="500" viewBox="0 0 30 50"><foreignObject width="30" height="50">${flush('margin-left:0.160684px', 'width:20.8462px;padding:0 0.0154241px;border:2.18328px solid', 1.90581, 703.608)}</foreignObject></svg>`],
   ])('is not what the browser rounds away: %s', async (_, body) => {
     expect((await at(body)).cut).toEqual([]);
   });
@@ -148,13 +142,38 @@ describe.concurrent('content past the end of a region that scrolls, in a box wit
   });
 
   it('is a loss from as much as the rounding can be and half a pixel on, by its whole size', async () => {
-    const past = (by: number, zoom = 1) => said(box(`zoom:${zoom}`, box('overflow-x:auto;width:100px', box(LAYOUT, button(100 + by)))));
-    expect([await past(0.9), await past(1.1), await past(0.7, 2), await past(0.8, 2)]).toEqual(['whole', 1, 'whole', 2]);
+    const past = (by: number) => said(box('overflow-x:auto;width:100px', box(LAYOUT, button(100 + by))));
+    expect([await past(0.98), await past(1.1), await past(1.6)]).toEqual(['whole', 1, 2]);
   });
 
-  it('is not judged in a region that is turned, nor where the box scrolls nothing or does not say what it scrolls', async () => {
-    const inner = box(REGION, box(LAYOUT, button(300)));
-    expect(await said(box('transform:rotate(3deg);margin:50px 0', inner))).toBe('whole');
+  // How the browser rounds in such a region isn't worked out. In the first eleven some px are lost; the others lose nothing, and are
+  // of the random pages: what is right for a region at its own size would call them cut
+  const inner = box(REGION, box(LAYOUT, button(300)));
+  const picture = (content: string) => `<svg width="300" height="500" viewBox="0 0 30 50"><foreignObject width="30" height="50">${content}</foreignObject></svg>`;
+  const rounded = (outer: string, region: string, width: number, own: number, by: number) => box(`${outer};transform-origin:0 0`, box(`overflow-x:auto;${region}`, box(`${LAYOUT}width:${width}px`, button(own, `margin-inline:auto ${-by}px`))));
+  it.each([
+    ['turned', box('transform:rotate(3deg);margin:50px 0', inner)],
+    ['slanted', box('transform:skewX(20deg);transform-origin:0 0', inner)],
+    ['drawn twice as wide', box('scale:2 1;transform-origin:0 0', inner)],
+    ['drawn twice as high', box('scale:1 2;transform-origin:0 0', inner)],
+    ['drawn twice as large', box('transform:scale(2);transform-origin:0 0', inner)],
+    ['drawn twice as large by `scale`', box('scale:2;transform-origin:0 0', inner)],
+    ['in a box that is zoomed', box('zoom:2', inner)],
+    ['zoomed itself', box(`${REGION}zoom:2`, box(LAYOUT, button(300)))],
+    ['nearer to the eye', box('perspective:300px;perspective-origin:0 0', box('translate:0 0 100px;transform-origin:0 0', inner))],
+    ['nearer to the eye by a transform', box('perspective:300px;perspective-origin:0 0', box('transform:translateZ(100px);transform-origin:0 0', inner))],
+    ['in a picture that is drawn larger', picture(box('overflow-x:auto;width:20px', box(LAYOUT, button(30))))],
+    ['in a picture that is drawn larger, nothing is lost', picture(flush('margin-left:0.160684px', 'width:20.8462px;padding:0 0.0154241px;border:2.18328px solid', 1.90581, 703.608))],
+    ['drawn larger, nothing is lost', flush('margin-left:0.160684px;transform:scale(3.59562);transform-origin:0 0', 'width:72.8462px;padding:0 0.0154241px;border:2.18328px solid', 1.90581, 703.608)],
+    ['zoomed, nothing is lost', flush('margin-left:5.51736px;zoom:5.95302', 'width:103.537px;border:1.35349px solid', 24.5288, 1353.97)],
+    ['zoomed, and it scrolls past the end it tells', rounded('zoom:1.58', 'width:54.03px', 698.5, 20, 0.61)],
+    ['zoomed and drawn larger, and it scrolls past the end it tells', rounded('margin-left:6.30305px;transform:scale(3.5795);zoom:1.37534', 'width:107.406px;padding-left:8.46945px;border:2.58219px solid', 4041.91, 45.9763, 0.472527)],
+  ])('is not judged in a region that is not drawn at its own size: %s', async (_, body) => {
+    const c = await at(body);
+    expect([c.cut, c.whole.length]).toEqual([[], 1]);
+  });
+
+  it('is not judged where the box scrolls nothing or does not say what it scrolls', async () => {
     const cell = `<td style="${LAYOUT}width:100px;max-width:100px;padding:0">${button(200)}</td>`;
     expect(await said(`<table><tr style="overflow-x:auto">${cell}</tr></table>`)).toBe('whole');
     for (const group of ['tbody', 'thead', 'tfoot']) expect([group, await said(`<table><${group} style="overflow-x:auto"><tr>${cell}</tr></${group}></table>`)]).toEqual([group, 'whole']);
@@ -168,11 +187,15 @@ describe.concurrent('what the end of a region that scrolls is not known well eno
   it.each([
     ['its zoom, which is read past the field', 'currentCSSZoom', 300, 100],
     ['its zoom, and nothing is lost', 'currentCSSZoom', 100, 'whole'],
-    ['how wide it is, which nothing asks for', 'clientWidth', 300, 100],
+    ['how wide it is: nothing is said', 'clientWidth', 300, 'whole'],
     ['how far it scrolls: nothing is said', 'scrollWidth', 300, 'whole'],
     ['how far it scrolls, and nothing is lost', 'scrollWidth', 100, 'whole'],
   ])('a form with a field named as %s', async (_, field, width, is) => {
     expect(await said(form(field, width))).toBe(is);
+  });
+
+  it('but a form that is the contained box itself is judged, whatever its fields are named', async () => {
+    expect(await said(`<form style="${LAYOUT}position:absolute;width:200px"><input type="hidden" name="currentCSSZoom">${button(400)}</form>`)).toBe(80);
   });
 
   // The browser gives the nearest box of another zoom as the offsetParent, though it isn't what the absolute box is placed in
@@ -183,61 +206,74 @@ describe.concurrent('what the end of a region that scrolls is not known well eno
     ['one that holds it', box('position:relative;overflow:auto;width:100px;height:40px', zoomed(button(80))), 60],
     ['one that holds it, around a box that does', box('overflow:auto;width:100px;height:40px', box('position:relative', zoomed(button(80)))), 60],
     ['one that holds it in the flow', box(REGION, box('', box(`${LAYOUT}zoom:2;width:25px`, button(120)))), 40],
-    ['one of the same zoom', box('zoom:2', box('position:relative;overflow:auto;width:50px;height:20px', box(`${LAYOUT}position:absolute;left:0;top:0;width:25px`, button(80)))), 60],
+    ['a cell in it, of the same zoom, which the browser names too', box('position:relative;overflow:auto;width:100px;height:40px', `<table style="border-spacing:0"><td style="padding:0">${box(`${LAYOUT}position:absolute;left:0;top:0;width:50px`, button(160))}</td></table>`), 60],
     ['one that is past the page itself, in a contained box', box(LAYOUT, box('overflow:auto;width:400px;height:40px', zoomed(button(80)))), 'whole'],
     ['one that is past the page itself, in a contained page', `<style>html{${LAYOUT}}</style>${box('overflow:auto;width:400px;height:40px', zoomed(button(80)))}`, 'whole'],
   ])('for an absolute box of another zoom, a region: %s', async (_, body, is) => {
     expect(await said(body)).toBe(is);
   });
 
-  // The browser writes a width with six digits, and a region scrolls thousands of times what the last of them is worth
-  const long = (region: string, width: string, by = -1) => box(`overflow:auto;${region}`, box(`${LAYOUT}width:${width}`, button(8, `margin-inline:auto ${-by}px`)));
+  // Far out, a position is told in steps that are more than the bound of the rounding (FAR). By how much the button is lost,
+  // where the end of the scrolling lies a million px from the window's start, and 1 px farther
+  const long = (region: string, width: number, by: number) => box(`overflow:auto;width:100px;${region}`, box(`${LAYOUT}width:${width}px`, button(8, `margin-inline:auto ${-by}px`)));
+  const nested = (width: number) => box('overflow:auto;width:300px', box(`overflow:auto;width:100px;margin-left:${width - 250}px`, box(`${LAYOUT}width:250px`, button(300))));
+  const scrolled = '<script>document.querySelector("div").scrollLeft = 1e9</script>';
   it.each([
-    ['its end is a whole px', long('width:100.015625px', '500000px'), 'whole'],
-    ['its end is not', long('width:100.015625px', '500000.375px'), 'whole'],
-    ['right to left', long('direction:rtl;width:100.015625px', '500000.375px'), 'whole'],
-    ['a padding that is written as more than it is laid out', long('width:100px;padding-left:5.249999px', '40000px'), 'whole'],
-    ['a loss of more than that, give or take as much', long('width:100.015625px', '500000px', 7), 9],
-    ['a loss of a region that scrolls less far', long('width:100.015625px', '500px', 1.1), 1],
-  ])('one that scrolls far, by the digits its width is told in: %s', async (_, body, is) => {
-    expect(await said(body)).toBe(is);
+    ['a region that scrolls far', (px: number) => long('', px, 9), 9, 'whole'],
+    ['right to left', (px: number) => long('direction:rtl', px + 100, 9), 9, 'whole'], // it starts at the region's right side
+    ['a region that a script has scrolled to its end', (px: number) => long('', px, 9) + scrolled, 9, 'whole'],
+    ['right to left, and a script has scrolled it to its end', (px: number) => long('direction:rtl', px + 100, 9) + scrolled.replace('1e9', '-1e9'), 9, 'whole'],
+    ['a region that lies far out in another', nested, 50, 'whole'],
+    ['the page', (px: number) => box(`${LAYOUT}width:${px}px`, button(8, 'margin-inline:auto -9px')), '9, scrolls', 'whole, scrolls'],
+    ['the page, which a script has scrolled to its end', (px: number) => `${box(`${LAYOUT}width:${px}px`, button(8, 'margin-inline:auto -9px'))}<script>scrollTo(1e9, 0)</script>`, '9, scrolls', 'whole, scrolls'],
+  ])('one that lies far out: %s', async (_, page, is, farther) => {
+    expect([await said(page(1_000_000)), await said(page(1_000_001))]).toEqual([is, farther]);
   });
 
-  // The scrolling goes on for as much as the browser rounds the region's own width down by, in px of the zoom it is laid out in.
-  // Each is of the random pages: a button that the region scrolls to, past the end of its box, and one that it doesn't
-  const rounded = (outer: string, region: string, width: number, own: number, by: number) => box(`${outer};transform-origin:0 0`, box(`overflow-x:auto;${region}`, box(`${LAYOUT}width:${width}px`, button(own, `margin-inline:auto ${-by}px`))));
-  it.each([
-    ['zoomed and drawn larger', rounded('margin-left:6.30305px;transform:scale(3.5795);zoom:1.37534', 'width:107.406px;padding-left:8.46945px;border:2.58219px solid', 4041.91, 45.9763, 0.472527), 'whole, scrolls'],
-    ['zoomed', rounded('zoom:1.58', 'width:54.03px', 698.5, 20, 0.61), 'whole'],
-    ['zoomed, as wide as six digits tell no half px of', rounded('zoom:1.14', 'width:19421.5px', 28221.5, 20, 1.07), 'whole, scrolls'],
-    ['zoomed out', rounded('margin-left:4.00311px;zoom:0.383086', 'width:120.964px;padding-left:0.296558px;border:0.766059px solid', 2147.4, 52.9758, 3.13784), 'whole'],
-    ['zoomed out, and past it', rounded('margin-left:4.00311px;zoom:0.383086', 'width:120.964px;padding-left:0.296558px;border:0.766059px solid', 2147.4, 52.9758, 6), 2],
-  ])('one that scrolls past the end it tells: %s', async (_, body, is) => {
-    expect(await said(body)).toBe(is);
+  it('one that lies far out, which is no matter where the end is near and what is lost is far', async () => {
+    expect(await said(box(REGION, box(LAYOUT, button(8, 'margin-left:2000000px'))))).toBe(1_999_808);
+    expect(await said(box(LAYOUT, button(8, 'margin-left:2000000px')))).toBe(1_999_688);
+  });
+
+  it('one that scrolls far, by a width that is no whole px', async () => {
+    for (const region of ['width:100.015625px', 'width:100.015625px;direction:rtl', 'width:100px;padding-left:5.249999px']) expect([region, await said(long(region, 500_000.375, -1))]).toEqual([region, 'whole']);
+    expect([await said(long('width:100.015625px', 500_000, 7)), await said(long('width:100.015625px', 500, 1.1))]).toEqual([7, 1]);
+  });
+
+  // The spacing moves the button on, by less than a whole px more or less than it does the end of the page: the paddings go
+  // through every part of a px, whatever the text's font
+  it('one that lies far out, for the text spacing: nothing is lost with it', async () => {
+    for (let part = 0; part < 1; part += 0.05) {
+      await on(box(`${LAYOUT}display:flex;width:max-content;margin-left:12000000px;padding-left:${part}px`, `<span>Test input</span>${button(20.65, 'flex:none')}`), async (page) => {
+        const known = await page.evaluateHandle(() => new Map() as Known);
+        const measure = async (first: boolean) => readPageContent(await page.evaluate(contentAt, { known, first }), 'text spacing');
+        const before = await measure(true);
+        await page.evaluate(addTextSpacing, TEXT_SPACING);
+        expect([part, before.whole.length, textSpacingFaults(before, await measure(false))]).toEqual([part, 2, []]);
+      });
+    }
   });
 
   it('the blank after the last letter, where it may lie at either side', async () => {
-    const text = (margin: number) => at(box('width:70.375px;overflow:auto;transform:scale(3);transform-origin:0 0', box(`${LAYOUT}width:150.4375px`, `<span style="display:block;width:max-content;margin:0 ${margin}px 0 auto;letter-spacing:4px;transform:scaleY(-1)">Save</span>`)));
-    const [blank, letters] = [await text(-3.875), await text(-5)];
+    const text = (margin: number) => at(box('width:70px;overflow:auto', box(`${LAYOUT}width:150px`, `<span style="display:block;width:max-content;margin:0 ${margin}px 0 auto;letter-spacing:4px;transform:scaleY(-1)">Save</span>`)));
+    const [blank, letters] = [await text(-4.8), await text(-5.5)];
     expect([blank.cut, blank.unsure.map((i) => i.why)]).toEqual([[], ['blank']]);
-    expect(letters.cut).toEqual([expect.objectContaining({ by: 16 })]);
+    expect(letters.cut).toEqual([expect.objectContaining({ by: 6 })]);
   });
 
   // what is wholly out of view is taken as parked: so is what may be
-  const parked = (outer: string, width: string, inside = 0, region = 'width:60px') => at(box(`${outer};transform-origin:0 0`, box(`overflow-x:auto;${region}`, box(`${LAYOUT}position:relative;height:9px;width:${width}`, button(50, `position:absolute;inset-inline-start:calc(100% - ${inside}px)`)))));
+  const parked = (region: string, width: string, inside: number, margin = 0) => at(box(`margin-left:${margin}px`, box(`overflow-x:auto;${region}`, box(`${LAYOUT}position:relative;height:9px;width:${width}`, button(50, `position:absolute;inset-inline-start:calc(100% - ${inside}px)`)))));
+  const RTL = 'direction:rtl;width:84.8553px;border:4.87088px solid';
   it.each([
-    ['drawn twice as large', 'transform:scale(2)', '100px', 0, true],
-    ['zoomed', 'zoom:2', '100px', 0, true],
-    ['drawn larger, and the browser rounds its end up', 'transform:scale(3)', '100.6px', 0, true],
-    ['zoomed, and the browser rounds its end up', 'zoom:3', '100.6px', 0.1, true],
-    ['zoomed, more of it in view than that', 'zoom:3', '100px', 2, false],
-    ['drawn larger, more of it in view than that', 'transform:scale(3)', '100px', 2, false],
-    ['zoomed, right to left', 'zoom:2', '100px', 0, true, 'direction:rtl;width:60px'],
-    ['zoomed further, and the browser rounds its end up', 'zoom:5', '100.5px', 0, true],
-    ['right to left, where the browser scrolls one px less', 'margin-left:1.25567px', '2790.73px', 1.04411, true, 'direction:rtl;width:84.8553px;border:4.87088px solid'],
-    ['it scrolls far, by a width that is written as less than it is', '', '1000000px', 0, true, 'width:100.359375px'],
-  ])('whether a button at its end is in view: %s', async (_, outer, width, inside, gone, region?: string) => {
-    expect((await parked(outer, width, inside, region)).cut).toEqual([expect.objectContaining({ gone })]);
+    ['none of it is', 'width:60px', '100px', 0, true],
+    ['no more of it is than the rounding can be', 'width:60px', '100px', 1, true],
+    ['more of it is', 'width:60px', '100px', 3, false],
+    ['right to left, where the browser scrolls one px less', RTL, '2790.73px', 1.04411, true, 1.25567],
+    ['right to left, where its width is rounded too', 'direction:rtl;width:49.6154px', '592.527px', 1.2151, true, 10.065],
+    ['right to left, more of it is', RTL, '2790.73px', 3, false, 1.25567],
+    ['it scrolls far', 'width:100.359375px', '900000px', 0, true],
+  ])('whether a button at its end is in view: %s', async (_, region, width, inside, gone, margin?: number) => {
+    expect((await parked(region, width, inside, margin)).cut).toEqual([expect.objectContaining({ gone })]);
   });
 
   it.each([
