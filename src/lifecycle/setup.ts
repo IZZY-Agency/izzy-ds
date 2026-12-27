@@ -50,7 +50,7 @@ import { finalizePlan } from './plan/finalize.js';
 import { blockKey } from './plan/manifest.js';
 import { PlatformPatchError, excusePlatformUnits, mergePlatformPatch } from './plan/platform-patch.js';
 import { PlanError, type AgentId, type ApplyStep, type Conflict, type DraftHook, type Plan } from './plan/types.js';
-import { HOOK_HOST_MAX, TOO_LARGE, hookConfigStep, izzyHookListing } from './wire/hooks.js';
+import { HOOK_HOST_MAX, TOO_LARGE, izzyHookListing, updateHookStep } from './wire/hooks.js';
 import { defaultAgents, packageInfo } from './wire/wire.js';
 import { SCAFFOLD_REQUIRED } from './scaffold-flags.js';
 import { PRODUCT_FACTS_MARKER, PRODUCT_PATH, productFactsBlock, productFactsStep } from './wire/product-facts.js';
@@ -791,12 +791,15 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
     steps.push({ kind: 'create', path: OWNERS_PATH, contents: owners.map((o) => `${o}\n`).join(''), owner: 'project' });
   }
 
-  // 7. the izzy-ds hook configs (Cursor has no izzy-ds hook, spec §8)
+  // 7. the izzy-ds hook configs (Cursor has no izzy-ds hook, spec §8); on a re-run what the team set in a group already
+  // there stays, by update's own rule (issue #75)
   const agents = opts.agents ?? (await defaultAgents(root)); // the wire's rule: the skill folders it installed
   for (const agent of HOOK_AGENTS) {
     if (!agents.includes(agent)) continue;
     const host = agent === 'claude-code' ? '.claude/settings.json' : '.codex/hooks.json';
-    const made = hookConfigStep(agent, await hookHostText(root, host), packageDir);
+    const { made, note } = updateHookStep(agent, await hookHostText(root, host), packageDir, opts.mode);
+    if (note !== undefined) notes.push(note);
+    if (made === undefined) continue;
     if ('kind' in made) steps.push(made);
     else conflicts.push(made);
     hooks.push({ ...izzyHookListing(agent, packageDir), installedBy: host }); // listed only while the plan keeps that step

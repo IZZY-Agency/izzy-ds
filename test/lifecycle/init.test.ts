@@ -3,6 +3,7 @@
 // come from Plan 1's basic fixture (test/fixtures/tokens/basic), and a consumer's home is a real git repository made
 // from that fixture in a temp folder (nothing reaches the network). Commands run through fake runners.
 import { cliAt } from './helpers/printed.js';
+import { writeImpeccableHooks } from './helpers/impeccable-hooks.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -1151,9 +1152,10 @@ async function applyWithFakeRunner(r: Repo, plan: Plan): Promise<void> {
 const fileSteps = (plan: Plan) => stepPaths(plan).filter((p) => !p.startsWith('run:'));
 // test inputs: what the two installs would have left, for the re-run rules (impeccable's skill, izzy-ds at this version)
 const IMPECCABLE_SKILL = '---\nname: impeccable\nversion: 4.11.1\n---\n# impeccable (test input)\n';
-// what `izzy-ds init` leaves once the impeccable install ran: the skill on disk, and the bundle it holds in the manifest
+// what `izzy-ds init` leaves once the impeccable install ran: the skill and its hooks on disk, and the bundle in the manifest
 const installImpeccable = async (r: Repo, bundle = '4.11.1') => {
   write(r.root, '.claude/skills/impeccable/SKILL.md', IMPECCABLE_SKILL.replace('4.11.1', bundle));
+  writeImpeccableHooks(r.root, 'claude-code');
   await saveManifest(r.root, { ...(await loadManifest(r.root)), impeccable: { installer: '4.7.0', bundles: { 'claude-code': '4.11.1' } } });
 };
 // what the package manager's install leaves: izzy-ds's manifest, its bin script and the launcher localCli runs (PR #21

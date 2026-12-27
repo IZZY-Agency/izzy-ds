@@ -232,7 +232,8 @@ export async function planUpdate(root: string, opts: UpdateOptions, deps: Update
   // It comes before impeccable's installer, as in the wire plan (issue #139): the journal doesn't hold what that one writes
   steps.push(install);
   const skip = (s: ApplyStep, decided: { steps: readonly ApplyStep[] }) => s === install && !decided.steps.some((k) => k.kind === 'integrate' && k.path === pkgJsonPath);
-  // 10. impeccable, for each agent whose skill on disk isn't the bundle the manifest recorded (the installer's pin)
+  // 10. impeccable, for each agent whose skill on disk isn't the bundle the manifest recorded (the installer's pin), or whose
+  // hooks are gone while it is (issue #83)
   const findings = await checkImpeccableRecord(root, manifest, cli, packageDir);
   // review 1 U09: a skill whose SKILL.md holds no readable version after an install by this installer (the manifest
   // records the installer and no bundle for the agent) was repaired once already: it is named in a note, never planned

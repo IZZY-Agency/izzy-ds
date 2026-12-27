@@ -3,7 +3,7 @@
 // this table lists them so the plan, `doctor` and `remove` can name them, and so they are never taken for izzy-ds's.
 import { parse as parseYaml } from 'yaml';
 import type { Compat } from '../core/compat.js';
-import { readTextHeadSafe } from '../core/safe-fs.js';
+import { readTextCapped, readTextHeadSafe } from '../core/safe-fs.js';
 import { shellWord } from './shell.js';
 import { isStrictSemver, type ImpeccableRecord, type KitManifest } from './plan/manifest.js';
 import { isMissing } from './errno.js';
@@ -88,16 +88,14 @@ const objectOf = (v: unknown): Record<string, unknown> => (typeof v === 'object'
 // Every handler under a hook file's `hooks.<event>`: a group's `hooks` entries, or a bare handler.
 export function handlersOf(doc: unknown, event?: string): Record<string, unknown>[] {
   const out: Record<string, unknown>[] = [];
-  for (const [e, list] of Object.entries(objectOf(objectOf(doc)['hooks']))) {
-    if (event !== undefined && e !== event) continue;
-    for (const entry of Array.isArray(list) ? (list as unknown[]) : []) {
-      const group = objectOf(entry);
-      out.push(group);
-      if (Array.isArray(group['hooks'])) out.push(...(group['hooks'] as unknown[]).map(objectOf));
-    }
+  for (const group of groupsOf(doc, event)) {
+    out.push(group);
+    if (Array.isArray(group['hooks'])) out.push(...(group['hooks'] as unknown[]).map(objectOf));
   }
   return out;
 }
+const groupsOf = (doc: unknown, event?: string): Record<string, unknown>[] =>
+  Object.entries(objectOf(objectOf(doc)['hooks'])).flatMap(([e, list]) => (Array.isArray(list) && (event === undefined || e === event) ? (list as unknown[]).map(objectOf) : []));
 
 // The Windows twin of CODEX_COMMAND, as the same install wrote it (2026-12-26)
 const CODEX_WINDOWS_COMMAND = 'cmd /c if exist ".agents\\skills\\impeccable\\scripts\\impeccable.cmd" ".agents\\skills\\impeccable\\scripts\\impeccable.cmd" hook';
@@ -132,6 +130,74 @@ export function registersImpeccable(file: string, text: string): boolean | null 
     handlersOf(doc, l.event).some((h) => runs(h) && (h['command'] === l.command || (l.command === CODEX_COMMAND && h['commandWindows'] === CODEX_WINDOWS_COMMAND))),
   );
 }
+// Claude Code's shared settings: impeccable's installer leaves its hooks there when it finds them, and writes no other file.
+const SHARED_HOOKS: Partial<Record<AgentId, string>> = { 'claude-code': '.claude/settings.json' };
+const MAX_HOOK_FILE = 1024 * 1024;
+// The folder every command of impeccable's hooks names, in either spelling of a path: any release's, and one a team edited.
+const runsImpeccable = (h: Record<string, unknown>) => ['command', 'commandWindows'].some((k) => typeof h[k] === 'string' && /skills[\\/]impeccable[\\/]/.test(h[k]));
+
+type ReleaseHook = ImpeccableRelease['hooks'][AgentId][number];
+
+/**
+ * impeccable's hooks of `agent` on disk, against what its `installer` writes (issue #83): one reading for the plans that
+ * repair them and for doctor. The states follow what the repairs do (real runs of impeccable@4.7.0, 2026-12-27):
+ * - `gone`: no hook of impeccable's is there, and `file` is where the installer writes them. Only here does it write any:
+ *   over a file with one event removed or a command the team edited it says "up to date", so an install planned there
+ *   would change nothing and be planned again by every later run;
+ * - `there`: at least one is, in `file`. `missing`: the events without one; `edited`: the events whose hook runs another
+ *   command; `ownRepair`: whether impeccable's `hooks on` adds the missing ones and changes nothing else (it resets each
+ *   command, matcher and timeout to its own, and repeats in the local file what the shared settings hold);
+ * - `unread`: `file` can't be read as a hook file, so nothing is judged.
+ * Null for a release with no hook table here.
+ */
+export type ImpeccableHooks =
+  | { kind: 'gone'; file: string }
+  | { kind: 'there'; file: string; missing: ReleaseHook[]; edited: ReleaseHook[]; ownRepair: boolean }
+  | { kind: 'unread'; file: string };
+export async function impeccableHooks(root: string, agent: AgentId, installer: string): Promise<ImpeccableHooks | null> {
+  const listings = Object.hasOwn(IMPECCABLE_RELEASES, installer) ? IMPECCABLE_RELEASES[installer]!.hooks[agent] : [];
+  const file = listings[0]?.file;
+  if (file === undefined) return null;
+  const shared = SHARED_HOOKS[agent];
+  const holding: { at: string; doc: unknown }[] = [];
+  for (const at of shared === undefined ? [file] : [file, shared]) {
+    try {
+      const { text, tooLarge } = await readTextCapped(root, at, MAX_HOOK_FILE);
+      if (tooLarge || registersImpeccable(at, text) === null) return { kind: 'unread', file: at };
+      const doc = JSON.parse(text) as unknown;
+      if (handlersOf(doc).some(runsImpeccable)) holding.push({ at, doc });
+    } catch (e) {
+      if (!isMissing(e)) return { kind: 'unread', file: at };
+    }
+  }
+  if (holding.length === 0) return { kind: 'gone', file };
+  const missing: ReleaseHook[] = [];
+  const edited: ReleaseHook[] = [];
+  let asWritten = true;
+  for (const l of listings) {
+    // a group with its handlers, or a bare handler, which is its own group
+    const mine = holding.flatMap(({ doc }) => groupsOf(doc, l.event).flatMap((g) => [g, ...(Array.isArray(g['hooks']) ? (g['hooks'] as unknown[]).map(objectOf) : [])].filter(runsImpeccable).map((h) => ({ g, h }))));
+    if (mine.length === 0) missing.push(l);
+    else if (!mine.some(({ h }) => h['command'] === l.command)) edited.push(l);
+    if (mine.some(({ g, h }) => h['command'] !== l.command || h['timeout'] !== l.timeout || (g['matcher'] ?? null) !== l.matcher)) asWritten = false;
+  }
+  return { kind: 'there', file: holding[0]!.at, missing, edited, ownRepair: asWritten && holding.every(({ at }) => at === file) };
+}
+
+/** The fields of a release's hook, as a person adds them by hand. */
+export function hookFields(l: ReleaseHook): string {
+  const fields = { matcher: l.matcher ?? undefined, command: l.command, commandWindows: l.command === CODEX_COMMAND ? CODEX_WINDOWS_COMMAND : undefined, timeout: l.timeout };
+  return Object.entries(fields).flatMap(([k, v]) => (v === undefined ? [] : [`${JSON.stringify(k)}: ${JSON.stringify(v)}`])).join(', ');
+}
+
+/** Where impeccable's hooks are gone, what is said of it: the plan's note and doctor's line name the init that repairs it. */
+export function hooksGoneMessage(file: string, agent: AgentId, cli: string, packageDir: string): string {
+  return `impeccable's hooks are missing from ${file}; run ${cli} init${dirFlagOf(packageDir)} --agents ${agent} to install them again`;
+}
+// the init that repairs it plans the same package: a repository wired from a nested packageDir before scaffold wrote
+// the config would otherwise plan from '.' (PR #21 review)
+const dirFlagOf = (packageDir: string): string => (packageDir === '.' ? '' : ` --package-dir ${shellWord(packageDir)}`);
+
 const MAX_FRONTMATTER = 16 * 1024;
 
 // The frontmatter's version: the text must open with `---` and hold a closing `---` line ended by a line break, or
@@ -214,7 +280,7 @@ export async function impeccableRecordAfter(root: string, steps: readonly ApplyS
 
 export interface ImpeccableFinding {
   agent: AgentId;
-  state: 'ok' | 'drift' | 'unrecorded';
+  state: 'ok' | 'drift' | 'unrecorded' | 'no-hooks'; // no-hooks: the recorded bundle is there, its hooks are not (issue #83)
   recorded: string | null;
   onDisk: string | null;
   message: string | null; // null when ok
@@ -226,20 +292,22 @@ export interface ImpeccableFinding {
  * file, in the order claude-code, codex, cursor. `cli` is the izzy-ds prefix for printed commands (cliCommand); the way
  * out of drift, and the way to record, is the command that runs the install again (with `--package-dir` for a nested
  * `packageDir`). A skill file that is there but holds no readable version is reported too, never taken for an absent one.
+ * The recorded bundle without its hooks is a finding of its own (issue #83): init's re-run and update install again over
+ * every state but `ok`.
  */
 export async function checkImpeccableRecord(root: string, manifest: KitManifest, cli: string, packageDir = '.'): Promise<ImpeccableFinding[]> {
   const findings: ImpeccableFinding[] = [];
-  // the init that repairs it plans the same package: a repository wired from a nested packageDir before scaffold wrote
-  // the config would otherwise plan from '.' (PR #21 review)
-  const dirFlag = packageDir === '.' ? '' : ` --package-dir ${shellWord(packageDir)}`;
   for (const agent of AGENT_ORDER) {
     const recorded = manifest.impeccable?.bundles[agent] ?? null;
     const { present, version: onDisk } = await readBundle(root, agent);
     const file = IMPECCABLE_SKILL_FILES[agent];
-    const again = `run ${cli} init${dirFlag} --agents ${agent} to install it again and record it`;
+    const again = `run ${cli} init${dirFlagOf(packageDir)} --agents ${agent} to install it again and record it`;
     if (recorded === null && !present) continue;
-    if (recorded !== null && recorded === onDisk) findings.push({ agent, state: 'ok', recorded, onDisk, message: null });
-    else if (recorded === null) {
+    if (recorded !== null && recorded === onDisk) {
+      const hooks = await impeccableHooks(root, agent, manifest.impeccable!.installer);
+      if (hooks?.kind === 'gone') findings.push({ agent, state: 'no-hooks', recorded, onDisk, message: hooksGoneMessage(hooks.file, agent, cli, packageDir) });
+      else findings.push({ agent, state: 'ok', recorded, onDisk, message: null });
+    } else if (recorded === null) {
       const what = onDisk === null ? `impeccable in ${file} holds no readable version and is` : `impeccable ${onDisk} in ${file} is`;
       findings.push({ agent, state: 'unrecorded', recorded, onDisk, message: `${what} not recorded in the manifest (an older manifest, or installed by hand); ${again}` });
     } else {

@@ -148,6 +148,7 @@ export async function planWire(root: string, command: 'init' | 'adopt', opts: Wi
   // this skip before it checks, bases and digests the steps, so plan.json holds the steps its digest covers.
   // The impeccable install is done when every chosen agent's skill on disk is the bundle the manifest recorded for it
   // (owner ruling 2026-11-27): a skill nobody recorded, or one that changed since, is installed again, which records it.
+  // The same where its hooks are gone (issue #83): the installer puts them back and leaves the bundle as it is.
   // Drift is an error and an unrecorded install a note (owner ruling 2026-11-27); this plan is their repair, as it
   // installs impeccable again for the chosen agents, and each message names the init that repairs the others.
   const cliPrefix = await cliCommand(root, packageDir, deps.pkgRoot);

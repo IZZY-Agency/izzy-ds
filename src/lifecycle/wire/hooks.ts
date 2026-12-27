@@ -215,12 +215,13 @@ function kitHandlersOn(agent: HookAgent, doc: unknown, packageDir: string): { cu
 }
 
 /**
- * What an update does with a hook host that exists (review 1 U02, review 2 V02). The command is the kit's; every other
- * field of an izzy-ds hook group or handler the team set is theirs. With no izzy-ds handler the group is merged in as setup does it. A planned
- * command already there leaves the group alone, a different one is replaced only where the rest is the kit's default,
- * and otherwise the note names the command to set by hand.
+ * What `by`, a run over a repo already set up (update; setup's re-run, issue #75), does with a hook host (review 1 U02,
+ * review 2 V02). The command is the kit's; every other field of an izzy-ds hook group or handler the team set is theirs.
+ * With no izzy-ds handler the group is merged in, as at a first setup. A planned command already there leaves the group
+ * alone, a different one is replaced only where the rest is the kit's default, and otherwise the note names the command
+ * to set by hand.
  */
-export function updateHookStep(agent: HookAgent, current: string | null | typeof TOO_LARGE, packageDir = '.'): { made?: ApplyStep | Conflict; note?: string } {
+export function updateHookStep(agent: HookAgent, current: string | null | typeof TOO_LARGE, packageDir = '.', by: 'update' | 'init' | 'adopt' = 'update'): { made?: ApplyStep | Conflict; note?: string } {
   const made = hookConfigStep(agent, current, packageDir);
   // a host that can't be merged is the same conflict as at setup; a step means `current` is JSON this can read
   if (!('kind' in made) || typeof current !== 'string') return { made };
@@ -229,7 +230,7 @@ export function updateHookStep(agent: HookAgent, current: string | null | typeof
   const kept = `${HOSTS[agent]}: the izzy-ds hook is kept ${on.changed.length === 0 ? 'as it is' : `as the team set it (${on.changed.join(', ')})`}`;
   if (on.current) return on.changed.length === 0 ? {} : { note: kept };
   if (on.changed.length === 0 && on.exact) return { made };
-  return { note: `${kept}, so update doesn't change its command; set it by hand to ${commandOf(agent, handlerFor(agent, packageDir))}` };
+  return { note: `${kept}, so ${by} doesn't change its command; set it by hand to ${commandOf(agent, handlerFor(agent, packageDir))}` };
 }
 
 /**
