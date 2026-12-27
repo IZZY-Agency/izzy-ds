@@ -3,7 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Config } from '../../../src/core/config.js';
 import { renderedUnitId } from '../../../src/check/units.js';
-import { readPageContent, type ContentItem, type PageContent } from '../../../src/adapters/web/rendered/cut-content.js';
+import { BUDGETS, readPageContent, type ContentItem, type PageContent } from '../../../src/adapters/web/rendered/cut-content.js';
 import { defaultLooks } from '../../../src/adapters/web/rendered/matrix.js';
 import type { RenderUnit } from '../../../src/adapters/web/rendered/plan-file.js';
 import { doubtfulCount, firstMove, parkedCount, reflowFaults, unjudgedNote } from '../../../src/adapters/web/rendered/reflow.js';
@@ -72,7 +72,7 @@ describe('readPageContent', () => {
   });
 
   it('refuses a measurement that stopped before the end of the page', () => {
-    for (const what of ['elements', 'text nodes', 'lines of text', 'texts and controls'] as const) {
+    for (const what of BUDGETS) {
       expect(() => readPageContent(content({ incomplete: { what, most: 5 } }), 'reflow')).toThrow(`the page has more than 5 ${what}, more than the reflow check measures, so nothing was checked`);
     }
   });

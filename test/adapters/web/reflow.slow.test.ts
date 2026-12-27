@@ -79,6 +79,8 @@ beforeAll(async () => {
   const down = 'writing-mode: vertical-rl; font-size: 40px; letter-spacing: 0; line-height: 1';
   variant('Card', 'default', 'vertical-end', '</body>', turned(down, 'height', 'innerWidth > 640 ? null : 5'));
   variant('Card', 'default', 'vertical-tight', '</body>', turned(down, 'height', 'innerWidth > 640 ? null : 0'));
+  // more words than the check measures lines, on far fewer lines: one text that keeps its line breaks and not its spaces
+  variant('Card', 'default', 'many-words', '</body>', "<script>const p = document.querySelector('.subtitle'); p.style.whiteSpace = 'pre-line'; p.textContent = 'x '.repeat(50001);</script></body>");
   // a page that embeds another one
   variant('Card', 'default', 'framed', '</article>', '</article><iframe src="../default/" title="Test input" style="inline-size:100%"></iframe>');
   // a page that changes what the measurement uses, and one too large to measure
@@ -205,6 +207,7 @@ describe.concurrent('the reflow check on the example', () => {
     ['Navigation', 'narrow-label'], // hidden visually on purpose
     ['Navigation', 'narrow-invisible'], ['Navigation', 'inert'], ['Navigation', 'aria-hidden'], // taken out of the page
     ['Card', 'slides-in'], ['Card', 'script-slides-in'], // measured when they have come to rest
+    ['Card', 'many-words'], // its lines count, not its words
     ['Card', 'scaled'], // whole, at half its size
     ['Card', 'closed-overlay'], // transparent
     ['Navigation', 'placed-outside'], // the box that hides its overflow doesn't contain them
@@ -449,6 +452,13 @@ describe.concurrent('contentAt', () => {
     expect(await over('x<!---->'.repeat(20_001))).toEqual([{ what: 'text nodes', most: 20_000 }, 0]);
     expect(await over(lines(25_001) + lines(25_000))).toEqual([{ what: 'lines of text', most: 50_000 }, 0]);
     expect(await over('<input>'.repeat(10_001) + 'x<!---->'.repeat(10_000))).toEqual([{ what: 'texts and controls', most: 20_000 }, 0]);
+    // a text that keeps its spaces is looked at word by word, which has a bound of its own and costs no line
+    const words = (n: number, space = 'pre-wrap') => `<p style="white-space:${space}">${'x '.repeat(n)}</p>`;
+    for (const space of ['pre-wrap', 'break-spaces']) {
+      expect(await over(words(25_000, space) + words(25_001, space))).toEqual([{ what: 'words in text that keeps its spaces', most: 50_000 }, 0]);
+    }
+    expect(await over(words(25_000) + words(25_000))).toEqual([null, 2]);
+    for (const space of ['pre-line', 'normal']) expect(await over(words(25_000, space) + words(25_001, space))).toEqual([null, 2]);
     // at the bound, not over it: each text is read once, though the page scrolls sideways and asks for its lines again
     expect(await over(`${lines(25_000) + lines(25_000)}<div style="width:900px;height:9px"></div>`)).toEqual([null, 3]);
   });

@@ -46,7 +46,7 @@ export interface Unjudged {
   blank: number; // a text cut by no more than the blank after its last letter, whose place isn't known (lettersBox)
 }
 /** What contentAt takes only so many of, on one page. */
-export const BUDGETS = ['elements', 'text nodes', 'lines of text', 'texts and controls'] as const;
+export const BUDGETS = ['elements', 'text nodes', 'lines of text', 'words in text that keeps its spaces', 'texts and controls'] as const;
 export interface PageContent {
   /**
    * What makes the page scroll sideways, and by how many CSS px (rounded): each outermost element past its right edge, an
@@ -139,8 +139,8 @@ export function contentAt({ chrome = null, known = new Map() }: { chrome?: strin
   type Side = keyof Box;
   const SLACK = 0.5;
   // the walk stops when one of them runs out: a page that is too large is an error, not a long wait or a pass
-  const MOST: Record<(typeof BUDGETS)[number], number> = { elements: 20_000, 'text nodes': 20_000, 'lines of text': 50_000, 'texts and controls': 20_000 };
-  const used = { elements: 0, 'text nodes': 0, 'lines of text': 0, 'texts and controls': 0 };
+  const MOST: Record<(typeof BUDGETS)[number], number> = { elements: 20_000, 'text nodes': 20_000, 'lines of text': 50_000, 'words in text that keeps its spaces': 50_000, 'texts and controls': 20_000 };
+  const used = { elements: 0, 'text nodes': 0, 'lines of text': 0, 'words in text that keeps its spaces': 0, 'texts and controls': 0 };
   let over: (typeof BUDGETS)[number] | null = null;
   const spend = (what: (typeof BUDGETS)[number], n = 1) => {
     used[what] += n;
@@ -218,17 +218,17 @@ export function contentAt({ chrome = null, known = new Map() }: { chrome?: strin
     const known = boxes.get(text);
     if (known !== undefined) return known;
     spend('text nodes');
-    const box = boxOf(text, 0, text.textContent!.length, null);
+    const box = boxOf(text, 0, text.textContent!.length, null, (lines) => spend('lines of text', lines));
     boxes.set(text, box);
     return box;
   };
-  // the box around the lines of a part of a text, and around `box`
-  const boxOf = (text: Node, from: number, to: number, box: Box | null): Box | null => {
+  // the box around the lines of a part of a text, and around `box`; `count` is told how many there are
+  const boxOf = (text: Node, from: number, to: number, box: Box | null, count?: (lines: number) => void): Box | null => {
     const range = document.createRange();
     range.setStart(text, from);
     range.setEnd(text, to);
     const lines = range.getClientRects();
-    spend('lines of text', lines.length);
+    count?.(lines.length);
     for (const r of lines) {
       if (r.width === 0 || r.height === 0) continue;
       box = box === null ? { left: r.left, top: r.top, right: r.right, bottom: r.bottom }
@@ -266,9 +266,12 @@ export function contentAt({ chrome = null, known = new Map() }: { chrome?: strin
   // nothing is taken off, and `blank` is the most of the box that it can be.
   const lettersBox = (text: Node, el: Element, style: CSSStyleDeclaration): { box: Box; blank: number } | null => {
     let box = drawnBox(text);
-    if (box !== null && style.whiteSpaceCollapse !== 'collapse') {
+    if (box !== null && (style.whiteSpaceCollapse === 'preserve' || style.whiteSpaceCollapse === 'break-spaces')) {
       box = null;
-      for (const word of text.textContent!.matchAll(/\S+/g)) box = boxOf(text, word.index, word.index + word[0].length, box);
+      for (const word of text.textContent!.matchAll(/\S+/g)) {
+        spend('words in text that keeps its spaces');
+        box = boxOf(text, word.index, word.index + word[0].length, box);
+      }
     }
     const spacing = parseFloat(style.letterSpacing) * (style.letterSpacing.endsWith('%') ? parseFloat(style.fontSize) / 100 : 1);
     if (box === null) return null;
