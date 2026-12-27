@@ -130,8 +130,8 @@ export const lookedPast = (u: Unjudged): string[] =>
  * met: a map of the page's own, given to both. An empty one is filled, any other only read.
  *
  * One tolerance for every edge, the page's scrolling included: a loss counts when it is more than half a pixel, as the
- * browser rounds what a page scrolls. Up and down a text counts from a quarter of its font size: a line's box is taller
- * than its letters. The blank at the end of a text's lines is no part of it (lettersBox); where the browser put that blank
+ * browser rounds what a page scrolls. Across its lines (up and down, but for vertical writing) a text counts from a quarter
+ * of its font size: a line's box is taller than its letters. The blank at the end of a text's lines is no part of it (lettersBox); where the browser put that blank
  * can't be told of a text that is mirrored, turned or runs down, and a loss no larger than it is `unsure` there.
  */
 export function contentAt({ chrome = null, known = new Map() }: { chrome?: string | null; known?: Known }): PageContent {
@@ -424,7 +424,7 @@ export function contentAt({ chrome = null, known = new Map() }: { chrome?: strin
         nth += 1;
         const letters = visible ? lettersBox(child, el, style) : null;
         const quarter = parseFloat(style.fontSize) / 4;
-        const slack = { x: SLACK, y: quarter };
+        const slack = style.writingMode === 'horizontal-tb' ? { x: SLACK, y: quarter } : { x: quarter, y: SLACK };
         if (letters !== null) drawsText = add(el, shape, letters.box, slack, nth, { kind: el.localName, name: clean(child.textContent), place: `${pathOf(el)}#${i}` }, false, letters.blank) || drawsText;
       }
     });

@@ -74,6 +74,11 @@ beforeAll(async () => {
     variant('Card', 'default', `${name}-cut`, '</body>', turned(css, size, 'innerWidth > 640 ? null : 6'));
     variant('Card', 'default', `${name}-doubtful`, '</body>', turned(css, size, 'innerWidth > 640 ? 4 : 6'));
   }
+  // a title of 40 px whose lines run down, in a line box lower than its letters: 5 px too short, less than a quarter of a
+  // letter, or long enough
+  const down = 'writing-mode: vertical-rl; font-size: 40px; letter-spacing: 0; line-height: 1';
+  variant('Card', 'default', 'vertical-end', '</body>', turned(down, 'height', 'innerWidth > 640 ? null : 5'));
+  variant('Card', 'default', 'vertical-tight', '</body>', turned(down, 'height', 'innerWidth > 640 ? null : 0'));
   // a page that embeds another one
   variant('Card', 'default', 'framed', '</article>', '</article><iframe src="../default/" title="Test input" style="inline-size:100%"></iframe>');
   // a page that changes what the measurement uses, and one too large to measure
@@ -146,6 +151,12 @@ describe.concurrent('the reflow check on the example', () => {
     const fits = await reflowAt('Card', 'last-letter');
     expect([fits.error, fits.reflow]).toEqual([undefined, []]);
     expect((await reflowAt('Card', 'last-letter-cut')).reflow).toEqual([{ element: `${CARD} > h2:nth-of-type(1)`, by: 1, why: 'cut', text: 'Corporate AI Training' }]);
+  });
+
+  it('fails a letter cut at the end of a line that runs down, by whatever counts at the end of any line, and no column for a tight line box', async () => {
+    expect((await reflowAt('Card', 'vertical-end')).reflow).toEqual([{ element: `${CARD} > h2:nth-of-type(1)`, by: 5, why: 'cut', text: 'Corporate AI Training' }]);
+    const tight = await reflowAt('Card', 'vertical-tight');
+    expect([tight.error, tight.reflow, tight.reflowNotes]).toEqual([undefined, [], undefined]);
   });
 
   it('fails a text whose element has no box of its own (display: contents)', async () => {
@@ -517,6 +528,17 @@ describe.concurrent('contentAt', () => {
   it("does not take a line's box for its letters: a tight line in a box that hides its overflow is whole", async () => {
     const c = await at('<p style="margin:0;font-size:40px;line-height:1;height:1em;overflow:hidden">Test input</p>');
     expect([c.cut, c.whole]).toEqual([[], [{ id: '', key: '0#0', kind: 'p', name: 'Test input', place: 'body > p:nth-of-type(1)#0' }]]);
+  });
+
+  it('measures the lines of a text that runs down along them: from half a pixel on up and down, a line\'s own box to the sides', async () => {
+    // 40 px letters in a line box of 28 px, its column 5 px too short, then with room; 5 px are less than a quarter of a letter
+    const down = (style: string) => `<div style="writing-mode:vertical-rl;font-size:40px;line-height:.7;overflow:hidden;white-space:nowrap;${style}">Test</div>`;
+    const by = await on(down('') + down('').replace('<div', '<div id="short"'), async (page) => {
+      await page.evaluate(() => { const box = document.getElementById('short')!; box.style.height = `${box.getBoundingClientRect().height - 5}px`; });
+      const c = await page.evaluate(contentAt, {});
+      return [c.whole.length, c.cut.map((i) => i.by), c.unsure];
+    });
+    expect(by).toEqual([1, [5], []]);
   });
 
   it('clips at the padding box of paint containment, in each form it is written', async () => {

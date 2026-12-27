@@ -54,11 +54,16 @@ beforeAll(async () => {
   // room for all the added spacing but what comes after the last letter: nothing of the text is lost
   variant('default', 'last-letter', '</body>', script(`${oneLine} const n = t.textContent.length; const words = t.textContent.split(' ').length - 1; const em = parseFloat(getComputedStyle(t).fontSize); t.style.inlineSize = t.getBoundingClientRect().width + ((n - 1) * 0.12 + words * 0.16) * em + 'px';`));
   // the same two boxes round a title that is mirrored, or whose lines run down: where the blank is can't be told there
-  const turned = (css: string, size: 'width' | 'height', room: boolean) => script(`const t = $('.title'); t.style.cssText = '${css};white-space:nowrap;overflow:hidden;inline-size:max-content;margin:0 40px'; const n = t.textContent.length; const words = t.textContent.split(' ').length - 1; const em = parseFloat(getComputedStyle(t).fontSize); t.style.inlineSize = t.getBoundingClientRect().${size} + ${room ? '((n - 1) * 0.12 + words * 0.16) * em' : '0'} + 'px';`);
+  const turned = (css: string, size: 'width' | 'height', room: boolean, less = 0) => script(`const t = $('.title'); t.style.cssText = '${css};white-space:nowrap;overflow:hidden;inline-size:max-content;margin:0 40px'; const n = t.textContent.length; const words = t.textContent.split(' ').length - 1; const em = parseFloat(getComputedStyle(t).fontSize); t.style.inlineSize = t.getBoundingClientRect().${size} + ${room ? '((n - 1) * 0.12 + words * 0.16) * em' : '0'} - ${less} + 'px';`);
   for (const [name, css, size] of [['mirrored', 'transform:scaleX(-1)', 'width'], ['vertical', 'writing-mode:vertical-rl', 'height']] as const) {
     variant('default', name, '</body>', turned(css, size, false));
     variant('default', `${name}-last-letter`, '</body>', turned(css, size, true));
   }
+  // a title of 40 px whose lines run down, in a line box lower than its letters: with the spacing it is too short by the blank
+  // and 4 px more, less than a quarter of a letter in all, or it is long enough
+  const down = 'writing-mode:vertical-rl;font-size:40px;line-height:1';
+  variant('default', 'vertical-end', '</body>', turned(down, 'height', true, 4));
+  variant('default', 'vertical-tight', '</body>', turned(down, 'height', true, -6));
   // the page's own rule for the line height has an id and !important; a policy that lets no other style sheet in
   variant('important', 'important-id', 'class="card"', 'id="test-input" class="card"');
   variant('fixed-height', 'policy', '</head>', '<meta http-equiv="Content-Security-Policy" content="style-src \'none\'"></head>');
@@ -145,6 +150,12 @@ describe.concurrent('the text spacing check on the example', () => {
 
   it.each([['mirrored', 'left'], ['vertical', 'bottom']] as const)('fails a text whose letters no longer fit, where it is %s', async (state, side) => {
     expect((await spacingAt('Card', state)).textSpacing).toEqual([{ element: `${CARD} > h2:nth-of-type(1)`, by: await cutBySpacing(state, '.title', side, '.title'), text: 'Corporate AI Training' }]);
+  });
+
+  it('fails a letter cut at the end of a line that runs down, by whatever counts at the end of any line, and no column for a tight line box', async () => {
+    expect((await spacingAt('Card', 'vertical-end')).textSpacing).toEqual([{ element: `${CARD} > h2:nth-of-type(1)`, by: await cutBySpacing('vertical-end', '.title', 'bottom', '.title'), text: 'Corporate AI Training' }]);
+    const tight = await spacingAt('Card', 'vertical-tight');
+    expect([tight.error, tight.textSpacing, tight.textSpacingNotes]).toEqual([undefined, [], undefined]);
   });
 
   it('fails what the space after a paragraph pushes out of a box of a set height', async () => {
@@ -234,6 +245,7 @@ describe.concurrent('what the text spacing check does not judge', () => {
     ['framed', 'content in a frame (1 on this page)'],
     ['comes-spaced', '1 element that is there only with the spacing, and cut off'],
     ['mirrored-last-letter', 'text in a mirrored, turned or vertical box, cut off by no more than its letter spacing (1 on this page)'],
+    ['vertical-last-letter', 'text in a mirrored, turned or vertical box, cut off by no more than its letter spacing (1 on this page)'],
     ['removed', '1 element that is not in the page any more with the spacing'],
     ['veiled', '2 elements that the page hides with the spacing'],
     ['retexted', '1 element that has more or fewer texts with the spacing'],
