@@ -61,26 +61,46 @@ export interface PageContent {
 }
 
 const text = (most: number) => z.string().max(most);
-const px = z.number().finite();
+const px = z.number().int().positive(); // a loss counts from more than half a pixel on, and is rounded
+const MOST = 20_000; // elements, text nodes, and texts and controls: contentAt's own bounds (it can't read this one)
+const count = z.number().int().min(0).max(MOST);
 const ITEM = { id: text(200), kind: text(200), name: text(200), place: text(10_000), key: z.string().regex(/^\d{1,6}(#\d{1,6})?$/) };
 const WHY = ['shadow', 'shape', 'frame'] as const satisfies (keyof Unjudged)[];
+// shape alone here; what one list says about another is checked in `impossible`
 const CONTENT = z.strictObject({
-  scrolls: z.array(z.strictObject({ element: text(10_000), by: px })).max(40_000),
-  cut: z.array(z.strictObject({ ...ITEM, element: text(10_000), by: px, gone: z.boolean() })).max(40_000),
-  whole: z.array(z.strictObject(ITEM)).max(40_000),
-  unsure: z.array(z.strictObject({ ...ITEM, why: z.enum(WHY) })).max(40_000),
-  missing: z.array(z.strictObject({ key: ITEM.key, element: text(10_000), how: z.enum(['lost', 'hidden', 'removed', 'texts']) })).max(40_000),
-  unjudged: z.strictObject({ shadow: px, shape: px, frame: px }),
+  scrolls: z.array(z.strictObject({ element: text(10_000), by: px })).max(MOST + 1), // `html` too
+  cut: z.array(z.strictObject({ ...ITEM, element: text(10_000), by: px, gone: z.boolean() })).max(MOST),
+  whole: z.array(z.strictObject(ITEM)).max(MOST),
+  unsure: z.array(z.strictObject({ ...ITEM, why: z.enum(WHY) })).max(2 * MOST), // texts and controls
+  missing: z.array(z.strictObject({ key: ITEM.key, element: text(10_000), how: z.enum(['lost', 'hidden', 'removed', 'texts']) })).max(2 * MOST),
+  unjudged: z.strictObject({ shadow: count, shape: count, frame: count }),
   incomplete: z.strictObject({ what: z.enum(BUDGETS), most: px }).nullable(),
 }) satisfies z.ZodType<PageContent>;
+
+/** What is right in each part and can't be true together, with where it is: contentAt gives one verdict on an item. */
+function impossible(c: PageContent): string | null {
+  if (c.cut.length + c.whole.length > MOST) return `whole: more than ${MOST} texts and controls with those cut off`;
+  const seen = { place: new Set<string>(), key: new Set<string>(), element: new Set<string>() };
+  const twice = (list: string, items: readonly object[], fields: (keyof typeof seen)[]): string | null => {
+    for (const [i, item] of items.entries()) {
+      for (const field of fields) {
+        const value = (item as Record<typeof field, string>)[field];
+        if (seen[field].has(value)) return `${list}.${i}.${field}: it was given before`;
+        seen[field].add(value);
+      }
+    }
+    return null;
+  };
+  return twice('scrolls', c.scrolls, ['element']) ?? twice('cut', c.cut, ['place', 'key']) ?? twice('whole', c.whole, ['place', 'key'])
+    ?? twice('unsure', c.unsure, ['place', 'key']) ?? twice('missing', c.missing, ['key']);
+}
 
 /** What `contentAt` answered, checked before anything is decided on it; throws when it is no whole measurement. `check` names the check that asks. */
 export function readPageContent(answer: unknown, check: 'reflow' | 'text spacing'): PageContent {
   const read = CONTENT.safeParse(answer);
-  if (!read.success) {
-    const { path, message } = read.error.issues[0]!;
-    throw new Error(`the page's answer to the ${check} measurement can't be read, so nothing was checked: ${path.join('.')}: ${message}`);
-  }
+  const issue = read.success ? null : read.error.issues[0]!;
+  const wrong = issue === null ? impossible(read.data!) : `${issue.path.join('.')}: ${issue.message}`;
+  if (!read.success || wrong !== null) throw new Error(`the page's answer to the ${check} measurement can't be read, so nothing was checked: ${wrong}`);
   const over = read.data.incomplete;
   if (over !== null) throw new Error(`the page has more than ${over.most} ${over.what}, more than the ${check} check measures, so nothing was checked`);
   return read.data;
@@ -103,7 +123,7 @@ export const lookedPast = (u: Unjudged): string[] =>
  * `inert` and `aria-hidden="true"` subtrees, and what sits in a box of at most 1 px (visually hidden text, a collapsed
  * panel). A region that scrolls counts by its own box, since its content can be scrolled into it. `chrome` selects a
  * gallery's own markup, left out too (Storybook's `.sb-wrapper` panels). `known` is what an earlier measurement of the page
- * met, and takes in what this one meets: a map of the page's own, given to both.
+ * met: a map of the page's own, given to both. An empty one is filled, any other only read.
  *
  * One tolerance for every edge, the page's scrolling included: a loss counts when it is more than half a pixel, as the
  * browser rounds what a page scrolls. Up and down a text counts from a quarter of its font size: a line's box is taller
@@ -304,9 +324,15 @@ export function contentAt({ chrome = null, known = new Map() }: { chrome?: strin
     if (!texts.has(el)) texts.set(el, Array.from(el.childNodes).filter((n) => n.nodeType === Node.TEXT_NODE && clean(n.textContent) !== ''));
     return texts.get(el)!;
   };
+  const first = known.size === 0;
+  const before = first ? 0 : known.size;
+  const fresh: Known = first ? known : new Map(); // what an earlier measurement didn't meet gets a number after the last
   const knownAs = (el: Element) => {
-    if (!known.has(el)) known.set(el, { n: known.size, texts: textsOf(el).length, items: new Set() });
-    return known.get(el)!;
+    const had = known.get(el) ?? fresh.get(el);
+    if (had !== undefined) return had;
+    const as = { n: before + fresh.size, texts: textsOf(el).length, items: new Set<string>() };
+    fresh.set(el, as);
+    return as;
   };
   // `shape`: the outermost such element the item is in; `nth`: which text of the element it is, null for a control. False
   // when the item is hidden on purpose, or not judged for its shape
@@ -318,7 +344,7 @@ export function contentAt({ chrome = null, known = new Map() }: { chrome?: strin
     const hidden = typeof v === 'object' && 'hidden' in v;
     met.set(key, hidden ? v.hidden : null);
     if (hidden) return false;
-    as.items.add(key);
+    if (first) as.items.add(key);
     const item = { ...what, key, id: idOf(el).slice(0, 200), kind: what.kind.slice(0, 200), name: what.name.slice(0, 200) };
     if (shape !== null) {
       shaped.add(shape);
@@ -358,7 +384,7 @@ export function contentAt({ chrome = null, known = new Map() }: { chrome?: strin
     if (visible && (el.matches(FIELD) || (el.matches(CONTROL) && !drawsText))) {
       const b = el.getBoundingClientRect();
       if (b.width > 0 && b.height > 0) add(el, shape, b, SLACK, null, { kind: kindOf(el), name: nameOf(el), place: pathOf(el) }, true);
-    } else if (visible && known.has(el)) met.set(`${known.get(el)!.n}`, null); // a control that is judged by its label now
+    } else if (visible && known.has(el)) met.set(String(known.get(el)!.n), null); // a control that is judged by its label now
     return drawsText;
   };
   // the outermost element around `el`, itself included, that has no box

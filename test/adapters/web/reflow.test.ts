@@ -31,7 +31,10 @@ const cut = (name: string, element: string, by: number, more: Partial<ContentIte
 
 describe('readPageContent', () => {
   it('takes a measurement as it is', () => {
-    const c = content({ scrolls: [{ element: 'x', by: 1 }], cut: [cut('k', 'x', 9)], whole: [item('k')] });
+    const c = content({
+      scrolls: [{ element: 'x', by: 1 }], cut: [cut('k', 'x', 9)], whole: [item('k', { place: 'b#0', key: '1#0' }), item('k', { place: 'b#1', key: '1#1' })],
+      unsure: [{ ...item('k', { place: 'c', key: '2' }), why: 'shape' }], missing: [{ key: '3', element: '', how: 'removed' }], unjudged: { shadow: 0, shape: 1, frame: 2 },
+    });
     expect(readPageContent(c, 'reflow')).toEqual(c);
   });
 
@@ -40,9 +43,31 @@ describe('readPageContent', () => {
     ['a number that is none', { ...content({}), cut: [cut('k', 'x', NaN)] }], ['an endless one', { ...content({}), scrolls: [{ element: 'x', by: Infinity }] }],
     ['a name that is no text', { ...content({}), whole: [{ ...item('k'), name: 5 }] }], ['a name too long', { ...content({}), whole: [item('k'.repeat(201))] }],
     ['a path too long', { ...content({}), cut: [cut('k', 'x'.repeat(10_001), 9)] }],
-    ['too many items', { ...content({}), whole: Array.from({ length: 40_001 }, () => item('k')) }],
   ])('refuses %s', (_, answer) => {
     expect(() => readPageContent(answer, 'reflow')).toThrow(/^the page's answer to the reflow measurement can't be read, so nothing was checked: /);
+  });
+
+  const nth = (n: number) => item('k', { place: `p${n}`, key: `${n}` });
+  const many = (n: number, from = 0) => Array.from({ length: n }, (_, i) => nth(from + i));
+  it.each<[string, Partial<PageContent>, string]>([
+    ['less than nothing cut off', { cut: [cut('k', 'x', -4)] }, 'cut.0.by'], ['nothing cut off', { cut: [cut('k', 'x', 0)] }, 'cut.0.by'],
+    ['a part of a px', { cut: [cut('k', 'x', 1.5)] }, 'cut.0.by'], ['nothing past the edge', { scrolls: [{ element: 'x', by: 0 }] }, 'scrolls.0.by'],
+    ['less than no frame', { unjudged: { shadow: 0, shape: 0, frame: -1 } }, 'unjudged.frame'], ['half a frame', { unjudged: { shadow: 0, shape: 0, frame: 0.5 } }, 'unjudged.frame'],
+    ['more frames than elements', { unjudged: { shadow: 0, shape: 0, frame: 20_001 } }, 'unjudged.frame'],
+    ['a bound of nothing', { incomplete: { what: 'elements', most: 0 } }, 'incomplete.most'],
+    ['a key that is none', { whole: [item('k', { key: 'k' })] }, 'whole.0.key'],
+    ['one item cut and whole', { cut: [cut('k', 'x', 9, { place: 'p', key: '1' })], whole: [nth(0), item('k', { place: 'p', key: '2' })] }, 'whole.1.place'],
+    ['one key for two items', { cut: [cut('k', 'x', 9, { place: 'p', key: '1' })], whole: [item('k', { place: 'q', key: '1' })] }, 'whole.0.key'],
+    ['one item judged and not', { whole: [nth(1)], unsure: [{ ...nth(1), why: 'shape' }] }, 'unsure.0.place'],
+    ['one item there and missing', { whole: [nth(1)], missing: [{ key: '1', element: 'x', how: 'lost' }] }, 'missing.0.key'],
+    ['one element past the edge twice', { scrolls: [{ element: 'x', by: 1 }, { element: 'x', by: 2 }] }, 'scrolls.1.element'],
+    ['more items than are measured', { cut: many(10_001).map((i) => ({ ...cut('k', 'x', 9), ...i })), whole: many(10_000, 10_001) }, 'whole'],
+  ])('refuses %s, and says where', (_, answer, where) => {
+    expect(() => readPageContent(content(answer), 'reflow')).toThrow(`the page's answer to the reflow measurement can't be read, so nothing was checked: ${where}: `);
+  });
+
+  it('takes as many items as are measured', () => {
+    expect(readPageContent(content({ whole: many(20_000) }), 'reflow').whole).toHaveLength(20_000);
   });
 
   it('refuses a measurement that stopped before the end of the page', () => {

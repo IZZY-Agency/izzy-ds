@@ -63,6 +63,8 @@ beforeAll(async () => {
   const spaced = (js: string) => script(`const wait = setInterval(() => { if (parseFloat(getComputedStyle($('.title')).wordSpacing) === 0) return; clearInterval(wait); ${js} }, 5);`);
   variant('fixed-height', 'moves-on-spaced', '</body>', spaced("let n = 0; setInterval(() => { n += 7; $('.subtitle').style.blockSize = 20 + (n % 60) + 'px'; }, 40);"));
   variant('default', 'throws-spaced', '</body>', spaced("throw new Error('test input: failed when spaced');"));
+  // a page that counts wrongly once the spacing is there: less than nothing is cut off
+  variant('one-line', 'odd-numbers', '</body>', spaced('Math.round = () => -4;'));
   // a text that comes only with the spacing, in a box too small for it
   variant('default', 'comes-spaced', '</body>', spaced("$('.card').insertAdjacentHTML('beforeend', '<div style=\"inline-size:9px;overflow:hidden;white-space:nowrap\">Test input</div>');"));
   // the card twice, and with the spacing the second before the first: the title of the second is cut off as it is, the one
@@ -207,6 +209,7 @@ describe.concurrent('a page the text spacing check cannot judge is an error, nev
     ['moves-on', /^the layout did not settle before the text spacing was added: two measurements 100 ms apart still differ after 3 s, so nothing was checked; the first difference is /],
     ['moves-on-spaced', /^the layout did not settle with the text spacing added: two measurements 100 ms apart still differ after 3 s, so nothing was checked; the first difference is /],
     ['vanishes-on', /^the layout did not settle with the text spacing added: .* the first difference is .* > i:nth-of-type\(\d+\): not cut off, then nowhere in view$/],
+    ['odd-numbers', /^the page's answer to the text spacing measurement can't be read, so nothing was checked: cut\.0\.by: /],
     ['rtl-body', /^the page runs right to left by its CSS/],
     ['huge', /^the page has more than 20000 elements, more than the text spacing check measures, so nothing was checked$/],
   ])('%s', async (state, error) => {
