@@ -1,0 +1,4 @@
+/* test input: Card, small at a narrow width, that cuts off its one-line title, whose heading has no box of its own */
+.card { overflow: hidden; }
+.title { display: contents; white-space: nowrap; }
+@media (width < 640px) { .card { inline-size: 180px; } }

@@ -1,0 +1,2 @@
+/* test input: Card cut to a shape */
+.card { clip-path: inset(0 40px 0 0); }

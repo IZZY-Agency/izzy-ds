@@ -1,0 +1,309 @@
+// What of a rendered page a reader can't get into view: the measurement behind the reflow check (WCAG 1.4.10, issue
+// #125). It runs in the page through `page.evaluate(contentAt, chrome)`, which sends the function's source text, so
+// contentAt uses nothing from outside its own body: no import, no helper of this module. It only measures; what fails is
+// reflowFaults' decision (reflow.ts). The page may answer anything: readPageContent checks what came back.
+import { z } from 'zod';
+
+/** One text or control: what tells it apart at another width, where the page may order or render it differently. */
+export interface ContentItem {
+  id: string; // the element's id or test id ('' when it has none)
+  kind: string; // a text's element; a control's role, or its element and input type
+  name: string; // the text, or the control's accessible name ('' when it has none); its first 200 characters
+  place: string; // its path in the page
+}
+/** One text or control that is cut off, and the element to name for it. */
+export interface CutItem extends ContentItem {
+  element: string; // the outermost element that runs past the edge which cuts it (a tag + :nth-of-type path)
+  by: number; // CSS px, rounded
+  gone: boolean; // nothing of it is in view, nor can be scrolled into it; else a part is
+}
+/** Elements that hold content contentAt doesn't judge, by kind. The unit's detail says so (reflow.ts). */
+export interface Unjudged {
+  shadow: number; // an open shadow root, not looked into
+  shape: number; // a clip-path or a mask: what it holds is neither cut nor whole
+  frame: number; // an embedded page, not looked into
+}
+/** What contentAt takes only so many of, on one page. */
+export const BUDGETS = ['elements', 'text nodes', 'lines of text', 'texts and controls'] as const;
+export interface PageContent {
+  /**
+   * What makes the page scroll sideways, and by how many CSS px (rounded): each outermost element past its right edge, an
+   * element inside it only when it goes farther, and `html` for what is left when no element goes as far as the page.
+   */
+  scrolls: { element: string; by: number }[];
+  cut: CutItem[];
+  whole: ContentItem[]; // what is entirely in view, or can be scrolled into it
+  unjudged: Unjudged;
+  incomplete: { what: (typeof BUDGETS)[number]; most: number } | null; // the bound the walk stopped at; the rest is then empty
+}
+
+const text = (most: number) => z.string().max(most);
+const px = z.number().finite();
+const ITEM = { id: text(200), kind: text(200), name: text(200), place: text(10_000) };
+const CONTENT = z.strictObject({
+  scrolls: z.array(z.strictObject({ element: text(10_000), by: px })).max(40_000),
+  cut: z.array(z.strictObject({ ...ITEM, element: text(10_000), by: px, gone: z.boolean() })).max(40_000),
+  whole: z.array(z.strictObject(ITEM)).max(40_000),
+  unjudged: z.strictObject({ shadow: px, shape: px, frame: px }),
+  incomplete: z.strictObject({ what: z.enum(BUDGETS), most: px }).nullable(),
+}) satisfies z.ZodType<PageContent>;
+
+/** What `contentAt` answered, checked before anything is decided on it; throws when it is no whole measurement. */
+export function readPageContent(answer: unknown): PageContent {
+  const read = CONTENT.safeParse(answer);
+  if (!read.success) {
+    const { path, message } = read.error.issues[0]!;
+    throw new Error(`the page's answer to the reflow measurement can't be read, so nothing was checked: ${path.join('.')}: ${message}`);
+  }
+  const over = read.data.incomplete;
+  if (over !== null) throw new Error(`the page has more than ${over.most} ${over.what}, more than the reflow check measures, so nothing was checked`);
+  return read.data;
+}
+
+/**
+ * Judges each text, each field and each control that draws no text (an icon button) of the page, a control by its box: `cut`
+ * when a box that hides its overflow, or a side of the page no scrolling passes, takes some of it away; else `whole`. Left
+ * out, as hidden on purpose: what isn't rendered or visible, what is fully transparent (`opacity: 0`, a closed overlay),
+ * `inert` and `aria-hidden="true"` subtrees, and what sits in a box of at most 1 px (visually hidden text, a collapsed
+ * panel). A region that scrolls counts by its own box, since its content can be scrolled into it. `chrome` selects a
+ * gallery's own markup, left out too (Storybook's `.sb-wrapper` panels).
+ *
+ * One tolerance for every edge, the page's scrolling included: a loss counts when it is more than half a pixel, as the
+ * browser rounds what a page scrolls. Up and down a text counts from a quarter of its font size: a line's box is taller
+ * than its letters.
+ */
+export function contentAt(chrome: string | null = null): PageContent {
+  interface Box { left: number; top: number; right: number; bottom: number }
+  type Side = keyof Box;
+  const SLACK = 0.5;
+  // the walk stops when one of them runs out: a page that is too large is an error, not a long wait or a pass
+  const MOST: Record<(typeof BUDGETS)[number], number> = { elements: 20_000, 'text nodes': 20_000, 'lines of text': 50_000, 'texts and controls': 20_000 };
+  const used = { elements: 0, 'text nodes': 0, 'lines of text': 0, 'texts and controls': 0 };
+  let over: (typeof BUDGETS)[number] | null = null;
+  const spend = (what: (typeof BUDGETS)[number], n = 1) => {
+    used[what] += n;
+    if (used[what] <= MOST[what]) return;
+    over = what;
+    throw new Error(what); // ends the walk; caught at its end
+  };
+  const SKIPPED = 'script, style, template, noscript, [inert], [aria-hidden="true" i]';
+  const FRAME = 'iframe, frame, object, embed';
+  const FIELD = 'input, select, textarea'; // judged by its box: its text is its value or its options
+  const CONTROL = 'a[href], button, summary, [role="button"], [tabindex]';
+  const html = document.documentElement;
+  const page = { width: html.clientWidth };
+  const hides = (overflow: string) => overflow === 'hidden' || overflow === 'clip';
+  const scrolls = (overflow: string) => overflow === 'auto' || overflow === 'scroll';
+  // paint containment clips both axes, whatever the overflow; `content-visibility: auto` brings it along
+  const paints = (style: CSSStyleDeclaration) => /paint|strict|content/.test(style.contain) || style.contentVisibility === 'auto';
+  const contained = (style: CSSStyleDeclaration) => style.contain !== 'none' || style.contentVisibility !== 'visible' || style.containerType.includes('size');
+  const clean = (s: string | null | undefined) => (s ?? '').replace(/\s+/g, ' ').trim();
+  // the page takes its overflow from <html>, or from <body> when <html> sets none (CSS Overflow, viewport propagation) and
+  // neither has containment of any kind: then the body's overflow is its own, as any element's
+  const htmlStyle = getComputedStyle(html);
+  const bodyStyle = getComputedStyle(document.body);
+  const fromBody = htmlStyle.overflowX === 'visible' && htmlStyle.overflowY === 'visible' && !contained(htmlStyle) && !contained(bodyStyle);
+  const pageStyle = fromBody ? bodyStyle : htmlStyle;
+  const idOf = (el: Element) => el.id || ['data-testid', 'data-test-id', 'data-test'].map((a) => el.getAttribute(a)).find((v) => v) || '';
+  const kindOf = (el: Element) => clean(el.getAttribute('role')) || (el instanceof HTMLInputElement ? `input:${el.type}` : el.localName);
+  // the accessible name of a control that draws no text, from the usual places
+  const nameOf = (el: Element): string => {
+    const labels = 'labels' in el ? Array.from((el as HTMLInputElement).labels ?? []) : [];
+    const from = [
+      ...clean(el.getAttribute('aria-labelledby')).split(' ').map((id) => document.getElementById(id)?.textContent), el.getAttribute('aria-label'),
+      ...labels.map((l) => l.textContent), ...Array.from(el.querySelectorAll('img[alt], [aria-label]')).map((i) => i.getAttribute('alt') ?? i.getAttribute('aria-label')),
+      el.matches(FIELD) ? null : el.textContent, // a visually hidden text, an icon's <title>
+      el.getAttribute('placeholder'), el.getAttribute('title'),
+    ];
+    return from.map(clean).find((s) => s !== '') ?? '';
+  };
+  const nth = new Map<Element, number>(); // counted once for all children of a parent, which may be thousands
+  const pathOf = (el: Element): string => {
+    const parts: string[] = [];
+    for (let cur: Element | null = el; cur !== null && cur !== document.body; cur = cur.parentElement) {
+      if (!nth.has(cur)) {
+        const seen = new Map<string, number>();
+        for (const sib of cur.parentElement?.children ?? [cur]) {
+          seen.set(sib.localName, (seen.get(sib.localName) ?? 0) + 1);
+          nth.set(sib, seen.get(sib.localName)!);
+        }
+      }
+      parts.unshift(`${cur.localName}:nth-of-type(${nth.get(cur)})`);
+    }
+    return ['body', ...parts].join(' > ');
+  };
+  // the padding box, where an element clips, in the coordinates it is drawn in: a transform scales its borders too. Scroll
+  // bars take no place: Playwright starts headless Chromium with --hide-scrollbars
+  const clipBox = (el: Element): Box => {
+    const b = el.getBoundingClientRect();
+    if (!(el instanceof HTMLElement) || el.offsetWidth === 0 || el.offsetHeight === 0) return b;
+    const style = getComputedStyle(el);
+    const [x, y] = [b.width / el.offsetWidth, b.height / el.offsetHeight];
+    return {
+      left: b.left + parseFloat(style.borderLeftWidth) * x, top: b.top + parseFloat(style.borderTopWidth) * y,
+      right: b.right - parseFloat(style.borderRightWidth) * x, bottom: b.bottom - parseFloat(style.borderBottomWidth) * y,
+    };
+  };
+  const clips = (el: Element, display: string) => !(el === document.body && fromBody) && display !== 'inline' && display !== 'contents';
+  const past = (box: Box, edge: Box): { side: Side; by: number }[] => [
+    { side: 'left', by: edge.left - box.left }, { side: 'right', by: box.right - edge.right },
+    { side: 'top', by: edge.top - box.top }, { side: 'bottom', by: box.bottom - edge.bottom },
+  ];
+
+  // the box of a text's lines, read once for each text; null when it draws none
+  const boxes = new Map<Node, Box | null>();
+  const drawnBox = (text: Node): Box | null => {
+    const known = boxes.get(text);
+    if (known !== undefined) return known;
+    spend('text nodes');
+    const range = document.createRange();
+    range.selectNodeContents(text);
+    const lines = range.getClientRects();
+    spend('lines of text', lines.length);
+    let box: Box | null = null;
+    for (const r of lines) {
+      if (r.width === 0 || r.height === 0) continue;
+      box = box === null ? { left: r.left, top: r.top, right: r.right, bottom: r.bottom }
+        : { left: Math.min(box.left, r.left), top: Math.min(box.top, r.top), right: Math.max(box.right, r.right), bottom: Math.max(box.bottom, r.bottom) };
+    }
+    boxes.set(text, box);
+    return box;
+  };
+
+  type Verdict = 'hidden' | 'whole' | { by: number; side: Side; edge: Box; hider: Element | null; gone: boolean };
+  // Walks from `start` through the boxes that can clip it: an absolutely placed element is clipped by its containing block
+  // (offsetParent), a fixed one by the window alone. `whole`: `drawn` is the element's own box, which its own overflow
+  // doesn't clip.
+  const judge = (start: Element, drawn: Box, tall: number, whole: boolean): Verdict => {
+    const box = { left: drawn.left, top: drawn.top, right: drawn.right, bottom: drawn.bottom };
+    let found: Omit<Exclude<Verdict, string>, 'gone'> | null = null;
+    const seen = { ...box }; // what every edge so far leaves of it
+    let gone = false;
+    const lose = (edge: Box, hider: Element | null) => {
+      Object.assign(seen, { left: Math.max(seen.left, edge.left), right: Math.min(seen.right, edge.right), top: Math.max(seen.top, edge.top), bottom: Math.min(seen.bottom, edge.bottom) });
+      gone ||= seen.right - seen.left <= SLACK || seen.bottom - seen.top <= tall;
+      for (const { side, by } of past(box, edge)) {
+        if (by > (side === 'left' || side === 'right' ? SLACK : tall) && (found === null || (found.hider === hider && by > found.by))) found = { by, side, edge, hider };
+      }
+    };
+    let fixed = false;
+    for (let el: Element | null = start; el !== null && el !== html; ) {
+      const style = getComputedStyle(el);
+      const painted = paints(style);
+      if (clips(el, style.display) && (painted || style.overflowX !== 'visible' || style.overflowY !== 'visible')) {
+        const own = clipBox(el);
+        if ((hides(style.overflowX) && own.right - own.left <= 1) || (hides(style.overflowY) && own.bottom - own.top <= 1)) return 'hidden';
+        if (!(whole && el === start)) {
+          // an axis that scrolls brings its content into the region's own box, but for what lies before its scrolling
+          // starts: at the left and the top, or at the far side in a region that runs the other way
+          const flows = (reversed: string) => style.display.endsWith('flex') && style.flexDirection === reversed;
+          const drawnAt = el.getBoundingClientRect();
+          if (scrolls(style.overflowX)) {
+            const fromRight = (style.direction === 'rtl') !== flows('row-reverse');
+            const origin = -el.scrollLeft * (el instanceof HTMLElement && el.offsetWidth > 0 ? drawnAt.width / el.offsetWidth : 1);
+            lose({ left: fromRight ? -Infinity : own.left + origin, right: fromRight ? own.right + origin : Infinity, top: -Infinity, bottom: Infinity }, el);
+            for (const b of [box, seen]) Object.assign(b, { left: own.left, right: own.right });
+          }
+          if (scrolls(style.overflowY)) {
+            const fromBottom = flows('column-reverse');
+            const origin = -el.scrollTop * (el instanceof HTMLElement && el.offsetHeight > 0 ? drawnAt.height / el.offsetHeight : 1);
+            lose({ left: -Infinity, right: Infinity, top: fromBottom ? -Infinity : own.top + origin, bottom: fromBottom ? own.bottom + origin : Infinity }, el);
+            for (const b of [box, seen]) Object.assign(b, { top: own.top, bottom: own.bottom });
+          }
+          const x = painted || hides(style.overflowX) ? own : { left: -Infinity, right: Infinity };
+          const y = painted || hides(style.overflowY) ? own : { top: -Infinity, bottom: Infinity };
+          lose({ left: x.left, right: x.right, top: y.top, bottom: y.bottom }, el);
+        }
+      }
+      if (style.position === 'fixed') {
+        fixed = true;
+        break;
+      }
+      el = style.position === 'absolute' && el instanceof HTMLElement ? el.offsetParent : el.parentElement;
+    }
+    // the page itself, by its sides alone: nothing scrolls past its start edge, nor past the end one when it hides its
+    // overflow or the content is fixed. What is higher than the window is a matter of the window's height, not its width
+    lose({ left: 0, right: fixed || hides(pageStyle.overflowX) || paints(htmlStyle) ? page.width : Infinity, top: -Infinity, bottom: Infinity }, null);
+    return found === null ? 'whole' : { ...(found as Exclude<Verdict, string>), gone };
+  };
+  // the outermost element between the content and what cuts it that itself runs past that edge
+  const culprit = (start: Element, v: Exclude<Verdict, string>): Element => {
+    let out = start;
+    for (let el: Element | null = start; el !== null && el !== v.hider && el !== html; el = el.parentElement) {
+      if (past(el.getBoundingClientRect(), v.edge).some((p) => p.side === v.side && p.by > SLACK)) out = el;
+    }
+    return out;
+  };
+
+  const out: PageContent = { scrolls: [], cut: [], whole: [], unjudged: { shadow: 0, shape: 0, frame: 0 }, incomplete: null };
+  const cutsShape = (style: CSSStyleDeclaration) => style.clipPath !== 'none' || style.maskImage !== 'none';
+  const shaped = new Set<Element>(); // with a clip-path or a mask, around content that is therefore not judged
+  // `shape`: the outermost such element the item is in. False when the item is hidden on purpose, or not judged
+  const add = (el: Element, shape: Element | null, box: Box, tall: number, what: Omit<ContentItem, 'id'>, whole = false): boolean => {
+    const v = judge(el, box, tall, whole);
+    if (v !== 'hidden' && shape !== null) shaped.add(shape);
+    if (v === 'hidden' || shape !== null) return false;
+    spend('texts and controls');
+    const item = { ...what, id: idOf(el).slice(0, 200), kind: what.kind.slice(0, 200), name: what.name.slice(0, 200) };
+    if (v === 'whole') out.whole.push(item);
+    else out.cut.push({ ...item, element: pathOf(culprit(el, v)), by: Math.round(v.by), gone: v.gone });
+    return true;
+  };
+  // whether a text of the element, or inside it, was judged
+  const visit = (el: Element, around: Element | null): boolean => {
+    if (el.matches(SKIPPED) || (chrome !== null && el.matches(chrome))) return false;
+    const style = getComputedStyle(el);
+    // an element with `display: contents` has no box, so checkVisibility calls it hidden; what it holds is drawn
+    if (style.display !== 'contents' && !el.checkVisibility({ opacityProperty: true })) return false;
+    if (el.shadowRoot !== null) out.unjudged.shadow += 1;
+    const visible = style.visibility === 'visible';
+    if (visible && el.matches(FRAME)) {
+      const b = el.getBoundingClientRect();
+      if (b.width > 1 && b.height > 1) out.unjudged.frame += 1;
+      return false; // what it holds is its fallback, not shown
+    }
+    const shape = around ?? (cutsShape(style) ? el : null);
+    let drawsText = false;
+    Array.from(el.childNodes).forEach((child, i) => {
+      if (child.nodeType === Node.ELEMENT_NODE) drawsText = visit(child as Element, shape) || drawsText;
+      else if (visible && child.nodeType === Node.TEXT_NODE && clean(child.textContent) !== '') {
+        const box = drawnBox(child);
+        if (box !== null) drawsText = add(el, shape, box, parseFloat(style.fontSize) / 4, { kind: el.localName, name: clean(child.textContent), place: `${pathOf(el)}#${i}` }) || drawsText;
+      }
+    });
+    // a control whose label is drawn is judged by that label; an icon's title or a visually hidden label is none
+    if (visible && (el.matches(FIELD) || (el.matches(CONTROL) && !drawsText))) {
+      const b = el.getBoundingClientRect();
+      if (b.width > 0 && b.height > 0) add(el, shape, b, SLACK, { kind: kindOf(el), name: nameOf(el), place: pathOf(el) }, true);
+    }
+    return drawsText;
+  };
+  try {
+    spend('elements', document.body.getElementsByTagName('*').length);
+    visit(document.body, cutsShape(htmlStyle) ? html : null);
+    out.unjudged.shape = shaped.size;
+
+    const by = html.scrollWidth - page.width;
+    if (by > SLACK && !hides(pageStyle.overflowX)) {
+      let farthest = 0;
+      // `beyond`: how far the elements around this one already go
+      const widest = (el: Element, beyond: number): void => {
+        const style = getComputedStyle(el);
+        if (style.display === 'none' || style.position === 'fixed') return; // a fixed element never makes the page scroll
+        const open = !clips(el, style.display) || (style.overflowX === 'visible' && !paints(style));
+        const texts = open ? Array.from(el.childNodes).filter((n) => n.nodeType === Node.TEXT_NODE).map(drawnBox) : [];
+        const own = Math.max(...[el.getBoundingClientRect(), ...texts].map((b) => (b === null || b.right === b.left ? 0 : b.right - page.width)));
+        const further = own > beyond + SLACK;
+        if (further) out.scrolls.push({ element: pathOf(el), by: Math.round(own) });
+        farthest = Math.max(farthest, own);
+        if (open) for (const child of el.children) widest(child, further ? own : beyond);
+      };
+      widest(document.body, 0);
+      if (by - farthest > SLACK) out.scrolls.push({ element: 'html', by });
+    }
+  } catch (err) {
+    if (over === null) throw err;
+    return { scrolls: [], cut: [], whole: [], unjudged: { shadow: 0, shape: 0, frame: 0 }, incomplete: { what: over, most: MOST[over] } };
+  }
+  return out;
+}

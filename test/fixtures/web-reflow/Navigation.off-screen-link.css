@@ -1,0 +1,2 @@
+/* test input: Navigation whose last link sits off-screen by a negative offset, as a skip link does */
+.contact { position: absolute; inset-inline-start: -9999px; }
