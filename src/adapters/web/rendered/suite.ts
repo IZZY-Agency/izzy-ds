@@ -10,18 +10,19 @@
 // checkout, a second Playwright, and its test() throws "Playwright Test did not expect test() to be called here".
 // `@axe-core/playwright` is loaded only for a unit that runs axe, never for a Storybook gallery's units.
 import { existsSync, readFileSync } from 'node:fs';
-import type { Browser, Page, TestInfo, expect as Expect, test as Test } from '@playwright/test';
+import type { Browser, JSHandle, Page, TestInfo, expect as Expect, test as Test } from '@playwright/test';
 import { writeFileSafe } from '../../../core/safe-fs.js';
 import { hardCoded, pseudoPresent } from '../pseudo/classify.js';
 import { appearanceAttributes } from '../tokens/appearance.js';
 import { decoratorRegistration } from '../storybook-registration.js';
 import type { RenderConfig } from '../../../core/types.js';
 import { collectTexts } from './collect-text.js';
-import { contentAt, readPageContent, type PageContent } from './cut-content.js';
+import { contentAt, readPageContent, type Known, type PageContent } from './cut-content.js';
 import { loopingAnimations, settle } from './looping-animations.js';
 import { REFLOW_VIEWPORTS, viewportFor } from './matrix.js';
 import { PLAN_ENV, STORYBOOK_CHROME, resultFile, screenshotsComparable, UPDATE_ENV, type RenderPlan, type RenderUnit, type UnitOutcome } from './plan-file.js';
-import { firstMove, parkedCount, reflowFaults, unjudgedNote } from './reflow.js';
+import { firstMove, doubtfulCount, parkedCount, reflowFaults, unjudgedNote } from './reflow.js';
+import { addTextSpacing, heldSpacing, readHeld, TEXT_SPACING, textSpacingFaults, textSpacingNote } from './text-spacing.js';
 
 // the ANSI colour codes Playwright's expect messages carry
 const ANSI = /\u001b\[[0-9;]*m/g;
@@ -132,8 +133,10 @@ export function pageConfigProblem(had: PageConfig, c: RenderConfig, storybook: b
 
 // One page visit: `use` gets the unit's page, loaded and in the unit's configuration (reduced motion, as every check but
 // the motion pass wants), in a context of its own at the viewport `vp`. `thrown` gathers what the page throws and doesn't
-// catch, from the visit's start to its end.
-async function visit<T>(browser: Browser, unit: RenderUnit, vp: ReturnType<typeof viewportFor>, use: (page: Page, thrown: readonly string[]) => Promise<T>): Promise<T> {
+// catch, from the visit's start to its end. `bypassCSP` lets the kit's own style sheet into a page whose policy refuses it.
+async function visit<T>(
+  browser: Browser, unit: RenderUnit, vp: ReturnType<typeof viewportFor>, use: (page: Page, thrown: readonly string[]) => Promise<T>, bypassCSP = false,
+): Promise<T> {
   const attrs = appearanceAttributes(unit.config.appearance);
   const context = await browser.newContext({
     viewport: { width: vp.width, height: vp.height },
@@ -144,6 +147,7 @@ async function visit<T>(browser: Browser, unit: RenderUnit, vp: ReturnType<typeo
     forcedColors: 'none',
     reducedMotion: 'reduce',
     locale: unit.config.locale,
+    bypassCSP,
   });
   try {
     const page = await context.newPage();
@@ -172,44 +176,62 @@ const SAMPLE_MS = 100; // between two measurements
 /**
  * What `contentAt` gives when two measurements in a row, SAMPLE_MS apart and with every animation at its end, agree on all
  * that counts (firstMove): how `toHaveScreenshot` waits for a page (animations disabled, two screenshots alike). Throws
- * when a script still moves the layout after SETTLE_MS.
+ * when a script still moves the layout after SETTLE_MS; `when` says in the error which page it was. `compared`: what is whole
+ * there counts too, since another measurement is compared with it. `known`: what the measurements before this one met, for
+ * one that is compared with them; `first` fills it anew at each, for the one they are compared with.
  */
-async function settledContent(page: Page, chrome: string | null, width: number): Promise<PageContent> {
+async function settledContent(page: Page, unit: RenderUnit, check: 'reflow' | 'text spacing', when: string, compared: boolean, known?: JSHandle<Known>, first = false): Promise<PageContent> {
+  const chrome = unit.gallery === 'storybook' ? STORYBOOK_CHROME : null;
   let last: PageContent | null = null;
   for (const end = Date.now() + SETTLE_MS; ; await page.waitForTimeout(SAMPLE_MS)) {
     await page.evaluate(settle);
-    const content = readPageContent(await page.evaluate(contentAt, chrome));
-    const moved = last === null ? '' : firstMove(last, content, width === REFLOW_VIEWPORTS.wide.width);
+    const answer = readPageContent(await page.evaluate(contentAt, known === undefined ? { chrome } : { chrome, known, first }), check);
+    // text spacing may make a page scroll sideways: that loses nothing, so it is no reason to wait either
+    const content = check === 'reflow' ? answer : { ...answer, scrolls: [] };
+    const moved = last === null ? '' : firstMove(last, content, compared);
     if (moved === null) return content;
     if (last !== null && Date.now() > end) {
-      throw new Error(`the layout did not settle at ${width} px: two measurements ${SAMPLE_MS} ms apart still differ after ${SETTLE_MS / 1000} s, so nothing was checked; the first difference is ${moved}`);
+      throw new Error(`the layout did not settle ${when}: two measurements ${SAMPLE_MS} ms apart still differ after ${SETTLE_MS / 1000} s, so nothing was checked; the first difference is ${moved}`);
     }
     last = content;
   }
 }
 
-// The reflow check's unit: the page at 320 px, and once more at 1280 px only when something is cut off at 320. A page that
-// threw may not have rendered, and an empty page has nothing to cut and nothing to compare with: the unit is an error.
+// A visit whose page is measured (contentAt). A page that threw may not have rendered, and an empty page has nothing to cut
+// and nothing to compare with: the unit is an error.
+const measured = <T>(browser: Browser, unit: RenderUnit, vp: ReturnType<typeof viewportFor>, use: (page: Page) => Promise<T>, bypassCSP = false): Promise<T> =>
+  visit(browser, unit, vp, async (page, thrown) => {
+    const result = await use(page);
+    if (thrown.length > 0) throw new Error(`the page threw an error, so nothing was checked: ${thrown[0]}`);
+    return result;
+  }, bypassCSP);
+
+// The reflow check's unit: the page at 320 px, and once more at 1280 px only when something is cut off at 320.
 async function reflow(browser: Browser, unit: RenderUnit): Promise<UnitOutcome> {
   const at = (vp: ReturnType<typeof viewportFor>): Promise<PageContent> =>
-    visit(browser, unit, vp, async (page, thrown) => {
-      // the attribute is checked already; the measurement takes the left edge for the one no scrolling passes
-      if (await page.evaluate(() => [document.documentElement, document.body].some((el) => getComputedStyle(el).direction === 'rtl'))) {
-        throw new Error('the page runs right to left by its CSS (direction: rtl on <html> or <body>), not left to right as its dir attribute says, so nothing was checked; set the direction with the dir attribute');
-      }
-      const content = await settledContent(page, unit.gallery === 'storybook' ? STORYBOOK_CHROME : null, vp.width);
-      if (thrown.length > 0) throw new Error(`the page threw an error, so nothing was checked: ${thrown[0]}`);
-      return content;
-    });
+    measured(browser, unit, vp, (page) => settledContent(page, unit, 'reflow', `at ${vp.width} px`, vp === REFLOW_VIEWPORTS.wide));
   const narrow = await at(REFLOW_VIEWPORTS.narrow);
   const wide = narrow.cut.length > 0 ? await at(REFLOW_VIEWPORTS.wide) : null;
-  const note = unjudgedNote(narrow.unjudged, parkedCount(narrow, wide));
+  const note = unjudgedNote(narrow.unjudged, parkedCount(narrow, wide), doubtfulCount(narrow, wide));
   return { id: unit.id, reflow: reflowFaults(narrow, wide), ...(note === null ? {} : { reflowNotes: [note] }) };
 }
+
+// The text spacing check's unit: one visit, measured as the page is and again with the spacing a reader may set.
+const textSpacing = (browser: Browser, unit: RenderUnit): Promise<UnitOutcome> =>
+  measured(browser, unit, viewportFor(unit.config), async (page) => {
+    const known = await page.evaluateHandle((): Known => new Map());
+    const before = await settledContent(page, unit, 'text spacing', 'before the text spacing was added', true, known, true);
+    await page.evaluate(addTextSpacing, TEXT_SPACING);
+    const after = await settledContent(page, unit, 'text spacing', 'with the text spacing added', false, known);
+    const held = readHeld(await page.evaluate(heldSpacing, { least: TEXT_SPACING, known }), before);
+    const note = textSpacingNote(before, after, held);
+    return { id: unit.id, textSpacing: textSpacingFaults(before, after, held), ...(note === null ? {} : { textSpacingNotes: [note] }) };
+  }, true);
 
 // One unit: one page visit in its configuration, which each of its checks reads.
 async function render(browser: Browser, unit: RenderUnit, plan: RenderPlan, testInfo: SuiteTestInfo, update: boolean, started: number): Promise<UnitOutcome> {
   if (unit.checks.includes('reflow')) return reflow(browser, unit);
+  if (unit.checks.includes('text-spacing')) return textSpacing(browser, unit);
   const outcome: UnitOutcome = { id: unit.id };
   const comparable = screenshotsComparable(process.platform);
   const runs = unit.checks.filter((c) => c !== 'visual' || comparable);

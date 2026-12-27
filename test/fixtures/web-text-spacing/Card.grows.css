@@ -1,0 +1,2 @@
+/* test input: the same, in a box that grows with its text */
+.subtitle { white-space: pre; line-height: 1.2; min-block-size: 8.4em; overflow: hidden; }

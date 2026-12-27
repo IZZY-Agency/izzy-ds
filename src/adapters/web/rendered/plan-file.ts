@@ -8,6 +8,7 @@ import { sha256 } from '../../../core/safe-fs.js';
 import type { Finding, RenderConfig } from '../../../core/types.js';
 import type { TextItem } from '../pseudo/classify.js';
 import type { ReflowFault } from './reflow.js';
+import type { TextSpacingFault } from './text-spacing.js';
 
 export const RUNS_DIR = '.izzy-ds/cache/web/runs';
 /** The committed screenshots the visual check compares with; only `izzy-ds web update-screenshots` writes them. */
@@ -15,8 +16,9 @@ export const SCREENSHOTS_DIR = '.izzy-ds/web/screenshots';
 export const PLAN_ENV = 'IZZY_DS_WEB_PLAN';
 export const UPDATE_ENV = 'IZZY_DS_UPDATE'; // 'all': write every screenshot (izzy-ds web update-screenshots)
 
-/** 'reflow' is always alone in its unit: it renders at viewports of its own (REFLOW_VIEWPORTS). */
-export type RenderCheck = 'axe' | 'visual' | 'pseudo' | 'motion' | 'reflow';
+/** The checks that are always alone in their unit, each in page visits of its own: 'reflow' at its viewports (REFLOW_VIEWPORTS), 'text-spacing' with a reader's spacing. */
+export const OWN_VISIT = ['reflow', 'text-spacing'] as const;
+export type RenderCheck = 'axe' | 'visual' | 'pseudo' | 'motion' | (typeof OWN_VISIT)[number];
 
 /** Storybook's own markup in iframe.html (its loaders, docs placeholder, no-preview and error panels): never the project's. */
 export const STORYBOOK_CHROME = '.sb-wrapper';
@@ -48,6 +50,8 @@ export interface UnitOutcome {
   motionNotes?: string[]; // what the motion pass couldn't judge (a hover that failed, a covered parking point)
   reflow?: ReflowFault[];
   reflowNotes?: string[]; // what the reflow check couldn't look at (content in a shadow root or a frame, under a clip-path; what only the narrow page has, out of view)
+  textSpacing?: TextSpacingFault[];
+  textSpacingNotes?: string[]; // what the text spacing check couldn't look at, or compare
   visual?: { status: 'match' | 'diff' | 'missing' | 'updated'; message?: string };
 }
 

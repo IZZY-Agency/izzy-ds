@@ -1,0 +1,2 @@
+/* test input: Card whose title is a visually hidden text */
+.title { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; white-space: nowrap; }

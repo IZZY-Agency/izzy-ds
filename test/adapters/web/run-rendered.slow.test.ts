@@ -98,12 +98,12 @@ describe('runRendered on web-static (pr, scope.all)', () => {
     expect(pr.filter((r) => r.outcome === 'error'), show(pr)).toEqual([]);
   });
 
-  it('judges the reflow of every state and route in the default look, each in a unit of its own (issue #125)', () => {
-    const reflow = pr.filter((r) => r.unit.endsWith('#reflow'));
-    expect(reflow.map((r) => r.unit.replace('#reflow', '')).sort()).toEqual(
+  it.each(['#reflow', '#text-spacing'])('judges every state and route in the default look, each in a unit of its own (issues #125, #126): %s', (check) => {
+    const own = pr.filter((r) => r.unit.endsWith(check));
+    expect(own.map((r) => r.unit.replace(check, '')).sort()).toEqual(
       pr.filter((r) => r.unit.endsWith(`@${renderedUnitId('web', 'x', 'y', DARK_EN).split('@')[1]}#screenshot`)).map((r) => r.unit.replace('#screenshot', '')).sort());
-    expect(reflow.length).toBeGreaterThan(1);
-    expect(reflow.filter((r) => r.outcome !== 'pass'), show(reflow)).toEqual([]);
+    expect(own.length).toBeGreaterThan(1);
+    expect(own.filter((r) => r.outcome !== 'pass'), show(own)).toEqual([]);
   });
 
   it("impeccable ran with Playwright's browser: its findings sit on the projection units", () => {

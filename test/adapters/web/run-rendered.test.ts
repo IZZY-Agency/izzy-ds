@@ -70,7 +70,7 @@ describe('planUnits', () => {
 });
 
 describe('planUnits with the default looks', () => {
-  it('adds one reflow unit per entry and route and look, beside the matrix, and none without looks (issue #125)', async () => {
+  it('adds one reflow and one text spacing unit per entry and route and look, beside the matrix, and none without looks (issues #125, #126)', async () => {
     const ctx = await ctxOf('pr');
     const themes = { ...HC_PROJECTION, appearances: ['dark', 'light'], projection: { brand: 'fx', appearance: 'dark' } };
     const configs = renderMatrix(themes, ctx.config, 'en-XA', 'pr');
@@ -79,8 +79,11 @@ describe('planUnits with the default looks', () => {
     expect(extra.map((u) => [u.id, u.checks, u.screenshot, u.config])).toEqual([
       [renderedUnitId('web', 'Button', 'default', DARK_EN, 'reflow'), ['reflow'], '', DARK_EN],
       ['web:rendered:route:/{locale}/list/@fx,dark,ltr,default,en#reflow', ['reflow'], '', DARK_EN],
+      [renderedUnitId('web', 'Button', 'default', DARK_EN, 'text-spacing'), ['text-spacing'], '', DARK_EN],
+      ['web:rendered:route:/{locale}/list/@fx,dark,ltr,default,en#text-spacing', ['text-spacing'], '', DARK_EN],
     ]);
-    expect(extra.map((u) => u.url)).toEqual(plan([]).filter((u) => u.config.appearance === 'dark' && u.config.locale === 'en' && u.config.textSize === 'default').map((u) => u.url));
+    const urls = plan([]).filter((u) => u.config.appearance === 'dark' && u.config.locale === 'en' && u.config.textSize === 'default').map((u) => u.url);
+    expect(extra.map((u) => u.url)).toEqual([...urls, ...urls]);
   });
 });
 

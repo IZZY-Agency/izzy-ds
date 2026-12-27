@@ -4,8 +4,9 @@
 //
 // runRendered builds the project (IZZY_DS_PSEUDO=1), starts its server (or serves a built Storybook), writes the plan,
 // runs `playwright test` with the kit's config and spec, and maps each unit's outcome to CheckUnitResults: the component
-// unit (axe, pseudo-locale, motion, impeccable) and its '#screenshot' unit, and in the default look a '#reflow' unit, which
-// has a page visit of its own at 320 px (reflow.ts); routes split the same way. Forced colours are
+// unit (axe, pseudo-locale, motion, impeccable) and its '#screenshot' unit, and in the default look a '#reflow' and
+// a '#text-spacing' unit, which have page visits of their own: at 320 px (reflow.ts), and with the text spacing a reader may
+// set (text-spacing.ts); routes split the same way. Forced colours are
 // not judged: axe reads the author's colours, not what is painted under forced colours (PR #60). The server stops in a `finally`.
 import { readdir } from 'node:fs/promises';
 import path from 'node:path';
@@ -30,8 +31,9 @@ import { impeccableBrowserEnv } from './impeccable-browser.js';
 import { loopingAnimationConfig } from './looping-animations.js';
 import { defaultLooks, renderMatrix } from './matrix.js';
 import { REFLOW_RULE, type ReflowFault } from './reflow.js';
+import { TEXT_SPACING, TEXT_SPACING_RULE, type TextSpacingFault } from './text-spacing.js';
 import {
-  PLAN_ENV, resultFile, RUNS_DIR, SCREENSHOTS_DIR, screenshotsComparable, UPDATE_ENV, type RenderCheck, type RenderPlan,
+  OWN_VISIT, PLAN_ENV, resultFile, RUNS_DIR, SCREENSHOTS_DIR, screenshotsComparable, UPDATE_ENV, type RenderCheck, type RenderPlan,
   type RenderUnit, type RunLayout, type UnitOutcome,
 } from './plan-file.js';
 import { runBuild, startServer, type Running } from './server.js';
@@ -97,8 +99,8 @@ function parseThemes(text: string, file: string): ThemesManifest {
 }
 
 /**
- * The plan's units: one per entry or route and configuration, and one `#reflow` unit per entry or route and each of
- * `looks` (defaultLooks; [] for a screenshot update, which judges nothing).
+ * The plan's units: one per entry or route and configuration, and one unit of each OWN_VISIT check per entry or route and
+ * each of `looks` (defaultLooks; [] for a screenshot update, which judges nothing).
  */
 export function planUnits(
   ctx: AdapterContext<WebOptions>, themes: ThemesManifest, configs: RenderConfig[], entries: GalleryEntry[], routes: string[], baseUrl: string, looks: RenderConfig[] = [],
@@ -125,9 +127,11 @@ export function planUnits(
   for (const e of entries) for (const c of configs) units.push(entryUnit(e, c, checksAt(c, !storybook)));
   for (const t of routes) for (const c of configs) units.push(routeUnit(t, c, checksAt(c, false)));
 
-  const reflowUnit = (u: RenderUnit): RenderUnit => ({ ...u, id: checkUnitOf(u, 'reflow'), screenshot: '' });
-  for (const e of entries) for (const c of looks) units.push(reflowUnit(entryUnit(e, c, ['reflow'])));
-  for (const t of routes) for (const c of looks) units.push(reflowUnit(routeUnit(t, c, ['reflow'])));
+  for (const check of OWN_VISIT) {
+    const own = (u: RenderUnit): RenderUnit => ({ ...u, id: checkUnitOf(u, check), screenshot: '' });
+    for (const e of entries) for (const c of looks) units.push(own(entryUnit(e, c, [check])));
+    for (const t of routes) for (const c of looks) units.push(own(routeUnit(t, c, [check])));
+  }
 
   // impeccable's configuration, the DESIGN.md projection; a unit there that the matrix lacks carries only its findings
   const projection: RenderConfig = {
@@ -241,11 +245,14 @@ const hardCodedFinding = (u: RenderUnit, t: TextItem): Finding => ({
   snippet: t.text, render: renderOf(u, t.where),
 });
 
+/** How a finding of the unit is excused: a spec holds an exception, and a route has none. */
+const excuseOf = (u: RenderUnit): string => (u.route === undefined
+  ? 'add a rendered exception with that reason to the spec'
+  : 'accept this finding into the baseline with that reason (check --accept): a route has no spec to hold an exception');
+
 const reflowFinding = (u: RenderUnit, f: ReflowFault): Finding => {
   const what = f.text ? JSON.stringify(f.text) : 'a control';
-  const excuse = u.route === undefined
-    ? 'add a rendered exception with that reason to the spec'
-    : 'accept this finding into the baseline with that reason (check --accept): a route has no spec to hold an exception';
+  const excuse = excuseOf(u);
   const message = {
     scrolls: () => f.element === 'html' // what no element accounts for (contentAt)
       ? withHint(`at 320 CSS px wide the page scrolls sideways by ${f.by} px, from something the check could not name (WCAG 1.4.10)`,
@@ -259,6 +266,14 @@ const reflowFinding = (u: RenderUnit, f: ReflowFault): Finding => {
   }[f.why]();
   return { rule: REFLOW_RULE, scope: 'web', stage: 'rendered', message, ...(f.text ? { snippet: f.text } : {}), render: renderOf(u, f.element, 'reflow') };
 };
+
+const SPACING = `line height ${TEXT_SPACING.lineHeight}, letters ${TEXT_SPACING.letterSpacing}em, words ${TEXT_SPACING.wordSpacing}em, paragraphs ${TEXT_SPACING.afterParagraph}em`;
+const textSpacingFinding = (u: RenderUnit, f: TextSpacingFault): Finding => ({
+  rule: TEXT_SPACING_RULE, scope: 'web', stage: 'rendered',
+  message: withHint(`${f.text ? JSON.stringify(f.text) : 'a control'} is whole, and ${f.by === null ? 'nowhere in view' : `cut off by ${f.by} px`} when a reader spaces the text out (WCAG 1.4.12: ${SPACING})`,
+    `let the box grow with its text (min-height for a set height, no set width), or, where the page shows it another way, ${excuseOf(u)}`),
+  ...(f.text ? { snippet: f.text } : {}), render: renderOf(u, f.element, 'text-spacing'),
+});
 
 export type Impeccable = { findings: Finding[] } | { error: string };
 
@@ -302,6 +317,11 @@ export function unitResults(u: RenderUnit, o: UnitOutcome, imp: Impeccable | und
         else main.findings.push(...o.reflow.map((f) => reflowFinding(u, f)));
         main.notes.push(...(o.reflowNotes ?? []));
       }
+      if (carried.includes('text-spacing')) {
+        if (o.textSpacing === undefined) main.errors.push('the text spacing check recorded no result');
+        else main.findings.push(...o.textSpacing.map((f) => textSpacingFinding(u, f)));
+        main.notes.push(...(o.textSpacingNotes ?? []));
+      }
       if (imp !== undefined) {
         if ('error' in imp) main.notRun.push({ check: 'impeccable', why: `impeccable didn't run (${IMPECCABLE})` });
         else main.findings.push(...imp.findings);
@@ -331,9 +351,9 @@ export function unitResults(u: RenderUnit, o: UnitOutcome, imp: Impeccable | und
 
 // ---- impeccable at the projection ----
 
-/** The units that carry impeccable's findings: those at the projection, never a check's own unit at another viewport. */
+/** The units that carry impeccable's findings: those at the projection, never a check's own unit (OWN_VISIT). */
 export const impeccableUnits = (units: readonly RenderUnit[], projection: RenderConfig): RenderUnit[] =>
-  units.filter((u) => sameConfig(u.config, projection) && !u.checks.includes('reflow'));
+  units.filter((u) => sameConfig(u.config, projection) && !OWN_VISIT.some((check) => u.checks.includes(check)));
 
 /** What `runImpeccable` returns, as `impeccableByUnit` reads it. */
 export interface ImpeccableOut {

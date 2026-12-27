@@ -280,7 +280,7 @@ export interface JudgeInput {
  * that such a rule was judged somewhere, and they show it of no other rule. The other rules' units are the rest of a
  * state's.
  */
-const OWN_CHECK: Readonly<Record<string, string>> = { 'web/reflow': 'reflow' };
+const OWN_CHECK: Readonly<Record<string, string>> = { 'web/reflow': 'reflow', 'web/text-spacing': 'text-spacing' };
 const OWNED: ReadonlySet<string | undefined> = new Set(Object.values(OWN_CHECK));
 
 /**

@@ -1,0 +1,5 @@
+/* test input: Card in a box that its text just fills. The number above grows by the added line height; the subtitle, one word to a line, has more than that already, and doesn't shrink to make room */
+body .card.card { display: block; border: 0; padding: 0; block-size: 264px; overflow: hidden; }
+body .card .num { display: block; font-size: 40px; line-height: 1; }
+body .card .title, body .card .link { display: none; }
+body .card .subtitle { white-space: pre; font-size: 16px; line-height: 2; }

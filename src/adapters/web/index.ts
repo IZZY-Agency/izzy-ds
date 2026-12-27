@@ -9,6 +9,7 @@ import { webOptionsSchema, webOutputOptionsSchema, type WebOptions } from './opt
 import { findWebPackageDirs } from './project.js';
 import { AXE_RULE_IDS, AXE_VERSION } from './rendered/axe-rules.js';
 import { REFLOW_RULE } from './rendered/reflow.js';
+import { TEXT_SPACING_RULE } from './rendered/text-spacing.js';
 import { runRendered } from './rendered/run-rendered.js';
 import { webScan } from './scan.js';
 import { runSource, sourceLinkUnits } from './source/run-source.js';
@@ -32,13 +33,14 @@ export const webAdapter = defineAdapter<WebOptions>({
   optionsSchema: webOptionsSchema,
   outputOptionsSchema: webOutputOptionsSchema,
   // A spec's rendered-exceptions may cover axe's audit (issue #160), a third-party judge that can be wrong on an
-  // element, and web/reflow (issue #125), whose criterion itself exempts content that needs two dimensions. Never a screenshot comparison, a hard-coded string, motion, impeccable (it has its own reasoned marker) or
+  // element; web/reflow (issue #125), whose criterion itself exempts content that needs two dimensions; and web/text-spacing
+  // (issue #126), whose criterion is met where the page shows what is cut off another way. Never a screenshot comparison, a hard-coded string, motion, impeccable (it has its own reasoned marker) or
   // Storybook's a11y run (its overrides carry their own reason). The id must be a rule of the axe-core the kit pins, so a
   // misspelt one is refused rather than left to match nothing (review finding 8 of #160).
   renderedExceptionRules: (rule) => {
-    if (rule === REFLOW_RULE) return { allowed: true };
+    if (rule === REFLOW_RULE || rule === TEXT_SPACING_RULE) return { allowed: true };
     const id = /^web\/axe\/([^/]+)$/.exec(rule)?.[1];
-    if (id === undefined) return { allowed: false, why: "only axe's audit, web/axe/<rule>, and web/reflow can be excepted on web" };
+    if (id === undefined) return { allowed: false, why: "only axe's audit, web/axe/<rule>, web/reflow and web/text-spacing can be excepted on web" };
     return AXE_RULE_IDS.has(id) ? { allowed: true } : { allowed: false, why: `${id} is not a rule of axe-core ${AXE_VERSION}` };
   },
   tokenOutput: webTokenOutput,

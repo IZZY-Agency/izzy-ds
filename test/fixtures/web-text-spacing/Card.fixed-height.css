@@ -1,0 +1,2 @@
+/* test input: Card whose subtitle, one word to a line (the test puts the line breaks into its HTML), has a set height that its lines just fill and that hides the rest */
+.subtitle { white-space: pre; line-height: 1.2; block-size: 8.4em; overflow: hidden; }

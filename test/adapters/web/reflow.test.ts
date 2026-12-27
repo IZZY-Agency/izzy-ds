@@ -3,10 +3,10 @@
 import { describe, expect, it } from 'vitest';
 import type { Config } from '../../../src/core/config.js';
 import { renderedUnitId } from '../../../src/check/units.js';
-import { readPageContent, type ContentItem, type PageContent } from '../../../src/adapters/web/rendered/cut-content.js';
+import { BUDGETS, readPageContent, type ContentItem, type PageContent, type UnsureItem } from '../../../src/adapters/web/rendered/cut-content.js';
 import { defaultLooks } from '../../../src/adapters/web/rendered/matrix.js';
 import type { RenderUnit } from '../../../src/adapters/web/rendered/plan-file.js';
-import { firstMove, parkedCount, reflowFaults, unjudgedNote } from '../../../src/adapters/web/rendered/reflow.js';
+import { doubtfulCount, firstMove, parkedCount, reflowFaults, unjudgedNote } from '../../../src/adapters/web/rendered/reflow.js';
 import { impeccableUnits, unitResults } from '../../../src/adapters/web/rendered/run-rendered.js';
 import type { ThemesManifest } from '../../../src/adapters/web/tokens/output.js';
 
@@ -25,14 +25,18 @@ describe('defaultLooks', () => {
   });
 });
 
-const content = (c: Partial<PageContent>): PageContent => ({ scrolls: [], cut: [], whole: [], unjudged: { shadow: 0, shape: 0, frame: 0 }, incomplete: null, ...c });
-const item = (name: string, more: Partial<ContentItem> = {}): ContentItem => ({ id: '', kind: 'a', name, place: name, ...more });
+const NONE = { shadow: 0, shape: 0, frame: 0, blank: 0, bound: 0, margin: 0, spacing: 0 };
+const content = (c: Partial<PageContent>): PageContent => ({ scrolls: [], cut: [], whole: [], unsure: [], missing: [], unjudged: NONE, rtl: false, incomplete: null, ...c });
+const item = (name: string, more: Partial<ContentItem> = {}): ContentItem => ({ id: '', kind: 'a', name, place: name, key: '0', ...more });
 const cut = (name: string, element: string, by: number, more: Partial<ContentItem> = {}) => ({ ...item(name, more), element, by, gone: false });
 
 describe('readPageContent', () => {
   it('takes a measurement as it is', () => {
-    const c = content({ scrolls: [{ element: 'x', by: 1 }], cut: [cut('k', 'x', 9)], whole: [item('k')] });
-    expect(readPageContent(c)).toEqual(c);
+    const c = content({
+      scrolls: [{ element: 'x', by: 1 }], cut: [cut('k', 'x', 9)], whole: [item('k', { place: 'b#0', key: '1#0' }), item('k', { place: 'b#1', key: '1#1' })],
+      unsure: [{ ...item('k', { place: 'c', key: '2' }), why: 'shape' }], missing: [{ key: '3', element: '', how: 'removed' }], unjudged: { ...NONE, shape: 1, frame: 2 },
+    });
+    expect(readPageContent(c, 'reflow')).toEqual(c);
   });
 
   it.each([
@@ -40,14 +44,61 @@ describe('readPageContent', () => {
     ['a number that is none', { ...content({}), cut: [cut('k', 'x', NaN)] }], ['an endless one', { ...content({}), scrolls: [{ element: 'x', by: Infinity }] }],
     ['a name that is no text', { ...content({}), whole: [{ ...item('k'), name: 5 }] }], ['a name too long', { ...content({}), whole: [item('k'.repeat(201))] }],
     ['a path too long', { ...content({}), cut: [cut('k', 'x'.repeat(10_001), 9)] }],
-    ['too many items', { ...content({}), whole: Array.from({ length: 40_001 }, () => item('k')) }],
   ])('refuses %s', (_, answer) => {
-    expect(() => readPageContent(answer)).toThrow(/^the page's answer to the reflow measurement can't be read, so nothing was checked: /);
+    expect(() => readPageContent(answer, 'reflow')).toThrow(/^the page's answer to the reflow measurement can't be read, so nothing was checked: /);
+  });
+
+  const nth = (n: number) => item('k', { place: `p${n}`, key: `${n}` });
+  const unsure = (n: number, why: UnsureItem['why']): UnsureItem => ({ ...nth(n), why });
+  const many = (n: number, from = 0) => Array.from({ length: n }, (_, i) => nth(from + i));
+  it.each<[string, Partial<PageContent>, string]>([
+    ['less than nothing cut off', { cut: [cut('k', 'x', -4)] }, 'cut.0.by'], ['nothing cut off', { cut: [cut('k', 'x', 0)] }, 'cut.0.by'],
+    ['a part of a px', { cut: [cut('k', 'x', 1.5)] }, 'cut.0.by'], ['nothing past the edge', { scrolls: [{ element: 'x', by: 0 }] }, 'scrolls.0.by'],
+    ['less than no frame', { unjudged: { ...NONE, frame: -1 } }, 'unjudged.frame'], ['half a frame', { unjudged: { ...NONE, frame: 0.5 } }, 'unjudged.frame'],
+    ['more frames than elements', { unjudged: { ...NONE, frame: 20_001 } }, 'unjudged.frame'],
+    ['a bound of nothing', { incomplete: { what: 'elements', most: 0 } }, 'incomplete.most'],
+    ['a key that is none', { whole: [item('k', { key: 'k' })] }, 'whole.0.key'],
+    ['one item cut and whole', { cut: [cut('k', 'x', 9, { place: 'p', key: '1' })], whole: [nth(0), item('k', { place: 'p', key: '2' })] }, 'whole.1.place'],
+    ['one key for two items', { cut: [cut('k', 'x', 9, { place: 'p', key: '1' })], whole: [item('k', { place: 'q', key: '1' })] }, 'whole.0.key'],
+    ['one item judged and not', { whole: [nth(1)], unsure: [{ ...nth(1), why: 'shape' }] }, 'unsure.0.place'],
+    ['one item there and missing', { whole: [nth(1)], missing: [{ key: '1', element: 'x', how: 'lost' }] }, 'missing.0.key'],
+    ['one element past the edge twice', { scrolls: [{ element: 'x', by: 1 }, { element: 'x', by: 2 }] }, 'scrolls.1.element'],
+    ['a text not judged that no count tells', { unsure: [unsure(1, 'margin')] }, 'unjudged.margin'], ['a count that no text has', { unjudged: { ...NONE, blank: 1 } }, 'unjudged.blank'],
+    ['a count of another reason', { unsure: [unsure(1, 'spacing')], unjudged: { ...NONE, bound: 1 } }, 'unjudged.bound'],
+    ['a text under a shape that no count tells', { unsure: [unsure(1, 'shape')] }, 'unjudged.shape'], ['more shapes than texts under them', { unsure: [unsure(1, 'shape')], unjudged: { ...NONE, shape: 2 } }, 'unjudged.shape'],
+    ['a text not judged for a frame', { unsure: [{ ...nth(1), why: 'frame' as 'shape' }], unjudged: { ...NONE, frame: 1 } }, 'unsure.0.why'],
+    ['more items than are measured, with those not judged', { whole: many(10_000), unsure: Array.from({ length: 10_001 }, (_, i) => unsure(10_000 + i, 'margin')), unjudged: { ...NONE, margin: 10_001 } }, 'whole'],
+    ['more items than are measured', { cut: many(10_001).map((i) => ({ ...cut('k', 'x', 9), ...i })), whole: many(10_000, 10_001) }, 'whole'],
+  ])('refuses %s, and says where', (_, answer, where) => {
+    expect(() => readPageContent(content(answer), 'reflow')).toThrow(`the page's answer to the reflow measurement can't be read, so nothing was checked: ${where}: `);
+  });
+
+  it('takes as many items as are measured', () => {
+    expect(readPageContent(content({ whole: many(20_000) }), 'reflow').whole).toHaveLength(20_000);
+    // the walk counts the elements in <body>: it, and <html> for what no element accounts for, come on top
+    const wide = (n: number) => content({ scrolls: Array.from({ length: n }, (_, i) => ({ element: `x${i}`, by: 1 })) });
+    expect(readPageContent(wide(20_002), 'reflow').scrolls).toHaveLength(20_002);
+    expect(() => readPageContent(wide(20_003), 'reflow')).toThrow(/so nothing was checked: scrolls: /);
+    // <body> may have a shadow root, and it and <html> a shape; a frame is an element in <body>
+    for (const [kind, most] of [['shadow', 20_001], ['frame', 20_000]] as const) {
+      expect(readPageContent(content({ unjudged: { ...NONE, [kind]: most } }), 'reflow').unjudged[kind]).toBe(most);
+      expect(() => readPageContent(content({ unjudged: { ...NONE, [kind]: most + 1 } }), 'reflow')).toThrow(`so nothing was checked: unjudged.${kind}: `);
+    }
+    // under a shape: each text node, and each element in <body> and <body> itself as a control
+    const held = (n: number) => content({ unsure: Array.from({ length: n }, (_, i) => unsure(i, 'shape')), unjudged: { ...NONE, shape: 20_002 } });
+    expect(readPageContent(held(40_001), 'reflow').unsure).toHaveLength(40_001);
+    expect(() => readPageContent(held(40_002), 'reflow')).toThrow(/so nothing was checked: unsure: /);
+    const lost = (n: number) => content({ missing: Array.from({ length: n }, (_, i) => ({ key: `${i}`, element: '', how: 'removed' as const })) });
+    expect(readPageContent(lost(40_001), 'text spacing').missing).toHaveLength(40_001);
+    expect(() => readPageContent(lost(40_002), 'text spacing')).toThrow(/so nothing was checked: missing: /);
+    // what a shape holds is counted by the shape alone, whatever it holds
+    const shaped = content({ whole: many(20_000), unsure: Array.from({ length: 9 }, (_, i) => unsure(20_000 + i, 'shape')), unjudged: { ...NONE, shape: 2 } });
+    expect(readPageContent(shaped, 'reflow')).toEqual(shaped);
   });
 
   it('refuses a measurement that stopped before the end of the page', () => {
-    for (const what of ['elements', 'text nodes', 'lines of text', 'texts and controls'] as const) {
-      expect(() => readPageContent(content({ incomplete: { what, most: 5 } }))).toThrow(`the page has more than 5 ${what}, more than the reflow check measures, so nothing was checked`);
+    for (const what of BUDGETS) {
+      expect(() => readPageContent(content({ incomplete: { what, most: 5 } }), 'reflow')).toThrow(`the page has more than 5 ${what}, more than the reflow check measures, so nothing was checked`);
     }
   });
 });
@@ -131,6 +182,25 @@ describe('reflowFaults', () => {
     expect(parkedCount(content({}), null)).toBe(0);
   });
 
+  it('fails nothing by a wide page that has the item and cannot judge it, whatever the reason, and counts it', () => {
+    const narrow = content({ cut: [cut('k', 'x', 9), cut('l', 'x', 9, { place: 'l#0' }), cut('m', 'x', 9, { place: 'l#2' })] });
+    const wide = (why: UnsureItem['why']) => content({ unsure: ['k', 'l', 'm'].map((name) => ({ ...item(name), why })) });
+    for (const why of ['shape', 'blank', 'margin', 'spacing'] as const) expect([why, reflowFaults(narrow, wide(why)), doubtfulCount(narrow, wide(why)), parkedCount(narrow, wide(why))]).toEqual([why, [], 2, 0]);
+    // cut there too, or not judged there, alike in all but their place: neither makes it fail, and which it is can't be told
+    const neither = content({ cut: [cut('k', 'x', 9, { place: 'p' })], unsure: [{ ...item('k', { place: 'q' }), why: 'shape' }] });
+    expect([reflowFaults(content({ cut: [cut('k', 'x', 9)] }), neither), doubtfulCount(content({ cut: [cut('k', 'x', 9)] }), neither)]).toEqual([[], 1]);
+    // one that is judged whole and one that isn't, alike in all but their place: which it is can't be told, so it has no match
+    const both = content({ whole: [item('k', { place: 'p' })], unsure: [{ ...item('k', { place: 'q' }), why: 'shape' }] });
+    expect([reflowFaults(content({ cut: [cut('k', 'x', 9)] }), both), doubtfulCount(content({ cut: [cut('k', 'x', 9)] }), both)]).toEqual([[{ element: 'x', by: 9, why: 'unmatched', text: 'k' }], 0]);
+    expect([doubtfulCount(narrow, content({})), doubtfulCount(content({}), null)]).toEqual([0, 0]);
+  });
+
+  it('counts what the narrow page cannot judge when it asks whether an id is of one element', () => {
+    // two elements share the id there, one of them not judged: the id alone decides nothing, the text does
+    const narrow = content({ cut: [cut('k', 'x', 9, { id: 'i' })], unsure: [{ ...item('l', { id: 'i' }), why: 'blank' }] });
+    expect(reflowFaults(narrow, content({ whole: [item('k', { place: 'elsewhere' })], cut: [cut('other', 'x', 9, { id: 'i' })] }))).toEqual([{ element: 'x', by: 9, why: 'cut', text: 'k' }]);
+  });
+
   it('refuses to judge a cut without the wide measurement', () => {
     expect(() => reflowFaults(content({ cut: [cut('k', 'x', 9)] }), null)).toThrow(/wide/);
   });
@@ -144,7 +214,7 @@ describe('firstMove', () => {
     expect(at({ cut: [k(9)], whole: [item('10:01', { place: 'b#0' })] }, { cut: [k(10, { name: 'l' })], whole: [item('10:02', { place: 'b#0' }), item('new')] })).toBeNull();
     expect(at({ whole: [item('10:01', { place: 'b#0' })] }, { whole: [item('10:02', { place: 'b#0' })] }, true)).toBeNull();
     expect(at({ scrolls: [{ element: 'x', by: 9 }] }, { scrolls: [{ element: 'x', by: 8 }] })).toBeNull();
-    expect(at({ unjudged: { shadow: 0, shape: 0, frame: 1 } }, {})).toBeNull();
+    expect(at({ unjudged: { ...NONE, frame: 1 } }, {})).toBeNull();
   });
 
   it.each([
@@ -166,9 +236,11 @@ describe('firstMove', () => {
 
 describe('unjudgedNote', () => {
   it('names in one sentence each kind the page has, or is null', () => {
-    expect(unjudgedNote({ shadow: 0, shape: 0, frame: 0 }, 0)).toBeNull();
-    expect(unjudgedNote({ shadow: 2, shape: 1, frame: 3 }, 0)).toBe('not judged for being cut off at 320 px: content in a shadow root (2 on this page), content under a clip-path or a mask (1 on this page), content in a frame (3 on this page)');
-    expect(unjudgedNote({ shadow: 0, shape: 0, frame: 1 }, 2)).toBe('not judged for being cut off at 320 px: content in a frame (1 on this page), 2 elements exist only at 320 px and lie wholly out of view');
+    expect(unjudgedNote(NONE, 0)).toBeNull();
+    expect(unjudgedNote({ ...NONE, shadow: 2, shape: 1, frame: 3 }, 0)).toBe('not judged for being cut off at 320 px: content in a shadow root (2 on this page), content under a clip-path or a mask (1 on this page), content in a frame (3 on this page)');
+    expect(unjudgedNote({ ...NONE, frame: 1 }, 2)).toBe('not judged for being cut off at 320 px: content in a frame (1 on this page), 2 elements exist only at 320 px and lie wholly out of view');
+    expect(unjudgedNote({ ...NONE, blank: 2 }, 0, 1)).toBe('not judged for being cut off at 320 px: text in a mirrored, turned or vertical box, cut off by no more than its letter spacing (2 on this page), 1 element is cut off there and can\'t be judged at 1280 px');
+    expect(unjudgedNote(NONE, 0, 2)).toBe("not judged for being cut off at 320 px: 2 elements are cut off there and can't be judged at 1280 px");
   });
 });
 

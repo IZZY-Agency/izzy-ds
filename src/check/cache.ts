@@ -136,7 +136,8 @@ const unitResult = z
 // which now is a not-run outcome of its own and never cached; a reasoned exception would pass that unit.
 // Format 6 (#125): a format 5 entry holds a state's results from before its reflow was judged; reused, the state would have
 // no `#reflow` unit and nothing would say so.
-const CACHE_FORMAT = 6;
+// Format 7 (#126): the same of a format 6 entry and the `#text-spacing` unit.
+const CACHE_FORMAT = 7;
 const entry = z.object({ version: z.literal(CACHE_FORMAT), key: z.string(), digest: z.string().min(1), results: z.array(unitResult) }).strict();
 
 interface OddPath {

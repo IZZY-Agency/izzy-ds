@@ -787,7 +787,7 @@ What each stage checks:
 | `freshness` | the committed generated files match what `izzy-ds build` would write now |
 | `spec` | the token source, the token tests, contrast in every brand and appearance, and the specs |
 | `source` | each source file with stylelint and the izzy-ds rules, the template and JSX scanner, ESLint's accessibility pack, and impeccable |
-| `rendered` | each gallery state and route in Playwright's Chromium: axe, the pseudo-locale pass, looping animations, reflow at 320 px, screenshots (compared on linux only) and impeccable at the DESIGN.md look |
+| `rendered` | each gallery state and route in Playwright's Chromium: axe, the pseudo-locale pass, looping animations, reflow at 320 px, text spacing, screenshots (compared on linux only) and impeccable at the DESIGN.md look |
 
 Add `--json` for the full report, with every unit and finding.
 
@@ -969,22 +969,59 @@ The summary line then reads `1 suppressed (1 by exception)`. Every run with the 
 
 An exception is for content the page shows another way, such as links that move into a drawer with a button at a narrow width, or a title cut by an ellipsis whose full text is one click away. It needs what every exception needs: the states, the configurations, the element as the finding prints it, a reason that says where the content is, and evidence. A route has no spec, so its finding goes to the baseline: `check --accept <id> --reason '<who decided>: <why>'`.
 
-The unit is an error, not a pass, when the page can't be judged: it throws an uncaught error, a script still moves its layout after 3 seconds, its CSS turns it right to left while `<html dir>` says left to right, or it is too large to measure (more than 20,000 elements, 20,000 text nodes, 50,000 lines of text, or 20,000 texts and controls).
+The unit is an error, not a pass, when the page can't be judged: it throws an uncaught error, a script still moves its layout after 3 seconds, its CSS turns it right to left while `<html dir>` says left to right, or it is too large to measure (more than 20,000 elements, 20,000 text nodes, 50,000 lines of text, 50,000 words in text that keeps its spaces, or 20,000 texts and controls).
 
 #### What `web/reflow` does not judge
 
 It measures the page; it doesn't rebuild the browser's layout. A person still looks at:
 
-- content in a frame, in a shadow root, or under a `clip-path` or a mask. When the page has any, the unit's detail says so;
+- content in a frame, in an open shadow root, or under a `clip-path` or a mask. When the page has any, the unit's detail says so;
+- content in a closed shadow root. The check can't see that there is one, so the unit's detail says nothing;
 - content that only the narrow page has and that lies wholly out of view there. The unit's detail says how many elements;
+- content that is cut off at 320 px and could not be judged at 1280, for any reason in this list. The unit's detail says how many elements;
+- a text that is mirrored, turned by a transform or written vertically, when no more of it is cut off than its letter spacing. That loss may be the blank after the last letter, and the check doesn't know on which side the browser put it. A larger loss fails. The unit's detail says how many texts;
+- a text with letter spacing that is cut off in a box with a 3D transform, or in one that has a `zoom` and is mirrored, turned or written vertically. There the page doesn't say how large that blank is drawn, so no loss is judged, however large. The unit's detail says how many texts;
+- a text whose letter spacing adds a length and a percentage (`calc(1px + 10%)`), when it is cut off along its lines. The unit's detail says how many;
+- what goes past the padding edge of a box with an `overflow-clip-margin` (under `overflow: clip` or paint containment), or past its content edge when the margin is of the `content-box`: the check can't tell where such a box clips. What stays inside is judged. The unit's detail says how many texts and controls;
+- a loss above or below a text that is smaller than a quarter of its font size, since a line's box is taller than its letters. In vertical writing that is a loss at its sides. A text turned by a transform counts as one whose lines run across;
 - content whose element is fixed inside an ancestor with a `transform`: it is judged against the window, not against that ancestor;
 - a button or link whose text is whole while part of its box is cut off;
 - a text already shortened at 1280 px, by an ellipsis for example, however much shorter it is at 320;
 - content that is transparent when the page loads, such as a section that fades in as it is scrolled to;
 - texts or controls that overlap;
-- whether content that isn't rendered at 320 px at all can be reached some other way.
+- whether content that isn't rendered at 320 px at all can be reached some other way;
+- content past the page's edge inside an ancestor with layout containment (`contain: layout`, `strict` or `content`, `content-visibility: auto`, or a size container): nothing clips it, and the page doesn't scroll to it ([#276](https://github.com/IZZY-Agency/izzy-ds/issues/276)).
 
-A box that clips an empty part of a scrolling region inside it can make content fail that is all in view. That one needs an exception.
+Three things can make content fail that is all in view, here and in `web/text-spacing`, and need an exception: a box that clips an empty part of a scrolling region inside it; a scrolling region that is mirrored or turned, since the check takes its scrolling to start where it would without that; and letter spacing in an SVG drawn larger than its own size, since the blank after the last letter is taken off at the size it is written.
+
+A text is judged by its letters, in both rules. The letter spacing after a line's last letter, and a space kept at a line's end, show nothing and don't count as cut off. That holds for text as it is usually drawn, moved or scaled; the list above has the cases where the check can't tell.
+
+#### Text spacing
+
+`web/text-spacing` (WCAG 1.4.12) opens each state and route once more, in the default look at 1280 px, measures it, adds the spacing a reader may set, and measures again. The spacing is WCAG's: line height 1.5, letter spacing 0.12em, word spacing 0.16em, and 2em after a paragraph (`<p>`), each by the text's own font size. A value your page sets higher is kept. The check fails for **a text or a control that is whole without the spacing and cut off with it**, because a box or the page hides its overflow. It also fails when nothing of it is left in view: its box has shrunk to nothing, or the page takes it away (`display: none`). A text is followed wherever the page puts it. Let the box grow with its text: `min-height` in place of a set height, and no set width.
+
+What is cut off without the spacing too (a title that already ends in an ellipsis, a closed drawer) is taken as meant, and so is what is hidden on purpose, as for `web/reflow`. A box that scrolls loses nothing. Both criteria are level AA, so both rules apply at either `a11yLevel`.
+
+An exception is for a text the page shows in full another way, for example a title cut by an ellipsis whose full text is one click away. It needs what an exception for `web/reflow` needs, and a route's finding goes to the baseline in the same way. The unit is an error for the same reasons, and also when the page lets no style sheet in. A content security policy doesn't cause that: the check opens the page with the policy off.
+
+#### What `web/text-spacing` does not judge
+
+A person still looks at:
+
+- content in a frame, in an open shadow root, or under a `clip-path` or a mask. When the page has any, the unit's detail says so;
+- content in a closed shadow root. The check can't see that there is one, so the unit's detail says nothing;
+- content that is there only once the spacing is added, and cut off, also a text in an element that was there, or the label of a button that showed none. The unit's detail says how many elements;
+- a text or control that was whole and that the page then removes from the document, hides by `visibility`, `opacity`, `inert` or `aria-hidden`, or writes anew. The unit's detail says how many elements;
+- a text that keeps a spacing of its own below the one added, as one in a `style` attribute with `!important` does. The unit's detail names the property and says how many elements; for the space after a paragraph (`margin-block-end`), how many paragraphs, with a text or without. Where axe runs too (gallery states, not routes), its `avoid-inline-spacing` reports the attribute;
+- a text whose letter or word spacing adds a length and a percentage (`calc(1px + 10%)`): how large it is can't be told, so it stays as it is. The unit's detail says how many elements;
+- a mirrored, turned or vertical text cut off by no more than its letter spacing, or by any amount under a 3D transform or a `zoom`; what goes past a box with an `overflow-clip-margin`, and a loss smaller than a quarter of the font size across the lines: as for `web/reflow`;
+- a text already cut off without the spacing, however much more of it is lost with it;
+- content that is transparent when the page loads, and content fixed inside an ancestor with a `transform`, which is judged against the window;
+- text that overlaps other text, or runs out of its box with nothing cutting it off;
+- the text inside a field, which is judged by its box, and text drawn by CSS (`::before`, `::after`);
+- a button or link whose text is whole while part of its box is cut off;
+- a font whose own line height (`line-height: normal`) is above 1.5: it is set to 1.5, so its lines get closer together, not farther apart;
+- in a script whose letters join, such as Arabic, a loss smaller than the letter spacing: the browser adds none there, and the check takes it off all the same.
 
 ### Exit codes
 
@@ -1156,7 +1193,7 @@ ERROR    web:source:eslint:shared/Badge.tsx  outside packageDir app: ESLint runs
 
 ## Known limits
 
-- **The rendered checks need a gallery and a browser.** Accessibility in the browser, the pseudo-locale pass for hard-coded strings, looping animations, reflow and screenshots run only when `platforms.web.options.rendered` is set, a spec lists web, the gallery shows its states and Playwright's Chromium is installed; otherwise `izzy-ds check --stage rendered` reports a `NOT-RUN` unit that says which. Screenshots compare on linux only (the pinned Playwright image); record them there with `izzy-ds web update-screenshots`.
+- **The rendered checks need a gallery and a browser.** Accessibility in the browser, the pseudo-locale pass for hard-coded strings, looping animations, reflow, text spacing and screenshots run only when `platforms.web.options.rendered` is set, a spec lists web, the gallery shows its states and Playwright's Chromium is installed; otherwise `izzy-ds check --stage rendered` reports a `NOT-RUN` unit that says which. Screenshots compare on linux only (the pinned Playwright image); record them there with `izzy-ds web update-screenshots`.
 - **`doctor` reports and fixes nothing.** `izzy-ds doctor` lists what is stale, missing or out of date and how ready each platform is for the next level; each problem names the command that fixes it. Without `--rendered` izzy-ds starts no project build and writes nothing of its own into the project; code the project supplies to its own compiler (a Tailwind plugin) can still have effects. A source check that needs a build (only Android and iOS have such checks) is listed as not verified. With `--rendered` it runs the rendered stage as `check` does, so the project's rendered build writes its own output and the stage its run folders in the ignored `.izzy-ds/cache/`, while `doctor` itself writes no config, baseline or last report. A missing config is reported with the `init` command that sets the project up.
 - **CSS-in-JS isn't checked** (spec §7.1a): styled-components, Emotion, Stitches, Linaria, goober, styled-jsx, vanilla-extract and Panda CSS. The example app uses none, and this guide doesn't cover one. If you add one, its styles are not checked, and W1 doesn't warn you.
 - **Unsupported files are errors**, not skips: `.mdx` markup, and `.sass`, `.styl` and `.sss` stylesheets. Keep them out of `source`.
