@@ -44,10 +44,10 @@ export const androidAdapter = defineAdapter<AndroidOptions>({
   sourceLinkUnits: androidLinkUnits,
   // at edit only detekt runs, over the Kotlin files (build scripts too): izzy-ds reads an XML file's suppression markers
   // and strings itself, Lint starts no Gradle there, and the stage takes no other kind of file (issue #145)
-  filesForTools: (root, config, scope) => kotlinForDetekt({ root, config, scope }),
+  filesForTools: (ctx) => kotlinForDetekt(ctx),
   // a configured javaHome is probed only when the trust store holds it (the source stage's own check); the stages the
-  // check runs say which tools it needs (review F9)
-  toolVersions: (root, stages) => androidToolVersions(root, { env: process.env, run: runProcess, trusted: trustedByStore(root, process.env) }, stages),
+  // check runs say which tools it needs (review F9), and with its tier whether the kit's versions count (issue #286)
+  toolVersions: (root, stages, tier) => androidToolVersions(root, { env: process.env, run: runProcess, trusted: trustedByStore(root, process.env) }, stages, tier),
   renderedExceptionRules: androidExceptionRules,
   run: (ctx, stage) =>
     stage === 'source'

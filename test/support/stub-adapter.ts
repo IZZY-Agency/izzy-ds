@@ -2,7 +2,6 @@
 import type { RepoGap } from '../../src/core/glob.js';
 import { z } from 'zod';
 import type { Adapter } from '../../src/core/adapter.js';
-import type { Config } from '../../src/core/config.js';
 import type { CheckScope } from '../../src/core/seams.js';
 import type { CheckUnitResult, Platform, Stage } from '../../src/core/types.js';
 
@@ -16,7 +15,7 @@ export interface StubInit {
   hosts?: NodeJS.Platform[];
   sourceReadsTranslations?: true;
   sourceLinkUnits?: NonNullable<Adapter['sourceLinkUnits']>;
-  filesForTools?: (root: string, config: Config, scope: CheckScope) => Promise<string[]>;
+  filesForTools?: Adapter['filesForTools'];
 }
 export interface StubAdapter extends Adapter {
   calls: { method: string; stage?: string; stages?: readonly Stage[]; scope?: CheckScope; files?: string[]; noTools?: true }[];
@@ -36,7 +35,7 @@ export function stubAdapter(platform: Platform, init: StubInit = {}): StubAdapte
     optionsSchema: z.strictObject({}),
     outputOptionsSchema: z.strictObject({}),
     tokenOutput: { platform, generate: async () => [] },
-    detect: async () => false,
+    detect: async () => ({ found: false, gaps: [] }),
     async toolVersions(_root, stages) {
       calls.push({ method: 'toolVersions', ...(stages === undefined ? {} : { stages }) });
       if (init.toolVersions instanceof Error) throw init.toolVersions;

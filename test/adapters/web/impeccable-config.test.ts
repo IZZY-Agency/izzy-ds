@@ -10,6 +10,7 @@ import {
 } from '../../../src/adapters/web/source/impeccable-config.js';
 import { engineBinary } from '../../../src/adapters/web/source/impeccable-run.js';
 import { tempDir } from '../../helpers/temp.js';
+import { limit } from '../../helpers/limits.js';
 
 const repoRoot = path.resolve(import.meta.dirname, '../../..');
 
@@ -146,7 +147,7 @@ describe("ignoreFiles globs agree with the engine's own matcher (impeccable 0.1.
     const engine = all.map((f) => [path.relative(root, f), !kept.has(f)]);
     const mirror = all.map((f) => [path.relative(root, f), hiddenBy(config, finding({ file: f }), root)?.kind === 'ignoreFiles']);
     expect(mirror).toEqual(engine);
-  }, 30_000);
+  }, limit(30_000));
 });
 
 describe('colors (config.rs tests::colors)', () => {

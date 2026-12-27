@@ -1,6 +1,6 @@
 import { readdir } from 'node:fs/promises';
 import path from 'node:path';
-import { walkRepo } from '../../core/glob.js';
+import { gapsOnce, listingGap, readingGap, walkRepo, type RepoGap } from '../../core/glob.js';
 import { readTextSafe, resolveInside } from '../../core/safe-fs.js';
 import { installedVersion, projectBound } from './packages.js';
 import { byCodePoint } from '../../core/order.js';
@@ -91,16 +91,22 @@ export async function readWebProject(root: string, packageDir: string): Promise<
 
 const SKIP_DIRS = new Set(['node_modules', 'dist', '.git']);
 
-// Repo-relative POSIX directories (`.` for the root) to depth 2 whose package.json lists a web framework.
-export async function findWebPackageDirs(root: string): Promise<string[]> {
+/**
+ * `dirs`: repo-relative POSIX directories (`.` for the root) to depth 2 whose package.json lists a web framework. `gaps`:
+ * the folders it could not look in. It lists folders itself: walkRepo has no depth limit, so it would read the whole tree.
+ */
+export async function findWebPackageDirs(root: string): Promise<{ dirs: string[]; gaps: RepoGap[] }> {
   const found: string[] = [];
+  const gaps: RepoGap[] = [];
   const visit = async (rel: string, depth: number): Promise<void> => {
     const abs = rel === '.' ? root : path.join(root, rel);
     let pkg: PackageJson | null = null;
     try {
       pkg = await readPackageJson(root, rel === '.' ? 'package.json' : `${rel}/package.json`);
-    } catch {
-      pkg = null; // no package.json, or not JSON: not a web package
+    } catch (err) {
+      // no package.json, or not JSON: not a web package; but a folder at the last depth is only ever read, never listed
+      const gap = await readingGap(root, rel === '.' ? 'package.json' : `${rel}/package.json`, err);
+      if (gap !== null) gaps.push(gap);
     }
     if (pkg !== null && classifyProject(pkg, {}).frameworks.length > 0) found.push(rel);
     if (depth === 2) return;
@@ -108,9 +114,10 @@ export async function findWebPackageDirs(root: string): Promise<string[]> {
     try {
       entries = await readdir(abs, { withFileTypes: true });
     } catch (err) {
-      const code = (err as NodeJS.ErrnoException).code;
-      if (depth > 0 && (code === 'EACCES' || code === 'EPERM')) return; // unreadable subdirectory: skip
-      throw err;
+      const gap = await listingGap(root, rel, err);
+      if (gap === null) throw err;
+      gaps.push(gap);
+      return;
     }
     for (const e of entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
       if (!e.isDirectory() || SKIP_DIRS.has(e.name)) continue; // a symlink is not a directory here
@@ -118,7 +125,7 @@ export async function findWebPackageDirs(root: string): Promise<string[]> {
     }
   };
   await visit('.', 0);
-  return found.sort();
+  return { dirs: found.sort(), gaps: gapsOnce(gaps) };
 }
 
 export interface FileKinds {

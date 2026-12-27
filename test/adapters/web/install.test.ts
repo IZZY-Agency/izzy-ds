@@ -1,8 +1,9 @@
 // Plan 4 Task 15: the web install steps, the kit files they create and the generated web CI job.
+import { gapLines } from '../../helpers/gap-lines.js';
 import { execFileSync } from 'node:child_process';
 import { chmodSync, cpSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
 import { renderWebWorkflow, webGalleries, webInstallSteps } from '../../../src/adapters/web/install.js';
 import { kitWebFiles } from '../../../src/adapters/web/kit-files.js';
@@ -123,8 +124,8 @@ describe('webInstallSteps on the Astro fixture', () => {
   it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('says that a tool may not be pinned for what it could not look at under the source globs', async () => {
     const root = tempDir('izzy-web-install-gaps-');
     cpSync(fixture('web-install-astro'), root, { recursive: true });
-    const nextOf = async (source = ['src/**']) => (await webInstallSteps(ctxOf(root, configFor('.', { source })))).flatMap((s) => (s.kind === 'set-platform-config' ? (s.next ?? []) : []));
-    const before = await nextOf();
+    const noted = async (source = ['src/**']) => gapLines(await webInstallSteps(ctxOf(root, configFor('.', { source }))));
+    const before = await noted();
     mkdirSync(path.join(root, 'src/locked'));
     mkdirSync(path.join(root, 'data/db'), { recursive: true });
     for (const ext of ['css', 'scss', 'ts', 'astro']) writeFileSync(path.join(root, `src/o\\dd.${ext}`), 'test input\n');
@@ -132,12 +133,12 @@ describe('webInstallSteps on the Astro fixture', () => {
     for (const d of ['src/locked', 'data/db']) chmodSync(path.join(root, d), 0o000);
     try {
       const why = "so a tool that izzy-ds needs to check it may not be pinned";
-      expect((await nextOf()).filter((n) => !before.includes(n))).toEqual([
+      expect((await noted()).filter((n) => !before.includes(n))).toEqual([
         `src/locked can't be listed (EACCES), ${why}; make the folder readable (run chmod u+rx src/locked from the repository root), and the next check names any tool that is missing`,
         `"src/o\\\\dd.scss" has a backslash in its name, ${why}; rename it, and the next check names any tool that is missing`,
       ]);
       // review 1 of #260: only for a kind of file whose tool is not pinned yet. The fixture has markup (.astro) already
-      const only = async (source: string[]) => (await nextOf(source)).filter((n) => n.includes(why)).map((n) => n.split(' ')[0]);
+      const only = async (source: string[]) => (await noted(source)).filter((n) => n.includes(why)).map((n) => n.split(' ')[0]);
       expect(await only(['src/**/*.ts', 'src/**/*.{css,astro}'])).toEqual([]);
       expect(await only(['src/**/*.less'])).toEqual(['src/locked']);
       expect(await only(['src/**/*s'])).toEqual(['src/locked', '"src/o\\\\dd.scss"']);
@@ -260,6 +261,37 @@ describe('webInstallSteps when the web app is not in packageDir', () => {
   };
   it('refuses packageDir "." with a tooling-only root and names the app it detected', async () => {
     await expect(webInstallSteps(ctxOf(toolingRoot(), configFor('.')))).rejects.toThrow(/packageDir "\.".*no web framework.*site.*--package-dir site/);
+  });
+  // issue #253: the same search where it can't look
+  describe.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('and a folder that may hold it cannot be listed', () => {
+    const locked: string[] = [];
+    const lock = (root: string, rel: string) => {
+      locked.push(path.join(root, rel));
+      chmodSync(path.join(root, rel), 0o000);
+      return root;
+    };
+    afterEach(() => {
+      for (const p of locked.splice(0)) chmodSync(p, 0o755); // so the temp folder can be removed
+    });
+    const elsewhere = "izzy-ds could not look everywhere (site can't be listed (EACCES): make the folder readable (run chmod u+rx site from the repository root))";
+
+    it('the default packageDir is refused, naming the folder and the way on', async () => {
+      await expect(webInstallSteps({ ...ctxOf(lock(toolingRoot(), 'site'), configFor('.')), packageDirDefaulted: true })).rejects.toThrow(
+        `packageDir "." has no web framework in its package.json, no other package with one was found, and ${elsewhere}; then run this again, or name the app's folder with --package-dir (--package-dir . for the one in the repository root)`);
+    });
+
+    it('a packageDir that was named is taken, and the folder is said', async () => {
+      const steps = await webInstallSteps(ctxOf(lock(toolingRoot(), 'site'), configFor('.')));
+      expect(gapLines(steps)).toEqual([
+        'site can\'t be listed (EACCES), so izzy-ds could not look for a web app there and took packageDir ".", which has no web framework in its package.json; if the app is there, make the folder readable (run chmod u+rx site from the repository root) and set packageDir to its folder (init --package-dir, or .izzy-ds/config.json on a re-run)',
+      ]);
+    });
+
+    it('the refusal that names the app it found names the folder too', async () => {
+      const root = toolingRoot();
+      cpSync(fixture('web-install-react'), path.join(root, 'admin'), { recursive: true });
+      await expect(webInstallSteps({ ...ctxOf(lock(root, 'site'), configFor('.')), packageDirDefaulted: true })).rejects.toThrow(`but admin has one, and ${elsewhere}; run init with --package-dir admin`);
+    });
   });
   it('plans for the detected app when packageDir names it', async () => {
     const steps = await webInstallSteps(ctxOf(toolingRoot(), configFor('site')));

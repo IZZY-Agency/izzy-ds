@@ -8,6 +8,7 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { expect, it } from 'vitest';
 import { tempDir } from '../helpers/temp.js';
+import { limit } from '../helpers/limits.js';
 
 const CENTRAL = 'https://repo1.maven.org/maven2';
 const GIVE_UP_MS = 20_000; // a script that waits is stopped here, and its status is then null
@@ -37,4 +38,4 @@ it.skipIf(process.platform === 'win32')("the runtime's script fails after one re
     server.closeAllConnections();
     await new Promise((done) => { server.close(done); });
   }
-}, GIVE_UP_MS + 10_000);
+}, limit(GIVE_UP_MS));

@@ -94,17 +94,17 @@ describe('on disk', () => {
     await put('node_modules/x/package.json', JSON.stringify({ dependencies: { vue: '3.5.0' } }));
     await put('dist/package.json', JSON.stringify({ dependencies: { vue: '3.5.0' } }));
     await put('.git/package.json', JSON.stringify({ dependencies: { vue: '3.5.0' } }));
-    expect(await findWebPackageDirs(root)).toEqual(['.', 'apps/web']);
+    expect(await findWebPackageDirs(root)).toEqual({ dirs: ['.', 'apps/web'], gaps: [] });
   });
 
   it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
-    'findWebPackageDirs skips a subdirectory it cannot read', async () => {
+    'findWebPackageDirs goes on past a subdirectory it cannot read, and says it', async () => {
       await put('package.json', JSON.stringify({ dependencies: { astro: '7.0.0' } }));
       await put('apps/web/package.json', JSON.stringify({ devDependencies: { react: '19.0.0' } }));
       await put('locked/x/package.json', JSON.stringify({ dependencies: { vue: '3.5.0' } }));
       await chmod(path.join(root, 'locked'), 0o000);
       try {
-        expect(await findWebPackageDirs(root)).toEqual(['.', 'apps/web']);
+        expect(await findWebPackageDirs(root)).toEqual({ dirs: ['.', 'apps/web'], gaps: [{ path: 'locked', kind: 'folder', why: 'unreadable', code: 'EACCES' }] });
       } finally {
         await chmod(path.join(root, 'locked'), 0o755);
       }

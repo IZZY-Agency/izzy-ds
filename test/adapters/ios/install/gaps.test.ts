@@ -1,6 +1,7 @@
 // Issue #121: what the iOS installer could not look at, in its search for the app's project and in its count of the files
 // the CI job's time limit is for. A search that found its answer goes on and says the gap; one that found none is refused.
 // Every file is a test input.
+import { gapLines } from '../../../helpers/gap-lines.js';
 import { chmodSync, cpSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -73,23 +74,23 @@ describe.skipIf(!asUser)('the search for the Xcode project, with a folder it can
   });
 });
 
-describe.skipIf(!asUser)("the next lines: the search for the project and the count for the CI job's time limit, with a folder they cannot list", () => {
+describe.skipIf(!asUser)("the plan's notes: the search for the project and the count for the CI job's time limit, with a folder they cannot list", () => {
   const d = () => deps(entryChecker().exec, { pkgRoot: kitPkg() });
   const ictx = (root: string, ios?: PlatformConfig): InstallContext => {
     const config = testConfig({ role: 'both', locales: ['en'] });
     if (ios !== undefined) config.platforms = { ios };
     return { root, config, mode: 'adopt', packageManager: 'npm' } as InstallContext;
   };
-  const configStep = (steps: PlanStep[]) => steps.filter((s) => s.kind === 'set-platform-config').map((s) => ({ patch: s.patch, next: s.next }));
+  const configStep = (steps: PlanStep[]) => steps.filter((s) => s.kind === 'set-platform-config').map((s) => ({ patch: s.patch, notes: gapLines([s]), next: s.next }));
   const line = (dir: string) => `${dir} can't be listed (EACCES), so the time limit of the CI job in .github/workflows/izzy-ds-ios.yml does not count the files there; make the folder readable (run chmod u+rx ${dir} from the repository root), then plan again`;
 
-  it('is a next line; with nothing to set in the config the step carries the lines alone, and none when nothing is missed', async () => {
+  it('is a note; with nothing to set in the config the step carries the lines alone, and none when nothing is missed', async () => {
     const full = await withLocked(['.'], [], async (root) => configStep(await iosInstallSteps(ictx(root), d()))[0]!.patch);
     const ios = platform({ ...(full as Partial<PlatformConfig>), source: ['App*/**/*.swift', 'FixtureApp/**/*.swift'], translations: ['Strings/**/*.xcstrings', 'AppCode/**/*.xcstrings'] }); // both walks reach AppCode
     const run = (locked: string[]) => withLocked(['.'], locked, async (root) => configStep(await iosInstallSteps(ictx(root, ios), d())));
     expect(await run([])).toEqual([]);
     expect(await run(['AppPods/Pods', LOCKED])).toEqual([]);
-    expect(await run(['AppCode', 'Strings/fr'])).toEqual([{ patch: {}, next: [line('AppCode'), line('Strings/fr')] }]);
+    expect(await run(['AppCode', 'Strings/fr'])).toEqual([{ patch: {}, notes: [line('AppCode'), line('Strings/fr')], next: undefined }]);
   });
 
   // review 1 of #273, finding 8: one folder, one line, whichever of the two met it
@@ -100,11 +101,11 @@ describe.skipIf(!asUser)("the next lines: the search for the project and the cou
   it('a folder both met is one line that says both; one that either met alone says that', async () => {
     const ios = platform({ source: ['App*/**/*.swift'], translations: ['Pods/**/*.xcstrings'] });
     const steps = await withLocked(['.'], ['AppCode', LOCKED, 'Pods'], async (root) => configStep(await iosInstallSteps(ictx(root, ios), d())));
-    expect(steps[0]!.next!.slice(0, -1)).toEqual([both('AppCode'), searched(LOCKED), line('Pods')]); // the search enters no Pods
+    expect(steps[0]!.notes).toEqual([both('AppCode'), line('Pods'), searched(LOCKED)]); // the search enters no Pods
   });
 
-  it('comes before the line of the catalog gate, which goes only with a real change of the config', async () => {
+  it('is apart from the line of the catalog gate, what to do after the apply, which goes only with a real change of the config', async () => {
     const [step] = await withLocked(['.'], ['Locked'], async (root) => configStep(await iosInstallSteps(ictx(root), d())));
-    expect(step!.next).toEqual([both('Locked'), expect.stringContaining('CatalogSourcePackages')]);
+    expect([step!.notes, step!.next]).toEqual([[both('Locked')], [expect.stringContaining('CatalogSourcePackages')]]);
   });
 });

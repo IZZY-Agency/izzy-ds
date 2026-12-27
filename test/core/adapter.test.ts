@@ -10,7 +10,7 @@ const stub = {
   optionsSchema: z.object({ flag: z.boolean() }),
   outputOptionsSchema: z.object({}),
   tokenOutput: { platform: 'web' as const, generate: async () => [] },
-  detect: async () => false,
+  detect: async () => ({ found: false, gaps: [] }),
   toolVersions: async () => ({ 'stub-tool': null }),
   run: async () => [] as CheckUnitResult[],
   tokenUsage: async () => ({}),

@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { ProcessResult } from '../../src/adapters/android/exec.js';
 import { runWithin } from './run-within.js';
 import { tempDir } from './temp.js';
+import { limit } from './limits.js';
 
 const node = (code: string, over: { timeoutMs?: number; codes?: number[]; afterTimeout?: () => Promise<string>; onFailure?: (r: ProcessResult) => Promise<string> } = {}) =>
   runWithin(process.execPath, ['-e', code], { cwd: import.meta.dirname, timeoutMs: 20_000, ...over });
@@ -19,7 +20,7 @@ describe('runWithin', () => {
     expect(error?.message).toContain('waiting');
     const pid = Number(/pid (\d+)/.exec(error!.message)![1]);
     await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(/ESRCH/), 5000); // the kill has a grace period
-  }, 15_000);
+  }, limit(15_000));
 
   it('ends a process that ignores the first signal too, and its message promises no more than that', async () => {
     const seen = path.join(tempDir('izzy-ds-run-within-'), 'sigterm');
@@ -32,7 +33,7 @@ describe('runWithin', () => {
     const pid = Number(/pid (\d+)/.exec(error!.message)![1]);
     await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(/ESRCH/), 5000);
     expect(readFileSync(seen, 'utf8')).toBe('ignored');
-  }, 15_000);
+  }, limit(15_000));
 
   it('after a timeout, and only then, it does what the caller asks and says how that went', async () => {
     const calls: string[] = [];
@@ -46,7 +47,7 @@ describe('runWithin', () => {
     await expect(node('process.exit(3)', { afterTimeout: afterTimeout(() => 'x') })).rejects.toThrow(/exited with 3/);
     await node('0', { afterTimeout: afterTimeout(() => 'x') });
     expect(calls).toHaveLength(2);
-  }, 15_000);
+  }, limit(15_000));
 
   it('whenever it fails, and only then, it adds what the caller reads of the output, and never loses its own message', async () => {
     const onFailure = (r: ProcessResult) => Promise.resolve(`read ${r.stdout.length} characters, code ${r.code}`);
@@ -55,7 +56,7 @@ describe('runWithin', () => {
     await expect(node('setTimeout(() => {}, 8000)', { timeoutMs: 300, onFailure })).rejects.toThrow(/did not end within 0\.3 s[^\n]*\nread 0 characters, code null\nstdout: /);
     await expect(node('process.exit(3)', { onFailure: () => Promise.reject(new Error('no report')) })).rejects.toThrow(/exited with 3\nwhat failed could not be read: no report\nstdout: /);
     await expect(node('0', { onFailure: () => Promise.reject(new Error('called')) })).resolves.toMatchObject({ code: 0 });
-  }, 15_000);
+  }, limit(15_000));
 
   it('a failed process is an error with its output, unless its exit code is one the caller expects', async () => {
     await expect(node("console.log('built'); console.error('why'); process.exit(3)")).rejects.toThrow(/exited with 3[\s\S]*built[\s\S]*why/);

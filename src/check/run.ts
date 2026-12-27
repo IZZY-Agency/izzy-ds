@@ -251,7 +251,7 @@ export async function checkRun(opts: RunCheckOptions, extras: RunCheckExtras = {
   // whole project and needs every tool. A selection that fails says nothing, so the tools are then compared as for any scope.
   const splitByTools = async (pa: PreparedAdapter): Promise<ToolSplit | undefined> => {
     if (tier !== 'edit' || scope.all || pa.adapter.filesForTools === undefined) return undefined;
-    const named = await pa.adapter.filesForTools(root, config, scope).then((files) => new Set(files), () => undefined);
+    const named = await pa.adapter.filesForTools({ ...pa.ctx, scope }).then((files) => new Set(files), () => undefined);
     if (named === undefined) return undefined;
     const rest = scope.files.filter((f) => !named.has(f));
     // a changed link is never a file for a tool, and is something else for the stage only where the stage names it

@@ -29,6 +29,16 @@ export interface AdapterContext<O> {
   noTools?: true;
 }
 
+/**
+ * What looking for a platform's project answered. `gaps`: the folders it would have looked in and could not, so with
+ * `found` false the project may still be there (issue #253); every caller decides what that means for it. A folder the
+ * search never enters (node_modules, build outputs) is none, nor is one it did not need once it had its answer.
+ */
+export interface Detection {
+  found: boolean;
+  gaps: RepoGap[];
+}
+
 export interface Adapter<O = unknown> {
   platform: Platform;
   optionsSchema: ZodType<O>; // validates platforms.<p>.options (per-app settings)
@@ -43,20 +53,21 @@ export interface Adapter<O = unknown> {
   // without a tool (web, Android): a scoped edit of a link runs the stage only where this names one (issue #252). Absent:
   // where a glob matches the link's own path, as for any file
   sourceLinkUnits?(ctx: AdapterContext<O>): Promise<CheckUnitResult[]>;
-  // the files of `scope` that the source stage would give to a tool at the edit tier, spelled as the scope spells them. It
+  // the files of `ctx.scope` that the source stage would give to a tool at the edit tier, spelled as the scope spells them. It
   // is the stage's own selection (the same walk, exclusions and scope, by the same code), never a second judgement of a
   // path. The check then asks for tool versions only when it names a file, and a refused tool holds back those files
   // alone (issue #145). All else in scope stays with the stage, which says of it what it always says: a file it checks by
   // itself, one that is gone, one its walk could not reach. Two things hold up the promise: the stage honours the scope
   // it gets, and it starts no tool under AdapterContext.noTools. Asked at no other tier and never of a whole project.
-  // Absent: every file needs the tools
-  filesForTools?: (root: string, config: Config, scope: CheckScope) => Promise<string[]>;
+  // `ctx` is the context of the run it is asked for, as the stage will get it, but without `noTools`: that is what the
+  // answer decides. Absent: every file needs the tools
+  filesForTools?(ctx: AdapterContext<O>): Promise<string[]>;
   // the rendered rules a spec's `rendered-exceptions` may cover on this platform (issue #160): a platform's own audit
   // that can be wrong on an element. Absent: none. Never a screenshot comparison, a crash or a missing render. A refused
   // rule says why, in words the `<p>/rendered-exception-rule` finding prints.
   renderedExceptionRules?: (rule: string) => RuleVerdict;
   tokenOutput: PlatformTokenOutput;
-  detect(root: string): Promise<boolean>; // read-only
+  detect(root: string): Promise<Detection>; // read-only
   // a key for EVERY tool it drives; null = not installed. `stages`: the adapter stages the run selects, so a tool only
   // one stage drives is asked for only when that stage runs; undefined = every stage (W1 Next.js run, L5). `tier`: the
   // run's tier, for an adapter whose tools are found differently at one (iOS's developer dir at edit); undefined = unknown

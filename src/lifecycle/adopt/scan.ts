@@ -12,12 +12,14 @@ import { stat } from 'node:fs/promises';
 import { isMap, isScalar, LineCounter, parseDocument, type Node as YamlNode } from 'yaml';
 import type { Adapter } from '../../core/adapter.js';
 import { markdownText } from '../../core/escape.js';
+import type { RepoGap } from '../../core/glob.js';
 import type { DtcgType } from '../../core/names.js';
 import { readTextCapped, resolveInside, UnsafePathError } from '../../core/safe-fs.js';
 import type { ImportedValue, ScanSection } from '../../core/seams.js';
 import type { Platform } from '../../core/types.js';
 import { FRONTMATTER_KEYS, locateFrontmatter } from '../../tokens/design-md/files.js';
 import { byCodePoint } from '../../core/order.js';
+import { assertLooked, detectionGap, detectionGaps, type DetectionGap } from '../detect.js';
 import { shellWord } from '../shell.js';
 import { ADOPT_PHASES, flagOf } from './phases.js';
 
@@ -31,6 +33,7 @@ export interface FileProblem {
 
 export interface ScanResult {
   platforms: Platform[];
+  gaps: DetectionGap[]; // the folders detection could not look in, so a platform may be missing from `platforms` (issue #253)
   sections: ScanSection[];
   product: boolean;
   design: { present: boolean; values: ImportedValue[] }; // DESIGN.md frontmatter values, with file 'DESIGN.md'
@@ -50,19 +53,28 @@ export const isNotBuilt = (e: unknown): e is Error => e instanceof Error && e.na
  */
 export async function unscannablePlatforms(root: string, adapters: readonly Adapter[]): Promise<Platform[]> {
   const out: Platform[] = [];
-  for (const adapter of adapters) if (adapter.scanNotBuilt && (await adapter.detect(root))) out.push(adapter.platform);
+  // no gap to say here: this only words a next step or a refusal; the scan itself says each folder it can't list
+  for (const adapter of adapters) if (adapter.scanNotBuilt && (await adapter.detect(root)).found) out.push(adapter.platform);
   return out;
 }
 
-/** Read-only: asks each adapter in order whether its platform is here, and scans only those that say yes. */
+/**
+ * Read-only: asks each adapter in order whether its platform is here, and scans only those that say yes. None found while
+ * a folder could not be looked in is a PlanError that names it (assertLooked).
+ */
 export async function runScan(root: string, adapters: readonly Adapter[]): Promise<ScanResult> {
   const platforms: Platform[] = [];
   const sections: ScanSection[] = [];
+  const met: { platform: Platform; gaps: RepoGap[] }[] = [];
   for (const adapter of adapters) {
-    if (!(await adapter.detect(root))) continue;
+    const detection = await adapter.detect(root);
+    met.push({ platform: adapter.platform, gaps: detection.gaps });
+    if (!detection.found) continue;
     platforms.push(adapter.platform);
     sections.push(await adapter.scan(root));
   }
+  const gaps = detectionGaps(met);
+  assertLooked({ platforms, gaps });
   const product = await probe(root, PRODUCT_MD);
   const design = await probe(root, DESIGN_MD);
   const problems: NonNullable<ScanResult['problems']> = {};
@@ -85,6 +97,7 @@ export async function runScan(root: string, adapters: readonly Adapter[]): Promi
   }
   return {
     platforms,
+    gaps,
     sections,
     product: product.found,
     design: { present: design.found, values },
@@ -279,6 +292,7 @@ export function renderAdoptionReport(scan: ScanResult, version: string, date: st
   out.push('## Platforms', '');
   if (scan.platforms.length === 0) out.push('No supported platform was detected.');
   else for (const p of scan.platforms) out.push(`- ${md(p)}`);
+  for (const g of scan.gaps) out.push('', md(detectionGap(g)));
   out.push('');
 
   out.push('## Product and design files', '');

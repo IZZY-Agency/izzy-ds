@@ -11,6 +11,7 @@ import {
   checkSites, classTokens, extractSites, scriptBlocks, styleBlocks, type StyleSite,
 } from '../../../src/adapters/web/source/templates/index.js';
 import { leastOf, logCost } from '../../helpers/cpu.js';
+import { limit } from '../../helpers/limits.js';
 
 const repoRoot = path.resolve(fileURLToPath(new URL('../../..', import.meta.url)));
 const fixtures = path.join(repoRoot, 'test/fixtures/web-templates');
@@ -601,7 +602,7 @@ describe('the motion rules on inline style sites (unslop plan Task 3)', () => {
       // CI's most in run 43504684526 (four jobs, 67a5bfa): 508.8 ms, this Mac's median 160; the bound is 2.5 times
       // that, rounded up (test/helpers/cpu.ts)
       expect(m.cpu).toBeLessThan(1280);
-    }, 30_000); // four runs: over five times CI's wall median for them
+    }, limit(30_000)); // four runs: over five times CI's wall median for them
   });
 
   // PR #16 round 6 (Codex rows 1, 3 and 8; the confirm's 5 and 20). Test inputs throughout.
@@ -745,7 +746,7 @@ describe('the motion rules on inline style sites (unslop plan Task 3)', () => {
       // rounded up (test/helpers/cpu.ts); the wall guard over five times CI's wall median
       expect(out.cpu).toBeLessThan(120);
       expect(out.ms).toBeLessThan(1000);
-    }, 30_000);
+    }, limit(30_000));
 
     it('row 1: a site still names its whole tag path', async () => {
       const found = await motion('A.html', '<div><p><i style="transition: width 1s"></i></p></div>\n');

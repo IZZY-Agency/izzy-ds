@@ -16,6 +16,7 @@ import { gone } from '../../helpers/processes.js';
 import { oneName } from '../../helpers/mac-only.js';
 import { tempDir } from '../../helpers/temp.js';
 import { STORED_CLI as CLI } from '../../lifecycle/helpers/printed.js';
+import { limit } from '../../helpers/limits.js';
 
 // Every spawn goes through the real one; the shim test checks that none happens.
 vi.mock('node:child_process', async (importOriginal) => {
@@ -364,7 +365,7 @@ process.exit(off ? 2 : 0);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
-  }, 20_000);
+  }, limit(20_000));
 });
 
 describe('runImpeccable timeout', () => {
@@ -396,7 +397,7 @@ setInterval(() => {}, 1000);
     expect(run.raw).toEqual([]);
     for (let i = 0; i < 40 && !pids.every(gone); i++) await new Promise((r) => setTimeout(r, 50)); // init reaps the killed processes
     expect(pids.map(gone)).toEqual([true, true]);
-  }, 20_000);
+  }, limit(20_000));
 });
 
 describe('impeccable targets in batches', () => {
@@ -430,7 +431,7 @@ process.exit(2);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
-  }, 20_000);
+  }, limit(20_000));
 });
 
 describe("impeccable's native engine, never its npm shim", () => {
@@ -449,7 +450,7 @@ describe("impeccable's native engine, never its npm shim", () => {
     expect(run.error).toBeUndefined();
     expect(existsSync(path.join(root, 'engine-ran'))).toBe(true);
     expect(existsSync(path.join(root, 'shim-ran'))).toBe(false);
-  }, 20_000);
+  }, limit(20_000));
 
   // pnpm's isolated layout: node_modules/impeccable links into node_modules/.pnpm, and the engine, impeccable's
   // optional dependency, is linked only beside impeccable's real folder (nothing hoisted to node_modules/@impeccable).
@@ -476,7 +477,7 @@ describe("impeccable's native engine, never its npm shim", () => {
     expect(run.error).toBeUndefined();
     expect(existsSync(path.join(root, 'engine-ran'))).toBe(true);
     expect(existsSync(path.join(root, 'shim-ran'))).toBe(false);
-  }, 20_000);
+  }, limit(20_000));
 
   // node_modules/impeccable linked to an install outside the repo that izzy-ds trusts (its own: here the kit's real
   // impeccable 4.7.0, with the engine npm hoisted beside it there): the engine is found beside that real folder.
@@ -509,7 +510,7 @@ describe("impeccable's native engine, never its npm shim", () => {
     expect(err).toBeInstanceOf(ToolRefusedError);
     expect((err as Error).message).toContain('tools/native/bin/impeccable');
     expect(existsSync(path.join(root, 'engine-ran'))).toBe(false);
-  }, 20_000);
+  }, limit(20_000));
 
   // U+017F (long s): APFS checks node_module\u017f/… out into an existing node_modules/, and git's icase doesn't fold it.
   it('refuses an engine the index names under node_module\u017f, and its binary never runs', async () => {
@@ -529,7 +530,7 @@ describe("impeccable's native engine, never its npm shim", () => {
     expect(err).toBeInstanceOf(ToolRefusedError);
     expect((err as Error).message).toContain('is committed to git (code there could run while checks run)');
     expect(existsSync(path.join(root, 'engine-ran'))).toBe(false);
-  }, 20_000);
+  }, limit(20_000));
 
   // APFS opens a folder spelled node_module\u017f as node_modules, and the engine's real path keeps that spelling: it
   // is a node_modules folder, held to the same boundary. Only where the disk folds U+017F.
@@ -542,7 +543,7 @@ describe("impeccable's native engine, never its npm shim", () => {
     const run = await runImpeccable({ ...project(root), dir: root }, [path.join(root, 'a.css')], { cli: CLI });
     expect(run.error).toBeUndefined();
     expect(existsSync(path.join(root, 'engine-ran'))).toBe(true);
-  }, 20_000);
+  }, limit(20_000));
 
   it('refuses an engine binary that links out of its package, as a tool entry is refused', async () => {
     // Test input: the stub's binary replaced by a link to a script beside the repo, which would leave a marker.
@@ -559,7 +560,7 @@ describe("impeccable's native engine, never its npm shim", () => {
     expect(err).toBeInstanceOf(ToolRefusedError);
     expect((err as Error).message).toBe(`izzy-ds doesn't run @impeccable/cli-${TARGET}: its binary ${bin} leads outside its package`);
     expect(existsSync(path.join(base, 'ran'))).toBe(false);
-  }, 20_000);
+  }, limit(20_000));
 
   it('with the platform package missing: ToolMissingError, and no process, download or ~/.impeccable write', async () => {
     // Test inputs: impeccable 4.7.0's real npm shim and manifest without its platform package, a HOME of our own, and a
@@ -607,7 +608,7 @@ describe("impeccable's native engine, never its npm shim", () => {
       }
       await new Promise((r) => server.close(r));
     }
-  }, 30_000);
+  }, limit(30_000));
 });
 
 describe('stylesheets impeccable would read for a target', () => {

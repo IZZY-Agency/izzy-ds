@@ -1,7 +1,7 @@
 import { cpSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { DETECT_LIMITS, declaresSwiftUiApp, detectIos, mainIsNonAppClass } from '../../../src/adapters/ios/detect.js';
+import { DETECT_LIMITS, declaresSwiftUiApp, detectIos as detection, mainIsNonAppClass, type DetectLimits } from '../../../src/adapters/ios/detect.js';
 import { tempDir } from '../../helpers/temp.js';
 
 // Test inputs in test/fixtures/ios/detect/ (how each was made is in their README.md): the smallest project.pbxproj
@@ -10,6 +10,13 @@ import { tempDir } from '../../helpers/temp.js';
 const FIXTURES = path.resolve('test/fixtures/ios/detect');
 const entry = (name: string): string => readFileSync(path.join(FIXTURES, 'entries', name), 'utf8');
 const SWIFTUI_APP = entry('swiftui-app.swift');
+
+// whether an app was found; every folder of these projects can be listed, so a gap would be a wrong one
+const detectIos = async (root: string, limits?: DetectLimits): Promise<boolean> => {
+  const { found, gaps } = await detection(root, limits);
+  expect(gaps).toEqual([]);
+  return found;
+};
 
 function copy(name: string, under = ''): string {
   const root = tempDir('izzy-ds-ios-detect-');
