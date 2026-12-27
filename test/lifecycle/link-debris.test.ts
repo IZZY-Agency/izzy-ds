@@ -2051,6 +2051,16 @@ describe('an apply that makes a folder it had placed anew: a file may have gone 
         expect((await loadJournal(f.root)).pending?.id).toBe(OTHER);
       });
 
+      it('no entry in its record: nothing is said, as before, and no file is changed', async () => {
+        const p = await planned(f, draft('update', [CREATE]));
+        expect((await stopAt(scope(), { n: 1, after: true }, () => resume(p), sweptCopies(p))).stopped).toBe(true);
+        expect(record().displaced).toBeUndefined();
+        rmSync(at(JOURNAL));
+        expect(await caught(rollbackPending(f.root, f.env))).toEqual([]);
+        expect(tree(A)).toEqual({ [MADE[0]!]: null, [MADE[1]!]: null, [FILE]: NEW });
+        await over();
+      });
+
       it("the journal's temporary file goes too", async () => {
         const p = await twoFiles();
         expect((await stopAt(scope(), { n: 1, after: false }, () => resume(p), ofJournal)).stopped).toBe(true);
