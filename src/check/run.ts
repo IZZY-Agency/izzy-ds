@@ -251,6 +251,8 @@ export async function checkRun(opts: RunCheckOptions, extras: RunCheckExtras = {
   // The changed paths that are not there: nothing in them can be checked, which is said and fails no run (issue #295). They stay
   // in the stage's scope, as it may still have something to say: of a link above one, of a file that has lost its import
   const gone = new Set(tier === 'edit' && has('source') ? goneOf(root, changed) : []);
+  // whether the source stage has a changed path that is there, or a name no path can hold
+  const editsMore = (pa: PreparedAdapter) => editsSource(pa, [...editedFiles(pa).filter((f) => !gone.has(f)), ...(opts.rejected ?? [])]);
   const runsStage = async (pa: PreparedAdapter, stage: AdapterStage): Promise<boolean> => {
     if (!has(stage)) return false;
     if (stage === 'source' && tier === 'edit' && !scope.all) return editsSource(pa, [...editedFiles(pa), ...(opts.rejected ?? [])]) || editsLink(pa);
@@ -272,9 +274,13 @@ export async function checkRun(opts: RunCheckOptions, extras: RunCheckExtras = {
   for (const pa of ready) {
     const st: AdapterStage[] = [];
     for (const s of ADAPTER_STAGES) if (await runsStage(pa, s)) st.push(s);
-    // Off-host: none of its methods is called and its tools are never compared.
+    // said on any host: a path that is not there needs none to be named
+    const deleted = st.includes('source') ? forSource(pa, [...gone]) : [];
+    if (deleted.length > 0) results.push(deletedUnit(pa.platform, deleted));
+    // Off-host: none of its methods is called and its tools are never compared. Where every file of the edit is gone, no
+    // work is left that needs the host
     if (!pa.onHost) {
-      for (const s of st) results.push(offHostUnit(pa, `${pa.platform}:${s}`, s));
+      for (const s of st) if (deleted.length === 0 || editsMore(pa)) results.push(offHostUnit(pa, `${pa.platform}:${s}`, s));
       continue;
     }
     // The rendered stage is a build: a run that may start none leaves it out here, whoever the caller is (issue #172).
@@ -299,12 +305,10 @@ export async function checkRun(opts: RunCheckOptions, extras: RunCheckExtras = {
     if (split?.held.length === 0) passed.push({ ...entry, tools: {}, noTools: true });
     else if (tools && errors.length === 0) passed.push({ ...entry, tools });
     else if (split?.others) {
-      const held = split.held.filter((f) => !gone.has(f)); // said below
+      const held = split.held.filter((f) => !gone.has(f)); // said above
       if (held.length > 0) results.push(notCheckedUnit(entry.pa.platform, held, errors));
       passed.push({ ...entry, tools: {}, rest: split.rest, noTools: true });
     }
-    const deleted = forSource(entry.pa, [...gone]);
-    if (deleted.length > 0) results.push(deletedUnit(entry.pa.platform, deleted));
   });
 
   // what a run answers for: a unit of a platform outside opts.platforms is dropped

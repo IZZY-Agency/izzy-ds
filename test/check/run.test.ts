@@ -324,7 +324,39 @@ describe('runCheck: stages and tiers', () => {
       expect(byUnit(beside.r, 'web:source:not-checked')?.detail).toContain('(stylelint): "src/c.css"; fix');
       expect(byUnit(beside.r, 'web:source:deleted')).toEqual(said('web', 'src/a.css'));
       const only = await at(['src/a.css', 'src/d.css'], ['src/d.css'], { toolVersions: OLD, filesForTools: async (ctx) => (await all(ctx)).filter((f) => f !== 'src/d.css') });
-      expect(only.r.results.map((x) => x.unit)).toEqual(['web:compat:stylelint', 'web:source:deleted', 'web:source:src/d.css']);
+      expect(only.r.results.map((x) => x.unit)).toEqual(['web:source:deleted', 'web:compat:stylelint', 'web:source:src/d.css']);
+    });
+
+    // a deletion needs no host to be named; what is left of the edit does (review 1 of #327, finding 2)
+    describe('of a platform this host cannot run', () => {
+      const offHost = async (files: string[], there: string[], env: NodeJS.ProcessEnv, rejected?: string[]) => {
+        const root = await repo(WEB_IOS, Object.fromEntries(there.map((f) => [f, ''])));
+        const ios = passing('ios', { hosts: ['darwin'], sourceAlsoReads: () => { throw new Error('test input: asked off its host'); } });
+        const opts = { tier: 'edit' as const, scope: { all: false as const, files, components: [] }, ...(rejected ? { rejected } : {}) };
+        const r = await go(root, opts, { host: 'linux', env, deps: { adapters: [passing('web'), ios] } });
+        expect(ios.calls).toEqual([]);
+        return r;
+      };
+      const RUNS_ELSEWHERE = { unit: 'ios:source', scope: 'ios', stage: 'source', outcome: 'not-run', findings: [], detail: 'runs on darwin', requires: 'ci-environment' };
+
+      it.each([['in CI', { CI: '1' }], ['outside CI', {}]])('%s, alone: it is named, and the run passes', async (_where, env) => {
+        const r = await offHost(['Sources/A.swift'], [], env);
+        expect(r.results).toEqual([said('ios', 'Sources/A.swift')]);
+        expect(r.evaluation.exitCode).toBe(0);
+      });
+
+      it.each([['in CI', { CI: '1' }, 1], ['outside CI', {}, 0]])('%s, beside a file that is there: both are said', async (_where, env, code) => {
+        const r = await offHost(['Sources/A.swift', 'Sources/B.swift'], ['Sources/B.swift'], env);
+        expect(r.results).toHaveLength(2);
+        expect(r.results).toEqual(expect.arrayContaining([said('ios', 'Sources/A.swift'), RUNS_ELSEWHERE]));
+        expect(r.evaluation.exitCode).toBe(code);
+      });
+
+      it('a file that is there, or a name no path can hold, keeps the off-host answer alone', async () => {
+        expect((await offHost(['Sources/B.swift'], ['Sources/B.swift'], {})).results).toEqual([RUNS_ELSEWHERE]);
+        const odd = await offHost(['Sources/A.swift'], [], {}, ['Sources/a\\b.swift']);
+        expect(odd.results.filter((x) => x.scope === 'ios')).toEqual(expect.arrayContaining([said('ios', 'Sources/A.swift'), RUNS_ELSEWHERE]));
+      });
     });
 
     it('at pr nothing is said of it', async () => {
