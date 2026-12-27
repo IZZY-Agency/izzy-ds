@@ -44,7 +44,8 @@ export function linksInScope(root: string, links: readonly SourceLink[], scope: 
   return links.filter((l) => named.has(l.path) || below.has(l.path));
 }
 
-// What to do, in words that hold wherever the link leads, as izzy-ds does not look: outside the repository, or to nothing.
+// What is not checked and what to do, in words that hold wherever the link leads, as izzy-ds does not look: outside the
+// repository, to nothing, or to a file the same run checks at its real place.
 // The link has to leave the globs. `generated` is the config's one key that takes a path out of `source`, and nothing takes
 // one out of `translations`. A path a glob would read as a pattern (`[slug]`), or that the config takes no glob for, can't be
 // written there as it is, so the way out is a narrower glob.
@@ -56,9 +57,8 @@ function linkMessage({ path: at, file, folder }: SourceLink, platform: 'web' | '
   const leaveOut = source && literalGlobPrefix(at) === at && entries.every(isConfigGlob)
     ? `add ${entries.join(' and ')} to platforms.${platform}.generated${copy ? `, and narrow ${copyKey}` : ''}`
     : `narrow ${keys.join(' and ')}`;
-  const what = !folder ? 'it' : file ? 'what it leads to' : 'what is below it';
   return withHint(
-    `${at} is a symbolic link: izzy-ds does not follow links, so ${what} is not checked`,
+    `${at} is a symbolic link: izzy-ds does not follow links, so what it leads to is not checked through this link`,
     `leave the link out (${leaveOut}), and if what it leads to belongs to the project, keep that in the repository under a glob of ${keys.join(' or ')}, then check again`,
   );
 }

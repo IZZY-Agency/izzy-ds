@@ -61,7 +61,7 @@ describe('linkUnits', () => {
     const at = 'res/values/x.xml';
     const [unit, ...rest] = linkUnits('android', [link(at)], [link(at, true)]);
     expect(rest).toEqual([]);
-    expect(unit!.detail).toContain('so what it leads to is not checked');
+    expect(unit!.detail).toContain('so what it leads to is not checked through this link');
     expect(unit!.detail).toContain(`add ${at} and ${at}/** to platforms.android.generated, and narrow platforms.android.translations`);
   });
 
