@@ -55,6 +55,24 @@ async function edit({ files, tools: which = 'absent', source = ['ios/**/*.swift'
 const COPY: [string, string] = [`ios:source:copy:${CATALOG}`, 'fail'];
 const HELD: [string, string] = ['ios:source:not-checked', 'error'];
 
+const DELETED: [string, string] = ['ios:source:deleted', 'pass'];
+
+describe('a deleted file at edit, on iOS (issue #295)', () => {
+  const gone = (file: string) => ({ files: [file], prepare: (root: string) => rmSync(path.join(root, file)) });
+  it.each([SWIFT, CATALOG])('%s alone is named and fails nothing, and no tool is asked for', async (file) => {
+    const { units, results, calls, exitCode } = await edit(gone(file));
+    expect(results).toEqual([DELETED]);
+    expect(units[0]!.advice).toContain(`: "${file}"`);
+    expect([calls, exitCode]).toEqual([[], 0]);
+  });
+
+  it.each(['absent', 'there'] as const)('beside a String Catalog both are said, the tools %s', async (which) => {
+    const { results, calls } = await edit({ ...gone(SWIFT), files: [SWIFT, CATALOG], tools: which });
+    expect(results).toEqual([DELETED, COPY]);
+    expect(calls).toEqual([]);
+  });
+});
+
 describe('check --tier edit with the iOS tools absent (issue #145)', () => {
   it.each(['absent', 'no SwiftLint'] as const)('an edited String Catalog alone (%s): its copy finding, no refusal, exit 1', async (which) => {
     const { units, results, calls, exitCode } = await edit({ tools: which, files: [CATALOG] });
@@ -103,7 +121,6 @@ describe('check --tier edit with the iOS tools absent (issue #145)', () => {
     symlinkSync('../elsewhere', path.join(root, 'ios/Linked'));
   };
   it.each([
-    ['deleted', SWIFT, { prepare: (root) => rmSync(path.join(root, SWIFT)) }, []],
     ['under platforms.ios.generated', SWIFT, { generated: ['ios/App/A.swift'] }, []],
     ['a token file the registry names', TOKENS, {}, []],
     ['in Pods', 'ios/Pods/P.swift', { more: { 'ios/Pods/P.swift': CODE } }, []],

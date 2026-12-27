@@ -180,12 +180,14 @@ describe.skipIf(!canLink)('a web source that is a symbolic link', () => {
       renameSync(at(`${dir}/en.json`), at(`${dir}/shared.json`));
       symlinkSync('shared.json', at(`${dir}/en.json`));
       await sameBut(PSEUDO, [`${dir}/en.json`], [copy]);
-      configure({ source: SOURCE, options }); // no source glob matches it: an edit starts nothing, for a link as for a file
-      expect((await edit(`${dir}/en.json`)).results).toEqual([]);
+      configure({ source: SOURCE, options }); // no source glob has to match it, for a link as for a file (issue #285)
+      await sameBut(PSEUDO, [`${dir}/en.json`], [copy]);
     }, 120_000);
 
     it('finding 5: a file below a link and below a folder the walk leaves out is the link, alone or beside another file', async () => {
       const below = 'src/linkeddir/node_modules/dep.css';
+      write('shared/node_modules/dep.css', '/* Test input */\n'); // the link's target
+      made.push('shared/node_modules');
       await same([below], ['web:source:link:src/linkeddir']);
       const kept = keptToScope((await check()).results, [below]);
       expect((await edit(below, 'src/a.css')).results.filter((u) => u.unit.includes(':link:'))).toEqual(kept);

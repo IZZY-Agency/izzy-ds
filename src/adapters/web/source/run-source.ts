@@ -16,6 +16,8 @@
 // - web:source:copy:<catalog>: `fail` for each emoji and exclamation mark in a real-locale catalog's strings (copy.ts).
 // Each is `pass`, `fail` (findings) or `error` (that file's tool failure); a tool that can't start at all gives one
 // `error` unit web:source:<tool>.
+// Under AdapterContext.noTools (at edit, no compatibility check stands behind the run) nothing of the project's is loaded or
+// started: the catalogs are judged, gaps and links named, and a source file in scope is an `error` unit web:source:<file>.
 import { existsSync, lstatSync } from 'node:fs';
 import path from 'node:path';
 import { workTreeDesignMdFiles } from '../../../check/git.js';
@@ -26,26 +28,27 @@ import { readBytesSafe, readTextSafe } from '../../../core/safe-fs.js';
 import type { CheckUnitResult, Finding } from '../../../core/types.js';
 import { isDesignMdDocument } from '../../../tokens/design-md/files.js';
 import { webDependencies } from '../graph.js';
-import { MARKUP_EXT, type WebProject } from '../project.js';
+import { kindsOf, MARKUP_EXT, type WebProject } from '../project.js';
 import { pseudoLocaleOf, type WebOptions } from '../options.js';
 import { pseudoFiles } from '../pseudo/catalogs.js';
-import { copyUnits } from './copy.js';
+import { catalogNames, copyUnits } from './copy.js';
 import { choosePacks } from './eslint-packs.js';
 import { runEslint } from './eslint-run.js';
 import { markupLocals } from './feeds.js';
-import { generatedOf, narrow, runScope, sourceFiles, summaryOf, withResolvedStylesheets, type ParseCache, type RunScope, type SourceFiles } from './files.js';
+import { generatedOf, narrow, readTexts, runScope, sourceFiles, summaryOf, webProjectOf, wholeSourceFiles, withResolvedStylesheets, type ParseCache, type RunScope, type SourceFiles } from './files.js';
 import { designLookups, type DesignLookup } from './impeccable-design.js';
 import { runImpeccable, sourceFindings } from './impeccable-run.js';
 import { markupStyleBlocks } from './preprocessor-compile.js';
 import { runStylelint, type ToolRun } from './stylelint-run.js';
 import { annotate, suppressionsOf } from './suppressions.js';
 import { mergedFacts } from './tailwind-compile.js';
+import { cachedReader, findTailwindEntry } from './tailwind-entry.js';
 import { prepareTailwind, tailwindUnitsOf } from './tailwind-judge.js';
 import { motionFailure } from './stylelint-rules.js';
 import { checkSites } from './templates/index.js';
 import { gapUnits } from '../../../check/gaps.js';
 import { repoPaths } from '../../../core/glob.js';
-import { linkUnits } from '../../../check/links.js';
+import { linksOf, linkUnits } from '../../../check/links.js';
 import { withHint } from '../../../check/hints.js';
 import { byCodePoint } from '../../../core/order.js';
 import { cliCommand } from '../../../lifecycle/package.js';
@@ -98,7 +101,55 @@ function toolUnits(tool: string, files: readonly string[], run: Pick<ToolRun, 'f
   return units;
 }
 
+// What the stage says with no tool, and of a source file that would need one. The check holds back every one it knows of
+// (filesForWebTools), so one here came to light after it asked (a file made meanwhile).
+async function unitsWithoutTools(ctx: AdapterContext<WebOptions>): Promise<CheckUnitResult[]> {
+  const files = await sourceFiles(ctx);
+  const why = withHint('no tool checked this file: the tools were not compared with compat.json for it', 'run the check again');
+  return [
+    ...gapUnits(files.gaps, { prefix: 'web:source', scope: 'web', stage: 'source', globs: 'platforms.web.source' }),
+    ...linkUnits('web', files.links),
+    ...filesOf(files).map((file) => errorUnit(`web:source:${file}`, why)),
+    ...(await pseudoUnits(ctx)),
+    ...(await copyUnits(ctx)),
+  ].sort((a, b) => byCodePoint(a.unit, b.unit));
+}
+
+const filesOf = (files: SourceFiles) => sorted([...files.css, ...files.markup, ...files.scripts, ...files.unsupported]);
+
+/** The changed paths that name a catalog of `options.i18n.catalogs` (Adapter.sourceAlsoReads): no source glob has to match one. */
+export const catalogsAmong = (ctx: AdapterContext<WebOptions>, files: readonly string[]): string[] => repoPaths(ctx.root, ctx.run).named(files, catalogNames(ctx));
+
+/**
+ * The files of the scope that need a tool (Adapter.filesForTools): those the source walk takes, and those only a compile
+ * reads, which the walk need not take or find: a stylesheet (one `generated` leaves out, or a deleted one that another still
+ * imports), a `preprocessor.prepend` file, and a script a Tailwind entry may load. A catalog needs none, whatever else the
+ * project holds.
+ */
+export async function filesForWebTools(ctx: AdapterContext<WebOptions>): Promise<string[]> {
+  if (ctx.scope.all) return filesOf(await sourceFiles(ctx));
+  const { files } = ctx.scope;
+  const paths = repoPaths(ctx.root, ctx.run);
+  const whole = await wholeSourceFiles(ctx);
+  const needed = new Set(paths.named(files, filesOf(whole)));
+  const links = new Set(linksOf(ctx.root, files)); // the stage names a link, and gives it to no tool
+  const others = files.filter((f) => !needed.has(f) && !links.has(f));
+  const source = ctx.config.platforms.web?.source ?? [];
+  const sheets = others.filter((f) => kindsOf([f]).css.length > 0);
+  const scripts = others.filter((f) => /\.[cm]?[jt]s$/i.test(f) && paths.matches(f, source));
+  const prepended = paths.named(others, ctx.options.preprocessor?.prepend ?? []);
+  if (sheets.length + scripts.length + prepended.length > 0) {
+    const texts = new Map<string, string>();
+    const tailwind = (await findTailwindEntry(ctx, await webProjectOf(ctx), whole.css, cachedReader(ctx.root, texts))) !== null;
+    await readTexts(ctx.root, whole.markup, texts);
+    const compiles = preprocessorEntries(whole, texts).length > 0;
+    for (const f of [...(tailwind || compiles ? sheets : []), ...(tailwind ? scripts : []), ...(compiles ? prepended : [])]) needed.add(f);
+  }
+  return files.filter((f) => needed.has(f));
+}
+
 export async function runSource(ctx: AdapterContext<WebOptions>): Promise<CheckUnitResult[]> {
+  if (ctx.noTools) return unitsWithoutTools(ctx);
   const texts = new Map<string, string>();
   const parses: ParseCache = new Map();
   const scoped = await runScope(ctx, texts, parses);
@@ -131,11 +182,10 @@ export async function runSource(ctx: AdapterContext<WebOptions>): Promise<CheckU
 
 /**
  * What the stage says of the links in scope: Adapter.sourceLinkUnits. A catalog the config names is read through a link, so
- * one a source glob matches (an edit of any other starts nothing, linked or not) is its copy and pseudo-locale units.
+ * a linked one is its copy and pseudo-locale units.
  */
 export async function sourceLinkUnits(ctx: AdapterContext<WebOptions>): Promise<CheckUnitResult[]> {
-  const files = ctx.scope.all ? [] : ctx.scope.files.filter((f) => repoPaths(ctx.root, ctx.run).matches(f, ctx.config.platforms.web?.source ?? []));
-  const catalogs = { ...ctx, scope: { all: false as const, files, components: [] }, rejected: [] };
+  const catalogs = { ...ctx, scope: ctx.scope.all ? { all: false as const, files: [], components: [] } : ctx.scope, rejected: [] };
   return [...linkUnits('web', (await sourceFiles(ctx)).links), ...(await pseudoUnits(catalogs)), ...(await copyUnits(catalogs))];
 }
 

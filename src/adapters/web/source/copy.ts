@@ -91,6 +91,12 @@ async function catalogFiles(ctx: AdapterContext<WebOptions>): Promise<Catalog[]>
   return [...files.values()];
 }
 
+/** Every name the config gives a catalog, whether or not a file is there: each locale's (the source's is one), and the pseudo-locale's. */
+export function catalogNames(ctx: Pick<AdapterContext<WebOptions>, 'config' | 'options'>): string[] {
+  const locales = [...ctx.config.locales, pseudoLocaleOf(ctx.options, ctx.config)];
+  return ctx.options.i18n.catalogs.flatMap((c) => locales.map((locale) => inPackage(ctx.config, c.path.replaceAll('{locale}', locale))));
+}
+
 // A JSON Pointer up to POINTER_MAX characters is a finding's symbol as it is, so the identity a baseline holds for it never
 // changes. A longer one is shown by its first segments, `/…`, and its last ones, within POINTER_HEAD and POINTER_TAIL
 // characters, and told apart by a hash of the whole pointer (PR #16 round 14, row 6: a finding carried its whole path,

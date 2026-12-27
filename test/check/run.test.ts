@@ -1,7 +1,7 @@
 // Configs, registries, specs, adapter results, compat pins, baseline entries, reasons, hosts and environments below
 // are test inputs.
 import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
-import { mkdir, readdir, rm, symlink } from 'node:fs/promises';
+import { chmod, mkdir, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -164,7 +164,7 @@ describe('stagesFor', () => {
 describe('runCheck: stages and tiers', () => {
   // review 2 of #255, finding 1
   it('edit with only a rejected path under the source globs asks that adapter, whose empty answer is an answer then and only then', async () => {
-    const root = await repo(WEB_IOS);
+    const root = await repo(WEB_IOS, { 'src/a.css': '' });
     const none = { unit: 'web:source:none', scope: 'web', stage: 'source', outcome: 'not-run', findings: [], detail: 'adapter returned no results' };
     const edit = async (files: string[], rejected?: string[]) => {
       const web = passing('web', { run: () => [] });
@@ -179,7 +179,7 @@ describe('runCheck: stages and tiers', () => {
   });
 
   it('edit with files [src/a.css] runs only web source with that scope; ios is not evaluated and its toolVersions is never called; exit 0', async () => {
-    const root = await repo(WEB_IOS);
+    const root = await repo(WEB_IOS, { 'src/a.css': '' });
     const web = passing('web');
     const ios = passing('ios');
     const scope: CheckScope = { all: false, files: ['src/a.css'], components: [] };
@@ -194,7 +194,7 @@ describe('runCheck: stages and tiers', () => {
   });
 
   // review codex-1 R14: an adapter whose source stage also reads `translations` (iOS's copy units over String Catalogs)
-  // runs at edit for an edited catalog; one without the field (web) does not, so a web project's runs stay as they are
+  // runs at edit for an edited catalog; one without the field does not (web's catalogs are named by sourceAlsoReads, issue #285)
   it('edit with only a translations file runs the source stage of the adapter that reads translations, and only it', async () => {
     const catalog = 'Sources/Localizable.xcstrings';
     const root = await repo({ platforms: { web: { ...WEB, translations: ['src/**/*.json'] }, ios: { ...IOS, translations: ['Sources/**/*.xcstrings'] } }, outputs: ['web', 'ios'] });
@@ -207,6 +207,132 @@ describe('runCheck: stages and tiers', () => {
     const webOnly = passing('web');
     await go(root, { tier: 'edit', scope: { all: false, files: ['src/en.json'], components: [] } }, { deps: { adapters: [webOnly, passing('ios', { sourceReadsTranslations: true })] } });
     expect(webOnly.calls).toEqual([]);
+  });
+
+  // issue #285: what the source stage reads beside `source`, as the adapter names it: web's catalogs, wherever they are
+  it('edit with only a file the adapter says its source stage reads besides starts that stage, and only it', async () => {
+    const root = await repo(WEB_IOS);
+    const [CATALOG, ODD] = ['locales/fr.json', 'locales/f\\r.json']; // test input
+    const named: unknown[] = [];
+    const also: NonNullable<StubInit['sourceAlsoReads']> = (_ctx, files) => {
+      named.push(files);
+      return files.filter((f) => f.startsWith('locales/'));
+    };
+    const edit = async (files: string[], init: StubInit = {}, opts: Partial<RunCheckOptions> = {}) => {
+      const [web, ios] = [stubAdapter('web', { sourceAlsoReads: also, run: () => [], ...init }), passing('ios')];
+      const r = await go(root, { tier: 'edit', scope: { all: false, files, components: [] }, ...opts }, { deps: { adapters: [web, ios] } });
+      expect(ios.calls).toEqual([]);
+      return { units: r.results.map((x) => x.unit), scopes: runCalls(web).map((c) => c.scope), code: r.evaluation.exitCode };
+    };
+    await writeFile(path.join(root, 'package.json'), '{}');
+    await mkdir(path.join(root, 'locales'));
+    await writeFile(path.join(root, CATALOG), '{}');
+    expect(await edit([CATALOG], { run: withSource([sourceUnit('web')]) })).toEqual({ units: [sourceUnit('web').unit], scopes: [{ all: false, files: [CATALOG], components: [] }], code: 0 });
+    expect(await edit([CATALOG])).toMatchObject({ units: ['web:source:none'], code: 1 }); // it is there, so no answer is none
+    expect(await edit(['package.json'])).toEqual({ units: [], scopes: [], code: 0 });
+    expect(await edit([CATALOG], { sourceAlsoReads: undefined })).toEqual({ units: [], scopes: [], code: 0 });
+    // a changed name no path can hold: the stage is asked, and nothing is an answer
+    expect(await edit([], {}, { rejected: [ODD] })).toEqual({ units: [], scopes: [{ all: false, files: [], components: [] }], code: 0 });
+    expect(named).toContainEqual([ODD]);
+    // off its host an adapter is asked nothing
+    expect(await edit([CATALOG], { hosts: ['aix'], sourceAlsoReads: () => { throw new Error('test input: asked off its host'); } })).toEqual({ units: [], scopes: [], code: 0 });
+  });
+
+  // issue #295
+  describe('a changed path that is not there', () => {
+    const GONE = ['src/a.css', 'src/b.css'];
+    const said = (p: string, ...files: string[]) => ({
+      unit: `${p}:source:deleted`, scope: p, stage: 'source', outcome: 'pass', findings: [],
+      advice: `these changed paths are not there now (deleted or moved, or never there), so nothing in them was checked: ${files.map((f) => JSON.stringify(f)).join(', ')}`,
+    });
+    // `there`: the files made. The stage answers for those of them in its scope, as a real one does
+    const at = async (files: string[], there: string[] = [], init: StubInit = {}, prepare?: (root: string) => unknown) => {
+      const root = await repo(WEB_IOS, Object.fromEntries(there.map((f) => [f, ''])));
+      await prepare?.(root);
+      const stub = (p: 'web' | 'ios') => stubAdapter(p, { run: (stage, scope) => (scope.all ? [] : scope.files.filter((f) => there.includes(f)).map((f) => unit(`${p}:source:${f}`, p, stage))), ...init });
+      const [web, ios] = [stub('web'), stub('ios')];
+      const r = await go(root, { tier: 'edit', scope: { all: false, files, components: [] } }, { deps: { adapters: [web, ios] } });
+      return { r, web, ios, root };
+    };
+
+    it.each(['strict', 'baseline', 'observe'])('alone at %s: it is named, and the run passes', async (level) => {
+      const { r } = await at(GONE, [], {}, async (root) => {
+        const file = path.join(root, '.izzy-ds/config.json');
+        const config = JSON.parse(await readFile(file, 'utf8')) as { platforms: { web: { level: string } } };
+        config.platforms.web.level = level;
+        await writeFile(file, JSON.stringify(config));
+      });
+      expect(r.results).toEqual([said('web', ...GONE)]);
+      expect(r.evaluation.exitCode).toBe(0);
+      expect(formatHuman(r).split('\n').filter((l) => l.includes('src/a.css'))).toEqual([expect.stringMatching(/^ADVICE .*web:source:deleted.*"src\/a\.css", "src\/b\.css"/)]);
+    });
+
+    it('beside another file: both are said, and the stage still gets the whole scope', async () => {
+      const { r, web } = await at([...GONE, 'src/c.css'], ['src/c.css']);
+      expect(r.results).toEqual([said('web', ...GONE), unit('web:source:src/c.css', 'web', 'source')]);
+      expect(runCalls(web).map((c) => c.scope)).toEqual([{ all: false, files: [...GONE, 'src/c.css'], components: [] }]);
+      expect(r.evaluation.exitCode).toBe(0);
+    });
+
+    it('each platform names its own, and a path outside every glob is no one\'s', async () => {
+      const { r } = await at(['src/a.css', 'Sources/A.swift', 'docs/x.md']);
+      expect(r.results).toEqual([said('web', 'src/a.css'), said('ios', 'Sources/A.swift')]);
+    });
+
+    it('what the stage says of such a path stands', async () => {
+      const { r } = await at(['src/a.css'], [], { run: (stage) => [unit('web:source:link:src', 'web', stage, { outcome: 'error' })] });
+      expect(r.results.map((x) => x.unit)).toEqual(['web:source:deleted', 'web:source:link:src']);
+      expect(r.evaluation.exitCode).toBe(2);
+    });
+
+    it('a file that is there and that the stage says nothing of is still no result, alone or beside one that is gone', async () => {
+      for (const files of [['src/c.css'], ['src/a.css', 'src/c.css']]) {
+        const { r } = await at(files, ['src/c.css'], { run: () => [] });
+        expect(r.results.map((x) => x.unit)).toContain('web:source:none');
+        expect(r.evaluation.exitCode).toBe(1);
+      }
+    });
+
+    it('a folder of the path that is a file now, and a dangling link', async () => {
+      const { r } = await at(['src/c.css/a.css'], ['src/c.css'], { run: () => [] });
+      expect(r.results).toEqual([said('web', 'src/c.css/a.css')]);
+      if (process.platform === 'win32') return;
+      const link = await at(['src/link.css'], [], { run: () => [] }, async (root) => (await mkdir(path.join(root, 'src'), { recursive: true }), symlink('nowhere', path.join(root, 'src/link.css'))));
+      expect(link.r.results.map((x) => x.unit)).toEqual(['web:source:none']); // the link is there: the stage has to answer for it
+    });
+
+    // only "no such entry" says that a path is gone: a folder that can't be entered says nothing of what it holds
+    it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('below a folder that cannot be entered nothing is said to be gone', async () => {
+      const { r, root } = await at(['src/locked/a.css'], ['src/locked/a.css'], { run: () => [] }, (root) => chmod(path.join(root, 'src/locked'), 0o000));
+      await chmod(path.join(root, 'src/locked'), 0o755);
+      expect(r.results.map((x) => x.unit)).toEqual(['web:source:none']);
+      expect(r.evaluation.exitCode).toBe(1);
+    });
+
+    it('many are named up to 20, then counted; a name is quoted, a control character in it an escape', async () => {
+      const many = Array.from({ length: 23 }, (_, i) => `src/${String(i).padStart(2, '0')}.css`);
+      const { r } = await at([...many].reverse());
+      expect(r.results).toEqual([{ ...said('web'), advice: `${said('web', ...many.slice(0, 20)).advice}, and 3 more` }]);
+      expect((await at(many.slice(0, 20))).r.results).toEqual([said('web', ...many.slice(0, 20))]);
+      expect((await at(['src/a\u007f, b.css'])).r.results[0]?.advice).toContain(': "src/a\\u007f, b.css"');
+    });
+
+    it('a refused tool does not list it among the files not checked', async () => {
+      const OLD = { stylelint: '17.15.0' };
+      const all = async (ctx: { scope: CheckScope }) => (ctx.scope.all ? [] : ctx.scope.files);
+      const beside = await at(['src/a.css', 'src/c.css', 'src/d.css'], ['src/c.css', 'src/d.css'], { toolVersions: OLD, filesForTools: async (ctx) => (await all(ctx)).filter((f) => f !== 'src/d.css') });
+      expect(byUnit(beside.r, 'web:source:not-checked')?.detail).toContain('(stylelint): "src/c.css"; fix');
+      expect(byUnit(beside.r, 'web:source:deleted')).toEqual(said('web', 'src/a.css'));
+      const only = await at(['src/a.css', 'src/d.css'], ['src/d.css'], { toolVersions: OLD, filesForTools: async (ctx) => (await all(ctx)).filter((f) => f !== 'src/d.css') });
+      expect(only.r.results.map((x) => x.unit)).toEqual(['web:compat:stylelint', 'web:source:deleted', 'web:source:src/d.css']);
+    });
+
+    it('at pr nothing is said of it', async () => {
+      const root = await repo();
+      const scope: CheckScope = { all: false, files: ['src/a.css'], components: [] };
+      const r = await go(root, { tier: 'pr', scope }, { deps: { adapters: [passing('web')] } });
+      expect(r.results.map((x) => x.unit)).not.toContain('web:source:deleted');
+    });
   });
 
   // issue #252: git names a changed link to a folder by the link's own path, which no file glob matches
@@ -247,8 +373,11 @@ describe('runCheck: stages and tiers', () => {
     expect(await started('src/gen.css')).toEqual([false, false, true]);
     // `generated` takes nothing out of translations, for an adapter that reads them
     for (const file of ['i18n/fr', 'i18n/en.json']) expect(await started(file, { sourceReadsTranslations: true }), file).toEqual([true, false, false]);
-    // a path a glob matches starts the stage whatever its name, and one the walk does not return is answered as a deleted file is
-    for (const file of ['src/node_modules/a.css', 'src/deleted.css']) expect(await started(file), file).toEqual([true, true, true]);
+    // a path a glob matches starts the stage whatever its name; it is no result only where something is there (issue #295)
+    mkdirSync(path.join(root, 'src/real/node_modules'), { recursive: true });
+    writeFileSync(path.join(root, 'src/real/node_modules/a.css'), '');
+    expect(await started('src/real/node_modules/a.css')).toEqual([true, true, true]);
+    expect(await started('src/deleted.css')).toEqual([true, false, true]);
   });
 
   it.skipIf(process.platform === 'win32')('edit with a changed link starts the source stage when the adapter cannot tell, and asks nothing of an adapter off its host', async () => {
