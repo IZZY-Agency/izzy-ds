@@ -119,7 +119,22 @@ describe.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('a fol
       write(root, 'android/other/x', '');
       lock(root, 'android/other'); // outside the module: no project the check is about
       await plan(root, APP);
-      expect(await refusal(lock(root, 'android/app/screens'), APP)).toContain("android/app/screens can't be listed (EACCES), so izzy-ds can't tell whether a project in it, inside :app, asks for Roborazzi");
+      expect(await refusal(lock(root, 'android/app/screens'), APP)).toMatch(
+        /^android\/app\/screens can't be listed \(EACCES\), so izzy-ds can't rule out a project in it, inside :app, that asks for Roborazzi with a version of its own, which Gradle refuses beside the kit: android\/settings\.gradle\.kts, line \d+: an include izzy-ds cannot read as a list of literal project paths; make the folder readable \(run chmod u\+rx android\/app\/screens from the repository root\), or write each include in android\/settings\.gradle\.kts as a literal project path \(include\(":app"\)\), then plan again$/);
+    });
+
+    // review 2 of #288, finding 2: a moved project is not looked for, readable or not, and the same line says so
+    it('a project the settings move: its locked folder is a note, and nothing more is left for after the apply', async () => {
+      const root = copyFixture();
+      const settings = 'android/settings.gradle.kts';
+      write(root, settings, `${readFileSync(path.join(root, settings), 'utf8')}include(":app:screens")\nproject(":app:screens").projectDir = file("screens")\n`);
+      write(root, 'android/screens/build.gradle.kts', VERSIONED);
+      const after = (steps: PlanStep[]) => steps.flatMap((s) => (s.kind === 'set-platform-config' ? (s.next ?? []) : []));
+      const readable_ = await plan(root, APP);
+      expect(after(readable_).filter((l) => l.includes(':app:screens'))).toEqual([expect.stringContaining("izzy-ds did not look for a Roborazzi with a version of its own in that project's build file")]);
+      const locked_ = await plan(lock(root, 'android/screens'), APP);
+      expect(after(locked_)).toEqual(after(readable_));
+      expect([said(readable_), said(locked_)]).toEqual([[], [`android/screens can't be listed (EACCES), so izzy-ds did not read the Gradle files there; ${readable('android/screens')}, then plan again`]]);
     });
 
     it("the kit declared at the root: no other project's Roborazzi may be hidden", async () => {

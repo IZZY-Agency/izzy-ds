@@ -17,8 +17,9 @@ import path from 'node:path';
 import { loadCompat } from '../../core/compat.js';
 import { kotlinIdentifier, xmlAttr } from '../../core/escape.js';
 import { packageRoot } from '../../core/package-root.js';
-import { lookedElsewhere } from '../../check/gaps.js';
-import { gapsOnce, literalGlobPrefix, readingGap, type RepoGap } from '../../core/glob.js';
+import { gapRemedy, lookedElsewhere } from '../../check/gaps.js';
+import { withHint } from '../../check/hints.js';
+import { gapProblem, gapsOnce, literalGlobPrefix, readingGap, type RepoGap } from '../../core/glob.js';
 import { inConfig, yours, type RefusedOption } from '../../core/option-refusal.js';
 import { isRepoPath, readTextSafe } from '../../core/safe-fs.js';
 import type { InstallContext, InstallGap, PlanStep } from '../../core/seams.js';
@@ -437,6 +438,13 @@ export async function androidInstallSteps(ctx: InstallContext, kitDir = path.joi
     hiddenProjects === null
       ? inside.find((g) => g.path.startsWith(`${moduleDir}/`) && !movedDirs.some((d) => within(g.path, d)))
       : hiddenProjects.find((h) => h.module.startsWith(`${module}:`) && !isMoved(h.module))?.gap;
+  if (hiddenBelow !== undefined && hiddenProjects === null) {
+    // the settings are why this folder counts, and a folder that must stay closed leaves them as the way on
+    throw new AndroidInstallError(hiddenBelow.path, withHint(
+      `${gapProblem(hiddenBelow)}, so izzy-ds can't rule out a project in it, inside ${module}, that asks for Roborazzi with a version of its own, which Gradle refuses beside the kit: ${membership.unread}`,
+      `${gapRemedy(hiddenBelow)}, or write each include in ${settingsFile} as a literal project path (include(":app")), then plan again`,
+    ));
+  }
   if (hiddenBelow !== undefined) throw unlisted(hiddenBelow, `izzy-ds can't tell whether a project in it, inside ${module}, asks for Roborazzi with a version of its own, which Gradle refuses beside the kit`);
   const rootBuild = buildFileIn(scanned, gradleRoot);
   const pm = blocksNamed(settingsTokens, 'pluginManagement').find((b) => b.topLevel);
