@@ -224,6 +224,9 @@ export function takesFile(file: string, globs: readonly string[], exclude: reado
   return globs.some(matches) && !exclude.some(matches) && !prunedBy(exclude).some((d) => under(file, d)) && keep(file);
 }
 
+/** True for a path the walk never comes to, whatever the globs: `node_modules` at any depth, the root's `.git`, and what is below them. */
+export const neverEntered = (rel: string): boolean => rel === '.git' || rel.startsWith('.git/') || rel.split('/').includes('node_modules');
+
 /**
  * The repo's regular files that match one of `globs` and none of `exclude` (`path.posix.matchesGlob`), as sorted
  * repo-relative POSIX paths. Excludes win over includes. An exclude of the form `<literal>/**` removes that whole
@@ -240,7 +243,7 @@ export async function walkRepo(root: string, globs: readonly string[], exclude: 
   // `<literal>/**` excludes prune their directory; the others are matched per file
   const prunedDirs = prunedBy(exclude);
   const matchedExcludes = exclude.filter((g) => !(g.endsWith('/**') && prunedDirs.includes(g.slice(0, -3))));
-  const skipDir = (rel: string, name: string) => name === 'node_modules' || rel === '.git' || prunedDirs.includes(rel) || skipNames.has(name);
+  const skipDir = (rel: string, name: string) => neverEntered(rel) || prunedDirs.includes(rel) || skipNames.has(name);
 
   // One listing per directory per call. A directory that is gone lists nothing; so does one that can't be read, which is
   // kept in `unlisted` for the gaps.

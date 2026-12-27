@@ -11,9 +11,9 @@ import { XMLValidator } from 'fast-xml-parser';
 import path from 'node:path';
 import { COPY_RULE, copyTellMessage, copyTells } from '../../check/copy-tells.js';
 import { gapsInScope } from '../../check/gaps.js';
-import { linksInScope, sourceLinks, type SourceLink } from '../../check/links.js';
+import { linksInScope, sourceLinks, throughLink, type SourceLink } from '../../check/links.js';
 import type { AdapterContext } from '../../core/adapter.js';
-import { couldReach, takesFile, walkRepo, type RepoGap } from '../../core/glob.js';
+import { couldReach, neverEntered, takesFile, walkRepo, type RepoGap } from '../../core/glob.js';
 import { isRepoPath, readTextSafe } from '../../core/safe-fs.js';
 import type { CheckUnitResult, Finding } from '../../core/types.js';
 import { lineAt, lineStartsOf } from './kotlin-text.js';
@@ -123,11 +123,10 @@ export async function copyUnits(ctx: AdapterContext<AndroidOptions>): Promise<{ 
   const odd = ctx.scope.all ? [] : (ctx.rejected ?? []).filter(takes);
   const walks = ctx.scope.all || odd.length > 0 || ctx.scope.files.some((f) => takes(f) || couldReach(f, globs));
   const { files: found, links: matched, linkedFolders, gaps: met } = walks ? await walkRepo(ctx.root, globs, [], { keep, rejectsIn: isPseudo, linkedFolders: true }) : { files: [], links: [], linkedFolders: [], gaps: [] };
-  const allLinks = sourceLinks(matched, linkedFolders);
-  const links = linksInScope(ctx.root, allLinks, ctx.scope, takes, odd);
-  // the read below follows a link inside the repository: a file at or below one is said by the link's unit alone
-  const linked = (f: string) => linksInScope(ctx.root, allLinks, { all: false, files: [f], components: [] }, takes).length > 0;
-  const files = ctx.scope.all ? found : ctx.scope.files.filter((f) => isRepoPath(f) && takes(f) && !linked(f));
+  const links = linksInScope(ctx.root, sourceLinks(matched, linkedFolders), ctx.scope, takes, odd);
+  // the read below follows a link inside the repository, so a scoped run reads only what a whole run's walk could come to:
+  // nothing at or below a link, which the link's own unit says, or in a folder the walk never enters
+  const files = ctx.scope.all ? found : ctx.scope.files.filter((f) => isRepoPath(f) && takes(f) && !neverEntered(f) && !throughLink(ctx.root, f));
   const gaps = ctx.scope.all ? met : gapsInScope(ctx.root, met, { all: false, files: odd, components: [] }, takes);
   const configured = [ctx.config.sourceLocale, ...ctx.config.locales];
   const units: CheckUnitResult[] = [];

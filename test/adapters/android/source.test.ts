@@ -1194,6 +1194,23 @@ describe('runAndroidSource: copy tells in string resources', () => {
     expect(units.map((u) => u.unit)).toEqual([`android:source:link:${values}`, `android:source:link:${xml}`]);
   });
 
+  // review 1 of #283, finding 1: the scoped read followed a link the walk never comes to
+  it.skipIf(process.platform === 'win32')('at edit, a string file the walk does not come to is not read: in a folder it never enters, or below a link', async () => {
+    const cfg = copyCfg();
+    cfg.platforms.android!.translations = ['**/strings.xml'];
+    const LOUD = '<resources>\n    <string name="loud">Saved!</string>\n</resources>\n'; // test input
+    for (const file of ['shared/strings.xml', 'node_modules/pkg/strings.xml', '.git/strings.xml', 'app/real/strings.xml']) write(file, LOUD);
+    symlinkSync('../shared', path.join(root, 'node_modules/locales'));
+    symlinkSync('../shared', path.join(root, 'app/l10n'));
+    const edit = async (file: string) =>
+      (await runAndroidSource(ctx({ cfg, scope: { all: false, files: [file], components: [] } }), deps(fake().run))).map((u) => [u.unit, u.outcome]);
+    for (const file of ['node_modules/locales/strings.xml', 'node_modules/pkg/strings.xml', '.git/strings.xml']) expect(await edit(file), file).toEqual([]);
+    expect(await edit('app/l10n/strings.xml')).toEqual([['android:source:link:app/l10n', 'error']]);
+    // the link by a name in another case: the same entry on macOS, none on Linux (which name it is, is issue #277)
+    expect(await edit('app/L10N/strings.xml')).toEqual([]);
+    expect(await edit('app/real/strings.xml')).toEqual([['android:source:copy:app/real/strings.xml', 'fail']]);
+  });
+
   it.skipIf(process.platform === 'win32')('a link both the source and the translation globs reach is said once, with both keys', async () => {
     strings();
     write('shared/strings.xml', '<resources/>');
