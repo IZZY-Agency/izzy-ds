@@ -73,4 +73,10 @@ describe.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('a fol
     expect(creates(steps)).toEqual([]);
     expect(next(steps).filter((l) => l.includes('gallery'))).toEqual([expect.stringMatching(/^android\/app\/src\/debug\/kotlin\/hidden can't be listed \(EACCES\), so izzy-ds can't tell whether \S+ is declared there and created no gallery object; make the folder readable/)]);
   });
+
+  it("the version catalog's folder: the refusal names the folder, not the file's mode", async () => {
+    expect(await refusal(lock(copyFixture(), 'android/gradle'), ANY)).toBe(`android/gradle can't be listed (EACCES), so izzy-ds can't read android/gradle/libs.versions.toml, which it needs to decide its edits; ${readable('android/gradle')}, then plan again`);
+    // the folder is fine here: the file is what to change
+    expect(await refusal(lock(copyFixture(), 'android/gradle/libs.versions.toml'), ANY)).toContain('Make android/gradle/libs.versions.toml a file you can read');
+  });
 });

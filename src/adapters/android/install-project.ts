@@ -6,13 +6,13 @@
 import path from 'node:path';
 import { lookedElsewhere } from '../../check/gaps.js';
 import type { Config } from '../../core/config.js';
-import { gapsOnce, type RepoGap } from '../../core/glob.js';
+import { gapsOnce, readingGap, type RepoGap } from '../../core/glob.js';
 import { androidOptionsFrom } from './options.js';
 import { inConfig, yours } from '../../core/option-refusal.js';
 
 /** What the gradleRoot option's value is, for a retry whose value is the developer's to choose (review codex-1 #4). */
 export const ROOT_MEANS = 'the folder that holds the settings.gradle(.kts) of the Android build';
-import { AndroidInstallError, refuseLinks, whyUnread, type ProjectFiles } from './install-io.js';
+import { AndroidInstallError, refuseLinks, unlisted, whyUnread, type ProjectFiles } from './install-io.js';
 import { accessorOf, moduleOf, parseCatalog, pluginIdOf, versionOf, type Catalog, type CatalogEntry } from './install-catalog.js';
 import { blocksNamed, dialectOf, GradleScriptError, lexGradle, mentions, startsStatement, type Token } from './gradle-script.js';
 
@@ -317,6 +317,8 @@ export async function gradleText(files: ProjectFiles, rel: string): Promise<stri
     return await files.text(rel);
   } catch (err) {
     if (err instanceof AndroidInstallError) throw err;
+    const gap = await readingGap(files.root, rel, err); // its folder blocks: a change to the file would not help
+    if (gap !== null) throw unlisted(gap, `izzy-ds can't read ${rel}, which it needs to decide its edits`);
     throw new AndroidInstallError(rel, `${rel} could not be read (${whyUnread(files, err)}). izzy-ds reads every Gradle file and version catalog of this build to decide its edits, so the install changes nothing. Make ${rel} a file you can read, or move it out of the build's folder, and run the install again.`);
   }
 }

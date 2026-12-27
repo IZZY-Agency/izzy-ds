@@ -2,7 +2,9 @@
 // disk, and a refusal for every path that is, or is reached through, a link. Never writes.
 import { lstat, readdir } from 'node:fs/promises';
 import path from 'node:path';
-import { listingGap, type RepoGap } from '../../core/glob.js';
+import { gapRemedy } from '../../check/gaps.js';
+import { withHint } from '../../check/hints.js';
+import { gapProblem, listingGap, type RepoGap } from '../../core/glob.js';
 import { readTextCapped } from '../../core/safe-fs.js';
 import { worded, yours, type OptionRefusal, type RefusedOption, type Wording } from '../../core/option-refusal.js';
 
@@ -23,6 +25,10 @@ export class AndroidInstallError extends Error implements OptionRefusal {
     if (option !== undefined) this.option = option;
   }
 }
+
+/** The refusal of an install that needs what a folder holds and can't look in it (issue #253). */
+export const unlisted = (gap: RepoGap, so: string): AndroidInstallError =>
+  new AndroidInstallError(gap.path, withHint(`${gapProblem(gap)}, so ${so}`, `${gapRemedy(gap)}, then plan again`));
 
 const MAX_BYTES = 4 * 1024 * 1024;
 

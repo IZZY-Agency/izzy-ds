@@ -7,7 +7,7 @@ import { detectAndroid } from '../../src/adapters/android/detect.js';
 import { detectIos } from '../../src/adapters/ios/detect.js';
 import { webAdapter } from '../../src/adapters/web/index.js';
 import type { Detection } from '../../src/core/adapter.js';
-import { listingGap, type RepoGap } from '../../src/core/glob.js';
+import { listingGap, readingGap, type RepoGap } from '../../src/core/glob.js';
 import { tempDir } from '../helpers/temp.js';
 
 const IOS = path.resolve('test/fixtures/ios/detect');
@@ -77,6 +77,24 @@ describe.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('a fol
     expect(await web(root)).toEqual({ found: false, gaps: [] });
   });
 
+  // A folder is a gap when it blocks, not when a file in it does: this one can be entered, and only its list is refused.
+  it('a file that cannot be read, in a folder that can be entered and not listed, is no gap', async () => {
+    const root = project({ 'apps/site/package.json': ASTRO });
+    mode(root, 'apps/site/package.json', 0o000);
+    mode(root, 'apps/site', 0o311);
+    expect(await web(root)).toEqual({ found: false, gaps: [] });
+  });
+
+  it.each([[0o644, closed('android/feature')], [0o000, unlisted('android/feature')]])('android: a folder far above the modules (%o) is the one gap of every read below it', async (bits, gap) => {
+    const root = project({
+      'android/settings.gradle.kts': 'include(":feature:shared:app", ":feature:shared:lib")\n',
+      'android/feature/shared/app/build.gradle.kts': APP,
+      'android/feature/shared/lib/build.gradle.kts': '',
+    });
+    mode(root, 'android/feature', bits);
+    expect(await detectAndroid(root)).toEqual({ found: false, gaps: [gap] });
+  });
+
   it('ios: what the file budget leaves out is not looked at, so a folder there is no gap', async () => {
     const files = { 'Package.swift': 'let p = Package(platforms: [.iOS(.v17)])\n', 'A.swift': 'struct A {}\n', 'deep/a/x': '', 'deep/locked/x': '' };
     const root = project(files);
@@ -84,6 +102,27 @@ describe.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('a fol
     // Package.swift is one of the Swift files the search reads
     expect(await detectIos(root, { maxSwiftFiles: 2, maxSwiftBytes: 1024 })).toEqual({ found: false, gaps: [] });
     expect(await detectIos(root, { maxSwiftFiles: 3, maxSwiftBytes: 1024 })).toEqual({ found: false, gaps: [unlisted('deep/locked')] });
+  });
+});
+
+describe.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('readingGap', () => {
+  const refused = Object.assign(new Error('x'), { code: 'EACCES' });
+  it('is the first folder on the way that cannot be entered', async () => {
+    const root = project({ 'a/b/c/f': '' });
+    mode(root, 'a/b', 0o000);
+    expect(await readingGap(root, 'a/b/c/f', refused)).toEqual(unlisted('a/b'));
+    chmodSync(path.join(root, 'a/b'), 0o644);
+    expect(await readingGap(root, 'a/b/c/f', refused)).toEqual(closed('a/b'));
+  });
+  it('is null where every folder can be entered: the file itself is refused', async () => {
+    const root = project({ 'a/b/f': '' });
+    mode(root, 'a/b', 0o311);
+    expect(await readingGap(root, 'a/b/f', refused)).toBeNull();
+  });
+  it('is the root where that one is closed', async () => {
+    const root = project({ 'a/f': '' });
+    mode(root, '.', 0o644);
+    expect(await readingGap(root, 'a/f', refused)).toEqual(closed('.'));
   });
 });
 

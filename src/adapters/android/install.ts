@@ -27,7 +27,7 @@ import { BlockError, upsertBlock } from '../../lifecycle/plan/blocks.js';
 import { appNeeds } from './app-needs.js';
 import { androidDistDir, androidOptionsFrom } from './options.js';
 import { kitFiles, renderKitCatalog } from './kit-catalog.js';
-import { AndroidInstallError, ProjectFiles, refuseLinks } from './install-io.js';
+import { AndroidInstallError, ProjectFiles, refuseLinks, unlisted } from './install-io.js';
 import { lexOrRefuse, namespaceOf, planModule, planSettings, type Planned } from './install-gradle.js';
 import { buildFileIn, findRoot, gradleText, kitMentionProblem, KIT_DIR_REL, KNOWN_PLUGIN, libsUnreadable, moduleCandidates, ROBORAZZI_ID, ROOT_MEANS, roborazziUnderModule, scanProject, scanTokens, SETTINGS_NAMES, settingsIn, settingsMembership, VARIANT_SHAPERS, versionProblems, type Request } from './install-project.js';
 import { blocksNamed, dialectOf, lexGradle, mentions } from './gradle-script.js';
@@ -215,10 +215,6 @@ async function declarationsOf(files: ProjectFiles, moduleDir: string, fqn: strin
 }
 
 const ctxPlannedSources = (files: ProjectFiles, moduleDir: string, sourceSets: readonly string[]): string[] => sourceRoots(sourceSets).flatMap((r) => files.plannedUnder(join(moduleDir, r))).filter((p) => /\.(kt|java)$/.test(p));
-
-// The refusal of an install that needs what a folder holds and can't list it (issue #253).
-const unlisted = (gap: RepoGap, so: string): AndroidInstallError =>
-  new AndroidInstallError(gap.path, withHint(`${gapProblem(gap)}, so ${so}`, `${gapRemedy(gap)}, then plan again`));
 
 // Review codex-1 #2: another Gradle build's folder is a gradleRoot a retry can run with only where a project that build
 // includes applies com.android.application; a build izzy-ds can't read, or one with no app in it (a convention plugins'
