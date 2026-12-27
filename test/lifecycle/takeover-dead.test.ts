@@ -26,6 +26,8 @@ const caught = (run: Promise<unknown>): Promise<unknown> => run.catch((e: unknow
 const messageOf = (r: unknown) => (r instanceof Error ? r.message : `finished ${JSON.stringify(r)}`);
 const locksIn = (dir: string) => (existsSync(dir) ? readdirSync(dir).filter((n) => n.includes('.lock')) : []);
 const tagOf = (host: string) => createHash('sha256').update(host).digest('hex').slice(0, 8);
+/** The name izzy-ds moves the dead takeover lock `lock` to: made from its owner (`owner`'s, above). */
+const movedOf = (lock: string, pid: number, host = hostname(), startedAt = START) => `${lock}.dead-${createHash('sha256').update(JSON.stringify([pid, startedAt, host])).digest('hex').slice(0, 16)}`;
 beforeEach(() => {
   deadPid = spawnSync(process.execPath, ['-e', '']).pid!;
 });
@@ -119,7 +121,7 @@ describe('the record locks', () => {
   });
 
   it('what a dead one was moved to stays while a run that may have judged it is alive, and goes after', async () => {
-    const moved = `${takeover}.dead-${'a'.repeat(16)}`;
+    const moved = movedOf(takeover, deadPid);
     const judging = `${takeover}.tmp-${process.ppid}-${tagOf(hostname())}-${'b'.repeat(16)}`; // a live process's temp folder
     plant(moved, owner(deadPid));
     plant(judging, owner(process.ppid));
@@ -130,20 +132,140 @@ describe('the record locks', () => {
     expect(locksIn(dir)).toEqual([]);
   });
 
-  it("a delete of the moved one that was killed half way, and one that isn't izzy-ds's: the first goes, the other stays", async () => {
-    const team = `${takeover}.dead-${'c'.repeat(16)}`;
-    mkdirSync(`${takeover}.dead-${'a'.repeat(16)}`); // its owner record was deleted already
-    mkdirSync(`${takeover}.dead-notes`);
-    plant(team, 'not an owner record');
+  it("a folder at such a name that isn't the one izzy-ds moved there stays, file and all: another suffix than its owner's, no owner record, a live owner, or a file of somebody's beside it", async () => {
+    const theirs = [`${takeover}.dead-${'a'.repeat(16)}`, `${takeover}.dead-${'b'.repeat(16)}`, `${takeover}.dead-${'c'.repeat(16)}`, `${takeover}.dead-notes`, movedOf(takeover, process.ppid), movedOf(takeover, deadPid)];
+    plant(theirs[0]!, owner(deadPid)); // a lock folder someone saved
+    mkdirSync(theirs[1]!);
+    plant(theirs[2]!, 'not an owner record');
+    mkdirSync(theirs[3]!);
+    plant(theirs[4]!, owner(process.ppid));
+    plant(theirs[5]!, owner(deadPid));
+    writeFileSync(path.join(theirs[5]!, 'mine.txt'), 'mine\n');
     await run();
-    expect(locksIn(dir).sort()).toEqual([path.basename(team), `${path.basename(takeover)}.dead-notes`].sort());
+    expect(locksIn(dir).sort()).toEqual(theirs.map((t) => path.basename(t)).sort());
+    expect(readFileSync(path.join(theirs[0]!, 'owner.json'), 'utf8')).toBe(owner(deadPid));
   });
 
-  it('the moved lock of a live process, planted: it stays', async () => {
-    const live = `${takeover}.dead-${'d'.repeat(16)}`;
-    plant(live, owner(process.ppid));
+  it('killed at any call while the moved one is deleted: the next run leaves nothing', { timeout: limit(60_000) }, async () => {
+    const undo = selfReadsAsDead();
+    try {
+      let kills = 0;
+      for (let n = 1; ; n++) {
+        plant(movedOf(takeover, deadPid), owner(deadPid));
+        const { stopped } = await stopAt([dir], { n, after: true }, run);
+        await run();
+        expect(locksIn(dir), `after call ${n}`).toEqual([]);
+        if (!stopped) break;
+        kills = n;
+      }
+      expect(kills).toBeGreaterThan(5);
+    } finally {
+      undo();
+    }
+  });
+
+  it("a name holdLock can't make keeps nothing there: a person's `.tmp-notes` stays, and the moved one goes", async () => {
+    const notes = [`${takeover}.tmp-notes`, `${takeover}.tmp-1-notes`];
+    for (const n of notes) {
+      mkdirSync(n);
+      writeFileSync(path.join(n, 'mine.txt'), 'mine\n');
+    }
+    plant(movedOf(takeover, deadPid), owner(deadPid));
     await run();
-    expect(locksIn(dir)).toEqual([path.basename(live)]);
+    expect(locksIn(dir).sort()).toEqual(notes.map((n) => path.basename(n)).sort());
+    for (const n of notes) expect(readFileSync(path.join(n, 'mine.txt'), 'utf8')).toBe('mine\n');
+  });
+
+  // three runs: B's takeover lock is dead; C judged it and is held right before it moves it; D moved it and holds the lock now.
+  // E finds the moved folder, and its next listing, the one that would show C's temp folder, fails
+  it("a listing that fails proves nothing: the moved one stays, and the slower run can't move a live lock", { timeout: limit(60_000) }, async () => {
+    plant(lock, owner(deadPid));
+    plant(takeover, owner(deadPid));
+    type Calls = { rename: (a: string, b: string) => Promise<void>; readdir: (...a: unknown[]) => Promise<string[]> };
+    const fsp = fs.promises as unknown as Calls;
+    const real = { rename: fsp.rename, readdir: fsp.readdir };
+    const gate = () => {
+      let open!: () => void;
+      const opened = new Promise<void>((r) => (open = r));
+      return { open, opened };
+    };
+    const [slowAt, slowGo, slowEnd, fastAt, fastGo] = [gate(), gate(), gate(), gate(), gate()];
+    let moves = 0;
+    let taken = false;
+    let armed = false;
+    let failed = 0;
+    let sawMoved = false;
+    let outcome = '';
+    fsp.rename = async (from, to) => {
+      if (from === takeover && to.includes('.dead-') && ++moves === 1) {
+        slowAt.open();
+        await slowGo.opened;
+        const holder = readFileSync(path.join(takeover, 'owner.json'), 'utf8');
+        try {
+          await real.rename(from, to);
+          outcome = `moved ${holder}`;
+        } catch (e) {
+          outcome = 'refused';
+          throw e;
+        } finally {
+          slowEnd.open();
+        }
+        return;
+      }
+      await real.rename(from, to);
+      if (to === takeover && !taken) {
+        taken = true;
+        fastAt.open();
+        await fastGo.opened;
+      }
+    };
+    fsp.readdir = async (...a) => {
+      if (armed && a[0] === dir) {
+        if (sawMoved && failed === 0) {
+          failed++;
+          throw Object.assign(new Error('EIO: test input'), { code: 'EIO' });
+        }
+        // the listing the moved folders are looked for in: the third of a run (its two sweeps of temp folders come first)
+        if (++listings === 3) sawMoved = true;
+      }
+      return real.readdir(...a);
+    };
+    let listings = 0;
+    syncBuiltinESMExports();
+    const temps = () => readdirSync(dir).filter((n) => n.startsWith('held.lock.tmp-')).length;
+    const runs: Promise<unknown>[] = [];
+    try {
+      runs.push(run());
+      await slowAt.opened;
+      runs.push(run());
+      await fastAt.opened;
+      armed = true;
+      const before = temps();
+      runs.push(run());
+      while (temps() === before) await new Promise((r) => setTimeout(r, 2)); // E is past its sweeps
+      expect(failed).toBe(1);
+      expect(existsSync(movedOf(takeover, deadPid))).toBe(true);
+      const live = readFileSync(path.join(takeover, 'owner.json'), 'utf8');
+      slowGo.open();
+      await slowEnd.opened;
+      expect(outcome).toBe('refused');
+      expect(readFileSync(path.join(takeover, 'owner.json'), 'utf8')).toBe(live);
+      fastGo.open();
+      expect(await Promise.all(runs)).toEqual(['ran', 'ran', 'ran']);
+    } finally {
+      for (const g of [slowGo, fastGo]) g.open();
+      await Promise.allSettled(runs);
+      Object.assign(fsp, real);
+      syncBuiltinESMExports();
+    }
+    await run();
+    expect(locksIn(dir)).toEqual([]);
+  });
+
+  it('a dead takeover lock with no lock left under it: clearDeadUserStateLock clears it', async () => {
+    plant(takeover, owner(deadPid));
+    await clearDeadUserStateLock(dir, 'held');
+    expect(locksIn(dir)).toEqual([]);
   });
 
   it('a takeover lock let go by a run killed before it deleted it: goes, with no dead lock to take over', async () => {
@@ -197,11 +319,11 @@ describe('the record locks', () => {
   it('one put back by hand after it was moved: refused, naming it, instead of tried for ever', async () => {
     plant(lock, owner(deadPid));
     plant(takeover, owner(deadPid));
-    const hex = createHash('sha256').update(JSON.stringify([deadPid, START, hostname()])).digest('hex').slice(0, 16);
-    plant(`${takeover}.dead-${hex}`, owner(deadPid));
+    const moved = movedOf(takeover, deadPid);
+    plant(moved, owner(deadPid));
     plant(`${takeover}.tmp-${process.ppid}-${tagOf(hostname())}-${'b'.repeat(16)}`, owner(process.ppid)); // keeps the moved one there
     const said = messageOf(await caught(run()));
-    expect(said).toBe(`${takeover} was left by a stopped run but can't be moved away (${takeover}.dead-${hex} is there already); if no izzy-ds run is running, delete it and re-run`);
+    expect(said).toBe(`${takeover} was left by a stopped run but can't be moved away (${moved} is there already); if no izzy-ds run is running, delete it and re-run`);
   });
 });
 
@@ -229,13 +351,21 @@ describe('apply --rollback over the locks of two stopped runs', () => {
   };
 
   it.skipIf(process.getuid === undefined || process.getuid() === 0)("what another user's takeover lock was moved to, in the checkout: this run leaves it, and that user's removes it", async () => {
-    const moved = at(`.izzy-ds/apply.lock.takeover.dead-${'a'.repeat(16)}`);
+    const moved = movedOf(at('.izzy-ds/apply.lock.takeover'), deadPid);
     plant(moved, owner(deadPid));
     const run = (uid: number) => withApplyLock(realpathSync.native(f.root), f.env, async () => undefined, uid);
     await run(process.getuid!() + 1); // another uid than the folder's
     expect(existsSync(moved)).toBe(true);
     await run(process.getuid!());
     expect(existsSync(moved)).toBe(false);
+  });
+
+  it("nothing to apply, and only the record lock's dead takeover left: apply clears it", async () => {
+    const dead = `${pendingRecordPath(f.env)}.lock.takeover`;
+    await withApplyLock(realpathSync.native(f.root), f.env, async () => undefined); // makes the user's folder
+    plant(dead, owner(deadPid));
+    expect(await applyPlan(f.root, { env: f.env, consented: true, confirmedDigest: `sha256:${'0'.repeat(64)}` })).toMatchObject({ status: 'nothing-to-apply' });
+    expect(locksIn(userStateDir(f.env))).toEqual([]);
   });
 
   it.each([
