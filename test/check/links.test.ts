@@ -22,7 +22,7 @@ describe('linksInScope', () => {
 });
 
 describe('linkUnits', () => {
-  const remedy = (l: SourceLink, copy: SourceLink[] = []) => linkUnits('android', [l], copy).map((u) => /leave the link out \((.*)\), then/.exec(u.detail!)?.[1]);
+  const remedy = (l: SourceLink, copy: SourceLink[] = []) => linkUnits('android', [l], copy).map((u) => /leave the link out \((.*?)\), and if/.exec(u.detail!)?.[1]);
   // review 1 of #283, finding 8: a regular file can be named `link:…`, and a link stays the same unit when a key is added
   it('gives a link one id whichever walk met it, never one a string file can have; the keys are in the detail', () => {
     const at = link('res/values/strings.xml');
@@ -42,6 +42,7 @@ describe('linkUnits', () => {
   it('names the config key that takes the link out: generated for a path a glob reads as it is, else a narrower glob', () => {
     expect(remedy(link('a/B.kt'))).toEqual(['add a/B.kt to platforms.android.generated']);
     expect(remedy(link('a/b', true))).toEqual(['add a/b/** to platforms.android.generated']);
+    for (const odd of ['a/<component>/B.kt', 'a/v1..2.kt', 'a/{b}.kt']) expect(remedy(link(odd)), odd).toEqual(['narrow platforms.android.source']); // the config refuses the first two
     expect(remedy(link('a/[b]', true))).toEqual(['narrow platforms.android.source']);
     expect(remedy(link('a/[b]', true), [link('a/[b]', true)])).toEqual(['narrow platforms.android.source and platforms.android.translations']);
   });

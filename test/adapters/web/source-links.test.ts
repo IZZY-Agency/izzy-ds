@@ -30,8 +30,8 @@ const check = (over: Partial<RunCheckOptions> = {}): Promise<CheckReport> =>
   runCheck({ root, tier: 'pr', scope: { all: true }, stages: ['source'], platforms: ['web'], ...over }, { readOnly: true, env: {} });
 const edit = (...files: string[]) => check({ tier: 'edit', scope: { all: false, files, components: [] } });
 const errors = (r: CheckReport) => r.results.filter((x) => x.outcome === 'error').map((x) => [x.unit, x.detail]);
-const FILE = ['web:source:link:src/linked.css', 'src/linked.css is a symbolic link: izzy-ds does not follow links, so it is not checked; check the file at its real place (a glob of platforms.web.source must match it) and leave the link out (add src/linked.css to platforms.web.generated), then check again'];
-const FOLDER = ['web:source:link:src/linkeddir', 'src/linkeddir is a symbolic link: izzy-ds does not follow links, so what is below it is not checked; check the files at their real place (a glob of platforms.web.source must match them) and leave the link out (add src/linkeddir/** to platforms.web.generated), then check again'];
+const FILE = ['web:source:link:src/linked.css', 'src/linked.css is a symbolic link: izzy-ds does not follow links, so it is not checked; leave the link out (add src/linked.css to platforms.web.generated), and if what it leads to belongs to the project, keep that in the repository under a glob of platforms.web.source, then check again'];
+const FOLDER = ['web:source:link:src/linkeddir', 'src/linkeddir is a symbolic link: izzy-ds does not follow links, so what is below it is not checked; leave the link out (add src/linkeddir/** to platforms.web.generated), and if what it leads to belongs to the project, keep that in the repository under a glob of platforms.web.source, then check again'];
 
 describe.skipIf(!canLink)('a web source that is a symbolic link', () => {
   beforeAll(async () => {
@@ -123,13 +123,14 @@ describe.skipIf(!canLink)('a web source that is a symbolic link', () => {
     }
   }, 120_000);
 
-  it('a path a glob would read as a pattern gets the remedy that works for it', async () => {
-    symlinkSync('../shared', at('src/[slug]'));
+  // `<component>`: review 1 of #283, finding 9
+  it.each(['src/[slug]', 'src/<component>'])('a path the config takes no glob for (%s) gets the remedy that works for it', async (link) => {
+    symlinkSync('../shared', at(link));
     try {
-      const found = errors(await check()).find(([unit]) => unit === 'web:source:link:src/[slug]');
+      const found = errors(await check()).find(([unit]) => unit === `web:source:link:${link}`);
       expect(found?.[1]).toContain('leave the link out (narrow platforms.web.source)');
     } finally {
-      rmSync(at('src/[slug]'));
+      rmSync(at(link));
     }
   }, 120_000);
 });

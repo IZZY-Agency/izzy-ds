@@ -4,6 +4,7 @@
 // where a link leads. The iOS stage words its own (src/adapters/ios/source/run-source.ts).
 import { lstatSync } from 'node:fs';
 import path from 'node:path';
+import { isConfigGlob } from '../core/config.js';
 import { literalGlobPrefix } from '../core/glob.js';
 import type { CheckScope } from '../core/seams.js';
 import type { CheckUnitResult } from '../core/types.js';
@@ -42,21 +43,22 @@ export function linksInScope(root: string, links: readonly SourceLink[], scope: 
   return links.filter((l) => named.has(l.path.normalize('NFC')) || below.has(l.path));
 }
 
-// What to do: the check has to reach the file at its real place, and the link has to leave the globs. `generated` is the
-// config's one key that takes a path out of `source`, and nothing takes one out of `translations`. A path a glob would read
-// as a pattern (`[slug]`) can't be written there as it is, so the way out is a narrower glob.
+// What to do, in words that hold wherever the link leads, as izzy-ds does not look: outside the repository, or to nothing.
+// The link has to leave the globs. `generated` is the config's one key that takes a path out of `source`, and nothing takes
+// one out of `translations`. A path a glob would read as a pattern (`[slug]`), or that the config takes no glob for, can't be
+// written there as it is, so the way out is a narrower glob.
 // A link that is both a file and a folder to the globs needs both entries: each alone leaves the other's error.
 function linkMessage({ path: at, file, folder }: SourceLink, platform: 'web' | 'android', source: boolean, copy: boolean): string {
   const [ownKey, copyKey] = [`platforms.${platform}.source`, `platforms.${platform}.translations`];
-  const keys = [...(source ? [ownKey] : []), ...(copy ? [copyKey] : [])].join(' and ');
+  const keys = [...(source ? [ownKey] : []), ...(copy ? [copyKey] : [])];
   const entries = [...(file ? [at] : []), ...(folder ? [`${at}/**`] : [])];
-  const leaveOut = source && literalGlobPrefix(at) === at
+  const leaveOut = source && literalGlobPrefix(at) === at && entries.every(isConfigGlob)
     ? `add ${entries.join(' and ')} to platforms.${platform}.generated${copy ? `, and narrow ${copyKey}` : ''}`
-    : `narrow ${keys}`;
-  const [what, files, them] = folder ? [file ? 'what it leads to' : 'what is below it', 'files at their', 'them'] : ['it', 'file at its', 'it'];
+    : `narrow ${keys.join(' and ')}`;
+  const what = !folder ? 'it' : file ? 'what it leads to' : 'what is below it';
   return withHint(
     `${at} is a symbolic link: izzy-ds does not follow links, so ${what} is not checked`,
-    `check the ${files} real place (a glob of ${keys} must match ${them}) and leave the link out (${leaveOut}), then check again`,
+    `leave the link out (${leaveOut}), and if what it leads to belongs to the project, keep that in the repository under a glob of ${keys.join(' or ')}, then check again`,
   );
 }
 

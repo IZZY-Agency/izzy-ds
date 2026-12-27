@@ -1180,10 +1180,10 @@ describe('runAndroidSource: copy tells in string resources', () => {
     const all = await linked({ all: true });
     const [kt, dir, xml, values] = ['app/src/main/kotlin/demo/Linked.kt', 'app/src/main/kotlin/linked', `${RES}/values/strings_linked.xml`, `${RES}/values-it`];
     expect(all).toEqual([
-      [`android:source:link:${kt}`, 'error', `${kt} is a symbolic link: izzy-ds does not follow links, so it is not checked; check the file at its real place (a glob of platforms.android.source must match it) and leave the link out (add ${kt} to platforms.android.generated), then check again`],
-      [`android:source:link:${dir}`, 'error', `${dir} is a symbolic link: izzy-ds does not follow links, so what is below it is not checked; check the files at their real place (a glob of platforms.android.source must match them) and leave the link out (add ${dir}/** to platforms.android.generated), then check again`],
-      [`android:source:link:${values}`, 'error', `${values} is a symbolic link: izzy-ds does not follow links, so what is below it is not checked; check the files at their real place (a glob of platforms.android.translations must match them) and leave the link out (narrow platforms.android.translations), then check again`],
-      [`android:source:link:${xml}`, 'error', `${xml} is a symbolic link: izzy-ds does not follow links, so it is not checked; check the file at its real place (a glob of platforms.android.translations must match it) and leave the link out (narrow platforms.android.translations), then check again`],
+      [`android:source:link:${kt}`, 'error', `${kt} is a symbolic link: izzy-ds does not follow links, so it is not checked; leave the link out (add ${kt} to platforms.android.generated), and if what it leads to belongs to the project, keep that in the repository under a glob of platforms.android.source, then check again`],
+      [`android:source:link:${dir}`, 'error', `${dir} is a symbolic link: izzy-ds does not follow links, so what is below it is not checked; leave the link out (add ${dir}/** to platforms.android.generated), and if what it leads to belongs to the project, keep that in the repository under a glob of platforms.android.source, then check again`],
+      [`android:source:link:${values}`, 'error', `${values} is a symbolic link: izzy-ds does not follow links, so what is below it is not checked; leave the link out (narrow platforms.android.translations), and if what it leads to belongs to the project, keep that in the repository under a glob of platforms.android.translations, then check again`],
+      [`android:source:link:${xml}`, 'error', `${xml} is a symbolic link: izzy-ds does not follow links, so it is not checked; leave the link out (narrow platforms.android.translations), and if what it leads to belongs to the project, keep that in the repository under a glob of platforms.android.translations, then check again`],
     ]);
     const edit = async (file: string) => (await linked({ all: false, files: [file], components: [] })).map(([unit]) => unit);
     expect(await edit('app/src/main/kotlin/demo/Screen.kt')).toEqual([]);
@@ -1203,7 +1203,7 @@ describe('runAndroidSource: copy tells in string resources', () => {
     cfg.platforms.android!.source = [`${RES}/**/*.xml`];
     const units = (await runAndroidSource(ctx({ cfg }), deps(fake().run))).filter((u) => u.unit.includes(':link:'));
     expect(units.map((u) => u.unit)).toEqual([`android:source:link:${at}`]);
-    expect(units[0]!.detail).toContain(`(a glob of platforms.android.source and platforms.android.translations must match it) and leave the link out (add ${at} to platforms.android.generated, and narrow platforms.android.translations)`);
+    expect(units[0]!.detail).toContain(`leave the link out (add ${at} to platforms.android.generated, and narrow platforms.android.translations), and if what it leads to belongs to the project, keep that in the repository under a glob of platforms.android.source or platforms.android.translations, then`);
   });
 
   // issue #121: macOS may list a folder in another Unicode form than git names a changed file in
