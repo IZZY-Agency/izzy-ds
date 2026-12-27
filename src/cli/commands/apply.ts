@@ -110,9 +110,11 @@ async function applyBody(opts: ApplyCliOptions, io: CommandIO, deps: ApplyDeps):
   const said = async (e: Error) => (await printedTexts([e.message], root, packageDir, deps.pkgRoot, io.root))[0]!;
   // issue #309: a rollback's end is printed in one write while its record is there, and the record goes once that is out
   let reported: RollbackEnd | null = null;
-  const report = async (end: RollbackEnd) => {
+  const report = async (end: RollbackEnd, late: AbortSignal) => {
     const rest = lines.splice(0).join(''); // gone from `lines`, so a write that failed isn't followed by half of it elsewhere
-    if (end.error !== null) await print('err', line(`izzy-ds apply: ${await said(end.error)}`) + rest);
+    const failed = end.error === null ? null : line(`izzy-ds apply: ${await said(end.error)}`);
+    if (late.aborted) return; // its time ended while it was rendered: the locks are gone, and the next run says it
+    if (failed !== null) await print('err', failed + rest);
     else await print('out', [`izzy-ds apply --rollback: restored ${plural(end.restored.length, 'file')}`, ...end.restored.map((p) => `  ${p}`)].map(line).join('') + rest);
     reported = end;
   };
@@ -246,7 +248,7 @@ async function applyBody(opts: ApplyCliOptions, io: CommandIO, deps: ApplyDeps):
     if (reported !== null && (reported as RollbackEnd).error === e) return 2; // printed already
     if (e instanceof NotSaid) {
       // on the stream that may still be read; bounded too, as it can be the same pipe. The locks are gone, the record says it all
-      const text = line(`izzy-ds apply: ${await said(e)}`);
+      const text = line(`izzy-ds apply: ${e.message}`); // complete as it is: rendering it could wait for what the report waited for
       await Promise.race([print(printedOn === 'err' ? 'out' : 'err', text).catch(() => undefined), pause(deps.reportMs ?? NOT_SAID_MS, undefined, { ref: false })]);
       return 2;
     }

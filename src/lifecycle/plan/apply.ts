@@ -105,7 +105,9 @@ export interface ApplyOptions {
   // before that leaves the record, and the next `--rollback` reports again: at least once. The same error is still thrown, and
   // the same paths returned, after the record is gone. Without it the promise is weaker: the record goes first, and a caller
   // killed before it prints what it got has lost it for good.
-  report?: (end: RollbackEnd) => Promise<void>;
+  // `late` is aborted once the report's time is over (reportMs): the locks go then and the next run says it, so nothing of it
+  // may be written after that. Look at it right before each write.
+  report?: (end: RollbackEnd, late: AbortSignal) => Promise<void>;
   reportMs?: number; // how long `report` may take (tests); default: REPORT_MS
   // Codex re-check R2-6: the CLI's check that what the developer read (plan.diff) is this plan's, when consent did not
   // come from the prompt; called under the checkout claim right before a fresh transaction starts (no pending transaction
@@ -2401,6 +2403,11 @@ const ownStates = (record: PendingRecord, p: string, ev: Evidence): (string | nu
 // named, since izzy-ds can't tell whether the apply wrote it.
 const unverifiedStates = (record: PendingRecord, p: string, ev: Evidence): (string | null)[] =>
   ev.trusted || record.byStep === undefined || !Object.hasOwn(record.byStep, p) ? [] : record.byStep[p]!.filter(([i]) => !ranStep(record, i) && !ev.wrote(i)).map(([, d]) => d);
+// A read-only input (R4-7) the apply left as it was planned from: never written back, so its copy is never used; one a run step
+// changed (a state its results list besides the base) is restored as any other path. The one rule of both the restore and what
+// decides beforehand whether it has every copy it needs (mayBeCommitted).
+const onlyRead = (record: PendingRecord, p: string, ev: Evidence): boolean =>
+  record.reads?.includes(p) === true && (ownStates(record, p, ev) ?? []).every((d) => d === record.base[p]);
 const UNVERIFIED = "izzy-ds can't tell whether the apply wrote it or someone else did (the checkpoint of the steps it began is gone with its staging folder, or another uid could have written it)";
 // Codex re-check 4, T2-2 and T1-2: which steps the apply wrote, from the checkpoint in staging (readCheckpoint): a step
 // below `done` that it didn't checkpoint as skipped, and the step `writing` names (stopped part way, or right after its
@@ -2707,9 +2714,7 @@ async function restore(root: string, record: PendingRecord, copies: ReadonlyMap<
     }
   };
   for (const [p, c] of copies) {
-    // a read-only input (R4-7) the apply left as it was planned from: never written back; one a run step changed (a
-    // state its results list besides the base) is restored as any other path
-    if (record.reads?.includes(p) && (ownStates(record, p, ev) ?? []).every((d) => d === record.base[p])) continue;
+    if (onlyRead(record, p, ev)) continue;
     await put(p, c, Object.hasOwn(record.base, p) ? record.base[p] : undefined);
   }
   if (manifest !== undefined) await put(MANIFEST_PATH, manifest, record.manifest);
@@ -2954,18 +2959,23 @@ const notes = new AsyncLocalStorage<{ seen: Set<string>; note: ((s: string) => v
 // still reading empties a pipe in milliseconds, and a person who waits for the locks sees them go within a minute. What isn't
 // out by then counts as not said.
 const REPORT_MS = 30_000;
-/** A rollback that finished and couldn't say what it has to say: its record is there, and the next run says it. */
+/** A rollback that finished and couldn't say what it has to say: its record is there, and the next run says it. Its message is
+ * complete, commands included: a caller prints it as it is, since what a report waited for can still be stalled. */
 export class NotSaid extends ApplyError {}
 async function reportEnd(end: RollbackEnd): Promise<void> {
   const sink = notes.getStore();
   if (sink?.report === undefined) return;
   const ms = sink.reportMs ?? REPORT_MS;
   let timer: NodeJS.Timeout | undefined;
+  const late = new AbortController();
   try {
     await Promise.race([
-      sink.report(end),
+      sink.report(end, late.signal),
       new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error(`nothing read it within ${ms / 1000} s`)), ms);
+        timer = setTimeout(() => {
+          late.abort();
+          reject(new Error(`nothing read it within ${ms / 1000} s`));
+        }, ms);
       }),
     ]);
   } catch (e) {
@@ -4244,13 +4254,22 @@ async function keepUntied(root: string, env: NodeJS.ProcessEnv, was: JournalOnDi
 // files whose copy can't be used, with why. The copies that are left can be the only ones of an edit git doesn't hold, so they
 // stay, each named, their folder marked kept as every kept one is (round 8, row 2), before the listing is saved: a run
 // killed in between decides the same again.
-async function sayMaybeCommitted(root: string, env: NodeJS.ProcessEnv, was: JournalOnDisk, there: PendingRecord, went: ReadonlyMap<string, string>): Promise<PlanError> {
+// A file the apply created had no copy to lose, so it is said to be created; `went` empty: nothing it needs is a copy.
+async function sayMaybeCommitted(root: string, env: NodeJS.ProcessEnv, was: JournalOnDisk, there: PendingRecord, { went, unusable }: CopiesGone): Promise<PlanError> {
   const files = Object.keys(there.backups).filter((p) => there.reads?.includes(p) !== true).sort();
+  const created = files.filter((p) => there.backups[p] === null && there.base[p] === null);
+  const others = files.length > created.length || went.size > 0;
   const left = await copiesThere(root, there);
   const some = await stagingExists(root, there.id);
-  const copies = !some ? 'the copies izzy-ds made before it are gone' : `some of the copies izzy-ds made before it are gone${[...went.values()].every((why) => why === COPY_GONE) ? '' : " or can't be used"} (of ${[...went.keys()].sort().join(', ')})`;
+  const which = ` (of ${[...went.keys()].sort().join(', ')})`;
+  const copies =
+    went.size === 0
+      ? `the folder izzy-ds kept for it (${stagingDir(there.id)}) is gone`
+      : !some
+        ? `the copies izzy-ds made before it are gone${which}`
+        : `some of the copies izzy-ds made before it are gone${[...went.values()].every((why) => why === COPY_GONE) ? '' : " or can't be used"}${which}`;
   const stay = left.map(([p, copy]) => {
-    const why = went.get(p);
+    const why = unusable.get(p);
     return why === undefined ? `${copy} is ${p}'s version from before the apply` : `${copy} is there, but ${why === COPY_UNREADABLE ? "izzy-ds can't read it" : `isn't the copy izzy-ds made of ${p}`}`;
   });
   // the root is always named: a later run can say this again, to a shell in another folder
@@ -4258,7 +4277,11 @@ async function sayMaybeCommitted(root: string, env: NodeJS.ProcessEnv, was: Jour
   const facts =
     `the apply ${there.id} may have been applied in full, but ${JOURNAL_PATH} doesn't list it, and ${copies}, so izzy-ds changed ` +
     `none of its files: ${files.join(', ')}; izzy-ds no longer counts it as pending`;
-  const ways = `to keep it, plan the command again; to undo it, bring those files back as they were before it (${git} status --ignored shows what is new or changed)`;
+  const undo =
+    created.length === 0
+      ? 'bring those files back as they were before it'
+      : `delete the files it created (${created.join(', ')})${others ? ' and bring the others back as they were before it' : ''}`;
+  const ways = `to keep it, plan the command again; to undo it, ${undo} (${git} status --ignored shows what is new or changed)`;
   const [found, way] = stay.length === 0 ? [facts, ways] : [withHint(facts, `the copies that are left stay: ${stay.join('; ')}`), withHint(ways, `delete ${stagingDir(there.id)} once you no longer need them`)];
   let text = withHint(found, way);
   for (const d of there.displaced ?? []) text = `${text}. ${keptLine(d)}`;
@@ -4272,16 +4295,29 @@ async function sayMaybeCommitted(root: string, env: NodeJS.ProcessEnv, was: Jour
 // the journal doesn't list, is undone as a whole or not at all. Only the clean-up after the commit deletes the copies of such an
 // apply, so with one gone it was stopped in that, the plan in place as a whole, and a rollback from the copies left would undo a
 // part of it. So its copies are all read before the first file is written, as the restore reads them, and one that can't be used
-// (gone, no regular file, not readable, other bytes, or in a folder the apply didn't make) decides it: `went`. So does its
-// staging folder gone as a whole, whatever was in it. A remove is undone as far as its copies go (issue #234).
+// (gone, no regular file, not readable, other bytes, or in a folder the apply didn't make) decides it: `went`. Only the copies
+// the restore would use count (onlyRead): an apply that only created files needs none, so it is undone whole with its staging
+// folder gone too, by the checkpoint in the per-user folder. With that gone as well nothing says which files it wrote: the
+// restore would keep them and undo only what a command left (the record itself holds that), so none is changed. A remove is undone as far as its copies go (issue #234).
 // Undefined: it never got that far; `loaded`: the copies read, for the restore to write from.
-async function mayBeCommitted(root: string, record: PendingRecord): Promise<{ went: Map<string, string> } | { loaded: Loaded } | undefined> {
-  if (record.completed === undefined || record.removing !== undefined) return undefined;
-  if ((await stagingHeld(root, record)) === 'gone') return { went: new Map() };
+interface CopiesGone {
+  went: ReadonlyMap<string, string>; // the paths the restore needs a copy of that can't be used, with why
+  unusable: ReadonlyMap<string, string>; // those, and the read-only inputs' whose copy can't be used
+}
+async function copiesNeeded(root: string, record: PendingRecord, ev: Evidence): Promise<CopiesGone & { loaded: Loaded }> {
   const loaded = await loadCopies(root, record);
-  const went = new Map<string, string>();
-  for (const [p, c] of [...loaded.copies, ...(loaded.manifest === undefined ? [] : [[MANIFEST_PATH, loaded.manifest] as const])]) if ('missing' in c) went.set(p, c.missing);
-  return went.size > 0 ? { went } : { loaded };
+  const unusable = new Map<string, string>();
+  for (const [p, c] of [...loaded.copies, ...(loaded.manifest === undefined ? [] : [[MANIFEST_PATH, loaded.manifest] as const])]) if ('missing' in c) unusable.set(p, c.missing);
+  return { loaded, unusable, went: new Map([...unusable].filter(([p]) => !onlyRead(record, p, ev))) };
+}
+async function mayBeCommitted(root: string, there: PendingRecord, journal: Journal, env: NodeJS.ProcessEnv): Promise<CopiesGone | { loaded: Loaded } | undefined> {
+  if (there.completed === undefined || there.removing !== undefined) return undefined;
+  const record = await stepsResults(root, there); // as the restore is given it
+  const ev = await evidenceOf(root, record, journal, env);
+  const { loaded, ...gone } = await copiesNeeded(root, record, ev);
+  if (gone.went.size > 0) return gone;
+  const unknown = Object.keys(record.backups).some((p) => unverifiedStates(record, p, ev).length > 0);
+  return unknown && (await stagingHeld(root, record)) === 'gone' ? gone : { loaded };
 }
 // The copies there are in `record`'s own staging folder, usable or not, each with the path it is of.
 async function copiesThere(root: string, record: PendingRecord): Promise<[string, string][]> {
@@ -4301,6 +4337,9 @@ class Listed extends PlanError {} // a run that finished its own transaction, as
 async function finishListed(root: string, record: PendingRecord, was: JournalOnDisk, env: NodeJS.ProcessEnv, sweep = record.staging !== undefined): Promise<PlanError> {
   const edit = await endPending(root, record, was, () => null, true);
   if (sweep) await sweepState(root, (await copiesThere(root, record)).length > 0 ? record.id : null, [record], env);
+  // Invariant: a listed record goes only with the note in the folder that stays: without it the next run takes that folder for
+  // an apply whose record was lost. A person can have deleted the note since; one that is there stays as they left it
+  if ((await stagingHeld(root, record)) === 'held' && !(await isKept(root, record.id)) && (await canKeep(root, record.id))) await markKept(root, record.id, record.listed ?? '');
   const error = new Listed('pending', withHint(record.listed ?? '', edit.changed ? keptLine(journalKept(record.id, edit)) : ''));
   await reportEnd({ error, restored: [] }); // issue #309: `listed` is in the record until it was said
   await dropPrivateCheckpoint(root, record.id, env); // T1-2: before the record that claims it
@@ -4394,12 +4433,14 @@ async function rollbackLocked(root: string, env: NodeJS.ProcessEnv): Promise<str
     // Issue #314: nor is one that had done every step, and lost some of its copies since
     let loaded: Loaded | undefined;
     if (record !== null && !isMarked(record) && !completedIn(record, journal)) {
-      const maybe = await mayBeCommitted(root, record);
-      if (maybe !== undefined && 'went' in maybe) throw await sayMaybeCommitted(root, env, disk, record, maybe.went);
-      if (record.displaced !== undefined && !neverCommitted(record) && !(await stagingExists(root, record.id))) throw await sayMaybeCommitted(root, env, disk, record, new Map());
+      const maybe = await mayBeCommitted(root, record, journal, env);
+      if (maybe !== undefined && 'went' in maybe) throw await sayMaybeCommitted(root, env, disk, record, maybe);
+      if (maybe === undefined && record.displaced !== undefined && !neverCommitted(record) && !(await stagingExists(root, record.id))) {
+        throw await sayMaybeCommitted(root, env, disk, record, await copiesNeeded(root, record, await evidenceOf(root, record, journal, env)));
+      }
       loaded = maybe?.loaded;
     }
-    if (record !== null && (isMarked(record) || (!completedIn(record, journal) && ((await stagingExists(root, record.id)) || record.displaced !== undefined || (record.removing !== undefined && !(await removalLeft(root, record))))))) {
+    if (record !== null && (isMarked(record) || (!completedIn(record, journal) && (loaded !== undefined || (await stagingExists(root, record.id)) || record.displaced !== undefined || (record.removing !== undefined && !(await removalLeft(root, record))))))) {
       const known = await stepsResults(root, record); // round 17, row 4
       return rollBackStopped(root, known, disk, env, (outcome) => keptAfterStop(root, known, outcome), loaded);
     }
@@ -4423,8 +4464,8 @@ async function rollbackLocked(root: string, env: NodeJS.ProcessEnv): Promise<str
   // round 17, row 8: a journal whose backups aren't the recorded ones: its copies listed and kept, and the pending ended
   if (matched === 'mismatch') throw await keepUntied(root, env, disk, "whose backups in the journal aren't the ones izzy-ds recorded when it began");
   // issue #314: the journal can have been put back from before the commit, and then it names the apply as pending again
-  const maybe = isMarked(matched) || completedIn(matched, journal) ? undefined : await mayBeCommitted(root, matched);
-  if (maybe !== undefined && 'went' in maybe) throw await sayMaybeCommitted(root, env, disk, matched, maybe.went);
+  const maybe = isMarked(matched) || completedIn(matched, journal) ? undefined : await mayBeCommitted(root, matched, journal, env);
+  if (maybe !== undefined && 'went' in maybe) throw await sayMaybeCommitted(root, env, disk, matched, maybe);
   const record = await stepsResults(root, matched); // round 17, row 4: a state staging's copy recorded first counts too
   return rollBackStopped(root, record, disk, env, (outcome) => keptAfterStop(root, record, outcome), maybe?.loaded);
 }

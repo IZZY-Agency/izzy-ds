@@ -84,6 +84,16 @@ const changedByTheTeam = async (f: Fixture) => {
   writeFileSync(at(f, 'docs/x.md'), 'the team\n');
   return p;
 };
+const sweepsCopies = (p: Plan): When => (op, args) => op === 'rm' && args[0]!.endsWith(path.basename(stagingDir(p.digest)));
+/** Stopped before its copies went, one of them and the journal lost since. */
+const lostACopy = async (f: Fixture): Promise<Plan> => {
+  const p = await begun(f);
+  await stopApply(f, p, sweepsCopies(p), false);
+  rmSync(at(f, backupPath(p.digest, 'docs/x.md')));
+  rmSync(at(f, JOURNAL));
+  return p;
+};
+const savesListing: When = (op, args) => op === 'rename' && path.basename(args[1]!) === 'pending.json' && !path.dirname(args[1]!).endsWith('.lock') && readFileSync(args[0]!, 'utf8').includes('"listed"');
 export const KEPT = 'docs/x.md: changed since the apply stopped; izzy-ds kept your version';
 export const REPORTS: ReportCase[] = [
   { name: 'what it kept', start: changedByTheTeam, code: 2, says: `the rollback finished, but izzy-ds kept files that changed since the apply stopped: ${KEPT}` },
@@ -98,12 +108,7 @@ export const REPORTS: ReportCase[] = [
   },
   {
     name: 'a listing',
-    start: async (f) => {
-      const p = await begun(f);
-      await stopApply(f, p, (op, args) => op === 'rm' && args[0]!.endsWith(path.basename(stagingDir(p.digest))), false);
-      rmSync(at(f, backupPath(p.digest, 'docs/x.md')));
-      rmSync(at(f, JOURNAL));
-    },
+    start: lostACopy,
     code: 2,
     says: 'may have been applied in full, but',
   },
@@ -156,5 +161,27 @@ export const REPORTS: ReportCase[] = [
     says: 'step 4 failed: npm install exited with code 1',
     again: LEFT,
     next: { code: 0, says: LEFT },
+  },
+  {
+    // the run that says it again writes the note before the record goes (review 2 of #335)
+    name: 'a listing whose note was deleted before it was said again',
+    start: async (f) => {
+      const p = await lostACopy(f);
+      expect((await stopAt(scope(f), { n: 1, after: true }, () => rollbackPending(f.root, f.env), savesListing)).stopped).toBe(true);
+      rmSync(at(f, `${stagingDir(p.digest)}/.izzy-ds/kept.txt`));
+    },
+    code: 2,
+    says: 'may have been applied in full, but',
+  },
+  {
+    name: 'an apply that only made files, undone with its staging folder gone',
+    start: async (f) => {
+      const p = await begun(f, EDITS.slice(2));
+      await stopApply(f, p, sweepsCopies(p));
+      rmSync(at(f, JOURNAL));
+    },
+    code: 0,
+    says: 'izzy-ds apply --rollback: restored 2 files',
+    next: { code: 0, says: 'izzy-ds apply --rollback: restored ' },
   },
 ];

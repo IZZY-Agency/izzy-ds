@@ -2001,7 +2001,7 @@ describe('an apply that makes a folder it had placed anew: a file may have gone 
       const APPLIED = { [HOST]: NEW, [MADE[0]!]: null, [MADE[1]!]: null, [FILE]: NEW };
       const BEFORE = { [HOST]: OLD };
       const ofJournal: When = (op, args) => op === 'rename' && path.basename(args[1]!) === 'journal.json';
-      const says = (p: Plan) => `the apply ${p.digest} may have been applied in full, but ${JOURNAL} doesn't list it, and the copies izzy-ds made before it are gone, so izzy-ds changed none of its files: ${SKILL}, ${HOST}; izzy-ds no longer counts it as pending; to keep it, plan the command again; to undo it, bring those files back as they were before it (git -C ${realpathSync.native(f.root)} status --ignored shows what is new or changed). ${LINE()}`;
+      const says = (p: Plan) => `the apply ${p.digest} may have been applied in full, but ${JOURNAL} doesn't list it, and the copies izzy-ds made before it are gone (of ${HOST}), so izzy-ds changed none of its files: ${SKILL}, ${HOST}; izzy-ds no longer counts it as pending; to keep it, plan the command again; to undo it, delete the files it created (${SKILL}) and bring the others back as they were before it (git -C ${realpathSync.native(f.root)} status --ignored shows what is new or changed). ${LINE()}`;
       const savesCompleted: When = (op, args) => op === 'rename' && path.basename(args[1]!) === 'pending.json' && !path.dirname(args[1]!).endsWith('.lock') && readFileSync(args[0]!, 'utf8').includes('"completed"');
 
       const sweptCopies = (p: Plan): When => (op, args) => op === 'rm' && args[0]!.endsWith(path.basename(stagingDir(p.digest)));
@@ -2062,13 +2062,24 @@ describe('an apply that makes a folder it had placed anew: a file may have gone 
         expect((await loadJournal(f.root)).pending?.id).toBe(OTHER);
       });
 
-      it('no entry in its record: the same is said, and no file is changed (issue #314)', async () => {
+      it('no entry in its record, and no copy it needs, as it only created a file: undone whole (issue #314)', async () => {
         const p = await planned(f, draft('update', [CREATE]));
         expect((await stopAt(scope(), { n: 1, after: true }, () => resume(p), sweptCopies(p))).stopped).toBe(true);
         expect(record().displaced).toBeUndefined();
         rmSync(at(JOURNAL));
-        expect(((await caught(rollbackPending(f.root, f.env))) as Error).message).toContain(`the apply ${p.digest} may have been applied in full, but ${JOURNAL} doesn't list it, and the copies izzy-ds made before it are gone, so izzy-ds changed none of its files: ${SKILL};`);
-        expect(tree(A)).toEqual({ [MADE[0]!]: null, [MADE[1]!]: null, [FILE]: NEW });
+        expect(await caught(rollbackPending(f.root, f.env))).toContain(SKILL);
+        expect(tree(A)).toEqual({});
+        await over();
+      });
+
+      it('an entry in its record, and no copy it needs: undone whole, and the entry is said', async () => {
+        const p = await resumedOnce();
+        expect((await stopAt(scope(), { n: 1, after: true }, () => resume(p), sweptCopies(p))).stopped).toBe(true);
+        rmSync(at(JOURNAL));
+        const said = await caught(rollbackPending(f.root, f.env));
+        expect(entries(said)).toEqual([SKILL]);
+        expect(times(messageOf(said), LINE())).toBe(1);
+        expect(tree(A)).toEqual({});
         await over();
       });
 

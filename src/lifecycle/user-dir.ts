@@ -1031,11 +1031,17 @@ async function clearDeadTakeover(stateDir: string, lock: string, opts: LockOptio
   }
   await sweepMovedTakeovers(stateDir, takeover, opts.shared);
 }
+// Whether everything in `dir` is izzy-ds's own there: a regular file, by the names holdLock gives. A folder or a link at such a
+// name is somebody's (review 2 of #335).
+async function allClaimFiles(dir: string): Promise<boolean> {
+  for (const name of await readdir(dir)) if (!CLAIM_FILE(name) || !(await lstat(path.join(dir, name))).isFile()) return false;
+  return true;
+}
 // Only what is known counts (review 1 of #335). Invariant: a moved folder is deleted only when both listings were read, when no
 // temp folder holdLock can have made (lockTemp's names, a released one no longer judges anything) is a live run's or unknown,
-// and when its name is the one its own owner record gives, that owner dead: any other folder at such a name is somebody's, and
-// stays. It is renamed to a released name first, so a kill while it is deleted leaves what sweepLockLeftovers clears by the
-// rule of every lock's, never a folder at a moved name that must be taken for izzy-ds's.
+// and when its name is the one its own owner record gives, that owner dead, with nothing else in it: any other folder at such a
+// name is somebody's, and stays where it is. It is renamed to a released name first, so a kill while it is deleted leaves what
+// sweepLockLeftovers clears by the rule of every lock's, never a folder at a moved name that must be taken for izzy-ds's.
 async function sweepMovedTakeovers(stateDir: string, takeover: string, shared?: { uid: number | undefined }): Promise<void> {
   const base = path.basename(takeover);
   const list = () => readdir(stateDir).catch(() => null);
@@ -1058,7 +1064,9 @@ async function sweepMovedTakeovers(stateDir: string, takeover: string, shared?: 
     if (read.kind !== 'owner' || entry !== movedTakeover(takeover, read.owner) || !ownerGone(read.owner)) continue;
     const away = releasedName(takeover);
     try {
-      if (!(await readdir(entry)).every(CLAIM_FILE)) continue; // somebody put a file in it
+      if (!(await allClaimFiles(entry))) continue; // somebody put something in it
+      const now = await lstat(entry); // still the folder that was judged
+      if (now.dev !== st.dev || now.ino !== st.ino) continue;
       await rename(entry, away);
       await removeLockFolder(away, true, st, read.owner);
     } catch {

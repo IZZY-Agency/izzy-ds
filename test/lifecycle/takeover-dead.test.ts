@@ -2,7 +2,7 @@
 // too. Every repo, plan and lock here is a test input.
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import fs, { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import fs, { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { hostname } from 'node:os';
 import path from 'node:path';
@@ -144,6 +144,45 @@ describe('the record locks', () => {
     await run();
     expect(locksIn(dir).sort()).toEqual(theirs.map((t) => path.basename(t)).sort());
     expect(readFileSync(path.join(theirs[0]!, 'owner.json'), 'utf8')).toBe(owner(deadPid));
+  });
+
+  // review 2 of #335: the name alone doesn't make an entry izzy-ds's, and a folder with one that isn't is not even renamed
+  it.each<[string, (at: string) => void]>([
+    ['a folder', (at) => (mkdirSync(at), writeFileSync(path.join(at, 'mine.txt'), 'mine\n'))],
+    ['a link', (at) => symlinkSync(dir, at, 'junction')],
+  ])('%s with the name of one of its temp files in the moved one: it stays where it is, untouched', async (_, put) => {
+    const moved = movedOf(takeover, deadPid);
+    plant(moved, owner(deadPid));
+    put(path.join(moved, `.izzy-tmp-${'a'.repeat(16)}`));
+    await run();
+    expect(locksIn(dir)).toEqual([path.basename(moved)]);
+    expect(readdirSync(moved).sort()).toEqual([`.izzy-tmp-${'a'.repeat(16)}`, 'owner.json']);
+    expect(await run()).toBe('ran');
+    expect(locksIn(dir)).toEqual([path.basename(moved)]);
+  });
+
+  it('another folder put at its name once it was judged: that one is not moved', async () => {
+    const moved = movedOf(takeover, deadPid);
+    plant(moved, owner(deadPid));
+    let swapped = false;
+    const real = fs.promises.readdir;
+    fs.promises.readdir = (async (...args: Parameters<typeof real>) => {
+      const names = await real(...args);
+      if (!swapped && args[0] === moved) {
+        swapped = true;
+        renameSync(moved, path.join(dir, 'was'));
+        plant(moved, owner(deadPid));
+      }
+      return names;
+    }) as typeof real;
+    syncBuiltinESMExports();
+    try {
+      await run();
+    } finally {
+      fs.promises.readdir = real;
+      syncBuiltinESMExports();
+    }
+    expect({ swapped, locks: locksIn(dir) }).toEqual({ swapped: true, locks: [path.basename(moved)] });
   });
 
   it('killed at any call while the moved one is deleted: the next run leaves nothing', { timeout: limit(60_000) }, async () => {

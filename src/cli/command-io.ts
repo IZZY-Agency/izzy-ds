@@ -24,9 +24,12 @@ export const planningTime = (io: CommandIO): string => io.now?.() ?? new Date().
 // The writes `written` started that have not ended: one to a pipe that is full and that nobody reads never does.
 let unsettled = 0;
 /**
- * Writes `s` and resolves once it is out: on POSIX a pipe's writes are queued, on Windows a terminal's are (Node's "A note on
- * process I/O"). The others block the whole process until they are read, a caller's time limit included, so for this write they
- * are queued as well: through the handle, since Node has no public way; without it the write blocks, as every other one does.
+ * Writes `s` and resolves once it is out. A caller's time limit holds only for a write that is queued, since one that blocks stops
+ * the whole process, its timers included (Node's "A note on process I/O"):
+ * - queued by itself: a pipe or a socket on POSIX, a terminal on Windows;
+ * - queued for this write, through the handle, as Node has no public way: a terminal on POSIX, a pipe on Windows. Where the handle
+ *   has no `setBlocking` it blocks, as every other write there does;
+ * - never queued: a file. A redirect to a file on a file system that has stopped answering has no time limit.
  * A closed pipe rejects, with the error of the write; the stream's own `error` event, which ends a process that
  * has no listener for it, is then left to this one, so what the command still says elsewhere is printed and its exit code is its own.
  */
