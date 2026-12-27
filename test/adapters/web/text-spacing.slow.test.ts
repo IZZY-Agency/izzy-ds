@@ -65,8 +65,8 @@ beforeAll(async () => {
   const down = 'writing-mode:vertical-rl;font-size:40px;line-height:1';
   variant('default', 'vertical-end', '</body>', turned(down, 'height', true, 4));
   variant('default', 'vertical-tight', '</body>', turned(down, 'height', true, -6));
-  // the title's own zero spacing with !important: in a layer that has the name this kit's once had, and in its style attribute
-  variant('one-line', 'same-layer', '</head>', '<style>@layer izzy-ds-text-spacing { body .card .title { letter-spacing: 0 !important; word-spacing: 0 !important; } }</style></head>');
+  // the title's own spacing with !important: none between words in a layer of the name this kit's once had, and in its style attribute
+  variant('one-line', 'same-layer', '</head>', '<style>@layer izzy-ds-text-spacing { body .card .title { word-spacing: 0 !important; } }</style></head>');
   const insists = (what: string, css: string) => script(`$('${what}').style.cssText = '${css}'; ${oneLine}`);
   variant('default', 'insists', '</body>', insists('.title', 'line-height: 1 !important; letter-spacing: 0 !important; word-spacing: 0 !important'));
   variant('default', 'insists-on-more', '</body>', insists('.title', 'line-height: 3 !important; letter-spacing: 1em !important; word-spacing: 1em !important'));
