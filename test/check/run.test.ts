@@ -346,6 +346,100 @@ describe('runCheck: compat', () => {
     expect(r.evaluation.exitCode).toBe(2);
   });
 
+  // issue #145: at edit the adapter says which files its source stage checks with no tool; a refused tool holds back the rest
+  describe('files the source stage checks without a tool (Adapter.checkedWithoutTools)', () => {
+    const CATALOG = 'src/fr.xml'; // test input
+    const CODE = ['src/b.css', 'src/a.css'];
+    const wide = { platforms: { web: { ...WEB, source: ['src/**/*'] } } };
+    const free = (f: string) => f.endsWith('.xml');
+    const run = (stage: Stage, scope: CheckScope) => (scope.all ? [sourceUnit('web')] : scope.files.map((f) => unit(`web:source:${f}`, 'web', stage)));
+    const OLD = { stylelint: '17.15.0' };
+    const at = async (files: string[], init: StubInit, opts: Partial<RunCheckOptions> = {}) => {
+      const root = await repo(wide);
+      const web = stubAdapter('web', { run, checkedWithoutTools: free, ...init });
+      const r = await go(root, { tier: 'edit', scope: { all: false, files, components: [] }, ...opts }, { deps: { adapters: [web] } });
+      return { web, r, asked: callsOf(web, 'toolVersions').length };
+    };
+
+    it('only such files: no tool version is asked for and the stage runs', async () => {
+      const { r, asked } = await at([CATALOG], { toolVersions: OLD });
+      expect(asked).toBe(0);
+      expect(units(r)).toEqual([`web:source:${CATALOG}`]);
+      expect(r.evaluation.exitCode).toBe(0);
+    });
+
+    it("another platform's changed file, or one of no platform, does not make this one ask for its tools", async () => {
+      const { r, asked } = await at([CATALOG, 'app/A.kt'], { toolVersions: OLD });
+      expect(asked).toBe(0);
+      expect(units(r)).toContain(`web:source:${CATALOG}`);
+      expect(units(r)).not.toContain('web:source:not-checked');
+    });
+
+    it('a refused tool: its error, the files held back named once, and the stage over the others only; exit 2', async () => {
+      const { web, r } = await at([...CODE, CATALOG], { toolVersions: OLD });
+      expect(units(r)).toEqual(['web:compat:stylelint', 'web:source:not-checked', `web:source:${CATALOG}`]);
+      expect(byUnit(r, 'web:source:not-checked')).toEqual({
+        unit: 'web:source:not-checked', scope: 'web', stage: 'source', outcome: 'not-run', findings: [],
+        detail: "these files in scope were not checked, as they need a tool this run can't use (stylelint): src/a.css, src/b.css; fix the web:compat errors and run the check again",
+      });
+      expect(runCalls(web).map((c) => c.scope)).toEqual([{ all: false, files: [CATALOG], components: [] }]);
+      expect(r.evaluation.exitCode).toBe(2);
+    });
+
+    it('the tool versions failing as a whole hold the same files back, with no tool to name', async () => {
+      const { r } = await at(['src/a.css', CATALOG], { toolVersions: new Error('npx exited 1') });
+      expect(units(r)).toEqual(['web:compat', 'web:source:not-checked', `web:source:${CATALOG}`]);
+      expect(byUnit(r, 'web:source:not-checked')?.detail).toBe(
+        "these files in scope were not checked, as they need a tool this run can't use: src/a.css; fix the web:compat errors and run the check again",
+      );
+    });
+
+    it('a stage with nothing to say of the others adds no "no results" unit beside the refusal', async () => {
+      const { r } = await at(['src/a.css', CATALOG], { toolVersions: OLD, run: () => [] });
+      expect(units(r)).toEqual(['web:compat:stylelint', 'web:source:not-checked']);
+    });
+
+    it('the tools in order: one run over the whole scope', async () => {
+      const { web, r, asked } = await at(['src/a.css', CATALOG], { toolVersions: { stylelint: '17.16.0' } });
+      expect(asked).toBe(1);
+      expect(runCalls(web).map((c) => c.scope)).toEqual([{ all: false, files: ['src/a.css', CATALOG], components: [] }]);
+      expect(r.evaluation.exitCode).toBe(0);
+    });
+
+    it.each([
+      ['every file in scope needs the tools', ['src/a.css'], {}],
+      ['the adapter does not say (web and iOS today)', ['src/a.css', CATALOG], { checkedWithoutTools: undefined }],
+      ['a file outside the globs needs none', ['src/a.css', 'docs/x.xml'], {}],
+    ] as [string, string[], StubInit][])('a refusal stops the platform as before when %s', async (_why, files, init) => {
+      const { web, r } = await at(files, { toolVersions: OLD, ...init });
+      expect(units(r)).toEqual(['web:compat:stylelint']);
+      expect(runCalls(web)).toEqual([]);
+    });
+
+    it('a changed name no path can hold is sorted by its name too: the stage answers for it with no tool', async () => {
+      const { web, asked } = await at([], { toolVersions: OLD }, { rejected: ['src/f\\r.xml'] });
+      expect(asked).toBe(0);
+      expect(runCalls(web)).toHaveLength(1);
+      expect((await at([], { toolVersions: OLD }, { rejected: ['src/a\\b.css'] })).web.calls.map((c) => c.method)).toEqual(['toolVersions']);
+      // beside a file that needs no tool: the stage is told of the name, so no list of files not checked is made for it
+      const { r, web: both } = await at([CATALOG], { toolVersions: OLD }, { rejected: ['src/a\\b.css'] });
+      expect(units(r)).toEqual(['web:compat:stylelint', `web:source:${CATALOG}`]);
+      expect(runCalls(both)).toHaveLength(1);
+    });
+
+    // these stages check the whole project whatever the scope names, so the tools are always asked for
+    it.each([
+      ['pr', { tier: 'pr' }],
+      ['nightly', { tier: 'nightly' }],
+      ['edit over everything', { tier: 'edit', scope: { all: true } }],
+    ] as [string, Partial<RunCheckOptions>][])('%s: unchanged, the refusal stops the platform', async (_name, opts) => {
+      const { web, r, asked } = await at([CATALOG], { toolVersions: OLD }, { stages: ['source'], ...opts });
+      expect(asked).toBe(1);
+      expect(units(r).filter((u) => u.startsWith('web:'))).toEqual(['web:compat:stylelint']);
+      expect(runCalls(web)).toEqual([]);
+    });
+  });
+
   it('toolVersions is called once per platform, though source and rendered both run', async () => {
     const root = await repo();
     const web = passing('web', { toolVersions: { stylelint: '17.16.0' } });

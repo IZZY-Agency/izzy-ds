@@ -86,7 +86,8 @@ const unit = (id: string, outcome: CheckUnitResult['outcome'], findings: Finding
 const errorUnit = (id: string, detail: string) => unit(id, 'error', [], detail);
 const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err));
 const lastLines = (text: string) => text.trimEnd().split(/\r?\n/).slice(-STDERR_LINES).join('\n');
-const isKotlin = (f: string) => f.endsWith('.kt') || f.endsWith('.kts');
+/** What detekt judges: Kotlin sources and Kotlin scripts. */
+export const isKotlin = (f: string) => f.endsWith('.kt') || f.endsWith('.kts');
 
 /**
  * Whether an engine's CLI can be given `value` inside a joined list. detekt 1.23.8 splits `--input`, `--plugins` and

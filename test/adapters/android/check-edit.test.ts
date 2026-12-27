@@ -2,8 +2,8 @@
 // there, reaches its copy unit. The adapter is androidAdapter with the dependencies src/adapters/android/index.ts hands
 // it replaced by controlled ones (test inputs): the pinned tool list is small stand-ins pinned by their own digests (as
 // source.test.ts passes them through SourceDeps.tools), so the cache check runs for real; the JDK is a fake answered by a
-// fake runner, which starts nothing. What the check needs at edit for a strings.xml alone (the JDK and the detekt
-// files, as for a Kotlin file) is issue #145.
+// fake runner, which starts nothing. Issue #145: with the tools absent (no JDK, an empty tools cache, an empty PATH) every
+// file the stage checks without a tool is still checked, alone and beside a Kotlin file that is refused.
 import { chmodSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
@@ -34,7 +34,17 @@ vi.mock('../../../src/adapters/android/tools.js', async (importOriginal) => {
 
 const FILE = 'app/src/main/res/values-fr/strings.xml';
 
-async function edit(): Promise<{ results: [string, string][]; calls: string[][] }> {
+const KT = 'app/src/main/kotlin/demo/Screen.kt';
+const LAYOUT = 'app/src/main/res/layout/main.xml';
+const WIDE = ['app/**/*', '*.kts']; // test input: globs that reach every kind of file, as a team may write them
+
+interface Edit {
+  files?: string[];
+  tools?: 'there' | 'absent';
+  source?: string[];
+}
+
+async function edit({ files = [FILE], tools = 'there', source = ['app/src/main/kotlin/**/*.kt'] }: Edit = {}) {
   const root = realpathSync(tempDir('izzy-android-check-edit-'));
   const cache = realpathSync(tempDir('izzy-android-check-edit-cache-'));
   const jdk = realpathSync(tempDir('izzy-android-check-edit-jdk-'));
@@ -45,8 +55,9 @@ async function edit(): Promise<{ results: [string, string][]; calls: string[][] 
   const { ANDROID_EXTERNAL_TOOLS } = await import('../../../src/adapters/android/tools.js');
   for (const t of ANDROID_EXTERNAL_TOOLS) {
     expect(t.sha256).toBe(sha256(stand(t))); // the stand-ins are in place
-    write(cache, `tools/${t.file}`, stand(t));
+    if (tools === 'there') write(cache, `tools/${t.file}`, stand(t));
   }
+  mkdirSync(path.join(cache, 'tools'), { recursive: true });
   chmodSync(cache, 0o700);
   chmodSync(path.join(cache, 'tools'), 0o700);
   write(jdk, `bin/${javaLauncherName()}`, '#!/bin/sh\nexit 1\n'); // never run: the fake runner answers for it
@@ -55,11 +66,15 @@ async function edit(): Promise<{ results: [string, string][]; calls: string[][] 
   const pins = (await loadCompat()).tools;
   const catalogKeys = ['roborazzi', 'robolectric', 'accessibility-test-framework', 'composable-preview-scanner', 'kotlin', 'android-gradle-plugin-api'];
   write(root, '.izzy-ds/android/gradle/libs.versions.toml', `[versions]\n${catalogKeys.map((k) => `${k} = "${pins[k]}"`).join('\n')}\n`);
-  const android = { level: 'strict', source: ['app/src/main/kotlin/**/*.kt'], translations: ['app/src/main/res/values*/strings*.xml'] };
+  const android = { level: 'strict', source, translations: ['app/src/main/res/values*/strings*.xml'] };
   write(root, '.izzy-ds/config.json', JSON.stringify({ version: 1, role: 'home', prefix: 'izzy', sourceLocale: 'en', locales: ['en', 'fr'], a11yLevel: 'AA', core: { level: 'observe' }, platforms: { android }, outputs: ['android'] }));
   write(root, 'tokens-dist/registry.json', JSON.stringify(testRegistry(['color.text.default'])));
   write(root, 'tokens-dist/android/izzy-ds-material-roles.json', JSON.stringify(fixtureRoles()));
-  write(root, 'app/src/main/kotlin/demo/Screen.kt', 'package demo\n\nfun screen() = Unit\n');
+  write(root, KT, 'package demo\n\nfun screen() = Unit\n');
+  write(root, LAYOUT, '<LinearLayout xmlns:tools="http://schemas.android.com/tools" tools:ignore="HardcodedText" />\n'); // test input: a marker with no reason
+  write(root, 'app/build.gradle', 'plugins { }\n');
+  write(root, 'build.gradle.kts', 'plugins { }\n');
+  write(root, 'app/src/main/assets/note.txt', 'test input\n');
   write(root, FILE, '<resources>\n    <string name="saved">Enregistré !</string>\n</resources>\n'); // test input: a copy tell
 
   const calls: string[][] = [];
@@ -68,7 +83,7 @@ async function edit(): Promise<{ results: [string, string][]; calls: string[][] 
     if (args[0] === '-version') return { code: 0, stdout: '', stderr: 'openjdk version "21.0.5" 2024-10-15\n', timedOut: false, cut: [] };
     return { code: 1, stdout: '', stderr: 'test input: nothing else is started here', timedOut: false, cut: [] };
   };
-  const env = { IZZY_DS_CACHE_DIR: cache, IZZY_DS_JAVA_HOME: jdk, PATH: '' };
+  const env = { IZZY_DS_CACHE_DIR: cache, PATH: '', ...(tools === 'there' ? { IZZY_DS_JAVA_HOME: jdk } : {}) };
   const trusted = async () => false;
   const adapter = {
     ...androidAdapter,
@@ -78,14 +93,58 @@ async function edit(): Promise<{ results: [string, string][]; calls: string[][] 
       return runAndroidSource(ctx, { run, env, rulesJar: async (e) => path.join(cache, `izzy-ds-detekt-rules-${e}.jar`), trusted });
     },
   };
-  const report = await runCheck({ root, tier: 'edit', scope: { all: false, files: [FILE], components: [] } }, { readOnly: true, host: 'darwin', env: {}, deps: { adapters: [adapter], coreChecks: [] } });
-  return { results: report.results.filter((r) => r.scope === 'android').map((r) => [r.unit, r.outcome]), calls };
+  const report = await runCheck({ root, tier: 'edit', scope: { all: false, files, components: [] } }, { readOnly: true, host: 'darwin', env: {}, deps: { adapters: [adapter], coreChecks: [] } });
+  const units = report.results.filter((r) => r.scope === 'android');
+  return { units, results: units.map((r): [string, string] => [r.unit, r.outcome]), calls, exitCode: report.evaluation.exitCode };
 }
 
 describe('check --tier edit on a Compose app (review 2 S4)', () => {
-  it('an edited strings.xml alone reaches its copy unit when the tools are there; only the JDK is probed', async () => {
+  it('an edited strings.xml alone reaches its copy unit when the tools are there; no tool is probed', async () => {
     const { results, calls } = await edit();
     expect(results).toEqual([[`android:source:copy:${FILE}`, 'fail']]);
-    expect(calls).toEqual([[javaLauncherName(), '-version']]);
+    expect(calls).toEqual([]);
+  });
+});
+
+describe('check --tier edit with the Android tools absent (issue #145)', () => {
+  const REFUSED: [string, string][] = [['android:compat:detekt', 'error'], ['android:compat:detekt-2', 'error'], ['android:compat:java', 'error']];
+
+  it('an edited strings.xml alone: its copy finding, no refusal, exit 1', async () => {
+    const { units, results, calls, exitCode } = await edit({ tools: 'absent' });
+    expect(results).toEqual([[`android:source:copy:${FILE}`, 'fail']]);
+    expect(units[0]!.findings.map((f) => f.rule)).toEqual(['android/copy-exclamation']);
+    expect(calls).toEqual([]);
+    expect(exitCode).toBe(1);
+  });
+
+  it('a Kotlin file beside it: the refusals, the Kotlin file named as not checked, and the copy finding; exit 2', async () => {
+    const { units, results, calls, exitCode } = await edit({ tools: 'absent', files: [KT, FILE] });
+    expect(results).toEqual([...REFUSED, ['android:source:not-checked', 'not-run'], [`android:source:copy:${FILE}`, 'fail']]);
+    const detail = units.find((u) => u.unit === 'android:source:not-checked')!.detail!;
+    expect(detail).toContain(KT);
+    expect(detail).toContain('detekt, detekt-2, java');
+    expect(detail).not.toContain(FILE);
+    expect(calls).toEqual([]);
+    expect(exitCode).toBe(2);
+  });
+
+  it('a Kotlin file alone: the refusals and nothing else, as before', async () => {
+    expect(await edit({ tools: 'absent', files: [KT] })).toMatchObject({ results: REFUSED, calls: [], exitCode: 2 });
+  });
+
+  // every kind of file the stage's globs can reach. Without a tool at edit: XML (its suppression markers and its strings
+  // are read by izzy-ds itself; Lint, which would need Gradle, does not run at edit) and what the stage never takes (a
+  // Groovy build file, an asset). With one: Kotlin, `.kts` build files too, since detekt judges both.
+  it.each([
+    ['a strings file', FILE, [[`android:source:copy:${FILE}`, 'fail']]],
+    ['a layout', LAYOUT, [[`android:source:suppressions:${LAYOUT}`, 'fail']]],
+    ['a Groovy build file', 'app/build.gradle', [['android:source:none', 'not-run']]],
+    ['an asset', 'app/src/main/assets/note.txt', [['android:source:none', 'not-run']]],
+  ] as [string, string, [string, string][]][])('%s needs no tool: the real stage starts nothing and misses nothing', async (_kind, file, expected) => {
+    expect(await edit({ tools: 'absent', files: [file], source: WIDE })).toMatchObject({ results: expected, calls: [] });
+  });
+
+  it.each([['a Kotlin file', KT], ['a Kotlin build file', 'build.gradle.kts']])('%s needs the tools: refused', async (_kind, file) => {
+    expect((await edit({ tools: 'absent', files: [file], source: WIDE })).results).toEqual(REFUSED);
   });
 });

@@ -14,6 +14,7 @@ export interface StubInit {
   toolVersions?: Record<string, string | null> | Error;
   hosts?: NodeJS.Platform[];
   sourceReadsTranslations?: true;
+  checkedWithoutTools?: (file: string) => boolean;
 }
 export interface StubAdapter extends Adapter {
   calls: { method: string; stage?: string; stages?: readonly Stage[]; scope?: CheckScope; files?: string[] }[];
@@ -66,5 +67,6 @@ export function stubAdapter(platform: Platform, init: StubInit = {}): StubAdapte
   };
   if (init.hosts) adapter.hosts = init.hosts;
   if (init.sourceReadsTranslations) adapter.sourceReadsTranslations = true;
+  if (init.checkedWithoutTools) adapter.checkedWithoutTools = init.checkedWithoutTools;
   return adapter;
 }

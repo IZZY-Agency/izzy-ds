@@ -35,6 +35,10 @@ export interface Adapter<O = unknown> {
   // true when its source stage also reads the platform's `translations` (iOS: the copy units over String Catalogs), so a
   // scoped edit of a translation file runs that stage (review codex-1 R14); absent: only `source` files do
   sourceReadsTranslations?: true;
+  // whether, at the edit tier, the source stage starts no tool and reads no tool's output for `file`. The check then asks
+  // for no tool version for its sake, and a refused tool holds back only the other files in scope (issue #145). Asked of
+  // files under the globs the stage reads, by name alone, and at no other tier. Absent: every file needs the tools
+  checkedWithoutTools?: (file: string) => boolean;
   // the rendered rules a spec's `rendered-exceptions` may cover on this platform (issue #160): a platform's own audit
   // that can be wrong on an element. Absent: none. Never a screenshot comparison, a crash or a missing render. A refused
   // rule says why, in words the `<p>/rendered-exception-rule` finding prints.
