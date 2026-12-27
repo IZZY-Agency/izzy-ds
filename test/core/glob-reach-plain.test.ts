@@ -8,7 +8,8 @@ import { tempDir } from '../helpers/temp.js';
 import { formsAreOne } from '../support/unicode.js';
 
 const locks = process.platform !== 'win32' && process.getuid?.() !== 0;
-const mac = process.platform === 'darwin'; // whose matcher takes a wildcard's letters in either case
+const eitherCase = path.posix.matchesGlob('a.css', '*.CSS'); // whether the matcher takes a wildcard's letters in either case here
+const shortStars = !path.posix.matchesGlob('a/x/y/z/t', 'a/**/x/y/**/z/**/t'); // whether its `**` has the limits below: not in Node 22.20
 
 let root: string;
 beforeEach(() => {
@@ -42,11 +43,11 @@ describe.skipIf(!locks)('a closed folder with a file the walk would read is a ga
     // review 1 of #330
     ['a brace beside `*` in an exclude: the matcher drops the other alternative', 'src/.hidden', 'a.css', ['src/[.]hidden/*.css'], ['src/{*,[.]hidden}/*.css']],
     ['an exclude whose ending the walk compares first, and more strictly', 'App/Manual', 'Home.swift', ['App/**/Home.swift'], ['App/Manual/**/*[[:alpha:]].\u017fwift'], swift],
-    ['an ending in a brace that a letter folds into', 'App', 'Home.swift', ['App/{*[[:alpha:]].\u017fwift,x.md}'], [], swift, mac],
-    ['an exclude with more `**` than the matcher follows', 'src/manual', `${deep}x.css`, [`src/[m]anual/${deep}x.css`], [`src/manual/**/${'a/**/'.repeat(203)}*.css`]],
+    ['an ending in a brace that a letter folds into', 'App', 'Home.swift', ['App/{*[[:alpha:]].\u017fwift,x.md}'], [], swift, eitherCase],
+    ['an exclude with more `**` than the matcher follows', 'src/manual', `${deep}x.css`, [`src/[m]anual/${deep}x.css`], [`src/manual/**/${'a/**/'.repeat(203)}*.css`], {}, shortStars],
     // found beside them
-    ['an exclude with three `**`, whose reach the matcher counts too short', 'src/manual', 'x/y/z/t.css', ['src/*/x/y/z/t.css'], ['src/manual/**/x/y/**/z/**/t.css']],
-    ['an exclude with two `**` and a dotfile, which the matcher never finds', 'src/manual', 'gen/.x.css', ['src/*/gen/.x.css'], ['src/**/gen/**/.x.css']],
+    ['an exclude with three `**`, whose reach the matcher counts too short', 'src/manual', 'x/y/z/t.css', ['src/*/x/y/z/t.css'], ['src/manual/**/x/y/**/z/**/t.css'], {}, shortStars],
+    ['an exclude with two `**` and a dotfile, which the matcher never finds', 'src/manual', 'gen/.x.css', ['src/*/gen/.x.css'], ['src/**/gen/**/.x.css'], {}, shortStars],
     ['two alternatives with `**`, which the matcher makes one wider pattern', 'src/q/x/.d/y', 'c/f.css', ['src/{q/**/.d/c,q/.d/**/c}/*.css'], []],
   ])('%s', async (_what, dir, inside, globs, exclude, options = {}, where = true) => {
     const { read, gaps } = await openAndClosed(dir, inside, globs, exclude, options);
