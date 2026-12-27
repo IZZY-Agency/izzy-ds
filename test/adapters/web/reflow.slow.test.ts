@@ -122,7 +122,7 @@ async function pastIn(component: string, state: string, ...measured: [what: stri
     await page.close();
   }
 }
-const NONE = { shadow: 0, shape: 0, frame: 0, blank: 0, bound: 0, margin: 0, spacing: 0, end: 0 };
+const NONE = { shadow: 0, shape: 0, frame: 0, blank: 0, bound: 0, margin: 0, spacing: 0, end: 0, edge: 0 };
 const HEADER = 'body > div:nth-of-type(1) > header:nth-of-type(1)';
 const CARD = 'body > div:nth-of-type(1) > article:nth-of-type(1)';
 
@@ -568,7 +568,7 @@ describe.concurrent('contentAt', () => {
   });
 
   it('is an error when the page breaks what it uses, not an empty measurement', async () => {
-    await expect(at('<p>Test input</p><script>document.createRange = () => { throw new Error("test input: no range"); };</script>')).rejects.toThrow(/test input: no range/);
+    await expect(at('<p>Test input</p><script>Document.prototype.createRange = () => { throw new Error("test input: no range"); };</script>')).rejects.toThrow(/test input: no range/);
   });
 
   it("leaves out a gallery's own markup", async () => {
