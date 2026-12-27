@@ -64,44 +64,58 @@ export function addTextSpacing(least: typeof TEXT_SPACING): void {
 }
 
 /**
- * A property of a met text's element (or, for the space after it, of its paragraph) whose value isn't the one asked for:
- * `kept`, less, since the page's own won; `unread`, no one length, so it can't be told.
+ * What of the spacing isn't as it was asked for: `kept`, less, since the page's own won; `unread`, no one length, so it
+ * can't be told.
  */
 export interface HeldSpacing {
-  key: string; // the text's, in Known
-  property: (typeof PROPERTIES)[number];
-  how: 'kept' | 'unread';
+  /** Each property that is so for a text that was met; for the space after it, of the paragraph it is in. */
+  texts: { key: string; property: (typeof PROPERTIES)[number]; how: 'kept' | 'unread' }[]; // `key`: the text's, in Known
+  /** How many paragraphs the page draws whose space after is so, with a text that was met or without. */
+  paragraphs: { kept: number; unread: number };
 }
 
-/** Reads the spacing back, for each text that was met. Runs in the page, as addTextSpacing. */
-export function heldSpacing({ least, known }: { least: typeof TEXT_SPACING; known: Known }): HeldSpacing[] {
+/** Reads the spacing back, for each text that was met and each paragraph. Runs in the page, as addTextSpacing. */
+export function heldSpacing({ least, known }: { least: typeof TEXT_SPACING; known: Known }): HeldSpacing {
   const ROUNDING = 0.02; // px: the browser keeps lengths in 64ths
-  const held: HeldSpacing[] = [];
+  const held: HeldSpacing = { texts: [], paragraphs: { kept: 0, unread: 0 } };
+  // null: it is as asked for, or more
+  const read = (value: string, min: number, size: number): 'kept' | 'unread' | null => {
+    const is = value === 'normal' ? 0 : value.endsWith('%') ? (parseFloat(value) / 100) * size : parseFloat(value);
+    return is >= min * size - ROUNDING ? null : Number.isNaN(is) ? 'unread' : 'kept';
+  };
+  const after = new Map<Element, 'kept' | 'unread' | null>();
+  for (const p of document.querySelectorAll('p')) {
+    if (p.getClientRects().length === 0) continue; // it takes no room, nor would the space after it
+    const style = getComputedStyle(p);
+    const how = read(style.marginBlockEnd, least.afterParagraph, parseFloat(style.fontSize));
+    after.set(p, how);
+    if (how !== null) held.paragraphs[how] += 1;
+  }
   for (const [node, { key, item }] of known) {
     const el = node.parentElement;
     // a control is judged by its box, and a text the page removed is counted as such
     if (!item || el === null || node.nodeType !== Node.TEXT_NODE || !node.isConnected) continue;
     const style = getComputedStyle(el);
+    const size = parseFloat(style.fontSize);
     const paragraph = el.closest('p');
-    const after = paragraph === null ? null : getComputedStyle(paragraph);
-    for (const [property, value, min, of] of [
-      ['line-height', style.lineHeight, least.lineHeight, style], ['letter-spacing', style.letterSpacing, least.letterSpacing, style],
-      ['word-spacing', style.wordSpacing, least.wordSpacing, style], ...(after === null ? [] : [['margin-block-end', after.marginBlockEnd, least.afterParagraph, after] as const]),
-    ] as const) {
-      const size = parseFloat(of.fontSize);
-      const is = value === 'normal' ? 0 : value.endsWith('%') ? (parseFloat(value) / 100) * size : parseFloat(value);
-      if (!(is >= min * size - ROUNDING)) held.push({ key, property, how: Number.isNaN(is) ? 'unread' : 'kept' });
-    }
+    for (const [property, how] of [
+      ['line-height', read(style.lineHeight, least.lineHeight, size)], ['letter-spacing', read(style.letterSpacing, least.letterSpacing, size)],
+      ['word-spacing', read(style.wordSpacing, least.wordSpacing, size)], ['margin-block-end', (paragraph !== null && after.get(paragraph)) || null],
+    ] as const) if (how !== null) held.texts.push({ key, property, how });
   }
   return held;
 }
 
-const HELD = z.array(z.strictObject({
-  key: z.string().regex(/^\d{1,6}#\d{1,6}$/), property: z.enum(PROPERTIES), how: z.enum(['kept', 'unread']),
-})).max(80_000) satisfies z.ZodType<HeldSpacing[]>;
+const HOW = ['kept', 'unread'] as const;
+const PARAGRAPHS = z.number().int().min(0).max(20_000); // as many as there may be elements (contentAt)
+const HELD = z.strictObject({
+  texts: z.array(z.strictObject({ key: z.string().regex(/^\d{1,6}#\d{1,6}$/), property: z.enum(PROPERTIES), how: z.enum(HOW) })).max(80_000),
+  paragraphs: z.strictObject({ kept: PARAGRAPHS, unread: PARAGRAPHS }),
+}) satisfies z.ZodType<HeldSpacing>;
+const NOTHING_HELD: HeldSpacing = { texts: [], paragraphs: { kept: 0, unread: 0 } };
 
 /** What `heldSpacing` answered, checked before it is believed. */
-export function readHeld(answer: unknown): HeldSpacing[] {
+export function readHeld(answer: unknown): HeldSpacing {
   const read = HELD.safeParse(answer);
   if (read.success) return read.data;
   throw unreadable('text spacing', read.error);
@@ -114,8 +128,8 @@ export function readHeld(answer: unknown): HeldSpacing[] {
  * a clamped text, a closed drawer). What can't be compared, and what didn't get the spacing (`held`), is counted in the note
  * (textSpacingNote).
  */
-export function textSpacingFaults(before: PageContent, after: PageContent, held: readonly HeldSpacing[] = []): TextSpacingFault[] {
-  const not = new Set(held.map((h) => h.key));
+export function textSpacingFaults(before: PageContent, after: PageContent, held = NOTHING_HELD): TextSpacingFault[] {
+  const not = new Set(held.texts.map((h) => h.key));
   const whole = new Map(before.whole.filter((i) => !not.has(i.key)).map((i) => [i.key, i.name]));
   const faults = new Map<string, TextSpacingFault>();
   const fault = (element: string, by: number | null, name: string) => faults.set(element, { element, by, ...(name === '' ? {} : { text: name.slice(0, 80) }) });
@@ -125,21 +139,22 @@ export function textSpacingFaults(before: PageContent, after: PageContent, held:
 }
 
 /** What the check couldn't judge on this page, in one sentence for the unit's detail; null when there is none. */
-export function textSpacingNote(before: PageContent, after: PageContent, held: readonly HeldSpacing[] = []): string | null {
+export function textSpacingNote(before: PageContent, after: PageContent, held = NOTHING_HELD): string | null {
   // the letter spacing that can't be told is counted below, for each text that has it
   const kinds = (Object.keys(after.unjudged) as (keyof Unjudged)[]).filter((k) => k !== 'spacing');
   const has = lookedPast(Object.fromEntries(kinds.map((k) => [k, Math.max(before.unjudged[k], after.unjudged[k])])) as unknown as Unjudged);
-  const say = (items: { key: string }[], what: string) => {
-    const n = new Set(items.map(numberOf)).size;
+  const sayOf = (n: number, what: string) => {
     if (n > 0) has.push(`${n} element${n === 1 ? '' : 's'} ${what}`);
   };
+  const say = (items: { key: string }[], what: string) => sayOf(new Set(items.map(numberOf)).size, what);
   const there = new Set([...before.whole, ...before.cut, ...before.unsure].map((i) => i.key));
   say(after.cut.filter((c) => !there.has(c.key)), 'with content that is there only with the spacing, and cut off');
   const asked = new Set([...before.whole, ...before.unsure].map((i) => i.key));
   for (const property of PROPERTIES) {
-    const of = (how: string) => held.filter((h) => h.property === property && h.how === how && asked.has(h.key));
-    say(of('kept'), `whose own ${property} kept the spacing out`);
-    say(of('unread'), `whose ${property} can't be told`);
+    for (const how of HOW) {
+      const of = held.texts.filter((h) => h.property === property && h.how === how && asked.has(h.key));
+      sayOf(property === 'margin-block-end' ? held.paragraphs[how] : new Set(of.map(numberOf)).size, how === 'kept' ? `whose own ${property} kept the spacing out` : `whose ${property} can't be told`);
+    }
   }
   const whole = new Set(before.whole.map((i) => i.key));
   const missing = (how: string) => after.missing.filter((m) => m.how === how && whole.has(m.key));

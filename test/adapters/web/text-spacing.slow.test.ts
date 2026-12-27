@@ -74,6 +74,8 @@ beforeAll(async () => {
   variant('default', 'insists', '</body>', insists('.title', 'line-height: 1 !important; letter-spacing: 0 !important; word-spacing: 0 !important'));
   variant('default', 'insists-on-more', '</body>', insists('.title', 'line-height: 3 !important; letter-spacing: 1em !important; word-spacing: 1em !important'));
   variant('full-card', 'insists-on-margin', '</body>', script("$('.subtitle').style.setProperty('margin-block-end', '0', 'important');"));
+  // a paragraph without a text that keeps its own margin, and one that isn't shown
+  variant('default', 'insists-without-text', '</article>', '<p style="block-size:8px;margin:0 !important"><img alt="" src="data:,"></p><p style="display:none;margin:0 !important">Test input</p></article>');
   // a title whose letter spacing is a length and a share of the font size, more than the least there is
   variant('default', 'mixed-spacing', '</body>', script(`$('.title').style.letterSpacing = 'calc(10px + 10%)'; ${oneLine}`));
   // the title's box shows 90 px more than it holds: the letters that no longer fit may be seen
@@ -290,6 +292,7 @@ describe.concurrent('what the text spacing check does not judge', () => {
     ['mirrored-zoomed', 'letter-spaced text cut off in a box that is turned in three dimensions, or zoomed and mirrored, turned or vertical (1 on this page)'],
     ['turned-deep', 'letter-spaced text cut off in a box that is turned in three dimensions, or zoomed and mirrored, turned or vertical (1 on this page)'],
     ['insists', '1 element whose own line-height kept the spacing out, 1 element whose own letter-spacing kept the spacing out, 1 element whose own word-spacing kept the spacing out'],
+    ['insists-without-text', '1 element whose own margin-block-end kept the spacing out'],
     ['mixed-spacing', "1 element whose letter-spacing can't be told"],
     ['clip-margin', "content in a box with an overflow-clip-margin, whose clip edge can't be told (1 on this page)"],
     ['removed', '1 element whose content is not in the page any more with the spacing'],
@@ -383,7 +386,8 @@ describe.concurrent('addTextSpacing', () => {
       await page.evaluate(addTextSpacing, TEXT_SPACING);
       return page.evaluate(heldSpacing, { least: TEXT_SPACING, known });
     });
-    expect(held.map((h) => [h.key, h.property, h.how])).toEqual([
+    expect(held.paragraphs).toEqual({ kept: 1, unread: 0 }); // one paragraph, of two texts
+    expect(held.texts.map((h) => [h.key, h.property, h.how])).toEqual([
       ['2#3', 'margin-block-end', 'kept'], ['4#5', 'margin-block-end', 'kept'], ['6#7', 'line-height', 'kept'], ['6#7', 'letter-spacing', 'kept'], ['6#7', 'word-spacing', 'kept'],
     ]);
   });
@@ -395,6 +399,6 @@ describe.concurrent('addTextSpacing', () => {
       await page.evaluate(addTextSpacing, TEXT_SPACING);
       return page.evaluate(heldSpacing, { least: TEXT_SPACING, known });
     });
-    expect(held).toEqual([{ key: '0#1', property: 'letter-spacing', how: 'unread' }, { key: '0#1', property: 'word-spacing', how: 'unread' }]);
+    expect(held).toEqual({ texts: [{ key: '0#1', property: 'letter-spacing', how: 'unread' }, { key: '0#1', property: 'word-spacing', how: 'unread' }], paragraphs: { kept: 0, unread: 0 } });
   });
 });

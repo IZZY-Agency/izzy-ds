@@ -1012,7 +1012,7 @@ A person still looks at:
 - content in a closed shadow root. The check can't see that there is one, so the unit's detail says nothing;
 - content that is there only once the spacing is added, and cut off, also a text in an element that was there, or the label of a button that showed none. The unit's detail says how many elements;
 - a text or control that was whole and that the page then removes from the document, hides by `visibility`, `opacity`, `inert` or `aria-hidden`, or writes anew. The unit's detail says how many elements;
-- a text that keeps a spacing of its own below the one added, as one in a `style` attribute with `!important` does. The unit's detail names the property and says how many elements. Where axe runs too (gallery states, not routes), its `avoid-inline-spacing` reports the attribute;
+- a text that keeps a spacing of its own below the one added, as one in a `style` attribute with `!important` does. The unit's detail names the property and says how many elements; for the space after a paragraph (`margin-block-end`), how many paragraphs, with a text or without. Where axe runs too (gallery states, not routes), its `avoid-inline-spacing` reports the attribute;
 - a text whose letter or word spacing adds a length and a percentage (`calc(1px + 10%)`): how large it is can't be told, so it stays as it is. The unit's detail says how many elements;
 - a mirrored, turned or vertical text cut off by no more than its letter spacing, or by any amount under a 3D transform or a `zoom`; what goes past a box with an `overflow-clip-margin`, and a loss smaller than a quarter of the font size across the lines: as for `web/reflow`;
 - a text already cut off without the spacing, however much more of it is lost with it;

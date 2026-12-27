@@ -7,6 +7,7 @@ import type { RenderUnit, UnitOutcome } from '../../../src/adapters/web/rendered
 import { impeccableUnits, unitResults } from '../../../src/adapters/web/rendered/run-rendered.js';
 import { readHeld, textSpacingFaults, textSpacingNote, type HeldSpacing } from '../../../src/adapters/web/rendered/text-spacing.js';
 
+const NO_PARAGRAPH = { kept: 0, unread: 0 };
 const NONE = { shadow: 0, shape: 0, frame: 0, blank: 0, bound: 0, margin: 0, spacing: 0 };
 const content = (c: Partial<PageContent>): PageContent => ({ scrolls: [], cut: [], whole: [], unsure: [], missing: [], unjudged: NONE, rtl: false, incomplete: null, ...c });
 const item = (name: string, more: Partial<ContentItem> = {}): ContentItem => ({ id: '', kind: 'p', name, place: `${name}#0`, key: more.place ?? `${name}#0`, ...more });
@@ -41,20 +42,26 @@ describe('textSpacingFaults', () => {
   it('fails nothing of a text whose spacing is not the one asked for, and says which property that is, once for each', () => {
     const before = content({ whole: ['1#0', '1#1', '2#0', '3#0'].map((key) => item(key, { key })), unsure: [{ ...item('u', { key: '4#0' }), why: 'spacing' }], cut: [cut('c', 'x', 5, { key: '5#0' })], unjudged: { ...NONE, spacing: 1 } });
     const after = content({ cut: [cut('1', 'x', 5, { key: '1#1' }), cut('3', 'y', 5, { key: '3#0' })], missing: [missing('2#0', 'lost', 'z')], unjudged: { ...NONE, spacing: 3 } });
-    const held: HeldSpacing[] = ['1#0', '1#1', '2#0', '4#0', '5#0', '9#0'].map((key) => ({ key, property: 'letter-spacing', how: 'unread' }));
-    held.push({ key: '1#0', property: 'word-spacing', how: 'unread' }, { key: '1#0', property: 'margin-block-end', how: 'kept' }, { key: '2#0', property: 'letter-spacing', how: 'kept' });
+    const texts: HeldSpacing['texts'] = ['1#0', '1#1', '2#0', '4#0', '5#0', '9#0'].map((key) => ({ key, property: 'letter-spacing', how: 'unread' }));
+    texts.push({ key: '1#0', property: 'word-spacing', how: 'unread' }, { key: '1#0', property: 'margin-block-end', how: 'kept' }, { key: '2#0', property: 'letter-spacing', how: 'kept' });
+    const held = { texts, paragraphs: { kept: 2, unread: 1 } };
     expect(textSpacingFaults(before, after, held)).toEqual([{ element: 'y', by: 5, text: '3' }]);
-    expect(textSpacingNote(before, after, held)).toBe("not judged for being cut off by text spacing: 1 element whose own letter-spacing kept the spacing out, 3 elements whose letter-spacing can't be told, 1 element whose word-spacing can't be told, 1 element whose own margin-block-end kept the spacing out");
+    expect(textSpacingNote(before, after, held)).toBe("not judged for being cut off by text spacing: 1 element whose own letter-spacing kept the spacing out, 3 elements whose letter-spacing can't be told, 1 element whose word-spacing can't be told, 2 elements whose own margin-block-end kept the spacing out, 1 element whose margin-block-end can't be told");
   });
 
   it('judges the other texts of an element one of whose texts was put where the page keeps the spacing out', () => {
     const before = content({ whole: ['1#2', '1#3'].map((key) => item(key, { key })) });
     const after = content({ cut: [cut('1#2', 'x', 9, { key: '1#2' }), cut('1#3', 'y', 5, { key: '1#3' })] });
-    expect(textSpacingFaults(before, after, [{ key: '1#2', property: 'line-height', how: 'kept' }])).toEqual([{ element: 'y', by: 5, text: '1#3' }]);
+    expect(textSpacingFaults(before, after, { texts: [{ key: '1#2', property: 'line-height', how: 'kept' }], paragraphs: NO_PARAGRAPH })).toEqual([{ element: 'y', by: 5, text: '1#3' }]);
   });
 
-  it.each([['x'], [[{ key: '1#0', property: 'color', how: 'unread' }]], [[{ key: '1', property: 'letter-spacing', how: 'unread' }]], [[{ key: '1#0', property: 'letter-spacing', how: 'fine' }]]])('refuses an answer on the spacing that is none: %j', (answer) => {
-    expect(() => readHeld(answer)).toThrow(/^the page's answer to the text spacing measurement can't be read, so nothing was checked: /);
+  it.each([['x'], [[{ key: '1#0', property: 'color', how: 'unread' }]], [[{ key: '1', property: 'letter-spacing', how: 'unread' }]], [[{ key: '1#0', property: 'letter-spacing', how: 'fine' }]]])('refuses an answer on the spacing of texts that is none: %j', (answer) => {
+    expect(() => readHeld({ texts: answer, paragraphs: NO_PARAGRAPH })).toThrow(/^the page's answer to the text spacing measurement can't be read, so nothing was checked: /);
+  });
+
+  it.each([[{ kept: -1, unread: 0 }], [{ kept: 0, unread: 0.5 }], [{ kept: 1 }], [undefined]])('refuses an answer on the spacing of paragraphs that is none: %j', (paragraphs) => {
+    expect(readHeld({ texts: [], paragraphs: { kept: 1, unread: 2 } })).toEqual({ texts: [], paragraphs: { kept: 1, unread: 2 } });
+    expect(() => readHeld({ texts: [], paragraphs })).toThrow(/^the page's answer to the text spacing measurement can't be read, so nothing was checked: paragraphs/);
   });
 
   it('fails nothing that the page removed or hid', () => {
