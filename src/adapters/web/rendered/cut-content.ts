@@ -332,7 +332,7 @@ export function contentAt({ chrome = null, known = new Map(), first = false }: {
     return { outer: drawn(own, OFF, Math.min), inner: drawn(most, -OFF, Math.max), px };
   };
   // overflow and paint containment do nothing to these boxes: each display is measured in page-walk.slow.test.ts
-  const UNCLIPPED = /^(inline( list-item)?|contents|ruby(-text)?|table-(row|header|footer|column).*)$/;
+  const UNCLIPPED = /^(inline( list-item)?|contents|ruby(-text)?|table-(row|header|footer).*)$/;
   const clips = (el: Element, display: string) => !(el === body && fromBody) && !UNCLIPPED.test(display);
   const cuts = (el: Element, style: CSSStyleDeclaration) => clips(el, style.display) && (paints(style) || style.overflowX !== 'visible' || style.overflowY !== 'visible');
   // an element without a box has no place of its own, whatever its style says
@@ -493,7 +493,9 @@ export function contentAt({ chrome = null, known = new Map(), first = false }: {
         const style = getComputedStyle(up);
         if (positionOf(style) !== 'static' || (named && native(Element, up, 'currentCSSZoom') === native(Element, at, 'currentCSSZoom') && !native(Element, up, 'matches')('body, table, td, th'))) return up;
         if (style.display !== 'contents' && mayHold(style)) {
-          placed = false; // the walk makes it so again at once where the box holds it for sure
+          // The walk makes it so again at once where the box holds it for sure and is drawn plain. An <svg> has no other sign than the
+          // style of what holds it, and that is one however the box is drawn
+          if (el instanceof HTMLElement || !holds(style)) placed = false;
           return up;
         }
         at = up;
@@ -573,7 +575,7 @@ export function contentAt({ chrome = null, known = new Map(), first = false }: {
           const becomes = (axis: 'x' | 'y', from: Side, to: Side) => {
             Object.assign(box, { [from]: own.outer[from], [to]: own.outer[to] });
             Object.assign(seen, { [from]: own.inner[from], [to]: own.inner[to] });
-            Object.assign(doubt, { [from]: own.inner[from] - own.outer[from] || 0, [to]: own.outer[to] - own.inner[to] || 0 });
+            Object.assign(doubt, { [from]: own.inner[from] - own.outer[from], [to]: own.outer[to] - own.inner[to] });
             whys[axis] = 'edge';
           };
           if (across) {

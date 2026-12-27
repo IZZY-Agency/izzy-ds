@@ -308,6 +308,41 @@ describe.concurrent('an absolute box is judged by the boxes that hold it', () =>
     });
   });
 
+  // An <svg> has no offsetParent, so the styles alone tell what holds it. They do however the box is drawn: it is placed where it is
+  // in the same box with a position, and what is said of it is what is said of a <div> in its place, whose offsetParent is that box
+  it.each([
+    'scale:1.3', 'transform:scale(2.2,1.1)', 'transform:scale(.7)', 'zoom:1.5', 'zoom:.5', 'transform:scaleX(-1)', 'rotate:180deg', 'transform:rotate(90deg)', 'rotate:20deg', 'transform:skewX(12deg)',
+  ])('an absolute <svg>, in a box drawn with %s: each style that holds it, in each kind of box, does in the browser, and what it cuts is cut', async (drawn) => {
+    const inside = 'position:absolute;top:0;left:5px;width:160px;height:20px';
+    const page = (absolute: string) => `<div style="padding:200px 0 0 300px"><div style="width:300px;${drawn}"><div style="position:relative;padding-left:70px;height:60px"><div id="c">${absolute}</div></div></div></div>`;
+    const read = (absolute: string) => on(page(absolute), async (at) => {
+      await at.setViewportSize({ width: 1200, height: 900 });
+      const out: [string, boolean, boolean, unknown][] = [];
+      for (const css of ['', ...DISPLAYS.flatMap((display) => HOLD.map((style) => `display:${display};${style};`))]) {
+        const [held, reached] = await at.evaluate(async (css) => {
+          const [box, button] = [document.getElementById('c')!, document.querySelector('button')!];
+          const drawn = async (css: string) => {
+            box.style.cssText = `width:100px;height:40px;overflow:hidden;${css}`;
+            for (let frame = 0; frame < (css.includes('content-visibility') ? 2 : 0); frame += 1) await new Promise(requestAnimationFrame);
+            const { left, top } = button.getBoundingClientRect();
+            return `${left.toFixed(2)} ${top.toFixed(2)}`;
+          };
+          const positioned = await drawn(`${css}position:relative`);
+          const held = await drawn(css) === positioned;
+          const mark = document.getElementById('far')!.getBoundingClientRect();
+          return [held, document.elementsFromPoint((mark.left + mark.right) / 2, (mark.top + mark.bottom) / 2).includes(button)] as const;
+        }, css);
+        out.push([css, held, reached, verdicts(readPageContent(await at.evaluate(contentAt, {}), 'reflow'))[0]]);
+      }
+      return out;
+    });
+    const content = '<button aria-label="Test" style="display:block;position:relative;border:0;padding:0;width:160px;height:20px"><i id="far" style="position:absolute;right:0;top:9px;width:2px;height:2px"></i></button>';
+    const [svg, div] = [await read(`<svg style="${inside}"><foreignObject width="160" height="20">${content}</foreignObject></svg>`), await read(`<div style="${inside}">${content}</div>`)];
+    expect(svg[0]).toEqual(['', false, true, 'whole']);
+    expect(svg).toEqual(div);
+    expect(svg.slice(1).filter(([, held, reached, is]) => !held || reached || typeof is !== 'number')).toEqual([]);
+  });
+
   it('an inline box with a transform does not hold it, and nothing is said of what cuts what is in the flow around that box', async () => {
     const page = box('position:relative', box('width:20px;height:9px;overflow:hidden', `<span style="transform:translateX(0)">${zoomed(80)}</span>`));
     await on(page, async (at) => expect(await at.evaluate(() => { const { right, top } = document.querySelector('button')!.getBoundingClientRect(); return document.elementFromPoint(right - 1, top + 12)?.localName; })).toBe('button'));
@@ -570,13 +605,19 @@ describe.concurrent('an absolute <svg> or <math> is judged by the box that holds
     ['nor one without a box', box(HIDES, box('display:contents;position:relative', svg())), 180, 'whole'],
     ['nor a cell', `<table style="table-layout:fixed;width:50px;border-spacing:0"><td style="padding:0;height:20px;overflow:hidden">${svg()}</table>`, 180, 'whole'],
     ['nor around a <math>', box(HIDES, math), 180, 'whole'],
+    ['nor around the <math> it is in', box(HIDES, `<math><mtext>${svg()}</mtext></math>`), 180, 'whole'],
     ['one that is positioned does', box(`position:relative;${HIDES}`, svg()), 50, 130],
+    ['and through one without a box, whose style holds nothing', box(`position:relative;${HIDES}`, box('width:20px;overflow:hidden', box('display:contents;will-change:transform', svg()))), 50, 130],
     ['and around a <math>', box(`position:relative;${HIDES}`, math), 50, 130],
     ['and through a box in the flow', box(`position:relative;${HIDES}`, box('', svg())), 50, 130],
     ['and through one without a box', box(`position:relative;${HIDES}`, box('display:contents', svg())), 50, 130],
     ['and through a box in the flow that would hide more', box(`position:relative;${HIDES}`, box('width:20px;overflow:hidden', svg())), 50, 130],
     ['one that holds it for sure by a style does', box(`transform:translateX(0);${HIDES}`, svg()), 50, 130],
     ['and farther out, which the browser names', box(`transform:translateX(0);${HIDES}`, box('', svg())), 50, 130],
+    ['one that holds it for sure does where it is drawn larger', box(`scale:2;transform-origin:0 0;${HIDES}`, svg()), 100, 260],
+    ['and through a box in the flow with a zoom', box(`scale:2;transform-origin:0 0;${HIDES}`, box('zoom:.5', svg())), 100, 80],
+    ['and through a cell', box(`scale:2;transform-origin:0 0;${HIDES}`, `<table style="border-spacing:0;zoom:.5"><td style="padding:0">${svg()}</table>`), 100, 80],
+    ['one that only may hold it gives no verdict where it is drawn larger either', box(`will-change:transform;zoom:2;${HIDES}`, svg()), 100, 'edge'],
     ['one that only may hold it gives no verdict', box(`will-change:transform;${HIDES}`, svg()), 50, 'edge'],
     ['nor does one that may and does not', box(`will-change:opacity;${HIDES}`, svg()), 180, 'edge'],
     ['a <foreignObject> does', `<svg width="300" height="50"><foreignObject width="100" height="50" style="overflow:hidden">${svg()}</foreignObject></svg>`, 100, 80],
@@ -614,6 +655,11 @@ describe.concurrent('paint containment on <html> cuts at the edge of <html>, not
     expect(await page('contain:paint;width:900px;overflow:hidden', button(100, 'margin-left:250px'))).toEqual([30]);
     expect(await page('contain:paint;width:200px;overflow:hidden', button(250))).toEqual([50]);
   });
+  it('nothing is said of its edge where a box that may hold the content may hide it, nor of a fixed box, which the page alone cuts, as anywhere', async () => {
+    const svg = `<svg style="position:absolute;left:0;top:0" width="200" height="20"><foreignObject width="200" height="20">${button(180)}</foreignObject></svg>`;
+    expect(await page('contain:paint;width:100px', box('will-change:transform;width:50px;height:20px;overflow:hidden', svg))).toEqual(['edge']);
+    expect(await page('contain:paint;width:200px', box('position:fixed;left:0;top:0', button(250)))).toEqual(['whole']);
+  });
   it('for the text spacing: a text that it moves past the window fails nothing', async () => {
     const page = (width: number) => spaced(`<style>html{contain:paint;width:${width}px}</style><p style="margin:0;white-space:nowrap;width:max-content;font-size:12px">${'Test input '.repeat(5)}</p>`);
     const { before, after, faults } = await page(900);
@@ -624,7 +670,7 @@ describe.concurrent('paint containment on <html> cuts at the edge of <html>, not
 
 describe.concurrent('where a scrolling starts, by the writing mode', () => {
   const MODES = ['horizontal-tb', 'vertical-rl', 'vertical-lr', 'sideways-rl', 'sideways-lr'];
-  const FLOWS = ['block', 'list-item', 'grid', 'block ruby', ...['row', 'row-reverse', 'column', 'column-reverse'].flatMap((way) => ['nowrap', 'wrap', 'wrap-reverse'].map((wrap) => `flex;flex-flow:${way} ${wrap}`)), 'inline-flex;flex-flow:column-reverse',
+  const FLOWS = ['block', 'block;-webkit-box-orient:horizontal;-webkit-box-direction:reverse', 'list-item', 'grid', 'block ruby', ...['row', 'row-reverse', 'column', 'column-reverse'].flatMap((way) => ['nowrap', 'wrap', 'wrap-reverse'].map((wrap) => `flex;flex-flow:${way} ${wrap}`)), 'inline-flex;flex-flow:column-reverse',
     ...['horizontal', 'vertical'].flatMap((orient) => ['normal', 'reverse'].map((way) => `-webkit-box;-webkit-box-orient:${orient};-webkit-box-direction:${way}`))];
   it.each(MODES)('a region in %s: what it scrolls to is whole, and what lies past its start is cut, in each kind of box', async (mode) => {
     await on('<main></main>', async (page) => {
@@ -670,6 +716,8 @@ describe.concurrent('where a scrolling starts, by the writing mode', () => {
     ['scrolled, past its start', button(100, 'margin-right:-30px'), '<script>scrollTo(-200, 0)</script>', 30],
     ['past its start', button(100, 'margin-right:-30px'), '', 30],
     ['one that hides its overflow', button(100, 'margin-right:250px'), '<style>html{overflow:hidden}</style>', 30],
+    ['past its start by the one px that it may scroll farther', button(100, 'margin-right:-1.4px'), '', 'edge'],
+    ['one that hides its overflow does not', button(100, 'margin-right:-1.4px'), '<style>html{overflow:hidden}</style>', 1],
     ['a fixed box', box('position:fixed;top:0;left:-30px', button(100)), '', 30],
     ['a sticky one past its start, once it is scrolled', button(100, 'position:sticky;right:-70px'), '<script>scrollTo(-200, 0)</script>', 'edge'],
   ])('a page that starts at the right: %s', async (_, inner, more, is) => {
@@ -679,6 +727,8 @@ describe.concurrent('where a scrolling starts, by the writing mode', () => {
   it('what layout containment puts past the end of such a page is cut, and what it holds is whole', async () => {
     const page = (right: number) => said(`<style>html{writing-mode:vertical-rl}</style>${box('width:500px;height:20px;contain:layout', button(100, `position:absolute;right:${right}px`))}`);
     expect([await page(390), await page(420), await page(800)]).toEqual(['whole', 20, 400]);
+    // too far out to tell where that end is
+    expect(await said(`<style>html{writing-mode:vertical-rl}</style>${box('width:2000000px;height:20px;contain:layout', button(100, 'position:absolute;right:2000100px'))}`)).toBe('end');
   });
 });
 
@@ -705,8 +755,10 @@ describe.concurrent('where a box that is not drawn plain cuts', () => {
     expect([await even(0), await even(80), await even(90)]).toEqual([{ px: 20, is: 'whole', gone: undefined }, { px: 20, is: 'whole', gone: undefined }, { px: expect.toBeOneOf([10, 11]), is: 10, gone: false }]);
   });
 
-  it.each(['transform:rotate(90deg)', 'transform:rotate(20deg)', 'transform:skewX(9deg)', 'transform:rotateY(180deg)', 'transform:perspective(200px) rotateX(9deg)'])('nothing is said to be cut by a border of a box that is turned another way (%s)', async (turn) => {
+  it.each(['transform:rotate(90deg)', 'transform:rotate(20deg)', 'transform:skewX(9deg)', 'transform:skewY(9deg)', "offset-path:path('M150 90L240 180');offset-distance:9px", 'transform:rotateY(180deg)', 'transform:perspective(200px) rotateX(9deg)'])('nothing is said to be cut by a border of a box that is turned another way (%s)', async (turn) => {
     for (const left of [-15, 0, 78, 95, 300]) expect([left, await said(turned(turn, 'border-left:20px solid', inside(left)))]).toEqual([left, 'edge']);
+    // nor where it is turned with a box around it
+    expect(await said(box(`width:200px;${turn}`, turned('', 'border:20px solid', inside(-15))))).toBe('edge');
     // one that has no border cuts at its own edge
     expect([await said(turned(turn, '', inside(300)))]).toEqual([expect.any(Number)]);
   });
@@ -725,6 +777,7 @@ describe.concurrent('where a box that is not drawn plain cuts', () => {
       ['with a caption in what has no box', (more: number) => table('', -20 - more, folded)],
       ['in its caption', (more: number) => table('', -more, '', true)],
       ['neither', (more: number) => table('', -more)],
+      ['nor a caption in what has no box', (more: number) => table('', -more, '<tbody style="display:contents"><tr><td></td></tr></tbody>')],
       ['a caption that is not shown', (more: number) => table('', -more, '<caption style="display:none"></caption>')],
     ] as const) expect([name, (await page(0)).is, await page(9)]).toEqual([name, 'whole', { px: expect.toBeOneOf([51, 52]), is: 9, gone: false }]);
   });
@@ -739,6 +792,43 @@ describe.concurrent('where a box that is not drawn plain cuts', () => {
     expect(await said(box('border-collapse:collapse', box('border-collapse:separate;display:table-cell;border:20px solid;height:20px;overflow:hidden', button(60))))).toBe('whole');
   });
 
+  it('a box in such a table that is no cell cuts inside its own border, and a cell in a row that says otherwise is one', async () => {
+    expect(await said(box('border-collapse:collapse', box('width:50px;border:20px solid;overflow:hidden', button(60))))).toBe(10);
+    expect(await said(`<table style="border-collapse:collapse;border-spacing:0"><tr style="border-collapse:separate"><td style="border-collapse:collapse;border:20px solid;padding:0;height:20px;overflow:hidden">${button(60, 'position:relative;left:-9px')}</table>`)).toBe('edge');
+  });
+  it('nor is a cell told to hold all of what goes past it by less than a px: the browser tells its part of the border in whole px', async () => {
+    const page = (cell: string, size: string, css: string) => said(`<table style="border-collapse:collapse;border-spacing:0;margin:40px;border:5px solid"><td style="border:1px solid"><td style="border:5px solid"><tr><td style="border:1px solid"><td style="position:relative;padding:0;overflow:hidden;${cell}"><div style="${size}"></div><button aria-label="Test input" style="position:absolute;border:0;padding:0;width:21px;height:11px;${css}"></button></table>`);
+    expect(await page('border-top:32.5px solid', 'width:123.27px;height:12.78px', 'right:-.74px;top:0')).toBe('edge');
+    expect(await page('border:1px solid', 'width:43.24px;height:68.71px', 'left:0;bottom:-.62px')).toBe('edge');
+  });
+  it('a cell that is drawn larger: nothing is said to be cut within its border', async () => {
+    const cell = (left: number) => said(box('transform:scale(2);transform-origin:0 0;padding-left:30px', `<table style="border-collapse:collapse;border-spacing:0"><td style="border:20px solid;padding:0;width:90px;height:20px;overflow:hidden">${button(60, `position:relative;left:${left}px`)}</table>`));
+    expect([await cell(9), await cell(-9)]).toEqual(['whole', 'edge']);
+  });
+  it.each(['left', 'top', 'right', 'bottom'])('a box with a border at the %s alone cuts inside it, drawn plain or not', async (side) => {
+    const page = (turn: string) => said(turned(turn, `border-${side}:20px solid`, `<button aria-label="Test input" style="position:absolute;border:0;padding:0;width:20px;height:20px;top:10px;left:40px;${side}:-10px;${side === 'right' ? 'left:auto' : side === 'bottom' ? 'top:auto' : ''}"></button>`));
+    expect([await page(''), await page('transform:scale(1.5);transform-origin:0 0')]).toEqual([10, 15]);
+  });
+  it('which side a border is on is not told of a box that is mirrored upside down either', async () => {
+    const page = (css: string) => said(turned('scale:1 -1', 'border-top:20px solid', button(20, `position:absolute;left:5px;${css}`)));
+    expect([await page('top:0'), await page('bottom:0')]).toEqual(['whole', 'edge']);
+    expect(await said(turned('scale:1 -1', 'border-bottom:20px solid', button(20, 'position:absolute;left:5px;top:0')))).toBe('edge');
+  });
+  it('how wide a border can be drawn in a box turned another way is told from its shorter side', async () => {
+    const page = (size: string, css: string, turn = 'rotate(90deg)') => said(box('padding:80px 0 0 80px', `<div style="position:relative;overflow:hidden;${size};transform:${turn}"><button aria-label="Test input" style="position:absolute;border:0;padding:0;width:5px;height:9px;${css}"></button></div>`));
+    expect(await page('width:100px;height:40px;border:10px solid', 'left:40px;top:-4px')).toBe('edge');
+    expect(await page('width:40px;height:100px;border:10px solid', 'top:40px;left:-4px')).toBe('edge');
+    // 89.5 px, which the browser gives as 90: a border drawn 160 px wide, and a button 0.8 px in it
+    expect(await page('width:9.5px;height:9.5px;border:40px solid', 'left:2px;top:-.2px', 'rotate(90deg) scale(4)')).toBe('edge');
+  });
+  it('what lies in the border of a mirrored box with a margin to its clip edge is not told', async () => {
+    const page = (left: number) => said(turned('scale:-1 1', 'border-left:20px solid;overflow:clip;overflow-clip-margin:5px', inside(left)));
+    expect([await page(40), await page(78)]).toEqual(['whole', 'margin']);
+  });
+  it('an <svg> with a border that hides its overflow', async () => {
+    expect(await said(`<svg width="100" height="20" style="display:block;border:5px solid;box-sizing:content-box"><foreignObject width="200" height="20" style="overflow:visible">${button(150)}</foreignObject></svg>`)).toBe(45);
+  });
+
   it('what is well inside such a box is whole, where it is not turned in three dimensions', async () => {
     const page = (turn: string) => said(turned(turn, 'width:100px;height:100px;border:1px solid', button(20, 'position:absolute;top:45px;left:40px')));
     for (const [turn, is] of [['rotate(90deg)', 'whole'], ['rotate(20deg)', 'whole'], ['skewX(9deg)', 'whole'], ['rotateY(180deg)', 'edge']]) expect([turn, await page(`transform:${turn}`)]).toEqual([turn, is]);
@@ -747,14 +837,47 @@ describe.concurrent('where a box that is not drawn plain cuts', () => {
   it('a region that scrolls: its own box, cut by a box around it, is told no better than where it clips', async () => {
     const page = (turn: string, outer: number) => said(box(`width:${outer}px;overflow:hidden`, box(`width:100px;height:40px;overflow:auto;border-left:20px solid;${turn}`, box('width:300px', button(20)))));
     expect([await page('', 119), await page('', 125), await page('', 90)]).toEqual([1, 'whole', 30]);
+    // what shows of the region is in view: the button is not parked
+    expect(await shown(box('width:90px;overflow:hidden', box('width:100px;height:40px;overflow:auto;border-left:20px solid', box('width:300px', button(20)))))).toEqual({ px: 20, is: 30, gone: false });
+    expect(await shown(box('width:90px;overflow:hidden', box('width:100px;height:40px;overflow:auto', box('width:300px', button(20, 'margin-left:200px')))))).toEqual({ px: 0, is: 10, gone: false });
     // mirrored, the border is at the right, and may be cut off with nothing lost
     for (const turn of ['transform:scaleX(-1)', 'rotate:180deg']) expect([turn, await page(turn, 105), await page(turn, 125)]).toEqual([turn, 'edge', 'whole']);
+  });
+
+  it('that is told as such of a text too, whatever else is not known of it', async () => {
+    const text = '<p style="margin:0;width:50px;letter-spacing:calc(1px + 10%)">Test</p>';
+    const page = (outer: number) => said(box(`width:${outer}px;overflow:hidden`, box('width:100px;height:40px;overflow:auto;border-left:20px solid;transform:scaleX(-1)', text)));
+    expect([await page(125), await page(105)]).toEqual(['whole', 'edge']);
+  });
+  it('a region that is drawn larger, with a border and paint containment: what is in it is whole', async () => {
+    for (const axes of ['auto', 'auto hidden', 'hidden auto']) expect([axes, await said(box('transform:scale(4);transform-origin:0 0', box(`contain:paint;overflow:${axes};width:40.48px;height:40.48px;border:42px solid`, button(20, 'margin:5px'))))]).toEqual([axes, 'whole']);
+  });
+  it('what lies past the start of such a region by no more than its border can be off is not told, on either axis', async () => {
+    // 105.48 px, which the browser gives as 105: its border is 42 px wide, and is drawn 168
+    const page = (css: string, at: string) => said(box('transform:scale(4);transform-origin:0 0', box(`overflow:auto;border:42px solid;${css}`, button(9, at))));
+    expect([await page('width:21.48px;height:50px', 'margin-top:5px'), await page('width:50px;height:21.48px', 'margin-left:5px')]).toEqual(['edge', 'edge']);
+  });
+  // The browser may scroll one px farther than its answer from the right or the bottom, where a size is no whole number. One of its
+  // px is drawn as large as the region is, but no larger with a zoom, as it scrolls by px of the window
+  it.each([['across', 'direction:rtl', 'direction:ltr', 'right', 'left'], ['down', 'display:flex;flex-direction:column-reverse', '', 'bottom', 'top']])('a loss past a start at the right or the bottom is told from one px of the scrolling on: %s', async (_, back, forth, far, near) => {
+    const page = (drawn: string, start: string, side: string, by: number, size = 'width:60px;height:60px') => said(box(`padding:40px;${drawn}`, box(`overflow:auto;${size};${start}`, `<div style="position:relative;flex:none;width:300px;height:300px"><button aria-label="Test input" style="position:absolute;border:0;padding:0;width:2px;height:2px;left:9px;top:9px;${far}:auto;${near}:auto;${side}:${-by}px"></button></div>`)));
+    expect([await page('', back, far, 0.9), await page('', back, far, 1.8)]).toEqual(['edge', 2]);
+    const larger = 'transform:scale(3);transform-origin:0 0';
+    expect([await page(larger, back, far, 0.9), await page(larger, back, far, 1.8)]).toEqual(['edge', 5]);
+    expect([await page('', forth, near, 0.9), await page(larger, forth, near, 0.9)]).toEqual([1, 3]);
+    expect(await page('zoom:3', back, far, 0.9)).toBe(3);
+    // the size of a small one is told to half a px, which is no matter where it is drawn plain
+    expect(await page('', back, far, 1.6, 'width:3px;height:3px')).toBe(2);
   });
 
   it('nor is it told where the scrolling of a mirrored or turned region starts', async () => {
     const page = (turn: string, css: string) => said(box('padding:60px', box(`width:100px;height:40px;overflow:auto;${turn}`, box('width:300px', button(20, css)))));
     for (const turn of ['transform:scaleX(-1)', 'rotate:180deg', 'transform:rotate(20deg)']) expect([turn, await page(turn, 'margin-left:200px'), await page(turn, 'margin-left:-30px'), await page(turn, 'margin-left:40px')]).toEqual([turn, 'edge', 'edge', turn.includes('20deg') ? expect.anything() : 'whole']);
     expect([await page('', 'margin-left:200px'), await page('', 'margin-left:-30px')]).toEqual(['whole', 30]);
+  });
+  it.each([['hidden auto', 'margin-top:60px', 'margin-left:110px'], ['auto hidden', 'margin-left:200px', 'margin-top:50px']])('nor of one that scrolls one way alone (overflow: %s)', async (overflow, scrolled, hidden) => {
+    const page = (turn: string, css: string) => said(box('padding:60px', box(`width:100px;height:40px;overflow:${overflow};${turn}`, box('width:300px;height:200px;overflow:clip', button(20, css)))));
+    expect([await page('scale:-1 -1', scrolled), await page('', scrolled), await page('scale:-1 -1', hidden)]).toEqual(['edge', 'whole', expect.any(Number)]);
   });
 
   it('a mirrored box that is folded is hidden on purpose; one that may be is no verdict', async () => {
@@ -810,6 +933,8 @@ describe.concurrent('what makes the page scroll is told from where its scrolling
   });
   it('a sticky box that the scrolling moved is no such, and what only it can be is named by the page', async () => {
     const bar = box('position:sticky;left:0;width:320px;height:9px', '');
+    expect(await by(box('position:sticky;left:0;width:900px;height:9px', ''))).toEqual([['div', 580]]);
+    expect(await by(box('width:300px', box('position:sticky;right:0;width:900px;height:9px', '')) + '<script>scrollTo(200, 0)</script>')).toEqual([['html', 580]]);
     expect(await by(box('width:900px', bar) + '<script>scrollTo(200, 0)</script>')).toEqual([['div', 580]]);
     expect(await by(box('width:300px', box('position:sticky;left:0;width:900px;height:9px', '')) + '<script>scrollTo(200, 0)</script>')).toEqual([['html', 580]]);
     expect(await by(box('width:300px', box('position:sticky;top:0;width:900px;height:9px', '')) + '<script>scrollTo(200, 0)</script>')).toEqual([['div > div', 580]]);
