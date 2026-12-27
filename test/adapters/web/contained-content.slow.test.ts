@@ -193,15 +193,15 @@ describe.concurrent('content past the end of a region that scrolls, in a box wit
 });
 
 describe.concurrent('what the end of a region that scrolls is not known well enough for', () => {
-  // a field's name stands in for its form's own property of that name
+  // a field's name stands in for its form's own property of that name: each is read past the field (page-walk.slow.test.ts)
   const form = (field: string, width: number) => `<form style="${REGION}"><input type="hidden" name="${field}">${box(LAYOUT, button(width))}</form>`;
   it.each([
-    ['its zoom, which is read past the field', 'currentCSSZoom', 300, 100],
+    ['its zoom', 'currentCSSZoom', 300, 100],
     ['its zoom, and nothing is lost', 'currentCSSZoom', 100, 'whole'],
-    ['how wide it is: nothing is said', 'clientWidth', 300, 'end'],
-    ['how far it scrolls: nothing is said', 'scrollWidth', 300, 'end'],
+    ['how wide it is', 'clientWidth', 300, 100],
+    ['how far it scrolls', 'scrollWidth', 300, 100],
     ['how far it scrolls, and nothing is lost', 'scrollWidth', 100, 'whole'],
-  ])('a form with a field named as %s', async (_, field, width, is) => {
+  ])('but a form is judged with a field named as %s', async (_, field, width, is) => {
     expect(await said(form(field, width))).toBe(is);
   });
 
@@ -209,17 +209,20 @@ describe.concurrent('what the end of a region that scrolls is not known well eno
     expect(await said(`<form style="${LAYOUT}position:absolute;width:200px"><input type="hidden" name="currentCSSZoom">${button(400)}</form>`)).toBe(80);
   });
 
-  // The browser gives the nearest box of another zoom as the offsetParent, though it isn't what the absolute box is placed in
+  // The browser gives the nearest box of another zoom as the offsetParent, though it isn't what the absolute box is placed in:
+  // the walk goes on to the one that is
   const zoomed = (inner: string, css = '') => box(`${LAYOUT}position:absolute;left:0;top:0;width:25px;zoom:2;${css}`, inner);
   it.each([
-    ['one that does not hold it', box('position:relative', box('overflow:auto;width:100px;height:40px', zoomed(button(80)))), 'end'],
-    ['one that does not hold it, around a box that does not either', box('position:relative', box('overflow:auto;width:100px;height:40px', box('', zoomed(button(80))))), 'end'],
+    ['one that does not hold it', box('position:relative', box('overflow:auto;width:100px;height:40px', zoomed(button(80)))), 'whole'],
+    ['one that does not hold it, around a box that does not either', box('position:relative', box('overflow:auto;width:100px;height:40px', box('', zoomed(button(80))))), 'whole'],
     ['one that holds it', box('position:relative;overflow:auto;width:100px;height:40px', zoomed(button(80))), 60],
     ['one that holds it, around a box that does', box('overflow:auto;width:100px;height:40px', box('position:relative', zoomed(button(80)))), 60],
     ['one that holds it in the flow', box(REGION, box('', box(`${LAYOUT}zoom:2;width:25px`, button(120)))), 40],
     ['a cell in it, of the same zoom, which the browser names too', box('position:relative;overflow:auto;width:100px;height:40px', `<table style="border-spacing:0"><td style="padding:0">${box(`${LAYOUT}position:absolute;left:0;top:0;width:50px`, button(160))}</td></table>`), 60],
-    ['one that is past the page itself, in a contained box', box(LAYOUT, box('overflow:auto;width:400px;height:40px', zoomed(button(80)))), 'end'],
-    ['one that is past the page itself, in a contained page', `<style>html{${LAYOUT}}</style>${box('overflow:auto;width:400px;height:40px', zoomed(button(80)))}`, 'end'],
+    ['one that is past the page itself, in a contained box', box(LAYOUT, box('overflow:auto;width:400px;height:40px', zoomed(button(80)))), 'whole'],
+    ['one that does not hold it, and it runs past the page, in a contained box', box(LAYOUT, box('overflow:auto;width:100px;height:40px', zoomed(button(180)))), 40],
+    ['one that may hold it by a style alone', box('overflow:auto;width:100px;height:40px;transform:translateX(0)', zoomed(button(80))), 'edge'],
+    ['one that is past the page itself, in a contained page', `<style>html{${LAYOUT}}</style>${box('overflow:auto;width:400px;height:40px', zoomed(button(80)))}`, 'whole'],
   ])('for an absolute box of another zoom, a region: %s', async (_, body, is) => {
     expect(await said(body)).toBe(is);
   });
@@ -275,7 +278,7 @@ describe.concurrent('what the end of a region that scrolls is not known well eno
     ['the limit, of the page', box(`${LAYOUT}width:100px;margin-left:calc(1000360px - 20lh)`, button(150)), 'end', 50],
     ['its size', box(`transform-origin:0 0;scale:calc(1 + sign(${two}))`, region('')), 'end', 50],
     ['its zoom', box(`zoom:calc(1 + sign(${two}))`, region('')), 'end', 50],
-    ['the zoom of an absolute box', box('position:relative;overflow:auto;width:100px;height:40px', `<table style="border-spacing:0"><td style="padding:0">${box(`${LAYOUT}position:absolute;left:0;top:0;width:50px;zoom:calc(1 + sign(${two}))`, button(160))}</td></table>`), 'end', 60],
+    ['the zoom of an absolute box, which is cut before too', box('position:relative;overflow:auto;width:100px;height:40px', `<table style="border-spacing:0"><td style="padding:0">${box(`${LAYOUT}position:absolute;left:0;top:0;width:50px;zoom:calc(1 + sign(${two}))`, button(160))}</td></table>`), 220, 60],
   ])('one that is known with the text spacing alone, or without it alone, fails nothing: %s', async (_, body, without, spaced) => {
     await on(body, async (page) => {
       const known = await page.evaluateHandle(() => new Map() as Known);

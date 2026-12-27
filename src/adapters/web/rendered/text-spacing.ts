@@ -32,8 +32,9 @@ export function addTextSpacing(least: typeof TEXT_SPACING): void {
   // a percentage of these two is one of the font size; NaN for what is no one length
   const px = (value: string, size: number) => (value === 'normal' ? 0 : value.endsWith('%') ? (parseFloat(value) / 100) * size : parseFloat(value));
   const kept = new Map<string, Element[]>(); // the declarations that keep an element's higher values, and who has them
-  // read everything before anything is written: what is inherited would change under the reading
-  const elements = document.querySelectorAll('html, body, body *');
+  // The methods are the browser's own: a form's field, or an image's name, stands in for that of the form or the document.
+  // Read everything before anything is written: what is inherited would change under the reading
+  const elements = Document.prototype.querySelectorAll.call(document, 'html, body, body *');
   if (elements.length > MOST + 2) throw new Error(`the page has more than ${MOST} elements, more than the text spacing check measures, so nothing was checked`);
   for (const el of elements) {
     const style = getComputedStyle(el);
@@ -55,11 +56,11 @@ export function addTextSpacing(least: typeof TEXT_SPACING): void {
   for (const [declarations, own] of kept) {
     n += 1;
     rules.push(`[${MARK}="${n}"] { ${declarations} }`);
-    for (const el of own) el.setAttribute(MARK, String(n));
+    for (const el of own) Element.prototype.setAttribute.call(el, MARK, String(n));
   }
-  const sheet = document.createElement('style');
+  const sheet = Document.prototype.createElement.call(document, 'style') as HTMLStyleElement;
   sheet.textContent = `@layer { ${rules.join('\n')} }`;
-  document.head.prepend(sheet);
+  (Reflect.get(Document.prototype, 'head', document) as HTMLHeadElement).prepend(sheet);
   if (sheet.sheet === null) throw new Error('the page let no style sheet in, so the text spacing could not be added and nothing was checked');
 }
 
@@ -84,7 +85,7 @@ export function heldSpacing({ least, known }: { least: typeof TEXT_SPACING; know
     return is >= min * size - ROUNDING ? null : Number.isNaN(is) ? 'unread' : 'kept';
   };
   const after = new Map<Element, 'kept' | 'unread' | null>();
-  for (const p of document.querySelectorAll('p')) {
+  for (const p of Document.prototype.querySelectorAll.call(document, 'p')) {
     if (p.getClientRects().length === 0) continue; // it takes no room, nor would the space after it
     const style = getComputedStyle(p);
     const how = read(style.marginBlockEnd, least.afterParagraph, parseFloat(style.fontSize));
@@ -97,7 +98,7 @@ export function heldSpacing({ least, known }: { least: typeof TEXT_SPACING; know
     if (!item || el === null || node.nodeType !== Node.TEXT_NODE || !node.isConnected) continue;
     const style = getComputedStyle(el);
     const size = parseFloat(style.fontSize);
-    const paragraph = el.closest('p');
+    const paragraph = Element.prototype.closest.call(el, 'p'); // the browser's own, as in addTextSpacing
     for (const [property, how] of [
       ['line-height', read(style.lineHeight, least.lineHeight, size)], ['letter-spacing', read(style.letterSpacing, least.letterSpacing, size)],
       ['word-spacing', read(style.wordSpacing, least.wordSpacing, size)], ['margin-block-end', (paragraph !== null && after.get(paragraph)) || null],
