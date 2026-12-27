@@ -157,6 +157,7 @@ describe.skipIf(noLinks)('walkRepo: a folder that holds nothing the caller reads
     ['neither of two kinds, in a brace with a slash', ['src/{a/*.md,manual/*.txt}'], [], ['.css'], false],
     ['one of two kinds, in a brace with a slash', ['src/{a/*.md,manual/*.css}'], [], ['.css'], true],
     ['a kind in a brace with a slash, elsewhere', ['src/{a/*.css,manual/*.md}'], [], ['.css'], false],
+    ['a brace an exclude repeats word for word', ['src/**/Button*.{css,scss}'], ['src/**/Button*.{css,scss}'], ['.css'], false],
     ['every kind, where the walk is not told what is read', ['src/**/*.md'], [], undefined, true],
   ])('%s', async (_what, globs, exclude, endings, reached) => {
     file('shared/a.txt');

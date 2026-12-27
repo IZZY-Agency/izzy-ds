@@ -62,8 +62,8 @@ export const couldEndWith = (glob: string, ext: string): boolean => suffixesOf(g
  * What a walk could not look at (issue #121), below or on the way to where one of its globs could match:
  * - `unreadable`: a folder that can't be listed (`code`: EACCES or EPERM), a glob's start folder included; with `listed`,
  *   a folder that can be listed and not entered (mode 644): its own mode keeps the walk out of those in it;
- * - `name`: a file, a link (in a walk with `linkedFolders`), or the topmost folder on its way, whose name `isRepoPath` rejects (a control character, a backslash,
- *   a Windows drive prefix), so no tool can be given the path and no result can store it.
+ * - `name`: a file, a link (in a walk with `linkedFolders`), or the topmost folder on its way, whose name `isRepoPath`
+ *   rejects (a control character, a backslash, a Windows drive prefix), so no tool can be given the path and no result can store it.
  * `path` is repo-relative, '.' for the root. The walk only says it; what it means is each caller's decision.
  */
 export interface RepoGap {
@@ -242,8 +242,8 @@ function alternatives(glob: string): string[] {
 }
 
 // The segments of `glob` that could match right below the folder `dir`, by index; null when its segments can't be told
-// apart (a `\`, a group across `/`, a brace holding `**`, a segment that is or could be empty, `.` or `..`). `**` spans folders whose name has no leading dot, as
-// matchesGlob reads it.
+// apart (a `\`, a group across `/`, a brace holding `**`, a segment that is or could be empty, `.` or
+// `..`). `**` spans folders whose name has no leading dot, as matchesGlob reads it.
 function segmentsBelow(dir: string, g: readonly string[]): number[] | null {
   const glob = g.join('/');
   if (glob.includes('\\') || /[{,]\.{0,2}[,}]/.test(glob) || g.some((s) => s === '.' || s === '..' || !balanced(s) || (s !== '**' && s.includes('**') && /[{(]/.test(s)))) return null;
@@ -687,8 +687,9 @@ export async function walkRepo(root: string, globs: readonly string[], exclude: 
   const matched = (list: string[]): string[] => [...new Set(list.filter((rel) => isRepoPath(rel) && matches(rel)))].sort();
 
   // Whether a file the caller wants could be below a folder the walk did not read: by a glob for a kind it reads.
+  // One an exclude repeats stays as it is written, which is how `reaches` knows it.
   const { endings } = options;
-  const wanted = contained.flatMap(alternatives).filter((g) => endings === undefined || endings.some((e) => couldEndWith(g, e)));
+  const wanted = contained.flatMap((g) => (exclude.includes(g) ? [g] : alternatives(g))).filter((g) => endings === undefined || endings.some((e) => couldEndWith(g, e)));
   const reached = (rel: string) => paths.reaches(rel, wanted, exclude) && !(options.rejectsIn?.(rel) && !paths.fits(rel, wanted, false, (r, form, i) => reachesDeeper(r, FORMS[form](wanted[i]!))));
   const leadsBelow = async (link: string) => !skipDir(link, path.posix.basename(link)) && reached(link) && (await leadsToFolder(root, link));
   const gaps: RepoGap[] = [];
