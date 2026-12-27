@@ -81,6 +81,7 @@ const NAMES_THE_PLATFORM: Record<string, string[]> = {
     'test/adapters/ios/rendered/run-rendered.test.ts',
     'test/adapters/ios/source/check-edit.test.ts',
     'test/adapters/ios/source/edit-tools.test.ts',
+    'test/adapters/ios/source/source-links.test.ts',
     'test/adapters/ios/source/support.ts',
     'test/adapters/ios/toolchain.test.ts',
     'test/check/format.test.ts',

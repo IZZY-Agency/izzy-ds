@@ -50,7 +50,7 @@ export interface Adapter<O = unknown> {
   // scoped edit of a translation file runs that stage (review codex-1 R14); absent: only `source` files do
   sourceReadsTranslations?: true;
   // What its source stage says of the symbolic links among the files of `ctx.scope`, found by that stage's own walk and
-  // without a tool (web, Android): a scoped edit of a link runs the stage only where this names one (issue #252). Absent:
+  // without a tool (all three): a scoped edit of a link runs the stage only where this names one (issue #252). Absent:
   // where a glob matches the link's own path, as for any file
   sourceLinkUnits?(ctx: AdapterContext<O>): Promise<CheckUnitResult[]>;
   // the files of `ctx.scope` that the source stage would give to a tool at the edit tier, spelled as the scope spells them. It
