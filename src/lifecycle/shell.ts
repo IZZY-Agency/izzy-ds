@@ -1,5 +1,6 @@
-// One shell word for every command line izzy-ds prints or renders (PR #21 review): a printed next step (localCli), the
-// generated CI workflow's run lines (ci/workflow.ts) and the ways out that name a path (user-dir.ts, apply.ts). A word of
+// One POSIX shell word (PR #21 review), for what only a POSIX shell reads: a stored next step (localCli), the generated CI
+// workflow's run lines (ci/workflow.ts), and chmod, chown and sudo ways out (user-dir.ts, apply.ts). A command printed for
+// a reader, whose shell may be PowerShell, takes its words from printedWord below (issue #325). A word of
 // letters, digits and `@ + . _ / -` stays as it is; anything else is single-quoted, each `'` as `'\''`.
 import { Buffer } from 'node:buffer';
 import { UNSAFE_BLOCK_CHAR } from './plan/blocks.js';
@@ -15,7 +16,7 @@ const printfOf = (c: string) => `"$(printf '${[...Buffer.from(c, 'utf8')].map((b
 /**
  * The characters of a run argument the run allowlist (plan/run.ts) takes without a typed check: none is shell syntax, even
  * where cross-spawn routes a Windows `.cmd` shim through cmd.exe. The plan's preview shows such an argument as it is and
- * any other through shellWord (review L05), so no allowlisted command's preview changes. One definition, for both.
+ * any other through printedWord (review L05), so no allowlisted command's preview changes. One definition, for both.
  */
 export const SAFE_ARG = /^[A-Za-z0-9@._/:=,+-]+$/;
 export const shellWord = (s: string): string => {
@@ -52,6 +53,8 @@ export const psWord = (s: string): string => {
 
 /** One argument of a printed command line, quoted for `shell`. */
 export const printedWord = (s: string, shell: PrintShell = printShell()): string => (shell === 'powershell' ? psWord(s) : shellWord(s));
+/** printedWord, but a word `plain` matches, whose characters a POSIX shell takes inside a word as they are, stays bare there (issues #154, #325). */
+export const printedUnless = (plain: RegExp, s: string, shell: PrintShell = printShell()): string => (shell === 'posix' && plain.test(s) ? s : printedWord(s, shell));
 
 /**
  * A printed command's executable (a path) as the first word of a line `shell` runs: printedWord's form, and in PowerShell

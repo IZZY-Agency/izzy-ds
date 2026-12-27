@@ -13,7 +13,8 @@ import { draftedState } from '../../src/lifecycle/plan/plan-file.js';
 import { MANIFEST_PATH, saveManifest } from '../../src/lifecycle/plan/manifest.js';
 import { backupPath, stagingDir } from '../../src/lifecycle/plan/paths.js';
 import type { ApplyStep, Plan } from '../../src/lifecycle/plan/types.js';
-import { pendingRecordPath, shellWord } from '../../src/lifecycle/user-dir.js';
+import { printedWord } from '../../src/lifecycle/shell.js';
+import { pendingRecordPath } from '../../src/lifecycle/user-dir.js';
 import { limit } from '../helpers/limits.js';
 import { writeRepoFile } from '../support/repo.js';
 import { TODAY, applyOpts, draft, dropFixture, fakeRunner, makeFixture, planned, releaseStops, selfReadsAsDead, stopAt, type Fixture } from './helpers/apply-fixture.js';
@@ -896,7 +897,7 @@ describe('a journal changed after a remove was applied', { timeout: SLOW }, () =
     const root = realpathSync.native(f.root);
     return (
       `the remove ${id} was applied, but ${JOURNAL_PATH} changed since, ${BY}, so izzy-ds kept ${left.join(' and ')} and finished the rest${left.includes(MANIFEST_PATH) ? '' : DELETED}. ` +
-      `To finish the removal, delete ${left.map((rel) => shellWord(path.join(root, ...rel.split('/')))).join(' and ')} yourself; to set izzy-ds up again, do that first, then run ${cliAt(f.root)} init`
+      `To finish the removal, delete ${left.map((rel) => printedWord(path.join(root, ...rel.split('/')))).join(' and ')} yourself; to set izzy-ds up again, do that first, then run ${cliAt(f.root)} init`
     );
   };
   // what the changed journal holds beside the remove's own entry
