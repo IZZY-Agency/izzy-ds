@@ -186,7 +186,9 @@ async function settledContent(page: Page, unit: RenderUnit, check: 'reflow' | 't
   for (const end = Date.now() + SETTLE_MS; ; await page.waitForTimeout(SAMPLE_MS)) {
     await page.evaluate(settle);
     if (fresh) await known?.evaluate((met) => met.clear());
-    const content = readPageContent(await page.evaluate(contentAt, known === undefined ? { chrome } : { chrome, known }), check);
+    const answer = readPageContent(await page.evaluate(contentAt, known === undefined ? { chrome } : { chrome, known }), check);
+    // text spacing may make a page scroll sideways: that loses nothing, so it is no reason to wait either
+    const content = check === 'reflow' ? answer : { ...answer, scrolls: [] };
     const moved = last === null ? '' : firstMove(last, content, compared);
     if (moved === null) return content;
     if (last !== null && Date.now() > end) {

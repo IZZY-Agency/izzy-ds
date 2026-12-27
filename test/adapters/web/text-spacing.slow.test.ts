@@ -112,6 +112,8 @@ beforeAll(async () => {
   variant('default', 'two-texts', '</body>', script(`${oneLine} t.prepend('Test input that is longer than the box', document.createElement('br'));`));
   // one more text without a box all the time, once the spacing is there
   variant('default', 'vanishes-on', '</body>', script(`for (let i = 0; i < 200; i += 1) $('.card').insertAdjacentHTML('beforeend', '<i>Test input</i>'); ${once("let n = 0; setInterval(() => { const i = document.querySelectorAll('i')[n]; n += 1; if (i) i.style.display = 'none'; }, 40);")}`));
+  // an empty box that makes the page scroll farther without end: nothing is cut off by it
+  variant('default', 'scrolls-on', '</body>', script("const box = document.createElement('div'); box.ariaHidden = 'true'; box.style.blockSize = '1px'; document.body.append(box); let n = 2000; setInterval(() => { n += 40; box.style.inlineSize = n + 'px'; }, 40);"));
   // what the check doesn't look into
   variant('default', 'shadow', '</article>', '</article><x-test><template shadowrootmode="open">Test input</template></x-test>');
   variant('default', 'rtl-body', '</head>', '<style>body { direction: rtl; }</style></head>');
@@ -230,7 +232,7 @@ describe.concurrent('the text spacing check on the example', () => {
   });
 
   it.each([
-    'scrolls', 'grows', // nothing is lost
+    'scrolls', 'scrolls-on', 'grows', // nothing is lost
     'clamped', // cut off without the spacing too
     'hidden-label', // hidden visually on purpose
     'last-letter', // only the space after the last letter is past the edge
