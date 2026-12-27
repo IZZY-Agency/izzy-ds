@@ -31,6 +31,7 @@ import { z } from 'zod';
 import { reportedToAbsolute, resolveToolPath } from '../../check/tool-paths.js';
 import type { AdapterContext } from '../../core/adapter.js';
 import { loadCompat } from '../../core/compat.js';
+import type { Config } from '../../core/config.js';
 import { takesFile, walkRepo, type RepoGap } from '../../core/glob.js';
 import { NativeIntegrityError } from '../../core/native.js';
 import { makeScratchDir, mkdirSafe, readBytesCapped, readTextSafe, removeTreeSafe, resolveInside, sha256, writeFileSafe } from '../../core/safe-fs.js';
@@ -87,7 +88,7 @@ const errorUnit = (id: string, detail: string) => unit(id, 'error', [], detail);
 const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err));
 const lastLines = (text: string) => text.trimEnd().split(/\r?\n/).slice(-STDERR_LINES).join('\n');
 /** What detekt judges: Kotlin sources and Kotlin scripts. */
-export const isKotlin = (f: string) => f.endsWith('.kt') || f.endsWith('.kts');
+const isKotlin = (f: string) => f.endsWith('.kt') || f.endsWith('.kts');
 
 /**
  * Whether an engine's CLI can be given `value` inside a joined list. detekt 1.23.8 splits `--input`, `--plugins` and
@@ -158,7 +159,13 @@ export function trustedByStore(root: string, env: NodeJS.ProcessEnv): (candidate
 
 // The kit's own output folder is left out as a folder, not by the registry's `generated.android` list: a pull request
 // can edit that list, so it must not be able to take a user's file out of the checks (as src/adapters/web/source/files.ts).
-const notChecked = (ctx: AdapterContext<AndroidOptions>) => [...(ctx.config.platforms.android?.generated ?? []), '.izzy-ds/**', `${androidDistDir(ctx.config)}/**`];
+const notChecked = (ctx: Pick<AdapterContext<AndroidOptions>, 'config'>) => [...(ctx.config.platforms.android?.generated ?? []), '.izzy-ds/**', `${androidDistDir(ctx.config)}/**`];
+
+/** Whether the stage takes `file`, by its name, as a Kotlin file for detekt: what sourceFiles below keeps of a walk. */
+export function takesKotlin(file: string, config: Config): boolean {
+  if (file.split('/').includes('node_modules')) return false; // no walk enters one
+  return takesFile(file, config.platforms.android?.source ?? [], notChecked({ config }), isKotlin);
+}
 
 /**
  * The files in scope: `platforms.android.source`, less `generated`, the kit's folder and the kit's own output folder, and

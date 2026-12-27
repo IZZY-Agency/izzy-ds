@@ -31,6 +31,8 @@
 // checks, spec-less gallery entries; not a spec'd component's own units or coverage units) all passed or failed. A unit
 // served from the cache is a pass or fail of identical inputs, so it counts exactly as the fresh unit it reuses.
 // --update-baseline prunes nothing at all after a run that exits 2 (baseline-ops.ts).
+import { lstat } from 'node:fs/promises';
+import path from 'node:path';
 import { adapters as registeredAdapters } from '../adapters/index.js';
 import type { Adapter } from '../core/adapter.js';
 import { compareTools, loadCompat, type Compat } from '../core/compat.js';
@@ -225,18 +227,22 @@ export async function checkRun(opts: RunCheckOptions, extras: RunCheckExtras = {
     return true;
   };
   // At edit over a scope: the changed files of the source stage, split by whether it checks them without a tool (issue
-  // #145). Undefined everywhere else, where the stage checks the whole project and needs every tool.
-  const splitByTools = (pa: PreparedAdapter): ToolSplit | undefined => {
+  // #145). Undefined everywhere else, where the stage checks the whole project and needs every tool. A path that is no
+  // file now (deleted, a folder, a link, one that can't be looked at) needs no tool: no walk gives it to the stage, which
+  // still hears of it and says itself what it could not look at.
+  const splitByTools = async (pa: PreparedAdapter): Promise<ToolSplit | undefined> => {
     const free = pa.adapter.checkedWithoutTools;
     if (tier !== 'edit' || scope.all || free === undefined) return undefined;
     const globs = sourceGlobs(pa);
-    const needsTools = (f: string) => matchesAny(f, globs) && !free(f);
-    const names = [...scope.files, ...(opts.rejected ?? [])];
+    const needsTools = (f: string) => matchesAny(f, globs) && !free(f, config);
+    const held = new Set<string>();
+    for (const f of scope.files) if (needsTools(f) && (await isFileNow(root, f))) held.add(f);
+    const rejected = (opts.rejected ?? []).filter((f) => matchesAny(f, globs));
     return {
-      needed: names.some(needsTools),
-      others: names.some((f) => matchesAny(f, globs) && free(f)),
-      held: scope.files.filter(needsTools),
-      rest: { ...scope, files: scope.files.filter((f) => !needsTools(f)) },
+      needed: held.size > 0 || rejected.some(needsTools),
+      others: scope.files.some((f) => matchesAny(f, globs) && !held.has(f)) || rejected.some((f) => !needsTools(f)),
+      held: [...held],
+      rest: { ...scope, files: scope.files.filter((f) => !held.has(f)) },
     };
   };
   const toRun: { pa: PreparedAdapter; stages: AdapterStage[] }[] = [];
@@ -254,7 +260,7 @@ export async function checkRun(opts: RunCheckOptions, extras: RunCheckExtras = {
   }
   let pinned: Promise<Compat> | undefined;
   const compat = () => (pinned ??= deps.compat ? Promise.resolve(deps.compat) : loadCompat());
-  const splits = toRun.map(({ pa }) => splitByTools(pa));
+  const splits = await Promise.all(toRun.map(({ pa }) => splitByTools(pa)));
   const compared = await Promise.all(
     toRun.map(({ pa, stages: st }, i) => (splits[i]?.needed === false ? { tools: {}, errors: [] } : compareCompat(pa, root, compat, st, tier))),
   );
@@ -434,6 +440,9 @@ export async function compareCompat(
     return { errors: [errorUnit(`${p}:compat`, p, 'source', messageOf(err))] };
   }
 }
+
+// a regular file, as a walk takes one: never through a link
+const isFileNow = (root: string, file: string): Promise<boolean> => lstat(path.join(root, file)).then((s) => s.isFile(), () => false);
 
 // `errors`: what compareCompat answered; a refusal of one tool names it in its unit id
 function notCheckedUnit(p: Platform, files: readonly string[], errors: readonly CheckUnitResult[]): CheckUnitResult {

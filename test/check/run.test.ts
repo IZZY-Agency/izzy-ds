@@ -1,7 +1,7 @@
 // Configs, registries, specs, adapter results, compat pins, baseline entries, reasons, hosts and environments below
 // are test inputs.
 import { readFileSync } from 'node:fs';
-import { readdir, symlink } from 'node:fs/promises';
+import { mkdir, readdir, rm, symlink } from 'node:fs/promises';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -354,8 +354,10 @@ describe('runCheck: compat', () => {
     const free = (f: string) => f.endsWith('.xml');
     const run = (stage: Stage, scope: CheckScope) => (scope.all ? [sourceUnit('web')] : scope.files.map((f) => unit(`web:source:${f}`, 'web', stage)));
     const OLD = { stylelint: '17.15.0' };
-    const at = async (files: string[], init: StubInit, opts: Partial<RunCheckOptions> = {}) => {
-      const root = await repo(wide);
+    // the files in scope are there, but those `prepare` takes away or puts in another form
+    const at = async (files: string[], init: StubInit, opts: Partial<RunCheckOptions> = {}, prepare?: (root: string) => Promise<unknown>) => {
+      const root = await repo(wide, Object.fromEntries(files.map((f) => [f, ''])));
+      await prepare?.(root);
       const web = stubAdapter('web', { run, checkedWithoutTools: free, ...init });
       const r = await go(root, { tier: 'edit', scope: { all: false, files, components: [] }, ...opts }, { deps: { adapters: [web] } });
       return { web, r, asked: callsOf(web, 'toolVersions').length };
@@ -392,6 +394,26 @@ describe('runCheck: compat', () => {
       expect(byUnit(r, 'web:source:not-checked')?.detail).toBe(
         "these files in scope were not checked, as they need a tool this run can't use: src/a.css; fix the web:compat errors and run the check again",
       );
+    });
+
+    // what is no file now is nothing a tool could check: the stage takes none of these, so none asks for a tool or is held back
+    it.each([
+      ['a deleted file', (abs: string) => rm(abs)],
+      ['a folder', (abs: string) => rm(abs).then(() => mkdir(abs))],
+      ['a link', (abs: string) => rm(abs).then(() => symlink('fr.xml', abs))],
+    ])('%s with the name of a file that needs the tools needs none', async (_what, turn) => {
+      const { web, r, asked } = await at(['src/a.css', CATALOG], { toolVersions: OLD }, {}, (root) => turn(path.join(root, 'src/a.css')));
+      expect(asked).toBe(0);
+      expect(units(r).filter((u) => u.includes('compat') || u.includes('not-checked'))).toEqual([]);
+      expect(runCalls(web).map((c) => c.scope)).toEqual([{ all: false, files: ['src/a.css', CATALOG], components: [] }]); // the stage still hears of it
+      const beside = await at(['src/a.css', 'src/b.css', CATALOG], { toolVersions: OLD }, {}, (root) => turn(path.join(root, 'src/a.css')));
+      expect(byUnit(beside.r, 'web:source:not-checked')?.detail).toContain(': src/b.css;');
+    });
+
+    it('the adapter is asked with the config of the run', async () => {
+      const seen: unknown[] = [];
+      await at(['src/a.css'], { toolVersions: OLD, checkedWithoutTools: (_f, config) => (seen.push(config.platforms.web?.source), true) });
+      expect(seen[0]).toEqual(['src/**/*']);
     });
 
     it('a stage with nothing to say of the others adds no "no results" unit beside the refusal', async () => {

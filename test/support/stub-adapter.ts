@@ -2,6 +2,7 @@
 import type { RepoGap } from '../../src/core/glob.js';
 import { z } from 'zod';
 import type { Adapter } from '../../src/core/adapter.js';
+import type { Config } from '../../src/core/config.js';
 import type { CheckScope } from '../../src/core/seams.js';
 import type { CheckUnitResult, Platform, Stage } from '../../src/core/types.js';
 
@@ -14,7 +15,7 @@ export interface StubInit {
   toolVersions?: Record<string, string | null> | Error;
   hosts?: NodeJS.Platform[];
   sourceReadsTranslations?: true;
-  checkedWithoutTools?: (file: string) => boolean;
+  checkedWithoutTools?: (file: string, config: Config) => boolean;
 }
 export interface StubAdapter extends Adapter {
   calls: { method: string; stage?: string; stages?: readonly Stage[]; scope?: CheckScope; files?: string[] }[];

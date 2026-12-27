@@ -4,7 +4,7 @@
 // source.test.ts passes them through SourceDeps.tools), so the cache check runs for real; the JDK is a fake answered by a
 // fake runner, which starts nothing. Issue #145: with the tools absent (no JDK, an empty tools cache, an empty PATH) every
 // file the stage checks without a tool is still checked, alone and beside a Kotlin file that is refused.
-import { chmodSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import type { Runner } from '../../../src/adapters/android/exec.js';
@@ -42,9 +42,11 @@ interface Edit {
   files?: string[];
   tools?: 'there' | 'absent';
   source?: string[];
+  generated?: string[];
+  prepare?: (root: string) => void;
 }
 
-async function edit({ files = [FILE], tools = 'there', source = ['app/src/main/kotlin/**/*.kt'] }: Edit = {}) {
+async function edit({ files = [FILE], tools = 'there', source = ['app/src/main/kotlin/**/*.kt'], generated = [], prepare }: Edit = {}) {
   const root = realpathSync(tempDir('izzy-android-check-edit-'));
   const cache = realpathSync(tempDir('izzy-android-check-edit-cache-'));
   const jdk = realpathSync(tempDir('izzy-android-check-edit-jdk-'));
@@ -66,7 +68,7 @@ async function edit({ files = [FILE], tools = 'there', source = ['app/src/main/k
   const pins = (await loadCompat()).tools;
   const catalogKeys = ['roborazzi', 'robolectric', 'accessibility-test-framework', 'composable-preview-scanner', 'kotlin', 'android-gradle-plugin-api'];
   write(root, '.izzy-ds/android/gradle/libs.versions.toml', `[versions]\n${catalogKeys.map((k) => `${k} = "${pins[k]}"`).join('\n')}\n`);
-  const android = { level: 'strict', source, translations: ['app/src/main/res/values*/strings*.xml'] };
+  const android = { level: 'strict', source, generated, translations: ['app/src/main/res/values*/strings*.xml'] };
   write(root, '.izzy-ds/config.json', JSON.stringify({ version: 1, role: 'home', prefix: 'izzy', sourceLocale: 'en', locales: ['en', 'fr'], a11yLevel: 'AA', core: { level: 'observe' }, platforms: { android }, outputs: ['android'] }));
   write(root, 'tokens-dist/registry.json', JSON.stringify(testRegistry(['color.text.default'])));
   write(root, 'tokens-dist/android/izzy-ds-material-roles.json', JSON.stringify(fixtureRoles()));
@@ -76,6 +78,8 @@ async function edit({ files = [FILE], tools = 'there', source = ['app/src/main/k
   write(root, 'build.gradle.kts', 'plugins { }\n');
   write(root, 'app/src/main/assets/note.txt', 'test input\n');
   write(root, FILE, '<resources>\n    <string name="saved">Enregistré !</string>\n</resources>\n'); // test input: a copy tell
+
+  prepare?.(root);
 
   const calls: string[][] = [];
   const run: Runner = async (cmd, args) => {
@@ -130,6 +134,29 @@ describe('check --tier edit with the Android tools absent (issue #145)', () => {
 
   it('a Kotlin file alone: the refusals and nothing else, as before', async () => {
     expect(await edit({ tools: 'absent', files: [KT] })).toMatchObject({ results: REFUSED, calls: [], exitCode: 2 });
+  });
+
+  // Kotlin the stage would not take (its own exclusions, or no file there now) needs no tool and is not held back
+  const NOT_TAKEN: [string, string, Edit][] = [
+    ['deleted', KT, { prepare: (root) => rmSync(path.join(root, KT)) }],
+    ['under platforms.android.generated', KT, { generated: ['app/src/main/kotlin/demo/**'] }],
+    ["in the kit's own folder", '.izzy-ds/android/build.gradle.kts', { source: ['.izzy-ds/**/*.kts'] }],
+    ['in the generated tokens', 'tokens-dist/android/Tokens.kt', {}],
+    ['in node_modules', 'app/node_modules/x/A.kt', {}],
+    ['a folder of that name', 'scripts.kts', { prepare: (root) => mkdirSync(path.join(root, 'scripts.kts')) }],
+  ];
+  it.each(NOT_TAKEN)('Kotlin that is %s: no refusal, only the copy finding of the file beside it', async (_why, file, over) => {
+    const prepare = (root: string) => {
+      if (file !== KT && file !== 'scripts.kts') {
+        mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+        writeFileSync(path.join(root, file), 'package demo\n');
+      }
+      over.prepare?.(root);
+    };
+    const { results, calls, exitCode } = await edit({ tools: 'absent', source: ['**/*'], files: [file, FILE], ...over, prepare });
+    expect(results).toEqual([[`android:source:copy:${FILE}`, 'fail']]);
+    expect(calls).toEqual([]);
+    expect(exitCode).toBe(1);
   });
 
   // every kind of file the stage's globs can reach. Without a tool at edit: XML (its suppression markers and its strings
