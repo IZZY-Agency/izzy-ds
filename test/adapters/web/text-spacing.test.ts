@@ -55,13 +55,24 @@ describe('textSpacingFaults', () => {
     expect(textSpacingFaults(before, after, { texts: [{ key: '1#2', property: 'line-height', how: 'kept' }], paragraphs: NO_PARAGRAPH })).toEqual([{ element: 'y', by: 5, text: '1#3' }]);
   });
 
+  const met = content({ whole: [item('a', { key: '1#0' })], cut: [cut('b', 'x', 5, { key: '1#1' })], unsure: [{ ...item('c', { key: '2#0' }), why: 'shape' }] });
+  it('takes an answer on the texts that were met alone, each property of one once', () => {
+    const answer = (...texts: HeldSpacing['texts']) => ({ texts, paragraphs: NO_PARAGRAPH });
+    const [one, more] = [{ key: '1#0', property: 'line-height', how: 'kept' }, { key: '1#0', property: 'word-spacing', how: 'kept' }] as const;
+    const whole = answer(one, more, { ...one, key: '1#1' }, { ...one, key: '2#0' });
+    expect(readHeld(whole, met)).toEqual(whole);
+    const refused = "the page's answer to the text spacing measurement can't be read, so nothing was checked: ";
+    expect(() => readHeld(answer(one, more, { ...one, how: 'unread' }), met)).toThrow(`${refused}texts.2: it was given before`);
+    expect(() => readHeld(answer(one, { ...one, key: '3#0' }), met)).toThrow(`${refused}texts.1.key: no text that was met`);
+  });
+
   it.each([['x'], [[{ key: '1#0', property: 'color', how: 'unread' }]], [[{ key: '1', property: 'letter-spacing', how: 'unread' }]], [[{ key: '1#0', property: 'letter-spacing', how: 'fine' }]]])('refuses an answer on the spacing of texts that is none: %j', (answer) => {
-    expect(() => readHeld({ texts: answer, paragraphs: NO_PARAGRAPH })).toThrow(/^the page's answer to the text spacing measurement can't be read, so nothing was checked: /);
+    expect(() => readHeld({ texts: answer, paragraphs: NO_PARAGRAPH }, met)).toThrow(/^the page's answer to the text spacing measurement can't be read, so nothing was checked: /);
   });
 
   it.each([[{ kept: -1, unread: 0 }], [{ kept: 0, unread: 0.5 }], [{ kept: 1 }], [undefined]])('refuses an answer on the spacing of paragraphs that is none: %j', (paragraphs) => {
-    expect(readHeld({ texts: [], paragraphs: { kept: 1, unread: 2 } })).toEqual({ texts: [], paragraphs: { kept: 1, unread: 2 } });
-    expect(() => readHeld({ texts: [], paragraphs })).toThrow(/^the page's answer to the text spacing measurement can't be read, so nothing was checked: paragraphs/);
+    expect(readHeld({ texts: [], paragraphs: { kept: 1, unread: 2 } }, met)).toEqual({ texts: [], paragraphs: { kept: 1, unread: 2 } });
+    expect(() => readHeld({ texts: [], paragraphs }, met)).toThrow(/^the page's answer to the text spacing measurement can't be read, so nothing was checked: paragraphs/);
   });
 
   it('fails nothing that the page removed or hid', () => {

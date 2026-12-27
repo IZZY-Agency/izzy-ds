@@ -49,6 +49,7 @@ describe('readPageContent', () => {
   });
 
   const nth = (n: number) => item('k', { place: `p${n}`, key: `${n}` });
+  const unsure = (n: number, why: UnsureItem['why']): UnsureItem => ({ ...nth(n), why });
   const many = (n: number, from = 0) => Array.from({ length: n }, (_, i) => nth(from + i));
   it.each<[string, Partial<PageContent>, string]>([
     ['less than nothing cut off', { cut: [cut('k', 'x', -4)] }, 'cut.0.by'], ['nothing cut off', { cut: [cut('k', 'x', 0)] }, 'cut.0.by'],
@@ -62,6 +63,11 @@ describe('readPageContent', () => {
     ['one item judged and not', { whole: [nth(1)], unsure: [{ ...nth(1), why: 'shape' }] }, 'unsure.0.place'],
     ['one item there and missing', { whole: [nth(1)], missing: [{ key: '1', element: 'x', how: 'lost' }] }, 'missing.0.key'],
     ['one element past the edge twice', { scrolls: [{ element: 'x', by: 1 }, { element: 'x', by: 2 }] }, 'scrolls.1.element'],
+    ['a text not judged that no count tells', { unsure: [unsure(1, 'margin')] }, 'unjudged.margin'], ['a count that no text has', { unjudged: { ...NONE, blank: 1 } }, 'unjudged.blank'],
+    ['a count of another reason', { unsure: [unsure(1, 'spacing')], unjudged: { ...NONE, bound: 1 } }, 'unjudged.bound'],
+    ['a text under a shape that no count tells', { unsure: [unsure(1, 'shape')] }, 'unjudged.shape'], ['more shapes than texts under them', { unsure: [unsure(1, 'shape')], unjudged: { ...NONE, shape: 2 } }, 'unjudged.shape'],
+    ['a text not judged for a frame', { unsure: [{ ...nth(1), why: 'frame' as 'shape' }], unjudged: { ...NONE, frame: 1 } }, 'unsure.0.why'],
+    ['more items than are measured, with those not judged', { whole: many(10_000), unsure: Array.from({ length: 10_001 }, (_, i) => unsure(10_000 + i, 'margin')), unjudged: { ...NONE, margin: 10_001 } }, 'whole'],
     ['more items than are measured', { cut: many(10_001).map((i) => ({ ...cut('k', 'x', 9), ...i })), whole: many(10_000, 10_001) }, 'whole'],
   ])('refuses %s, and says where', (_, answer, where) => {
     expect(() => readPageContent(content(answer), 'reflow')).toThrow(`the page's answer to the reflow measurement can't be read, so nothing was checked: ${where}: `);
@@ -69,6 +75,9 @@ describe('readPageContent', () => {
 
   it('takes as many items as are measured', () => {
     expect(readPageContent(content({ whole: many(20_000) }), 'reflow').whole).toHaveLength(20_000);
+    // what a shape holds is counted by the shape alone, whatever it holds
+    const shaped = content({ whole: many(20_000), unsure: Array.from({ length: 9 }, (_, i) => unsure(20_000 + i, 'shape')), unjudged: { ...NONE, shape: 2 } });
+    expect(readPageContent(shaped, 'reflow')).toEqual(shaped);
   });
 
   it('refuses a measurement that stopped before the end of the page', () => {

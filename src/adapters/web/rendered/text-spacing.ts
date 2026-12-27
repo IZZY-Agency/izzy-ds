@@ -1,7 +1,7 @@
 // The text spacing check (WCAG 2.2 SC 1.4.12, AA; issue #126): the spacing a reader may set, how it is added to a page, and
 // the one place that decides what fails. The suite measures the page (contentAt) before and after, in one visit.
 import { z } from 'zod';
-import { lookedPast, numberOf, unreadable, type Known, type PageContent, type Unjudged } from './cut-content.js';
+import { lookedPast, numberOf, refused, unreadable, type Known, type PageContent, type Unjudged } from './cut-content.js';
 
 export const TEXT_SPACING_RULE = 'web/text-spacing';
 
@@ -114,11 +114,21 @@ const HELD = z.strictObject({
 }) satisfies z.ZodType<HeldSpacing>;
 const NOTHING_HELD: HeldSpacing = { texts: [], paragraphs: { kept: 0, unread: 0 } };
 
-/** What `heldSpacing` answered, checked before it is believed. */
-export function readHeld(answer: unknown): HeldSpacing {
+/** The keys of all that a measurement met. */
+const keysOf = (c: PageContent) => new Set([...c.whole, ...c.cut, ...c.unsure].map((i) => i.key));
+
+/** What `heldSpacing` answered on the texts `before` met, checked before it is believed. */
+export function readHeld(answer: unknown, before: PageContent): HeldSpacing {
   const read = HELD.safeParse(answer);
-  if (read.success) return read.data;
-  throw unreadable('text spacing', read.error);
+  if (!read.success) throw unreadable('text spacing', read.error);
+  const met = keysOf(before);
+  const seen = new Set<string>();
+  for (const [i, { key, property }] of read.data.texts.entries()) {
+    if (!met.has(key)) throw refused('text spacing', `texts.${i}.key: no text that was met`);
+    if (seen.has(`${key} ${property}`)) throw refused('text spacing', `texts.${i}: it was given before`);
+    seen.add(`${key} ${property}`);
+  }
+  return read.data;
 }
 
 /**
@@ -147,7 +157,7 @@ export function textSpacingNote(before: PageContent, after: PageContent, held = 
     if (n > 0) has.push(`${n} element${n === 1 ? '' : 's'} ${what}`);
   };
   const say = (items: { key: string }[], what: string) => sayOf(new Set(items.map(numberOf)).size, what);
-  const there = new Set([...before.whole, ...before.cut, ...before.unsure].map((i) => i.key));
+  const there = keysOf(before);
   say(after.cut.filter((c) => !there.has(c.key)), 'with content that is there only with the spacing, and cut off');
   const asked = new Set([...before.whole, ...before.unsure].map((i) => i.key));
   for (const property of PROPERTIES) {

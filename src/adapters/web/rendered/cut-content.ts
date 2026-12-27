@@ -14,7 +14,7 @@ export interface ContentItem {
 }
 /** A text or control that is there but not judged, and why. */
 export interface UnsureItem extends ContentItem {
-  why: keyof Unjudged;
+  why: Exclude<keyof Unjudged, 'shadow' | 'frame'>; // what those two hold isn't looked into, so it is no item
 }
 /**
  * An item an earlier measurement of the same page met (Known) that this one doesn't have, by its key. `lost`: it is
@@ -70,13 +70,13 @@ const px = z.number().int().positive(); // a loss counts from more than half a p
 const MOST = 20_000; // elements, text nodes, and texts and controls: contentAt's own bounds (it can't read this one)
 const count = z.number().int().min(0).max(MOST);
 const ITEM = { id: text(200), kind: text(200), name: text(200), place: text(10_000), key: z.string().regex(/^\d{1,6}(#\d{1,6})?$/) };
-const WHY = ['shadow', 'shape', 'frame', 'blank', 'bound', 'margin', 'spacing'] as const satisfies (keyof Unjudged)[];
+const OWN = ['blank', 'bound', 'margin', 'spacing'] as const satisfies UnsureItem['why'][]; // counted by text and control, a shape by itself
 // shape alone here; what one list says about another is checked in `impossible`
 const CONTENT = z.strictObject({
   scrolls: z.array(z.strictObject({ element: text(10_000), by: px })).max(MOST + 1), // `html` too
   cut: z.array(z.strictObject({ ...ITEM, element: text(10_000), by: px, gone: z.boolean() })).max(MOST),
   whole: z.array(z.strictObject(ITEM)).max(MOST),
-  unsure: z.array(z.strictObject({ ...ITEM, why: z.enum(WHY) })).max(2 * MOST), // texts and controls
+  unsure: z.array(z.strictObject({ ...ITEM, why: z.enum(['shape', ...OWN]) })).max(2 * MOST), // texts and controls
   missing: z.array(z.strictObject({ key: ITEM.key, element: text(10_000), how: z.enum(['lost', 'hidden', 'removed']) })).max(2 * MOST),
   unjudged: z.strictObject({ shadow: count, shape: count, frame: count, blank: count, bound: count, margin: count, spacing: count }),
   rtl: z.boolean(),
@@ -88,7 +88,9 @@ type Check = 'reflow' | 'text spacing';
 
 /** What is right in each part and can't be true together, with where it is: contentAt gives one verdict on an item. */
 function impossible(c: PageContent): string | null {
-  if (c.cut.length + c.whole.length > MOST) return `whole: more than ${MOST} texts and controls with those cut off`;
+  const unsure = (why: UnsureItem['why']) => c.unsure.filter((u) => u.why === why).length;
+  const shaped = unsure('shape'); // the walk counts these in no bound but those of elements and text nodes
+  if (c.cut.length + c.whole.length + c.unsure.length - shaped > MOST) return `whole: more than ${MOST} texts and controls with those cut off or not judged`;
   const seen = { place: new Set<string>(), key: new Set<string>(), element: new Set<string>() };
   const twice = (list: string, items: readonly object[], fields: (keyof typeof seen)[]): string | null => {
     for (const [i, item] of items.entries()) {
@@ -100,12 +102,16 @@ function impossible(c: PageContent): string | null {
     }
     return null;
   };
+  const counts = (): string | null => {
+    for (const why of OWN) if (c.unjudged[why] !== unsure(why)) return `unjudged.${why}: ${c.unjudged[why]}, not the ${unsure(why)} in unsure`;
+    return c.unjudged.shape > shaped || (shaped > 0 && c.unjudged.shape === 0) ? `unjudged.shape: ${c.unjudged.shape}, with ${shaped} in unsure` : null;
+  };
   return twice('scrolls', c.scrolls, ['element']) ?? twice('cut', c.cut, ['place', 'key']) ?? twice('whole', c.whole, ['place', 'key'])
-    ?? twice('unsure', c.unsure, ['place', 'key']) ?? twice('missing', c.missing, ['key']);
+    ?? twice('unsure', c.unsure, ['place', 'key']) ?? twice('missing', c.missing, ['key']) ?? counts();
 }
 
 /** The error for an answer of the page that is no measurement. */
-const refused = (check: Check, wrong: string) => new Error(`the page's answer to the ${check} measurement can't be read, so nothing was checked: ${wrong}`);
+export const refused = (check: Check, wrong: string) => new Error(`the page's answer to the ${check} measurement can't be read, so nothing was checked: ${wrong}`);
 export const unreadable = (check: Check, { issues: [issue] }: z.ZodError) => refused(check, `${issue!.path.join('.')}: ${issue!.message}`);
 
 /** What `contentAt` answered, checked before anything is decided on it; throws when it is no whole measurement. `check` names the check that asks. */
@@ -144,7 +150,7 @@ export const lookedPast = (u: Unjudged): string[] =>
  * `inert` and `aria-hidden="true"` subtrees, and what sits in a box of at most 1 px (visually hidden text, a collapsed
  * panel). A region that scrolls counts by its own box, since its content can be scrolled into it. `chrome` selects a
  * gallery's own markup, left out too (Storybook's `.sb-wrapper` panels). `known` is what an earlier measurement of the page
- * met: a map of the page's own, given to both. An empty one is filled, any other only read.
+ * met: a map of the page's own, given to both. `first`: this is that measurement, which fills it anew; any other only reads it.
  *
  * One tolerance for every edge, the page's scrolling included: a loss counts when it is more than half a pixel, as the
  * browser rounds what a page scrolls. Across its lines (up and down, but for vertical writing) a text counts from a quarter
@@ -152,7 +158,7 @@ export const lookedPast = (u: Unjudged): string[] =>
  * can't be told of a text that is mirrored, turned or runs down, and a loss no larger than it is `unsure` there; any
  * loss is, where how large the blank is drawn can't be told either.
  */
-export function contentAt({ chrome = null, known = new Map() }: { chrome?: string | null; known?: Known }): PageContent {
+export function contentAt({ chrome = null, known = new Map(), first = false }: { chrome?: string | null; known?: Known; first?: boolean }): PageContent {
   interface Box { left: number; top: number; right: number; bottom: number }
   type Side = keyof Box;
   const SLACK = 0.5;
@@ -404,8 +410,8 @@ export function contentAt({ chrome = null, known = new Map() }: { chrome?: strin
   const cutsShape = (style: CSSStyleDeclaration) => style.clipPath !== 'none' || style.maskImage !== 'none';
   const shaped = new Set<Element>(); // with a clip-path or a mask, around content that is therefore not judged
   const met = new Map<string, Element | null>(); // the keys of this measurement's items; with the box that shows nothing of one
-  const first = known.size === 0;
-  const before = first ? 0 : known.size;
+  if (first) known.clear();
+  const before = known.size;
   const fresh: Known = first ? known : new Map(); // what an earlier measurement didn't meet gets a number after the last
   // `node`: the element, for a control, or a text of it
   const knownAs = (node: Node, el: Element): { key: string; item: boolean } => {

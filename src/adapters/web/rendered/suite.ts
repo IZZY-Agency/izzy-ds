@@ -178,15 +178,14 @@ const SAMPLE_MS = 100; // between two measurements
  * that counts (firstMove): how `toHaveScreenshot` waits for a page (animations disabled, two screenshots alike). Throws
  * when a script still moves the layout after SETTLE_MS; `when` says in the error which page it was. `compared`: what is whole
  * there counts too, since another measurement is compared with it. `known`: what the measurements before this one met, for
- * one that is compared with them; `fresh` empties it before each, for the one they are compared with.
+ * one that is compared with them; `first` fills it anew at each, for the one they are compared with.
  */
-async function settledContent(page: Page, unit: RenderUnit, check: 'reflow' | 'text spacing', when: string, compared: boolean, known?: JSHandle<Known>, fresh = false): Promise<PageContent> {
+async function settledContent(page: Page, unit: RenderUnit, check: 'reflow' | 'text spacing', when: string, compared: boolean, known?: JSHandle<Known>, first = false): Promise<PageContent> {
   const chrome = unit.gallery === 'storybook' ? STORYBOOK_CHROME : null;
   let last: PageContent | null = null;
   for (const end = Date.now() + SETTLE_MS; ; await page.waitForTimeout(SAMPLE_MS)) {
     await page.evaluate(settle);
-    if (fresh) await known?.evaluate((met) => met.clear());
-    const answer = readPageContent(await page.evaluate(contentAt, known === undefined ? { chrome } : { chrome, known }), check);
+    const answer = readPageContent(await page.evaluate(contentAt, known === undefined ? { chrome } : { chrome, known, first }), check);
     // text spacing may make a page scroll sideways: that loses nothing, so it is no reason to wait either
     const content = check === 'reflow' ? answer : { ...answer, scrolls: [] };
     const moved = last === null ? '' : firstMove(last, content, compared);
@@ -224,7 +223,7 @@ const textSpacing = (browser: Browser, unit: RenderUnit): Promise<UnitOutcome> =
     const before = await settledContent(page, unit, 'text spacing', 'before the text spacing was added', true, known, true);
     await page.evaluate(addTextSpacing, TEXT_SPACING);
     const after = await settledContent(page, unit, 'text spacing', 'with the text spacing added', false, known);
-    const held = readHeld(await page.evaluate(heldSpacing, { least: TEXT_SPACING, known }));
+    const held = readHeld(await page.evaluate(heldSpacing, { least: TEXT_SPACING, known }), before);
     const note = textSpacingNote(before, after, held);
     return { id: unit.id, textSpacing: textSpacingFaults(before, after, held), ...(note === null ? {} : { textSpacingNotes: [note] }) };
   }, true);
