@@ -438,8 +438,8 @@ describe('reachesBelow and couldReach', () => {
     ['src/a/b/c', 'src/**/b/*/x.ts', true], ['src/a/b/c/d', 'src/**/b/*/x.ts', true], ['lib', 'src/**', false], ['src', 'src', false],
     // a pattern of folders only matches no file (review 1 of #255, finding 9)
     ['src/a', 'src/**/', false], ['src', 'src/*/', false],
-    // a glob whose segments can't be told apart counts every folder
-    ['data/db', 'src/{a/b,c}/*.ts', true], ['data/db', 'src/a\\*b.ts', true], ['data/db/x', '{**,src}/a.ts', true],
+    // a brace is each of its alternatives (issue #294); a glob whose segments can't be told apart counts every folder
+    ['data/db', 'src/{a/b,c}/*.ts', false], ['src/a/b', 'src/{a/b,c}/*.ts', true], ['data/db', 'src/a\\*b.ts', true], ['data/db/x', '{**,src}/a.ts', true],
   ])('reachesBelow(%j, %j) is %s', (dir, glob, want) => {
     expect(reachesBelow(dir, glob)).toBe(want);
   });
@@ -473,13 +473,18 @@ describe('reachesBelow and couldReach', () => {
     expect(couldReach('src/gen/deep', ['lib/**'])).toBe(false);
     expect(couldReach('src/gen/deep', ['src/**'], ['src/gen/**'])).toBe(false);
     expect(couldReach('src/gen', ['src/**'], ['src/gen/**'])).toBe(false);
-    expect(couldReach('src/gen', ['src/**'], ['src/gen/*.ts', '**/*.ts', 'src/gen/deep/**', 'src/gen', '**/ge*/**', 'src/*/**'])).toBe(true);
+    expect(couldReach('src/gen', ['src/**'], ['src/gen/*.ts', '**/*.ts', 'src/gen/deep/**', 'src/gen'])).toBe(true);
+    // the dotfiles below it are what such an exclude leaves (issue #294)
+    for (const ex of ['**/ge*/**', 'src/*/**']) {
+      expect(couldReach('src/gen', ['src/**'], [ex]), ex).toBe(false);
+      expect(couldReach('src/gen', ['src/**/.*'], [ex]), ex).toBe(true);
+    }
   });
 
   // `**/<name>/**` takes out what is below a folder of that name but a path with a dot name, as matchesGlob reads it
   it.each<[string, string, boolean]>([
     ['app/build', '**/*.kt', false], ['app/build/generated/x', '**/*.kt', false], ['build', '**/res/values*/*.{xml,kt}', false],
-    ['app/build', 'app/build/?.kt', false],
+    ['app/build', 'app/build/?.kt', false], ['app/build', '[a]pp/**/*.{kt,xml}', false],
     ['app', '**/*.kt', true], ['app/rebuild', '**/*.kt', true], ['app/build.d', '**/*.kt', true],
     ['app/build', 'app/build/.cache/*.kt', true], ['app/build', '**/.*', true], ['app/build', 'app/build/[.a]*.kt', true],
     ['app/build', 'app/build/{.a,b}.kt', true], ['app/build', 'app/build/*(.)a.kt', true], ['app/build', 'app/build/{a,b/c}.kt', true],

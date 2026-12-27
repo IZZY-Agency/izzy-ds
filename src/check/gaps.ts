@@ -156,8 +156,11 @@ export function gapsInScope(root: string, gaps: readonly RepoGap[], scope: Check
     return files.some((f) => {
       const segs = f.split('/');
       const named = segs.slice(0, depth).join('/');
-      if (named === g.path) return takes(f);
-      if (nfc(named) !== form || !(takes(f) || takes([g.path, ...segs.slice(depth)].join('/')))) return false;
+      if (nfc(named) !== form) return false;
+      // a changed path that is a gap's folder itself is a link (issue #292): git lists no real folder
+      const isLink = g.kind === 'folder' && segs.length === depth;
+      if (named === g.path) return isLink || takes(f);
+      if (!(isLink || takes(f) || takes([g.path, ...segs.slice(depth)].join('/')))) return false;
       if (!another.has(named)) another.set(named, sameEntry(root, g.path, named) === 'two');
       return !another.get(named);
     });

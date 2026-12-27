@@ -25,7 +25,7 @@ import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import type { AdapterContext } from '../../../core/adapter.js';
 import { sourceLinks, type SourceLink } from '../../../check/links.js';
-import { walkRepo, type RepoWalk } from '../../../core/glob.js';
+import { keepEndings, walkRepo, type RepoWalk } from '../../../core/glob.js';
 import {
   mkdirSafe, readBytesCapped, readTextCapped, readTextHeadSafe, removeTreeSafe, resolveInside, sha256, UnsafePathError, writeFileSafe,
 } from '../../../core/safe-fs.js';
@@ -176,7 +176,7 @@ async function codeFolderOf(bundleDir: string, graph: Map<string, Set<string>>):
 // ---- the catalogs ----
 
 /** A String Catalog of the project's own, by its path: none in a folder catalogFiles never enters. */
-export const isCatalog = (p: string): boolean => p.endsWith('.xcstrings') && !p.split('/').some((seg) => seg === '.izzy-ds' || seg === 'node_modules');
+export const isCatalog = keepEndings(['.xcstrings'], { and: (p) => !p.split('/').some((seg) => seg === '.izzy-ds' || seg === 'node_modules') });
 
 /**
  * The catalogs the translations globs name, what the walk could not look at, and the links it did not follow. No `.izzy-ds`

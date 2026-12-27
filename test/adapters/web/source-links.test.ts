@@ -100,20 +100,64 @@ describe.skipIf(!canLink)('a web source that is a symbolic link', () => {
     }
   }, 120_000);
 
-  // review 1 of #283, finding 3: whether a glob could match below is the walker's one rule, which counts where it can't tell
+  // issue #294: whether a glob could find a file below that the stage reads is the walker's one rule, told for sure or counted
   it.each([
     ['a brace that holds a slash', { source: ['src/{feature/one,feature/two}/**/*.css', 'src/a.css'] }, GENERATED],
     ['a subtree every match of which is generated', { source: SOURCE }, [...GENERATED, 'src/linkeddir/**/*.css', 'src/linked.css']],
+    ['a glob for a kind the stage does not read', { source: ['src/a.css', 'src/**/*.md'] }, GENERATED],
+  ])('%s: the link is no error', async (_what, web, generated) => {
+    configure({ ...web, generated });
+    try {
+      const r = await check();
+      expect(errors(r)).toEqual([]);
+      expect(r.evaluation.exitCode).toBe(0);
+    } finally {
+      configure({ source: SOURCE, generated: GENERATED });
+    }
+  }, 120_000);
+
+  it.each([
+    ['a brace that holds a slash, and the folder', { source: ['src/{feature/one,linkeddir}/**/*.css', 'src/a.css'] }, GENERATED],
+    ['a subtree of which a part is generated', { source: SOURCE }, [...GENERATED, 'src/linkeddir/gen/**/*.css', 'src/linked.css']],
+    ['a subtree of which one kind is generated', { source: ['src/**/*.{css,scss}'] }, [...GENERATED, 'src/linkeddir/**/*.css', 'src/linked.css']],
+    ['a glob for a kind the stage does not read and one it reads', { source: ['src/a.css', 'src/**/*.{md,mdx}'] }, GENERATED],
   ])('%s: the link counts, and its message ends it', async (_what, web, generated) => {
     configure({ ...web, generated });
     try {
-      expect(errors(await check())).toEqual([FOLDER]);
+      const counted = await check();
+      expect(errors(counted)).toEqual([FOLDER]);
+      expect(counted.evaluation.exitCode).toBe(2);
       configure({ generated: [...generated, 'src/linkeddir/**'] }); // as FOLDER says
       const r = await check();
       expect(errors(r)).toEqual([]);
       expect(r.evaluation.exitCode).toBe(0);
     } finally {
       configure({ source: SOURCE, generated: GENERATED });
+    }
+  }, 120_000);
+
+  // issue #292: before, nothing was said of either
+  it('a link whose name no repository path can hold is an error, named as a file of that name is', async () => {
+    const said = (name: string, what: string) => [`web:source:unread:"${name}"`, `"${name}" has a backslash in its name, so izzy-ds can't check ${what}; rename it, then check again`];
+    const [FILE_GAP, FOLDER_GAP] = [said('src/o\\\\dd.css', 'it'), said('src/o\\\\ddfolder', 'what it holds')];
+    configure({ generated: [...GENERATED, 'src/linked.css', 'src/linkeddir/**'] });
+    symlinkSync('../shared/bad.css', at('src/o\\dd.css'));
+    symlinkSync('../shared', at('src/o\\ddfolder'));
+    try {
+      const r = await check();
+      expect(errors(r)).toEqual([FILE_GAP, FOLDER_GAP]);
+      expect(r.evaluation.exitCode).toBe(2);
+      // a scoped run, which gets such a changed name as `rejected`
+      const scoped = (...rejected: string[]) => check({ tier: 'edit', scope: { all: false, files: ['src/a.css'], components: [] }, rejected });
+      expect(errors(await scoped())).toEqual([]);
+      expect(errors(await scoped('src/o\\dd.css'))).toEqual([FILE_GAP]);
+      expect(errors(await scoped('src/o\\ddfolder'))).toEqual([FOLDER_GAP]);
+      rmSync(at('src/o\\dd.css'));
+      write('src/o\\dd.css', '.b { color: #ff0000; }\n');
+      expect(errors(await check())).toEqual([FILE_GAP, FOLDER_GAP]); // the file itself: the same unit and words
+    } finally {
+      for (const odd of ['src/o\\dd.css', 'src/o\\ddfolder']) rmSync(at(odd), { force: true });
+      configure({ generated: GENERATED });
     }
   }, 120_000);
 

@@ -1,5 +1,5 @@
 // The words and units of a walk's gaps (issue #121). Paths below are test inputs.
-import { lstatSync, mkdirSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { gapMessage, gapRemedy, gapsInScope, gapUnits, lookedElsewhere } from '../../src/check/gaps.js';
@@ -128,6 +128,10 @@ it('gapsInScope: every gap for the whole scope; for files, only a gap one of the
   // a changed path the scope can't hold is judged as any other (review 2 of #255, finding 1)
   expect(gapsInScope('.', gaps, files(), all, ['src/b\u0001.css', 'src/locked/c\u0001.css'])).toEqual([gaps[0], gaps[2]]);
   expect(gapsInScope('.', gaps, files(), (f) => !f.includes('b\u0001'), ['src/b\u0001.css'])).toEqual([]);
+  // a changed path that is itself the gap of a folder is a link to one, which no glob matches by its own name (issue #292)
+  const link = { ...odd('src/d\\e'), kind: 'folder' as const };
+  expect(gapsInScope('.', [link], files(), () => false, ['src/d\\e'])).toEqual([link]);
+  expect(gapsInScope('.', [link], files(), () => false, ['src/d\\e/notes.md'])).toEqual([]);
 });
 
 // issue #121: macOS may list a name in another Unicode form than git gives it, and both are one entry there. Real entries,
@@ -155,6 +159,22 @@ it.skipIf(process.platform === 'win32')('gapsInScope: a name no path can hold, t
   const root = await makeRepo({ 'src/a.css': '' });
   writeFileSync(path.join(root, `${split}\u0001.css`), '');
   expect(gapsInScope(root, [odd(`${split}\u0001.css`)], scope(), () => true, [`${composed}\u0001.css`])).toHaveLength(formsAreOne() ? 1 : 0);
+  await removeRepo(root);
+});
+
+// review 1 of #330: the rule for a changed link holds in the other spelling too, where the file system finds the link by it
+it.skipIf(process.platform === 'win32')('gapsInScope: a changed link to a folder, of a name no path can hold, in the other Unicode form', async () => {
+  const root = await makeRepo({ 'shared/a.css': '' });
+  mkdirSync(path.join(root, 'src'));
+  for (const [onDisk, named] of [[composed, split], [split, composed]] as const) {
+    symlinkSync('../shared', path.join(root, `${onDisk}\\x`));
+    const link = { ...odd(`${onDisk}\\x`), kind: 'folder' as const };
+    const met = (changed: string) => gapsInScope(root, [link], scope(), () => false, [changed]);
+    expect(met(`${named}\\x`)).toHaveLength(formsAreOne() ? 1 : 0);
+    expect(met(`${named}\\x/notes.md`)).toEqual([]);
+    expect(met(`${named}\\y`)).toEqual([]);
+    rmSync(path.join(root, `${onDisk}\\x`));
+  }
   await removeRepo(root);
 });
 

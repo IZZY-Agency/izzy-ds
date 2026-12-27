@@ -157,15 +157,16 @@ export const SCRIPT_EXT: ReadonlySet<string> = new Set(['.jsx', '.tsx', '.js', '
 /** Source files izzy-ds can't check: indented Sass, Stylus, SugarSS and MDX. Each is reported, never skipped. */
 export const UNSUPPORTED_EXT: ReadonlySet<string> = new Set(['.sass', '.styl', '.sss', '.mdx']);
 
-/** Files by kind, each list sorted by code point; anything else is left out. */
+const KINDS = { css: CSS_EXT, markup: MARKUP_EXT, scripts: SCRIPT_EXT, unsupported: UNSUPPORTED_EXT } as const;
+/** The endings of the files kindsOf gives a kind. */
+export const SOURCE_ENDINGS: readonly string[] = Object.values(KINDS).flatMap((exts) => [...exts]);
+
+/** Files by kind (KINDS), each list sorted by code point; anything else is left out. */
 export function kindsOf(files: readonly string[]): FileKinds & { unsupported: string[] } {
   const kinds = { css: [] as string[], markup: [] as string[], scripts: [] as string[], unsupported: [] as string[] };
   for (const file of files) {
     const ext = path.posix.extname(file).toLowerCase();
-    if (CSS_EXT.has(ext)) kinds.css.push(file);
-    else if (MARKUP_EXT.has(ext)) kinds.markup.push(file);
-    else if (SCRIPT_EXT.has(ext)) kinds.scripts.push(file);
-    else if (UNSUPPORTED_EXT.has(ext)) kinds.unsupported.push(file);
+    for (const kind of Object.keys(KINDS) as (keyof typeof KINDS)[]) if (KINDS[kind].has(ext)) kinds[kind].push(file);
   }
   for (const list of Object.values(kinds)) list.sort(byCodePoint);
   return kinds;

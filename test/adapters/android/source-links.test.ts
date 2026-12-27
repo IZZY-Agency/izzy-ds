@@ -91,6 +91,44 @@ describe.skipIf(process.platform === 'win32')("Android: a scoped run gives the w
     expect((await edit('app/linked/A.kt')).results[0]!.detail).toContain('platforms.android.source or platforms.android.translations');
   });
 
+  // issue #292
+  it('a link whose name no repository path can hold is an error, named as a file of that name is', async () => {
+    configure({ translations: ['res/values/*.xml'] });
+    write('shared/A.kt', 'val a = 1\n');
+    write('shared/strings.xml', LOUD);
+    link('shared/A.kt', 'app/A\\1.kt');
+    link('shared', 'app/sh\u0001');
+    link('shared/strings.xml', 'res/values/s\\1.xml');
+    const said = (key: string, name: string, what: string, it: string) => [`${key}:unread:"${name}"`, `"${name}" has a ${what} in its name, so izzy-ds can't check ${it}; rename it, then check again`];
+    const r = await check('pr', { all: true });
+    expect(r.results.map((u) => [u.unit, u.detail]).sort()).toEqual([
+      said('android:source', 'app/A\\\\1.kt', 'backslash', 'it'),
+      said('android:source', 'app/sh\\u0001', 'control character', 'what it holds'),
+      said('android:source:copy', 'res/values/s\\\\1.xml', 'backslash', 'it'),
+    ].sort());
+    expect(r.results.every((u) => u.outcome === 'error')).toBe(true);
+    expect(r.evaluation.exitCode).toBe(2);
+  });
+
+  // issue #294: [what, source, generated, whether the linked folder counts]
+  it.each<[string, string[], string[], boolean]>([
+    ['a brace that holds a slash', ['app/{one/src,two/src}/**/*.kt'], [], false],
+    ['a brace that holds a slash, and the folder', ['app/{one/src,linked}/**/*.kt'], [], true],
+    ['every match generated', ['app/**/*.kt', 'app/**/*.kts'], ['app/linked/**/*.kts', 'app/linked/**/*.kt'], false],
+    ['every match generated, of a glob with a brace: not told', ['app/**/*.{kt,kts}'], ['app/linked/**/*.kts', 'app/linked/**/*.kt'], true],
+    ['one kind generated', ['app/**/*.{kt,kts}'], ['app/linked/**/*.kt'], true],
+    ['a kind the stage does not read', ['app/**/*.java'], [], false],
+    ['a kind it reads', ['app/**/*.{java,xml}'], [], true],
+  ])('a linked folder and %s', async (_what, source, generated, counts) => {
+    write('shared/A.kt', 'val a = 1\n');
+    write('res/values/strings.xml', '<resources>\n    <string name="quiet">Saved</string>\n</resources>\n');
+    configure({ source, generated, translations: ['res/values/*.xml'] });
+    link('shared', 'app/linked');
+    const r = await check('pr', { all: true });
+    expect(r.results.map((u) => [u.unit, u.outcome])).toEqual([...(counts ? [['android:source:link:app/linked', 'error']] : []), ['android:source:copy:res/values/strings.xml', 'pass']]);
+    expect(r.evaluation.exitCode).toBe(counts ? 2 : 0);
+  });
+
   it.skipIf(process.getuid?.() === 0)('a string file in a folder that cannot be listed is not lost: the folder is said', async () => {
     const dir = `${RES}/values-fr`;
     write(`${dir}/strings.xml`, LOUD);
