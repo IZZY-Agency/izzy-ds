@@ -25,7 +25,7 @@
 import type { RuleVerdict } from '../core/adapter.js';
 import type { RenderedException, Spec } from '../core/seams.js';
 import type { CheckUnitResult, Finding, Platform, RenderConfig, Tier } from '../core/types.js';
-import type { UnjudgedItems } from '../core/unjudged.js';
+import { ANY_RULE, type UnjudgedItems } from '../core/unjudged.js';
 import { implementationExists } from '../spec/integrity.js';
 import { withHint } from './hints.js';
 import { parseRenderedUnitId } from './units.js';
@@ -269,6 +269,12 @@ export function applyExceptions(results: readonly CheckUnitResult[], inForce: re
   return { results: out, coveredBy };
 }
 
+/** Why an exception isn't judged, and what tells it: an item a unit names, a unit's list that isn't complete, or what the run left out. */
+interface NotJudged {
+  why: string;
+  by: 'name' | 'unlisted' | 'run';
+}
+
 /** Which of those that `left` names `e` selects, in words; undefined when it selects none. */
 function selects(e: RenderedException, left: UnjudgedItems): string | undefined {
   if (e.elements === 'all') {
@@ -285,17 +291,20 @@ function selects(e: RenderedException, left: UnjudgedItems): string | undefined 
  * (issue #324), so the measurement can't tell, and nothing a team accepted is called stale for that. Undefined when it judged
  * all of it. This is the one place that matches the two. An element is told by the name a finding would give it, and with
  * `inside` by that of any element around it too, as a finding names the outermost one that is cut: an exception for a
- * container is so never called stale while anything inside it is unjudged.
+ * container is so never called stale while anything inside it is unjudged. `unlisted`: no name matched, and it is kept only
+ * because the unit's list is not complete.
  */
-function leftUnjudged(e: RenderedException, r: CheckUnitResult): string | undefined {
-  const own = (r.unjudged ?? []).filter((left) => left.rule === e.rule);
+function leftUnjudged(e: RenderedException, r: CheckUnitResult): NotJudged | undefined {
+  const own = (r.unjudged ?? []).filter((left) => left.rule === e.rule || left.rule === ANY_RULE);
   const say = (what: string) => withHint(`${r.unit} could not judge ${what}`, 'the exception may still cover it, so keep it');
   for (const left of own) {
     const what = selects(e, left);
-    if (what !== undefined) return say(`${what} for ${e.rule}: ${left.why}`);
+    if (what !== undefined) return { why: say(`${what} for ${e.rule}: ${left.why}`), by: 'name' };
   }
   // others are there that aren't listed, so one of them may be the exception's; the reason beside `more` is not theirs
-  return own.some((left) => left.more) ? say(`everything for ${e.rule}, and its list of that is not complete: there was more than it holds, or something it has no name for`) : undefined;
+  return own.some((left) => left.more)
+    ? { why: say(`everything for ${e.rule}, and its list of that is not complete: there was more than it holds, or something it has no name for`), by: 'unlisted' }
+    : undefined;
 }
 
 const ran = (r: CheckUnitResult): boolean => r.outcome === 'pass' || r.outcome === 'fail';
@@ -317,46 +326,60 @@ const AXE_320 = 'axe-320'; // the check of every web/axe-320/<rule> (issue #270)
 const ownCheck = (rule: string): string | undefined => (rule.startsWith(`web/${AXE_320}/`) ? AXE_320 : OWN_CHECK[rule]);
 const OWNED: ReadonlySet<string | undefined> = new Set([...Object.values(OWN_CHECK), AXE_320]);
 
+/** notJudgedBecause for one of the states `x` lists. */
+function notJudgedAt(x: InForce, state: string, input: JudgeInput): NotJudged | undefined {
+  const { platform, rule } = x.exception;
+  const own = ownCheck(rule);
+  const run = (why: string): NotJudged => ({ why, by: 'run' });
+  if (input.results.some((r) => r.unit === `${platform}:coverage:${x.spec.name}/${state}` && !ran(r))) {
+    return run(`${x.spec.name}/${state} has a coverage gap on ${platform}`);
+  }
+  const at = input.results.filter((r) => {
+    const u = parseRenderedUnitId(r.unit);
+    return u !== null && u.platform === platform && u.component === x.spec.name && u.state === state && (own === undefined ? !OWNED.has(u.check) : u.check === own && u.config !== null && selectsConfig(x.exception, u.config));
+  });
+  if (own !== undefined && at.length === 0) return run(`no ${rule} unit rendered ${x.spec.name}/${state} at a selected configuration`);
+  if (at.length === 0) return run(`no ${platform} unit rendered ${x.spec.name}/${state}`);
+  const bad = at.find((r) => {
+    const u = parseRenderedUnitId(r.unit)!;
+    return !ran(r) && (u.config === null || selectsConfig(x.exception, u.config));
+  });
+  if (bad !== undefined) return run(`${bad.unit} did not pass or fail`);
+  // A unit without a well-formed configuration proves nothing (review finding 5 of #160). One unit judged at a well-formed
+  // configuration stands for the state: an adapter leaves an error or not-run unit for every configuration it planned
+  // and didn't render (the web adapter's plannedResults), so a selected configuration with no unit isn't in the matrix.
+  if (!at.some((r) => ran(r) && parseRenderedUnitId(r.unit)!.config !== null)) return run(`no ${platform} unit with a well-formed configuration rendered ${x.spec.name}/${state}`);
+  let unlisted: NotJudged | undefined;
+  for (const r of at) {
+    const { config } = parseRenderedUnitId(r.unit)!;
+    const left = config !== null && selectsConfig(x.exception, config) ? leftUnjudged(x.exception, r) : undefined;
+    if (left?.by === 'name') return left;
+    unlisted ??= left;
+  }
+  return unlisted;
+}
+
 /**
  * Why an exception that matched nothing can't be called stale in this run, or null when every unit it selects was
  * judged: a nightly run, the platform's rendered stage whole, and at each listed state at least one unit, every unit
  * at a selected configuration passed or failed and left nothing unjudged that it selects, and no coverage gap. For a rule whose check has units of its own (ownCheck) only those count,
- * and for the others none of those.
+ * and for the others none of those. The first reason in the order of the states and units is given, but a list that is only
+ * incomplete gives way to a later unit that names an item the exception selects.
  */
 export function notJudgedBecause(x: InForce, input: JudgeInput): string | null {
-  const { platform, rule } = x.exception;
-  const own = ownCheck(rule);
+  const { platform } = x.exception;
   if (!input.renderedRan) return 'the rendered stage did not run';
   if (input.tier !== 'nightly') {
     return `a ${input.tier} run renders part of the matrix; only a nightly run renders every configuration, so only a nightly run can find an exception that matches nothing`;
   }
   if (!input.fully.has(platform)) return `${platform}'s rendered stage did not run in full`;
+  let unlisted: string | null = null;
   for (const state of x.exception.states) {
-    if (input.results.some((r) => r.unit === `${platform}:coverage:${x.spec.name}/${state}` && !ran(r))) {
-      return `${x.spec.name}/${state} has a coverage gap on ${platform}`;
-    }
-    const at = input.results.filter((r) => {
-      const u = parseRenderedUnitId(r.unit);
-      return u !== null && u.platform === platform && u.component === x.spec.name && u.state === state && (own === undefined ? !OWNED.has(u.check) : u.check === own && u.config !== null && selectsConfig(x.exception, u.config));
-    });
-    if (own !== undefined && at.length === 0) return `no ${rule} unit rendered ${x.spec.name}/${state} at a selected configuration`;
-    if (at.length === 0) return `no ${platform} unit rendered ${x.spec.name}/${state}`;
-    const bad = at.find((r) => {
-      const u = parseRenderedUnitId(r.unit)!;
-      return !ran(r) && (u.config === null || selectsConfig(x.exception, u.config));
-    });
-    if (bad !== undefined) return `${bad.unit} did not pass or fail`;
-    // A unit without a well-formed configuration proves nothing (review finding 5 of #160). One unit judged at a well-formed
-    // configuration stands for the state: an adapter leaves an error or not-run unit for every configuration it planned
-    // and didn't render (the web adapter's plannedResults), so a selected configuration with no unit isn't in the matrix.
-    if (!at.some((r) => ran(r) && parseRenderedUnitId(r.unit)!.config !== null)) return `no ${platform} unit with a well-formed configuration rendered ${x.spec.name}/${state}`;
-    for (const r of at) {
-      const { config } = parseRenderedUnitId(r.unit)!;
-      const left = config !== null && selectsConfig(x.exception, config) ? leftUnjudged(x.exception, r) : undefined;
-      if (left !== undefined) return left;
-    }
+    const not = notJudgedAt(x, state, input);
+    if (not?.by === 'name' || (not?.by === 'run' && unlisted === null)) return not.why;
+    if (not !== undefined) unlisted ??= not.why;
   }
-  return null;
+  return unlisted;
 }
 
 /** The failing unit for an exception that matched nothing in a run that judged all it selects; `wrongNames` as `misnamed` says it. */

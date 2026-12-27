@@ -21,7 +21,7 @@ import { collectTexts } from './collect-text.js';
 import { contentAt, readPageContent, type Known, type PageContent } from './cut-content.js';
 import { endEntrances, loopingAnimations, settle } from './looping-animations.js';
 import { REFLOW_VIEWPORTS, viewportFor } from './matrix.js';
-import { PLAN_ENV, STORYBOOK_CHROME, resultFile, screenshotsComparable, UPDATE_ENV, type RenderPlan, type RenderUnit, type UnitOutcome } from './plan-file.js';
+import { AXE_RULES, PLAN_ENV, STORYBOOK_CHROME, resultFile, screenshotsComparable, UPDATE_ENV, type RenderPlan, type RenderUnit, type UnitOutcome } from './plan-file.js';
 import { firstMove, doubtfulCount, parkedCount, REFLOW_RULE, reflowFaults, reflowUnjudged, unjudgedNote } from './reflow.js';
 import { addTextSpacing, heldSpacing, readHeld, TEXT_SPACING, TEXT_SPACING_RULE, textSpacingFaults, textSpacingNote, textSpacingUnjudged } from './text-spacing.js';
 
@@ -36,21 +36,21 @@ const targetText = (target: unknown): string =>
 
 const AXE_CANNOT_TELL = "axe can't tell whether it passes, and asks for a person's review";
 
-/** What axe can't tell, by rule. One that threw is here too, and then the elements it names are not all it would have looked at. */
-export const axeUnjudged = (incomplete: readonly { id: string; error?: unknown; nodes: readonly { target: unknown }[] }[]): UnjudgedItems[] =>
-  unjudgedField(incomplete.map((r) => ({ rule: r.id, items: [
+/** What axe can't tell, by rule, named with the `prefix` its findings have (AXE_RULES). One that threw is here too, and then the elements it names are not all it would have looked at. */
+export const axeUnjudged = (incomplete: readonly { id: string; error?: unknown; nodes: readonly { target: unknown }[] }[], prefix: string): UnjudgedItems[] =>
+  unjudgedField(incomplete.map((r) => ({ rule: `${prefix}${r.id}`, items: [
     ...(r.error !== undefined || r.nodes.length === 0 ? [{ why: AXE_CANNOT_TELL, unknown: true as const }] : []),
     ...r.nodes.map((n) => ({ why: AXE_CANNOT_TELL, element: targetText(n.target) })),
   ] })));
 
 /** axe's own answer at the page's width: what fails, and by rule what it can't tell (`incomplete`), which no unit fails for. */
-async function axe(page: Page, tags: string[]): Promise<{ axe: AxeResult[]; axeUnjudged?: UnjudgedItems[] }> {
+async function axe(page: Page, tags: string[], prefix: string): Promise<{ axe: AxeResult[]; axeUnjudged?: UnjudgedItems[] }> {
   const { default: AxeBuilder } = await import('@axe-core/playwright');
   const results = await new AxeBuilder({ page }).withTags(tags).analyze();
   const failed = results.violations.flatMap((v) =>
     v.nodes.map((n) => ({ rule: v.id, impact: (n.impact ?? v.impact ?? null) as string | null, target: targetText(n.target), help: v.help })),
   );
-  const unjudged = axeUnjudged(results.incomplete);
+  const unjudged = axeUnjudged(results.incomplete, prefix);
   return { axe: failed, ...(unjudged.length === 0 ? {} : { axeUnjudged: unjudged }) };
 }
 
@@ -259,7 +259,7 @@ async function render(browser: Browser, unit: RenderUnit, plan: RenderPlan, test
     if (narrow || runs.includes('axe')) {
       const unrest = await endEntrances(page);
       if (unrest !== null) outcome.axeUnrest = unrest;
-      Object.assign(outcome, await axe(page, plan.a11yTags));
+      Object.assign(outcome, await axe(page, plan.a11yTags, AXE_RULES[narrow ? 'axe-320' : 'axe']));
     }
     if (runs.includes('pseudo')) {
       const items = await page.evaluate(collectTexts, unit.gallery === 'storybook' ? STORYBOOK_CHROME : null);

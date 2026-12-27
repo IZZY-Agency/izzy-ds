@@ -42,11 +42,14 @@ export interface RenderPlan {
   a11yTags: string[];
   units: RenderUnit[];
 }
+/** What goes before axe's own rule id in a finding, by the check: at 320 px alone it is another rule (issue #270). */
+export const AXE_RULES = { 'axe': 'web/axe/', 'axe-320': 'web/axe-320/' } as const;
+
 export interface UnitOutcome {
   id: string;
   error?: string;
   axe?: { rule: string; impact: string | null; target: string; help: string }[]; // at the width of the unit's visit
-  axeUnjudged?: UnjudgedItems[]; // what axe says it can't tell (its `incomplete`), by the rule's own id
+  axeUnjudged?: UnjudgedItems[]; // what axe says it can't tell (its `incomplete`), by the rule of its finding (AXE_RULES)
   axeUnrest?: 'running' | 'no-frame'; // why the page may not have been at rest when axe read it (endEntrances); absent: it was
   pseudo?: { wired: boolean; hardCoded: TextItem[] };
   motion?: Finding[]; // loopingAnimations' findings

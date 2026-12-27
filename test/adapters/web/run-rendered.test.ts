@@ -9,9 +9,13 @@ import type { Finding, RenderConfig } from '../../../src/core/types.js';
 import { parseRenderedUnitId, renderedUnitId } from '../../../src/check/units.js';
 import { webOptionsSchema, type WebOptions } from '../../../src/adapters/web/options.js';
 import { renderMatrix } from '../../../src/adapters/web/rendered/matrix.js';
-import type { RenderUnit, UnitOutcome } from '../../../src/adapters/web/rendered/plan-file.js';
+import { AXE_RULES, type RenderUnit, type UnitOutcome } from '../../../src/adapters/web/rendered/plan-file.js';
 import { impeccableByUnit, plannedResults, planUnits, unitResults } from '../../../src/adapters/web/rendered/run-rendered.js';
+import { axeUnjudged } from '../../../src/adapters/web/rendered/suite.js';
+import { cacheKey, readCache, writeCache } from '../../../src/check/cache.js';
+import { UNJUDGED_MOST, unjudgedSize } from '../../../src/core/unjudged.js';
 import type { ThemesManifest } from '../../../src/adapters/web/tokens/output.js';
+import { makeRepo, removeRepo } from '../../support/repo.js';
 import { STORED_CLI as CLI } from '../../lifecycle/helpers/printed.js';
 
 const root = realpathSync(path.join(import.meta.dirname, '../../fixtures/web-static'));
@@ -216,7 +220,7 @@ describe('axe at 320 px', () => {
   // review 1 of #345, finding 1: a finding for such a target would be left out here, so no exception for it can ever match
   it("leaves out of what axe can't tell at 320 px what it found at 1280, by rule and element", () => {
     const why = 'test input';
-    const left = [{ rule: 'color-contrast', why, elements: ['a', 'b'] }, { rule: 'label', why, elements: ['a'] }, { rule: 'image-alt', why, elements: ['a'], more: true as const }];
+    const left = [{ rule: 'web/axe-320/color-contrast', why, elements: ['a', 'b'] }, { rule: 'web/axe-320/label', why, elements: ['a'] }, { rule: 'web/axe-320/image-alt', why, elements: ['a'], more: true as const }];
     const narrow = { id: own.id, axe: [], axeUnjudged: left };
     const wide = { id: state.id, axe: ['color-contrast', 'label', 'image-alt'].map((rule) => node(rule, 'a')) };
     const r = judge([state, own], wide, narrow);
@@ -313,8 +317,8 @@ describe('impeccableByUnit', () => {
 describe('unitResults with what was left unjudged', () => {
   const left = (rule: string) => [{ rule, why: 'test input', elements: ['body > a:nth-of-type(1)'] }];
   it.each<[RenderUnit['checks'], UnitOutcome, UnitOutcome, string]>([
-    [['axe'], { id: '', axe: [] }, { id: '', axe: [], axeUnjudged: left('color-contrast') }, 'web/axe/color-contrast'],
-    [['axe-320'], { id: '', axe: [] }, { id: '', axe: [], axeUnjudged: left('color-contrast') }, 'web/axe-320/color-contrast'],
+    [['axe'], { id: '', axe: [] }, { id: '', axe: [], axeUnjudged: left('web/axe/color-contrast') }, 'web/axe/color-contrast'],
+    [['axe-320'], { id: '', axe: [] }, { id: '', axe: [], axeUnjudged: left('web/axe-320/color-contrast') }, 'web/axe-320/color-contrast'],
     [['reflow'], { id: '', reflow: [] }, { id: '', reflow: [], reflowUnjudged: left('web/reflow') }, 'web/reflow'],
     [['text-spacing'], { id: '', textSpacing: [] }, { id: '', textSpacing: [], textSpacingUnjudged: left('web/text-spacing') }, 'web/text-spacing'],
   ])('%j carries it by the rule an exception names', (checks, without, withIt, rule) => {
@@ -322,6 +326,32 @@ describe('unitResults with what was left unjudged', () => {
     const [plain, unit] = [without, withIt].map((o) => unitResults(u, { ...o, id: u.id }, undefined, true, CLI)[0]!);
     expect(plain!.unjudged).toBeUndefined();
     expect(unit).toEqual({ ...plain, unjudged: left(rule) });
+  });
+
+  // review 2 of #345, finding 3: the bound is on the field as it is stored, with the rule an exception names
+  it.each(['axe', 'axe-320'] as const)('%s: a unit whose list is full is one the cache takes and gives back', async (check) => {
+    const { size, name } = UNJUDGED_MOST;
+    const why = axeUnjudged([{ id: 'color-contrast', nodes: [] }], AXE_RULES[check])[0]!.why;
+    const [root, key] = [await makeRepo({}), cacheKey('web', 'Button', 'nightly')];
+    try {
+      // the names that just fit beside `rule`: 25 for the bare rule are too many with its prefix, and one of them is left out
+      const fitting = (rule: string) => {
+        const room = size - rule.length - why.length;
+        return Array.from({ length: Math.ceil(room / name) }, (_, i) => ({ target: [`#${i}-`.padEnd(Math.min(name, room - i * name), 'x')] }));
+      };
+      const of = async (rule: string) => {
+        const u = unitWith([check]);
+        const results = unitResults(u, { id: u.id, axe: [], axeUnjudged: axeUnjudged([{ id: 'color-contrast', nodes: fitting(rule) }], AXE_RULES[check]) }, undefined, true, CLI);
+        expect(await writeCache(root, key, 'd', results)).toBe(true);
+        expect(await readCache(root, key, 'd')).toEqual(results);
+        return results[0]!.unjudged!;
+      };
+      const [bare, whole] = [await of('color-contrast'), await of(`web/${check}/color-contrast`)];
+      expect(bare.map((g) => [g.rule, g.elements.length, g.more])).toEqual([[`web/${check}/color-contrast`, fitting('color-contrast').length - 1, true]]);
+      expect([unjudgedSize(whole), whole[0]!.more]).toEqual([size, undefined]);
+    } finally {
+      await removeRepo(root);
+    }
   });
 
   it('a failing unit carries it too', () => {

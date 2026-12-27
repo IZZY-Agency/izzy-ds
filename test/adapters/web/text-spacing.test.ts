@@ -5,6 +5,7 @@ import { renderedUnitId } from '../../../src/check/units.js';
 import { readPageContent, type ContentItem, type CutItem, type MissingItem, type PageContent } from '../../../src/adapters/web/rendered/cut-content.js';
 import type { RenderUnit, UnitOutcome } from '../../../src/adapters/web/rendered/plan-file.js';
 import { impeccableUnits, unitResults } from '../../../src/adapters/web/rendered/run-rendered.js';
+import { unjudgedItems } from '../../../src/core/unjudged.js';
 import { readHeld, textSpacingFaults, textSpacingNote, textSpacingUnjudged, type HeldSpacing } from '../../../src/adapters/web/rendered/text-spacing.js';
 
 const NO_PARAGRAPH = { kept: 0, unread: 0 };
@@ -173,13 +174,14 @@ describe('textSpacingUnjudged', () => {
     ], paragraphs: NO_PARAGRAPH };
     const before = content({ whole: [item('a')], unsure: [], cut: [cut('c', 'x', 5)] });
     before.whole.push(item('b'));
-    expect(textSpacingUnjudged(before, content({}), held)).toEqual([
+    expect(textSpacingUnjudged(before, content({ whole: [item('c')] }), held)).toEqual([
       { why: 'text whose own line-height kept the spacing out', element: 'a', inside: true }, { why: "text whose word-spacing can't be told", element: 'b', inside: true },
     ]);
   });
 
-  // review 1 of #345, finding 2: the page may put a text elsewhere with the spacing, and a finding names where it is then
-  it('names an item by where it is with the spacing, and by where it was only when it is gone', () => {
+  // reviews 1 and 2 of #345: the page may put a text elsewhere with the spacing. A finding names where it is then, and an
+  // exception accepted where it was isn't stale for that
+  it('names an item by where it is with the spacing and by where it was, each once', () => {
     const texts = ['cut', 'whole', 'unsure', 'hidden', 'lost', 'gone', 'never'];
     const held: HeldSpacing = { texts: texts.map((n) => ({ key: `${n}#0`, property: 'line-height', how: 'kept' })), paragraphs: NO_PARAGRAPH };
     const moved = (n: string) => ({ place: `after-${n}#0`, key: `${n}#0` });
@@ -189,12 +191,14 @@ describe('textSpacingUnjudged', () => {
       missing: [missing('hidden#0', 'hidden', 'after-hidden'), missing('lost#0', 'lost', 'box'), missing('gone#0', 'removed')], unjudged: { ...NONE, edge: 1 },
     });
     const names = textSpacingUnjudged(before, after, held).map((i) => `${i.element}${i.inside ? ' or around it' : ''}`);
-    expect([...new Set(names)].sort()).toEqual(['nav', 'section', ...['after-hidden', 'after-unsure', 'after-whole', 'gone', 'never'].map((n) => `${n} or around it`), 'box'].sort());
+    expect([...new Set(names)].sort()).toEqual(['nav', 'section', ...['after-hidden', 'after-unsure', 'after-whole', 'doubt', ...texts].map((n) => `${n} or around it`), 'box'].sort());
+    const listed = unjudgedItems('web/text-spacing', textSpacingUnjudged(before, after, held)).flatMap((g) => g.elements);
+    expect(listed.length).toBe(new Set(listed).size);
   });
 
   it('names what was whole and is removed or hidden with the spacing by where it was; what is lost is a finding', () => {
-    const before = content({ whole: ['a', 'b', 'c'].map((n) => item(n)), cut: [cut('d', 'x', 5)] });
-    const after = content({ missing: [missing('a#0', 'removed'), missing('b#0', 'hidden', 'b'), missing('c#0', 'lost', 'z'), missing('d#0', 'removed')] });
+    const before = content({ whole: ['a', 'b', 'c'].map((n) => item(n)), cut: [cut('d', 'x', 5), cut('e', 'x', 5)] });
+    const after = content({ missing: [missing('e#0', 'hidden', 'e'), missing('a#0', 'removed'), missing('b#0', 'hidden', 'b'), missing('c#0', 'lost', 'z'), missing('d#0', 'removed')] });
     expect(textSpacingUnjudged(before, after)).toEqual([
       { why: 'content that is not in the page any more with the spacing', element: 'a', inside: true }, { why: 'content that the page hides with the spacing', element: 'b', inside: true },
     ]);

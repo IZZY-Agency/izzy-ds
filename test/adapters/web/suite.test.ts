@@ -24,9 +24,9 @@ describe('axeUnjudged', () => {
     expect(axeUnjudged([
       { id: 'color-contrast', nodes: [{ target: ['p'] }, { target: ['iframe', ['x-a', 'b']] }] },
       { id: 'image-alt', error: { message: 'test input' }, nodes: [{ target: ['img'] }] }, { id: 'label', nodes: [] },
-    ])).toEqual([
-      { rule: 'color-contrast', why, elements: ['p', 'iframe >>> x-a >> b'] },
-      { rule: 'image-alt', why, elements: ['img'], more: true }, { rule: 'label', why, elements: [], more: true },
+    ], 'web/axe/')).toEqual([
+      { rule: 'web/axe/color-contrast', why, elements: ['p', 'iframe >>> x-a >> b'] },
+      { rule: 'web/axe/image-alt', why, elements: ['img'], more: true }, { rule: 'web/axe/label', why, elements: [], more: true },
     ]);
   });
 });

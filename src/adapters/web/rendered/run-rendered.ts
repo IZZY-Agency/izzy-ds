@@ -35,7 +35,7 @@ import { defaultLooks, renderMatrix } from './matrix.js';
 import { REFLOW_RULE, type ReflowFault } from './reflow.js';
 import { TEXT_SPACING, TEXT_SPACING_RULE, type TextSpacingFault } from './text-spacing.js';
 import {
-  OWN_VISIT, PLAN_ENV, resultFile, RUNS_DIR, SCREENSHOTS_DIR, screenshotsComparable, UPDATE_ENV, type RenderCheck, type RenderPlan,
+  AXE_RULES, OWN_VISIT, PLAN_ENV, resultFile, RUNS_DIR, SCREENSHOTS_DIR, screenshotsComparable, UPDATE_ENV, type RenderCheck, type RenderPlan,
   type RenderUnit, type RunLayout, type UnitOutcome,
 } from './plan-file.js';
 import { runBuild, startServer, type Running } from './server.js';
@@ -212,7 +212,7 @@ export function plannedResults(
     if (wide === undefined || !wide.checks.includes('axe')) return undefined;
     const own = judged(wide).find((r) => r.unit === wide.id);
     return own === undefined || own.outcome === 'error' ? undefined
-      : { findings: own.findings.filter((f) => f.rule.startsWith(AXE_RULE)), atRest: outcomes.get(wide.id)?.axeUnrest === undefined };
+      : { findings: own.findings.filter((f) => f.rule.startsWith(AXE_RULES.axe)), atRest: outcomes.get(wide.id)?.axeUnrest === undefined };
   };
   return units.flatMap((u) => judged(u, u.checks.includes('axe-320') ? axeAtWide(u) : undefined));
 }
@@ -254,7 +254,6 @@ function resultsOf(b: Built, sibling: (check: string) => string = (c) => `${b.un
 const renderOf = (u: RenderUnit, element?: string, check?: string): NonNullable<Finding['render']> => ({
   component: u.component, state: u.state, config: u.config, ...(element === undefined ? {} : { element }), ...(check === undefined ? {} : { check }),
 });
-const AXE_RULE = 'web/axe/';
 /** axe's findings at 1280 px as the state's own unit reports them, and whether the page was at rest when axe read it there. */
 interface AxeAtWide { findings: readonly Finding[]; atRest: boolean }
 const UNREST: Record<NonNullable<UnitOutcome['axeUnrest']>, string> = {
@@ -263,7 +262,7 @@ const UNREST: Record<NonNullable<UnitOutcome['axeUnrest']>, string> = {
 };
 type AxeNode = NonNullable<UnitOutcome['axe']>[number];
 const axeFinding = (u: RenderUnit, a: AxeNode): Finding => ({
-  rule: `${AXE_RULE}${a.rule}`, scope: 'web', stage: 'rendered', message: `${a.help} (axe ${a.rule}${a.impact === null ? '' : `, ${a.impact}`})`,
+  rule: `${AXE_RULES.axe}${a.rule}`, scope: 'web', stage: 'rendered', message: `${a.help} (axe ${a.rule}${a.impact === null ? '' : `, ${a.impact}`})`,
   render: renderOf(u, a.target),
 });
 /**
@@ -282,7 +281,7 @@ function axeNarrowFindings(u: RenderUnit, narrow: readonly AxeNode[], atRest: bo
   const twice = at.length - only.length;
   return {
     findings: only.map(({ a, twin }) => ({
-      ...twin, rule: `web/axe-320/${a.rule}`, message: `at 320 CSS px wide${atRest && wide?.atRest === true ? ', and not at 1280' : ''}: ${twin.message}`, render: renderOf(u, a.target, 'axe-320'),
+      ...twin, rule: `${AXE_RULES['axe-320']}${a.rule}`, message: `at 320 CSS px wide${atRest && wide?.atRest === true ? ', and not at 1280' : ''}: ${twin.message}`, render: renderOf(u, a.target, 'axe-320'),
     })),
     notes: [
       ...(twice === 0 ? [] : [twice === 1
@@ -299,11 +298,11 @@ function axeNarrowFindings(u: RenderUnit, narrow: readonly AxeNode[], atRest: bo
  * They are compared in the same way, by the id a finding of each would have.
  */
 function axeNarrowUnjudged(u: RenderUnit, narrow: readonly UnjudgedItems[], wide: AxeAtWide | undefined): UnjudgedItems[] {
-  const twins = narrow.map((l) => l.elements.map((target) => ({ target, twin: axeFinding(u, { rule: l.rule, impact: null, target, help: '' }) })));
+  const twins = narrow.map((l) => l.elements.map((target) => ({ target, twin: axeFinding(u, { rule: l.rule.slice(AXE_RULES['axe-320'].length), impact: null, target, help: '' }) })));
   const ids = fingerprintAll([...twins.flat().map((x) => x.twin), ...(wide?.findings ?? [])]);
   const wideIds = new Set((wide?.findings ?? []).map((f) => ids.get(f)!.id));
   return narrow
-    .map((l, i): UnjudgedItems => ({ ...l, rule: `web/axe-320/${l.rule}`, elements: twins[i]!.filter((x) => !wideIds.has(ids.get(x.twin)!.id)).map((x) => x.target) }))
+    .map((l, i): UnjudgedItems => ({ ...l, elements: twins[i]!.filter((x) => !wideIds.has(ids.get(x.twin)!.id)).map((x) => x.target) }))
     .filter((l) => l.elements.length > 0 || l.unnamed === true || l.more === true);
 }
 const hardCodedFinding = (u: RenderUnit, t: TextItem): Finding => ({
@@ -369,7 +368,7 @@ export function unitResults(u: RenderUnit, o: UnitOutcome, imp: Impeccable | und
     if (o.error !== undefined && carried.length > 0) main.errors.push(o.error);
     else {
       if (o.axeUnrest !== undefined) main.notes.push(UNREST[o.axeUnrest]);
-      main.unjudged.push(...(carried.includes('axe-320') ? axeNarrowUnjudged(u, o.axeUnjudged ?? [], axeWide) : (o.axeUnjudged ?? []).map((l) => ({ ...l, rule: `${AXE_RULE}${l.rule}` }))), ...(o.reflowUnjudged ?? []), ...(o.textSpacingUnjudged ?? []));
+      main.unjudged.push(...(carried.includes('axe-320') ? axeNarrowUnjudged(u, o.axeUnjudged ?? [], axeWide) : o.axeUnjudged ?? []), ...(o.reflowUnjudged ?? []), ...(o.textSpacingUnjudged ?? []));
       if (carried.includes('axe')) {
         if (o.axe === undefined) main.errors.push('axe recorded no result');
         else main.findings.push(...o.axe.map((a) => axeFinding(u, a)));

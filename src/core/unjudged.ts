@@ -13,6 +13,11 @@ export interface UnjudgedItems {
   more?: true; // there are others whose names are not here: past UNJUDGED_MOST, or not known. It speaks of the rule, not of `why`
 }
 
+/** The `rule` of an entry that speaks for every rule of its unit: there were more of them than the field has room to name. */
+export const ANY_RULE = '*';
+/** The `why` of an entry that only says `more`: not even its rule's first reason had room. */
+const NO_ROOM = 'more than this list has room for';
+
 /**
  * What a unit keeps of it at most (review 1 of #345): the names are a page's own, so nothing else bounds them, and a run's units
  * all go into one report, one string of Node's, at most some 500 million characters. What is left out is told by `more`.
@@ -41,16 +46,28 @@ export const unjudgedItems = (rule: string, items: readonly UnjudgedItem[]): Unj
 
 /**
  * A unit's whole field, by rule and reason, within UNJUDGED_MOST: each element once for its rule, and a group that says `more`
- * for each rule something is left out of. Every rule given with an item has a group, so none goes unsaid.
+ * for each rule something is left out of. Every rule given with an item has a group, or ANY_RULE has one for those whose names
+ * alone have no room, so none goes unsaid. `rule` is the name the unit stores, since its length counts. It never throws: this
+ * is data beside a verdict, and must not turn one into an error.
  */
 export function unjudgedField(lists: readonly { rule: string; items: readonly UnjudgedItem[] }[]): UnjudgedItems[] {
   const out: UnjudgedItems[] = [];
   // `inside` first: it is the wider of the two for an element that is given both ways
-  const rules = lists.filter((l) => l.items.length > 0).map(({ rule, items }) => ({
+  const given = lists.filter((l) => l.items.length > 0).map(({ rule, items }) => ({
     rule, items: [...items.filter((i) => i.inside), ...items.filter((i) => !i.inside)].map((i) => ({ ...i, why: i.why.slice(0, UNJUDGED_MOST.why) })),
   }));
-  // the first group of each rule is paid for before anything is listed
-  let size = rules.reduce((n, { rule, items }) => n + rule.length + items[0]!.why.length, 0);
+  // an entry that only says `more` is paid for, for each rule, before anything is listed
+  const least = (rule: string) => rule.length + NO_ROOM.length;
+  let size = given.reduce((n, { rule }) => n + least(rule), 0);
+  let rules = given;
+  if (size > UNJUDGED_MOST.size) {
+    size = least(ANY_RULE);
+    rules = given.filter(({ rule }) => {
+      const fits = size + least(rule) <= UNJUDGED_MOST.size;
+      if (fits) size += least(rule);
+      return fits;
+    });
+  }
   for (const { rule, items } of rules) {
     const groups = new Map<string, UnjudgedItems>();
     const seen = new Set<string>();
@@ -60,8 +77,12 @@ export function unjudgedField(lists: readonly { rule: string; items: readonly Un
       const key = JSON.stringify([why, inside === true]);
       let group = groups.get(key);
       if (group === undefined) {
-        const cost = groups.size === 0 ? 0 : rule.length + why.length;
+        const cost = groups.size === 0 ? why.length - NO_ROOM.length : rule.length + why.length; // the first takes that entry's place
         if (listed + 1 > UNJUDGED_MOST.items || size + cost > UNJUDGED_MOST.size) {
+          if (groups.size === 0) {
+            groups.set('', { rule, why: NO_ROOM, elements: [] });
+            listed += 1;
+          }
           [...groups.values()].at(-1)!.more = true;
           continue;
         }
@@ -82,5 +103,6 @@ export function unjudgedField(lists: readonly { rule: string; items: readonly Un
     }
     out.push(...groups.values());
   }
+  if (rules.length < given.length) out.push({ rule: ANY_RULE, why: NO_ROOM, elements: [], more: true });
   return out;
 }

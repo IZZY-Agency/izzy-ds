@@ -100,8 +100,8 @@ describe('renderUnit', () => {
       const u = unitAt(`${server.url}/doubt/`, [check]);
       const outcome = await renderUnit(browser, u, planOf(u), infoWith(30_000), false, Date.now());
       expect(outcome.error).toBeUndefined();
-      expect(outcome.axeUnjudged?.filter((l) => l.rule === 'color-contrast')).toEqual([
-        { rule: 'color-contrast', why: "axe can't tell whether it passes, and asks for a person's review", elements: ['p'] },
+      expect(outcome.axeUnjudged?.filter((l) => l.rule.endsWith('/color-contrast'))).toEqual([
+        { rule: `web/${check}/color-contrast`, why: "axe can't tell whether it passes, and asks for a person's review", elements: ['p'] },
       ]);
       expect(outcome.axe!.filter((a) => a.rule === 'color-contrast')).toEqual([]);
     }
