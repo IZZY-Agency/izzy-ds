@@ -4255,12 +4255,12 @@ async function sayMaybeCommitted(root: string, env: NodeJS.ProcessEnv, was: Jour
   });
   // the root is always named: a later run can say this again, to a shell in another folder
   const git = await gitAt(root, path.parse(path.resolve(root)).root);
-  let text = withHint(
+  const facts =
     `the apply ${there.id} may have been applied in full, but ${JOURNAL_PATH} doesn't list it, and ${copies}, so izzy-ds changed ` +
-      `none of its files: ${files.join(', ')}; izzy-ds no longer counts it as pending${stay.length === 0 ? '' : `; the copies that are left stay: ${stay.join('; ')}`}`,
-    `to keep it, plan the command again; to undo it, bring those files back as they were before it (${git} status --ignored shows what is new or changed)` +
-      (stay.length === 0 ? '' : `; delete ${stagingDir(there.id)} once you no longer need them`),
-  );
+    `none of its files: ${files.join(', ')}; izzy-ds no longer counts it as pending`;
+  const ways = `to keep it, plan the command again; to undo it, bring those files back as they were before it (${git} status --ignored shows what is new or changed)`;
+  const [found, way] = stay.length === 0 ? [facts, ways] : [withHint(facts, `the copies that are left stay: ${stay.join('; ')}`), withHint(ways, `delete ${stagingDir(there.id)} once you no longer need them`)];
+  let text = withHint(found, way);
   for (const d of there.displaced ?? []) text = `${text}. ${keptLine(d)}`;
   if (left.length > 0 && !(await isKept(root, there.id)) && (await canKeep(root, there.id))) await markKept(root, there.id, text);
   // `staging`: whose copies these are, so a stop after this save leaves a listing that still finishes the sweep (finishListed)

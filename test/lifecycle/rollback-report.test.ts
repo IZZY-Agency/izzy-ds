@@ -196,9 +196,9 @@ describe('a report nobody reads', { timeout: limit(60_000) }, () => {
   it.each(process.platform === 'win32' ? (['stderr'] as const) : (['stderr', 'one pipe for both'] as const))('a full pipe with a reader that stopped reading (%s): the command ends by itself, exit 2', async (blocked) => {
     await long();
     for (const lock of locks()) rmSync(lock, { recursive: true });
-    const command = [process.execPath, ...cliChild, 'apply', '--rollback'];
+    const command = [process.execPath, ...cliChild, 'apply', '--rollback', '--report-ms=1500'];
     const [program, ...args] = blocked === 'stderr' ? command : ['sh', '-c', 'exec "$@" 2>&1', 'sh', ...command];
-    const child = spawn(program!, args, { cwd: f.root, env: { ...process.env, ...f.env, IZZY_TEST_REPORT_MS: '1500' }, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(program!, args, { cwd: f.root, env: { ...process.env, ...f.env }, stdio: ['ignore', 'pipe', 'pipe'] });
     let other = '';
     if (blocked === 'stderr') child.stdout.on('data', (d: Buffer) => void (other += d.toString())); // stderr is never read
     const ended = await new Promise<{ code: number | null; signal: string | null }>((resolve, reject) => {

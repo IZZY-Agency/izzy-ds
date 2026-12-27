@@ -15,7 +15,7 @@ const argv = process.argv.slice(2);
 const rootGiven = argv[0] === '--root' ? argv[1] : undefined;
 const args = rootGiven === undefined ? argv : argv.slice(2);
 const known = new Set(['--yes', '--rollback', '--adopt']);
-if (args[0] !== 'apply' || args.slice(1).some((a) => !known.has(a))) {
+if (args[0] !== 'apply' || args.slice(1).some((a) => !known.has(a) && !/^--report-ms=\d+$/.test(a))) {
   process.stderr.write(`izzy-ds (test): only apply [--yes] [--rollback [--adopt]] is served here, not ${args.join(' ')}\n`);
   process.exit(2);
 }
@@ -29,5 +29,5 @@ const io = {
   ...(rootGiven === undefined ? {} : { findRoot: async () => rootGiven }),
 };
 const runner = async () => ({ code: 0, stderr: '' }); // test input: no command is run
-const reportMs = Number(process.env.IZZY_TEST_REPORT_MS) || undefined; // how long a report may take (a test input)
+const reportMs = Number(argv.find((a) => a.startsWith('--report-ms='))?.slice('--report-ms='.length)) || undefined; // how long a report may take (a test input)
 leave(await applyCommand({ yes: args.includes('--yes'), rollback: args.includes('--rollback'), adopt: args.includes('--adopt') }, io, { runner, reportMs }));
