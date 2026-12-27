@@ -11,7 +11,8 @@ import type { RenderPlan, RenderUnit } from '../../../src/adapters/web/rendered/
 import { serveStatic } from '../../../src/adapters/web/rendered/static-server.js';
 import type { Running } from '../../../src/adapters/web/rendered/server.js';
 import { HOVER_MS } from '../../../src/adapters/web/rendered/looping-animations.js';
-import { renderUnit } from '../../../src/adapters/web/rendered/suite.js';
+import { collectTexts } from '../../../src/adapters/web/rendered/collect-text.js';
+import { renderUnit, storyRendered } from '../../../src/adapters/web/rendered/suite.js';
 import { tempDir } from '../../helpers/temp.js';
 
 const BANNER = '<div translate="no" style="background:#b00020;color:#fff;padding:4px 8px;font:700 14px/1.4 sans-serif">FAKE DATA — test input</div>';
@@ -107,6 +108,43 @@ describe('renderUnit', () => {
     const outcome = await renderUnit(browser, u, planOf(u), infoWith(30_000), false, Date.now());
     expect(outcome.error).toBeUndefined();
     expect(Array.isArray(outcome.axe)).toBe(true);
+  }, 60_000);
+
+  // issue #321: what the page names stands in for a property of the document. Test inputs: a page whose text runs past a box
+  // that hides it, and one element with such a name
+  const named = (name: string) => {
+    mkdirSync(path.join(site, `named-${name}`), { recursive: true });
+    const element = name === 'fonts' ? '<form name="fonts"></form>' : `<img name="${name}" alt="">`;
+    const cut = '<div style="width:50px;overflow:hidden"><button type="button" aria-label="Test input" style="display:block;border:0;padding:0;width:90px;height:9px"></button></div>';
+    const css = '<style>@media (min-width:640px){div{width:auto!important}}</style>';
+    writeFileSync(path.join(site, `named-${name}/index.html`), `<!doctype html><html lang="en" data-brand="fx" data-theme="dark" dir="ltr"><head><meta charset="utf-8"><title>Named</title>${css}</head><body>${element}${cut}${BANNER}</body></html>`);
+    return `${server.url}/named-${name}/`;
+  };
+  it.each(['documentElement', 'fonts', 'body'])('an element named %s stands in for nothing the suite reads: the page is checked, and what is cut there fails', async (name) => {
+    const u = unitAt(named(name), ['reflow']);
+    const outcome = await renderUnit(browser, u, planOf(u), infoWith(30_000), false, Date.now());
+    expect(outcome).toEqual({ id: u.id, reflow: [{ element: 'body > div:nth-of-type(1) > button:nth-of-type(1)', by: 40, why: 'cut', text: 'Test input' }] });
+  }, 60_000);
+
+  it.each(['body', 'getElementById'])('an element named %s: a story that failed says so, with its own message', async (name) => {
+    const page = await browser.newPage();
+    try {
+      // test input: what Storybook's preview leaves of a story that threw, with its render phase at its end
+      await page.setContent(`<!doctype html><title>Test input</title><body class="sb-show-errordisplay"><img name="${name}" alt=""><pre id="error-message">Test input: the story threw</pre><script>window.__STORYBOOK_PREVIEW__ = { currentRender: { phase: 'finished' } }</script>`);
+      await expect(storyRendered(page)).rejects.toThrow("Storybook didn't render the story (errored): Test input: the story threw");
+    } finally {
+      await page.close();
+    }
+  }, 60_000);
+
+  it.each(['body', 'title', 'querySelector'])('an element named %s stands in for nothing the texts are read by: all of them are collected', async (name) => {
+    const page = await browser.newPage();
+    try {
+      await page.setContent(`<!doctype html><title>Test title</title><meta name="description" content="Test description"><form name="${name}"></form><p>Test text</p>`);
+      expect((await page.evaluate(collectTexts, null)).map((t) => t.text)).toEqual(['Test text', 'Test title', 'Test description']);
+    } finally {
+      await page.close();
+    }
   }, 60_000);
 
   it('a page answering HTTP 404 is the unit\'s error, never a pass', async () => {

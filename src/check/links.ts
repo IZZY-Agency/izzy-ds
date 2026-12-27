@@ -33,6 +33,20 @@ export const linksOf = (root: string, files: readonly string[]): string[] =>
   });
 
 /**
+ * Which of `files` are not there: the file system says that there is no such entry (ENOENT), or that a folder of the path is
+ * none (ENOTDIR). Any other failure to look says nothing of it, and a link is there wherever it leads.
+ */
+export const goneOf = (root: string, files: readonly string[]): string[] =>
+  files.filter((f) => {
+    try {
+      lstatSync(path.join(root, ...f.split('/')));
+      return false;
+    } catch (err) {
+      return ['ENOENT', 'ENOTDIR'].includes((err as NodeJS.ErrnoException).code ?? '');
+    }
+  });
+
+/**
  * The links a scoped run answers for: one that is itself a file of the scope, or that such a file lies below, judged as
  * the gap of a folder is (gapsInScope): the other Unicode form of its name counts unless it is shown to be another entry.
  * The whole scope answers for every link.

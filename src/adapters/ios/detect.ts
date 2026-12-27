@@ -28,8 +28,9 @@ import { readdir } from 'node:fs/promises';
 import path from 'node:path';
 import type { Detection } from '../../core/adapter.js';
 import { ConfigError, FILE_FIELD, loadConfig } from '../../core/config.js';
-import { gapsOnce, listingGap, readingGap, type RepoGap } from '../../core/glob.js';
+import { gapsOnce, listingGap, type RepoGap } from '../../core/glob.js';
 import { OUTPUT_DIR } from '../../core/layout.js';
+import { detectionReadGap, projectFileGap } from '../project-files.js';
 import { readTextHeadSafe } from '../../core/safe-fs.js';
 import { isIosSdk } from './sdk.js';
 
@@ -95,7 +96,7 @@ async function holdsSwiftUiApp(root: string, dir: string, limits: DetectLimits, 
         const rel = d === '' ? e.name : `${d}/${e.name}`;
         if (e.isFile() && e.name.endsWith('.swift')) {
           budget.files -= 1;
-          const text = await read(root, rel, gaps, limits.maxSwiftBytes);
+          const text = await read(root, rel, gaps, limits.maxSwiftBytes, detectionReadGap);
           if (text.includes('@main') && declaresSwiftUiApp(text)) return true;
           if (budget.files <= 0) return false; // before the next folder: one it could not look into anyway is no gap (#288 review 1)
         } else if (e.isDirectory() && !SKIP.has(e.name)) {
@@ -125,12 +126,15 @@ async function list(root: string, dir: string, gaps: RepoGap[]): Promise<Dirent[
   }
 }
 
-/** The head of a file; '' when it can't be read, and the folder that keeps it from being read goes to `gaps`. */
-async function read(root: string, rel: string, gaps: RepoGap[], maxBytes: number = MAX_BYTES): Promise<string> {
+/**
+ * The head of a file; '' when it can't be read, and what keeps it from being read goes to `gaps`: a folder, or the project
+ * file itself. Read as one of the Swift sources (`gapOf` detectionReadGap) the file is never a gap, whatever its name.
+ */
+async function read(root: string, rel: string, gaps: RepoGap[], maxBytes: number = MAX_BYTES, gapOf: typeof detectionReadGap = projectFileGap): Promise<string> {
   try {
     return await readTextHeadSafe(root, rel, maxBytes);
   } catch (err) {
-    const gap = await readingGap(root, rel, err);
+    const gap = await gapOf(root, rel, err);
     if (gap !== null) gaps.push(gap);
     return '';
   }

@@ -2,7 +2,8 @@
 // package.json, lockfile, PRODUCT.md, owner, proposal and adapter stub here is a labelled test input; token sources
 // come from Plan 1's basic fixture (test/fixtures/tokens/basic), and a consumer's home is a real git repository made
 // from that fixture in a temp folder (nothing reaches the network). Commands run through fake runners.
-import { cliAt } from './helpers/printed.js';
+import { cliAt, hostWord } from './helpers/printed.js';
+import { writeImpeccableHooks } from './helpers/impeccable-hooks.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -391,9 +392,9 @@ describe('planSetup', { timeout: SLOW }, () => {
     expect((err as PlanError).message).toContain("in your AI agent's chat (not in a terminal)");
     // issue #97 finding 2: the stored command (the terminal prints the reader's launcher) is init --scaffold with the
     // flags given, and adopt's is adopt --import with its own
-    expect((err as PlanError).message).toContain(`then run npx izzy-ds@${VERSION} init --scaffold --role both --locales en,fr,ar --source-locale en --a11y AA --prefix fx --owners ${OWNER} again`);
+    expect((err as PlanError).message).toContain(`then run npx izzy-ds@${VERSION} init --scaffold --role both --locales ${hostWord('en,fr,ar')} --source-locale en --a11y AA --prefix fx --owners ${hostWord(OWNER)} again`);
     const adopt = await setup(r, { mode: 'adopt', role: 'home' }).catch((e: unknown) => e);
-    expect((adopt as PlanError).message).toContain(`then run npx izzy-ds@${VERSION} adopt --import --role home --locales en,fr,ar --source-locale en --a11y AA --prefix fx --owners ${OWNER} again`);
+    expect((adopt as PlanError).message).toContain(`then run npx izzy-ds@${VERSION} adopt --import --role home --locales ${hostWord('en,fr,ar')} --source-locale en --a11y AA --prefix fx --owners ${hostWord(OWNER)} again`);
     expect((adopt as PlanError).message).not.toContain('init --scaffold');
   });
 
@@ -1151,9 +1152,10 @@ async function applyWithFakeRunner(r: Repo, plan: Plan): Promise<void> {
 const fileSteps = (plan: Plan) => stepPaths(plan).filter((p) => !p.startsWith('run:'));
 // test inputs: what the two installs would have left, for the re-run rules (impeccable's skill, izzy-ds at this version)
 const IMPECCABLE_SKILL = '---\nname: impeccable\nversion: 4.11.1\n---\n# impeccable (test input)\n';
-// what `izzy-ds init` leaves once the impeccable install ran: the skill on disk, and the bundle it holds in the manifest
+// what `izzy-ds init` leaves once the impeccable install ran: the skill and its hooks on disk, and the bundle in the manifest
 const installImpeccable = async (r: Repo, bundle = '4.11.1') => {
   write(r.root, '.claude/skills/impeccable/SKILL.md', IMPECCABLE_SKILL.replace('4.11.1', bundle));
+  writeImpeccableHooks(r.root, 'claude-code');
   await saveManifest(r.root, { ...(await loadManifest(r.root)), impeccable: { installer: '4.7.0', bundles: { 'claude-code': '4.11.1' } } });
 };
 // what the package manager's install leaves: izzy-ds's manifest, its bin script and the launcher localCli runs (PR #21
@@ -1229,7 +1231,7 @@ describe('a setup re-run plans from the config on disk', { timeout: SLOW }, () =
     expect(codex.conflicts).toEqual([]);
 
     for (const [over, flag, given, onDisk, wayOut] of [
-      [{ locales: ['en'] }, '--locales', '"en"', '"en,fr,ar"', 'pass --locales en,fr,ar'],
+      [{ locales: ['en'] }, '--locales', '"en"', '"en,fr,ar"', `pass --locales ${hostWord('en,fr,ar')}`],
       [{ a11y: 'AAA' }, '--a11y', '"AAA"', '"AA"', 'pass --a11y AA'],
       [{ packageDir: 'web' }, '--package-dir', '"web"', '"."', `drop --package-dir, or set "packageDir" to "web" in ${CONFIG_PATH} yourself`],
     ] as const) {
@@ -1507,7 +1509,7 @@ describe('a setup re-run against the config on disk', { timeout: SLOW }, () => {
     const home2 = await setup(r, consumerOpts()).catch((e: unknown) => e);
     expect(home2).toBeInstanceOf(PlanError);
     expect((home2 as Error).message).toContain(`--home "${HOME_URL}#${HOME_TAG}" contradicts "${HOME_URL}#izzy-ds-home@0.2.0"`);
-    expect((home2 as Error).message).toMatch(/keep the pin \(to move it, run .+ sync --ref <tag>\), then run .+ init --scaffold .*--home vendor\/home#izzy-ds-home@0\.2\.0/);
+    expect((home2 as Error).message).toMatch(/keep the pin \(to move it, run .+ sync --ref <tag>\), then run .+ init --scaffold .*--home '?vendor\/home#izzy-ds-home@0\.2\.0/);
     expect((home2 as Error).message).not.toContain(' update');
   });
 

@@ -22,6 +22,7 @@ import { tempDir } from '../helpers/temp.js';
 import { copyFixture } from '../helpers/tokens-fixture.js';
 import { isolateGit } from '../support/git.js';
 import { lifecycleStub } from './helpers/adapter-stub.js';
+import { hostWord } from './helpers/printed.js';
 
 const SLOW = 120_000; // each test plans a whole setup; other workers load this machine
 const PKG = JSON.stringify({ name: '@acme/web-app', version: '1.0.0', private: true }, null, 2) + '\n'; // test input
@@ -131,7 +132,7 @@ describe('--option on a first setup', { timeout: SLOW }, () => {
     fs.rmSync(path.join(root, 'PRODUCT.md'));
     const cli = await cliCommand(root, '.');
     expect(await refusal(root, opts({ options: ['android.module=:app', 'android.module=:app'] }), [android().adapter])).toBe(
-      `PRODUCT.md is missing. impeccable writes it: type /impeccable init in your AI agent's chat (not in a terminal), answer its questions about the product, its platforms, locales and accessibility level, then run ${cli} init --scaffold --role both --locales en --source-locale en --a11y AA --prefix fx --agents claude-code --platforms android --option android.module=:app again`,
+      `PRODUCT.md is missing. impeccable writes it: type /impeccable init in your AI agent's chat (not in a terminal), answer its questions about the product, its platforms, locales and accessibility level, then run ${cli} init --scaffold --role both --locales en --source-locale en --a11y AA --prefix fx --agents claude-code --platforms android --option ${hostWord('android.module=:app')} again`,
     );
   });
 
@@ -140,10 +141,10 @@ describe('--option on a first setup', { timeout: SLOW }, () => {
     const refuse = () => new AndroidInstallError('android', (d) => `no app module (test input). Set platforms.android.options.module${inConfig(d)} (for example ":app").`, { key: 'module', example: ':app' });
     const cli = await cliCommand(root, '.');
     expect(await refusal(root, opts(), [android(refuse).adapter])).toBe(
-      `android: no app module (test input). Set platforms.android.options.module (for example ":app"); this setup creates ${CONFIG_PATH}, so give the option to the setup: run ${cli} init --scaffold --role both --locales en --source-locale en --a11y AA --prefix fx --agents claude-code --platforms android --option android.module=:app`,
+      `android: no app module (test input). Set platforms.android.options.module (for example ":app"); this setup creates ${CONFIG_PATH}, so give the option to the setup: run ${cli} init --scaffold --role both --locales en --source-locale en --a11y AA --prefix fx --agents claude-code --platforms android --option ${hostWord('android.module=:app')}`,
     );
     expect(await refusal(root, opts({ mode: 'adopt', options: ['android.module=:lib', 'android.composeRules=true'] }), [android(refuse).adapter])).toBe(
-      `android: no app module (test input). Set platforms.android.options.module (for example ":app"); this setup creates ${CONFIG_PATH}, so give the option to the setup: run ${cli} adopt --import --role both --locales en --source-locale en --a11y AA --prefix fx --agents claude-code --platforms android --option android.composeRules=true --option android.module=:app`,
+      `android: no app module (test input). Set platforms.android.options.module (for example ":app"); this setup creates ${CONFIG_PATH}, so give the option to the setup: run ${cli} adopt --import --role both --locales en --source-locale en --a11y AA --prefix fx --agents claude-code --platforms android --option ${hostWord('android.composeRules=true')} --option ${hostWord('android.module=:app')}`,
     );
   });
 
@@ -188,10 +189,10 @@ describe('--option on a re-run (a config on disk)', { timeout: SLOW }, () => {
     const root = await rerunRepo(['android.module=:demo']);
     const cli = await cliCommand(root, '.');
     expect(await refusal(root, opts({ options: ['android.composeRules=false', 'android.module=:app'] }), [android().adapter])).toBe(
-      `--option android.composeRules false contradicts ${CONFIG_PATH}, which does not set platforms.android.options.composeRules; init plans from the config it finds, so drop --option android.composeRules=false, then run ${cli} init --scaffold --role both --locales en --source-locale en --a11y AA --prefix fx --agents claude-code --platforms android --option android.module=:app`,
+      `--option android.composeRules false contradicts ${CONFIG_PATH}, which does not set platforms.android.options.composeRules; init plans from the config it finds, so drop --option ${hostWord('android.composeRules=false')}, then run ${cli} init --scaffold --role both --locales en --source-locale en --a11y AA --prefix fx --agents claude-code --platforms android --option ${hostWord('android.module=:app')}`,
     );
     expect(await refusal(root, opts({ options: ['android.module=:app'] }), [android().adapter])).toBe(
-      `--option android.module ":app" contradicts ":demo" in ${CONFIG_PATH}; init plans from the config it finds, so drop --option android.module=:app, then run ${cli} init --scaffold --role both --locales en --source-locale en --a11y AA --prefix fx --agents claude-code --platforms android`,
+      `--option android.module ":app" contradicts ":demo" in ${CONFIG_PATH}; init plans from the config it finds, so drop --option ${hostWord('android.module=:app')}, then run ${cli} init --scaffold --role both --locales en --source-locale en --a11y AA --prefix fx --agents claude-code --platforms android`,
     );
   });
 

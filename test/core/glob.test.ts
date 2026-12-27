@@ -385,7 +385,7 @@ describe('walkRepo: gaps', () => {
     execFileSync('/bin/chmod', ['+a', `everyone deny ${what}`, dir]);
     try {
       expect(() => fs.lstatSync(dir)).toThrow(/EACCES/);
-      expect((await walkRepo(root, ['**/*.ts'])).gaps).toEqual([{ path: 'src/private', kind: 'folder', why: 'unreadable', code: 'EACCES' }]);
+      expect((await walkRepo(root, ['**/*.ts'])).gaps).toEqual([{ path: 'src/private', kind: 'folder', why: 'unreadable', code: 'EACCES', ...(denied === 'src/private' ? { owner: 'unknown' } : {}) }]); // a look at it is refused, so whose it is is not known
     } finally {
       execFileSync('/bin/chmod', ['-N', dir]);
       fs.chmodSync(path.join(root, 'src/private'), 0o755);
@@ -407,7 +407,7 @@ describe('walkRepo: gaps', () => {
     };
     syncBuiltinESMExports();
     try {
-      expect((await walkRepo(root, ['src/**/*.ts'])).gaps).toEqual([{ path: 'src/x/y', kind: 'folder', why: 'unreadable', code: 'EACCES' }]);
+      expect((await walkRepo(root, ['src/**/*.ts'])).gaps).toEqual([{ path: 'src/x/y', kind: 'folder', why: 'unreadable', code: 'EACCES', owner: 'unknown' }]);
     } finally {
       fsp['readdir'] = real;
       syncBuiltinESMExports();

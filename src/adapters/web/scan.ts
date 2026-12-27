@@ -19,10 +19,9 @@ import { scanGapText } from '../../check/gaps.js';
 import { walkRepo, type RepoGap } from '../../core/glob.js';
 import type { DtcgType } from '../../core/names.js';
 import { byCodePoint } from '../../core/order.js';
-import { OUTPUT_DIR } from '../../core/layout.js';
 import { readTextCapped } from '../../core/safe-fs.js';
 import type { ImportedValue, ScanSection } from '../../core/seams.js';
-import { CSS_EXT, MARKUP_EXT, UNSUPPORTED_EXT, classifyProject, type PackageJson } from './project.js';
+import { CSS_EXT, GENERATED_DIRS, MARKUP_EXT, UNSUPPORTED_EXT, classifyProject, type PackageJson } from './project.js';
 import { astroI18nRouting, type I18nRouting } from './scan/astro-config.js';
 import { literalFallbacks } from './scan/fallbacks.js';
 import { familyList, namedKind, TYPE_OF } from './scan/grammar.js';
@@ -92,15 +91,6 @@ const INLINE_MARKERS: readonly [string, RegExp][] = [
   ['postcss-ignore / postcss-disable', /postcss-(?:ignore|disable)/g],
 ];
 
-// Build output, caches and generated folders: not the project's own source. APP_BUILD is an app's own build folder;
-// OUTPUT_DIR is izzy-ds's generated token output. One rule for every file the scan finds: a path with one of these as
-// any segment is pruned during the walk, at every depth, dot entries under it included (node_modules is skipped by
-// walkRepo itself).
-const APP_BUILD = 'dist';
-const GENERATED_DIRS = [
-  '.git', APP_BUILD, 'build', '.astro', '.next', '.svelte-kit', '.output', '.vercel', '.netlify', 'coverage', '.izzy-ds', OUTPUT_DIR,
-  'storybook-static',
-];
 // `<style lang>` values the reader reads; any other (sass, stylus) is a language izzy-ds doesn't check.
 const STYLE_LANGS = new Set(['css', 'pcss', 'postcss', 'scss', 'less']);
 
@@ -521,9 +511,10 @@ export function renderWebScan(f: WebScanFacts, cssInJs: readonly string[]): stri
   return out.join('\n');
 }
 
-/** The web adoption scan: read-only and bounded (see the module comment). */
-export async function webScan(root: string, limits: WebScanLimits = {}): Promise<ScanSection> {
+/** The web adoption scan: read-only and bounded (see the module comment). `said`: Adapter.scan's. */
+export async function webScan(root: string, limits: WebScanLimits = {}, said: readonly RepoGap[] = []): Promise<ScanSection> {
   const facts = await collectWebScan(root, limits);
+  facts.unreadable = facts.unreadable.filter((u) => !said.some((g) => g.path === u.file && g.code === u.reason));
   const cssInJs = [...new Set(facts.packages.flatMap(({ pkg }) => classifyProject(pkg, {}).cssInJs))].sort(byCodePoint);
   return { platform: 'web', markdown: renderWebScan(facts, cssInJs), values: facts.values, unsupported: [...cssInJs, ...facts.gaps.map(scanGapText)] };
 }

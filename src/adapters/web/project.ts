@@ -1,6 +1,8 @@
 import { readdir } from 'node:fs/promises';
 import path from 'node:path';
-import { gapsOnce, listingGap, readingGap, walkRepo, type RepoGap } from '../../core/glob.js';
+import { gapsOnce, listingGap, walkRepo, type RepoGap } from '../../core/glob.js';
+import { OUTPUT_DIR } from '../../core/layout.js';
+import { projectFileGap } from '../project-files.js';
 import { readTextSafe, resolveInside } from '../../core/safe-fs.js';
 import { installedVersion, projectBound } from './packages.js';
 import { byCodePoint } from '../../core/order.js';
@@ -89,11 +91,21 @@ export async function readWebProject(root: string, packageDir: string): Promise<
   return { ...classifyProject(pkg, installed), root, dir };
 }
 
-const SKIP_DIRS = new Set(['node_modules', 'dist', '.git']);
+// Build output, caches and generated folders: not the project's own source. APP_BUILD is an app's own build folder;
+// OUTPUT_DIR is izzy-ds's generated token output. The adoption scan prunes a path with one of these as any segment during its
+// walk, at every depth, dot entries under it included (node_modules is skipped by walkRepo itself); a package.json in one that
+// can't be read is no gap of looking for a project.
+const APP_BUILD = 'dist';
+export const GENERATED_DIRS: readonly string[] = [
+  '.git', APP_BUILD, 'build', '.astro', '.next', '.svelte-kit', '.output', '.vercel', '.netlify', 'coverage', '.izzy-ds', OUTPUT_DIR,
+  'storybook-static',
+];
+const SKIP_DIRS = new Set(['node_modules', APP_BUILD, '.git']);
 
 /**
  * `dirs`: repo-relative POSIX directories (`.` for the root) to depth 2 whose package.json lists a web framework. `gaps`:
- * the folders it could not look in. It lists folders itself: walkRepo has no depth limit, so it would read the whole tree.
+ * the folders it could not look in and each package.json it could not read. It lists folders itself: walkRepo has no
+ * depth limit, so it would read the whole tree.
  */
 export async function findWebPackageDirs(root: string): Promise<{ dirs: string[]; gaps: RepoGap[] }> {
   const found: string[] = [];
@@ -105,7 +117,7 @@ export async function findWebPackageDirs(root: string): Promise<{ dirs: string[]
       pkg = await readPackageJson(root, rel === '.' ? 'package.json' : `${rel}/package.json`);
     } catch (err) {
       // no package.json, or not JSON: not a web package; but a folder at the last depth is only ever read, never listed
-      const gap = await readingGap(root, rel === '.' ? 'package.json' : `${rel}/package.json`, err);
+      const gap = await projectFileGap(root, rel === '.' ? 'package.json' : `${rel}/package.json`, err, { generated: GENERATED_DIRS });
       if (gap !== null) gaps.push(gap);
     }
     if (pkg !== null && classifyProject(pkg, {}).frameworks.length > 0) found.push(rel);

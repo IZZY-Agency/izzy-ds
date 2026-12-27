@@ -20,8 +20,8 @@ const NO_JOB: { variable: string; needs: string; files: string[] }[] = [
 ];
 // Set in ci.yml or nightly.yml, for the files that read them.
 const IN_CI = [
-  'IZZY_DS_ANDROID_E2E', 'IZZY_DS_ANDROID_EMULATOR', 'IZZY_DS_ANDROID_INTEGRATION', 'IZZY_DS_INSTALLED_PACKAGE', 'IZZY_KILL_SWEEP', 'IZZY_SUDO_TEST_USER',
-  'LOWER_ROOT', 'LOWER_ROOT2',
+  'IZZY_DS_ANDROID_E2E', 'IZZY_DS_ANDROID_EMULATOR', 'IZZY_DS_ANDROID_INTEGRATION', 'IZZY_DS_INSTALLED_PACKAGE', 'IZZY_KILL_SWEEP', 'IZZY_NO_BIRTH_TIME',
+  'IZZY_SUDO_TEST_USER', 'LOWER_ROOT', 'LOWER_ROOT2',
 ];
 // Every other variable the tests read by name, and why none of them hides a test.
 const NO_GATE: Record<string, string[]> = {

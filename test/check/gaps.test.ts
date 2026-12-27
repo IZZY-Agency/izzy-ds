@@ -2,8 +2,8 @@
 import { lstatSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { gapMessage, gapsInScope, gapUnits } from '../../src/check/gaps.js';
-import type { RepoGap } from '../../src/core/glob.js';
+import { gapMessage, gapRemedy, gapsInScope, gapUnits, lookedElsewhere } from '../../src/check/gaps.js';
+import { gapProblem, type RepoGap } from '../../src/core/glob.js';
 import { makeRepo, removeRepo } from '../support/repo.js';
 import { formsAreOne } from '../support/unicode.js';
 
@@ -52,6 +52,42 @@ describe('gapMessage', () => {
     for (const m of [gapMessage(folder('src/a'), undefined, 'win32'), gapMessage(folder('src/a', 'EPERM'), undefined, 'linux')]) {
       expect(m).toMatch(/^src\/a can't be listed \(E(?:ACCES|PERM)\), so what it holds was not checked; make the folder readable, then check again$/);
     }
+  });
+
+  // issue #307: a project file a search could not read; a walk gives no such gap
+  it('of a file: how to make the file readable, with the same rule for the chmod', () => {
+    const file = (path: string, code = 'EACCES'): RepoGap => ({ ...folder(path, code), kind: 'file' });
+    expect(gapRemedy(file('my app/package.json'), 'linux')).toBe("make the file readable (run chmod u+r 'my app/package.json' from the repository root)");
+    expect(gapRemedy(file('site/package.json', 'EPERM'), 'linux')).toBe('make the file readable');
+    expect(gapRemedy(file('site/package.json'), 'win32')).toBe('make the file readable');
+  });
+
+  // review 1 of #329, finding 5: the remedy printed is one that works
+  it('gives no chmod to one who does not own the file or the folder, nor for a link', () => {
+    const ask = 'ask its owner or an administrator for read access';
+    expect(gapRemedy({ ...folder('site/package.json'), kind: 'file', owner: 'other' }, 'linux')).toBe(ask);
+    expect(gapRemedy({ ...folder('site'), owner: 'other' }, 'linux')).toBe(ask);
+    expect(gapRemedy({ ...folder('site/package.json'), kind: 'file', owner: 'unknown' }, 'linux')).toBe('make the file readable');
+    expect(gapRemedy([{ ...folder('a'), owner: 'unknown' }, { ...folder('b'), owner: 'unknown' }], 'linux')).toBe('make each readable');
+    const link: RepoGap = { ...folder('site/package.json'), kind: 'file', link: true };
+    expect(`${gapProblem(link)}: ${gapRemedy(link, 'linux')}`).toBe("site/package.json leads to a file that can't be read (EACCES): make what it leads to readable");
+  });
+
+  // finding 8: one remedy, and at most 20 names
+  it('says several gaps of one kind in one text, names 20 and counts the rest', () => {
+    const files = (n: number) => Array.from({ length: n }, (_, i): RepoGap => ({ ...folder(`p/${i}`), kind: 'file' }));
+    expect(lookedElsewhere(files(3))).toBe(", and izzy-ds could not look everywhere (each of p/0, p/1 and p/2 can't be read (EACCES): make each readable (run chmod u+r p/0 p/1 p/2 from the repository root))");
+    const named = files(20).map((g) => g.path);
+    expect(lookedElsewhere(files(20))).toContain(`each of ${named.slice(0, 19).join(', ')} and p/19 can't be read`);
+    expect(lookedElsewhere(files(300))).toBe(
+      `, and izzy-ds could not look everywhere (each of ${named.join(', ')} and 280 more can't be read (EACCES): make each readable (run chmod u+r ${named.join(' ')} from the repository root, and the same for the other 280))`);
+  });
+  it('says gaps of different kinds apart, each with its own remedy', () => {
+    expect(lookedElsewhere([folder('a'), { ...folder('b/f'), kind: 'file' }, folder('c'), { ...folder('d'), listed: true }, { ...folder('e'), owner: 'other' }, { ...folder('f'), owner: 'other' }])).toBe(
+      ", and izzy-ds could not look everywhere (each of a and c can't be listed (EACCES): make each readable (run chmod u+rx a c from the repository root); " +
+      "b/f can't be read (EACCES): make the file readable (run chmod u+r b/f from the repository root); " +
+      "d can't be entered (EACCES): make the folder readable (run chmod u+rx d from the repository root); " +
+      "each of e and f can't be listed (EACCES): ask their owner or an administrator for read access)");
   });
 
   it('asks for a new name for a name no path can hold', () => {

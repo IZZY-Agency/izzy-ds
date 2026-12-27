@@ -154,8 +154,8 @@ describe.concurrent('content past the end of a region that scrolls, in a box wit
   const picture = (content: string) => `<svg width="300" height="500" viewBox="0 0 30 50"><foreignObject width="30" height="50">${content}</foreignObject></svg>`;
   const rounded = (outer: string, region: string, width: number, own: number, by: number) => box(`${outer};transform-origin:0 0`, box(`overflow-x:auto;${region}`, box(`${LAYOUT}width:${width}px`, button(own, `margin-inline:auto ${-by}px`))));
   it.each([
-    ['turned', box('transform:rotate(3deg);margin:50px 0', inner), 'end'],
-    ['slanted', box('transform:skewX(20deg);transform-origin:0 0', inner), 'end'],
+    ['turned, which does not tell where its scrolling starts either', box('transform:rotate(3deg);margin:50px 0', inner), 'edge'],
+    ['slanted', box('transform:skewX(20deg);transform-origin:0 0', inner), 'edge'],
     ['drawn twice as wide', box('scale:2 1;transform-origin:0 0', inner), 'end'],
     ['drawn twice as high', box('scale:1 2;transform-origin:0 0', inner), 'end'],
     ['drawn twice as large', box('transform:scale(2);transform-origin:0 0', inner), 'end'],
@@ -163,9 +163,11 @@ describe.concurrent('content past the end of a region that scrolls, in a box wit
     ['in a box that is zoomed', box('zoom:2', inner), 'end'],
     ['zoomed itself', box(`${REGION}zoom:2`, box(LAYOUT, button(300))), 'end'],
     ['nearer to the eye', box('perspective:300px;perspective-origin:0 0', box('translate:0 0 100px;transform-origin:0 0', inner)), 'end'],
-    ['nearer to the eye by a transform', box('perspective:300px;perspective-origin:0 0', box('transform:translateZ(100px);transform-origin:0 0', inner)), 'end'],
+    ['nearer to the eye by a transform', box('perspective:300px;perspective-origin:0 0', box('transform:translateZ(100px);transform-origin:0 0', inner)), 'edge'],
     ['in a picture that is drawn larger', picture(box('overflow-x:auto;width:20px', box(LAYOUT, button(30)))), 'end'],
-    ['in a picture that is drawn larger, nothing is lost', picture(flush('margin-left:0.160684px', 'width:20.8462px;padding:0 0.0154241px;border:2.18328px solid', 1.90581, 703.608)), 'whole'],
+    // its border, 2 px of a box 13 px high, is drawn ten times as large: how wide exactly isn't told
+    ['in a picture that is drawn larger, nothing is lost', picture(flush('margin-left:0.160684px', 'width:20.8462px;padding:0 0.0154241px;border:2.18328px solid', 1.90581, 703.608)), 'edge'],
+    ['in a picture that is drawn larger, without a border above, nothing is lost', picture(flush('margin-left:0.160684px', 'width:20.8462px;padding:0 0.0154241px;border:2.18328px solid;border-width:0 2.18328px', 1.90581, 703.608)), 'whole'],
     ['drawn larger, nothing is lost', flush('margin-left:0.160684px;transform:scale(3.59562);transform-origin:0 0', 'width:72.8462px;padding:0 0.0154241px;border:2.18328px solid', 1.90581, 703.608), 'whole'],
     ['zoomed, nothing is lost', flush('margin-left:5.51736px;zoom:5.95302', 'width:103.537px;border:1.35349px solid', 24.5288, 1353.97), 'whole'],
     ['zoomed, and it scrolls past the end it tells', rounded('zoom:1.58', 'width:54.03px', 698.5, 20, 0.61), 'end'],
@@ -184,24 +186,26 @@ describe.concurrent('content past the end of a region that scrolls, in a box wit
     expect(await zoomed(box(`${LAYOUT}width:100px`, box('width:60px;overflow:hidden', button(150))))).toBe(45);
   });
 
-  it('is not judged where the box scrolls nothing or does not say what it scrolls', async () => {
-    const cell = `<td style="${LAYOUT}width:100px;max-width:100px;padding:0">${button(200)}</td>`;
-    expect(await said(`<table><tr style="overflow-x:auto">${cell}</tr></table>`)).toBe('end');
-    for (const group of ['tbody', 'thead', 'tfoot']) expect([group, await said(`<table><${group} style="overflow-x:auto"><tr>${cell}</tr></${group}></table>`)]).toEqual([group, 'end']);
-    expect(await said(`<ruby style="overflow-x:auto">${box(`${LAYOUT}display:inline-block;width:100px`, button(200))}</ruby>`)).toBe('end');
+  it('is judged by the page where the box around it scrolls nothing, whatever its style says', async () => {
+    const cell = (width: number) => `<td style="${LAYOUT}width:100px;max-width:100px;padding:0">${button(width)}</td>`;
+    const table = (inner: string) => `<table style="border-spacing:0">${inner}</table>`;
+    const both = async (page: (width: number) => string) => [await said(page(200)), await said(page(400))];
+    expect(await both((width) => table(`<tr style="overflow-x:auto">${cell(width)}</tr>`))).toEqual(['whole', 80]);
+    for (const group of ['tbody', 'thead', 'tfoot']) expect([group, await both((width) => table(`<${group} style="overflow-x:auto"><tr>${cell(width)}</tr></${group}>`))]).toEqual([group, ['whole', 80]]);
+    expect(await both((width) => `<ruby style="overflow-x:auto">${box(`${LAYOUT}display:inline-block;width:100px`, button(width))}</ruby>`)).toEqual(['whole', 80]);
   });
 });
 
 describe.concurrent('what the end of a region that scrolls is not known well enough for', () => {
-  // a field's name stands in for its form's own property of that name
+  // a field's name stands in for its form's own property of that name: each is read past the field (page-walk.slow.test.ts)
   const form = (field: string, width: number) => `<form style="${REGION}"><input type="hidden" name="${field}">${box(LAYOUT, button(width))}</form>`;
   it.each([
-    ['its zoom, which is read past the field', 'currentCSSZoom', 300, 100],
+    ['its zoom', 'currentCSSZoom', 300, 100],
     ['its zoom, and nothing is lost', 'currentCSSZoom', 100, 'whole'],
-    ['how wide it is: nothing is said', 'clientWidth', 300, 'end'],
-    ['how far it scrolls: nothing is said', 'scrollWidth', 300, 'end'],
+    ['how wide it is', 'clientWidth', 300, 100],
+    ['how far it scrolls', 'scrollWidth', 300, 100],
     ['how far it scrolls, and nothing is lost', 'scrollWidth', 100, 'whole'],
-  ])('a form with a field named as %s', async (_, field, width, is) => {
+  ])('but a form is judged with a field named as %s', async (_, field, width, is) => {
     expect(await said(form(field, width))).toBe(is);
   });
 
@@ -209,17 +213,21 @@ describe.concurrent('what the end of a region that scrolls is not known well eno
     expect(await said(`<form style="${LAYOUT}position:absolute;width:200px"><input type="hidden" name="currentCSSZoom">${button(400)}</form>`)).toBe(80);
   });
 
-  // The browser gives the nearest box of another zoom as the offsetParent, though it isn't what the absolute box is placed in
+  // The browser gives the nearest box of another zoom as the offsetParent, though it isn't what the absolute box is placed in:
+  // the walk goes on to the one that is
   const zoomed = (inner: string, css = '') => box(`${LAYOUT}position:absolute;left:0;top:0;width:25px;zoom:2;${css}`, inner);
   it.each([
-    ['one that does not hold it', box('position:relative', box('overflow:auto;width:100px;height:40px', zoomed(button(80)))), 'end'],
-    ['one that does not hold it, around a box that does not either', box('position:relative', box('overflow:auto;width:100px;height:40px', box('', zoomed(button(80))))), 'end'],
+    ['one that does not hold it', box('position:relative', box('overflow:auto;width:100px;height:40px', zoomed(button(80)))), 'whole'],
+    ['one that does not hold it, around a box that does not either', box('position:relative', box('overflow:auto;width:100px;height:40px', box('', zoomed(button(80))))), 'whole'],
     ['one that holds it', box('position:relative;overflow:auto;width:100px;height:40px', zoomed(button(80))), 60],
     ['one that holds it, around a box that does', box('overflow:auto;width:100px;height:40px', box('position:relative', zoomed(button(80)))), 60],
     ['one that holds it in the flow', box(REGION, box('', box(`${LAYOUT}zoom:2;width:25px`, button(120)))), 40],
     ['a cell in it, of the same zoom, which the browser names too', box('position:relative;overflow:auto;width:100px;height:40px', `<table style="border-spacing:0"><td style="padding:0">${box(`${LAYOUT}position:absolute;left:0;top:0;width:50px`, button(160))}</td></table>`), 60],
-    ['one that is past the page itself, in a contained box', box(LAYOUT, box('overflow:auto;width:400px;height:40px', zoomed(button(80)))), 'end'],
-    ['one that is past the page itself, in a contained page', `<style>html{${LAYOUT}}</style>${box('overflow:auto;width:400px;height:40px', zoomed(button(80)))}`, 'end'],
+    ['one that is past the page itself, in a contained box', box(LAYOUT, box('overflow:auto;width:400px;height:40px', zoomed(button(80)))), 'whole'],
+    ['one that does not hold it, and it runs past the page, in a contained box', box(LAYOUT, box('overflow:auto;width:100px;height:40px', zoomed(button(180)))), 40],
+    ['one that holds it by a style alone', box('overflow:auto;width:100px;height:40px;transform:translateX(0)', zoomed(button(80))), 60],
+    ['one that may hold it by a style alone', box('overflow:auto;width:100px;height:40px;will-change:transform', zoomed(button(80))), 'edge'],
+    ['one that is past the page itself, in a contained page', `<style>html{${LAYOUT}}</style>${box('overflow:auto;width:400px;height:40px', zoomed(button(80)))}`, 'whole'],
   ])('for an absolute box of another zoom, a region: %s', async (_, body, is) => {
     expect(await said(body)).toBe(is);
   });
@@ -275,7 +283,7 @@ describe.concurrent('what the end of a region that scrolls is not known well eno
     ['the limit, of the page', box(`${LAYOUT}width:100px;margin-left:calc(1000360px - 20lh)`, button(150)), 'end', 50],
     ['its size', box(`transform-origin:0 0;scale:calc(1 + sign(${two}))`, region('')), 'end', 50],
     ['its zoom', box(`zoom:calc(1 + sign(${two}))`, region('')), 'end', 50],
-    ['the zoom of an absolute box', box('position:relative;overflow:auto;width:100px;height:40px', `<table style="border-spacing:0"><td style="padding:0">${box(`${LAYOUT}position:absolute;left:0;top:0;width:50px;zoom:calc(1 + sign(${two}))`, button(160))}</td></table>`), 'end', 60],
+    ['the zoom of an absolute box, which is cut before too', box('position:relative;overflow:auto;width:100px;height:40px', `<table style="border-spacing:0"><td style="padding:0">${box(`${LAYOUT}position:absolute;left:0;top:0;width:50px;zoom:calc(1 + sign(${two}))`, button(160))}</td></table>`), 220, 60],
   ])('one that is known with the text spacing alone, or without it alone, fails nothing: %s', async (_, body, without, spaced) => {
     await on(body, async (page) => {
       const known = await page.evaluateHandle(() => new Map() as Known);

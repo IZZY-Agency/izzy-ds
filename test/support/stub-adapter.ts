@@ -16,6 +16,8 @@ export interface StubInit {
   sourceReadsTranslations?: true;
   sourceLinkUnits?: NonNullable<Adapter['sourceLinkUnits']>;
   filesForTools?: Adapter['filesForTools'];
+  filesForCompile?: Adapter['filesForCompile'];
+  sourceAlsoReads?: Adapter['sourceAlsoReads'];
 }
 export interface StubAdapter extends Adapter {
   calls: { method: string; stage?: string; stages?: readonly Stage[]; scope?: CheckScope; files?: string[]; noTools?: true }[];
@@ -70,5 +72,7 @@ export function stubAdapter(platform: Platform, init: StubInit = {}): StubAdapte
   if (init.sourceReadsTranslations) adapter.sourceReadsTranslations = true;
   if (init.sourceLinkUnits) adapter.sourceLinkUnits = init.sourceLinkUnits;
   if (init.filesForTools) adapter.filesForTools = init.filesForTools;
+  if (init.filesForCompile) adapter.filesForCompile = init.filesForCompile;
+  if (init.sourceAlsoReads) adapter.sourceAlsoReads = init.sourceAlsoReads;
   return adapter;
 }

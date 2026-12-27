@@ -1,4 +1,5 @@
-// Issue #253: a folder that looking for the project can't list is said, never taken for an empty one. Real folders with
+// Issue #253: a folder that looking for the project can't list is said, never taken for an empty one; and issue #307: so is
+// a project file it can't read. Real folders and files with
 // real modes, through the registered adapters: the issue's table (an Astro app in apps/site, a Gradle project in android;
 // and the Astro app alone), adopt --propose, init --page and the setup plan. Every project here is a test input.
 import fs from 'node:fs';
@@ -6,13 +7,15 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { androidInstallSteps } from '../../src/adapters/android/install.js';
 import { adapters } from '../../src/adapters/index.js';
+import { webAdapter } from '../../src/adapters/web/index.js';
 import { adoptCommand } from '../../src/cli/commands/adopt.js';
 import { initCommand } from '../../src/cli/commands/init.js';
 import type { Adapter } from '../../src/core/adapter.js';
 import { CONFIG_PATH } from '../../src/core/config.js';
 import { PAGE_PATH, PROPOSAL_PATH } from '../../src/lifecycle/adopt/proposal.js';
 import type { InstallContext } from '../../src/core/seams.js';
-import { REPORT_PATH } from '../../src/lifecycle/adopt/scan.js';
+import { REPORT_PATH, runScan } from '../../src/lifecycle/adopt/scan.js';
+import { detectionLines } from '../../src/lifecycle/detect.js';
 import { PlanError } from '../../src/lifecycle/plan/types.js';
 import { planSetup, type SetupOptions } from '../../src/lifecycle/setup.js';
 import { KIT_DIR } from '../adapters/android/install-helpers.js';
@@ -31,6 +34,8 @@ const ANDROID = {
 };
 const said = (dir: string, project: string) =>
   `${dir} can't be listed (EACCES), so izzy-ds could not look for ${project} project there; make the folder readable (run chmod u+rx ${dir} from the repository root), then run this again`;
+const fileSaid = (file: string, project: string) =>
+  `${file} can't be read (EACCES), so izzy-ds could not look for ${project} project in it; make the file readable (run chmod u+r ${file} from the repository root), then run this again`;
 const REFUSED = 'no supported platform was detected, and izzy-ds could not look everywhere: ';
 
 const locked: string[] = [];
@@ -118,6 +123,116 @@ describe.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('a fol
   });
 });
 
+it('detectionLines: folders whose search was another platform\'s are said apart', () => {
+  const gap = (path: string) => ({ path, kind: 'folder', why: 'unreadable', code: 'EPERM' }) as const;
+  expect(detectionLines([{ ...gap('a'), platforms: ['web'] }, { ...gap('b'), platforms: ['ios'] }, { ...gap('c'), platforms: ['web'] }])).toEqual([
+    "each of a and c can't be listed (EPERM), so izzy-ds could not look for a web project there; make each readable, then run this again",
+    "b can't be listed (EPERM), so izzy-ds could not look for an iOS project there; make the folder readable, then run this again",
+  ]);
+});
+
+describe.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('a project file that detection cannot read (issue #307)', { timeout: limit(60_000) }, () => {
+  const PACKAGE = { 'site/package.json': ASTRO };
+  const fixture = (rel: string) => fs.readFileSync(path.resolve('test/fixtures/ios/detect', rel), 'utf8');
+  const IOS = { 'ios/App.xcodeproj/project.pbxproj': fixture('ios-app/ios/App.xcodeproj/project.pbxproj'), 'ios/App/AppApp.swift': fixture('entries/swiftui-app.swift') };
+  const ONLY_APPS: [string, Record<string, string>, string, string][] = [
+    ['web', PACKAGE, 'site/package.json', 'a web'],
+    ['iOS', IOS, 'ios/App.xcodeproj/project.pbxproj', 'an iOS'],
+    ['Android', ANDROID, 'android/app/build.gradle.kts', 'an Android'],
+  ];
+
+  it.each(ONLY_APPS)('adopt and adopt --propose, the only app a %s one: refused, naming the file, and nothing is written', async (_name, files, file, what) => {
+    const root = project(files);
+    lock(root, file);
+    for (const opts of [{}, { propose: true }]) {
+      const o = io(root);
+      expect(await adoptCommand(opts, o)).toBe(2);
+      expect([o.stdout.join(''), o.stderr.join('')]).toEqual(['', `izzy-ds adopt: ${REFUSED}${fileSaid(file, what)}\n`]);
+      expect(fs.existsSync(path.join(root, '.izzy-ds'))).toBe(false);
+    }
+  });
+
+  it('adopt with an app beside it: the report and adopt --propose say the file, and go on', async () => {
+    const root = project({ ...PACKAGE, ...ANDROID });
+    lock(root, 'site/package.json');
+    const o = io(root);
+    expect([await adoptCommand({}, o), o.stderr.join('')]).toEqual([0, '']);
+    expect(platforms(root)).toBe(`- android\n\n${fileSaid('site/package.json', 'a web')}`);
+    const p = io(root);
+    expect([await adoptCommand({ propose: true }, p), p.stderr.join('')]).toEqual([0, '']);
+    expect(p.stdout.join('')).toContain(`izzy-ds adopt: ${fileSaid('site/package.json', 'a web')}\n`);
+  });
+
+  // review 1 of #329, finding 7
+  it('the report says a package.json once: with the platforms, not again as not read; what only the scan reads stays', async () => {
+    const root = project({ 'package.json': ASTRO, 'packages/own/package.json': ASTRO, 'packages/own/deep/er/package.json': ASTRO });
+    lock(root, 'packages/own/package.json');
+    lock(root, 'packages/own/deep/er/package.json');
+    expect(await adoptCommand({}, io(root))).toBe(0);
+    expect(platforms(root)).toBe(`- web\n\n${fileSaid('packages/own/package.json', 'a web')}`);
+    const report = fs.readFileSync(path.join(root, REPORT_PATH), 'utf8').replaceAll('\\', '');
+    expect(/^Not read:.*$/m.exec(report)?.[0]).toBe('Not read: packages/own/deep/er/package.json (EACCES).');
+    fs.chmodSync(path.join(root, 'packages/own/deep/er/package.json'), 0o644);
+    expect(await adoptCommand({}, io(root))).toBe(0);
+    expect(fs.readFileSync(path.join(root, REPORT_PATH), 'utf8')).not.toContain('Not read:');
+  });
+
+  // review 2 of #329, finding 3: another user of the file may change it between the two reads
+  it('a package.json that is not JSON once it can be read stays in the web section, beside what detection says of it', async () => {
+    const root = project({ 'package.json': ASTRO, 'site/package.json': '{' });
+    const restored: Adapter = { ...webAdapter, detect: async (r) => {
+      lock(root, 'site/package.json');
+      const answer = await webAdapter.detect(r);
+      fs.chmodSync(path.join(root, 'site/package.json'), 0o644);
+      return answer;
+    } };
+    const scan = await runScan(root, [restored]);
+    expect(scan.gaps.map((g) => g.path)).toEqual(['site/package.json']);
+    expect(scan.sections[0]!.markdown.replaceAll('\\', '')).toContain('Not read: site/package.json (not JSON).');
+  });
+
+  // finding 8
+  it('300 files are one text with the remedy once: 20 names and the count of the rest in the refusal and the proposal, every name in the report', async () => {
+    const names = Array.from({ length: 300 }, (_, i) => `packages/p${String(i).padStart(3, '0')}/package.json`);
+    const root = project(Object.fromEntries(names.map((n) => [n, ASTRO])));
+    for (const n of names) lock(root, n);
+    const first = names.slice(0, 20);
+    const rest = `can't be read (EACCES), so izzy-ds could not look for a web project in them; make each readable (run chmod u+r ${first.join(' ')} from the repository root, and the same for the other 280), then run this again`;
+    const text = `each of ${first.join(', ')} and 280 more ${rest}`;
+    const o = io(root);
+    expect(await adoptCommand({}, o)).toBe(2);
+    expect(o.stderr.join('')).toBe(`izzy-ds adopt: ${REFUSED}${text}\n`);
+    write(root, ANDROID);
+    expect(await adoptCommand({}, io(root))).toBe(0);
+    expect(platforms(root)).toBe(`- android\n\neach of ${names.slice(0, -1).join(', ')} and ${names.at(-1)} ${rest}`);
+    let p = io(root);
+    for (const [name, run] of [['adopt', () => adoptCommand({ propose: true }, p)], ['init', () => initCommand({ page: true }, p)]] as const) {
+      p = io(root);
+      expect(await run()).toBe(0);
+      expect(p.stdout.join('').split('\n').filter((l) => l.includes("can't be read"))).toEqual([`izzy-ds ${name}: ${text}`]);
+    }
+  });
+
+  it.each(ONLY_APPS)('init --page, the only app a %s one: refused, naming the file; with an app beside it the file is said', async (_name, files, file, what) => {
+    const other = file.startsWith('android') ? PACKAGE : ANDROID;
+    const from = project(WEB);
+    expect(await adoptCommand({ propose: true }, io(from))).toBe(0);
+    const proposal = { [PROPOSAL_PATH]: fs.readFileSync(path.join(from, PROPOSAL_PATH), 'utf8') };
+    const alone = project({ ...files, ...proposal });
+    lock(alone, file);
+    const e = io(alone);
+    expect(await initCommand({ page: true }, e)).toBe(2);
+    expect(e.stderr.join('')).toBe(`izzy-ds init: ${REFUSED}${fileSaid(file, what)}\n`);
+    expect(fs.existsSync(path.join(alone, PAGE_PATH))).toBe(false);
+
+    const both = project({ ...files, ...other, ...proposal });
+    lock(both, file);
+    const o = io(both);
+    expect([await initCommand({ page: true }, o), o.stderr.join('')]).toEqual([0, '']);
+    expect(o.stdout.join('')).toContain(`izzy-ds init: ${fileSaid(file, what)}\n`);
+  });
+});
+
 describe.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('the setup plan, by the real detection', { timeout: limit(120_000) }, () => {
   const opts = (over: Partial<SetupOptions> = {}): SetupOptions => ({
     createdAt: '2026-12-27T09:00:00.000Z', mode: 'init', role: 'both', locales: ['en'], sourceLocale: 'en', a11y: 'AA', agents: ['claude-code'], owners: ['@octo-org/design-system'], prefix: 'fx', ...over,
@@ -147,6 +262,25 @@ describe.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('the s
     expect((e as PlanError).message).toBe(`${REFUSED}${said('apps', 'a web, iOS or Android')}; or, to go on without looking there, name the platforms with --platforms`);
     const { notes } = await plan(root, opts({ platforms: ['web'] }));
     expect(notes.filter((n) => n.includes("can't be listed"))).toEqual([]);
+  });
+
+  it('a project file it cannot read: refused with no platform found, a note beside one (issue #307)', async () => {
+    const root = await repo({ 'site/package.json': ASTRO });
+    lock(root, 'site/package.json');
+    await expect(plan(root, opts())).rejects.toThrow(`${REFUSED}${fileSaid('site/package.json', 'a web')}; or, to go on without looking there, name the platforms with --platforms`);
+    write(root, WEB);
+    const { notes } = await plan(root, opts());
+    expect(notes.filter((n) => n.includes("can't be read"))).toEqual([fileSaid('site/package.json', 'a web')]);
+  });
+
+  it('several files are one note', async () => {
+    const root = await repo({ ...WEB, 'a/package.json': ASTRO, 'b/package.json': ASTRO });
+    lock(root, 'a/package.json');
+    lock(root, 'b/package.json');
+    const { notes } = await plan(root, opts());
+    expect(notes.filter((n) => n.includes("can't be read"))).toEqual([
+      "each of a/package.json and b/package.json can't be read (EACCES), so izzy-ds could not look for a web project in them; make each readable (run chmod u+r a/package.json b/package.json from the repository root), then run this again",
+    ]);
   });
 
   // the web installer's own steps: only setup knows whether packageDir was named or is the default

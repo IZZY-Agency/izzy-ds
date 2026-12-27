@@ -17,7 +17,7 @@ import type { Platform } from '../core/types.js';
 import { ciWorkflowStep } from './ci/workflow.js';
 import { assertPackageDir, planGapNotes } from './detect.js';
 import { isMissing, pathExists, readTextOptional } from './errno.js';
-import { IMPECCABLE_SKILL_FILES, checkImpeccableRecord, impeccableInstall } from './impeccable.js';
+import { IMPECCABLE_SKILL_FILES, checkImpeccableRecord, plannedInstall } from './impeccable.js';
 import { kitVersionVerdict } from './kit-version.js';
 import { cliCommand, kitVersion } from './package.js';
 import { finalizePlan } from './plan/finalize.js';
@@ -123,12 +123,12 @@ export async function planUpdate(root: string, opts: UpdateOptions, deps: Update
   for (const agent of Object.keys(HOOK_HOSTS_BY_AGENT) as (keyof typeof HOOK_HOSTS_BY_AGENT)[]) {
     const host = HOOK_HOSTS_BY_AGENT[agent];
     if (!(await pathExists(path.join(root, ...host.split('/'))))) continue;
-    const { made, note } = updateHookStep(agent, await hookHostText(root, host), packageDir);
+    const { made, note, removal } = updateHookStep(agent, await hookHostText(root, host), packageDir);
     if (note !== undefined) notes.push(note);
     if (made === undefined) continue;
     if ('kind' in made) steps.push(made);
     else conflicts.push(made);
-    hooks.push({ ...izzyHookListing(agent, packageDir), installedBy: host });
+    if (removal !== true) hooks.push({ ...izzyHookListing(agent, packageDir), installedBy: host });
   }
   // 6. the izzy-ds pin: the exact running version (spec §9.5), before the adapters so their pins edit the text it leaves
   const pkgJsonPath = packageDir === '.' ? 'package.json' : `${packageDir}/package.json`;
@@ -232,7 +232,8 @@ export async function planUpdate(root: string, opts: UpdateOptions, deps: Update
   // It comes before impeccable's installer, as in the wire plan (issue #139): the journal doesn't hold what that one writes
   steps.push(install);
   const skip = (s: ApplyStep, decided: { steps: readonly ApplyStep[] }) => s === install && !decided.steps.some((k) => k.kind === 'integrate' && k.path === pkgJsonPath);
-  // 10. impeccable, for each agent whose skill on disk isn't the bundle the manifest recorded (the installer's pin)
+  // 10. impeccable, for each agent whose skill on disk isn't the bundle the manifest recorded (the installer's pin), or whose
+  // hooks are gone while it is (issue #83)
   const findings = await checkImpeccableRecord(root, manifest, cli, packageDir);
   // review 1 U09: a skill whose SKILL.md holds no readable version after an install by this installer (the manifest
   // records the installer and no bundle for the agent) was repaired once already: it is named in a note, never planned
@@ -245,10 +246,11 @@ export async function planUpdate(root: string, opts: UpdateOptions, deps: Update
     notes.push(`${IMPECCABLE_SKILL_FILES[a]} holds no readable impeccable version after impeccable ${installer} installed it; update doesn't install it again: check that file, or install impeccable for ${a} by hand`);
   }
   const repair = agents.filter((a) => !triedOnce(a) && findings.some((f) => f.agent === a && f.state !== 'ok'));
-  const impeccable = repair.length === 0 ? null : impeccableInstall(compat, repair);
+  const impeccable = repair.length === 0 ? null : await plannedInstall(root, compat, repair);
   if (impeccable !== null) {
     steps.push(impeccable.step);
     hooks.push(...impeccable.hooks.map((h) => ({ ...h, installedBy: impeccable.step })));
+    notes.push(...impeccable.notes);
     for (const f of findings) if (repair.includes(f.agent) && f.message !== null) notes.push(f.state === 'drift' ? `error: ${f.message}` : f.message);
   }
 

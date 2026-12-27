@@ -29,7 +29,6 @@ import { CONTRAST_NOTE, EXPECTED_PATH, contrastFile, expectedTestFile, pinnedNam
 import { CONTRAST_PATH } from '../tokens/contrast.js';
 import { PROPOSAL_PATH, parseProposal } from './adopt/proposal.js';
 import { ciWorkflowStep } from './ci/workflow.js';
-import { shellWord } from './shell.js';
 import { OWNERS_PATH, OwnersError, codeownersFileFor, codeownersGenerator, parseOwners, readOwners } from './codeowners.js';
 import { ArtifactError, homeArtifactGenerator } from './home/artifact.js';
 import { tokensGenerator } from '../tokens/generator.js';
@@ -38,7 +37,7 @@ import { assertLooked, assertPackageDir, detectPlatforms, planGapNotes } from '.
 import { assertRepoTop } from './repo-top.js';
 import { foundationSteps } from './foundations.js';
 import { fetchHomeArtifact, parseHomeSpec, type GitRunner } from './home/git.js';
-import { optionArg, proposalRoute, setupRetry, withConfigured } from './adopt/phases.js';
+import { optionArg, proposalRoute, setupRetry, setupWord, withConfigured } from './adopt/phases.js';
 import { checkOptionFlags, optionPath, parseOptionFlags, withOption, type OptionFlag } from './option-flags.js';
 import { namesOption, type RefusedOption } from '../core/option-refusal.js';
 import { unscannablePlatforms } from './adopt/scan.js';
@@ -50,7 +49,7 @@ import { finalizePlan } from './plan/finalize.js';
 import { blockKey } from './plan/manifest.js';
 import { PlatformPatchError, excusePlatformUnits, mergePlatformPatch } from './plan/platform-patch.js';
 import { PlanError, type AgentId, type ApplyStep, type Conflict, type DraftHook, type Plan } from './plan/types.js';
-import { HOOK_HOST_MAX, TOO_LARGE, hookConfigStep, izzyHookListing } from './wire/hooks.js';
+import { HOOK_HOST_MAX, TOO_LARGE, izzyHookListing, updateHookStep } from './wire/hooks.js';
 import { defaultAgents, packageInfo } from './wire/wire.js';
 import { SCAFFOLD_REQUIRED } from './scaffold-flags.js';
 import { PRODUCT_FACTS_MARKER, PRODUCT_PATH, productFactsBlock, productFactsStep } from './wire/product-facts.js';
@@ -498,7 +497,7 @@ function assertAgrees(onDisk: Config, opts: SetupOptions, cli: string): void {
         : flag === '--role' && current === 'consumer'
           ? consumerWayOut(opts, home)
           : REQUIRED_FLAGS.has(flag)
-          ? `pass ${flag} ${/^[A-Za-z0-9@+._/,-]+$/.test(current) ? current : shellWord(current)}${flag === '--role' && current !== 'consumer' && opts.home !== undefined ? ' and drop --home' : ''}`
+          ? `pass ${flag} ${setupWord(current)}${flag === '--role' && current !== 'consumer' && opts.home !== undefined ? ' and drop --home' : ''}`
           : `drop ${flag}`;
   throw new PlanError(
     'invalid',
@@ -795,15 +794,18 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
     steps.push({ kind: 'create', path: OWNERS_PATH, contents: owners.map((o) => `${o}\n`).join(''), owner: 'project' });
   }
 
-  // 7. the izzy-ds hook configs (Cursor has no izzy-ds hook, spec §8)
+  // 7. the izzy-ds hook configs (Cursor has no izzy-ds hook, spec §8); on a re-run what the team set in a group already
+  // there stays, by update's own rule (issue #75)
   const agents = opts.agents ?? (await defaultAgents(root)); // the wire's rule: the skill folders it installed
   for (const agent of HOOK_AGENTS) {
     if (!agents.includes(agent)) continue;
     const host = agent === 'claude-code' ? '.claude/settings.json' : '.codex/hooks.json';
-    const made = hookConfigStep(agent, await hookHostText(root, host), packageDir);
+    const { made, note, removal } = updateHookStep(agent, await hookHostText(root, host), packageDir, opts.mode);
+    if (note !== undefined) notes.push(note);
+    if (made === undefined) continue;
     if ('kind' in made) steps.push(made);
     else conflicts.push(made);
-    hooks.push({ ...izzyHookListing(agent, packageDir), installedBy: host }); // listed only while the plan keeps that step
+    if (removal !== true) hooks.push({ ...izzyHookListing(agent, packageDir), installedBy: host }); // listed only while the plan keeps that step
   }
 
   // 8. a home's product facts; 9. a consumer's CODEOWNERS block; 10. a home's first build

@@ -24,7 +24,7 @@ import { requiredStandardTokens } from '../core/standard-tokens.js';
 import type { CheckUnitResult, Evaluation, Finding, Gap, Level, Platform, Scope, ScopePolicy, Stage } from '../core/types.js';
 import { isMissing, pathExists, readTextOptional } from './errno.js';
 import { listHomeTagCommits, type GitRunner } from './home/git.js';
-import { checkImpeccableRecord, handlersOf, IMPECCABLE_RELEASES, impeccableInstall } from './impeccable.js';
+import { checkImpeccableRecord, hooksDeclinedMessage, hooksGoneMessage, IMPECCABLE_RELEASES, impeccableHooks } from './impeccable.js';
 import { cliCommand, kitVersion } from './package.js';
 import { kitVersionVerdict } from './kit-version.js';
 import { findBlock } from './plan/blocks.js';
@@ -34,7 +34,6 @@ import { PlanError } from './plan/types.js';
 import { loadManifest, MANIFEST_PATH, type KitManifest } from './plan/manifest.js';
 import { HOOK_HOSTS, KIT_THROUGH_LINK_WHY, kitPathTrusted } from './plan/ownership.js';
 import { assertPackageDir } from './detect.js';
-import { printedWord } from './shell.js';
 import { HOOK_HOST_MAX, izzyHookListing, kitHookState, TOO_LARGE, type HookAgent } from './wire/hooks.js';
 import type { AgentId } from './plan/types.js';
 import { groupTrustReasons } from './trust/group.js';
@@ -352,10 +351,11 @@ async function readJson(root: string, rel: string): Promise<{ doc: unknown } | {
 const HOOK_AGENTS: readonly HookAgent[] = ['claude-code', 'codex'];
 
 // `kitHook`: whether some host holds the izzy-ds hook, or can't be read well enough to say it doesn't.
-async function hooksArea(root: string, manifest: KitManifest | null, packageDir: string, update: UpdateAdvice): Promise<{ items: DoctorItem[]; kitHook: boolean }> {
+async function hooksArea(root: string, manifest: KitManifest | null, cli: string, packageDir: string, update: UpdateAdvice): Promise<{ items: DoctorItem[]; kitHook: boolean }> {
   const out: DoctorItem[] = [];
   let hosts = 0;
   let kitHook = false;
+  const reported = new Set<string>(); // the hosts whose own line says they can't be read or merged into
   for (const agent of HOOK_AGENTS) {
     const host = izzyHookListing(agent).file;
     let text: string | typeof TOO_LARGE;
@@ -366,6 +366,7 @@ async function hooksArea(root: string, manifest: KitManifest | null, packageDir:
       if (isMissing(e)) continue;
       hosts++;
       kitHook = true;
+      reported.add(host);
       out.push(item('hooks', 'problem', `${host} can't be read: ${messageOf(e)}`));
       continue;
     }
@@ -374,8 +375,10 @@ async function hooksArea(root: string, manifest: KitManifest | null, packageDir:
     // described as configured, never as checking anything
     const state = kitHookState(agent, text, packageDir);
     if (state.kind !== 'missing') kitHook = true;
-    if (state.kind === 'unmergeable') out.push(item('hooks', 'problem', `${host}: ${state.why}`));
-    else if (state.kind === 'missing') out.push(item('hooks', 'problem', `${host} has no izzy-ds hook; ${update.runs ? `${update.text} to add it again` : update.text}`));
+    if (state.kind === 'unmergeable') {
+      reported.add(host);
+      out.push(item('hooks', 'problem', `${host}: ${state.why}`));
+    } else if (state.kind === 'missing') out.push(item('hooks', 'problem', `${host} has no izzy-ds hook; ${update.runs ? `${update.text} to add it again` : update.text}`));
     else if (state.kind === 'wrong-event') {
       out.push(item('hooks', 'problem', `${host}: the izzy-ds hook is under another event than ${izzyHookListing(agent).event}, so it doesn't run after an edit; move it there by hand (update keeps it as the team set it)`));
     } else if (state.kind === 'stale') {
@@ -390,15 +393,20 @@ async function hooksArea(root: string, manifest: KitManifest | null, packageDir:
   if (record !== undefined && release === undefined) {
     out.push(item('hooks', 'info', `impeccable ${record.installer}'s hook files aren't known to this izzy-ds, so they aren't checked`));
   }
-  for (const agent of Object.keys(record?.bundles ?? {}) as AgentId[]) {
-    for (const listing of release?.hooks[agent] ?? []) {
-      const read = await readJson(root, listing.file);
-      if ('problem' in read) out.push(item('hooks', 'problem', read.problem));
-      else if ('missing' in read || !handlersOf(read.doc, listing.event).some((h) => h['command'] === listing.command)) {
-        // no izzy-ds command restores it while the bundle is in place (init skips the install and update repairs only the
-        // bundle, review 1 D05): the installer the kit plans at setup, for the recorded version, does
-        const install = impeccableInstall({ izzyDs: kitVersion(), tools: { impeccable: record!.installer } }, [agent]).step.command.map((w) => printedWord(w)).join(' ');
-        out.push(item('hooks', 'problem', `${listing.file} is missing impeccable's ${listing.event} hook, which no izzy-ds command restores while impeccable's skill is in place; to install it again, run ${install} from the repo's root`));
+  for (const agent of release === undefined ? [] : (Object.keys(record?.bundles ?? {}) as AgentId[])) {
+    const state = await impeccableHooks(root, agent, release!.version);
+    if (state === null) continue;
+    if (state.kind === 'gone') out.push(item('hooks', 'problem', hooksGoneMessage(state.file, agent, cli, packageDir)));
+    else if (state.kind === 'declined') out.push(item('hooks', 'info', hooksDeclinedMessage(state.file, state.configs, agent, cli, packageDir)));
+    else if (state.kind === 'unread') {
+      if (!reported.has(state.file)) out.push(item('hooks', 'problem', state.why));
+    } else {
+      for (const e of state.edited) {
+        out.push(item('hooks', 'info', `${e.file}: impeccable's ${e.event} hook runs another ${e.windows ? 'Windows command (commandWindows)' : 'command'} than impeccable's installer writes; izzy-ds leaves it as the team set it`));
+      }
+      // never impeccable's own `hooks on`: it resets what a team changed, in every agent's file (real runs, 2026-12-27)
+      for (const m of state.missing) {
+        out.push(item('hooks', 'problem', `${state.file} is missing impeccable's ${m.event} hook; to put it back, add this entry to the list hooks.${m.event} of that file (make the list if there is none): ${m.entry}`));
       }
     }
   }
@@ -694,7 +702,7 @@ export async function diagnose(root: string, opts: DoctorOptions, deps: DoctorDe
   if (manifest !== null) await guard('versions', () => versionsArea(root, manifest, cli, packageDir, deps.pkgRoot, update));
   let kitHook = true; // unknown until the hooks area says otherwise: trust is then checked
   await guard('hooks', async () => {
-    const hooks = await hooksArea(root, manifest, packageDir, update);
+    const hooks = await hooksArea(root, manifest, cli, packageDir, update);
     kitHook = hooks.kitHook;
     return hooks.items;
   });

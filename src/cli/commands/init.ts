@@ -18,7 +18,7 @@ import type { Platform } from '../../core/types.js';
 import { renderApprovalPage } from '../../lifecycle/adopt/page.js';
 import { assertOwnPath } from '../../lifecycle/adopt/own-path.js';
 import { assertPlainAdoptionFolders, PAGE_PATH, PROPOSAL_PATH, parseProposal } from '../../lifecycle/adopt/proposal.js';
-import { assertLooked, detectionGap, detectPlatforms } from '../../lifecycle/detect.js';
+import { assertLooked, detectionLines, detectPlatforms } from '../../lifecycle/detect.js';
 import { ArtifactError } from '../../lifecycle/home/artifact.js';
 import type { GitRunner } from '../../lifecycle/home/git.js';
 import { printedCli, printedSteps, readerPath, shellElsewhere } from '../../lifecycle/package.js';
@@ -112,7 +112,7 @@ async function page(root: string, io: CommandIO, adapters: readonly Adapter[], p
         `init --scaffold writes the token source once every cluster is approved or skipped.`,
     ),
   );
-  for (const g of detected.gaps) io.out(line(`izzy-ds init: ${detectionGap(g)}`));
+  for (const l of detectionLines(detected.gaps)) io.out(line(`izzy-ds init: ${l}`));
   return 0;
 }
 

@@ -12,5 +12,5 @@ it('the reflow viewports, the added text spacing and the cache format change tog
   expect(
     { ...REFLOW_VIEWPORTS, spacing: TEXT_SPACING, format: Number(format) },
     'a changed viewport or spacing needs a higher CACHE_FORMAT in src/check/cache.ts, or a pass measured with the old one is reused; a higher format for another reason is only noted here',
-  ).toEqual({ narrow: { width: 320, height: 256, deviceScaleFactor: 1 }, wide: { width: 1280, height: 800, deviceScaleFactor: 1 }, spacing: { lineHeight: 1.5, letterSpacing: 0.12, wordSpacing: 0.16, afterParagraph: 2 }, format: 8 });
+  ).toEqual({ narrow: { width: 320, height: 256, deviceScaleFactor: 1 }, wide: { width: 1280, height: 800, deviceScaleFactor: 1 }, spacing: { lineHeight: 1.5, letterSpacing: 0.12, wordSpacing: 0.16, afterParagraph: 2 }, format: 10 });
 });

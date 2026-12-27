@@ -30,9 +30,9 @@ export interface AdapterContext<O> {
 }
 
 /**
- * What looking for a platform's project answered. `gaps`: the folders it would have looked in and could not, so with
- * `found` false the project may still be there (issue #253); every caller decides what that means for it. A folder the
- * search never enters (node_modules, build outputs) is none, nor is one it did not need once it had its answer.
+ * What looking for a platform's project answered. `gaps`: the folders it would have looked in and could not (issue #253),
+ * and the project files it could not read (issue #307), so with `found` false the project may still be there; every
+ * caller decides what that means for it. A folder the search never enters (node_modules, build outputs) is none, nor is one it did not need once it had its answer.
  */
 export interface Detection {
   found: boolean;
@@ -49,6 +49,10 @@ export interface Adapter<O = unknown> {
   // true when its source stage also reads the platform's `translations` (iOS: the copy units over String Catalogs), so a
   // scoped edit of a translation file runs that stage (review codex-1 R14); absent: only `source` files do
   sourceReadsTranslations?: true;
+  // Those of `files` (changed paths, also ones no scope can hold) that its source stage reads besides `source` and
+  // `translations`, by the name its options give them, as `files` spells them and whether or not one is there: web's
+  // translation catalogs. A scoped edit of one runs that stage (issue #285). Absent: there are none
+  sourceAlsoReads?(ctx: AdapterContext<O>, files: readonly string[]): string[];
   // What its source stage says of the symbolic links among the files of `ctx.scope`, found by that stage's own walk and
   // without a tool (all three): a scoped edit of a link runs the stage only where this names one (issue #252). Absent:
   // where a glob matches the link's own path, as for any file
@@ -62,6 +66,10 @@ export interface Adapter<O = unknown> {
   // `ctx` is the context of the run it is asked for, as the stage will get it, but without `noTools`: that is what the
   // answer decides. Absent: every file needs the tools
   filesForTools?(ctx: AdapterContext<O>): Promise<string[]>;
+  // those of filesForTools' answer that need a tool only because a stylesheet that is compiled may read them: nothing in
+  // such a path (a README, a deleted partial) shows why a tool is asked for, so a refused tool's report names it and says
+  // that. Asked only then, with the same `ctx`. Absent: there is none
+  filesForCompile?(ctx: AdapterContext<O>): Promise<string[]>;
   // the rendered rules a spec's `rendered-exceptions` may cover on this platform (issue #160): a platform's own audit
   // that can be wrong on an element. Absent: none. Never a screenshot comparison, a crash or a missing render. A refused
   // rule says why, in words the `<p>/rendered-exception-rule` finding prints.
@@ -80,7 +88,9 @@ export interface Adapter<O = unknown> {
   // imports couldn't be followed (repo paths), so that a refusal can name them; an adapter that can't say tells none.
   // `onGap` is told what a walk of the adapter's own (an import glob's) could not look at.
   dependencies(ctx: AdapterContext<O>, files: string[], onUnresolved?: (file: string) => void, onGap?: (gap: RepoGap) => void): Promise<Record<string, string[]> | null>;
-  scan(root: string): Promise<ScanSection>; // read-only, for `adopt`
+  // read-only, for `adopt`. `said`: what this adapter's detection could not read, which the report names already: not said
+  // again where the scan could not read it for the same reason
+  scan(root: string, said?: readonly RepoGap[]): Promise<ScanSection>;
   // what the project's own files lack for this platform's generated code or checks to work, for `doctor` (its `platforms`
   // area). It only reads files: it starts no process, runs no build and writes nothing. A `problem` is what those files
   // decide by themselves; what only a build can tell is an `info` that says what was read. Absent: the platform has no

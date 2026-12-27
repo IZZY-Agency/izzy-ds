@@ -13,12 +13,15 @@ import type { TextItem } from '../pseudo/classify.js';
  * document title, which the gallery sets as well (Storybook writes the story id there).
  */
 export function collectTexts(chrome: string | null = null): TextItem[] {
+  // read by its prototype: an element with the name of a property (`<form name="body">`) stands in for it on the document itself
+  const body = Reflect.get(Document.prototype, 'body', document) as HTMLElement | null;
+  const first = (selector: string) => Document.prototype.querySelector.call(document, selector);
   const SKIPPED = new Set(['script', 'style', 'template', 'noscript']);
   const ATTRIBUTES = ['aria-label', 'aria-description', 'alt', 'title', 'placeholder'];
   const clean = (s: string) => s.replace(/\s+/g, ' ').trim();
   const pathOf = (el: Element): string => {
     const parts: string[] = [];
-    for (let cur: Element | null = el; cur !== null && cur !== document.body; cur = cur.parentElement) {
+    for (let cur: Element | null = el; cur !== null && cur !== body; cur = cur.parentElement) {
       let n = 1;
       for (let sib = cur.previousElementSibling; sib !== null; sib = sib.previousElementSibling) if (sib.localName === cur.localName) n += 1;
       parts.unshift(`${cur.localName}:nth-of-type(${n})`);
@@ -47,13 +50,13 @@ export function collectTexts(chrome: string | null = null): TextItem[] {
       } else if (child.nodeType === Node.ELEMENT_NODE) visit(child as Element);
     }
   };
-  if (document.body !== null) visit(document.body);
+  if (body !== null) visit(body);
   const out = [...texts, ...attrs];
-  const title = clean(document.title);
+  const title = clean(Reflect.get(Document.prototype, 'title', document) as string);
   // a title marked translate="no" is runtime data too (the states route's own `<component> · <state>`), like a subtree
-  const titleData = document.querySelector('title')?.getAttribute('translate')?.trim().toLowerCase() === 'no';
+  const titleData = first('title')?.getAttribute('translate')?.trim().toLowerCase() === 'no';
   if (title !== '' && chrome === null && !titleData) out.push({ kind: 'attr', text: title, where: 'title' });
-  const description = document.querySelector('meta[name="description" i]')?.getAttribute('content');
+  const description = first('meta[name="description" i]')?.getAttribute('content');
   if (description !== undefined && description !== null && clean(description) !== '') {
     out.push({ kind: 'attr', text: clean(description), where: 'meta-description' });
   }

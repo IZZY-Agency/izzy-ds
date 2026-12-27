@@ -79,6 +79,8 @@ export const STORY_RENDER_MS = 30_000; // the story's render reaches a final pha
  * 10's preview runtime) is `finished`, after the play function and `afterEach`. The body's `sb-show-main` class comes
  * before React renders, so it proves nothing. A story that throws fails the unit with Storybook's own message. Each wait has
  * its own deadline, so a page that is no Storybook preview, or a runtime whose internals moved, fails fast and says which.
+ * Here and in visit the document is read by its prototype: an element of the page with the name of a property
+ * (`<img name="body">`) stands in for it on the document itself.
  */
 export async function storyRendered(page: Pick<Page, 'waitForFunction' | 'evaluate'>): Promise<void> {
   await page.waitForFunction(() => '__STORYBOOK_PREVIEW__' in window, undefined, { polling: 50, timeout: STORYBOOK_PREVIEW_MS }).catch((err: unknown) => {
@@ -87,13 +89,13 @@ export async function storyRendered(page: Pick<Page, 'waitForFunction' | 'evalua
   const phase = await page.waitForFunction(() => {
     const preview = (window as { __STORYBOOK_PREVIEW__?: { currentRender?: { phase?: string } } }).__STORYBOOK_PREVIEW__;
     const now = preview?.currentRender?.phase;
-    if (document.body.classList.contains('sb-show-errordisplay')) return 'errored';
+    if ((Reflect.get(Document.prototype, 'body', document) as HTMLElement).classList.contains('sb-show-errordisplay')) return 'errored';
     return now === 'finished' || now === 'errored' || now === 'aborted' ? now : false;
   }, undefined, { polling: 50, timeout: STORY_RENDER_MS }).then((h) => h.jsonValue()).catch((err: unknown) => {
     throw new Error(`Storybook didn't finish rendering the story in ${STORY_RENDER_MS / 1000} s: __STORYBOOK_PREVIEW__.currentRender.phase never became finished, errored or aborted (${String((err as Error)?.message ?? err).split('\n')[0]})`, { cause: err });
   });
   if (phase !== 'finished') {
-    const message = await page.evaluate(() => document.getElementById('error-message')?.textContent?.trim() ?? '');
+    const message = await page.evaluate(() => Document.prototype.getElementById.call(document, 'error-message')?.textContent?.trim() ?? '');
     throw new Error(`Storybook didn't render the story (${phase})${message === '' ? '' : `: ${message}`}`);
   }
 }
@@ -156,9 +158,9 @@ async function visit<T>(
     const response = await page.goto(unit.url);
     if (response !== null && response.status() >= 400) throw new Error(`${unit.url} answered HTTP ${response.status()}`);
     if (unit.gallery === 'storybook') await storyRendered(page);
-    await page.evaluate(() => document.fonts.ready.then(() => undefined));
+    await page.evaluate(() => (Reflect.get(Document.prototype, 'fonts', document) as FontFaceSet).ready.then(() => undefined));
     const had = await page.evaluate(() => {
-      const h = document.documentElement;
+      const h = Reflect.get(Document.prototype, 'documentElement', document) as HTMLElement;
       return { brand: h.getAttribute('data-brand'), theme: h.getAttribute('data-theme'), contrast: h.getAttribute('data-contrast'), dir: h.getAttribute('dir'), lang: h.getAttribute('lang') };
     });
     const problem = pageConfigProblem(had, unit.config, unit.gallery === 'storybook');

@@ -121,6 +121,7 @@ export type PackageManager = 'npm' | 'pnpm' | 'yarn-classic' | 'yarn-berry'; // 
 export interface InstallGap {
   gap: RepoGap;
   so: string; // what follows for the plan: `izzy-ds took android as the Gradle root, and another may be in that folder`
+  soOfSeveral?: string; // `so` where one line says it of several places alike; absent: the same words
   if?: { there: string; then: string }; // the way on: `if <there> is there, <make it readable> and <then>`
   tells?: string; // what says more once it is readable: `the next check names any tool that is missing`
   again?: string; // what to run again; absent: `plan again`

@@ -138,7 +138,10 @@ const unitResult = z
 // no `#reflow` unit and nothing would say so.
 // Format 7 (#126): the same of a format 6 entry and the `#text-spacing` unit.
 // Format 8 (#270): the same of a format 7 entry and the `#axe-320` unit.
-const CACHE_FORMAT = 8;
+// Format 9 (#306): an older entry may hold a reflow or text spacing finding that was an artefact of the measurement, or
+// lack the note on what couldn't be judged; the digest's kit version doesn't tell the two apart, so none is read.
+// Format 10 (#321): the same of a format 9 entry, for ten older faults of that measurement and one of tables.
+const CACHE_FORMAT = 10;
 const entry = z.object({ version: z.literal(CACHE_FORMAT), key: z.string(), digest: z.string().min(1), results: z.array(unitResult) }).strict();
 
 interface OddPath {

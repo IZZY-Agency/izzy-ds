@@ -473,7 +473,7 @@ function sassLookup(at: string, fromImport = false): string[] {
   return [];
 }
 
-const SASS_EXTENSIONS = new Set(['.scss', '.sass', '.css']);
+export const SASS_EXTENSIONS: ReadonlySet<string> = new Set(['.scss', '.sass', '.css']);
 
 // For `@import`, a file's import-only variant (`x.import.scss`) when it exists, as Sass's `_resolveImportOnly`.
 const importOnly = (file: string, fromImport: boolean) => {

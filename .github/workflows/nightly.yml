@@ -1,8 +1,9 @@
 name: nightly
-# The tests that take too long for a pull request, and those that need root (issue #135). A file of its own, and no
-# required check: release.yml asks for a green ci.yml, so a red night holds up no release. It opens an issue instead (the
-# report job), one for each test file that failed, or adds a comment to the open one. GitHub runs a schedule on the default
-# branch only, and turns it off in a public repository where nothing happened for 60 days.
+# The tests that take too long for a pull request, those that need root (issue #135) and those that need another file system
+# (issue #274). A file of its own, and no required check: release.yml asks for a green ci.yml, so a red night holds up no
+# release. It opens an issue instead (the report job), one for each test file that failed, or adds a comment to the open
+# one. GitHub runs a schedule on the default branch only, and turns it off in a public repository where nothing happened
+# for 60 days.
 on:
   schedule:
     - cron: '41 0 * * *'
@@ -101,8 +102,57 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
+  # The tests of a file system that records no creation time, which neither the runner's disk nor the container's is (issue
+  # #274): a small ext4 with inodes of 128 bytes, which have no room for one. A job of its own and not a leg of root-tests:
+  # a container is given no loop device, and the tests need no root.
+  no-birth-time:
+    runs-on: ubuntu-24.04
+    # the whole job took 22 seconds on 27 December 2026: the limit is for a slow install, and ends a hang
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        file:
+          - test/lifecycle/no-birth-time.test.ts
+    steps:
+      # the last line fails where the disk does record creation times
+      - run: |
+          truncate -s 256M "$RUNNER_TEMP/no-birth-time.img"
+          mkfs.ext4 -q -I 128 -E root_owner="$(id -u):$(id -g)" "$RUNNER_TEMP/no-birth-time.img"
+          sudo mkdir /mnt/no-birth-time
+          sudo mount -o loop "$RUNNER_TEMP/no-birth-time.img" /mnt/no-birth-time
+          mkdir /mnt/no-birth-time/probe
+          [ "$(stat -c %W /mnt/no-birth-time/probe)" = 0 ]
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      # with the variable the tests never skip: they fail on a disk that records creation times
+      - id: tests
+        run: TMPDIR=/mnt/no-birth-time IZZY_NO_BIRTH_TIME=1 npx vitest run ${{ matrix.file }} --reporter=default --reporter=json --outputFile.json=nightly/vitest.json
+        timeout-minutes: 5
+      - if: ${{ !cancelled() }}
+        env:
+          FILE: ${{ matrix.file }}
+          OUTCOME: ${{ steps.tests.outcome }}
+        run: |
+          mkdir -p nightly
+          jq -n '{file: env.FILE, outcome: env.OUTCOME}' > nightly/job.json
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nightly-no-birth-time-${{ strategy.job-index }}
+          path: nightly/
+          if-no-files-found: error
+          overwrite: true
+
   report:
-    needs: [kill-sweep, root-tests]
+    needs: [kill-sweep, root-tests, no-birth-time]
     # not for a run by hand on another branch, whose result is read in the run; a schedule's ref is the default branch
     if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-24.04
@@ -141,4 +191,5 @@ jobs:
             test/lifecycle/apply-sudo.test.ts
             test/lifecycle/codex-a-checkout-claim.test.ts
             test/lifecycle/codex-b-ownstate.test.ts
+            test/lifecycle/no-birth-time.test.ts
         run: node scripts/nightly-issues.mjs nightly

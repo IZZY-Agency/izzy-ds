@@ -27,6 +27,8 @@ const refusal = async (root: string, options: Record<string, unknown>) => {
   return (e as Error).message;
 };
 const readable = (dir: string) => `make the folder readable (run chmod u+rx ${dir} from the repository root)`;
+// several folders with one consequence are one text (review 1 of #329, finding 8)
+const each = (dirs: string[]) => ({ closed: `each of ${dirs.join(' and ')} can't be listed (EACCES)`, readable: `make each readable (run chmod u+rx ${dirs.join(' ')} from the repository root)` });
 const elsewhere = (dir: string) => `, and izzy-ds could not look everywhere (${dir} can't be listed (EACCES): ${readable(dir)})`;
 
 describe.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('a folder the Android install cannot list', () => {
@@ -58,12 +60,15 @@ describe.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('a fol
     for (const f of ['other/x', 'android/tools/x', 'android/demo/x', 'android/deep/demo/x']) write(root, f, '');
     for (const d of ['other', 'android/tools', 'android/demo', 'android/deep']) lock(root, d);
     const gradle = `other can't be listed (EACCES), so izzy-ds took android as the Gradle root, and another may be in that folder; if the app's project is there, ${readable('other')} and set platforms.android.options.gradleRoot to it`;
-    const module = (dir: string) => `${dir} can't be listed (EACCES), so izzy-ds took :app as the app module, and another may be in that folder; if the app is there, ${readable(dir)} and set platforms.android.options.module to its module`;
+    const two = each(['android/deep', 'android/demo']);
+    const module = `${two.closed}, so izzy-ds took :app as the app module, and another may be in that folder; if the app is there, ${two.readable} and set platforms.android.options.module to its module`;
     const unread = (dir: string) => `${dir} can't be listed (EACCES), so izzy-ds did not read the Gradle files there; ${readable(dir)}, then plan again`;
     // no include names android/tools, so no app module is in it
-    expect(said(await plan(root, ANY))).toEqual([module('android/deep'), module('android/demo'), unread('android/tools'), gradle]);
+    expect(said(await plan(root, ANY))).toEqual([module, unread('android/tools'), gradle]);
     // with both options set nothing was chosen
-    expect(said(await plan(root, { ...ANY, gradleRoot: 'android', module: ':app' }))).toEqual(['android/deep', 'android/demo', 'android/tools'].map(unread));
+    expect(said(await plan(root, { ...ANY, gradleRoot: 'android', module: ':app' }))).toEqual([
+      "each of android/deep, android/demo and android/tools can't be listed (EACCES), so izzy-ds did not read the Gradle files there; make each readable (run chmod u+rx android/deep android/demo android/tools from the repository root), then plan again",
+    ]);
   });
 
   it('a source folder: no gallery object is created over one that may be there', async () => {
