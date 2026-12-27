@@ -4,7 +4,7 @@
 import { chmodSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { couldReach, repoPaths, walkRepo, type WalkOptions } from '../../src/core/glob.js';
+import { couldReach, keepEndings, repoPaths, walkRepo, type WalkOptions } from '../../src/core/glob.js';
 import { tempDir } from '../helpers/temp.js';
 import { formsAreOne } from '../support/unicode.js';
 
@@ -40,6 +40,10 @@ describe('couldReach: a brace that holds a slash is each of its alternatives', (
     ['src/c/d', 'src/{a,{b,c/d}/e}/*.css', [], true],
     ['src/manual', 'src/{lib/**,x}/*.css', [], false],
     ['src/manual', 'src/{**,x}/*.css', [], true],
+    ['src/manual', 'src/{a,b}/*.css', [], false],
+    ['src/manual', 'src/x{,y}/*.css', [], false],
+    ['src/manual', 'src/{a,b}/?.css', [], false], // a brace within a segment is read with it, beside any wildcard
+    ['src/manual', 'src/x{,y}/?.css', [], false],
     // an empty alternative leaves a double slash, which the matcher reads as one
     ['src/manual', 'src/{,x/y}/manual/*.css', [], true],
     ['src/a/b}', 'src/{a/b,c}}/*.css', [], true], // a `}` with no pair is a plain character
@@ -48,6 +52,11 @@ describe('couldReach: a brace that holds a slash is each of its alternatives', (
     ['src/2', 'src/{a/b,{1..3}/c}/*.css', [], true],
     ['src/{x}', 'src/{.,y}/{x}/*.css', [], true], // an alternative that is no folder of its own, beside a group left as written
     ['src/{x}', 'src/{,y}/{x}/*.css', [], true],
+    // not told: a brace left over, `**` twice in a row or in a name, a pattern too long to read
+    ['src/manual', 'src/{a/b,c}}/*.css', [], true],
+    ['src/manual', 'src/{a/b,c}/**/**/*.css', [], true],
+    ['src/manual', 'src/{a/b,c}/x**/*.css', [], true],
+    ['src/manual', `src/{a/b,c}/${'x'.repeat(5000)}/*.css`, [], true],
     // not told: a range, an escape, a brace with no pair, a group of another kind across a slash
     ['src/manual', 'src/{a/b,{1..3}/c}/*.css', [], true],
     ['src/manual', 'src/{a/b,\\{c}/*.css', [], true],
@@ -72,9 +81,6 @@ describe('couldReach: a folder whose every match is excluded', () => {
     ['src/manual', 'src/**/*.module.css', ['src/manual/**/*.css'], false],
     ['src/manual', 'src/**/Button*.css', ['src/manual/**/*.css'], false],
     ['src/manual', 'src/*/theme.css', ['src/manual/*.css'], false],
-    ['src/manual', 'src/**/*.{css,scss}', ['src/manual/**/*.{scss,css,less}'], false],
-    ['src/manual', 'src/**/*.{css,scss}', ['src/manual/**/*.css', 'src/manual/**/*.scss'], false],
-    ['src/manual', 'src/**/*.css', ['src/{manual,gen/x}/**/*.css'], false],
     ['src/manual', 'src/**/lib/*.css', ['src/manual/**/*.css'], false],
     ['src/manual', 'src/**/@lib/*.css', ['src/manual/**/*.css'], false],
     // only a part is excluded: a kind, a depth, a folder in it, a folder beside it, a name
@@ -94,6 +100,26 @@ describe('couldReach: a folder whose every match is excluded', () => {
     ['src/manual', 'src/**/{.,}a.css', ['src/manual/**/*.css'], true],
     ['src/manual', 'src/**/.x/*.css', ['src/manual/**/*.css'], true],
     ['src/manual', 'src/**/[.a]b.css', ['src/manual/**/*.css'], true],
+    // not told: a brace on either side, which the matcher does not always read as its alternatives (review 1 of #330)
+    ['src/manual', 'src/**/*.{css,scss}', ['src/manual/**/*.{scss,css,less}'], true],
+    ['src/manual', 'src/**/*.{css,scss}', ['src/manual/**/*.css', 'src/manual/**/*.scss'], true],
+    ['src/manual', 'src/**/*.css', ['src/{manual,gen/x}/**/*.css'], true],
+    // two ways go on below the folder, by the `**` and right after `a`: the exclude takes out the first alone
+    ['src/manual/a', 'src/**/a/*.css', ['src/manual/a/**/a/*.css'], true],
+    // `**` in a name, a `?`, an ending with a sign of its own
+    ['src/manual', 'src/**/a**.css', ['src/manual/**/*.css'], true],
+    ['src/manual', 'src/**/?.css', ['src/manual/**/*.css'], true],
+    ['src/manual', 'src/**/*@2.css', ['src/manual/**/*@2.css'], true],
+    // more `**` in the exclude than two, a class or a group in the glob, a name outside ASCII, a K compared as it is
+    ['src/manual', 'src/**/*.css', ['src/**/manual/**/*.css'], false],
+    ['src/manual', 'src/**/*.css', ['**/src/**/manual/**/*.css'], true],
+    ['src/manual', 'src/**/[a-z].css', ['src/manual/**/*.css'], true],
+    ['src/manual', 'src/@(a|manual)/*.css', ['src/manual/**/*.css'], true],
+    ['src/manual', 'src/**/\u00e9.css', ['src/manual/**/*.css'], true],
+    ['src/manual', 'src/**/kit.css', ['src/manual/**/kit.css'], false],
+    ['src/manual', 'src/**/Kit.css', ['src/manual/**/Kit.css'], true],
+    ['src/manual', 'src/**/*.K', ['src/manual/**/*.K'], true],
+    ['src/manual', 'src/**/Kit.css', ['src/manual/**/*.css'], false],
     // not told: an exclude that can't be read, or whose wildcard counts characters
     ['src/manual', 'src/**/*.css', ['src/manual/{**/*.css'], true],
     ['src/manual', 'src/**/*.css', ['src/{x\\,manual/**/*.css,y}'], true], // an escaped comma parts nothing
@@ -154,16 +180,18 @@ describe.skipIf(noLinks)('walkRepo: a folder that holds nothing the caller reads
     ['one of two kinds', ['src/**/*.{md,css}'], [], ['.css'], true],
     ['every kind', ['src/**'], [], ['.css'], true],
     ['part of an ending', ['src/**/*ss'], [], ['.css'], true],
-    ['neither of two kinds, in a brace with a slash', ['src/{a/*.md,manual/*.txt}'], [], ['.css'], false],
+    ['neither of two kinds, in a brace: not told', ['src/{a/*.md,manual/*.txt}'], [], ['.css'], true],
+    ['another kind, after a brace', ['src/{a,manual/b}/*.md'], [], ['.css'], false],
+    ['another kind, after a class: not told', ['src/**/[a-z].md'], [], ['.css'], true],
     ['one of two kinds, in a brace with a slash', ['src/{a/*.md,manual/*.css}'], [], ['.css'], true],
-    ['a kind in a brace with a slash, elsewhere', ['src/{a/*.css,manual/*.md}'], [], ['.css'], false],
+    ['a kind in a brace with a slash, elsewhere: not told', ['src/{a/*.css,manual/*.md}'], [], ['.css'], true],
     ['a brace an exclude repeats word for word', ['src/**/Button*.{css,scss}'], ['src/**/Button*.{css,scss}'], ['.css'], false],
     ['every kind, where the walk is not told what is read', ['src/**/*.md'], [], undefined, true],
   ])('%s', async (_what, globs, exclude, endings, reached) => {
     file('shared/a.txt');
     file('src/x.txt');
     link('../shared', 'src/manual');
-    const options = endings === undefined ? {} : { endings };
+    const options = endings === undefined ? {} : { keep: keepEndings(endings) };
     expect((await walk(globs, exclude, options)).linkedFolders).toEqual(reached ? ['src/manual'] : []);
     if (!locks) return;
     rmSync(path.join(root, 'src/manual'));
@@ -186,27 +214,21 @@ describe.skipIf(noLinks)('walkRepo: a folder that holds nothing the caller reads
   });
 });
 
-describe('the folder in its other Unicode form', () => {
-  it.runIf(formsAreOne()).each([[NFC, NFD], [NFD, NFC]])('typed %j, listed %j', (typed, disk) => {
+// Only a path of ASCII names is ruled out by these proofs: for any other the matcher compares a name in one form or in the other
+describe('a folder with an accent in its path counts, in either Unicode form', () => {
+  it.each([[NFC, NFD], [NFD, NFC], [NFC, NFC], [NFD, NFD]])('typed %j, listed %j', (typed, disk) => {
     file(`src/${disk}/a.css`);
     const paths = repoPaths(root);
     const dir = `src/${disk}`;
-    expect(paths.reaches(dir, [`src/{a/b,${typed}}/*.css`])).toBe(true);
-    expect(paths.reaches(dir, [`src/{a/b,${typed}/c}/*.css`])).toBe(true);
-    expect(paths.reaches(dir, ['src/{a/b,c/d}/*.css'])).toBe(false);
-    expect(paths.reaches(dir, ['src/**/*.css'], [`src/${typed}/**/*.css`])).toBe(false);
-    expect(paths.reaches(dir, ['src/**/*.css'], [`src/{x/y,${typed}}/**/*.css`])).toBe(false);
-    expect(paths.reaches(dir, ['src/**/*.css'], [`src/${typed}/*.css`])).toBe(true);
-    expect(paths.reaches(dir, ['src/**/*.{css,scss}'], [`src/${typed}/**/*.css`])).toBe(true);
-  });
-
-  it('a name still to match below is the same only as it is typed', () => {
-    const at = (glob: string, exclude: string) => repoPaths(root).reaches('src/m', [`src/**/${glob}`], [`src/m/**/${exclude}`]);
-    expect(at(`${NFC}.css`, `${NFC}.css`)).toBe(false);
-    expect(at(`${NFC}.css`, `${NFD}.css`)).toBe(true); // two files on a volume that keeps both spellings
-    expect(at(`${NFD}.css`, 'Cafe*.css')).toBe(true); // which does not take out the composed spelling
-    expect(at(`${NFD}.css`, '*.css')).toBe(false);
-    expect(at(`*${NFD}.css`, '*\u0301.css')).toBe(true); // nor does this one
+    expect(paths.reaches(dir, ['src/{a/b,c/d}/*.css'])).toBe(true);
+    expect(paths.reaches(dir, ['src/**/*.css'], [`src/${typed}/**/*.css`])).toBe(true);
+    expect(paths.reaches(dir, ['src/**/*.css'], ['src/*/**/*.css'])).toBe(true);
+    // what needs none of them is as before: the folder is pruned, named at any depth, or no glob reaches it
+    if (formsAreOne() || typed === disk) {
+      expect(paths.reaches(dir, ['src/**/*.css'], [`src/${typed}/**`])).toBe(false);
+      expect(paths.reaches(dir, ['src/**/*.css'], [`**/${typed}/**`])).toBe(false);
+    }
+    expect(paths.reaches(dir, ['lib/**/*.css'])).toBe(false);
   });
 });
 

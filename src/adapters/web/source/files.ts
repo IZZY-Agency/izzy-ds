@@ -3,7 +3,7 @@
 import type { AdapterContext } from '../../../core/adapter.js';
 import { gapsInScope } from '../../../check/gaps.js';
 import { linksInScope, sourceLinks, type SourceLink } from '../../../check/links.js';
-import { repoPaths, walkRepo, type RepoGap } from '../../../core/glob.js';
+import { keepEndings, repoPaths, walkRepo, type RepoGap } from '../../../core/glob.js';
 import { indexRegistry, type RegistryToken } from '../../../core/registry.js';
 import { readTextSafe, resolveInside } from '../../../core/safe-fs.js';
 import type { WebOptions } from '../options.js';
@@ -64,8 +64,8 @@ export async function wholeSourceFiles(ctx: AdapterContext<WebOptions>): Promise
   // a name counts as a gap only for a file some check reads: one of a known kind
   const known = (file: string) => Object.values(kindsOf([file])).some((list) => list.length > 0);
   const globs = ctx.config.platforms.web?.source ?? [];
-  const keep = (file: string) => !generated.files.has(file) && known(file);
-  const { files, links, linkedFolders, gaps } = await walkRepo(ctx.root, globs, generated.globs, { keep, endings: SOURCE_ENDINGS, linkedFolders: true, run: ctx.run });
+  const keep = keepEndings(SOURCE_ENDINGS, { anyCase: true, and: (file) => !generated.files.has(file) && known(file) });
+  const { files, links, linkedFolders, gaps } = await walkRepo(ctx.root, globs, generated.globs, { keep, linkedFolders: true, run: ctx.run });
   return { ...kindsOf(files), gaps, links: sourceLinks(links, linkedFolders), takes: (file) => repoPaths(ctx.root, ctx.run).takes(file, globs, generated.globs, keep) };
 }
 

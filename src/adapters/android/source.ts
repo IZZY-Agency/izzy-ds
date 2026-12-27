@@ -31,7 +31,7 @@ import { z } from 'zod';
 import { reportedToAbsolute, resolveToolPath } from '../../check/tool-paths.js';
 import type { AdapterContext } from '../../core/adapter.js';
 import { loadCompat } from '../../core/compat.js';
-import { repoPaths, walkRepo } from '../../core/glob.js';
+import { keepEndings, repoPaths, walkRepo } from '../../core/glob.js';
 import { NativeIntegrityError } from '../../core/native.js';
 import { makeScratchDir, mkdirSafe, readBytesCapped, readTextSafe, removeTreeSafe, resolveInside, sha256, writeFileSafe } from '../../core/safe-fs.js';
 import type { CheckScope } from '../../core/seams.js';
@@ -90,7 +90,8 @@ const errorUnit = (id: string, detail: string) => unit(id, 'error', [], detail);
 const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err));
 const lastLines = (text: string) => text.trimEnd().split(/\r?\n/).slice(-STDERR_LINES).join('\n');
 /** What detekt judges: Kotlin sources and Kotlin scripts. */
-const isKotlin = (f: string) => f.endsWith('.kt') || f.endsWith('.kts');
+const KOTLIN = ['.kt', '.kts'];
+const isKotlin = keepEndings(KOTLIN);
 
 /**
  * Whether an engine's CLI can be given `value` inside a joined list. detekt 1.23.8 splits `--input`, `--plugins` and
@@ -168,8 +169,8 @@ type Selection = Pick<AdapterContext<AndroidOptions>, 'root' | 'config' | 'run'>
 /** The walk of `platforms.android.source`, whatever the scope: less `generated`, the kit's folder and the kit's own output folder. */
 async function sourceFiles(ctx: Selection): Promise<AndroidWalk> {
   const globs = ctx.config.platforms.android?.source ?? [];
-  const keep = (f: string) => isKotlin(f) || f.endsWith('.xml');
-  const { files, links, linkedFolders, gaps } = await walkRepo(ctx.root, globs, notChecked(ctx), { keep, endings: ['.kt', '.kts', '.xml'], linkedFolders: true, run: ctx.run });
+  const keep = keepEndings([...KOTLIN, '.xml']);
+  const { files, links, linkedFolders, gaps } = await walkRepo(ctx.root, globs, notChecked(ctx), { keep, linkedFolders: true, run: ctx.run });
   return { files, gaps, links: sourceLinks(links, linkedFolders), takes: (f) => repoPaths(ctx.root, ctx.run).takes(f, globs, notChecked(ctx), keep) };
 }
 

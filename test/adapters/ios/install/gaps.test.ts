@@ -93,6 +93,20 @@ describe.skipIf(!asUser)("the plan's notes: the search for the project and the c
     expect(await run(['AppCode', 'Strings/fr'])).toEqual([{ patch: {}, notes: [line('AppCode'), line('Strings/fr')], next: undefined }]);
   });
 
+  // review 1 of #330: the catalogs of the count come from the walk that names links, so one of a name no path can hold is a note
+  it('is a note for a linked string catalog whose name no path can hold, too', async () => {
+    const notes = (at: string) => withLocked(['.'], [], async (root) => {
+      const full = configStep(await iosInstallSteps(ictx(root), d()))[0]!.patch;
+      const ios = platform({ ...(full as Partial<PlatformConfig>), translations: ['Strings/**/*.xcstrings'] });
+      put(root, 'other/a.xcstrings', '{}');
+      mkdirSync(path.join(root, 'Strings'), { recursive: true });
+      symlinkSync('../other/a.xcstrings', path.join(root, at));
+      return configStep(await iosInstallSteps(ictx(root, ios), d())).flatMap((s) => s.notes);
+    });
+    expect(await notes('Strings/a.xcstrings')).toEqual([]);
+    expect(await notes('Strings/a\\b.xcstrings')).toEqual(['"Strings/a\\\\b.xcstrings" has a backslash in its name, so the time limit of the CI job in .github/workflows/izzy-ds-ios.yml does not count the files there; rename it, then plan again']);
+  });
+
   // review 1 of #273, finding 8: one folder, one line, whichever of the two met it
   const there = (dir: string) => `make the folder readable (run chmod u+rx ${dir} from the repository root)`;
   const both = (dir: string) => `${dir} can't be listed (EACCES), so izzy-ds could not look for an Xcode project there and took FixtureApp.xcodeproj, and the time limit of the CI job in .github/workflows/izzy-ds-ios.yml does not count the files there; ${there(dir)}; if the app's project is there, set platforms.ios.options.project to it; then plan again`;

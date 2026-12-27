@@ -1,10 +1,11 @@
-// Issue #294: a source walk states the kinds it reads twice, as its filter (`keep`) and as the endings by which the walker rules
-// out a folder that only a glob for another kind reaches (`endings`). A filter that takes more than the endings say would leave
-// such a folder out in silence, so each platform's own walks are held to it here. The paths are test inputs.
+// Issue #294: the walker rules out a folder that only a glob for a kind the caller does not read reaches. Which kinds a source walk
+// reads is said once, by its filter (keepEndings): the filter takes nothing else, and a plain function in its place has no
+// endings, so each folder would count again. Held here: each platform's walk has such a filter. The paths are test inputs.
 import { describe, expect, it, vi } from 'vitest';
 import { androidLinkUnits } from '../../src/adapters/android/source.js';
 import { catalogFiles } from '../../src/adapters/ios/catalog/gate.js';
 import { iosSourceFiles } from '../../src/adapters/ios/source/files.js';
+import { kindsOf, SOURCE_ENDINGS } from '../../src/adapters/web/project.js';
 import { wholeSourceFiles } from '../../src/adapters/web/source/files.js';
 import { parseConfig } from '../../src/core/config.js';
 import type { WalkOptions } from '../../src/core/glob.js';
@@ -20,10 +21,6 @@ vi.mock('../../src/core/glob.js', async (original) => {
   return { ...real, walkRepo };
 });
 
-const KINDS = `css scss sass less styl sss pcss postcss html htm xhtml astro vue svelte mdx md js mjs cjs jsx ts mts cts tsx json yaml
-  swift m mm h c cpp metal strings stringsdict xcstrings xib storyboard plist kt kts java xml gradle toml properties pro aidl txt svg png`.split(/\s+/);
-const NAMES = [...KINDS.flatMap((k) => [`x/a.${k}`, `x/a.${k.toUpperCase()}`, `x/a.b.${k}`, `x/a${k}`, `x/.${k}`, `x/a.${k}x`, `x/a.${k}.bak`, `x/${k}`]), 'x/Makefile', 'x/a.'];
-
 const platform = { level: 'strict', source: ['src/**'], generated: [], translations: ['strings/**'], components: [], options: {} };
 const config = parseConfig(JSON.stringify({
   version: 1, role: 'both', prefix: 'izzy', sourceLocale: 'en', locales: ['en'], a11yLevel: 'AA', core: { level: 'observe' },
@@ -31,18 +28,23 @@ const config = parseConfig(JSON.stringify({
 }));
 const context = () => ({ root: tempDir('izzy-endings-'), config, registry: { tokens: [] }, scope: { all: true }, run: {}, options: {} }) as never;
 
-describe('each source walk that says which endings it reads', () => {
-  it.each<[string, string, () => Promise<unknown>]>([
-    ['web', 'src/**', () => wholeSourceFiles(context())],
-    ['ios', 'src/**', () => iosSourceFiles(context())],
-    ['ios catalogs', 'strings/**', () => catalogFiles(tempDir('izzy-endings-'), ['strings/**'])],
-    ['android', 'src/**', () => androidLinkUnits(context())],
-  ])('%s: every path its filter takes ends in one of them, and each of them is taken', async (_what, glob, run) => {
+describe('each source walk that reads files by their ending', () => {
+  it.each<[string, string, string, () => Promise<unknown>]>([
+    ['web', 'src/**', '.css', () => wholeSourceFiles(context())],
+    ['ios', 'src/**', '.swift', () => iosSourceFiles(context())],
+    ['ios catalogs', 'strings/**', '.xcstrings', () => catalogFiles(tempDir('izzy-endings-'), ['strings/**'])],
+    ['android', 'src/**', '.kt', () => androidLinkUnits(context())],
+  ])('%s: its filter says which, and takes a file of each', async (what, glob, one, run) => {
     walks.length = 0;
     await run();
-    const { keep, endings } = walks.find((w) => w.globs.includes(glob))!.options;
-    const taken = NAMES.filter(keep!);
-    expect(taken.filter((f) => !endings!.some((e) => f.toLowerCase().endsWith(e)))).toEqual([]);
-    expect(endings!.filter((e) => !taken.some((f) => f.endsWith(e)))).toEqual([]);
+    const { keep } = walks.find((w) => w.globs.includes(glob))!.options;
+    expect(keep?.endings).toContain(one);
+    expect(keep!.endings!.filter((e) => !keep!(`x/a${e}`))).toEqual([]);
+    expect(keep!(`x/A${one.toUpperCase()}`)).toBe(what === 'web'); // the other tools read an ending as it is written
+  });
+
+  it("web: every kind kindsOf knows is among them, as both read one table", () => {
+    const { css, markup, scripts, unsupported } = kindsOf(SOURCE_ENDINGS.map((e) => `a${e}`));
+    expect([...css, ...markup, ...scripts, ...unsupported].sort()).toEqual(SOURCE_ENDINGS.map((e) => `a${e}`).sort());
   });
 });

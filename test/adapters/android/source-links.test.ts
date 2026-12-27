@@ -113,7 +113,8 @@ describe.skipIf(process.platform === 'win32')("Android: a scoped run gives the w
   it.each<[string, string[], string[], boolean]>([
     ['a brace that holds a slash', ['app/{one/src,two/src}/**/*.kt'], [], false],
     ['a brace that holds a slash, and the folder', ['app/{one/src,linked}/**/*.kt'], [], true],
-    ['every match generated', ['app/**/*.{kt,kts}'], ['app/linked/**/*.kts', 'app/linked/**/*.kt'], false],
+    ['every match generated', ['app/**/*.kt', 'app/**/*.kts'], ['app/linked/**/*.kts', 'app/linked/**/*.kt'], false],
+    ['every match generated, of a glob with a brace: not told', ['app/**/*.{kt,kts}'], ['app/linked/**/*.kts', 'app/linked/**/*.kt'], true],
     ['one kind generated', ['app/**/*.{kt,kts}'], ['app/linked/**/*.kt'], true],
     ['a kind the stage does not read', ['app/**/*.java'], [], false],
     ['a kind it reads', ['app/**/*.{java,xml}'], [], true],

@@ -1,5 +1,5 @@
 // The words and units of a walk's gaps (issue #121). Paths below are test inputs.
-import { lstatSync, mkdirSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { gapMessage, gapsInScope, gapUnits } from '../../src/check/gaps.js';
@@ -123,6 +123,22 @@ it.skipIf(process.platform === 'win32')('gapsInScope: a name no path can hold, t
   const root = await makeRepo({ 'src/a.css': '' });
   writeFileSync(path.join(root, `${split}\u0001.css`), '');
   expect(gapsInScope(root, [odd(`${split}\u0001.css`)], scope(), () => true, [`${composed}\u0001.css`])).toHaveLength(formsAreOne() ? 1 : 0);
+  await removeRepo(root);
+});
+
+// review 1 of #330: the rule for a changed link holds in the other spelling too, where the file system finds the link by it
+it.skipIf(process.platform === 'win32')('gapsInScope: a changed link to a folder, of a name no path can hold, in the other Unicode form', async () => {
+  const root = await makeRepo({ 'shared/a.css': '' });
+  mkdirSync(path.join(root, 'src'));
+  for (const [onDisk, named] of [[composed, split], [split, composed]] as const) {
+    symlinkSync('../shared', path.join(root, `${onDisk}\\x`));
+    const link = { ...odd(`${onDisk}\\x`), kind: 'folder' as const };
+    const met = (changed: string) => gapsInScope(root, [link], scope(), () => false, [changed]);
+    expect(met(`${named}\\x`)).toHaveLength(formsAreOne() ? 1 : 0);
+    expect(met(`${named}\\x/notes.md`)).toEqual([]);
+    expect(met(`${named}\\y`)).toEqual([]);
+    rmSync(path.join(root, `${onDisk}\\x`));
+  }
   await removeRepo(root);
 });
 
