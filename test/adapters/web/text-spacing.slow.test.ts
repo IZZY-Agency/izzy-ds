@@ -60,6 +60,9 @@ beforeAll(async () => {
     variant('default', name, '</body>', turned(css, size, false));
     variant('default', `${name}-last-letter`, '</body>', turned(css, size, true));
   }
+  // the mirrored one twice as large, and a title turned about the page's vertical axis: how large the blank is can't be told
+  variant('mirrored-last-letter', 'mirrored-zoomed', '</body>', script("$('.card').style.zoom = '2';"));
+  variant('default', 'turned-deep', '</body>', turned('transform:rotateY(180deg)', 'width', false));
   // a title of 40 px whose lines run down, in a line box lower than its letters: with the spacing it is too short by the blank
   // and 4 px more, less than a quarter of a letter in all, or it is long enough
   const down = 'writing-mode:vertical-rl;font-size:40px;line-height:1';
@@ -284,6 +287,8 @@ describe.concurrent('what the text spacing check does not judge', () => {
     ['comes-spaced', '1 element with content that is there only with the spacing, and cut off'],
     ['mirrored-last-letter', 'text in a mirrored, turned or vertical box, cut off by no more than its letter spacing (1 on this page)'],
     ['vertical-last-letter', 'text in a mirrored, turned or vertical box, cut off by no more than its letter spacing (1 on this page)'],
+    ['mirrored-zoomed', 'letter-spaced text cut off in a box that is turned in three dimensions, or zoomed and mirrored, turned or vertical (1 on this page)'],
+    ['turned-deep', 'letter-spaced text cut off in a box that is turned in three dimensions, or zoomed and mirrored, turned or vertical (1 on this page)'],
     ['insists', '1 element whose own line-height kept the spacing out, 1 element whose own letter-spacing kept the spacing out, 1 element whose own word-spacing kept the spacing out'],
     ['mixed-spacing', "1 element whose letter-spacing can't be told"],
     ['clip-margin', 'content past the edge of a box with an overflow-clip-margin (1 on this page)'],

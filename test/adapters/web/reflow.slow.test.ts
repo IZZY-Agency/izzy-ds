@@ -121,7 +121,7 @@ async function pastIn(component: string, state: string, ...measured: [what: stri
     await page.close();
   }
 }
-const NONE = { shadow: 0, shape: 0, frame: 0, blank: 0, margin: 0, spacing: 0 };
+const NONE = { shadow: 0, shape: 0, frame: 0, blank: 0, bound: 0, margin: 0, spacing: 0 };
 const HEADER = 'body > div:nth-of-type(1) > header:nth-of-type(1)';
 const CARD = 'body > div:nth-of-type(1) > article:nth-of-type(1)';
 
@@ -412,7 +412,8 @@ describe.concurrent('contentAt', () => {
         (box.parentElement as HTMLElement).style.cssText += `;${around}`;
       }, [around, n] as const);
       const c = await page.evaluate(contentAt, {});
-      expect(c.unjudged).toEqual({ ...NONE, blank: c.unsure.length });
+      const of = (why: string) => c.unsure.filter((i) => i.why === why).length;
+      expect(c.unjudged).toEqual({ ...NONE, blank: of('blank'), bound: of('bound') });
       return [...c.whole.map(() => 'whole'), ...c.unsure.map((i) => i.why), ...c.cut.map((i) => i.by)];
     });
 
@@ -422,7 +423,11 @@ describe.concurrent('contentAt', () => {
       ['transform:scale(-2,1)', 4, 'blank'], ['transform:scale(-2,1)', 5, 10], ['transform:rotate(180deg)', 4, 'blank'], ['transform:rotate(180deg)', 6, 6],
       ['rotate:180deg', 4, 'blank'], ['rotate:180deg', 6, 6], ['transform:rotate(90deg)', 4, 'blank'], ['transform:rotate(90deg)', 6, 6], ['transform:skewX(10deg)', 4, 'blank'],
       ['offset-path:path("M60 60H90")', 4, 'blank'], ['writing-mode:vertical-rl', 4, 'blank'], ['writing-mode:vertical-rl', 6, 6],
-      ['transform:rotateY(180deg)', 6, 'blank'], ['rotate:y 180deg', 6, 'blank'], ['transform:scaleX(-1)', -1, 'whole'],
+      ['transform:scaleX(-1)', -1, 'whole'],
+      // no bound: how large the blank is drawn there can't be told
+      ['transform:rotateY(180deg)', 4, 'bound'], ['transform:rotateY(180deg)', 20, 'bound'], ['rotate:y 180deg', 20, 'bound'], ['scale:1 1 2', 20, 'bound'], ['transform:rotateY(180deg)', -1, 'whole'],
+      ['zoom:2;transform:scaleX(-1)', 4, 'bound'], ['zoom:2;transform:scaleX(-1)', 20, 'bound'], ['zoom:.5;writing-mode:vertical-rl', 4, 'bound'], ['zoom:2;transform:scaleX(-1)', -1, 'whole'],
+      ['zoom:1;transform:scaleX(-1)', 6, 6], ['zoom:2', 4, 'whole'], ['zoom:2', 5, 2],
     ])('only where its place is known, and does not judge a loss no larger elsewhere: %s, %d px less', async (around, n, says) => {
       expect(await turned(around, n)).toEqual([says]);
     });
