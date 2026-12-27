@@ -15,8 +15,12 @@ import { withHint } from './hints.js';
 export function gapRemedy(gap: RepoGap, platform: NodeJS.Platform = process.platform): string {
   if (gap.why === 'name') return 'rename it';
   const operand = shellWord(gap.path.startsWith('-') ? `./${gap.path}` : gap.path); // `-private` alone would read as an option
-  return `make the folder readable${gap.code === 'EACCES' && platform !== 'win32' ? ` (run chmod u+rx ${operand} from the repository root)` : ''}`;
+  const mode = gap.kind === 'file' ? 'u+r' : 'u+rx';
+  return `make the ${gap.kind} readable${gap.code === 'EACCES' && platform !== 'win32' ? ` (run chmod ${mode} ${operand} from the repository root)` : ''}`;
 }
+
+/** Where a search could not look for a project, after "look for a web project": in a folder, or in a project file (issue #307). */
+export const gapPlace = (gap: RepoGap): string => (gap.kind === 'file' ? 'in it' : 'there');
 
 /** What a refusal adds when a search found nothing, or too much, and could not look everywhere; '' without a gap. */
 export const lookedElsewhere = (gaps: readonly RepoGap[]): string =>

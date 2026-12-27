@@ -16,7 +16,8 @@ import { readdir } from 'node:fs/promises';
 import path from 'node:path';
 import type { Detection } from '../../core/adapter.js';
 import { ConfigError, FILE_FIELD, loadConfig } from '../../core/config.js';
-import { gapsOnce, listingGap, readingGap, type RepoGap } from '../../core/glob.js';
+import { gapsOnce, listingGap, type RepoGap } from '../../core/glob.js';
+import { projectFileGap } from '../../core/project-files.js';
 import { readTextSafe } from '../../core/safe-fs.js';
 import { blocksNamed, dialectOf, GradleScriptError, lexGradle, type Token } from './gradle-script.js';
 import { parseCatalog } from './install-catalog.js';
@@ -83,9 +84,9 @@ async function textOrNull(root: string, rel: string, gaps: RepoGap[]): Promise<s
   try {
     return await readTextSafe(root, rel);
   } catch (err) {
-    const gap = await readingGap(root, rel, err); // a module's folder is read by name, never listed
+    const gap = await projectFileGap(root, rel, err); // a module's folder is read by name, never listed
     if (gap !== null) gaps.push(gap);
-    return null; // missing or unreadable: not evidence
+    return null; // not evidence
   }
 }
 
@@ -145,7 +146,7 @@ async function settingsOf(root: string, gradleRoot: string, gaps: RepoGap[]): Pr
  * The folders (repo-relative POSIX) of the root project and of every project the settings at `gradleRoot` include, root
  * first, read by the install's membership reader; null when the settings can't be read for certain (no settings file,
  * both names, a lexer failure, an include that is not literal, or a statement that moves a project). Without `settings`
- * it reads them itself, and a folder that keeps it from that goes to `gaps`.
+ * it reads them itself, and what keeps it from that goes to `gaps`.
  */
 export async function buildProjectFolders(root: string, gradleRoot: string, gaps: RepoGap[], settings?: { file: string; tokens: Token[] } | null): Promise<string[] | null> {
   const read = settings === undefined ? await settingsOf(root, gradleRoot, gaps) : settings;

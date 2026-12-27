@@ -7,7 +7,7 @@
 import { lstat, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { parse as parseYaml } from 'yaml';
-import { gapNote } from '../check/gaps.js';
+import { gapNote, gapPlace } from '../check/gaps.js';
 import { withHint } from '../check/hints.js';
 import type { Adapter } from '../core/adapter.js';
 import { gapsOnce, type RepoGap } from '../core/glob.js';
@@ -39,14 +39,17 @@ export async function detectAgents(root: string): Promise<AgentId[]> {
   return found;
 }
 
-/** A folder detection could not look in, and the platforms whose search it left incomplete, in the adapters' order. */
+/**
+ * A folder detection could not look in, or a project file it could not read, and the platforms whose search it left
+ * incomplete, in the adapters' order.
+ */
 export interface DetectionGap extends RepoGap {
   platforms: Platform[];
 }
 
 export interface DetectedPlatforms {
   platforms: Platform[]; // whose adapter detects the repo, in the adapters' order
-  gaps: DetectionGap[]; // the folders any adapter would have looked in and could not, each once
+  gaps: DetectionGap[]; // the folders and project files any adapter would have looked in and could not, each once
 }
 
 export async function detectPlatforms(root: string, adapters: readonly Adapter[]): Promise<DetectedPlatforms> {
@@ -61,7 +64,7 @@ export async function detectPlatforms(root: string, adapters: readonly Adapter[]
   return { platforms, gaps: detectionGaps(met) };
 }
 
-/** What several detections could not look at: each folder once, with the platforms it was met by. */
+/** What several detections could not look at: each folder or file once, with the platforms it was met by. */
 export function detectionGaps(met: readonly { platform: Platform; gaps: readonly RepoGap[] }[]): DetectionGap[] {
   const by = (path: string) => [...new Set(met.filter((m) => m.gaps.some((g) => g.path === path)).map((m) => m.platform))];
   return gapsOnce(met.flatMap((m) => m.gaps)).map((g) => ({ ...g, platforms: by(g.path) }));
@@ -69,14 +72,15 @@ export function detectionGaps(met: readonly { platform: Platform; gaps: readonly
 
 const PLATFORM_NAMES: Record<Platform, string> = { web: 'web', ios: 'iOS', android: 'Android' };
 
-// Which projects detection could not look for in a folder: another platform's may have been found in it by name.
+// Which projects detection could not look for in a folder or a project file: another platform's may have been found in
+// the folder by name.
 function detectionNote(gap: DetectionGap): InstallGap {
   const names = gap.platforms.map((p) => PLATFORM_NAMES[p]);
   const list = names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} or ${names.at(-1)}`;
-  return { gap, so: `izzy-ds could not look for ${list.startsWith('web') ? 'a' : 'an'} ${list} project there`, again: 'run this again' };
+  return { gap, so: `izzy-ds could not look for ${list.startsWith('web') ? 'a' : 'an'} ${list} project ${gapPlace(gap)}`, again: 'run this again' };
 }
 
-/** What detection says of a folder it could not look in (issue #253). */
+/** What detection says of a folder it could not look in (issue #253) or a project file it could not read (issue #307). */
 export const detectionGap = (gap: DetectionGap): string => gapNote([detectionNote(gap)]);
 
 /**

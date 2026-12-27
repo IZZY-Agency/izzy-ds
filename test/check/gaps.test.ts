@@ -2,7 +2,7 @@
 import { lstatSync, mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { gapMessage, gapsInScope, gapUnits } from '../../src/check/gaps.js';
+import { gapMessage, gapRemedy, gapsInScope, gapUnits } from '../../src/check/gaps.js';
 import type { RepoGap } from '../../src/core/glob.js';
 import { makeRepo, removeRepo } from '../support/repo.js';
 import { formsAreOne } from '../support/unicode.js';
@@ -52,6 +52,14 @@ describe('gapMessage', () => {
     for (const m of [gapMessage(folder('src/a'), undefined, 'win32'), gapMessage(folder('src/a', 'EPERM'), undefined, 'linux')]) {
       expect(m).toMatch(/^src\/a can't be listed \(E(?:ACCES|PERM)\), so what it holds was not checked; make the folder readable, then check again$/);
     }
+  });
+
+  // issue #307: a project file a search could not read; a walk gives no such gap
+  it('of a file: how to make the file readable, with the same rule for the chmod', () => {
+    const file = (path: string, code = 'EACCES'): RepoGap => ({ ...folder(path, code), kind: 'file' });
+    expect(gapRemedy(file('my app/package.json'), 'linux')).toBe("make the file readable (run chmod u+r 'my app/package.json' from the repository root)");
+    expect(gapRemedy(file('site/package.json', 'EPERM'), 'linux')).toBe('make the file readable');
+    expect(gapRemedy(file('site/package.json'), 'win32')).toBe('make the file readable');
   });
 
   it('asks for a new name for a name no path can hold', () => {

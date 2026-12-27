@@ -30,9 +30,9 @@ export interface AdapterContext<O> {
 }
 
 /**
- * What looking for a platform's project answered. `gaps`: the folders it would have looked in and could not, so with
- * `found` false the project may still be there (issue #253); every caller decides what that means for it. A folder the
- * search never enters (node_modules, build outputs) is none, nor is one it did not need once it had its answer.
+ * What looking for a platform's project answered. `gaps`: the folders it would have looked in and could not (issue #253),
+ * and the project files it could not read (issue #307), so with `found` false the project may still be there; every
+ * caller decides what that means for it. A folder the search never enters (node_modules, build outputs) is none, nor is one it did not need once it had its answer.
  */
 export interface Detection {
   found: boolean;

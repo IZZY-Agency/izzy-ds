@@ -59,9 +59,11 @@ function suffixesOf(glob: string): string[] {
 export const couldEndWith = (glob: string, ext: string): boolean => suffixesOf(glob).some((s) => s.endsWith(ext) || ext.endsWith(s));
 
 /**
- * What a walk could not look at (issue #121), below or on the way to where one of its globs could match:
+ * What a walk, or a search for a project, could not look at (issue #121), below or on the way to where one of its globs
+ * could match:
  * - `unreadable`: a folder that can't be listed (`code`: EACCES or EPERM), a glob's start folder included; with `listed`,
- *   a folder that can be listed and not entered (mode 644): its own mode keeps the walk out of those in it;
+ *   a folder that can be listed and not entered (mode 644): its own mode keeps the walk out of those in it. Of kind
+ *   `file`, a project file a search could not read (issue #307, project-files.ts); a walk reads no file, so it gives none;
  * - `name`: a file, or the topmost folder on its way, whose name `isRepoPath` rejects (a control character, a backslash,
  *   a Windows drive prefix), so no tool can be given the path and no result can store it.
  * `path` is repo-relative, '.' for the root. The walk only says it; what it means is each caller's decision.
@@ -180,6 +182,7 @@ export const quoted = (p: string) => JSON.stringify(p).replaceAll('\u007f', '\\u
 
 /** What is wrong at a gap, without what follows from it or what to do: `src/a can't be listed (EACCES)`. */
 export function gapProblem(gap: RepoGap): string {
+  if (gap.why === 'unreadable' && gap.kind === 'file') return `${gap.path} can't be read (${gap.code})`;
   if (gap.why === 'unreadable') return `${gap.path === '.' ? "the project's root folder" : gap.path} can't be ${gap.listed ? 'entered' : 'listed'} (${gap.code})`;
   if (/[\u0000-\u001f\u007f]/.test(gap.path)) return `${quoted(gap.path)} has a control character in its name`;
   if (gap.path.includes('\\')) return `${quoted(gap.path)} has a backslash in its name`;

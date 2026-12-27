@@ -1,6 +1,7 @@
 import { readdir } from 'node:fs/promises';
 import path from 'node:path';
-import { gapsOnce, listingGap, readingGap, walkRepo, type RepoGap } from '../../core/glob.js';
+import { gapsOnce, listingGap, walkRepo, type RepoGap } from '../../core/glob.js';
+import { projectFileGap } from '../../core/project-files.js';
 import { readTextSafe, resolveInside } from '../../core/safe-fs.js';
 import { installedVersion, projectBound } from './packages.js';
 import { byCodePoint } from '../../core/order.js';
@@ -93,7 +94,8 @@ const SKIP_DIRS = new Set(['node_modules', 'dist', '.git']);
 
 /**
  * `dirs`: repo-relative POSIX directories (`.` for the root) to depth 2 whose package.json lists a web framework. `gaps`:
- * the folders it could not look in. It lists folders itself: walkRepo has no depth limit, so it would read the whole tree.
+ * the folders it could not look in and each package.json it could not read. It lists folders itself: walkRepo has no
+ * depth limit, so it would read the whole tree.
  */
 export async function findWebPackageDirs(root: string): Promise<{ dirs: string[]; gaps: RepoGap[] }> {
   const found: string[] = [];
@@ -105,7 +107,7 @@ export async function findWebPackageDirs(root: string): Promise<{ dirs: string[]
       pkg = await readPackageJson(root, rel === '.' ? 'package.json' : `${rel}/package.json`);
     } catch (err) {
       // no package.json, or not JSON: not a web package; but a folder at the last depth is only ever read, never listed
-      const gap = await readingGap(root, rel === '.' ? 'package.json' : `${rel}/package.json`, err);
+      const gap = await projectFileGap(root, rel === '.' ? 'package.json' : `${rel}/package.json`, err);
       if (gap !== null) gaps.push(gap);
     }
     if (pkg !== null && classifyProject(pkg, {}).frameworks.length > 0) found.push(rel);

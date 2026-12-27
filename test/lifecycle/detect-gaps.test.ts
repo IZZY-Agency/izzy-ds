@@ -1,4 +1,5 @@
-// Issue #253: a folder that looking for the project can't list is said, never taken for an empty one. Real folders with
+// Issue #253: a folder that looking for the project can't list is said, never taken for an empty one; and issue #307: so is
+// a project file it can't read. Real folders and files with
 // real modes, through the registered adapters: the issue's table (an Astro app in apps/site, a Gradle project in android;
 // and the Astro app alone), adopt --propose, init --page and the setup plan. Every project here is a test input.
 import fs from 'node:fs';
@@ -31,6 +32,8 @@ const ANDROID = {
 };
 const said = (dir: string, project: string) =>
   `${dir} can't be listed (EACCES), so izzy-ds could not look for ${project} project there; make the folder readable (run chmod u+rx ${dir} from the repository root), then run this again`;
+const fileSaid = (file: string, project: string) =>
+  `${file} can't be read (EACCES), so izzy-ds could not look for ${project} project in it; make the file readable (run chmod u+r ${file} from the repository root), then run this again`;
 const REFUSED = 'no supported platform was detected, and izzy-ds could not look everywhere: ';
 
 const locked: string[] = [];
@@ -118,6 +121,58 @@ describe.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('a fol
   });
 });
 
+describe.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('a project file that detection cannot read (issue #307)', { timeout: limit(60_000) }, () => {
+  const PACKAGE = { 'site/package.json': ASTRO };
+  const fixture = (rel: string) => fs.readFileSync(path.resolve('test/fixtures/ios/detect', rel), 'utf8');
+  const IOS = { 'ios/App.xcodeproj/project.pbxproj': fixture('ios-app/ios/App.xcodeproj/project.pbxproj'), 'ios/App/AppApp.swift': fixture('entries/swiftui-app.swift') };
+  const ONLY_APPS: [string, Record<string, string>, string, string][] = [
+    ['web', PACKAGE, 'site/package.json', 'a web'],
+    ['iOS', IOS, 'ios/App.xcodeproj/project.pbxproj', 'an iOS'],
+    ['Android', ANDROID, 'android/app/build.gradle.kts', 'an Android'],
+  ];
+
+  it.each(ONLY_APPS)('adopt and adopt --propose, the only app a %s one: refused, naming the file, and nothing is written', async (_name, files, file, what) => {
+    const root = project(files);
+    lock(root, file);
+    for (const opts of [{}, { propose: true }]) {
+      const o = io(root);
+      expect(await adoptCommand(opts, o)).toBe(2);
+      expect([o.stdout.join(''), o.stderr.join('')]).toEqual(['', `izzy-ds adopt: ${REFUSED}${fileSaid(file, what)}\n`]);
+      expect(fs.existsSync(path.join(root, '.izzy-ds'))).toBe(false);
+    }
+  });
+
+  it('adopt with an app beside it: the report and adopt --propose say the file, and go on', async () => {
+    const root = project({ ...PACKAGE, ...ANDROID });
+    lock(root, 'site/package.json');
+    const o = io(root);
+    expect([await adoptCommand({}, o), o.stderr.join('')]).toEqual([0, '']);
+    expect(platforms(root)).toBe(`- android\n\n${fileSaid('site/package.json', 'a web')}`);
+    const p = io(root);
+    expect([await adoptCommand({ propose: true }, p), p.stderr.join('')]).toEqual([0, '']);
+    expect(p.stdout.join('')).toContain(`izzy-ds adopt: ${fileSaid('site/package.json', 'a web')}\n`);
+  });
+
+  it.each(ONLY_APPS)('init --page, the only app a %s one: refused, naming the file; with an app beside it the file is said', async (_name, files, file, what) => {
+    const other = file.startsWith('android') ? PACKAGE : ANDROID;
+    const from = project(WEB);
+    expect(await adoptCommand({ propose: true }, io(from))).toBe(0);
+    const proposal = { [PROPOSAL_PATH]: fs.readFileSync(path.join(from, PROPOSAL_PATH), 'utf8') };
+    const alone = project({ ...files, ...proposal });
+    lock(alone, file);
+    const e = io(alone);
+    expect(await initCommand({ page: true }, e)).toBe(2);
+    expect(e.stderr.join('')).toBe(`izzy-ds init: ${REFUSED}${fileSaid(file, what)}\n`);
+    expect(fs.existsSync(path.join(alone, PAGE_PATH))).toBe(false);
+
+    const both = project({ ...files, ...other, ...proposal });
+    lock(both, file);
+    const o = io(both);
+    expect([await initCommand({ page: true }, o), o.stderr.join('')]).toEqual([0, '']);
+    expect(o.stdout.join('')).toContain(`izzy-ds init: ${fileSaid(file, what)}\n`);
+  });
+});
+
 describe.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('the setup plan, by the real detection', { timeout: limit(120_000) }, () => {
   const opts = (over: Partial<SetupOptions> = {}): SetupOptions => ({
     createdAt: '2026-12-27T09:00:00.000Z', mode: 'init', role: 'both', locales: ['en'], sourceLocale: 'en', a11y: 'AA', agents: ['claude-code'], owners: ['@octo-org/design-system'], prefix: 'fx', ...over,
@@ -147,6 +202,15 @@ describe.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('the s
     expect((e as PlanError).message).toBe(`${REFUSED}${said('apps', 'a web, iOS or Android')}; or, to go on without looking there, name the platforms with --platforms`);
     const { notes } = await plan(root, opts({ platforms: ['web'] }));
     expect(notes.filter((n) => n.includes("can't be listed"))).toEqual([]);
+  });
+
+  it('a project file it cannot read: refused with no platform found, a note beside one (issue #307)', async () => {
+    const root = await repo({ 'site/package.json': ASTRO });
+    lock(root, 'site/package.json');
+    await expect(plan(root, opts())).rejects.toThrow(`${REFUSED}${fileSaid('site/package.json', 'a web')}; or, to go on without looking there, name the platforms with --platforms`);
+    write(root, WEB);
+    const { notes } = await plan(root, opts());
+    expect(notes.filter((n) => n.includes("can't be read"))).toEqual([fileSaid('site/package.json', 'a web')]);
   });
 
   // the web installer's own steps: only setup knows whether packageDir was named or is the default

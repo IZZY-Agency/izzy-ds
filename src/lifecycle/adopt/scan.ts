@@ -60,7 +60,7 @@ export async function unscannablePlatforms(root: string, adapters: readonly Adap
 
 /**
  * Read-only: asks each adapter in order whether its platform is here, and scans only those that say yes. None found while
- * a folder could not be looked in is a PlanError that names it (assertLooked).
+ * a folder could not be looked in, or a project file could not be read, is a PlanError that names it (assertLooked).
  */
 export async function runScan(root: string, adapters: readonly Adapter[]): Promise<ScanResult> {
   const platforms: Platform[] = [];
