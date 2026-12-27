@@ -224,32 +224,6 @@ export function takesFile(file: string, globs: readonly string[], exclude: reado
  * matching name that is no repo path.
  */
 export async function walkRepo(root: string, globs: readonly string[], exclude: readonly string[] = [], options: WalkOptions = {}): Promise<RepoWalk> {
-  return walk(root, globs, exclude, options);
-}
-
-/** `walkRepo` for a caller that needs every file: any gap is a WalkGapError that names them all. */
-export async function walkRepoWhole(root: string, globs: readonly string[], exclude: readonly string[] = [], options: WalkOptions = {}): Promise<Omit<RepoWalk, 'gaps'>> {
-  const { files, links, gaps } = await walk(root, globs, exclude, options);
-  if (gaps.length > 0) throw new WalkGapError(gaps);
-  return { files, links };
-}
-
-/**
- * The walk as it was before issue #121, for the callers not moved to `walkRepo` yet (test/repo/walk-gaps.test.ts lists
- * them; the list only shrinks): the files alone, a start directory that can't be read throws at once, and any other gap is
- * dropped without a word.
- */
-export async function expandRepoGlobs(
-  root: string, globs: string[], exclude: string[] = [], options: { skipNames?: readonly string[]; links?: string[] } = {},
-): Promise<string[]> {
-  const { files, links } = await walk(root, globs, exclude, options, true);
-  options.links?.push(...links);
-  return files;
-}
-
-async function walk(
-  root: string, globs: readonly string[], exclude: readonly string[], options: WalkOptions, startThrows = false,
-): Promise<RepoWalk> {
   const skipNames = new Set(options.skipNames ?? []);
   // `<literal>/**` excludes prune their directory; the others are matched per file
   const prunedDirs = prunedBy(exclude);
@@ -257,20 +231,18 @@ async function walk(
   const skipDir = (rel: string, name: string) => name === 'node_modules' || rel === '.git' || prunedDirs.includes(rel) || skipNames.has(name);
 
   // One listing per directory per call. A directory that is gone lists nothing; so does one that can't be read, which is
-  // kept in `unlisted` for the gaps. With `startThrows` a start directory, or one on the way to it, throws instead.
+  // kept in `unlisted` for the gaps.
   const listed = new Map<string, Dirent[] | null>();
   const unlisted = new Map<string, string>();
-  const list = async (rel: string, isStart: boolean): Promise<Dirent[] | null> => {
+  const list = async (rel: string): Promise<Dirent[] | null> => {
     if (listed.has(rel)) return listed.get(rel)!;
     let entries: Dirent[] | null = null;
     try {
       entries = await fsp.readdir(rel === '' ? root : path.join(root, ...rel.split('/')), { withFileTypes: true });
     } catch (err) {
       const code = codeOf(err);
-      if (code === 'EACCES' || code === 'EPERM') {
-        if (isStart && startThrows) throw err;
-        unlisted.set(rel, code);
-      } else if (code !== 'ENOENT' && code !== 'ENOTDIR') throw err;
+      if (code === 'EACCES' || code === 'EPERM') unlisted.set(rel, code);
+      else if (code !== 'ENOENT' && code !== 'ENOTDIR') throw err;
     }
     listed.set(rel, entries);
     return entries;
@@ -280,7 +252,7 @@ async function walk(
     let dir = '';
     for (const seg of start === '' ? [] : start.split('/')) {
       const rel = dir === '' ? seg : `${dir}/${seg}`;
-      const entry = (await list(dir, true))?.find((e) => e.name === seg);
+      const entry = (await list(dir))?.find((e) => e.name === seg);
       if (!entry?.isDirectory() || skipDir(rel, seg)) return false;
       dir = rel;
     }
@@ -296,17 +268,16 @@ async function walk(
     if (await isRealDir(start)) plans.push({ glob, start, suffixes: suffixesOf(glob) });
   }
   const starts = [...new Set(plans.map((p) => p.start))];
-  const startSet = new Set(starts);
   const walkFrom = starts.filter((s) => !starts.some((o) => o !== s && under(s, o)));
 
   const found: string[] = [];
   const linkEntries: string[] = [];
-  const visit = async (dir: string, isStart: boolean): Promise<void> => {
-    for (const e of (await list(dir, isStart)) ?? []) {
+  const visit = async (dir: string): Promise<void> => {
+    for (const e of (await list(dir)) ?? []) {
       const rel = dir === '' ? e.name : `${dir}/${e.name}`;
       if (rel === '.git') continue; // the root's .git, a directory or (in a worktree) a file
       if (e.isDirectory()) {
-        if (!skipDir(rel, e.name)) await visit(rel, startSet.has(rel)); // a nested start is still a start
+        if (!skipDir(rel, e.name)) await visit(rel);
       } else if (e.isFile()) {
         found.push(rel); // a symlink is neither: never followed, never returned
       } else if (e.isSymbolicLink()) {
@@ -315,14 +286,14 @@ async function walk(
     }
   };
   for (const start of walkFrom) {
-    if (!(await list(start, true))) continue; // a missing root, or a start that can't be read
+    if (!(await list(start))) continue; // a missing root, or a start that can't be read
     try {
       await resolveInside(root, start === '' ? '.' : start);
     } catch (err) {
       if (err instanceof UnsafePathError) continue;
       throw err;
     }
-    await visit(start, true);
+    await visit(start);
   }
 
   const passes = (rel: string, g: string, suffixes: string[]) => {
@@ -359,6 +330,13 @@ async function walk(
   }
   const byPath = (a: RepoGap, b: RepoGap) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
   return { files: matched(found), links: matched(linkEntries), gaps: [...gaps.values()].sort(byPath) };
+}
+
+/** `walkRepo` for a caller that needs every file: any gap is a WalkGapError that names them all. */
+export async function walkRepoWhole(root: string, globs: readonly string[], exclude: readonly string[] = [], options: WalkOptions = {}): Promise<Omit<RepoWalk, 'gaps'>> {
+  const { files, links, gaps } = await walkRepo(root, globs, exclude, options);
+  if (gaps.length > 0) throw new WalkGapError(gaps);
+  return { files, links };
 }
 
 /**

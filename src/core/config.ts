@@ -99,7 +99,7 @@ function canMatchDotDot(s: string): boolean {
 }
 
 // A glob is repo-relative POSIX. This validation is defence in depth, not the boundary: containment is structural,
-// because expandRepoGlobs (src/core/glob.ts) walks only the repo and never hands a config glob to fs.glob. Composed
+// because walkRepo (src/core/glob.ts) walks only the repo and never hands a config glob to fs.glob. Composed
 // alternatives can still pass it (`{.,x}{.,y}/**`, `@(.|x)@(.|y)/**`) and match nothing outside the repo there. It
 // refuses the forms that would make fs.glob walk outside the repo, and a few that silently match nothing:
 // - an absolute form, a drive prefix, '\', control characters;

@@ -24,7 +24,7 @@ import { hostname } from 'node:os';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import type { AdapterContext } from '../../../core/adapter.js';
-import { expandRepoGlobs } from '../../../core/glob.js';
+import { walkRepo, type RepoWalk } from '../../../core/glob.js';
 import {
   mkdirSafe, readBytesCapped, readTextCapped, readTextHeadSafe, removeTreeSafe, resolveInside, sha256, UnsafePathError, writeFileSafe,
 } from '../../../core/safe-fs.js';
@@ -174,12 +174,16 @@ async function codeFolderOf(bundleDir: string, graph: Map<string, Set<string>>):
 
 // ---- the catalogs ----
 
+/** A String Catalog of the project's own, by its path: none in a folder catalogFiles never enters. */
+export const isCatalog = (p: string): boolean => p.endsWith('.xcstrings') && !p.split('/').some((seg) => seg === '.izzy-ds' || seg === 'node_modules');
+
 /**
- * The catalogs the translations globs name. No `.izzy-ds` folder is ever entered: the kit's holds the gate's own copies
- * and package checkouts, which are not the project's catalogs.
+ * The catalogs the translations globs name, and what the walk could not look at. No `.izzy-ds` folder is ever entered: the
+ * kit's holds the gate's own copies and package checkouts, which are not the project's catalogs.
  */
-export async function catalogFiles(root: string, globs: string[]): Promise<string[]> {
-  return (await expandRepoGlobs(root, globs, [], { skipNames: ['.izzy-ds'] })).filter((p) => p.endsWith('.xcstrings'));
+export async function catalogFiles(root: string, globs: string[]): Promise<Pick<RepoWalk, 'files' | 'gaps'>> {
+  const { files, gaps } = await walkRepo(root, globs, [], { skipNames: ['.izzy-ds'], keep: isCatalog });
+  return { files, gaps };
 }
 
 // ---- the run folder ----
@@ -414,7 +418,8 @@ export async function runCatalogGate(ctx: AdapterContext<IosOptions>, deps: IosD
   const { root, config, options } = ctx;
   const translations = config.platforms.ios?.translations ?? [];
   if (!ctx.readOnly) await sweepRuns(root); // before discovery: a stopped run's copies are gone before any glob is expanded
-  const catalogs = await catalogFiles(root, translations);
+  // gaps: the copy rules of this same stage (source/copy.ts) walk these globs in every run that gets here, and name each gap
+  const { files: catalogs } = await catalogFiles(root, translations);
   if (catalogs.length === 0) return [];
   if (deps.os !== 'darwin') {
     return [errorUnit(`the String Catalog gate builds with Xcode, which runs only on macOS (${catalogs.length} catalog${catalogs.length === 1 ? '' : 's'} match the translations globs)`)];

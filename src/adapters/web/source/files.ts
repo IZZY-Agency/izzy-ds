@@ -70,11 +70,11 @@ export async function wholeSourceFiles(ctx: AdapterContext<WebOptions>): Promise
 }
 
 /** A source set intersected with `scope.files` (unchanged for the whole scope), with the gaps those files, or the run's rejected paths, lie in. */
-export function narrow({ takes, ...files }: WholeSource, { scope, rejected }: Pick<AdapterContext<WebOptions>, 'scope' | 'rejected'>): SourceFiles {
+export function narrow({ takes, ...files }: WholeSource, { root, scope, rejected }: Pick<AdapterContext<WebOptions>, 'root' | 'scope' | 'rejected'>): SourceFiles {
   if (scope.all) return files;
   const scoped = new Set(scope.files);
   const keep = (file: string) => scoped.has(file);
-  return { css: files.css.filter(keep), markup: files.markup.filter(keep), scripts: files.scripts.filter(keep), unsupported: files.unsupported.filter(keep), gaps: gapsInScope(files.gaps, scope, takes, rejected) };
+  return { css: files.css.filter(keep), markup: files.markup.filter(keep), scripts: files.scripts.filter(keep), unsupported: files.unsupported.filter(keep), gaps: gapsInScope(root, files.gaps, scope, takes, rejected) };
 }
 
 /**

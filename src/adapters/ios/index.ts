@@ -69,9 +69,9 @@ export function createIosAdapter(deps: () => IosDeps = defaultIosDeps) {
       const d = deps();
       return cleaned(ctx.root, d.env, () => (stage === 'source' ? runIosSource(ctx, d) : runIosRendered(ctx, d)));
     },
-    tokenUsage: (ctx, files) => {
+    tokenUsage: (ctx, files, onUnread) => {
       const d = deps();
-      return cleaned(ctx.root, d.env, () => iosTokenUsage(ctx, files, d));
+      return cleaned(ctx.root, d.env, () => iosTokenUsage(ctx, files, d, onUnread));
     },
     // spec §7.1: Swift import closures aren't resolved in v1, so every iOS file's closure is unknown
     dependencies: async () => null,

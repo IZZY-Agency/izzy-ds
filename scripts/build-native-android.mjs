@@ -43,7 +43,7 @@ const ENGINES = ['v1', 'v2'];
 const jarName = (engine) => `izzy-ds-detekt-rules-${engine}.jar`;
 const jarRel = (engine) => `${ANDROID}/detekt-${engine}/build/libs/${jarName(engine)}`;
 const CATALOG = `${KIT}/kit-files.json`;
-// What the kit's reader leaves out whatever the globs say (kitFiles: expandRepoGlobs with KIT_BUILD_OUTPUT).
+// What the kit's reader leaves out whatever the globs say (kitFiles: walkRepoWhole with KIT_BUILD_OUTPUT).
 const KIT_PRUNED = ['build', '.gradle', '.kotlin'];
 
 class Stop extends Error {
@@ -112,7 +112,7 @@ function isRepoPath(p) {
 }
 
 /**
- * Whether the kit's reader lists the kit-relative file `rel` for `glob`: expandRepoGlobs's rule over kitDir with the
+ * Whether the kit's reader lists the kit-relative file `rel` for `glob`: walkRepoWhole's rule over kitDir with the
  * KIT_BUILD_OUTPUT excludes (pruned folders at the kit's root, `node_modules` at any depth, the root's `.git`), then
  * `path.posix.matchesGlob` (so `**` takes no dot entry). test/scripts/build-native-android.test.ts proves the two agree.
  */

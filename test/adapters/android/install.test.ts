@@ -10,7 +10,7 @@ import { lexGradle } from '../../../src/adapters/android/gradle-script.js';
 import { scanTokens } from '../../../src/adapters/android/install-project.js';
 import { AndroidInstallError, androidInstallSteps } from '../../../src/adapters/android/install.js';
 import type { PlanStep } from '../../../src/core/seams.js';
-import { expandRepoGlobs } from '../../../src/core/glob.js';
+import { walkRepo } from '../../../src/core/glob.js';
 import { androidProjectConfig, applyFileSteps, context, copyFixture, edit, GROOVY_FIXTURE, KIT_DIR, read, tempDir, write } from './install-helpers.js';
 
 const SETTINGS = 'android/settings.gradle.kts';
@@ -462,13 +462,13 @@ describe('androidInstallSteps: the plan on the fixture app', () => {
       // the module-wide layout glob covers the app's own, so the app's is not listed beside it
       expect(patch.source).toEqual(['android/app/src/{main,debug}/**/*.kt', 'android/**/src/main/res/layout*/**/*.xml', 'android/**/src/main/**/*.kt']);
       expect(patch.translations).toEqual(['android/app/src/main/res/values*/strings*.xml', 'android/**/src/main/res/values*/strings.xml']);
-      const source = await expandRepoGlobs(root, patch.source!);
+      const { files: source } = await walkRepo(root, patch.source!);
       expect(source).toContain('android/feature/home/src/main/kotlin/Screen.kt');
       expect(source).toContain('android/build-logic/convention/src/main/kotlin/Convention.kt');
       expect(source).toContain('android/feature/home/src/main/res/layout/screen.xml');
       expect(source).toContain('android/app/src/main/res/layout/main.xml');
       expect(source.filter((f) => f.startsWith('web-shell/'))).toEqual([]);
-      const translations = await expandRepoGlobs(root, patch.translations!);
+      const { files: translations } = await walkRepo(root, patch.translations!);
       expect(translations).toContain('android/feature/home/src/main/res/values/strings.xml');
       expect(translations.filter((f) => f.startsWith('web-shell/'))).toEqual([]);
     });

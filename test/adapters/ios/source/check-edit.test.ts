@@ -3,7 +3,7 @@
 // nothing here needs Xcode or a Mac. The developer dir's policy at edit is one (tierDeveloperDir): the developer gets
 // exactly one error, and its advice works when followed; the snapshot runner's pin is not compared at edit.
 import { realpathSync } from 'node:fs';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { createIosAdapter } from '../../../../src/adapters/ios/index.js';
@@ -48,6 +48,23 @@ describe('check --tier edit with platforms.ios.options.developerDir', () => {
     const launches = calls.filter(isSwiftLint);
     expect(launches.map((c) => c.args[0])).toContain('lint');
     for (const c of launches) expect(c.opts.env.DEVELOPER_DIR).toBe(realpathSync(env)); // compat's `version` too
+  });
+});
+
+// Issue #121: `--changed` hands over a changed name no path can hold beside the scope (src/cli/commands/check.ts `rejected`)
+describe.skipIf(process.platform === 'win32')('check --tier edit with a changed Swift file whose name no path can hold', () => {
+  it('is an error with that file alone in the change, and nothing when no source glob takes it', async () => {
+    const env = { DEVELOPER_DIR: fakeXcode(), PATH: '/usr/bin' };
+    const root = await repo({ '.izzy-ds/config.json': config(env.DEVELOPER_DIR), 'tokens-dist/registry.json': JSON.stringify(testRegistry(['color.text.default'])), [FILE]: '// test input\nlet a = 1\n' });
+    const ios = createIosAdapter(() => deps(tools().exec, { env }));
+    const edit = async (name: string) => {
+      writeFileSync(path.join(root, name), '// test input\n');
+      const opts = { root, tier: 'edit' as const, scope: { all: false as const, files: [], components: [] }, rejected: [name] };
+      const report = await runCheck(opts, { readOnly: true, host: 'darwin', env: {}, deps: { adapters: [ios], coreChecks: [], compat: COMPAT } });
+      return report.results.filter((r) => r.scope === 'ios').map((r) => [r.unit, r.outcome]);
+    };
+    expect(await edit('ios/App/o\\dd.swift')).toEqual([['ios:source:unread:"ios/App/o\\\\dd.swift"', 'error']]);
+    expect(await edit('ios/App/o\\dd.md')).toEqual([]);
   });
 });
 

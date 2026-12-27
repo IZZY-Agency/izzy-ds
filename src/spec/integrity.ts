@@ -207,9 +207,11 @@ export function createSpecIntegrityCheck(deps: SpecCheckDeps): CoreCheck {
             }
             const files = [...new Set([...ownedOf.values()].flat())].sort(compare);
             let usage: Record<string, string[]> | null = null;
+            // files whose uses are not known (issue #121): nothing of a spec that owns one is stale, and a check unit names the folder
+            const unread = new Set<string>();
             if (files.length > 0) {
               try {
-                usage = await pa.adapter.tokenUsage(pa.ctx, files);
+                usage = await pa.adapter.tokenUsage(pa.ctx, files, (file) => unread.add(file));
               } catch (err) {
                 units.push({ unit: `${p}:spec:token-usage`, scope: p, stage: 'spec', outcome: 'error', findings: [], detail: messageOf(err) });
               }
@@ -230,7 +232,7 @@ export function createSpecIntegrityCheck(deps: SpecCheckDeps): CoreCheck {
                     message: `${n.file} uses ${n.token}, which tokens.${p} in ${e.spec.file} does not list`,
                   });
                 }
-                for (const token of complete ? stale : []) {
+                for (const token of complete && !owned.some((f) => unread.has(f)) ? stale : []) {
                   e.findings.push({
                     rule: `${p}/spec-token-stale`, scope: p, stage: 'spec', file: e.spec.file, snippet: token, symbol: `tokens.${p}`,
                     message: `${e.spec.name} lists ${token} for ${p}, but no ${p} file it owns uses it`,

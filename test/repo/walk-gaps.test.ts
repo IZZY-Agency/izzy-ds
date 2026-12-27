@@ -1,17 +1,9 @@
 // Issue #121: a walk answers what it could not look at (`gaps`), and no caller drops that in silence. A statement that
 // calls walkRepo takes `gaps` from the answer and reads it, or the comment right above it says why nothing is said: `// gaps: <reason>`.
-// expandRepoGlobs, which drops them, is left only to the callers listed here; the list may only shrink.
 import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { packageRoot } from '../../src/core/package-root.js';
-
-const NOT_MOVED = [
-  'src/adapters/ios/catalog/gate.ts',
-  'src/adapters/ios/install/steps.ts',
-  'src/adapters/ios/scan.ts',
-  'src/adapters/ios/source/files.ts',
-];
 
 const root = packageRoot();
 const sources = readdirSync(path.join(root, 'src'), { recursive: true, encoding: 'utf8' })
@@ -72,9 +64,5 @@ describe('no walk drops its gaps in silence', () => {
 
   it('no file in src/ imports or binds the walker under another name', () => {
     expect(sources.filter((f) => renamesWalk(readFileSync(path.join(root, f), 'utf8')))).toEqual([]);
-  });
-
-  it('expandRepoGlobs has only the callers not moved yet', () => {
-    expect(sources.filter((f) => /\bexpandRepoGlobs\(/.test(readFileSync(path.join(root, f), 'utf8').replace(/^\s*(?:\/\/|\*).*$/gm, '')))).toEqual(NOT_MOVED);
   });
 });

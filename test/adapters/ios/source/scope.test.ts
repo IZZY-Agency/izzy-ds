@@ -29,7 +29,7 @@ describe('a scope name and a discovered file are one file whatever their Unicode
   for (const [onDisk, inScope] of [[CAT_NFD, CAT_NFC], [CAT_NFC, CAT_NFD]] as const) {
     it(`a scoped catalog ${onDisk === CAT_NFD ? 'decomposed on disk' : 'precomposed on disk'} is checked`, async () => {
       const root = await repo({ [onDisk]: CATALOG });
-      const units = await iosCopyUnits(ctx(root, { scope: { all: false, files: [inScope], components: [] }, translations: ['ios/**/*.xcstrings'] }));
+      const { units } = await iosCopyUnits(ctx(root, { scope: { all: false, files: [inScope], components: [] }, translations: ['ios/**/*.xcstrings'] }));
       expect(units).toHaveLength(1);
       expect(units[0]!.unit).toContain(onDisk);
     });

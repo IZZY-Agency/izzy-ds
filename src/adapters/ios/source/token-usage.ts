@@ -1,5 +1,6 @@
 // Token usage on iOS (Plan 5 Task 5): the checker's `usage` (file → the registry symbols it references) mapped to token
 // names through indexRegistry. A symbol the registry does not know is dropped.
+import { gapsInScope } from '../../../check/gaps.js';
 import type { AdapterContext } from '../../../core/adapter.js';
 import { indexRegistry } from '../../../core/registry.js';
 import type { IosDeps } from '../deps.js';
@@ -22,11 +23,18 @@ export function usageToTokens(ctx: Pick<AdapterContext<IosOptions>, 'registry'>,
   return out;
 }
 
-/** file → token names, for `files` that are in the iOS source set (the others are not iOS source and get no entry). */
-export async function iosTokenUsage(ctx: AdapterContext<IosOptions>, files: string[], deps: IosDeps): Promise<Record<string, string[]>> {
+/**
+ * file → token names, for `files` that are in the iOS source set. Any other gets no entry: it is no iOS source, or it is
+ * one in a folder that could not be listed, which `onUnread` is told, as what it uses is not known.
+ */
+export async function iosTokenUsage(ctx: AdapterContext<IosOptions>, files: string[], deps: IosDeps, onUnread?: (file: string) => void): Promise<Record<string, string[]>> {
   if (deps.os !== 'darwin') throw new IosToolError('checker', 'the Swift checker runs only on macOS');
-  const { all } = await iosSourceFiles({ ...ctx, scope: { all: true } });
+  const { all, gaps, takes } = await iosSourceFiles({ ...ctx, scope: { all: true } });
   const set = new Set(all);
+  // a usage list judges nothing: the source stage names each folder, and the caller learns which of its files lie in one
+  for (const f of new Set(files)) {
+    if (gapsInScope(ctx.root, gaps, { all: false, files: [f], components: [] }, takes).length > 0) onUnread?.(f);
+  }
   const inScope = [...new Set(files)].filter((f) => set.has(f)).sort();
   if (inScope.length === 0) return {};
   return usageToTokens(ctx, (await runChecker(ctx, { inScope, all }, deps)).usage);

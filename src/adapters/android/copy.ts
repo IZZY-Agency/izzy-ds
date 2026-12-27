@@ -122,7 +122,7 @@ export async function copyUnits(ctx: AdapterContext<AndroidOptions>): Promise<{ 
   const odd = ctx.scope.all ? [] : (ctx.rejected ?? []).filter(takes);
   const { files: found, gaps: met } = ctx.scope.all || odd.length > 0 ? await walkRepo(ctx.root, globs, [], { keep, rejectsIn: isPseudo }) : { files: [], gaps: [] };
   const files = ctx.scope.all ? found : ctx.scope.files.filter((f) => isRepoPath(f) && takes(f));
-  const gaps = ctx.scope.all ? met : gapsInScope(met, { all: false, files: odd, components: [] }, takes);
+  const gaps = ctx.scope.all ? met : gapsInScope(ctx.root, met, { all: false, files: odd, components: [] }, takes);
   const configured = [ctx.config.sourceLocale, ...ctx.config.locales];
   const units: CheckUnitResult[] = [];
   for (const file of files) {

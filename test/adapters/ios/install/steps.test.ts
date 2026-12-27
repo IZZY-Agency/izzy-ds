@@ -10,7 +10,7 @@ import { deriveIosConfig, iosInstallSteps } from '../../../../src/adapters/ios/i
 import { galleryStatesSwift, projectSwiftlintYaml } from '../../../../src/adapters/ios/install/templates.js';
 import { swiftlintConfigYaml } from '../../../../src/adapters/ios/source/swiftlint-config.js';
 import { loadConfig, type Config } from '../../../../src/core/config.js';
-import { expandRepoGlobs } from '../../../../src/core/glob.js';
+import { walkRepo } from '../../../../src/core/glob.js';
 import { isRepoPath, sha256 } from '../../../../src/core/safe-fs.js';
 import type { InstallContext, PackageManager, PlanStep } from '../../../../src/core/seams.js';
 import { upsertBlock } from '../../../../src/lifecycle/plan/blocks.js';
@@ -299,7 +299,7 @@ describe('deriveIosConfig', () => {
     const got = await deriveIosConfig(root, { role: 'both' }, undefined, deps(exec));
     expect(got.entryFile).toBe('App[1]/FixtureAppApp.swift');
     expect(got.patch.galleries).toEqual(['App[[]1[]]/IzzyGalleryStates.swift', 'App[[]1[]]/Gallery/<component>Gallery.swift', 'IzzyDSSnapshots/**']);
-    expect(await expandRepoGlobs(root, got.patch.galleries!.slice(0, 1).map((g) => g.replace('IzzyGalleryStates', 'FixtureAppApp')))).toEqual(['App[1]/FixtureAppApp.swift']);
+    expect((await walkRepo(root, got.patch.galleries!.slice(0, 1).map((g) => g.replace('IzzyGalleryStates', 'FixtureAppApp')))).files).toEqual(['App[1]/FixtureAppApp.swift']);
   });
 
   it.skipIf(process.platform === 'win32')('H13: a project folder named with *, ? and a space gets escaped globs that match only it', async () => {
@@ -311,7 +311,7 @@ describe('deriveIosConfig', () => {
     expect(got.options.project).toBe('My *App? x/FixtureApp.xcodeproj');
     expect(got.patch.source).toEqual(['My [*]App[?] x/**/*.swift']);
     expect(got.patch.translations).toEqual(['My [*]App[?] x/**/*.xcstrings']);
-    const swift = await expandRepoGlobs(root, got.patch.source!);
+    const { files: swift } = await walkRepo(root, got.patch.source!);
     expect(swift.length).toBeGreaterThan(0);
     expect(swift.every((f) => f.startsWith('My *App? x/'))).toBe(true);
   });

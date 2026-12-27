@@ -4,8 +4,9 @@
 // build output, and CocoaPods' checkouts are not the project's source.
 import { lstat } from 'node:fs/promises';
 import path from 'node:path';
+import { gapsInScope } from '../../../check/gaps.js';
 import type { AdapterContext } from '../../../core/adapter.js';
-import { expandRepoGlobs } from '../../../core/glob.js';
+import { takesFile, walkRepo, type RepoGap } from '../../../core/glob.js';
 import { homeLayout } from '../../../core/layout.js';
 import { isRepoPath } from '../../../core/safe-fs.js';
 import type { IosOptions } from '../options.js';
@@ -38,21 +39,24 @@ export interface IosSourceFiles {
   // Swift sources this run would report on that are symbolic links, or lie under a linked folder (review codex-1, V07):
   // never followed, never given to a tool, each an `error` unit
   links: string[];
+  // what the walk could not look at and this run answers for (issue #121): the stage gives each its unit
+  gaps: RepoGap[];
+  takes: (file: string) => boolean; // whether the walk takes a file of this path
 }
 
-/** All three sorted. */
+/** The lists sorted. */
 export async function iosSourceFiles(ctx: AdapterContext<IosOptions>): Promise<IosSourceFiles> {
   const platform = ctx.config.platforms.ios;
   const source = platform?.source ?? [];
-  if (source.length === 0) return { all: [], inScope: [], links: [] };
+  if (source.length === 0) return { all: [], inScope: [], links: [], gaps: [], takes: () => false };
   const registryRoot = homeLayout(ctx.config).registryRoot;
   const emitted = new Set((ctx.registry.generated?.ios ?? []).map((p) => path.posix.normalize(path.posix.join(registryRoot, p))));
   const generated = platform?.generated ?? [];
-  const isSource = (f: string) => f.endsWith('.swift') && !emitted.has(f) && !f.split('/').some((seg) => NEVER_SOURCE_DIRS.includes(seg));
-  const linked: string[] = [];
-  const all = (await expandRepoGlobs(ctx.root, source, generated, { skipNames: NEVER_SOURCE_DIRS, links: linked })).filter(isSource);
-  const globLinks = linked.filter(isSource);
-  if (ctx.scope.all) return { all, inScope: all, links: globLinks };
+  // `node_modules` too: the walk never enters one, and a scoped name is judged by this filter alone
+  const isSource = (f: string) => f.endsWith('.swift') && !emitted.has(f) && !f.split('/').some((seg) => NEVER_SOURCE_DIRS.includes(seg) || seg === 'node_modules');
+  const { files: all, links: globLinks, gaps } = await walkRepo(ctx.root, source, generated, { skipNames: NEVER_SOURCE_DIRS, keep: isSource });
+  const takes = (f: string) => takesFile(f, source, generated, isSource);
+  if (ctx.scope.all) return { all, inScope: all, links: globLinks, gaps, takes };
   const wanted = new Set(ctx.scope.files.map(pathKey));
   const inScope = all.filter((f) => wanted.has(pathKey(f)));
   const links = new Set(globLinks.filter((f) => wanted.has(pathKey(f))));
@@ -62,5 +66,6 @@ export async function iosSourceFiles(ctx: AdapterContext<IosOptions>): Promise<I
     const matches = source.some((g) => path.posix.matchesGlob(name, g)) && !generated.some((g) => path.posix.matchesGlob(name, g));
     if (isRepoPath(name) && isSource(name) && matches && !known.has(pathKey(name)) && (await throughLink(ctx.root, name))) links.add(name);
   }
-  return { all, inScope, links: [...links].sort() };
+  const met = gapsInScope(ctx.root, gaps, ctx.scope, takes, ctx.rejected);
+  return { all, inScope, links: [...links].sort(), gaps: met, takes };
 }

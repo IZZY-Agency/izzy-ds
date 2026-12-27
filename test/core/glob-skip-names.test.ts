@@ -1,4 +1,4 @@
-// expandRepoGlobs' skipNames (PR #44 review 2, T18): a folder with one of these names is pruned at every depth during
+// walkRepo's skipNames (PR #44 review 2, T18): a folder with one of these names is pruned at every depth during
 // the walk, never listed, dot entries under it included. readdir calls are counted through a mock of node:fs/promises.
 // The folders are test inputs.
 import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
@@ -17,9 +17,9 @@ vi.mock('node:fs/promises', async (importOriginal) => {
     }) as typeof actual.readdir,
   };
 });
-const { expandRepoGlobs } = await import('../../src/core/glob.js');
+const { walkRepo } = await import('../../src/core/glob.js');
 
-describe('expandRepoGlobs skipNames', () => {
+describe('walkRepo skipNames', () => {
   it('prunes a named folder at every depth without listing it', async () => {
     const dir = realpathSync.native(tempDir('izzy-glob-skip-'));
     for (const rel of ['a/dist/.cache/x.json', 'a/b/build/y.json', 'dist/z.json', 'a/keep.json']) {
@@ -27,7 +27,7 @@ describe('expandRepoGlobs skipNames', () => {
       writeFileSync(path.join(dir, rel), '{}');
     }
     listed.dirs = [];
-    expect(await expandRepoGlobs(dir, ['**/*.json'], [], { skipNames: ['dist', 'build'] })).toEqual(['a/keep.json']);
+    expect(await walkRepo(dir, ['**/*.json'], [], { skipNames: ['dist', 'build'] })).toEqual({ files: ['a/keep.json'], links: [], gaps: [] });
     expect(listed.dirs.filter((d) => /[/\\](?:dist|build)(?:[/\\]|$)/.test(d.slice(dir.length)))).toEqual([]);
   });
 });

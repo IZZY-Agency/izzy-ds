@@ -20,6 +20,7 @@ import {
 } from '../../../core/safe-fs.js';
 import type { Spec } from '../../../core/seams.js';
 import type { CheckUnitResult } from '../../../core/types.js';
+import { gapMessage } from '../../../check/gaps.js';
 import { withHint } from '../../../check/hints.js';
 import { SPEC_NAME } from '../../../spec/parse.js';
 import { buildFailure } from '../catalog/gate.js';
@@ -215,11 +216,21 @@ async function galleryOf(ctx: AdapterContext<IosOptions>, deps: IosDeps): Promis
   const files = await iosSourceFiles({ ...ctx, scope: { all: true } });
   const inputs = await readySwiftFiles(ctx.root, files.all);
   const unread = [...files.links, ...inputs.refused.keys()];
-  const errors = unread.length === 0 ? [] : [renderedError(UNIT.gallery, `the gallery may be incomplete: izzy-ds could not read ${unread.join(', ')} as Swift source (see the source stage's units), so states declared there are not rendered`)];
+  // a gap of the walk (issue #121) in its own full words: a run of this stage alone has no source stage's unit beside it
+  const why = [
+    ...(unread.length === 0 ? [] : [`izzy-ds could not read ${unread.join(', ')} as Swift source (see the source stage's units), so states declared there are not rendered`]),
+    ...files.gaps.map((g) => gapMessage(g, 'platforms.ios.source')),
+  ];
+  const errors = why.length === 0 ? [] : [renderedError(UNIT.gallery, `the gallery may be incomplete: ${why.join('; ')}`)];
   if (files.all.length === 0) return { entries: [], errors };
-  await verifyChecker(deps);
-  const res = await runChecker(ctx, { inScope: [], all: files.all.filter((f) => !inputs.refused.has(f)) }, deps);
-  return { entries: res.gallery, errors };
+  try {
+    await verifyChecker(deps);
+    const res = await runChecker(ctx, { inScope: [], all: files.all.filter((f) => !inputs.refused.has(f)) }, deps);
+    return { entries: res.gallery, errors };
+  } catch (err) {
+    if (!(err instanceof IosToolError)) throw err;
+    return { entries: [], errors: [...errors, renderedError(`ios:rendered:${err.tool}`, err.message)] }; // what is known stays
+  }
 }
 
 /** Why the kit's runner project can't be used; null when it is a folder inside the repository. */
@@ -258,7 +269,8 @@ async function stage(ctx: AdapterContext<IosOptions>, deps: IosDeps, keptPicture
   const brand = await resolveIosBrand(root, ctx.config, options);
   const meta = await readIosMeta(root, ctx.config, brand);
   const gallery = await galleryOf(ctx, deps);
-  if (gallery.entries.length === 0) return [...gallery.errors, notRun(UNIT.gallery, 'no state gallery; see spec §6.3')];
+  // one answer for the unit: where files could not be read, whether there is a gallery is not known
+  if (gallery.entries.length === 0) return gallery.errors.length > 0 ? gallery.errors : [notRun(UNIT.gallery, 'no state gallery; see spec §6.3')];
 
   // ---- plan: once the gallery and the matrix are known, the planned units exist and each gets an answer ----
   const { usable, errors: nameErrors } = usableEntries(gallery.entries);
