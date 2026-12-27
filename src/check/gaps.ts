@@ -26,17 +26,21 @@ export const lookedElsewhere = (gaps: readonly RepoGap[]): string =>
 
 /**
  * One line for one place, whatever could not be looked for there: `other can't be listed (EACCES), so <so>, and <so>; make
- * the folder readable (…); if <there> is there, <then>; then plan again`. `notes` are of the same gap, one or more.
+ * the folder readable (…); if <there> is there, <then>; then plan again, and <tells>`: how to make it readable once, and each
+ * other thing to do. `notes` are of the same gap, one or more.
  */
 export function gapNote(notes: readonly InstallGap[]): string {
   const { gap } = notes[0]!;
   const remedy = gapRemedy(gap);
   const only = notes.length === 1 ? notes[0]! : null;
   const ways = notes.flatMap((n) => (n.if === undefined ? [] : [n.if]));
+  const tells = [...new Set(notes.flatMap((n) => (n.tells === undefined ? [] : [`, and ${n.tells}`])))].join('');
+  const again = `then ${only?.again ?? 'plan again'}${tells}`;
   const hint =
     only?.if !== undefined ? `if ${only.if.there} is there, ${remedy} and ${only.if.then}`
-    : ways.length > 0 ? [remedy, ...ways.map((w) => `if ${w.there} is there, ${w.then}`), 'then plan again'].join('; ')
-    : `${remedy}, ${only?.after ?? 'then plan again'}`;
+    : only?.tells !== undefined ? `${remedy}${tells}`
+    : ways.length > 0 ? [remedy, ...ways.map((w) => `if ${w.there} is there, ${w.then}`), again].join('; ')
+    : `${remedy}, ${again}`;
   return withHint(`${gapProblem(gap)}, so ${notes.map((n) => n.so).join(', and ')}`, hint);
 }
 

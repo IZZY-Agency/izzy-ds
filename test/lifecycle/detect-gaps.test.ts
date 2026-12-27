@@ -169,6 +169,23 @@ describe.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('the s
     await web({ platforms: undefined });
   });
 
+  // review 2 of #288, finding 4: the search for the app and the scan for the tools to pin both meet the folder
+  it('one folder keeps each thing to do afterwards, and what makes it readable once', async () => {
+    const root = await repo({ 'site/package.json': ASTRO });
+    fs.mkdirSync(path.join(root, '.izzy-ds'), { recursive: true });
+    const deps = { adapters: adapters.filter((a) => a.platform === 'web'), env: env() };
+    lock(root, 'site');
+    const o = opts({ platforms: ['web'], packageDir: '.' });
+    const config = JSON.parse((await planSetup(root, o, deps)).steps.flatMap((s) => (s.kind === 'create' && s.path === CONFIG_PATH ? [s.contents] : []))[0]!) as { platforms: { web: { source: string[] } } };
+    config.platforms.web.source = ['site/**'];
+    write(root, { [CONFIG_PATH]: `${JSON.stringify(config, null, 2)}\n` });
+    const { notes, next } = await planSetup(root, opts({ platforms: undefined }), deps);
+    expect(notes.filter((n) => n.includes("can't be listed"))).toEqual([
+      'site can\'t be listed (EACCES), so izzy-ds could not look for a web app there and took packageDir ".", which has no web framework in its package.json, and a tool that izzy-ds needs to check it may not be pinned; make the folder readable (run chmod u+rx site from the repository root); if the app is there, set packageDir to its folder (init --package-dir, or .izzy-ds/config.json on a re-run); then plan again, and the next check names any tool that is missing',
+    ]);
+    expect(next.filter((n) => n.includes("can't be"))).toEqual([]);
+  });
+
   // review 1 of #288, finding 8: by the real Android installer, whose Gradle scan and gallery search both meet the folder
   it('one folder is one note, with what each platform makes of it, and nothing after the apply', async () => {
     const hidden = 'android/app/src/main/kotlin/hidden';

@@ -426,7 +426,7 @@ export async function webInstallSteps(ctx: InstallContext): Promise<PlanStep[]> 
       so: `izzy-ds could not look for a web app there and took packageDir ${JSON.stringify(packageDir)}, which has no web framework in its package.json`,
       if: { there: 'the app', then: 'set packageDir to its folder (init --package-dir, or .izzy-ds/config.json on a re-run)' },
     })),
-    ...unpinned.map((gap) => ({ gap, so: 'a tool that izzy-ds needs to check it may not be pinned', after: 'and the next check names any tool that is missing' })),
+    ...unpinned.map((gap) => ({ gap, so: 'a tool that izzy-ds needs to check it may not be pinned', tells: 'the next check names any tool that is missing' })),
   ];
   const next: string[] = [];
   if (gallery.kind === 'storybook' && !(await previewImportsDecorator(root, at(gallery.configDir)))) next.push(registrationNext(at(gallery.configDir)));

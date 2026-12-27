@@ -73,7 +73,7 @@ const PLATFORM_NAMES: Record<Platform, string> = { web: 'web', ios: 'iOS', andro
 function detectionNote(gap: DetectionGap): InstallGap {
   const names = gap.platforms.map((p) => PLATFORM_NAMES[p]);
   const list = names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} or ${names.at(-1)}`;
-  return { gap, so: `izzy-ds could not look for ${list.startsWith('web') ? 'a' : 'an'} ${list} project there`, after: 'then run this again' };
+  return { gap, so: `izzy-ds could not look for ${list.startsWith('web') ? 'a' : 'an'} ${list} project there`, again: 'run this again' };
 }
 
 /** What detection says of a folder it could not look in (issue #253). */
