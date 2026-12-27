@@ -319,8 +319,12 @@ export async function webInstallSteps(ctx: InstallContext): Promise<PlanStep[]> 
   // PR #29 review F13: the package classified here and the ones detection found (findWebPackageDirs, which put web in
   // the plan) must agree. A packageDir with no web framework while an app is elsewhere is refused, never installed as a
   // source-only app with a rendered gap.
+  // where that search could not look: the package it installs into is given (the config's, or '.'), so it goes on and says it
+  let unsearched: RepoGap[] = [];
   if (project.frameworks.length === 0) {
-    const apps = (await findWebPackageDirs(root)).filter((d) => d !== packageDir);
+    const { dirs, gaps } = await findWebPackageDirs(root);
+    unsearched = gaps;
+    const apps = dirs.filter((d) => d !== packageDir);
     if (apps.length > 0) {
       throw new Error(
         `packageDir ${JSON.stringify(packageDir)} has no web framework in its package.json, but ${apps.join(', ')} ${apps.length === 1 ? 'has' : 'have'} one; ` +
@@ -409,8 +413,13 @@ export async function webInstallSteps(ctx: InstallContext): Promise<PlanStep[]> 
   steps.unshift(pinStep, { ...installStep(ctx.packageManager, packageDir), description: `Install the tools izzy-ds drives for this web project, at the versions it supports: ${pins.map(([n, v]) => `${n}@${v}`).join(', ')}` });
 
   const unpinned = [...new Map([markup, scss, less].flatMap((k) => k.unread).map((g) => [g.path, g])).values()].sort((a, b) => byCodePoint(a.path, b.path));
-  const next = unpinned.map((g) =>
-    withHint(`${gapProblem(g)}, so a tool that izzy-ds needs to check it may not be pinned`, `${gapRemedy(g)}, and the next check names any tool that is missing`));
+  const next = [
+    ...unsearched.map((g) =>
+      withHint(`${gapProblem(g)}, so izzy-ds could not look for a web app there and took packageDir ${JSON.stringify(packageDir)}, which has no web framework in its package.json`,
+        `if the app is there, ${gapRemedy(g)} and set packageDir to its folder (init --package-dir, or .izzy-ds/config.json on a re-run)`)),
+    ...unpinned.map((g) =>
+      withHint(`${gapProblem(g)}, so a tool that izzy-ds needs to check it may not be pinned`, `${gapRemedy(g)}, and the next check names any tool that is missing`)),
+  ];
   if (gallery.kind === 'storybook' && !(await previewImportsDecorator(root, at(gallery.configDir)))) next.push(registrationNext(at(gallery.configDir)));
   if (gallery.kind === 'astro' && parsed.i18n.catalogs.length > 0) {
     const locales = await astroLocalesStep(root, packageDir, pseudoLocaleOf(parsed, config));

@@ -261,6 +261,19 @@ describe('webInstallSteps when the web app is not in packageDir', () => {
   it('refuses packageDir "." with a tooling-only root and names the app it detected', async () => {
     await expect(webInstallSteps(ctxOf(toolingRoot(), configFor('.')))).rejects.toThrow(/packageDir "\.".*no web framework.*site.*--package-dir site/);
   });
+  // issue #253: the same search where it can't look: the package it installs into is given, so it goes on and says it
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('says the folder it could not look for the app in, and goes on', async () => {
+    const root = toolingRoot();
+    chmodSync(path.join(root, 'site'), 0o000);
+    try {
+      const said = (steps: PlanStep[]) => (patchOf(steps).next ?? []).filter((l) => l.includes('could not look for a web app'));
+      expect(said(await webInstallSteps(ctxOf(root, configFor('.'))))).toEqual([
+        'site can\'t be listed (EACCES), so izzy-ds could not look for a web app there and took packageDir ".", which has no web framework in its package.json; if the app is there, make the folder readable (run chmod u+rx site from the repository root) and set packageDir to its folder (init --package-dir, or .izzy-ds/config.json on a re-run)',
+      ]);
+    } finally {
+      chmodSync(path.join(root, 'site'), 0o755);
+    }
+  });
   it('plans for the detected app when packageDir names it', async () => {
     const steps = await webInstallSteps(ctxOf(toolingRoot(), configFor('site')));
     expect(patchOf(steps).uncovered).toBeUndefined();

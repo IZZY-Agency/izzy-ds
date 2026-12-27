@@ -1,20 +1,22 @@
 // Test-only; every value in it is a labelled test input.
+import type { RepoGap } from '../../../src/core/glob.js';
 import type { InstallContext, PlanStep, ScanSection } from '../../../src/core/seams.js';
 import type { Platform } from '../../../src/core/types.js';
 import { stubAdapter, type StubAdapter, type StubInit } from '../../support/stub-adapter.js';
 
 export interface LifecycleStubInit extends StubInit {
   detect?: boolean; // default false
+  gaps?: RepoGap[]; // what its detection could not list; default none
   scan?: Partial<Omit<ScanSection, 'platform'>>; // default { markdown: '', values: [], unsupported: [] }
   installSteps?: (ctx: InstallContext) => PlanStep[] | Error; // default () => []; a returned Error is thrown
 }
 
 export function lifecycleStub(platform: Platform, init: LifecycleStubInit = {}): StubAdapter {
-  const { detect, scan, installSteps, ...rest } = init;
+  const { detect, gaps, scan, installSteps, ...rest } = init;
   const adapter = stubAdapter(platform, rest);
   adapter.detect = async () => {
     adapter.calls.push({ method: 'detect' });
-    return detect ?? false;
+    return { found: detect ?? false, gaps: gaps ?? [] };
   };
   adapter.scan = async () => {
     adapter.calls.push({ method: 'scan' });

@@ -26,7 +26,9 @@
 import type { Dirent } from 'node:fs';
 import { readdir } from 'node:fs/promises';
 import path from 'node:path';
+import type { Detection } from '../../core/adapter.js';
 import { ConfigError, FILE_FIELD, loadConfig } from '../../core/config.js';
+import { gapsOnce, listingGap, readingGap, type RepoGap } from '../../core/glob.js';
 import { OUTPUT_DIR } from '../../core/layout.js';
 import { readTextHeadSafe } from '../../core/safe-fs.js';
 import { isIosSdk } from './sdk.js';
@@ -42,31 +44,37 @@ export interface DetectLimits {
 }
 export const DETECT_LIMITS: Readonly<DetectLimits> = Object.freeze({ maxSwiftFiles: 10_000, maxSwiftBytes: 1024 * 1024 });
 
-export async function detectIos(root: string, limits: DetectLimits = DETECT_LIMITS): Promise<boolean> {
+export async function detectIos(root: string, limits: DetectLimits = DETECT_LIMITS): Promise<Detection> {
   try {
-    if ((await loadConfig(root)).platforms.ios !== undefined) return true;
+    if ((await loadConfig(root)).platforms.ios !== undefined) return { found: true, gaps: [] };
   } catch (err) {
     if (!(err instanceof ConfigError && err.field === FILE_FIELD)) throw err; // no config: look for a project
   }
+  const gaps: RepoGap[] = [];
+  const found = await holdsSwiftUiProject(root, limits, gaps);
+  return { found, gaps: gapsOnce(gaps) };
+}
+
+async function holdsSwiftUiProject(root: string, limits: DetectLimits, gaps: RepoGap[]): Promise<boolean> {
   const budget = { files: limits.maxSwiftFiles };
   const searched: string[] = []; // project folders whose Swift files were read: a folder inside one is not read again
   let level = [''];
   while (level.length > 0) {
     const next: string[] = [];
     for (const dir of level) {
-      for (const e of await list(root, dir)) {
+      for (const e of await list(root, dir, gaps)) {
         const rel = dir === '' ? e.name : `${dir}/${e.name}`;
         let ios = false;
         if (e.isFile() && e.name === 'Package.swift' && !GENERATED_MANIFEST.test(rel)) {
-          ios = manifestIsIos(await read(root, rel));
+          ios = manifestIsIos(await read(root, rel, gaps));
         } else if (e.isDirectory() && e.name.endsWith('.xcodeproj')) {
-          ios = pbxprojIsIos(await read(root, `${rel}/project.pbxproj`));
+          ios = pbxprojIsIos(await read(root, `${rel}/project.pbxproj`, gaps)); // a folder read by name, never listed
         } else if (e.isDirectory() && !SKIP.has(e.name)) {
           next.push(rel);
         }
         if (ios && !searched.some((s) => s === '' || dir === s || dir.startsWith(`${s}/`))) {
           searched.push(dir);
-          if (await holdsSwiftUiApp(root, dir, limits, budget)) return true;
+          if (await holdsSwiftUiApp(root, dir, limits, budget, gaps)) return true;
           if (budget.files <= 0) return false; // the search ran out: no later project is walked (review R13)
         }
       }
@@ -77,17 +85,17 @@ export async function detectIos(root: string, limits: DetectLimits = DETECT_LIMI
 }
 
 /** Whether a Swift file under `dir` declares a SwiftUI App (breadth first; SKIP folders are not entered). */
-async function holdsSwiftUiApp(root: string, dir: string, limits: DetectLimits, budget: { files: number }): Promise<boolean> {
+async function holdsSwiftUiApp(root: string, dir: string, limits: DetectLimits, budget: { files: number }, gaps: RepoGap[]): Promise<boolean> {
   let level = [dir];
   while (level.length > 0) {
     const next: string[] = [];
     for (const d of level) {
-      for (const e of await list(root, d)) {
+      for (const e of await list(root, d, gaps)) {
         const rel = d === '' ? e.name : `${d}/${e.name}`;
         if (e.isFile() && e.name.endsWith('.swift')) {
           if (budget.files <= 0) return false;
           budget.files -= 1;
-          const text = await readTextHeadSafe(root, rel, limits.maxSwiftBytes).catch(() => '');
+          const text = await read(root, rel, gaps, limits.maxSwiftBytes);
           if (text.includes('@main') && declaresSwiftUiApp(text)) return true;
         } else if (e.isDirectory() && !SKIP.has(e.name)) {
           next.push(rel);
@@ -99,16 +107,33 @@ async function holdsSwiftUiApp(root: string, dir: string, limits: DetectLimits, 
   return false;
 }
 
-async function list(root: string, dir: string): Promise<Dirent[]> {
+// The entries of a folder, sorted; none when it is gone. One that can't be listed has none either, and is put in `gaps`
+// (issue #253). Its own listing, not walkRepo's: the search is breadth first and stops at the first SwiftUI App or at its
+// file budget, where the walk reads the whole tree before it answers.
+async function list(root: string, dir: string, gaps: RepoGap[]): Promise<Dirent[]> {
   try {
     const entries = await readdir(dir === '' ? root : path.join(root, ...dir.split('/')), { withFileTypes: true });
     return entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)); // symlinks are neither file nor folder
-  } catch {
-    return []; // unreadable or gone
+  } catch (err) {
+    const { code } = err as NodeJS.ErrnoException;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return [];
+    const gap = await listingGap(root, dir === '' ? '.' : dir, err);
+    if (gap === null) throw err;
+    gaps.push(gap);
+    return [];
   }
 }
 
-const read = (root: string, rel: string): Promise<string> => readTextHeadSafe(root, rel, MAX_BYTES).catch(() => '');
+/** The head of a file; '' when it can't be read, and the folder that keeps it from being read goes to `gaps`. */
+async function read(root: string, rel: string, gaps: RepoGap[], maxBytes: number = MAX_BYTES): Promise<string> {
+  try {
+    return await readTextHeadSafe(root, rel, maxBytes);
+  } catch (err) {
+    const gap = await readingGap(root, rel, err);
+    if (gap !== null) gaps.push(gap);
+    return '';
+  }
+}
 
 // `first`: the token is the first on its line (a conditional-compilation directive runs to the end of its line).
 type Token = { kind: 'word' | 'string' | 'punct'; text: string; first: boolean };

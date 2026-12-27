@@ -2,22 +2,28 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { tempDir } from '../../helpers/temp.js';
-import { detectAndroid, findGradleRoot } from '../../../src/adapters/android/detect.js';
+import { detectAndroid as detection, findGradleRoot } from '../../../src/adapters/android/detect.js';
 
+// whether an app was found; every folder of these projects can be listed, so a gap would be a wrong one
+const detectAndroid = async (root: string): Promise<boolean> => {
+  const { found, gaps } = await detection(root);
+  expect(gaps).toEqual([]);
+  return found;
+};
 const fixture = (n: string) => path.join(import.meta.dirname, '../../fixtures/android/detect', n);
 
 describe('android detection', () => {
   it('compose-app is detected, with its Gradle root', async () => {
     expect(await detectAndroid(fixture('compose-app'))).toBe(true);
-    expect(await findGradleRoot(fixture('compose-app'))).toBe('android');
+    expect(await findGradleRoot(fixture('compose-app'), [])).toBe('android');
   });
   it('a JVM-only Gradle project is not Android', async () => {
-    expect(await findGradleRoot(fixture('jvm-only'))).toBe('.');
+    expect(await findGradleRoot(fixture('jvm-only'), [])).toBe('.');
     expect(await detectAndroid(fixture('jvm-only'))).toBe(false);
   });
   it('an empty directory has neither', async () => {
     expect(await detectAndroid(fixture('empty'))).toBe(false);
-    expect(await findGradleRoot(fixture('empty'))).toBeNull();
+    expect(await findGradleRoot(fixture('empty'), [])).toBeNull();
   });
 
   // Test inputs written per test: Gradle files with commented-out or deep plugin declarations (A23).

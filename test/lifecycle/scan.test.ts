@@ -239,6 +239,7 @@ describe('runScan', () => {
 describe('renderAdoptionReport', () => {
   const scan: ScanResult = {
     platforms: ['web'],
+    gaps: [],
     sections: [
       {
         platform: 'web',
@@ -295,7 +296,7 @@ describe('renderAdoptionReport', () => {
   });
 
   it('says so when nothing was found', () => {
-    const empty: ScanResult = { platforms: [], sections: [], product: false, design: { present: false, values: [] } };
+    const empty: ScanResult = { platforms: [], gaps: [], sections: [], product: false, design: { present: false, values: [] } };
     const md = renderAdoptionReport(empty, '0.1.0', '2026-11-26', 'npx izzy-ds@0.1.0');
     expect(md).toContain('No supported platform was detected.');
     expect(md).toContain('No raw values were found.');
@@ -304,7 +305,7 @@ describe('renderAdoptionReport', () => {
   });
 
   const report = (over: Partial<ScanResult>, cli = 'npx izzy-ds@0.1.0') =>
-    renderAdoptionReport({ platforms: [], sections: [], product: false, design: { present: false, values: [] }, ...over }, '0.1.0', '2026-11-26', cli);
+    renderAdoptionReport({ platforms: [], gaps: [], sections: [], product: false, design: { present: false, values: [] }, ...over }, '0.1.0', '2026-11-26', cli);
   const section = (over: Partial<ScanSection> = {}): ScanSection => ({ platform: 'web', markdown: '', values: [], unsupported: [], ...over });
 
   it('puts the unsupported entries, as `- <platform>: <entry>` lines, between their heading and the next steps', () => {

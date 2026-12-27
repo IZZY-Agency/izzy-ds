@@ -14,7 +14,9 @@
 // functions are not read either. Such a project gives the platform explicitly: `init --platforms android`.
 import { readdir } from 'node:fs/promises';
 import path from 'node:path';
+import type { Detection } from '../../core/adapter.js';
 import { ConfigError, FILE_FIELD, loadConfig } from '../../core/config.js';
+import { gapsOnce, listingGap, readingGap, type RepoGap } from '../../core/glob.js';
 import { readTextSafe } from '../../core/safe-fs.js';
 import { blocksNamed, dialectOf, GradleScriptError, lexGradle, type Token } from './gradle-script.js';
 import { parseCatalog } from './install-catalog.js';
@@ -24,24 +26,32 @@ const SKIP = new Set(['node_modules', '.git', '.izzy-ds', 'build', '.gradle', '.
 const SETTINGS = new Set(['settings.gradle', 'settings.gradle.kts']);
 const MAX_DEPTH = 2;
 
-async function entries(dir: string): Promise<{ name: string; dir: boolean; file: boolean }[]> {
+// The entries of a folder, sorted; none when it is gone. One that can't be listed has none either, and is put in `gaps`
+// (issue #253). Its own listing, not walkRepo's: the search goes level by level, stops at its answer and never enters
+// another build, where the walk reads the whole tree.
+async function entries(root: string, rel: string, gaps: RepoGap[]): Promise<{ name: string; dir: boolean; file: boolean }[]> {
   try {
-    const list = await readdir(dir, { withFileTypes: true });
+    const list = await readdir(path.join(root, rel), { withFileTypes: true });
     return list
       .map((e) => ({ name: e.name, dir: e.isDirectory(), file: e.isFile() }))
       .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-  } catch {
+  } catch (err) {
+    const { code } = err as NodeJS.ErrnoException;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return [];
+    const gap = await listingGap(root, rel, err);
+    if (gap === null) throw err;
+    gaps.push(gap);
     return [];
   }
 }
 
-/** The repo-relative POSIX directory ('.' for the root) holding settings.gradle(.kts), nearest first, depth <= 2. */
-export async function findGradleRoot(root: string): Promise<string | null> {
+/** The repo-relative POSIX directory ('.' for the root) holding settings.gradle(.kts), nearest first, depth <= 2; what it could not look in goes to `gaps`. */
+export async function findGradleRoot(root: string, gaps: RepoGap[]): Promise<string | null> {
   let level: string[] = ['.'];
   for (let depth = 0; depth <= MAX_DEPTH && level.length > 0; depth++) {
     const next: string[] = [];
     for (const rel of level) {
-      const list = await entries(path.join(root, rel));
+      const list = await entries(root, rel, gaps);
       if (list.some((e) => e.file && SETTINGS.has(e.name))) return rel;
       for (const e of list) if (e.dir && !SKIP.has(e.name)) next.push(rel === '.' ? e.name : `${rel}/${e.name}`);
     }
@@ -56,23 +66,25 @@ const COMPOSE_PLUGIN = 'org.jetbrains.kotlin.plugin.compose';
 // The walk, when the settings can't be read for certain: every Gradle script under the Gradle root, at any depth (the
 // depth limit is findGradleRoot's), never inside a folder holding a settings file of its own (another build); links are
 // not followed. It stops at the first script `found` accepts.
-async function walkScripts(root: string, rel: string, found: (file: string, text: string) => Promise<boolean>, nested = false): Promise<boolean> {
+async function walkScripts(root: string, rel: string, gaps: RepoGap[], found: (file: string, text: string) => Promise<boolean>, nested = false): Promise<boolean> {
   const join = (n: string) => (rel === '.' ? n : `${rel}/${n}`);
-  const list = await entries(path.join(root, rel));
+  const list = await entries(root, rel, gaps);
   if (nested && list.some((e) => e.file && SETTINGS.has(e.name))) return false;
   for (const e of list) {
     if (!e.file || !(e.name.endsWith('.gradle') || e.name.endsWith('.gradle.kts')) || SETTINGS.has(e.name)) continue;
-    const text = await textOrNull(root, join(e.name));
+    const text = await textOrNull(root, join(e.name), gaps);
     if (text !== null && (await found(join(e.name), text))) return true;
   }
-  for (const e of list) if (e.dir && !SKIP.has(e.name) && (await walkScripts(root, join(e.name), found, true))) return true;
+  for (const e of list) if (e.dir && !SKIP.has(e.name) && (await walkScripts(root, join(e.name), gaps, found, true))) return true;
   return false;
 }
 
-async function textOrNull(root: string, rel: string): Promise<string | null> {
+async function textOrNull(root: string, rel: string, gaps: RepoGap[]): Promise<string | null> {
   try {
     return await readTextSafe(root, rel);
-  } catch {
+  } catch (err) {
+    const gap = await readingGap(root, rel, err); // a module's folder is read by name, never listed
+    if (gap !== null) gaps.push(gap);
     return null; // missing or unreadable: not evidence
   }
 }
@@ -118,11 +130,11 @@ function isComposeApp(rel: string, tokens: Token[], libs: CatalogRef | null): bo
 
 // The settings file of the Gradle root and its tokens; null when there is none, both names are there (Gradle reads one, and
 // the install refuses), or the lexer can't read it for certain.
-async function settingsOf(root: string, gradleRoot: string): Promise<{ file: string; tokens: Token[] } | null> {
+async function settingsOf(root: string, gradleRoot: string, gaps: RepoGap[]): Promise<{ file: string; tokens: Token[] } | null> {
   const join = (n: string) => (gradleRoot === '.' ? n : `${gradleRoot}/${n}`);
   const found: { file: string; tokens: Token[] | null }[] = [];
   for (const name of SETTINGS) {
-    const text = await textOrNull(root, join(name));
+    const text = await textOrNull(root, join(name), gaps);
     if (text !== null) found.push({ file: join(name), tokens: tokensOf(name, text) });
   }
   const only = found.length === 1 ? found[0]! : null;
@@ -132,20 +144,21 @@ async function settingsOf(root: string, gradleRoot: string): Promise<{ file: str
 /**
  * The folders (repo-relative POSIX) of the root project and of every project the settings at `gradleRoot` include, root
  * first, read by the install's membership reader; null when the settings can't be read for certain (no settings file,
- * both names, a lexer failure, an include that is not literal, or a statement that moves a project).
+ * both names, a lexer failure, an include that is not literal, or a statement that moves a project). Without `settings`
+ * it reads them itself, and a folder that keeps it from that goes to `gaps`.
  */
-export async function buildProjectFolders(root: string, gradleRoot: string, settings?: { file: string; tokens: Token[] } | null): Promise<string[] | null> {
-  const read = settings === undefined ? await settingsOf(root, gradleRoot) : settings;
+export async function buildProjectFolders(root: string, gradleRoot: string, gaps: RepoGap[], settings?: { file: string; tokens: Token[] } | null): Promise<string[] | null> {
+  const read = settings === undefined ? await settingsOf(root, gradleRoot, gaps) : settings;
   const membership = read === null ? null : settingsMembership(read.file, read.tokens, gradleRoot);
   if (membership === null || membership.modules === null || membership.unread !== null) return null;
   return [gradleRoot, ...membership.modules.values()];
 }
 
 // The default `libs` catalog, when the settings leave it the one Gradle builds (the install's own rule).
-async function libsCatalog(root: string, gradleRoot: string, settings: { file: string; tokens: Token[] } | null): Promise<CatalogRef | null> {
+async function libsCatalog(root: string, gradleRoot: string, gaps: RepoGap[], settings: { file: string; tokens: Token[] } | null): Promise<CatalogRef | null> {
   if (settings !== null && libsUnreadable(settings.file, settings.tokens) !== null) return null;
   const file = gradleRoot === '.' ? 'gradle/libs.versions.toml' : `${gradleRoot}/gradle/libs.versions.toml`;
-  const text = await textOrNull(root, file);
+  const text = await textOrNull(root, file, gaps);
   return text === null ? null : { file, catalog: parseCatalog(text) };
 }
 
@@ -155,27 +168,33 @@ async function libsCatalog(root: string, gradleRoot: string, settings: { file: s
  * `kotlin("plugin.compose")` or an alias of the `libs` catalog, never with `apply false`), or turns on
  * `buildFeatures.compose`.
  */
-export async function detectAndroid(root: string): Promise<boolean> {
+export async function detectAndroid(root: string): Promise<Detection> {
   try {
-    if ((await loadConfig(root)).platforms.android !== undefined) return true;
+    if ((await loadConfig(root)).platforms.android !== undefined) return { found: true, gaps: [] };
   } catch (err) {
     if (!(err instanceof ConfigError && err.field === FILE_FIELD)) throw err; // no config: look at the Gradle files
   }
-  const gradleRoot = await findGradleRoot(root);
+  const gaps: RepoGap[] = [];
+  const found = await holdsComposeApp(root, gaps);
+  return { found, gaps: gapsOnce(gaps) };
+}
+
+async function holdsComposeApp(root: string, gaps: RepoGap[]): Promise<boolean> {
+  const gradleRoot = await findGradleRoot(root, gaps);
   if (gradleRoot === null) return false;
-  const settings = await settingsOf(root, gradleRoot);
-  const libs = await libsCatalog(root, gradleRoot, settings);
+  const settings = await settingsOf(root, gradleRoot, gaps);
+  const libs = await libsCatalog(root, gradleRoot, gaps, settings);
   const isApp = async (f: string, text: string): Promise<boolean> => {
     const tokens = tokensOf(f, text);
     return tokens !== null && isComposeApp(f, tokens, libs);
   };
-  const folders = await buildProjectFolders(root, gradleRoot, settings);
-  if (folders === null) return walkScripts(root, gradleRoot, isApp);
+  const folders = await buildProjectFolders(root, gradleRoot, gaps, settings);
+  if (folders === null) return walkScripts(root, gradleRoot, gaps, isApp);
   for (const dir of folders) {
     const join = (n: string) => (dir === '.' ? n : `${dir}/${n}`);
     // Gradle's default build file names, the Kotlin one first (the install's buildFileIn)
     for (const name of ['build.gradle.kts', 'build.gradle']) {
-      const text = await textOrNull(root, join(name));
+      const text = await textOrNull(root, join(name), gaps);
       if (text === null) continue;
       if (await isApp(join(name), text)) return true;
       break;

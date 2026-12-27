@@ -844,7 +844,8 @@ async function lintUnits(stage: Stage): Promise<CheckUnitResult[]> {
   // Review F8: a file belongs to its deepest owning project, not to the first covered folder it sits in, so `:app:feature`
   // in app/feature is not the app's. The projects' folders come from the settings when they read for certain; otherwise
   // from the record's folders and the file's own module folder (the one before `/src/`).
-  const projects = await buildProjectFolders(ctx.root, gradleRoot);
+  // no gap to say here: the stage's own walk names each folder it can't list, and the record's folders are the fallback
+  const projects = await buildProjectFolders(ctx.root, gradleRoot, []);
   const depth = (dir: string) => (dir === '.' ? 0 : dir.split('/').length);
   const ownerOf = (f: string): string | null => (projects ?? [...covered, moduleOf(f)]).filter((dir) => within(dir, f)).sort((a, b) => depth(b) - depth(a))[0] ?? null;
   // The kit's run checks the app's project dependencies as well (lint.checkDependencies, ruling 3), so a finding stays only

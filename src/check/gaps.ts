@@ -20,6 +20,10 @@ export function gapRemedy(gap: RepoGap, platform: NodeJS.Platform = process.plat
   return `make the folder readable${gap.code === 'EACCES' && platform !== 'win32' ? ` (run chmod u+rx ${operand} from the repository root)` : ''}`;
 }
 
+/** What a refusal adds when a search found nothing, or too much, and could not look everywhere; '' without a gap. */
+export const lookedElsewhere = (gaps: readonly RepoGap[]): string =>
+  gaps.length === 0 ? '' : `, and izzy-ds could not look everywhere (${gaps.map((g) => `${gapProblem(g)}: ${gapRemedy(g)}`).join('; ')})`;
+
 /** `src/a can't be listed (EACCES), so what it holds was not checked; make the folder readable (run … from the repository root) or narrow <globs>, then check again`. */
 export function gapMessage(gap: RepoGap, globs?: string, platform: NodeJS.Platform = process.platform): string {
   const what =

@@ -7,7 +7,10 @@
 import { lstat, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { parse as parseYaml } from 'yaml';
+import { gapRemedy } from '../check/gaps.js';
+import { withHint } from '../check/hints.js';
 import type { Adapter } from '../core/adapter.js';
+import { gapProblem, gapsOnce, type RepoGap } from '../core/glob.js';
 import { readBytesCapped, readBytesSafe, readTextCapped, sha256 } from '../core/safe-fs.js';
 import type { PackageManager } from '../core/seams.js';
 import type { Platform } from '../core/types.js';
@@ -36,13 +39,35 @@ export async function detectAgents(root: string): Promise<AgentId[]> {
   return found;
 }
 
-/** The platforms whose adapter detects the repo, in the adapters' order. */
-export async function detectPlatforms(root: string, adapters: readonly Adapter[]): Promise<Platform[]> {
-  const found: Platform[] = [];
+export interface DetectedPlatforms {
+  platforms: Platform[]; // whose adapter detects the repo, in the adapters' order
+  gaps: RepoGap[]; // the folders any adapter would have looked in and could not, each once
+}
+
+export async function detectPlatforms(root: string, adapters: readonly Adapter[]): Promise<DetectedPlatforms> {
+  const platforms: Platform[] = [];
+  const gaps: RepoGap[] = [];
   for (const adapter of adapters) {
-    if (!found.includes(adapter.platform) && (await adapter.detect(root))) found.push(adapter.platform);
+    if (platforms.includes(adapter.platform)) continue;
+    const detection = await adapter.detect(root);
+    if (detection.found) platforms.push(adapter.platform);
+    gaps.push(...detection.gaps);
   }
-  return found;
+  return { platforms, gaps: gapsOnce(gaps) };
+}
+
+/** What detection says of a folder it could not look in (issue #253). */
+export const detectionGap = (gap: RepoGap): string =>
+  withHint(`${gapProblem(gap)}, so izzy-ds can't tell whether it holds a project`, `${gapRemedy(gap)}, then run this again`);
+
+/**
+ * Refuses a detection that found no platform where it could not look everywhere: that is not a repository without one
+ * (issue #253, the rule of #121). One that found a platform goes on, and its caller says each gap. `otherwise`: another way
+ * on, where the command has one.
+ */
+export function assertLooked({ platforms, gaps }: DetectedPlatforms, otherwise = ''): void {
+  if (platforms.length > 0 || gaps.length === 0) return;
+  throw new PlanError('invalid', withHint(`no supported platform was detected, and izzy-ds could not look everywhere: ${gaps.map(detectionGap).join('\n')}`, otherwise));
 }
 
 export class PackageManagerError extends Error {

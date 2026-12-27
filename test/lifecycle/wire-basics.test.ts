@@ -49,11 +49,11 @@ describe('detectAgents', () => {
 describe('detectPlatforms', () => {
   it('returns the platforms whose adapter detects the repo', async () => {
     const root = await repo({ 'README.md': 'x' });
-    expect(await detectPlatforms(root, [lifecycleStub('web', { detect: true }), lifecycleStub('ios')])).toEqual(['web']);
+    expect(await detectPlatforms(root, [lifecycleStub('web', { detect: true }), lifecycleStub('ios')])).toEqual({ platforms: ['web'], gaps: [] });
   });
   it('returns [] when none detects', async () => {
     const root = await repo({ 'README.md': 'x' });
-    expect(await detectPlatforms(root, [lifecycleStub('web'), lifecycleStub('ios')])).toEqual([]);
+    expect(await detectPlatforms(root, [lifecycleStub('web'), lifecycleStub('ios')])).toEqual({ platforms: [], gaps: [] });
   });
 });
 

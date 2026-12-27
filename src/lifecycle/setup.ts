@@ -34,7 +34,7 @@ import { OWNERS_PATH, OwnersError, codeownersFileFor, codeownersGenerator, parse
 import { ArtifactError, homeArtifactGenerator } from './home/artifact.js';
 import { tokensGenerator } from '../tokens/generator.js';
 import { proposePlatformConfig } from './defaults.js';
-import { assertPackageDir, detectPlatforms } from './detect.js';
+import { assertLooked, assertPackageDir, detectionGap, detectPlatforms } from './detect.js';
 import { assertRepoTop } from './repo-top.js';
 import { foundationSteps } from './foundations.js';
 import { fetchHomeArtifact, parseHomeSpec, type GitRunner } from './home/git.js';
@@ -616,7 +616,9 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
   if (onDisk !== null) assertAgrees(onDisk, opts, await cliCommand(root, onDisk.packageDir, pkgRoot));
   // the chosen platforms: the config's on a re-run, else --platforms, else the ones an adapter detects (none: a config
   // with no platform yet). Known here so that each --option is checked against them before anything is planned
-  const chosen = onDisk !== null ? (Object.keys(onDisk.platforms) as Platform[]) : [...new Set(opts.platforms ?? (await detectPlatforms(root, deps.adapters)))];
+  const detected = onDisk === null && opts.platforms === undefined ? await detectPlatforms(root, deps.adapters) : null;
+  if (detected !== null) assertLooked(detected, 'or, to go on without looking there, name the platforms with --platforms');
+  const chosen = onDisk !== null ? (Object.keys(onDisk.platforms) as Platform[]) : [...new Set(opts.platforms ?? detected!.platforms)];
   // the package folder and a consumer's --home before an option's meaning (review codex-1 #9; its form is checked first)
   const packageDir = onDisk?.packageDir ?? opts.packageDir ?? '.';
   const { pm, lockfile, conflict: lockConflict } = await packageInfo(root, packageDir);
@@ -658,7 +660,7 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
   const level = opts.mode === 'init' ? 'strict' : 'observe';
   // Plan 5 Task 11 ruling: a platform only detected, whose install refuses, is never left out silently; while another
   // detected platform remains, its refusal says how to go on without it (review codex-1 R19: with none, the refusal alone)
-  const detectedOnly = onDisk === null && opts.platforms === undefined;
+  const detectedOnly = detected !== null;
   const refusalText = (p: Platform, message: string): string => {
     const others = chosen.filter((o) => o !== p);
     return detectedOnly && others.length > 0
@@ -676,7 +678,7 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
     config = parsedConfig(configStep.contents);
   }
   const steps: ApplyStep[] = configStep === null ? (packageDirEdit === null ? [] : [packageDirEdit]) : [configStep];
-  const notes: string[] = [];
+  const notes: string[] = (detected?.gaps ?? []).map(detectionGap);
   const conflicts: Conflict[] = [];
   const hooks: DraftHook[] = [];
   const kitBlocks: Record<string, string> = {};

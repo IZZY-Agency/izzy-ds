@@ -9,7 +9,7 @@ import { XMLParser, XMLValidator } from 'fast-xml-parser';
 import { isDeepStrictEqual } from 'node:util';
 import { isMap, parseAllDocuments } from 'yaml';
 import type { Config, PlatformConfig } from '../../../core/config.js';
-import { gapRemedy } from '../../../check/gaps.js';
+import { gapRemedy, lookedElsewhere } from '../../../check/gaps.js';
 import { withHint } from '../../../check/hints.js';
 import { gapProblem, literalGlobPrefix, walkRepo, type RepoGap } from '../../../core/glob.js';
 import { invisibleCodePoint } from '../../../core/invisible.js';
@@ -263,7 +263,7 @@ export async function deriveIosConfig(root: string, config: Pick<Config, 'role'>
       const pbx = await readProject(root, p, unreadByHand);
       if (iosAppTargets(pbx).length > 0) found.push({ project: p, pbx });
     }
-    const elsewhere = gaps.length === 0 ? '' : `, and izzy-ds could not look everywhere (${gaps.map((g) => `${gapProblem(g)}: ${gapRemedy(g)}`).join('; ')})`;
+    const elsewhere = lookedElsewhere(gaps);
     if (found.length === 0) {
       throw refuse(gaps.length === 0 ? 'no Xcode project outside .izzy-ds, Pods, node_modules and .build has an iOS application target' : `no Xcode project with an iOS application target was found${elsewhere}`, PROJECT_OPTION);
     }

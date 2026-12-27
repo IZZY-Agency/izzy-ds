@@ -109,6 +109,58 @@ async function closedAround(root: string, rel: string): Promise<string | null> {
   return code === 'EACCES' || code === 'EPERM' ? around : null;
 }
 
+// The topmost part of a path that is no repo path: itself, or the folder a person renames.
+function oddPart(rel: string): string {
+  const segs = rel.split('/');
+  return segs.map((_, i) => segs.slice(0, i + 1).join('/')).find((p) => !isRepoPath(p))!;
+}
+
+const closedGap = (closed: string, code: string): RepoGap => ({ path: closed === '' ? '.' : closed, kind: 'folder', why: 'unreadable', code, listed: true });
+
+// The gap of the folder `rel` ('' for the root) whose listing was refused with `code`: the folder around it when that one
+// can't be entered, its name when no repo path can hold it (renamed first, then read), else the folder itself.
+async function unlistedGap(root: string, rel: string, code: string): Promise<RepoGap> {
+  const closed = await closedAround(root, rel);
+  if (closed !== null && (closed === '' || isRepoPath(closed))) return closedGap(closed, code);
+  if (rel !== '' && !isRepoPath(rel)) return { path: oddPart(rel), kind: 'folder', why: 'name' };
+  return { path: rel === '' ? '.' : rel, kind: 'folder', why: 'unreadable', code };
+}
+
+const refusedCode = (err: unknown): string | null => {
+  const code = codeOf(err);
+  return code === 'EACCES' || code === 'EPERM' ? code : null;
+};
+
+/**
+ * For a search that lists folders itself (project detection, issue #253: it looks two levels deep, or stops at the first
+ * answer, where walkRepo reads the whole tree): what a failed listing of the folder `rel` ('.' for the root) means, as the
+ * walk would say it. Null when a permission did not refuse it: the caller decides on any other error.
+ */
+export async function listingGap(root: string, rel: string, err: unknown): Promise<RepoGap | null> {
+  const code = refusedCode(err);
+  return code === null ? null : unlistedGap(root, rel === '.' ? '' : rel, code);
+}
+
+/** The same for a failed read of `file`: the folder that keeps it from being read, or null when none does. */
+export async function readingGap(root: string, file: string, err: unknown): Promise<RepoGap | null> {
+  const code = refusedCode(err);
+  if (code === null) return null;
+  const dir = path.posix.dirname(file);
+  try {
+    await fsp.readdir(dir === '.' ? root : path.join(root, ...dir.split('/')));
+  } catch (listing) {
+    const gap = await listingGap(root, dir, listing);
+    if (gap !== null) return gap;
+  }
+  const closed = await closedAround(root, file);
+  return closed === null ? null : closedGap(closed, code);
+}
+
+const byGapPath = (a: RepoGap, b: RepoGap) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
+
+/** Gaps met one by one or by several searches: each place once, sorted by path. */
+export const gapsOnce = (gaps: readonly RepoGap[]): RepoGap[] => [...new Map(gaps.map((g) => [g.path, g])).values()].sort(byGapPath);
+
 const quoted = (p: string) => JSON.stringify(p).replaceAll('\u007f', '\\u007f');
 
 /** What is wrong at a gap, without what follows from it or what to do: `src/a can't be listed (EACCES)`. */
@@ -307,29 +359,17 @@ export async function walkRepo(root: string, globs: readonly string[], exclude: 
     (options.keep === undefined || options.keep(rel));
   const matched = (list: string[]): string[] => [...new Set(list.filter((rel) => isRepoPath(rel) && matches(rel)))].sort();
 
-  // The topmost part of a path that is no repo path: itself, or the folder a person renames.
-  const oddPart = (rel: string) => {
-    const segs = rel.split('/');
-    return segs.map((_, i) => segs.slice(0, i + 1).join('/')).find((p) => !isRepoPath(p))!;
-  };
-  const gaps = new Map<string, RepoGap>();
+  const gaps: RepoGap[] = [];
   for (const rel of found) {
     if (isRepoPath(rel) || !matches(rel) || (await isFinderIcon(root, rel))) continue;
     const at = oddPart(rel);
-    gaps.set(at, { path: at, kind: at === rel ? 'file' : 'folder', why: 'name' });
+    gaps.push({ path: at, kind: at === rel ? 'file' : 'folder', why: 'name' });
   }
   for (const [rel, code] of unlisted) {
     if (!couldReach(rel, contained, exclude) || (options.rejectsIn?.(rel) && !contained.some((g) => reachesDeeper(rel, g)))) continue;
-    const closed = await closedAround(root, rel);
-    if (closed !== null && (closed === '' || isRepoPath(closed))) {
-      gaps.set(closed, { path: closed === '' ? '.' : closed, kind: 'folder', why: 'unreadable', code, listed: true });
-    } else if (rel !== '' && !isRepoPath(rel)) {
-      const at = oddPart(rel); // renamed first, then read
-      gaps.set(at, { path: at, kind: 'folder', why: 'name' });
-    } else gaps.set(rel, { path: rel === '' ? '.' : rel, kind: 'folder', why: 'unreadable', code });
+    gaps.push(await unlistedGap(root, rel, code));
   }
-  const byPath = (a: RepoGap, b: RepoGap) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
-  return { files: matched(found), links: matched(linkEntries), gaps: [...gaps.values()].sort(byPath) };
+  return { files: matched(found), links: matched(linkEntries), gaps: gapsOnce(gaps) };
 }
 
 /** `walkRepo` for a caller that needs every file: any gap is a WalkGapError that names them all. */
