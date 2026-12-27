@@ -975,7 +975,8 @@ The unit is an error, not a pass, when the page can't be judged: it throws an un
 
 It measures the page; it doesn't rebuild the browser's layout. A person still looks at:
 
-- content in a frame, in a shadow root, or under a `clip-path` or a mask. When the page has any, the unit's detail says so;
+- content in a frame, in an open shadow root, or under a `clip-path` or a mask. When the page has any, the unit's detail says so;
+- content in a closed shadow root. The check can't see that there is one, so the unit's detail says nothing;
 - content that only the narrow page has and that lies wholly out of view there. The unit's detail says how many elements;
 - content whose element is fixed inside an ancestor with a `transform`: it is judged against the window, not against that ancestor;
 - a button or link whose text is whole while part of its box is cut off;
@@ -1001,7 +1002,8 @@ An exception is for a text the page shows in full another way, for example a tit
 
 A person still looks at:
 
-- content in a frame, in a shadow root, or under a `clip-path` or a mask. When the page has any, the unit's detail says so;
+- content in a frame, in an open shadow root, or under a `clip-path` or a mask. When the page has any, the unit's detail says so;
+- content in a closed shadow root. The check can't see that there is one, so the unit's detail says nothing;
 - content that is there only once the spacing is added, and cut off. The unit's detail says how many elements;
 - a text already cut off without the spacing, however much more of it is lost with it;
 - content that is transparent when the page loads, and content fixed inside an ancestor with a `transform`, which is judged against the window;
