@@ -116,6 +116,9 @@ export type PackageManager = 'npm' | 'pnpm' | 'yarn-classic' | 'yarn-berry'; // 
 export interface InstallContext {
   root: string;
   config: Config;
+  // config.packageDir is the default of a setup nobody named it to, not a decision (--package-dir, or the key of the config
+  // on disk); absent: a decision, as in an update
+  packageDirDefaulted?: boolean;
   mode: 'init' | 'adopt';
   // the paths of the plan's steps the caller keeps; absent: all of them. An adapter may leave out checks that only the
   // other steps need.

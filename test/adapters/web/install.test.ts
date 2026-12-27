@@ -2,7 +2,7 @@
 import { execFileSync } from 'node:child_process';
 import { chmodSync, cpSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
 import { renderWebWorkflow, webGalleries, webInstallSteps } from '../../../src/adapters/web/install.js';
 import { kitWebFiles } from '../../../src/adapters/web/kit-files.js';
@@ -261,18 +261,36 @@ describe('webInstallSteps when the web app is not in packageDir', () => {
   it('refuses packageDir "." with a tooling-only root and names the app it detected', async () => {
     await expect(webInstallSteps(ctxOf(toolingRoot(), configFor('.')))).rejects.toThrow(/packageDir "\.".*no web framework.*site.*--package-dir site/);
   });
-  // issue #253: the same search where it can't look: the package it installs into is given, so it goes on and says it
-  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('says the folder it could not look for the app in, and goes on', async () => {
-    const root = toolingRoot();
-    chmodSync(path.join(root, 'site'), 0o000);
-    try {
-      const said = (steps: PlanStep[]) => (patchOf(steps).next ?? []).filter((l) => l.includes('could not look for a web app'));
-      expect(said(await webInstallSteps(ctxOf(root, configFor('.'))))).toEqual([
+  // issue #253: the same search where it can't look
+  describe.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('and a folder that may hold it cannot be listed', () => {
+    const locked: string[] = [];
+    const lock = (root: string, rel: string) => {
+      locked.push(path.join(root, rel));
+      chmodSync(path.join(root, rel), 0o000);
+      return root;
+    };
+    afterEach(() => {
+      for (const p of locked.splice(0)) chmodSync(p, 0o755); // so the temp folder can be removed
+    });
+    const elsewhere = "izzy-ds could not look everywhere (site can't be listed (EACCES): make the folder readable (run chmod u+rx site from the repository root))";
+
+    it('the default packageDir is refused, naming the folder and the way on', async () => {
+      await expect(webInstallSteps({ ...ctxOf(lock(toolingRoot(), 'site'), configFor('.')), packageDirDefaulted: true })).rejects.toThrow(
+        `packageDir "." has no web framework in its package.json, no other package with one was found, and ${elsewhere}; then run this again, or name the app's folder with --package-dir (--package-dir . for the one in the repository root)`);
+    });
+
+    it('a packageDir that was named is taken, and the folder is said', async () => {
+      const steps = await webInstallSteps(ctxOf(lock(toolingRoot(), 'site'), configFor('.')));
+      expect((patchOf(steps).next ?? []).filter((l) => l.includes('could not look for a web app'))).toEqual([
         'site can\'t be listed (EACCES), so izzy-ds could not look for a web app there and took packageDir ".", which has no web framework in its package.json; if the app is there, make the folder readable (run chmod u+rx site from the repository root) and set packageDir to its folder (init --package-dir, or .izzy-ds/config.json on a re-run)',
       ]);
-    } finally {
-      chmodSync(path.join(root, 'site'), 0o755);
-    }
+    });
+
+    it('the refusal that names the app it found names the folder too', async () => {
+      const root = toolingRoot();
+      cpSync(fixture('web-install-react'), path.join(root, 'admin'), { recursive: true });
+      await expect(webInstallSteps({ ...ctxOf(lock(root, 'site'), configFor('.')), packageDirDefaulted: true })).rejects.toThrow(`but admin has one, and ${elsewhere}; run init with --package-dir admin`);
+    });
   });
   it('plans for the detected app when packageDir names it', async () => {
     const steps = await webInstallSteps(ctxOf(toolingRoot(), configFor('site')));

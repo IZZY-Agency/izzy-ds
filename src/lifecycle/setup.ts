@@ -13,7 +13,7 @@ import { gapProblem, walkRepo } from '../core/glob.js';
 import { OUTPUT_DIR, homeLayout } from '../core/layout.js';
 import { byCodePoint } from '../core/order.js';
 import { REGISTRY_PATH, type Registry } from '../core/registry.js';
-import { packageDirStep, packageDirWayOut } from './config-edit.js';
+import { namesPackageDir, packageDirStep, packageDirWayOut } from './config-edit.js';
 import type { GeneratedFile } from '../core/seams.js';
 import { designMdMirror } from '../tokens/design-md/mirror.js';
 import type { Adapter } from '../core/adapter.js';
@@ -621,6 +621,7 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
   const chosen = onDisk !== null ? (Object.keys(onDisk.platforms) as Platform[]) : [...new Set(opts.platforms ?? detected!.platforms)];
   // the package folder and a consumer's --home before an option's meaning (review codex-1 #9; its form is checked first)
   const packageDir = onDisk?.packageDir ?? opts.packageDir ?? '.';
+  const packageDirDefaulted = opts.packageDir === undefined && (onDisk === null || !(await namesPackageDir(root)));
   const { pm, lockfile, conflict: lockConflict } = await packageInfo(root, packageDir);
   const homeOption = opts.home ?? (onDisk?.home === undefined ? undefined : `${onDisk.home.url}#${onDisk.home.ref}`);
   if (consumer && homeOption === undefined) throw new PlanError('invalid', 'a consumer needs --home <url>#<ref>');
@@ -717,7 +718,7 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
     if (adapter === undefined) throw new PlanError('invalid', `${p}: izzy-ds has no adapter for this platform`);
     let planned: PlanStep[];
     try {
-      planned = await adapter.installSteps({ root, config, mode: opts.mode, packageManager: pm, plannedFiles: await plannedContents(root, steps) });
+      planned = await adapter.installSteps({ root, config, packageDirDefaulted, mode: opts.mode, packageManager: pm, plannedFiles: await plannedContents(root, steps) });
     } catch (e) {
       if (!(e instanceof Error)) throw e;
       // issue #143: a refusal that an option settles, on a setup that creates the config, has no file to point at: it is

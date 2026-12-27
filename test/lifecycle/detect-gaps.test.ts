@@ -144,4 +144,22 @@ describe.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('the s
     const { notes } = await plan(root, opts({ platforms: ['web'] }));
     expect(notes.filter((n) => n.includes("can't be listed"))).toEqual([]);
   });
+
+  // the web installer's own steps: only setup knows whether packageDir was named or is the default
+  it('the web installer is told whether packageDir was named', async () => {
+    const root = await repo(WEB);
+    lock(root, 'apps');
+    const web = (o: Partial<SetupOptions>) => planSetup(root, opts({ platforms: ['web'], ...o }), { adapters: adapters.filter((a) => a.platform === 'web'), env: env() });
+    await expect(web({})).rejects.toThrow(/^web: packageDir "\." has no web framework .*apps can't be listed \(EACCES\)/);
+    expect((await web({ packageDir: '.' })).steps.some((s) => s.kind === 'create' && s.path === CONFIG_PATH)).toBe(true);
+    // a re-run: the config's own key is a decision, the default of a config without one is not
+    const config = (extra: object) => fs.writeFileSync(path.join(root, CONFIG_PATH), `${JSON.stringify({ ...written, ...extra }, null, 2)}\n`);
+    const { packageDir: _dir, ...written } = JSON.parse((await web({ packageDir: '.' })).steps.flatMap((s) => (s.kind === 'create' && s.path === CONFIG_PATH ? [s.contents] : []))[0]!) as Record<string, unknown>;
+    fs.mkdirSync(path.dirname(path.join(root, CONFIG_PATH)), { recursive: true });
+    config({});
+    await expect(web({ platforms: undefined })).rejects.toThrow(/^web: packageDir "\." has no web framework/);
+    await web({ platforms: undefined, packageDir: '.' });
+    config({ packageDir: '.' });
+    await web({ platforms: undefined });
+  });
 });

@@ -25,7 +25,7 @@ import { kitWebFiles } from './kit-files.js';
 import { decoratorRegistration } from './storybook-registration.js';
 import { pseudoLocaleOf, webOptionsSchema, type CatalogSpec, type RenderedOptions } from './options.js';
 import { findWebPackageDirs, kindsOf, MARKUP_EXT, readWebProject, type WebProject } from './project.js';
-import { gapRemedy } from '../../check/gaps.js';
+import { gapRemedy, lookedElsewhere } from '../../check/gaps.js';
 import { withHint } from '../../check/hints.js';
 import { couldEndWith, gapProblem, walkRepo, type RepoGap } from '../../core/glob.js';
 import { byCodePoint } from '../../core/order.js';
@@ -319,7 +319,8 @@ export async function webInstallSteps(ctx: InstallContext): Promise<PlanStep[]> 
   // PR #29 review F13: the package classified here and the ones detection found (findWebPackageDirs, which put web in
   // the plan) must agree. A packageDir with no web framework while an app is elsewhere is refused, never installed as a
   // source-only app with a rendered gap.
-  // where that search could not look: the package it installs into is given (the config's, or '.'), so it goes on and says it
+  // So is the default packageDir where that search found none and could not look everywhere (issue #253). One that was named
+  // is taken, and what could not be looked in is said.
   let unsearched: RepoGap[] = [];
   if (project.frameworks.length === 0) {
     const { dirs, gaps } = await findWebPackageDirs(root);
@@ -327,8 +328,14 @@ export async function webInstallSteps(ctx: InstallContext): Promise<PlanStep[]> 
     const apps = dirs.filter((d) => d !== packageDir);
     if (apps.length > 0) {
       throw new Error(
-        `packageDir ${JSON.stringify(packageDir)} has no web framework in its package.json, but ${apps.join(', ')} ${apps.length === 1 ? 'has' : 'have'} one; ` +
+        `packageDir ${JSON.stringify(packageDir)} has no web framework in its package.json, but ${apps.join(', ')} ${apps.length === 1 ? 'has' : 'have'} one${lookedElsewhere(gaps)}; ` +
           `run init with --package-dir ${apps[0]} (on a re-run, set packageDir in .izzy-ds/config.json), so the tools and izzy-ds install where the app is`,
+      );
+    }
+    if (gaps.length > 0 && ctx.packageDirDefaulted === true) {
+      throw new Error(
+        withHint(`packageDir "." has no web framework in its package.json, no other package with one was found${lookedElsewhere(gaps)}`,
+          "then run this again, or name the app's folder with --package-dir (--package-dir . for the one in the repository root)"),
       );
     }
   }
