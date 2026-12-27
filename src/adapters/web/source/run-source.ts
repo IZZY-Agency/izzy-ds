@@ -138,32 +138,48 @@ const ofNoKind = (file: string) => {
  * imports): a stylesheet or a file of a kind Sass reads; a `preprocessor.prepend` file; a script a Tailwind entry may load;
  * and, as Less and a Tailwind entry read an import whatever its name, a file of the source globs that is of no kind the
  * walk knows. Those only a compile reads count where the edit holds a path of the source set, a link or a name no path can
- * hold included: an edit of catalogs alone starts no tool for a path beside them. A catalog needs none, whatever else the
- * project holds, unless the walk takes it as a file of its own.
+ * hold included: an edit of catalogs alone starts no tool for a path beside them, wherever the catalogs are. A catalog
+ * needs none, whatever else the project holds, unless `source` also takes it as a file of a kind the stage knows.
  */
 export async function filesForWebTools(ctx: AdapterContext<WebOptions>): Promise<string[]> {
-  if (ctx.scope.all) return filesOf(await sourceFiles(ctx));
+  return (await webToolFiles(ctx)).files;
+}
+
+/** Those of them that no walk takes and a compile may read (Adapter.filesForCompile). */
+export async function filesForWebCompile(ctx: AdapterContext<WebOptions>): Promise<string[]> {
+  return (await webToolFiles(ctx)).compiled;
+}
+
+async function webToolFiles(ctx: AdapterContext<WebOptions>): Promise<{ files: string[]; compiled: string[] }> {
+  if (ctx.scope.all) return { files: filesOf(await sourceFiles(ctx)), compiled: [] };
   const { files } = ctx.scope;
   const whole = await wholeSourceFiles(ctx);
   const needed = new Set(naming(ctx, files, filesOf(whole)));
   const globbed = (f: string) => repoPaths(ctx.root, ctx.run).matches(f, ctx.config.platforms.web?.source ?? []);
-  if (![...files, ...(ctx.rejected ?? [])].some(globbed) && naming(ctx, files, whole.links.map((l) => l.path)).length === 0) return [];
+  const compiled = new Set<string>();
+  const answer = () => ({ files: files.filter((f) => needed.has(f)), compiled: files.filter((f) => compiled.has(f)) });
+  // a catalog of a kind the stage knows (`fr.js`) is a source file as well
+  const catalogs = new Set(catalogsAmong(ctx, files).filter((f) => ofNoKind(f) && !needed.has(f)));
+  const edited = files.filter((f) => !catalogs.has(f));
+  if (![...edited, ...(ctx.rejected ?? [])].some(globbed) && naming(ctx, files, whole.links.map((l) => l.path)).length === 0) return answer();
   const links = new Set(linksOf(ctx.root, files)); // the stage names a link, and gives it to no tool
   const others = files.filter((f) => !needed.has(f) && !links.has(f));
-  const catalogs = new Set(catalogsAmong(ctx, others));
   const sheets = others.filter((f) => kindsOf([f]).css.length > 0 || SASS_EXTENSIONS.has(extOf(f)));
   const scripts = others.filter((f) => /\.[cm]?[jt]s$/i.test(f) && globbed(f));
   const anyName = others.filter((f) => ofNoKind(f) && !catalogs.has(f) && globbed(f));
   const prepended = naming(ctx, others, ctx.options.preprocessor?.prepend ?? []);
   if (sheets.length + scripts.length + anyName.length + prepended.length > 0) {
     const texts = new Map<string, string>();
-    const tailwind = (await findTailwindEntry(ctx, await webProjectOf(ctx), whole.css, cachedReader(ctx.root, texts))) !== null;
+    const found = await findTailwindEntry(ctx, await webProjectOf(ctx), whole.css, cachedReader(ctx.root, texts));
+    const tailwind = found !== null; // where the stage says why it has no entry, a stylesheet or script may be the one it lost
+    const entry = found !== null && 'entry' in found; // what is compiled, and so reads a file
     await readTexts(ctx.root, whole.markup, texts);
     const compiles = preprocessorEntries(whole, texts).length > 0;
     const less = preprocessorEntries(whole, texts, ['less']).length > 0;
-    for (const f of [...(tailwind || compiles ? sheets : []), ...(tailwind ? scripts : []), ...(tailwind || less ? anyName : []), ...(compiles ? prepended : [])]) needed.add(f);
+    for (const f of [...(entry || compiles ? sheets : []), ...(entry ? scripts : []), ...(entry || less ? anyName : []), ...(compiles ? prepended : [])]) compiled.add(f);
+    for (const f of [...compiled, ...(tailwind ? [...sheets, ...scripts] : [])]) needed.add(f);
   }
-  return files.filter((f) => needed.has(f));
+  return answer();
 }
 
 export async function runSource(ctx: AdapterContext<WebOptions>): Promise<CheckUnitResult[]> {

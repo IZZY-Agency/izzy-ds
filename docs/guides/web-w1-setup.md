@@ -804,7 +804,7 @@ A translation catalog listed in `platforms.web.options.i18n.catalogs` is checked
 A deleted file fails nothing by itself: an `ADVICE` line names it, on any host. These deletions can still fail:
 
 - the source catalog or the pseudo-locale file, as the config lists them;
-- a file that a Sass, Less or Tailwind stylesheet still imports: the error is on the stylesheet that lost it. In a project with such a stylesheet, a deleted file that one could import needs the npm tools, and a tool that is missing is an error, as for any edit.
+- a file that a Sass, Less or Tailwind stylesheet still imports: the error is on the stylesheet that lost it. In a project with such a stylesheet, a deleted file that one could import needs the npm tools, and a tool that is missing is an error that names the file and says why. At edit a template, a script or a catalog that a stylesheet imports by its full name is not looked for; the `pr` tier compiles every stylesheet and finds it.
 
 ### Tailwind classes
 

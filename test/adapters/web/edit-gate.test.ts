@@ -41,6 +41,7 @@ const rules = (r: Awaited<ReturnType<typeof edit>>) => r.report.results.flatMap(
 const copy = (file: string, outcome = 'fail'): [string, string] => [`web:source:copy:${file}`, outcome];
 const pseudo = (outcome = 'pass'): [string, string] => [`web:source:pseudo-locale:${PSEUDO}`, outcome];
 const DELETED: [string, string] = ['web:source:deleted', 'pass'];
+const NOT_CHECKED: [string, string] = ['web:source:not-checked', 'error'];
 const compats = (r: Awaited<ReturnType<typeof edit>>) => r.results.filter(([u]) => u.startsWith('web:compat'));
 
 beforeEach(async () => {
@@ -130,6 +131,35 @@ describe('an edited translation catalog at edit (issue #285)', () => {
     expect(await edit([FR, 'docs/typo.css', 'docs/x.css'])).toMatchObject({ results: [copy(FR, 'pass')], code: 0 });
   });
 
+  // review 2 of #327, finding 3
+  it('the same for a catalog that platforms.web.source matches', async () => {
+    const catalog = 'src/locales/fr.json';
+    configure({ source: ['src/**/*'], options: { i18n: { catalogs: [{ path: 'src/locales/{locale}.json' }] } } });
+    packageJson({ sass: '1.0.0' });
+    write('src/main.scss', '.b {\n  color: red;\n}\n');
+    write(catalog, '{ "saved": "Enregistré" }\n');
+    expect(await edit([catalog, 'docs/typo.css'])).toMatchObject({ results: [copy(catalog, 'pass')], code: 0 });
+    // a source file that is edited too still brings the tools for both
+    const beside = await edit([catalog, 'docs/typo.css', 'src/a.css']);
+    expect(beside.code).toBe(2);
+    expect(beside.report.results.find((u) => u.unit === NOT_CHECKED[0])!.detail).toMatch(/: "src\/a\.css"; .* may read .*: "docs\/typo\.css"; fix/);
+  });
+
+  // review 2 of #327, finding 2: only the pseudo-locale is no checked language tag, so only it can bring a `..`
+  it.each([['check', '.'], ['check', 'app'], ['build', '.'], ['build', 'app']])('a pseudo-locale that climbs out of its folder is refused by the %s (packageDir %s)', async (by, dir) => {
+    const inside = (rel: string) => (dir === '.' ? rel : `${dir}/${rel}`);
+    const file = at('.izzy-ds/config.json');
+    configure({ options: { i18n: { catalogs: [{ path: 'locales/{locale}/strings.json' }], pseudoLocale: '../other' } } });
+    writeFileSync(file, JSON.stringify({ ...(JSON.parse(readFileSync(file, 'utf8')) as object), packageDir: dir }));
+    const [source, other] = [inside('locales/en/strings.json'), inside('other/strings.json')];
+    if (dir !== '.') write(`${dir}/package.json`, '{ "private": true }');
+    write(source, '{ "saved": "Saved" }\n');
+    write(other, '{ "test": "input, not a catalog" }\n');
+    if (by === 'check') expect((await edit([source])).results.filter(([u]) => u.startsWith('web:'))).toEqual([copy(source, 'pass'), ['web:source:pseudo-locale', 'error']]);
+    else expect(await loadConfig(root).then((config) => runBuild(root, config)).then(() => 'built', String)).toContain('locales/../other/strings.json');
+    expect(readFileSync(at(other), 'utf8')).toBe('{ "test": "input, not a catalog" }\n');
+  });
+
   it('any other JSON file, and an edit of nothing the platform reads, still starts nothing', async () => {
     write('locales/de.json', '{ "saved": "Gespeichert!" }\n'); // no locale of the project
     expect((await edit(['locales/de.json', 'package.json'])).results).toEqual([]);
@@ -183,7 +213,8 @@ describe('a deleted file at edit, on web (issue #295)', () => {
       rmSync(at(file), { force: true });
       const absent = await edit([file]);
       expect(compats(absent).length).toBeGreaterThan(0);
-      expect(absent.results).toEqual([DELETED, ...compats(absent)]);
+      expect(absent.results).toEqual([DELETED, ...compats(absent), NOT_CHECKED]);
+      expect(absent.report.results.at(-1)!.detail).toContain(`a stylesheet that is compiled may read these paths, so they need the tools: "${file}"`);
       withTools();
       const r = await edit([file]);
       expect(r.results[0]).toEqual(DELETED);
@@ -205,6 +236,22 @@ describe('a deleted file at edit, on web (issue #295)', () => {
       expect(r.report.results[0]!.advice).toContain(`: "${file}"`);
       expect(r.code).toBe(2);
     }, 120_000);
+
+    // review 2 of #327, finding 4
+    it('a file of an unknown kind is not where Tailwind has no entry; where a compile may read it, the report says so', async () => {
+      configure({ source: ['src/**/*'] });
+      write('src/README.md', 'test input\n');
+      packageJson({ tailwindcss: '4.0.0' });
+      expect(await edit(['src/README.md'])).toMatchObject({ results: [['web:source:none', 'not-run']], code: 1 });
+      write('src/tw.css', "@import 'tailwindcss';\n");
+      const held = await edit(['src/README.md']);
+      expect(held.results).toEqual([...compats(held), NOT_CHECKED]);
+      expect(held.report.results.at(-1)!.detail).toMatch(/were not checked, as .*: "src\/README\.md"; a stylesheet that is compiled may read these paths, so they need the tools: "src\/README\.md"/);
+      write('src/tw2.css', "@import 'tailwindcss';\n"); // two, and none named: the check compiles neither
+      expect((await edit(['src/README.md'])).results).toEqual([['web:source:none', 'not-run']]);
+      configure({ options: { tailwindEntry: 'src/tw.css' } });
+      expect((await edit(['src/README.md'])).results).toContainEqual(NOT_CHECKED);
+    });
 
     it('a template beside them is not', async () => {
       packageJson({ sass: '1.0.0', tailwindcss: '4.0.0' });
@@ -283,6 +330,26 @@ describe('which files of a scope need a tool on web', () => {
     expect(await needs(...outside, FR)).toEqual([]);
     expect(await needs(...outside, 'src/gone.tsx')).toEqual(outside);
     expect(await webAdapter.filesForTools!({ ...(await ctxOf([...outside, FR])), rejected: ['src/a\\b.css'] })).toEqual(outside);
+  });
+
+  // the stage says it has no entry, and the one that is gone may be why; but nothing is compiled that could read it
+  it('where Tailwind has no entry a stylesheet that is gone needs the tools, and no compile is given as the reason', async () => {
+    packageJson({ tailwindcss: '4.0.0' });
+    expect(await needs('src/gone.css')).toEqual(['src/gone.css']);
+    expect(await webAdapter.filesForCompile!(await ctxOf(['src/gone.css']))).toEqual([]);
+  });
+
+  it('a catalog the source globs take counts as a source path only where it is a kind of file the stage knows', async () => {
+    configure({ source: ['src/**/*'], options: { i18n: { catalogs: [{ path: 'src/i18n/{locale}.json' }, { path: 'src/i18n/{locale}.js' }] } } });
+    write('src/main.scss', '.b {\n  color: red;\n}\n');
+    expect(await needs('src/i18n/fr.json', 'docs/x.css')).toEqual([]);
+    expect(await needs('src/i18n/fr.js', 'docs/x.css')).toEqual(['docs/x.css']); // it is not there, and is a script all the same
+    write('src/i18n/fr.js', '["test input"]\n');
+    expect(await needs('src/i18n/fr.js', 'docs/x.css')).toEqual(['src/i18n/fr.js', 'docs/x.css']);
+    if (process.platform === 'win32') return;
+    write('shared/fr.json', '{}\n');
+    symlinkSync('../../shared/fr.json', at('src/i18n/fr.json'));
+    expect(await needs('src/i18n/fr.json', 'docs/x.css')).toEqual([]);
   });
 
   it.skipIf(process.platform === 'win32')('the same beside a link the stage names: one a glob matches, and one to a folder', async () => {

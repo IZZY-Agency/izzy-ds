@@ -359,6 +359,30 @@ describe('runCheck: stages and tiers', () => {
       });
     });
 
+    // review 2 of #327, finding 4: a file that needs a tool only because a compile may read it is named with that reason
+    it('held for a compile, it and any other file are named with the reason, whether or not the stage has other work', async () => {
+      const held = (files: string[], compiled: string[] | Error, there = ['src/c.css', 'src/d.css']) => at(files, there, {
+        toolVersions: { stylelint: '17.15.0' }, filesForTools: async (ctx) => (ctx.scope.all ? [] : ctx.scope.files.filter((f) => f !== 'src/d.css')),
+        filesForCompile: async () => { if (compiled instanceof Error) throw compiled; return compiled; },
+      });
+      const NAMED = 'web:source:not-checked';
+      const detail = async (...args: Parameters<typeof held>) => byUnit((await held(...args)).r, NAMED)?.detail;
+      const READ = 'a stylesheet that is compiled may read these paths, so they need the tools: ';
+      const FAILED = 'compatibility checks of the platform failed (stylelint)';
+      const FIX = '; fix the web:compat errors and run the check again';
+      const NOT = `these files in scope were not checked, as ${FAILED}: `;
+      expect(await detail(['src/c.css'], ['src/c.css'])).toBe(`${NOT}"src/c.css"; ${READ}"src/c.css"${FIX}`);
+      expect(await detail(['src/a.css'], ['src/a.css'])).toBe(`${FAILED}; ${READ}"src/a.css"${FIX}`);
+      expect(await detail(['src/c.css', 'src/a.css', 'src/d.css'], ['src/a.css'])).toBe(`${NOT}"src/c.css"; ${READ}"src/a.css"${FIX}`);
+      expect(await detail(['src/c.css', 'src/d.css'], [])).toBe(`${NOT}"src/c.css"${FIX}`);
+      // the platform's own errors are enough where nothing else holds the file, or where the adapter cannot say
+      expect(await detail(['src/c.css'], [])).toBeUndefined();
+      expect(await detail(['src/c.css'], new Error('test input: the walk failed'))).toBeUndefined();
+      const asked: string[] = [];
+      const fine = await at(['src/c.css'], ['src/c.css'], { toolVersions: { stylelint: '17.16.0' }, filesForTools: async () => ['src/c.css'], filesForCompile: async () => (asked.push('asked'), []) });
+      expect([fine.r.evaluation.exitCode, asked]).toEqual([0, []]); // no tool is refused, so there is nothing to explain
+    });
+
     it('at pr nothing is said of it', async () => {
       const root = await repo();
       const scope: CheckScope = { all: false, files: ['src/a.css'], components: [] };

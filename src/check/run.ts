@@ -294,6 +294,17 @@ export async function checkRun(opts: RunCheckOptions, extras: RunCheckExtras = {
   const compared = await Promise.all(
     toRun.map(({ pa, stages: st }, i) => (splits[i]?.held.length === 0 ? { tools: {}, errors: [] } : compareCompat(pa, root, compat, st, tier))),
   );
+  // Of the files a refused tool holds back, those it is asked for only as a compile may read them. An adapter that fails to
+  // say leaves the refusal to stand alone
+  const forCompile = await Promise.all(toRun.map(async ({ pa }, i): Promise<string[]> => {
+    const held = splits[i]?.held ?? [];
+    if (compared[i]!.errors.length === 0 || held.length === 0) return [];
+    try {
+      return (await pa.adapter.filesForCompile?.({ ...pa.ctx, scope })) ?? [];
+    } catch {
+      return [];
+    }
+  }));
   // `tools` is also the rendered stage's tool versions (Task 11): toolVersions runs at most once per platform.
   // `rest`: what the source stage still checks when a refused tool holds the other files back. `noTools`: no comparison
   // stands behind the stage, so it may start no tool (AdapterContext.noTools).
@@ -304,10 +315,12 @@ export async function checkRun(opts: RunCheckOptions, extras: RunCheckExtras = {
     const split = splits[i];
     if (split?.held.length === 0) passed.push({ ...entry, tools: {}, noTools: true });
     else if (tools && errors.length === 0) passed.push({ ...entry, tools });
-    else if (split?.others) {
+    else if (split !== undefined) {
       const held = split.held.filter((f) => !gone.has(f)); // said above
-      if (held.length > 0) results.push(notCheckedUnit(entry.pa.platform, held, errors));
-      passed.push({ ...entry, tools: {}, rest: split.rest, noTools: true });
+      const compiled = forCompile[i]!;
+      // with no other work the refusal is the whole answer, but where nothing in a path shows why a tool is asked for
+      if (compiled.length > 0 || (split.others && held.length > 0)) results.push(notCheckedUnit(entry.pa.platform, held, compiled, errors));
+      if (split.others) passed.push({ ...entry, tools: {}, rest: split.rest, noTools: true });
     }
   });
 
@@ -474,13 +487,18 @@ export async function compareCompat(
 }
 
 // An error, as every other thing a check could not look at: the human report prints it under every policy, and no gap
-// excuses it. `errors`: what compareCompat answered; a refusal of one tool names it in its unit id
-function notCheckedUnit(p: Platform, files: readonly string[], errors: readonly CheckUnitResult[]): CheckUnitResult {
+// excuses it. `errors`: what compareCompat answered; a refusal of one tool names it in its unit id. `compiled`: the paths
+// that need a tool only as a compile may read them, deleted ones too (Adapter.filesForCompile)
+function notCheckedUnit(p: Platform, files: readonly string[], compiled: readonly string[], errors: readonly CheckUnitResult[]): CheckUnitResult {
   const prefix = `${p}:compat:`;
   const tools = errors.filter((e) => e.unit.startsWith(prefix)).map((e) => e.unit.slice(prefix.length));
   // the checks that failed, not tools the files need: a file may use none of what one of them compares
   const why = tools.length === 0 ? 'the compatibility check of the platform failed' : `compatibility checks of the platform failed (${tools.join(', ')})`;
-  const detail = `these files in scope were not checked, as ${why}: ${[...files].sort(compare).map(quoted).join(', ')}`;
+  const named = (list: readonly string[]) => [...list].sort(compare).map(quoted).join(', ');
+  const detail = [
+    files.length > 0 ? `these files in scope were not checked, as ${why}: ${named(files)}` : why,
+    ...(compiled.length > 0 ? [`a stylesheet that is compiled may read these paths, so they need the tools: ${named(compiled)}`] : []),
+  ].join('; ');
   return {
     unit: `${p}:source:not-checked`, scope: p, stage: 'source', outcome: 'error', findings: [],
     detail: withHint(detail, `fix the ${p}:compat errors and run the check again`),
