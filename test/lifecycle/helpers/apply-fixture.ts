@@ -112,6 +112,7 @@ const sessions = new Set<StopSession>();
  * it forever: nothing after that point ever runs, and the disk stays as that point left it, as after a kill. With no
  * `stopAt` it only counts the calls, and how many of them reject (`rejected`): a stop right after a call that rejects
  * never happens (the stop comes once the call resolves), so a sweep stops at 2 × ops − rejected points (round 6, row 4).
+ * `refused`: the error of the call to stop after, when it rejected; `end`: how a run that was not stopped ended.
  * `match` narrows which calls count. Only the handles of `open` calls inside `scope` are the run's own, closed when it
  * ends: a handle another test opened meanwhile is never touched (round 11, row 7).
  */
@@ -120,11 +121,11 @@ export async function stopAt(
   at: { n: number; after: boolean } | null,
   run: () => Promise<unknown>,
   match: (op: DiskOp, args: readonly string[]) => boolean = () => true,
-): Promise<{ stopped: boolean; ops: number; rejected: number }> {
+): Promise<{ stopped: boolean; ops: number; rejected: number; refused?: unknown; end?: { value: unknown } | { error: unknown } }> {
   const fsp = (await import('node:fs')).promises as unknown as Record<DiskOp, (...a: unknown[]) => Promise<unknown>>;
   const { syncBuiltinESMExports } = await import('node:module');
   const saved = new Map<DiskOp, (...a: unknown[]) => Promise<unknown>>();
-  const state = { count: 0, done: false, rejected: 0 };
+  const state: { count: number; done: boolean; rejected: number; refused?: unknown } = { count: 0, done: false, rejected: 0 };
   // every FileHandle a hooked `open` inside the scope returned: the stopped run never closes its own, so its end does
   // (round 3, row 10)
   const handles: { fd: number; close(): Promise<void> }[] = [];
@@ -150,7 +151,14 @@ export async function stopAt(
         });
       }
       state.done = true;
-      if (at.after) track(await real(...args));
+      if (at.after) {
+        try {
+          track(await real(...args));
+        } catch (e) {
+          state.refused = e;
+          throw e;
+        }
+      }
       signal();
       return new Promise(() => undefined);
     };
@@ -171,8 +179,9 @@ export async function stopAt(
   };
   sessions.add(session);
   try {
-    const outcome = await Promise.race([run().then(() => 'finished', () => 'finished'), stopped]);
-    return { stopped: outcome === 'stopped', ops: state.count, rejected: state.rejected };
+    const outcome = await Promise.race([run().then((value) => ({ value }), (error: unknown) => ({ error })), stopped]);
+    const { count: ops, rejected } = state;
+    return { stopped: outcome === 'stopped', ops, rejected, ...('refused' in state ? { refused: state.refused } : {}), ...(outcome === 'stopped' ? {} : { end: outcome }) };
   } finally {
     await session.release();
   }

@@ -95,8 +95,10 @@ export async function rollsBackByTheRule(f: Fixture, plan: Plan, paths: readonly
   for (const p of paths) {
     const listed = message.includes(`${p.path}: `);
     if (listed) kept.push(p.path);
-    else expect({ path: p.path, holds: plainRead(f.root, p.place) }).toEqual({ path: p.path, holds: p.begin });
-    if (!listed) continue;
+    // issue #251: a line about a copy that may have gone with an earlier folder says nothing of the path as it is now
+    const now = listed && !message.includes(`${p.path}: a copy the apply wrote may have gone with the folder that was at `);
+    if (!now) expect({ path: p.path, holds: plainRead(f.root, p.place) }).toEqual({ path: p.path, holds: p.begin });
+    if (!now) continue;
     if (!p.placeUnknown) expect(message).toContain(p.place);
     if (p.begin === null) {
       if (!p.placeUnknown) expect(message).toContain(toUndo(p.place));
