@@ -2,14 +2,15 @@
 // unit and findings it gives. Test inputs: the measurements and the names are made up.
 import { describe, expect, it } from 'vitest';
 import { renderedUnitId } from '../../../src/check/units.js';
-import { readPageContent, type ContentItem, type CutItem, type PageContent } from '../../../src/adapters/web/rendered/cut-content.js';
+import { readPageContent, type ContentItem, type CutItem, type MissingItem, type PageContent } from '../../../src/adapters/web/rendered/cut-content.js';
 import type { RenderUnit, UnitOutcome } from '../../../src/adapters/web/rendered/plan-file.js';
 import { impeccableUnits, unitResults } from '../../../src/adapters/web/rendered/run-rendered.js';
 import { textSpacingFaults, textSpacingNote } from '../../../src/adapters/web/rendered/text-spacing.js';
 
-const content = (c: Partial<PageContent>): PageContent => ({ scrolls: [], cut: [], whole: [], unjudged: { shadow: 0, shape: 0, frame: 0 }, incomplete: null, ...c });
-const item = (name: string, more: Partial<ContentItem> = {}): ContentItem => ({ id: '', kind: 'p', name, place: `${name}#0`, ...more });
-const cut = (name: string, element: string, by: number, more: Partial<CutItem> = {}): CutItem => ({ ...item(name), element, by, gone: false, ...more });
+const content = (c: Partial<PageContent>): PageContent => ({ scrolls: [], cut: [], whole: [], unsure: [], missing: [], unjudged: { shadow: 0, shape: 0, frame: 0 }, incomplete: null, ...c });
+const item = (name: string, more: Partial<ContentItem> = {}): ContentItem => ({ id: '', kind: 'p', name, place: `${name}#0`, key: more.place ?? `${name}#0`, ...more });
+const cut = (name: string, element: string, by: number, more: Partial<CutItem> = {}): CutItem => ({ ...item(name, more), element, by, gone: false, ...more });
+const missing = (key: string, how: MissingItem['how'], element = '') => ({ key, how, element });
 
 describe('textSpacingFaults', () => {
   it('takes what is whole before and cut off after, once for each element, by what loses the most', () => {
@@ -24,10 +25,21 @@ describe('textSpacingFaults', () => {
     expect(textSpacingFaults(before, after)).toEqual([]);
   });
 
-  it('tells an item by its place, whatever it says by then', () => {
-    const at = { place: 'p#0' };
-    expect(textSpacingFaults(content({ whole: [item('12:00', at), item('b')] }), content({ cut: [cut('12:01', 'x', 5, at)] }))).toEqual([{ element: 'x', by: 5, text: '12:01' }]);
-    expect(textSpacingFaults(content({ whole: [item('same')] }), content({ cut: [cut('same', 'x', 5, { place: 'elsewhere#0' })] }))).toEqual([]);
+  it('tells an item by its element and which text of it, wherever it is and whatever it says by then', () => {
+    const [was, now] = [{ key: '7#0', place: 'p#0' }, { key: '7#0', place: 'elsewhere#0' }];
+    expect(textSpacingFaults(content({ whole: [item('12:00', was), item('b')] }), content({ cut: [cut('12:01', 'x', 5, now)] }))).toEqual([{ element: 'x', by: 5, text: '12:01' }]);
+    for (const other of ['8#0', '7#1', '7']) expect(textSpacingFaults(content({ whole: [item('same', was)] }), content({ cut: [cut('same', 'x', 5, { ...was, key: other })] }))).toEqual([]);
+  });
+
+  it('takes what was whole and is lost, once for each element and before what is only cut there; never what was cut already', () => {
+    const before = content({ whole: [item('a'), item('b'), item('c'), item('', { place: 'icon' })], cut: [cut('d', 'x', 5)] });
+    const after = content({ cut: [cut('c', 'x', 50)], missing: [missing('a#0', 'lost', 'x'), missing('b#0', 'lost', 'x'), missing('icon', 'lost', 'y'), missing('d#0', 'lost', 'z')] });
+    expect(textSpacingFaults(before, after)).toEqual([{ element: 'x', by: null, text: 'a' }, { element: 'y', by: null }]);
+  });
+
+  it('fails nothing that the page removed, hid, or gave other texts', () => {
+    const before = content({ whole: [item('a'), item('b'), item('c')] });
+    expect(textSpacingFaults(before, content({ missing: [missing('a#0', 'removed'), missing('b#0', 'hidden', 'x'), missing('c#0', 'texts', 'x')] }))).toEqual([]);
   });
 
   it('gives a control without a name no text, and at most 80 characters of a long one', () => {
@@ -47,6 +59,21 @@ describe('textSpacingNote', () => {
       'not judged for being cut off by text spacing: content in a shadow root (1 on this page), content in a frame (2 on this page), 2 elements that are there only with the spacing, and cut off');
     expect(textSpacingNote(content({ cut: [cut('was', 'x', 5)] }), content({ cut: [cut('was', 'x', 5), cut('c', 'x', 5)] }))).toBe('not judged for being cut off by text spacing: 1 element that is there only with the spacing, and cut off');
   });
+
+  it('says what was not looked at in one of the two measurements only', () => {
+    const [with1, with3] = [1, 3].map((shape) => content({ unjudged: { shadow: 0, shape, frame: 0 } }));
+    for (const [a, b] of [[with1, with3], [with3, with1]] as const) expect(textSpacingNote(a!, b!)).toBe('not judged for being cut off by text spacing: content under a clip-path or a mask (3 on this page)');
+  });
+
+  it('counts the elements that were whole and are removed, hidden or of other texts with the spacing, and no others', () => {
+    const before = content({ whole: ['1#0', '1#1', '2#0', '3#0', '4#0', '5#0'].map((key) => item(key, { key })), cut: [cut('x', 'x', 5, { key: '6#0' })], unsure: [{ ...item('y', { key: '7#0' }), why: 'shape' }] });
+    const after = content({
+      cut: [cut('y', 'y', 5, { key: '7#0' })],
+      missing: [missing('1#0', 'removed'), missing('1#1', 'removed'), missing('2#0', 'removed'), missing('3#0', 'hidden', 'x'), missing('4#0', 'texts', 'x'), missing('5#0', 'lost', 'x'), missing('6#0', 'removed'), missing('9#0', 'hidden')],
+    });
+    expect(textSpacingNote(before, after)).toBe(
+      'not judged for being cut off by text spacing: 2 elements that are not in the page any more with the spacing, 1 element that the page hides with the spacing, 1 element that has more or fewer texts with the spacing');
+  });
 });
 
 describe('a text spacing unit', () => {
@@ -62,6 +89,7 @@ describe('a text spacing unit', () => {
       ['web/text-spacing', 'Real text', 'p', 'text-spacing', '"Real text" is whole, and cut off by 24 px when a reader spaces the text out (WCAG 1.4.12: line height 1.5, letters 0.12em, words 0.16em, paragraphs 2em); let the box grow with its text (min-height for a set height, no set width), or, where the page shows it another way, add a rendered exception with that reason to the spec'],
       ['web/text-spacing', undefined, 'a', 'text-spacing', 'a control is whole, and cut off by 5 px when a reader spaces the text out (WCAG 1.4.12: line height 1.5, letters 0.12em, words 0.16em, paragraphs 2em); let the box grow with its text (min-height for a set height, no set width), or, where the page shows it another way, add a rendered exception with that reason to the spec'],
     ]);
+    expect(results({ textSpacing: [{ element: 'p', by: null, text: 'Real text' }] })[0]!.findings[0]!.message).toMatch(/^"Real text" is whole, and nowhere in view when a reader spaces the text out \(/);
     expect(results({ error: 'HTTP 500' })).toMatchObject([{ unit: unit.id, outcome: 'error', detail: 'HTTP 500' }]);
     expect(results({})).toMatchObject([{ unit: unit.id, outcome: 'error', detail: 'the text spacing check recorded no result' }]);
     expect(results({ textSpacing: [], textSpacingNotes: ['test note'] })).toMatchObject([{ outcome: 'pass', detail: 'test note' }]);

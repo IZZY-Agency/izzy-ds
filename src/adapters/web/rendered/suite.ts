@@ -10,14 +10,14 @@
 // checkout, a second Playwright, and its test() throws "Playwright Test did not expect test() to be called here".
 // `@axe-core/playwright` is loaded only for a unit that runs axe, never for a Storybook gallery's units.
 import { existsSync, readFileSync } from 'node:fs';
-import type { Browser, Page, TestInfo, expect as Expect, test as Test } from '@playwright/test';
+import type { Browser, JSHandle, Page, TestInfo, expect as Expect, test as Test } from '@playwright/test';
 import { writeFileSafe } from '../../../core/safe-fs.js';
 import { hardCoded, pseudoPresent } from '../pseudo/classify.js';
 import { appearanceAttributes } from '../tokens/appearance.js';
 import { decoratorRegistration } from '../storybook-registration.js';
 import type { RenderConfig } from '../../../core/types.js';
 import { collectTexts } from './collect-text.js';
-import { contentAt, readPageContent, type PageContent } from './cut-content.js';
+import { contentAt, readPageContent, type Known, type PageContent } from './cut-content.js';
 import { loopingAnimations, settle } from './looping-animations.js';
 import { REFLOW_VIEWPORTS, viewportFor } from './matrix.js';
 import { PLAN_ENV, STORYBOOK_CHROME, resultFile, screenshotsComparable, UPDATE_ENV, type RenderPlan, type RenderUnit, type UnitOutcome } from './plan-file.js';
@@ -176,15 +176,17 @@ const SAMPLE_MS = 100; // between two measurements
 /**
  * What `contentAt` gives when two measurements in a row, SAMPLE_MS apart and with every animation at its end, agree on all
  * that counts (firstMove): how `toHaveScreenshot` waits for a page (animations disabled, two screenshots alike). Throws
- * when a script still moves the layout after SETTLE_MS; `when` says in the error which page it was. `compared`: what is whole there
- * counts too, since another measurement is compared with it.
+ * when a script still moves the layout after SETTLE_MS; `when` says in the error which page it was. `compared`: what is whole
+ * there counts too, since another measurement is compared with it. `known`: what the measurements before this one met, for
+ * one that is compared with them; `fresh` empties it before each, for the one they are compared with.
  */
-async function settledContent(page: Page, unit: RenderUnit, check: 'reflow' | 'text spacing', when: string, compared: boolean): Promise<PageContent> {
+async function settledContent(page: Page, unit: RenderUnit, check: 'reflow' | 'text spacing', when: string, compared: boolean, known?: JSHandle<Known>, fresh = false): Promise<PageContent> {
   const chrome = unit.gallery === 'storybook' ? STORYBOOK_CHROME : null;
   let last: PageContent | null = null;
   for (const end = Date.now() + SETTLE_MS; ; await page.waitForTimeout(SAMPLE_MS)) {
     await page.evaluate(settle);
-    const content = readPageContent(await page.evaluate(contentAt, chrome), check);
+    if (fresh) await known?.evaluate((met) => met.clear());
+    const content = readPageContent(await page.evaluate(contentAt, known === undefined ? { chrome } : { chrome, known }), check);
     const moved = last === null ? '' : firstMove(last, content, compared);
     if (moved === null) return content;
     if (last !== null && Date.now() > end) {
@@ -220,9 +222,10 @@ async function reflow(browser: Browser, unit: RenderUnit): Promise<UnitOutcome> 
 // The text spacing check's unit: one visit, measured as the page is and again with the spacing a reader may set.
 const textSpacing = (browser: Browser, unit: RenderUnit): Promise<UnitOutcome> =>
   measured(browser, unit, viewportFor(unit.config), async (page) => {
-    const before = await settledContent(page, unit, 'text spacing', 'before the text spacing was added', true);
+    const known = await page.evaluateHandle((): Known => new Map());
+    const before = await settledContent(page, unit, 'text spacing', 'before the text spacing was added', true, known, true);
     await page.evaluate(addTextSpacing, TEXT_SPACING);
-    const after = await settledContent(page, unit, 'text spacing', 'with the text spacing added', false);
+    const after = await settledContent(page, unit, 'text spacing', 'with the text spacing added', false, known);
     const note = textSpacingNote(before, after);
     return { id: unit.id, textSpacing: textSpacingFaults(before, after), ...(note === null ? {} : { textSpacingNotes: [note] }) };
   }, true);

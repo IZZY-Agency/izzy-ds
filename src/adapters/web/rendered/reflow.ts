@@ -76,8 +76,8 @@ export function parkedCount(narrow: PageContent, wide: PageContent | null): numb
 /**
  * The first thing that differs between two measurements of a page and can change what is decided on them, in words; null
  * when there is none, and the page is at rest. What makes the page scroll, and what is cut off and by how much, give or
- * take the pixel that rounding moves; with `wide`, for a page that others are compared with, also what is whole. Items are told by their place, so a text that
- * changes in place (a clock) moves nothing.
+ * take the pixel that rounding moves, and what an earlier measurement knew and is lost; with `wide`, for a page that others
+ * are compared with, also what is whole. Items are told by their place, so a text that changes in place (a clock) moves nothing.
  */
 export function firstMove(before: PageContent, after: PageContent, wide: boolean): string | null {
   type Fact = { who: string; is: string; by: number };
@@ -85,6 +85,7 @@ export function firstMove(before: PageContent, after: PageContent, wide: boolean
   const facts = (c: PageContent) => new Map<string, Fact>([
     ...c.scrolls.map((s): [string, Fact] => [`page ${s.element}`, { who: s.element, is: 'past the edge of the page', by: s.by }]),
     ...c.cut.map((i): [string, Fact] => [i.place, { who: who(i), is: i.gone ? 'wholly out of view' : 'cut off', by: i.by }]),
+    ...c.missing.filter((m) => m.how === 'lost').map((m): [string, Fact] => [m.key, { who: m.element, is: 'nowhere in view', by: 0 }]),
     ...(wide ? c.whole : []).map((i): [string, Fact] => [i.place, { who: who(i), is: 'entirely in view', by: 0 }]),
   ]);
   const [a, b] = [facts(before), facts(after)];

@@ -270,7 +270,7 @@ describe.concurrent('contentAt', () => {
       await page.close();
     }
   };
-  const at = (body: string, chrome: string | null = null) => on(body, (page) => page.evaluate(contentAt, chrome));
+  const at = (body: string, chrome: string | null = null) => on(body, (page) => page.evaluate(contentAt, { chrome }));
   const CUT = '<div style="width:60px;overflow:hidden;white-space:nowrap">Test input text that is cut</div>';
 
   it('names what makes the page scroll, not what a region or a fixed element holds', async () => {
@@ -310,7 +310,7 @@ describe.concurrent('contentAt', () => {
           box.style.width = `${range.getBoundingClientRect().width - Number(box.dataset.less)}px`;
         }
       });
-      const c = await page.evaluate(contentAt, null);
+      const c = await page.evaluate(contentAt, {});
       return [...c.whole.map(() => 'whole'), ...c.cut.map((i) => i.by)];
     });
     const box = (n: number, text: string, style = 'letter-spacing:4px', attributes = '') => `<div data-less="${n}" style="${style}"><b ${attributes}>${text}</b></div>`;
@@ -343,7 +343,7 @@ describe.concurrent('contentAt', () => {
       // 4 px less than the text's own width is 8 px less as drawn, all of them blank
       const half = (n: number) => on(`<div style="transform:scale(2);transform-origin:0 0"><div id="box" style="overflow:hidden;white-space:nowrap;letter-spacing:4px"><b>Test</b></div></div>`, async (page) => {
         await page.evaluate((n) => { const b = document.querySelector('b')!.getBoundingClientRect(); document.getElementById('box')!.style.width = `${b.width / 2 - n}px`; }, n);
-        const c = await page.evaluate(contentAt, null);
+        const c = await page.evaluate(contentAt, {});
         return [c.whole.length, c.cut.map((i) => i.by)];
       });
       expect([await half(4), await half(5)]).toEqual([[1, []], [0, [2]]]);
@@ -361,7 +361,7 @@ describe.concurrent('contentAt', () => {
           range.selectNodeContents(p);
           p.style.marginLeft = `${innerWidth - range.getBoundingClientRect().width + 4}px`;
         });
-        return page.evaluate(contentAt, null);
+        return page.evaluate(contentAt, {});
       });
       expect([c.scrolls, c.cut]).toEqual([[{ element: 'body > p:nth-of-type(1)', by: 4 }], []]);
     });
@@ -461,7 +461,7 @@ describe.concurrent('contentAt', () => {
 
   it("does not take a line's box for its letters: a tight line in a box that hides its overflow is whole", async () => {
     const c = await at('<p style="margin:0;font-size:40px;line-height:1;height:1em;overflow:hidden">Test input</p>');
-    expect([c.cut, c.whole]).toEqual([[], [{ id: '', kind: 'p', name: 'Test input', place: 'body > p:nth-of-type(1)#0' }]]);
+    expect([c.cut, c.whole]).toEqual([[], [{ id: '', key: '0#0', kind: 'p', name: 'Test input', place: 'body > p:nth-of-type(1)#0' }]]);
   });
 
   it('clips at the padding box of paint containment, in each form it is written', async () => {

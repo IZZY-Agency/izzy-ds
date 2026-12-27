@@ -10,7 +10,28 @@ export interface ContentItem {
   kind: string; // a text's element; a control's role, or its element and input type
   name: string; // the text, or the control's accessible name ('' when it has none); its first 200 characters
   place: string; // its path in the page
+  key: string; // its element's number in `Known`, and for a text `#` and which of the element's texts it is
 }
+/** A text or control that is there but not judged, and why. */
+export interface UnsureItem extends ContentItem {
+  why: keyof Unjudged;
+}
+/**
+ * An item an earlier measurement of the same page met (Known) that this one doesn't have, by its key. `lost`: its element is
+ * still in the page and it has no box, or sits in one that shows nothing; `hidden`: it has a box and is hidden another way
+ * (visibility, opacity, aria-hidden); `removed`: its element isn't in the page; `texts`: its element has another number of
+ * texts, so which is which can't be told.
+ */
+export interface MissingItem {
+  key: string;
+  element: string; // with `lost`, the outermost element that has no box, or the box that shows nothing; '' with `removed`
+  how: 'lost' | 'hidden' | 'removed' | 'texts';
+}
+/**
+ * The elements whose texts and controls were met, for a second measurement of the same page: the page may order them anew.
+ * It lives in the page and only the kit holds it (a JSHandle), so no style sheet or script of the page can see it.
+ */
+export type Known = Map<Element, { n: number; texts: number; items: Set<string> }>;
 /** One text or control that is cut off, and the element to name for it. */
 export interface CutItem extends ContentItem {
   element: string; // the outermost element that runs past the edge which cuts it (a tag + :nth-of-type path)
@@ -33,17 +54,22 @@ export interface PageContent {
   scrolls: { element: string; by: number }[];
   cut: CutItem[];
   whole: ContentItem[]; // what is entirely in view, or can be scrolled into it
+  unsure: UnsureItem[]; // what is there and can't be judged; `unjudged` counts what makes it so
+  missing: MissingItem[]; // only when contentAt was given what an earlier measurement knew
   unjudged: Unjudged;
   incomplete: { what: (typeof BUDGETS)[number]; most: number } | null; // the bound the walk stopped at; the rest is then empty
 }
 
 const text = (most: number) => z.string().max(most);
 const px = z.number().finite();
-const ITEM = { id: text(200), kind: text(200), name: text(200), place: text(10_000) };
+const ITEM = { id: text(200), kind: text(200), name: text(200), place: text(10_000), key: z.string().regex(/^\d{1,6}(#\d{1,6})?$/) };
+const WHY = ['shadow', 'shape', 'frame'] as const satisfies (keyof Unjudged)[];
 const CONTENT = z.strictObject({
   scrolls: z.array(z.strictObject({ element: text(10_000), by: px })).max(40_000),
   cut: z.array(z.strictObject({ ...ITEM, element: text(10_000), by: px, gone: z.boolean() })).max(40_000),
   whole: z.array(z.strictObject(ITEM)).max(40_000),
+  unsure: z.array(z.strictObject({ ...ITEM, why: z.enum(WHY) })).max(40_000),
+  missing: z.array(z.strictObject({ key: ITEM.key, element: text(10_000), how: z.enum(['lost', 'hidden', 'removed', 'texts']) })).max(40_000),
   unjudged: z.strictObject({ shadow: px, shape: px, frame: px }),
   incomplete: z.strictObject({ what: z.enum(BUDGETS), most: px }).nullable(),
 }) satisfies z.ZodType<PageContent>;
@@ -62,6 +88,8 @@ export function readPageContent(answer: unknown, check: 'reflow' | 'text spacing
 
 /** The path of the item's element: a text's place ends in its number there. */
 export const elementOf = (i: ContentItem) => i.place.replace(/#\d+$/, '');
+/** The number of the item's element, the same in every measurement that was given the same Known. */
+export const numberOf = (i: { key: string }) => i.key.replace(/#\d+$/, '');
 
 const KINDS: Record<keyof Unjudged, string> = { shadow: 'content in a shadow root', shape: 'content under a clip-path or a mask', frame: 'content in a frame' };
 /** What contentAt didn't judge on this page, a phrase for each kind. */
@@ -74,13 +102,14 @@ export const lookedPast = (u: Unjudged): string[] =>
  * out, as hidden on purpose: what isn't rendered or visible, what is fully transparent (`opacity: 0`, a closed overlay),
  * `inert` and `aria-hidden="true"` subtrees, and what sits in a box of at most 1 px (visually hidden text, a collapsed
  * panel). A region that scrolls counts by its own box, since its content can be scrolled into it. `chrome` selects a
- * gallery's own markup, left out too (Storybook's `.sb-wrapper` panels).
+ * gallery's own markup, left out too (Storybook's `.sb-wrapper` panels). `known` is what an earlier measurement of the page
+ * met, and takes in what this one meets: a map of the page's own, given to both.
  *
  * One tolerance for every edge, the page's scrolling included: a loss counts when it is more than half a pixel, as the
  * browser rounds what a page scrolls. Up and down a text counts from a quarter of its font size: a line's box is taller
  * than its letters. The blank at the end of a text's lines is no part of it (lettersBox).
  */
-export function contentAt(chrome: string | null = null): PageContent {
+export function contentAt({ chrome = null, known = new Map() }: { chrome?: string | null; known?: Known }): PageContent {
   interface Box { left: number; top: number; right: number; bottom: number }
   type Side = keyof Box;
   const SLACK = 0.5;
@@ -197,13 +226,14 @@ export function contentAt(chrome: string | null = null): PageContent {
     return { ...box, right: box.right - spacing * scale };
   };
 
-  type Verdict = 'hidden' | 'whole' | { by: number; side: Side; edge: Box; hider: Element | null; gone: boolean };
+  type Verdict = { hidden: Element } | 'whole' | Cut;
+  type Cut = { by: number; side: Side; edge: Box; hider: Element | null; gone: boolean };
   // Walks from `start` through the boxes that can clip it: an absolutely placed element is clipped by its containing block
   // (offsetParent), a fixed one by the window alone. `whole`: `drawn` is the element's own box, which its own overflow
   // doesn't clip.
   const judge = (start: Element, drawn: Box, tall: number, whole: boolean): Verdict => {
     const box = { left: drawn.left, top: drawn.top, right: drawn.right, bottom: drawn.bottom };
-    let found: Omit<Exclude<Verdict, string>, 'gone'> | null = null;
+    let found: Omit<Cut, 'gone'> | null = null;
     const seen = { ...box }; // what every edge so far leaves of it
     let gone = false;
     const lose = (edge: Box, hider: Element | null) => {
@@ -219,7 +249,7 @@ export function contentAt(chrome: string | null = null): PageContent {
       const painted = paints(style);
       if (clips(el, style.display) && (painted || style.overflowX !== 'visible' || style.overflowY !== 'visible')) {
         const own = clipBox(el);
-        if ((hides(style.overflowX) && own.right - own.left <= 1) || (hides(style.overflowY) && own.bottom - own.top <= 1)) return 'hidden';
+        if ((hides(style.overflowX) && own.right - own.left <= 1) || (hides(style.overflowY) && own.bottom - own.top <= 1)) return { hidden: el };
         if (!(whole && el === start)) {
           // an axis that scrolls brings its content into the region's own box, but for what lies before its scrolling
           // starts: at the left and the top, or at the far side in a region that runs the other way
@@ -251,10 +281,10 @@ export function contentAt(chrome: string | null = null): PageContent {
     // the page itself, by its sides alone: nothing scrolls past its start edge, nor past the end one when it hides its
     // overflow or the content is fixed. What is higher than the window is a matter of the window's height, not its width
     lose({ left: 0, right: fixed || hides(pageStyle.overflowX) || paints(htmlStyle) ? page.width : Infinity, top: -Infinity, bottom: Infinity }, null);
-    return found === null ? 'whole' : { ...(found as Exclude<Verdict, string>), gone };
+    return found === null ? 'whole' : { ...(found as Cut), gone };
   };
   // the outermost element between the content and what cuts it that itself runs past that edge
-  const culprit = (start: Element, v: Exclude<Verdict, string>): Element => {
+  const culprit = (start: Element, v: Cut): Element => {
     let out = start;
     for (let el: Element | null = start; el !== null && el !== v.hider && el !== html; el = el.parentElement) {
       if (past(el.getBoundingClientRect(), v.edge).some((p) => p.side === v.side && p.by > SLACK)) out = el;
@@ -262,16 +292,40 @@ export function contentAt(chrome: string | null = null): PageContent {
     return out;
   };
 
-  const out: PageContent = { scrolls: [], cut: [], whole: [], unjudged: { shadow: 0, shape: 0, frame: 0 }, incomplete: null };
+  const none = (): PageContent => ({ scrolls: [], cut: [], whole: [], unsure: [], missing: [], unjudged: { shadow: 0, shape: 0, frame: 0 }, incomplete: null });
+  const out = none();
   const cutsShape = (style: CSSStyleDeclaration) => style.clipPath !== 'none' || style.maskImage !== 'none';
   const shaped = new Set<Element>(); // with a clip-path or a mask, around content that is therefore not judged
-  // `shape`: the outermost such element the item is in. False when the item is hidden on purpose, or not judged
-  const add = (el: Element, shape: Element | null, box: Box, tall: number, what: Omit<ContentItem, 'id'>, whole = false): boolean => {
+  const met = new Map<string, Element | null>(); // the keys of this measurement's items; with the box that shows nothing of one
+  // the texts of an element, blank ones left out; their order tells them apart in a later measurement. Read once for each
+  // element, which may have thousands
+  const texts = new Map<Element, Node[]>();
+  const textsOf = (el: Element): Node[] => {
+    if (!texts.has(el)) texts.set(el, Array.from(el.childNodes).filter((n) => n.nodeType === Node.TEXT_NODE && clean(n.textContent) !== ''));
+    return texts.get(el)!;
+  };
+  const knownAs = (el: Element) => {
+    if (!known.has(el)) known.set(el, { n: known.size, texts: textsOf(el).length, items: new Set() });
+    return known.get(el)!;
+  };
+  // `shape`: the outermost such element the item is in; `nth`: which text of the element it is, null for a control. False
+  // when the item is hidden on purpose, or not judged for its shape
+  const add = (el: Element, shape: Element | null, box: Box, tall: number, nth: number | null, what: Omit<ContentItem, 'id' | 'key'>, whole = false): boolean => {
+    const as = knownAs(el);
+    if (nth !== null && as.texts !== textsOf(el).length) return true; // which of its texts it was can't be told (`texts`)
     const v = judge(el, box, tall, whole);
-    if (v !== 'hidden' && shape !== null) shaped.add(shape);
-    if (v === 'hidden' || shape !== null) return false;
+    const key = nth === null ? `${as.n}` : `${as.n}#${nth}`;
+    const hidden = typeof v === 'object' && 'hidden' in v;
+    met.set(key, hidden ? v.hidden : null);
+    if (hidden) return false;
+    as.items.add(key);
+    const item = { ...what, key, id: idOf(el).slice(0, 200), kind: what.kind.slice(0, 200), name: what.name.slice(0, 200) };
+    if (shape !== null) {
+      shaped.add(shape);
+      out.unsure.push({ ...item, why: 'shape' });
+      return false;
+    }
     spend('texts and controls');
-    const item = { ...what, id: idOf(el).slice(0, 200), kind: what.kind.slice(0, 200), name: what.name.slice(0, 200) };
     if (v === 'whole') out.whole.push(item);
     else out.cut.push({ ...item, element: pathOf(culprit(el, v)), by: Math.round(v.by), gone: v.gone });
     return true;
@@ -291,24 +345,47 @@ export function contentAt(chrome: string | null = null): PageContent {
     }
     const shape = around ?? (cutsShape(style) ? el : null);
     let drawsText = false;
+    let nth = -1;
     Array.from(el.childNodes).forEach((child, i) => {
       if (child.nodeType === Node.ELEMENT_NODE) drawsText = visit(child as Element, shape) || drawsText;
-      else if (visible && child.nodeType === Node.TEXT_NODE && clean(child.textContent) !== '') {
-        const box = lettersBox(child, el, style);
-        if (box !== null) drawsText = add(el, shape, box, parseFloat(style.fontSize) / 4, { kind: el.localName, name: clean(child.textContent), place: `${pathOf(el)}#${i}` }) || drawsText;
+      else if (child.nodeType === Node.TEXT_NODE && clean(child.textContent) !== '') {
+        nth += 1;
+        const box = visible ? lettersBox(child, el, style) : null;
+        if (box !== null) drawsText = add(el, shape, box, parseFloat(style.fontSize) / 4, nth, { kind: el.localName, name: clean(child.textContent), place: `${pathOf(el)}#${i}` }) || drawsText;
       }
     });
     // a control whose label is drawn is judged by that label; an icon's title or a visually hidden label is none
     if (visible && (el.matches(FIELD) || (el.matches(CONTROL) && !drawsText))) {
       const b = el.getBoundingClientRect();
-      if (b.width > 0 && b.height > 0) add(el, shape, b, SLACK, { kind: kindOf(el), name: nameOf(el), place: pathOf(el) }, true);
-    }
+      if (b.width > 0 && b.height > 0) add(el, shape, b, SLACK, null, { kind: kindOf(el), name: nameOf(el), place: pathOf(el) }, true);
+    } else if (visible && known.has(el)) met.set(`${known.get(el)!.n}`, null); // a control that is judged by its label now
     return drawsText;
+  };
+  // the outermost element around `el`, itself included, that has no box
+  const boxless = (el: Element): Element => {
+    let top = el;
+    for (let cur: Element | null = el; cur !== null && cur !== document.body && cur.getClientRects().length === 0; cur = cur.parentElement) {
+      if (getComputedStyle(cur).display !== 'contents') top = cur;
+    }
+    return top;
+  };
+  // what became of an item of an earlier measurement that this one has no verdict on
+  const fate = (el: Element, key: string, had: number): Omit<MissingItem, 'key'> => {
+    if (!el.isConnected) return { element: '', how: 'removed' };
+    const box = met.get(key) ?? null; // it was met, and nothing of it shows there
+    if (box !== null) return { element: pathOf(box), how: 'lost' };
+    const nth = key.split('#')[1];
+    if (nth !== undefined && textsOf(el).length !== had) return { element: pathOf(el), how: 'texts' };
+    const b = nth === undefined ? el.getBoundingClientRect() : drawnBox(textsOf(el)[Number(nth)]!);
+    return b === null || b.right === b.left || b.bottom === b.top ? { element: pathOf(boxless(el)), how: 'lost' } : { element: pathOf(el), how: 'hidden' };
   };
   try {
     spend('elements', document.body.getElementsByTagName('*').length);
     visit(document.body, cutsShape(htmlStyle) ? html : null);
     out.unjudged.shape = shaped.size;
+    for (const [el, as] of known) {
+      for (const key of as.items) if (met.get(key) !== null) out.missing.push({ key, ...fate(el, key, as.texts) });
+    }
 
     const by = html.scrollWidth - page.width;
     if (by > SLACK && !hides(pageStyle.overflowX)) {
@@ -330,7 +407,7 @@ export function contentAt(chrome: string | null = null): PageContent {
     }
   } catch (err) {
     if (over === null) throw err;
-    return { scrolls: [], cut: [], whole: [], unjudged: { shadow: 0, shape: 0, frame: 0 }, incomplete: { what: over, most: MOST[over] } };
+    return { ...none(), incomplete: { what: over, most: MOST[over] } };
   }
   return out;
 }

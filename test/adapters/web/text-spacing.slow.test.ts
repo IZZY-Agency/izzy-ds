@@ -65,6 +65,29 @@ beforeAll(async () => {
   variant('default', 'throws-spaced', '</body>', spaced("throw new Error('test input: failed when spaced');"));
   // a text that comes only with the spacing, in a box too small for it
   variant('default', 'comes-spaced', '</body>', spaced("$('.card').insertAdjacentHTML('beforeend', '<div style=\"inline-size:9px;overflow:hidden;white-space:nowrap\">Test input</div>');"));
+  // the card twice, and with the spacing the second before the first: the title of the second is cut off as it is, the one
+  // of the first is whole, in a box with room or in one its line just fits
+  const twice = "const first = $('.card'); const second = first.cloneNode(true); first.after(second); first.querySelector('.title').id = 'fits'; Object.assign(second.querySelector('.title').style, { inlineSize: '3em', whiteSpace: 'nowrap', overflow: 'hidden' });";
+  const once = (js: string) => `const wait = setInterval(() => { if (parseFloat(getComputedStyle($('.title')).wordSpacing) === 0) return; clearInterval(wait); ${js} }, 5);`;
+  variant('default', 'swaps', '</body>', script(`${twice} ${once('second.after(first);')}`));
+  variant('default', 'swaps-cut', '</body>', script(`${oneLine} ${twice} ${once('second.after(first);')}`));
+  // the number's line grows and leaves no room for the subtitle, which was whole
+  variant('default', 'squeezed', '</head>', '<style>body .card.card { block-size: 52px; gap: 0; padding: 0; border: 0; } body .card .num { flex: none; font-size: 40px; line-height: 1; } body .card .title, body .card .link { display: none; } body .card .subtitle { flex: 1; min-block-size: 0; overflow: hidden; font-size: 8px; line-height: 1.5; white-space: nowrap; }</style></head>');
+  // what the page does to the card once the spacing is there: the card or its button without a box; a text removed, hidden, split
+  variant('default', 'vanishes', '</body>', spaced("$('.card').style.display = 'none';"));
+  const icon = '<button id="icon" aria-label="Test input"></button></article>';
+  variant('default', 'icon', '</article>', icon);
+  variant('icon', 'icon-vanishes', '</body>', spaced("$('#icon').style.display = 'none';"));
+  variant('icon', 'icon-labelled', '</body>', spaced("$('#icon').textContent = 'Test input';"));
+  variant('default', 'removed', '</body>', spaced("$('.title').remove();"));
+  variant('default', 'veiled', '</body>', spaced("$('.title').style.visibility = 'hidden'; $('.subtitle').style.opacity = '0';"));
+  variant('default', 'retexted', '</body>', spaced("$('.title').append('Test input');"));
+  // a title that gets more texts while the page is measured the first time, and then a box they just fit
+  variant('default', 'late', '</body>', script(`for (let i = 1; i <= 10; i += 1) setTimeout(() => { $('.title').append(' Test'); }, 50 * i); setTimeout(() => { ${oneLine} }, 510);`));
+  // a title of two lines, each a text of its own: the first is cut off as it is, the second just fits
+  variant('default', 'two-texts', '</body>', script(`${oneLine} t.prepend('Test input that is longer than the box', document.createElement('br'));`));
+  // one more text without a box all the time, once the spacing is there
+  variant('default', 'vanishes-on', '</body>', script(`for (let i = 0; i < 200; i += 1) $('.card').insertAdjacentHTML('beforeend', '<i>Test input</i>'); ${once("let n = 0; setInterval(() => { const i = document.querySelectorAll('i')[n]; n += 1; if (i) i.style.display = 'none'; }, 40);")}`));
   // what the check doesn't look into
   variant('default', 'shadow', '</article>', '</article><x-test><template shadowrootmode="open">Test input</template></x-test>');
   variant('default', 'rtl-body', '</head>', '<style>body { direction: rtl; }</style></head>');
@@ -122,6 +145,29 @@ describe.concurrent('the text spacing check on the example', () => {
     ]);
   });
 
+  it('knows a text again where the page puts it elsewhere with the spacing: one that was cut off already, one that is now', async () => {
+    expect(await spacingAt('Card', 'swaps')).toMatchObject({ textSpacing: [] });
+    const second = `${CARD.replace(/1\)$/, '2)')} > h2:nth-of-type(1)`;
+    expect((await spacingAt('Card', 'swaps-cut')).textSpacing).toEqual([{ element: second, by: await cutBySpacing('swaps-cut', '#fits', 'right', '#fits'), text: 'Corporate AI Training' }]);
+  });
+
+  it('compares with the page as it was at rest, not with what it had while it loaded', async () => {
+    const o = await spacingAt('Card', 'late');
+    // how much is cut is not the point here: the last text loses the most
+    expect([o.textSpacing, o.textSpacingNotes]).toEqual([[{ element: `${CARD} > h2:nth-of-type(1)`, by: expect.any(Number), text: 'Test' }], undefined]);
+  });
+
+  it('tells two texts of one element apart', async () => {
+    expect((await spacingAt('Card', 'two-texts')).textSpacing).toEqual([{ element: `${CARD} > h2:nth-of-type(1)`, by: await cutBySpacing('one-line', '.title', 'right', '.title'), text: 'Corporate AI Training' }]);
+  });
+
+  it.each([
+    ['squeezed', `${CARD} > p:nth-of-type(1)`, SUBTITLE], ['vanishes', CARD, '001'], ['icon-vanishes', `${CARD} > button:nth-of-type(1)`, 'Test input'],
+  ])('fails what is whole and has nothing in view once the spacing is there: %s', async (state, element, text) => {
+    const o = await spacingAt('Card', state);
+    expect([o.textSpacing, o.textSpacingNotes]).toEqual([[{ element, by: null, text }], undefined]);
+  });
+
   it('judges the page at the width of the other checks', async () => {
     expect((await spacingAt('Card', 'at-1280')).textSpacing).toHaveLength(1);
   });
@@ -160,6 +206,7 @@ describe.concurrent('a page the text spacing check cannot judge is an error, nev
     ['throws-spaced', /^the page threw an error, so nothing was checked: test input: failed when spaced/],
     ['moves-on', /^the layout did not settle before the text spacing was added: two measurements 100 ms apart still differ after 3 s, so nothing was checked; the first difference is /],
     ['moves-on-spaced', /^the layout did not settle with the text spacing added: two measurements 100 ms apart still differ after 3 s, so nothing was checked; the first difference is /],
+    ['vanishes-on', /^the layout did not settle with the text spacing added: .* the first difference is .* > i:nth-of-type\(\d+\): not cut off, then nowhere in view$/],
     ['rtl-body', /^the page runs right to left by its CSS/],
     ['huge', /^the page has more than 20000 elements, more than the text spacing check measures, so nothing was checked$/],
   ])('%s', async (state, error) => {
@@ -173,9 +220,17 @@ describe.concurrent('what the text spacing check does not judge', () => {
     ['shadow', 'content in a shadow root (1 on this page)'],
     ['framed', 'content in a frame (1 on this page)'],
     ['comes-spaced', '1 element that is there only with the spacing, and cut off'],
+    ['removed', '1 element that is not in the page any more with the spacing'],
+    ['veiled', '2 elements that the page hides with the spacing'],
+    ['retexted', '1 element that has more or fewer texts with the spacing'],
   ])('is said in a note, and changes no outcome: %s', async (state, says) => {
     const o = await spacingAt('Card', state);
     expect([o.error, o.textSpacing, o.textSpacingNotes]).toEqual([undefined, [], [`not judged for being cut off by text spacing: ${says}`]]);
+  });
+
+  it('is nothing where a control gets a label with the spacing', async () => {
+    const o = await spacingAt('Card', 'icon-labelled');
+    expect([o.error, o.textSpacing, o.textSpacingNotes]).toEqual([undefined, [], undefined]);
   });
 });
 

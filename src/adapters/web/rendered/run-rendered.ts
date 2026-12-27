@@ -270,7 +270,7 @@ const reflowFinding = (u: RenderUnit, f: ReflowFault): Finding => {
 const SPACING = `line height ${TEXT_SPACING.lineHeight}, letters ${TEXT_SPACING.letterSpacing}em, words ${TEXT_SPACING.wordSpacing}em, paragraphs ${TEXT_SPACING.afterParagraph}em`;
 const textSpacingFinding = (u: RenderUnit, f: TextSpacingFault): Finding => ({
   rule: TEXT_SPACING_RULE, scope: 'web', stage: 'rendered',
-  message: withHint(`${f.text ? JSON.stringify(f.text) : 'a control'} is whole, and cut off by ${f.by} px when a reader spaces the text out (WCAG 1.4.12: ${SPACING})`,
+  message: withHint(`${f.text ? JSON.stringify(f.text) : 'a control'} is whole, and ${f.by === null ? 'nowhere in view' : `cut off by ${f.by} px`} when a reader spaces the text out (WCAG 1.4.12: ${SPACING})`,
     `let the box grow with its text (min-height for a set height, no set width), or, where the page shows it another way, ${excuseOf(u)}`),
   ...(f.text ? { snippet: f.text } : {}), render: renderOf(u, f.element, 'text-spacing'),
 });
