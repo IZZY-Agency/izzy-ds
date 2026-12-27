@@ -31,7 +31,7 @@ import { z } from 'zod';
 import { reportedToAbsolute, resolveToolPath } from '../../check/tool-paths.js';
 import type { AdapterContext } from '../../core/adapter.js';
 import { loadCompat } from '../../core/compat.js';
-import { takesFile, walkRepo } from '../../core/glob.js';
+import { repoPaths, walkRepo } from '../../core/glob.js';
 import { NativeIntegrityError } from '../../core/native.js';
 import { makeScratchDir, mkdirSafe, readBytesCapped, readTextSafe, removeTreeSafe, resolveInside, sha256, writeFileSafe } from '../../core/safe-fs.js';
 import type { CheckScope } from '../../core/seams.js';
@@ -163,20 +163,19 @@ export function trustedByStore(root: string, env: NodeJS.ProcessEnv): (candidate
 // can edit that list, so it must not be able to take a user's file out of the checks (as src/adapters/web/source/files.ts).
 const notChecked = (ctx: Pick<AdapterContext<AndroidOptions>, 'config'>) => [...(ctx.config.platforms.android?.generated ?? []), '.izzy-ds/**', `${androidDistDir(ctx.config)}/**`];
 
-type Selection = Pick<AdapterContext<AndroidOptions>, 'root' | 'config'>;
+type Selection = Pick<AdapterContext<AndroidOptions>, 'root' | 'config' | 'run'>;
 
 /** The walk of `platforms.android.source`, whatever the scope: less `generated`, the kit's folder and the kit's own output folder. */
 async function sourceFiles(ctx: Selection): Promise<AndroidWalk> {
   const globs = ctx.config.platforms.android?.source ?? [];
   const keep = (f: string) => isKotlin(f) || f.endsWith('.xml');
-  const { files, links, linkedFolders, gaps } = await walkRepo(ctx.root, globs, notChecked(ctx), { keep, linkedFolders: true });
-  return { files, gaps, links: sourceLinks(links, linkedFolders), takes: (f) => takesFile(f, globs, notChecked(ctx), keep) };
+  const { files, links, linkedFolders, gaps } = await walkRepo(ctx.root, globs, notChecked(ctx), { keep, linkedFolders: true, run: ctx.run });
+  return { files, gaps, links: sourceLinks(links, linkedFolders), takes: (f) => repoPaths(ctx.root, ctx.run).takes(f, globs, notChecked(ctx), keep) };
 }
 
 /** The walk's files in scope, by kind. `kotlin` is what detekt gets. */
-function takenInScope({ files }: AndroidWalk, scope: CheckScope): { kotlin: string[]; xml: string[] } {
-  const scoped = scope.all ? null : new Set(scope.files);
-  const taken = scoped === null ? files : files.filter((f) => scoped.has(f));
+function takenInScope({ root, run }: Selection, { files }: AndroidWalk, scope: CheckScope): { kotlin: string[]; xml: string[] } {
+  const taken = scope.all ? files : repoPaths(root, run).named(files, scope.files);
   return { kotlin: taken.filter(isKotlin), xml: taken.filter((f) => f.endsWith('.xml')) };
 }
 
@@ -193,8 +192,14 @@ function gapsAndLinks(ctx: AdapterContext<AndroidOptions>, source: AndroidWalk, 
   };
 }
 
-/** The files the stage gives to detekt over this scope (Adapter.filesForTools): its own selection, asked before it runs. */
-export const kotlinForDetekt = async (ctx: Selection & { scope: CheckScope }): Promise<string[]> => takenInScope(await sourceFiles(ctx), ctx.scope).kotlin;
+/**
+ * The files the stage gives to detekt over this scope (Adapter.filesForTools): its own selection, asked before it runs, in
+ * the scope's spelling.
+ */
+export async function kotlinForDetekt(ctx: Selection & { scope: CheckScope }): Promise<string[]> {
+  const { kotlin } = takenInScope(ctx, await sourceFiles(ctx), ctx.scope);
+  return ctx.scope.all ? kotlin : repoPaths(ctx.root, ctx.run).named(ctx.scope.files, kotlin);
+}
 
 type Java = { bin: string; home: string } | { problem: string };
 
@@ -858,7 +863,7 @@ async function lintUnits(stage: Stage): Promise<CheckUnitResult[]> {
   const p = ctx.config.platforms.android;
   // gaps: the source files and the copy units of this same run walked these globs before and named each gap; here they only
   // place Lint's findings. A folder whose mode changes between the two walks is not told (review 1 of #255, finding 13)
-  const { files: underGlobs } = await walkRepo(ctx.root, [...(p?.source ?? []), ...(p?.translations ?? [])], notChecked(ctx));
+  const { files: underGlobs } = await walkRepo(ctx.root, [...(p?.source ?? []), ...(p?.translations ?? [])], notChecked(ctx), { run: ctx.run });
   const globbed = new Set(underGlobs);
   // The module a file is named by: the folder before `/src/`
   const moduleOf = (f: string) => {
@@ -913,7 +918,7 @@ export async function androidLinkUnits(ctx: AdapterContext<AndroidOptions>): Pro
 /** The source stage (see the header). */
 export async function runAndroidSource(ctx: AdapterContext<AndroidOptions>, deps: SourceDeps): Promise<CheckUnitResult[]> {
   const source = await sourceFiles(ctx);
-  const { kotlin, xml } = takenInScope(source, ctx.scope);
+  const { kotlin, xml } = takenInScope(ctx, source, ctx.scope);
   const units: CheckUnitResult[] = [];
 
   const ids = suppressionIds(ctx.options);

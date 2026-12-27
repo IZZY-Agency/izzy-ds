@@ -22,6 +22,7 @@ import type { CommandRunner } from '../../lifecycle/plan/run.js';
 import { PLAN_DIFF_PATH, PLAN_PATH, PlanError, type Plan } from '../../lifecycle/plan/types.js';
 import { printedWord } from '../../lifecycle/shell.js';
 import { exitCodeTwo, line, plural, processIO, type CommandIO } from '../command-io.js';
+import { printedTexts } from './init.js';
 
 export interface ApplyCliOptions {
   yes?: boolean;
@@ -98,12 +99,18 @@ async function applyBody(opts: ApplyCliOptions, io: CommandIO, deps: ApplyDeps):
   // issue #139: what a finished rollback doesn't undo, printed after its outcome and on the same stream
   const lines: string[] = [];
   const left = (s: string) => void lines.push(line(`izzy-ds apply: ${s}`));
+  let root = io.root;
+  let packageDir: string | undefined; // the plan's, once it is read
+  // issue #71: a command in an error as the reader's shell runs it, naming the root when that shell is elsewhere (init's
+  // printedTexts). A way out the engine rendered already names its root and stays; one a failed step's own izzy-ds printed
+  // at the root doesn't.
+  const said = async (e: Error) => (await printedTexts([e.message], root, packageDir, deps.pkgRoot, io.root))[0]!;
   // issue #309: a rollback's end is printed in one write while its record is there, and the record goes once that is out
   let reported: RollbackEnd | null = null;
   const report = async (end: RollbackEnd) => {
-    const said = lines.splice(0).join(''); // gone from `lines`, so a write that failed isn't followed by half of it elsewhere
-    if (end.error !== null) await print('err', line(`izzy-ds apply: ${end.error.message}`) + said);
-    else await print('out', [`izzy-ds apply --rollback: restored ${plural(end.restored.length, 'file')}`, ...end.restored.map((p) => `  ${p}`)].map(line).join('') + said);
+    const rest = lines.splice(0).join(''); // gone from `lines`, so a write that failed isn't followed by half of it elsewhere
+    if (end.error !== null) await print('err', line(`izzy-ds apply: ${await said(end.error)}`) + rest);
+    else await print('out', [`izzy-ds apply --rollback: restored ${plural(end.restored.length, 'file')}`, ...end.restored.map((p) => `  ${p}`)].map(line).join('') + rest);
     reported = end;
   };
   const print = (to: 'out' | 'err', s: string) => io.print?.(to, s) ?? Promise.resolve(io[to](s));
@@ -122,7 +129,7 @@ async function applyBody(opts: ApplyCliOptions, io: CommandIO, deps: ApplyDeps):
       return 2;
     }
     const confirmedPlan = reviewed === undefined ? undefined : `sha256:${reviewed}`;
-    const root = await applyRoot(io);
+    root = await applyRoot(io);
     const pkg = deps.pkgRoot === undefined ? {} : { pkgRoot: deps.pkgRoot }; // the printed commands' version (tests)
     if (opts.rollback) {
       const restored = opts.adopt ? await adoptPending(root, io.env, { note, left, report, ...pkg }) : await rollbackPending(root, io.env, { note, left, report, ...pkg });
@@ -140,6 +147,7 @@ async function applyBody(opts: ApplyCliOptions, io: CommandIO, deps: ApplyDeps):
     let plan: Plan | null = null;
     try {
       plan = await readPlan(root);
+      packageDir = plan.packageDir;
     } catch (e) {
       if (!(e instanceof PlanError && e.code === 'missing')) throw e; // applyPlan says what a missing plan means
     }
@@ -220,8 +228,7 @@ async function applyBody(opts: ApplyCliOptions, io: CommandIO, deps: ApplyDeps):
       io.out(line(`izzy-ds apply: applied ${plural(result.applied, 'step')}`));
       // plan.next as the shell at io.root runs it now (R1-9, R3-10, R4-3): each izzy-ds step in printedCli's form, with
       // the install this apply made, and --root when that shell would reach another project; the other steps run at the root
-      const packageDir = plan?.packageDir ?? '.';
-      const next = await printedSteps(result.next, root, packageDir, deps.pkgRoot, io.root);
+      const next = await printedSteps(result.next, root, plan?.packageDir ?? '.', deps.pkgRoot, io.root);
       if ((await shellElsewhere(root, io.root)) && next.some((n, i) => n === result.next[i])) io.out(line(`izzy-ds apply: run the other next steps in ${await realpath(root).catch(() => path.resolve(root))}`));
       for (const n of next) io.out(line(n));
     }
@@ -229,12 +236,12 @@ async function applyBody(opts: ApplyCliOptions, io: CommandIO, deps: ApplyDeps):
   } catch (e) {
     if (reported !== null && (reported as RollbackEnd).error === e) return 2; // printed already
     if (e instanceof ApplyError) {
-      io.err(line(`izzy-ds apply: ${e.message}`));
+      io.err(line(`izzy-ds apply: ${await said(e)}`));
       for (const s of lines) io.err(s);
       return 2;
     }
     if (e instanceof PlanError || e instanceof OwnershipError || e instanceof UnsafePathError || e instanceof ConfigError || e instanceof GitError) {
-      io.err(line(`izzy-ds apply: ${e.message}`));
+      io.err(line(`izzy-ds apply: ${e instanceof PlanError ? await said(e) : e.message}`));
       return 2;
     }
     throw e;

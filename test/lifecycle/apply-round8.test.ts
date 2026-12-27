@@ -15,8 +15,8 @@ import { applyOpts, draft, dropFixture, fakeRunner, makeFixture, planned, selfRe
 import { cliAt } from './helpers/printed.js';
 
 // Task 3, round 8 (task-3-round8.md), the round-7 re-reviewer's repros (r7-review/repros.md in the ledger). Every repo,
-// folder, plan and file below is a test input. The overlayfs (OV) and no-birth-time (NB) cases run only in the Linux
-// container, on the mounts the repros describe.
+// folder, plan and file below is a test input. The overlayfs (OV) cases run only in the Linux container, on
+// the mounts the repros describe; the no-birth-time (NB) cases are in no-birth-time.test.ts.
 let f: Fixture;
 let undo: () => void;
 beforeEach(async () => {
@@ -39,15 +39,6 @@ async function stopped(plan: Plan, match: (op: string, a: readonly string[]) => 
   const r = await stopAt(scope(), { n: 1, after }, () => applyPlan(f.root, applyOpts(f, plan, { runner })), match);
   expect(r.stopped).toBe(true);
 }
-// No birth time on this file system (ext4 with 128-byte inodes): the NB cases run only there.
-const noBirth = (() => {
-  const probe = tempDir('izzy-ds-birth-probe-');
-  try {
-    return lstatSync(probe, { bigint: true }).birthtimeNs === 0n;
-  } finally {
-    fs.rmSync(probe, { recursive: true, force: true });
-  }
-})();
 
 describe.skipIf(process.platform === 'win32')('row 1: birth time never judges a folder that was there when the apply began', () => {
   it('BT1: an older mtime on a begin-time folder (touch, rsync -a, cp -p, tar -x): --rollback finishes', async () => {
@@ -222,19 +213,6 @@ describe.skipIf(process.platform === 'win32')("row 2: a rollback after a stop ke
 });
 
 describe.skipIf(process.platform === 'win32')('row 3: on a file system with no birth time, a stop right after a placing still finishes', () => {
-  it.runIf(noBirth)('NB1: stopped right after newdir is renamed into place: --rollback finishes and removes it', async () => {
-    const plan = await planned(f, draft('init', [create('newdir/a.md', 'a\n')]));
-    await stopped(plan, placedNewdir, true);
-    expect(await rollbackPending(f.root, f.env)).toEqual([]);
-    expect(existsSync(at('newdir'))).toBe(false);
-  });
-
-  it.runIf(noBirth)('NB1r: the same stop, then the resume applies', async () => {
-    const plan = await planned(f, draft('init', [create('newdir/a.md', 'a\n')]));
-    await stopped(plan, placedNewdir, true);
-    expect((await applyPlan(f.root, applyOpts(f, plan))).status).toBe('applied');
-  });
-
   it("the team's folder takes the temp folder's inode on a file system with no birth time: its file at the planned path is kept, the folder listed", async () => {
     // test input: the record of a file system with no birth time (birth '0') whose next folder got the removed one's
     // inode, as ext4 does; written into the per-user record, so this runs on any file system
@@ -262,14 +240,12 @@ describe.skipIf(process.platform === 'win32')('row 3: on a file system with no b
     expect((await loadJournal(f.root)).pending).toBeNull();
   });
 
-  it('a stop right after the rename, then a team file in the folder: the folder and the file stay, listed, on any file system', async () => {
+  it('a stop right after the rename, then a team file in the folder, on a file system with birth times: the folder and the file stay', async ({ skip }) => {
+    skip(lstatSync(f.root, { bigint: true }).birthtimeNs === 0n, 'no-birth-time.test.ts has this case: the folder is listed there');
     const plan = await planned(f, draft('init', [create('newdir/a.md', 'a\n')]));
     await stopped(plan, placedNewdir, true);
     writeFileSync(at('newdir/team.md'), TEAM);
-    const err = await rollbackPending(f.root, f.env).then((r) => r, (e: Error) => e);
-    if (noBirth) {
-      expect((err as Error).message).toBe("the rollback finished, but izzy-ds kept what it couldn't safely undo: newdir: izzy-ds never placed it there; izzy-ds left it as it is.");
-    } else expect(err).toEqual([]); // proven by its birth time: the apply's own, holding the team's file, kept silently
+    expect(await rollbackPending(f.root, f.env)).toEqual([]); // proven by its birth time: the apply's own, holding the team's file, kept silently
     expect(readFileSync(at('newdir/team.md'), 'utf8')).toBe(TEAM);
   });
 });

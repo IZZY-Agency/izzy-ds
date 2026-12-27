@@ -182,8 +182,8 @@ export const isCatalog = (p: string): boolean => p.endsWith('.xcstrings') && !p.
  * The catalogs the translations globs name, what the walk could not look at, and the links it did not follow. No `.izzy-ds`
  * folder is ever entered: the kit's holds the gate's own copies and package checkouts, which are not the project's catalogs.
  */
-export async function catalogFiles(root: string, globs: string[]): Promise<Pick<RepoWalk, 'files' | 'gaps'> & { links: SourceLink[] }> {
-  const { files, links, linkedFolders, gaps } = await walkRepo(root, globs, [], { skipNames: ['.izzy-ds'], keep: isCatalog, linkedFolders: true });
+export async function catalogFiles(root: string, globs: string[], run?: object): Promise<Pick<RepoWalk, 'files' | 'gaps'> & { links: SourceLink[] }> {
+  const { files, links, linkedFolders, gaps } = await walkRepo(root, globs, [], { skipNames: ['.izzy-ds'], keep: isCatalog, linkedFolders: true, run });
   return { files, gaps, links: sourceLinks(links, linkedFolders) };
 }
 

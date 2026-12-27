@@ -115,7 +115,7 @@ export function psWords(line: string): string[] {
       for (i++; ; i++) {
         if (i >= line.length) throw new Error(`an unterminated quote in the printed line ${line}`);
         if (!PS_QUOTES.includes(line[i]!)) w += line[i];
-        else if (PS_QUOTES.includes(line[i + 1] ?? '')) w += line[i++];
+        else if (PS_QUOTES.includes(line[i + 1] ?? ' ')) w += line[i++];
         else break;
       }
       i++;

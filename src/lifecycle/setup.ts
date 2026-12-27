@@ -29,7 +29,6 @@ import { CONTRAST_NOTE, EXPECTED_PATH, contrastFile, expectedTestFile, pinnedNam
 import { CONTRAST_PATH } from '../tokens/contrast.js';
 import { PROPOSAL_PATH, parseProposal } from './adopt/proposal.js';
 import { ciWorkflowStep } from './ci/workflow.js';
-import { shellWord } from './shell.js';
 import { OWNERS_PATH, OwnersError, codeownersFileFor, codeownersGenerator, parseOwners, readOwners } from './codeowners.js';
 import { ArtifactError, homeArtifactGenerator } from './home/artifact.js';
 import { tokensGenerator } from '../tokens/generator.js';
@@ -38,7 +37,7 @@ import { assertLooked, assertPackageDir, detectPlatforms, planGapNotes } from '.
 import { assertRepoTop } from './repo-top.js';
 import { foundationSteps } from './foundations.js';
 import { fetchHomeArtifact, parseHomeSpec, type GitRunner } from './home/git.js';
-import { optionArg, proposalRoute, setupRetry, withConfigured } from './adopt/phases.js';
+import { optionArg, proposalRoute, setupRetry, setupWord, withConfigured } from './adopt/phases.js';
 import { checkOptionFlags, optionPath, parseOptionFlags, withOption, type OptionFlag } from './option-flags.js';
 import { namesOption, type RefusedOption } from '../core/option-refusal.js';
 import { unscannablePlatforms } from './adopt/scan.js';
@@ -311,6 +310,10 @@ async function buildDescription(
       refused(e, RESOLVER_PATH);
       return named;
     }
+    // issue #39: outputs git ignores, and nothing else the build refuses, are the conflict on their folder, not a refusal
+    // of the plan. An ignored input (a token file, a spec) is no output of the build: the refusal below names it.
+    const ignored = e instanceof ArtifactError ? e.ignored : undefined;
+    if (ignored?.every((p) => p.startsWith(`${OUTPUT_DIR}/`)) && (ignoredAlready || (await ignoredFolder(root, conflicts, ignored)))) return named;
     throw new PlanError('invalid', `the first build would fail: ${e instanceof Error ? e.message : String(e)}`);
   }
   for (const p of owned) if (!paths.includes(p)) paths.push(p);
@@ -494,7 +497,7 @@ function assertAgrees(onDisk: Config, opts: SetupOptions, cli: string): void {
         : flag === '--role' && current === 'consumer'
           ? consumerWayOut(opts, home)
           : REQUIRED_FLAGS.has(flag)
-          ? `pass ${flag} ${/^[A-Za-z0-9@+._/,-]+$/.test(current) ? current : shellWord(current)}${flag === '--role' && current !== 'consumer' && opts.home !== undefined ? ' and drop --home' : ''}`
+          ? `pass ${flag} ${setupWord(current)}${flag === '--role' && current !== 'consumer' && opts.home !== undefined ? ' and drop --home' : ''}`
           : `drop ${flag}`;
   throw new PlanError(
     'invalid',

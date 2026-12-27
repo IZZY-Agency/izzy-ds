@@ -3,7 +3,7 @@
 // adapters. The token documents are the test/fixtures/tokens/basic test inputs (prefix fx); the source file and the
 // token edit below are test inputs too.
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { runBuild } from '../../../src/build/run-build.js';
@@ -11,6 +11,7 @@ import { runCheck } from '../../../src/check/run.js';
 import { loadConfig } from '../../../src/core/config.js';
 import { packageRoot } from '../../../src/core/package-root.js';
 import { copyFixture } from '../../helpers/tokens-fixture.js';
+import { formsAreOne } from '../../support/unicode.js';
 
 let root: string;
 const check = () => runCheck({ root, tier: 'pr', scope: { all: true }, stages: ['spec', 'freshness', 'source'] }, { readOnly: true, env: {} });
@@ -67,6 +68,79 @@ describe('a DESIGN.md impeccable would load in place of the generated one', () =
       message: COPY('src/DESIGN.md'),
     });
     expect(report.evaluation.exitCode).toBe(1);
+  }, 120_000);
+
+  // issue #296: git lists the work tree's copies, on macOS in the composed form whichever the folder was made with; an edit
+  // may name one in the other
+  it.runIf(formsAreOne()).each(['e\u0301cran', '\u00e9cran'])('a copy is judged by an edit that names its folder %j', async (named) => {
+    const listed = '\u00e9cran';
+    mkdirSync(path.join(root, listed));
+    copyFileSync(path.join(root, 'DESIGN.md'), path.join(root, listed, 'DESIGN.md'));
+    try {
+      const report = await runCheck({ root, tier: 'edit', scope: { all: false, files: ['src/a.css', `${named}/DESIGN.md`], components: [] } }, { readOnly: true, env: {} });
+      expect(report.results.map((r) => r.unit)).toContain(`web:source:design-md:${listed}/DESIGN.md`);
+    } finally {
+      rmSync(path.join(root, listed), { recursive: true });
+    }
+  }, 120_000);
+
+  // git's name of the folder is composed, the walk's is the disk's: the copy a stylesheet's lookup finds is the one git lists
+  it.runIf(formsAreOne())('one copy is one unit and one finding, by git\'s name, found by a lookup, by git, or by both', async () => {
+    const [disk, listed] = ['src/e\u0301cran', 'src/\u00e9cran'];
+    mkdirSync(path.join(root, disk));
+    writeFileSync(path.join(root, disk, 'b.css'), '/* Test input */\n.b {\n  color: var(--fx-color-text-default);\n}\n');
+    for (const f of ['DESIGN.md', 'DESIGN.json']) copyFileSync(path.join(root, 'DESIGN.md'), path.join(root, disk, f));
+    const units = (report: Awaited<ReturnType<typeof check>>) =>
+      report.results.filter((r) => r.unit.startsWith('web:source:design-md') && r.unit.includes('cran')).map((r) => [r.unit, r.findings.map((f) => f.file)]);
+    const once = ['DESIGN.json', 'DESIGN.md'].map((f) => [`web:source:design-md:${listed}/${f}`, [`${listed}/${f}`]]);
+    try {
+      expect(units(await check())).toEqual(once);
+      for (const files of [[`${disk}/b.css`], [`${disk}/b.css`, `${disk}/DESIGN.md`], [`${listed}/b.css`, `${listed}/DESIGN.md`]]) {
+        expect(units(await runCheck({ root, tier: 'edit', scope: { all: false, files, components: [] } }, { readOnly: true, env: {} }))).toEqual(once);
+      }
+    } finally {
+      rmSync(path.join(root, disk), { recursive: true });
+    }
+  }, 120_000);
+
+  // an index from a clone that did not compose names can hold a second entry for the same document
+  it.runIf(formsAreOne())('a copy that git lists under both forms is one unit', async () => {
+    const [disk, other] = ['src/e\u0301cran', 'src/\u00e9cran'];
+    const git = (...args: string[]) => execFileSync('git', ['-c', 'core.precomposeunicode=false', ...args], { cwd: root, encoding: 'utf8' });
+    mkdirSync(path.join(root, disk));
+    copyFileSync(path.join(root, 'DESIGN.md'), path.join(root, disk, 'DESIGN.md'));
+    const blob = git('hash-object', '-w', 'DESIGN.md').trim();
+    for (const dir of [disk, other]) git('update-index', '--add', '--cacheinfo', `100644,${blob},${dir}/DESIGN.md`);
+    try {
+      expect(git('ls-files', '-z', '--cached').split('\0').filter((f) => f.endsWith('cran/DESIGN.md'))).toHaveLength(2);
+      expect((await check()).results.filter((r) => r.unit.startsWith('web:source:design-md') && r.unit.includes('cran'))).toHaveLength(1);
+    } finally {
+      git('rm', '-rq', '--cached', '--', 'src');
+      rmSync(path.join(root, disk), { recursive: true });
+    }
+  }, 120_000);
+
+  // the package's own copy, which the build writes: under the config's name of the folder, which must be the disk's, not git's
+  it.runIf(formsAreOne())('the copy the build keeps in the package folder is no stray one', async () => {
+    const packageDir = 'pkg-e\u0301cran';
+    const at = path.join(root, '.izzy-ds/config.json');
+    const before = readFileSync(at, 'utf8');
+    const config = JSON.parse(before) as { packageDir?: string; platforms: { web: { source: string[] } } };
+    config.packageDir = packageDir;
+    config.platforms.web.source.push('pkg-*/*.css');
+    writeFileSync(at, JSON.stringify(config, null, 2));
+    mkdirSync(path.join(root, packageDir));
+    writeFileSync(path.join(root, packageDir, 'package.json'), JSON.stringify({ name: 'izzy-ds-test-package', private: true, type: 'module' }));
+    writeFileSync(path.join(root, packageDir, 'c.css'), '/* Test input */\n.c {\n  color: var(--fx-color-text-default);\n}\n');
+    try {
+      await build();
+      expect(existsSync(path.join(root, packageDir, 'DESIGN.md'))).toBe(true);
+      expect((await check()).results.map((r) => r.unit).filter((u) => u.startsWith('web:source:design-md') && u.includes('pkg-'))).toEqual([]);
+    } finally {
+      writeFileSync(at, before);
+      rmSync(path.join(root, packageDir), { recursive: true });
+      await build();
+    }
   }, 120_000);
 
   // Off impeccable's lookup path, a DESIGN.md in the git work tree (tracked, or untracked and not ignored, outside

@@ -1,14 +1,18 @@
 // Issue #309: what a rollback has to say is said before its record goes, so a run killed between the two leaves the next one the
 // record to say it from. The kill at every other call is in kill-sweep.test.ts. The runs are the CLI's `izzy-ds apply`.
 import { spawn } from 'node:child_process';
-import { existsSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { applyCommand } from '../../src/cli/commands/apply.js';
 import { ApplyError, rollbackPending } from '../../src/lifecycle/plan/apply.js';
 import { applyLockPath, pendingRecordPath } from '../../src/lifecycle/user-dir.js';
 import { limit } from '../helpers/limits.js';
+import { tempDir } from '../helpers/temp.js';
+import { fakeIO } from '../support/repo.js';
 import { dropFixture, makeFixture, releaseStops, selfReadsAsDead, stopAt, type Fixture } from './helpers/apply-fixture.js';
 import { cliChild } from './helpers/follow.js';
+import { STORED_CLI, cliAt } from './helpers/printed.js';
 import { KEPT, REPORTS, cliRun, dropsRecord, filesOf, reportOf } from './helpers/report-cases.js';
 
 let f: Fixture;
@@ -62,6 +66,23 @@ describe.each(REPORTS)('$name', { timeout: limit(60_000) }, ({ start, opts = { r
     expect(run.said().split(says).length - 1).toBe(1);
     expect(run.said().split('restored ').length - 1).toBeLessThanOrEqual(1);
   });
+});
+
+// Issue #71 of the report: a listing is stored as an earlier run wrote it, and the shell that reads it may be in another checkout
+it('a command in a report names the root when its reader is elsewhere', { timeout: limit(60_000) }, async () => {
+  await REPORTS.find((r) => r.name === 'a listing')!.start(f);
+  const first = cliRun(f, { rollback: true });
+  expect((await stopAt(scope(), { n: 1, after: false }, () => first.ended, dropsRecord)).stopped).toBe(true);
+  const at = pendingRecordPath(f.env);
+  const file = readFileSync(at, 'utf8');
+  const listed = /"listed": "/;
+  expect(file).toMatch(listed);
+  writeFileSync(at, file.replace(listed, `"listed": "test input; run ${STORED_CLI} doctor; `)); // test input: an unrendered command
+  const io = { ...fakeIO(realpathSync.native(tempDir('izzy-ds-elsewhere-')), f.env), findRoot: async () => f.root };
+  expect(await applyCommand({ rollback: true }, io)).toBe(2);
+  expect(io.stderr.join('')).toContain(`test input; run ${cliAt(f.root)} doctor; `);
+  expect(io.stderr.join('')).not.toContain(STORED_CLI + ' ');
+  expect(recorded()).toBe(false);
 });
 
 describe('a report that can not be written', () => {

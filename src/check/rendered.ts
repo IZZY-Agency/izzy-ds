@@ -34,7 +34,8 @@ import type { CheckScope, Spec } from '../core/seams.js';
 import type { CheckUnitResult, Platform, Tier } from '../core/types.js';
 import { cacheKey, dropCache, readCache, writeCache, type CacheUse } from './cache.js';
 import { createDigester, type Digester } from './digest.js';
-import { galleryGlobs, matchesAny } from './files.js';
+import { repoPaths } from '../core/glob.js';
+import { galleryGlobs } from './files.js';
 import {
   affectedComponents, componentDigest, globalInputPlatforms, platformDigest, type DependencyGraph, type DigestExtras,
 } from './graph.js';
@@ -151,11 +152,13 @@ async function renderPlatform(input: RenderedStageInput, pa: PreparedAdapter, ch
     if (scope.all || globalChange) files = sources;
     else {
       // the source files and spec-less gallery files whose import closure holds a scope file
-      const changedFiles = new Set(scope.files);
-      const importers = [...Object.entries(graph.sourceClosures[p] ?? {}), ...Object.entries(graph.speclessGalleries[p] ?? {})].filter(
+      const paths = repoPaths(root, graph);
+      const closures = [...Object.entries(graph.sourceClosures[p] ?? {}), ...Object.entries(graph.speclessGalleries[p] ?? {})];
+      const changedFiles = new Set(paths.named(closures.flatMap(([, deps]) => deps), scope.files));
+      const importers = closures.filter(
         ([, deps]) => deps.some((d) => changedFiles.has(d)),
       );
-      files = sortedUnique([...scope.files.filter((f) => matchesAny(f, platformGlobs(graph, p))), ...importers.map(([f]) => f)]);
+      files = sortedUnique([...scope.files.filter((f) => paths.matches(f, platformGlobs(graph, p))), ...importers.map(([f]) => f)]);
     }
     if (files.length === 0) files = sources;
     call = files.length === 0 ? { all: true } : { all: false, files, components: toRun };

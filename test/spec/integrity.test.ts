@@ -14,6 +14,7 @@ import { createSpecIntegrityCheck, findCycles, specIntegrityCheck } from '../../
 import { renderSpecIndex } from '../../src/spec/index-md.js';
 import { loadSpecs } from '../../src/spec/load.js';
 import { testConfig, testRegistry, testSpec } from '../support/fixtures.js';
+import { formsAreOne } from '../support/unicode.js';
 import { makeRepo, removeRepo, writeRepoFile } from '../support/repo.js';
 import { stubAdapter, type StubAdapter } from '../support/stub-adapter.js';
 import { tempDir } from '../helpers/temp.js';
@@ -324,6 +325,14 @@ describe('spec integrity check', () => {
     expect(u.outcome).toBe('fail');
     expect(u.findings).toHaveLength(1);
     expect(u.findings[0]).toMatchObject({ rule: 'web/component-without-spec', scope: 'web', stage: 'spec', file: 'src/components/Card.tsx' });
+  });
+
+  // issue #277: the disk lists a name in one Unicode form, and the spec, the components glob or `generated` holds the other
+  it.runIf(formsAreOne()).each([['Ico\u0302ne', 'Ic\u00f4ne'], ['Ic\u00f4ne', 'Ico\u0302ne']])('a component listed as %j whose spec names it %j has a spec', async (disk, typed) => {
+    const icon = { ...ICON, implementations: { web: `src/components/${typed}.tsx` } };
+    const { units } = await run({ specs: [BUTTON, icon], extraFiles: { [`src/components/${disk}.tsx`]: 'export const Icon = 1;\n' } });
+    // the setup's own Icon.tsx is the one file no spec lists now
+    expect(byUnit(units, 'web:spec:coverage').findings.map((f) => f.file)).toEqual(['src/components/Icon.tsx']);
   });
 
   it('gallery and generated files are never coverage failures', async () => {

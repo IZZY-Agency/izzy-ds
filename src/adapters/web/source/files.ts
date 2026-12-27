@@ -1,10 +1,9 @@
 // The web source set and the run-wide value scope (Plan 4 Task 9): which files the source stage checks, and what every
 // check of them shares (the registry index with the Tailwind theme names, feeds, preprocessor variables, functions).
-import path from 'node:path';
 import type { AdapterContext } from '../../../core/adapter.js';
 import { gapsInScope } from '../../../check/gaps.js';
 import { linksInScope, sourceLinks, type SourceLink } from '../../../check/links.js';
-import { takesFile, walkRepo, type RepoGap } from '../../../core/glob.js';
+import { repoPaths, walkRepo, type RepoGap } from '../../../core/glob.js';
 import { indexRegistry, type RegistryToken } from '../../../core/registry.js';
 import { readTextSafe, resolveInside } from '../../../core/safe-fs.js';
 import type { WebOptions } from '../options.js';
@@ -50,7 +49,6 @@ export async function generatedOf(ctx: Pick<AdapterContext<WebOptions>, 'root' |
     tokenDefinitions: new Set(kit.filter((k) => k.exempt === 'tokens').map((k) => k.path)),
   };
 }
-const isGenerated = (generated: GeneratedFiles, file: string) => generated.files.has(file) || generated.globs.some((g) => path.posix.matchesGlob(file, g));
 
 /**
  * The files of `platforms.web.source` by kind (Task 1's kinds), minus the generated files (generatedOf: config globs and
@@ -66,17 +64,16 @@ export async function wholeSourceFiles(ctx: AdapterContext<WebOptions>): Promise
   // a name counts as a gap only for a file some check reads: one of a known kind
   const known = (file: string) => Object.values(kindsOf([file])).some((list) => list.length > 0);
   const globs = ctx.config.platforms.web?.source ?? [];
-  const keep = (file: string) => !isGenerated(generated, file) && known(file);
-  const { files, links, linkedFolders, gaps } = await walkRepo(ctx.root, globs, generated.globs, { keep, linkedFolders: true });
-  return { ...kindsOf(files), gaps, links: sourceLinks(links, linkedFolders), takes: (file) => takesFile(file, globs, generated.globs, keep) };
+  const keep = (file: string) => !generated.files.has(file) && known(file);
+  const { files, links, linkedFolders, gaps } = await walkRepo(ctx.root, globs, generated.globs, { keep, linkedFolders: true, run: ctx.run });
+  return { ...kindsOf(files), gaps, links: sourceLinks(links, linkedFolders), takes: (file) => repoPaths(ctx.root, ctx.run).takes(file, globs, generated.globs, keep) };
 }
 
 /** A source set intersected with `scope.files` (unchanged for the whole scope), with the gaps and links those files, or the run's rejected paths, lie in. */
-export function narrow({ takes, ...files }: WholeSource, { root, scope, rejected }: Pick<AdapterContext<WebOptions>, 'root' | 'scope' | 'rejected'>): SourceFiles {
+export function narrow({ takes, ...files }: WholeSource, { root, scope, rejected, run }: Pick<AdapterContext<WebOptions>, 'root' | 'scope' | 'rejected' | 'run'>): SourceFiles {
   if (scope.all) return files;
-  const scoped = new Set(scope.files);
-  const keep = (file: string) => scoped.has(file);
-  return { css: files.css.filter(keep), markup: files.markup.filter(keep), scripts: files.scripts.filter(keep), unsupported: files.unsupported.filter(keep), gaps: gapsInScope(root, files.gaps, scope, takes, rejected), links: linksInScope(root, files.links, scope, takes, rejected) };
+  const named = (list: string[]) => repoPaths(root, run).named(list, scope.files);
+  return { css: named(files.css), markup: named(files.markup), scripts: named(files.scripts), unsupported: named(files.unsupported), gaps: gapsInScope(root, files.gaps, scope, takes, rejected), links: linksInScope(root, files.links, scope, takes, rejected) };
 }
 
 /**
@@ -216,7 +213,8 @@ export async function withResolvedStylesheets(
 }
 
 /** The stylesheets of `resolved` the source set lacks: not generated (generatedOf), a kind the source pass checks. */
-export function resolvedAdditions(generated: GeneratedFiles, whole: SourceFiles, resolved: readonly string[]): string[] {
+export function resolvedAdditions({ root, run }: Pick<AdapterContext<WebOptions>, 'root' | 'run'>, generated: GeneratedFiles, whole: SourceFiles, resolved: readonly string[]): string[] {
   const known = new Set(whole.css);
-  return resolved.filter((f) => !known.has(f) && !isGenerated(generated, f) && kindsOf([f]).css.length === 1);
+  const leftOut = (f: string) => generated.files.has(f) || repoPaths(root, run).leavesOut(f, generated.globs);
+  return resolved.filter((f) => !known.has(f) && !leftOut(f) && kindsOf([f]).css.length === 1);
 }

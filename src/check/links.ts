@@ -5,10 +5,10 @@
 import { lstatSync } from 'node:fs';
 import path from 'node:path';
 import { isConfigGlob } from '../core/config.js';
-import { literalGlobPrefix } from '../core/glob.js';
+import { literalGlobPrefix, repoPaths } from '../core/glob.js';
 import type { CheckScope } from '../core/seams.js';
 import type { CheckUnitResult, Platform } from '../core/types.js';
-import { gapsInScope, pathsNamed } from './gaps.js';
+import { gapsInScope } from './gaps.js';
 import { withHint } from './hints.js';
 
 /** A link of a source walk. One named like a file (`src/theme.css`) that leads to a folder, or to nothing, is both. */
@@ -39,7 +39,7 @@ export const linksOf = (root: string, files: readonly string[]): string[] =>
  */
 export function linksInScope(root: string, links: readonly SourceLink[], scope: CheckScope, takes: (file: string) => boolean, rejected: readonly string[] = []): SourceLink[] {
   if (scope.all) return [...links];
-  const named = new Set(pathsNamed(root, links.map((l) => l.path), scope.files));
+  const named = new Set(repoPaths(root).named(links.map((l) => l.path), scope.files));
   const below = new Set(gapsInScope(root, links.map((l) => ({ path: l.path, kind: 'folder', why: 'unreadable' })), scope, takes, rejected).map((g) => g.path));
   return links.filter((l) => named.has(l.path) || below.has(l.path));
 }

@@ -12,6 +12,7 @@ import type { CheckScope } from '../../../../src/core/seams.js';
 import { keptToScope } from '../../../helpers/scoped-run.js';
 import { tempDir } from '../../../helpers/temp.js';
 import { testRegistry } from '../../../support/fixtures.js';
+import { formsAreOne } from '../../../support/unicode.js';
 import { ctx, deps, OPTIONS, repo, tools } from './support.js';
 
 const CODE = '// test input\nlet a = 1\n';
@@ -72,6 +73,20 @@ const LINKS: [string, Project, string, string, string?][] = [
 ];
 
 describe.skipIf(process.platform === 'win32')('an iOS source or catalog that is a symbolic link (issue #291)', () => {
+  // issue #277: the glob, the catalogs' glob and the changed file hold the other Unicode form than the disk lists the link under
+  it.runIf(formsAreOne()).each([['ios/Caf\u00e9', 'ios/Cafe\u0301'], ['ios/Cafe\u0301', 'ios/Caf\u00e9']])('a linked folder typed as %j and listed as %j is an error of the edit, under the listed name', async (typed, listed) => {
+    const both = await project({ links: { [listed]: 'Shared' }, source: ['ios/App/*.swift', `${typed}/**/*.swift`], translations: [`${typed}/**/*.xcstrings`] });
+    const link = [`ios:source:link:${listed}`, 'error'];
+    for (const name of [typed, listed]) {
+      for (const file of ['B.swift', 'Words.xcstrings']) {
+        const { units, exitCode } = await both.edit([`${name}/${file}`, 'ios/App/A.swift']);
+        expect([short(units), exitCode]).toEqual([[PASSED, link], 2]);
+      }
+    }
+    const { units, exitCode } = await both.whole();
+    expect([short(units), exitCode]).toEqual([[PASSED, link], 2]);
+  });
+
   it.each(LINKS)('%s is an error that names it, beside the checked files, and exits 2', async (_what, made, unit, words) => {
     const { units, exitCode } = await (await project(made)).whole();
     expect(units.filter((u) => u.outcome === 'error').map((u) => [u.unit, u.detail])).toEqual([[unit, words]]);
