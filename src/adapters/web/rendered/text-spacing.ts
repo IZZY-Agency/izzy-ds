@@ -28,28 +28,34 @@ export interface TextSpacingFault {
  */
 export function addTextSpacing(least: typeof TEXT_SPACING): void {
   const MARK = 'data-izzy-ds-text-spacing';
+  const MOST = 20_000; // elements, as contentAt: the page may have grown since
   // a percentage of these two is one of the font size; NaN for what is no one length
   const px = (value: string, size: number) => (value === 'normal' ? 0 : value.endsWith('%') ? (parseFloat(value) / 100) * size : parseFloat(value));
   const kept = new Map<string, Element[]>(); // the declarations that keep an element's higher values, and who has them
   // read everything before anything is written: what is inherited would change under the reading
-  for (const el of document.querySelectorAll('html, body, body *')) {
+  const elements = document.querySelectorAll('html, body, body *');
+  if (elements.length > MOST + 2) throw new Error(`the page has more than ${MOST} elements, more than the text spacing check measures, so nothing was checked`);
+  for (const el of elements) {
     const style = getComputedStyle(el);
     const size = parseFloat(style.fontSize);
     const higher = [
       ['line-height', style.lineHeight, least.lineHeight], ['letter-spacing', style.letterSpacing, least.letterSpacing],
       ['word-spacing', style.wordSpacing, least.wordSpacing], ...(el.localName === 'p' ? [['margin-block-end', style.marginBlockEnd, least.afterParagraph] as const] : []),
     ].filter(([, value, min]) => !(px(value as string, size) <= (min as number) * size)).map(([name, value]) => `${name}: ${value} !important;`).join(' ');
-    if (higher !== '') kept.set(higher, [...(kept.get(higher) ?? []), el]);
+    if (higher === '') continue;
+    const had = kept.get(higher);
+    if (had === undefined) kept.set(higher, [el]);
+    else had.push(el);
   }
   const rules = [
     `* { line-height: ${least.lineHeight} !important; letter-spacing: ${least.letterSpacing}em !important; word-spacing: ${least.wordSpacing}em !important; }`,
     `p { margin-block-end: ${least.afterParagraph}em !important; }`,
   ];
   let n = 0;
-  for (const [declarations, elements] of kept) {
+  for (const [declarations, own] of kept) {
     n += 1;
     rules.push(`[${MARK}="${n}"] { ${declarations} }`);
-    for (const el of elements) el.setAttribute(MARK, String(n));
+    for (const el of own) el.setAttribute(MARK, String(n));
   }
   const sheet = document.createElement('style');
   sheet.textContent = `@layer { ${rules.join('\n')} }`;

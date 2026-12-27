@@ -339,6 +339,15 @@ describe.concurrent('addTextSpacing', () => {
     expect(marked).toEqual(['p']);
   });
 
+  it('prepares as many elements as the check measures, and no more', async () => {
+    const add = (n: number) => on(`<div>${'<i style="line-height:2">x</i>'.repeat(n - 1)}</div>`, async (page) => {
+      await page.evaluate(addTextSpacing, TEXT_SPACING);
+      return page.evaluate(() => [document.querySelectorAll('i').length, document.querySelectorAll('i[data-izzy-ds-text-spacing="1"]').length]);
+    });
+    expect(await add(20_000)).toEqual([19_999, 19_999]);
+    await expect(add(20_001)).rejects.toThrow(/the page has more than 20000 elements, more than the text spacing check measures, so nothing was checked/);
+  });
+
   it('is an error where the page keeps the style sheet out', async () => {
     await on('<meta http-equiv="Content-Security-Policy" content="style-src \'none\'"><p>Test input</p>', async (page) => {
       await expect(page.evaluate(addTextSpacing, TEXT_SPACING)).rejects.toThrow(/the page let no style sheet in, so the text spacing could not be added/);
