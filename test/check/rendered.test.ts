@@ -6,7 +6,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CACHE_DIR } from '../../src/check/cache.js';
 import { canonicalJson, createDigester } from '../../src/check/digest.js';
-import { getGraph, type DigestExtras } from '../../src/check/graph.js';
+import { affectedComponents, getGraph, type DigestExtras } from '../../src/check/graph.js';
 import { prepareAdapters } from '../../src/check/prepare.js';
 import { runRenderedStage, stateCoverage, type RenderedStageInput } from '../../src/check/rendered.js';
 import type { CheckReport } from '../../src/check/report.js';
@@ -233,6 +233,22 @@ describe.runIf(formsAreOne()).each([
     const root = await made();
     await rm(path.join(root, `gallery/${disk}/Card.stories.tsx`)); // deleted: only the glob tells whose it was
     expect((await pr(root, [`gallery/${disk}/Card.stories.tsx`], {})).affected).toEqual({ web: ['Card'] });
+  });
+  it('a global stylesheet, matched by a glob in the other form, touches every component', async () => {
+    const config = JSON.stringify({ ...(JSON.parse(configText()) as object), globalStyles: [`styles/${other}/*.css`] });
+    const root = await repo({ '.izzy-ds/config.json': config, [`styles/${disk}/a.css`]: 'a {}\n' });
+    for (const form of [disk, other]) expect((await pr(root, [`styles/${form}/a.css`], {})).affected).toEqual({ web: ALL_WEB });
+  });
+  it('what a shared gallery file imports, matched by a glob in the other form, touches every component', async () => {
+    const web = { ...WEB, galleries: [`gallery/${other}/index.tsx`] };
+    const root = await repo({ '.izzy-ds/config.json': configText({ web }), [`gallery/${disk}/index.tsx`]: 'export {};\n', 'shared/data.json': '{}\n' });
+    expect((await pr(root, ['shared/data.json'], { [`gallery/${disk}/index.tsx`]: ['shared/data.json'] })).affected).toEqual({ web: ALL_WEB });
+  });
+  it('a source file of a platform whose imports are not known, matched by a glob in the other form, affects every component', async () => {
+    const root = await repo({ '.izzy-ds/config.json': configText({ web: { ...WEB, source: [`pages/${other}/*.tsx`] } }), [`pages/${disk}/a.tsx`]: 'export {};\n' });
+    await go(root, {}, { deps: { adapters: [webStub({ dependencies: null })] } });
+    const graph = await vi.mocked(getGraph).mock.results.at(-1)!.value;
+    for (const form of [disk, other]) expect(affectedComponents(graph, [`pages/${form}/a.tsx`])).toEqual({ web: ALL_WEB });
   });
   it('a translation, matched by a glob in the other form, touches every component', async () => {
     const web = { ...WEB, translations: [`i18n/${other}/*.json`] };

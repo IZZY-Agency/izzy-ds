@@ -1,7 +1,7 @@
 // Issue #296, and the review of #310: iOS compares a changed path with a walked one as web and Android do, by the file system's
 // own answer (repoPaths, src/core/glob.ts), where it compared both in NFC on every volume. Only the selection is called here,
 // which starts no tool, so the cases of a volume that keeps two Unicode forms apart run on CI's Linux job. Test inputs.
-import { mkdirSync, symlinkSync } from 'node:fs';
+import { chmodSync, mkdirSync, symlinkSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { iosCopyUnits } from '../../../../src/adapters/ios/source/copy.js';
@@ -42,6 +42,33 @@ describe.each(orders)('listed in %s, changed in %s', (listed, changed) => {
     symlinkSync('../Real.swift', path.join(root, `${disk}.swift`));
     expect((await iosSourceFiles(edit(root, `${named}.swift`))).links).toEqual([`${disk}.swift`]);
     expect(await swiftForTools(edit(root, `${named}.swift`))).toEqual([]);
+  });
+
+  // the globs hold the other form than the disk and the changed path do
+  const globbed = (root: string, file: string, generated: string[] = []) =>
+    ctx(root, { source: [`${named}/**/*.swift`], generated, translations: [`${named}/**/*.xcstrings`], scope: { all: false, files: [file], components: [] } });
+  it.runIf(formsAreOne() && process.platform !== 'win32' && process.getuid?.() !== 0)('one entry: a folder that cannot be listed is a gap of the edit, for sources and catalogs', async () => {
+    const root = await repo({ [`${disk}/A.swift`]: SWIFT });
+    chmodSync(path.join(root, disk), 0);
+    try {
+      for (const dir of [disk, named]) {
+        expect((await iosSourceFiles(globbed(root, `${dir}/A.swift`))).gaps.map((g) => g.path)).toEqual([disk]);
+        expect((await iosCopyUnits(globbed(root, `${dir}/A.xcstrings`))).gaps.map((g) => g.path)).toEqual([disk]);
+      }
+    } finally {
+      chmodSync(path.join(root, disk), 0o755);
+    }
+  });
+
+  it.runIf(formsAreOne() && process.platform !== 'win32')('one entry: a file below a linked folder is a link of the edit, unless `generated` names it', async () => {
+    const root = await repo({ 'elsewhere/A.swift': SWIFT });
+    mkdirSync(path.join(root, 'ios/App'), { recursive: true });
+    symlinkSync('../../elsewhere', path.join(root, disk));
+    for (const dir of [disk, named]) {
+      const file = `${dir}/A.swift`;
+      expect((await iosSourceFiles(globbed(root, file))).links).toEqual([file]);
+      expect((await iosSourceFiles(globbed(root, file, [`${named}/*.swift`]))).links).toEqual([]);
+    }
   });
 
   it('another entry: the change is not of this file or catalog', async () => {
