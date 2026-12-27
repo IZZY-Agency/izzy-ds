@@ -94,6 +94,33 @@ describe.skipIf(process.platform === 'win32')('an iOS source or catalog that is 
     expect(exitCode).toBe(2);
   });
 
+  // issue #292
+  it('a link whose name no repository path can hold is an error, named as a file of that name is', async () => {
+    const links = { 'ios/App/L\\1.swift': 'Shared/B.swift', 'ios/App/Sh\u0001': 'Shared', 'ios/App/W\\1.xcstrings': 'Shared/Words.xcstrings' };
+    const { units, exitCode } = await (await project({ links, translations: ['ios/**/*.xcstrings'] })).whole();
+    const said = (key: string, name: string, what: string, it: string) => [`${key}:unread:"${name}"`, `"${name}" has a ${what} in its name, so izzy-ds can't check ${it}; rename it, then check again`];
+    expect(units.filter((u) => u.outcome === 'error').map((u) => [u.unit, u.detail]).sort()).toEqual([
+      said('ios:source', 'ios/App/L\\\\1.swift', 'backslash', 'it'),
+      said('ios:source', 'ios/App/Sh\\u0001', 'control character', 'what it holds'),
+      said('ios:source:copy', 'ios/App/W\\\\1.xcstrings', 'backslash', 'it'),
+    ].sort());
+    expect(short(units)).toContainEqual(PASSED);
+    expect(exitCode).toBe(2);
+  });
+
+  // issue #294: [what, source, generated, translations, whether the linked folder counts]
+  it.each<[string, string[], string[], string[], boolean]>([
+    ['a brace that holds a slash', ['ios/App/*.swift', 'ios/{One/A,Two/B}/**/*.swift'], [], [], false],
+    ['a brace that holds a slash, and the folder', ['ios/App/*.swift', 'ios/{One/A,Linked}/**/*.swift'], [], [], true],
+    ['every match generated', ['ios/**/*.swift'], ['ios/Linked/**/*.swift'], [], false],
+    ['a part generated', ['ios/**/*.swift'], ['ios/Linked/*.swift'], [], true],
+    ['a kind the stage does not read', ['ios/App/*.swift', 'ios/**/*.h'], [], ['ios/**/*.strings'], false],
+    ['a kind it reads as a catalog only', ['ios/App/*.swift', 'ios/**/*.h'], [], ['ios/**/*.xcstrings'], true],
+  ])('a linked folder and %s', async (_what, source, generated, translations, counts) => {
+    const { units, exitCode } = await (await project({ links: { 'ios/Linked': 'Shared' }, source, generated, translations })).whole();
+    expect([short(units), exitCode]).toEqual(counts ? [[PASSED, ['ios:source:link:ios/Linked', 'error']], 2] : [[PASSED], 0]);
+  });
+
   // the whole run's answer, kept to the scope; and no tool is asked for the sake of a link
   it.each(LINKS)('%s, at edit: the changed link, and a changed file below it, give the same unit, the tools there or absent', async (_what, made, unit, _words, below) => {
     const p = await project(made);

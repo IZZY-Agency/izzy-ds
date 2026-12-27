@@ -62,7 +62,7 @@ export const couldEndWith = (glob: string, ext: string): boolean => suffixesOf(g
  * What a walk could not look at (issue #121), below or on the way to where one of its globs could match:
  * - `unreadable`: a folder that can't be listed (`code`: EACCES or EPERM), a glob's start folder included; with `listed`,
  *   a folder that can be listed and not entered (mode 644): its own mode keeps the walk out of those in it;
- * - `name`: a file, or the topmost folder on its way, whose name `isRepoPath` rejects (a control character, a backslash,
+ * - `name`: a file, a link (in a walk with `linkedFolders`), or the topmost folder on its way, whose name `isRepoPath` rejects (a control character, a backslash,
  *   a Windows drive prefix), so no tool can be given the path and no result can store it.
  * `path` is repo-relative, '.' for the root. The walk only says it; what it means is each caller's decision.
  */
@@ -97,7 +97,12 @@ export interface WalkOptions {
   keep?: (file: string) => boolean;
   // With `keep`: true when it rejects every file right in this folder, so a folder no glob reaches deeper in is no gap.
   rejectsIn?: (dir: string) => boolean;
-  // Answer `linkedFolders` too (LinkedRepoWalk). Asked for, as each link then costs a look at its target.
+  // The endings of the file names the caller reads (lowercase, with the dot), so a folder reached only by a glob for another
+  // kind (`src/**/*.md` on web) is none of its walk's. With `keep`, two statements of one fact: every path `keep` accepts must
+  // end in one of these, in any case, or a folder that holds one could be left out in silence (a test holds each platform to it).
+  endings?: readonly string[];
+  // Answer `linkedFolders` too (LinkedRepoWalk). Asked for, as each link then costs a look at its target. A walk that names
+  // links also takes one whose name no repo path can hold for a `name` gap, as it does a file (issue #292).
   linkedFolders?: boolean;
   // The check run the walk is part of (AdapterContext.run): what the file system said of an accented name is kept for it.
   run?: object;
@@ -199,12 +204,49 @@ export class WalkGapError extends Error {
 // `{`, `(` and `[` each closed in `seg`: a group that spans a `/` leaves its segments unbalanced.
 const balanced = (seg: string) => ['{}', '()', '[]'].every(([open, close]) => seg.split(open!).length === seg.split(close!).length);
 
+// More alternatives than this are not read: the glob stays as it is written.
+const MAX_ALTERNATIVES = 256;
+
+/**
+ * The globs a glob with braces stands for, as matchesGlob reads it: groups with a comma, nested ones and empty alternatives too
+ * (`a/{b,c/{d,}}/x`). The glob itself where that is not read for sure: a `\\` (an escaped comma or brace), `${`, a `{` with no
+ * pair, a group with no comma (a range, or a literal one), or too many. Its braces are then judged by segment, and where
+ * one of them holds a slash it could match anywhere (segmentsBelow). Slashes in a row are one, as an empty alternative leaves them.
+ */
+function alternatives(glob: string): string[] {
+  const oneSlash = (g: string) => g.replace(/\/{2,}/g, '/');
+  if (!/[{}]/.test(glob) || /\\|\$\{/.test(glob)) return [oneSlash(glob)];
+  const done: string[] = [];
+  const open = [glob];
+  while (open.length > 0) {
+    if (done.length + open.length > MAX_ALTERNATIVES) return [oneSlash(glob)];
+    const g = open.pop()!;
+    const from = g.indexOf('{');
+    if (from === -1) {
+      done.push(oneSlash(g));
+      continue;
+    }
+    const cuts = [from]; // the first group's own commas, between its two braces
+    let depth = 0;
+    let to = from;
+    for (; to < g.length; to++) {
+      if (g[to] === '{') depth++;
+      else if (g[to] === '}' && --depth === 0) break;
+      else if (g[to] === ',' && depth === 1) cuts.push(to);
+    }
+    if (depth !== 0 || cuts.length === 1) return [oneSlash(glob)];
+    cuts.push(to);
+    for (let i = cuts.length - 1; i > 0; i--) open.push(g.slice(0, from) + g.slice(cuts[i - 1]! + 1, cuts[i]) + g.slice(to + 1));
+  }
+  return done;
+}
+
 // The segments of `glob` that could match right below the folder `dir`, by index; null when its segments can't be told
-// apart (a `\`, a group across `/`, a brace holding `**`). `**` spans folders whose name has no leading dot, as
+// apart (a `\`, a group across `/`, a brace holding `**`, a segment that is or could be empty, `.` or `..`). `**` spans folders whose name has no leading dot, as
 // matchesGlob reads it.
 function segmentsBelow(dir: string, g: readonly string[]): number[] | null {
   const glob = g.join('/');
-  if (glob.includes('\\') || g.some((s) => !balanced(s) || (s !== '**' && s.includes('**') && /[{(]/.test(s)))) return null;
+  if (glob.includes('\\') || /[{,]\.{0,2}[,}]/.test(glob) || g.some((s) => s === '.' || s === '..' || !balanced(s) || (s !== '**' && s.includes('**') && /[{(]/.test(s)))) return null;
   const d = dir === '' ? [] : dir.split('/');
   // the glob positions reachable after each folder: a set, so many `**` cost no more than segments times positions
   let at = new Set([0]);
@@ -226,22 +268,22 @@ function segmentsBelow(dir: string, g: readonly string[]): number[] | null {
   return [...at].filter((j) => j < g.length);
 }
 
+// What `glob` still has to match below the folder `dir`, in each way it reaches it, as segments; null as in segmentsBelow. A
+// glob that ends in `/` names folders only, so no file.
+function restsBelow(dir: string, glob: string): string[][] | null {
+  if (glob.endsWith('/')) return [];
+  const g = glob.split('/');
+  return segmentsBelow(dir, g)?.map((j) => g.slice(j)) ?? null;
+}
+
 /**
  * True when a file somewhere below the folder `dir` ('' for the root) could match `glob`. A glob whose segments can't be
  * told apart could match anywhere; one that ends in `/` names folders only, so no file.
  */
-export function reachesBelow(dir: string, glob: string): boolean {
-  if (glob.endsWith('/')) return false;
-  const at = segmentsBelow(dir, glob.split('/'));
-  return at === null || at.length > 0;
-}
+export const reachesBelow = (dir: string, glob: string): boolean => alternatives(glob).some((g) => restsBelow(dir, g)?.length !== 0);
 
-// True when `glob` could match a file in a folder below `dir`, not only one right in it.
-function reachesDeeper(dir: string, glob: string): boolean {
-  const g = glob.split('/');
-  const at = segmentsBelow(dir, g);
-  return at === null || at.some((j) => j < g.length - 1 || g[j] === '**');
-}
+// True when `glob`, one of its alternatives, could match a file in a folder below `dir`, not only one right in it.
+const reachesDeeper = (dir: string, glob: string): boolean => restsBelow(dir, glob)?.some((r) => r.length > 1 || r[0] === '**') ?? true;
 
 const under = (rel: string, dir: string) => dir === '' || rel === dir || rel.startsWith(`${dir}/`);
 
@@ -249,33 +291,55 @@ const under = (rel: string, dir: string) => dir === '' || rel === dir || rel.sta
 const prunedBy = (exclude: readonly string[]) =>
   exclude.filter((g) => g.endsWith('/**') && g.slice(0, -3).split('/').every(isLiteral) && isRepoPath(g.slice(0, -3))).map((g) => g.slice(0, -3));
 
-// A segment that matches no name with a leading dot: `**`, or one that starts with a plain character or a wildcard and
-// holds no group (`*(.)a`).
-const neverDotted = (seg: string) => seg === '**' || (/^[\w*?-]/.test(seg) && !seg.includes('('));
+// A segment that matches no name with a leading dot: a literal one, `**`, or one that starts with a plain character or a
+// wildcard and holds no group (`*(.)a`).
+const neverDotted = (seg: string) => (isLiteral(seg) ? !seg.startsWith('.') : /^[\w*?-]/.test(seg) && !seg.includes('('));
 
-// True when an exclude `**/<name>/**` names the folder `dir` or one on its way. matchesGlob reads such an exclude as every path
-// below a folder of that name but one with a dot name after it, or before it: so it takes out a plain file right in `dir`, and
-// every file a glob could find below it when the glob finds no dotfile there (noDotBelow).
-const namesFolder = (dir: string, exclude: string): boolean =>
-  dir !== '' && exclude.startsWith('**/') && exclude.endsWith('/**') && !exclude.slice(3, -3).includes('/') && isLiteral(exclude.slice(3, -3)) && path.posix.matchesGlob(`${dir}/x`, exclude);
+// Whether every name the segment `g` lets in, in either Unicode form, is one the exclude's segment `x` takes out; neither is `**`.
+// Told for a literal `g`, whose one name is asked in both forms, and for `*` with a plain ending in `x` (`*.css`): the names that
+// have no leading dot and end so, which an accent before the ending does not change. Any other wildcard in `x` may count
+// characters or start with some (`?`, `Cafe*`), and an include also takes a decomposed spelling, where an exclude does not.
+const takesName = (x: string, g: string): boolean =>
+  isLiteral(g)
+    ? path.posix.matchesGlob(g, x) && path.posix.matchesGlob(nfc(g), nfc(x))
+    : x.startsWith('*') && ASCII.test(x) && neverDotted(g) && literalTail(g).endsWith(x.slice(1));
 
-// True when the segments of `glob` still to match below `dir`, which it reaches, match no name with a leading dot.
-function noDotBelow(dir: string, glob: string): boolean {
-  const g = glob.split('/');
-  const at = segmentsBelow(dir, g);
-  return at !== null && g.slice(Math.min(...at)).every(neverDotted);
+// Whether every path the segments `g` match is one the segments `x` match: both read from a folder down. False where it can't be told.
+function covers(x: readonly string[], g: readonly string[]): boolean {
+  const asked = new Map<string, boolean>();
+  const from = (i: number, j: number): boolean => {
+    if (i === x.length || j === g.length) return i === x.length && j === g.length;
+    const key = `${i} ${j}`;
+    const known = asked.get(key);
+    if (known !== undefined) return known;
+    let yes: boolean;
+    if (x[i] !== '**') yes = g[j] !== '**' && takesName(x[i]!, g[j]!) && from(i + 1, j + 1);
+    // `**` at the end of both; else that of `x` takes in all that of `g` spans, and goes on
+    else if (g[j] === '**') yes = (i + 1 === x.length && j + 1 === g.length) || from(i, j + 1);
+    else yes = from(i + 1, j) || (neverDotted(g[j]!) && (from(i, j + 1) || from(i + 1, j + 1)));
+    asked.set(key, yes);
+    return yes;
+  };
+  return from(0, 0);
 }
+
+// Whether the exclude `x` takes out every file below `dir` that the segments `rest` match from there.
+const takesOut = (dir: string, x: string, rest: readonly string[]): boolean => restsBelow(dir, x)?.some((r) => covers(r, rest)) ?? false;
 
 /**
  * True when a walk of `globs` less `exclude` could find a file below the folder `dir` ('' for the root), so that not
- * reading it is a gap. An exclude rules a folder out where the walk prunes it (`<literal>/**`), or where it names a folder at
- * any depth and the glob could find no dotfile there (noDotBelow); any other, such as one with a wildcard before its last `**`,
- * takes files out one by one and may keep one there (a dotfile).
- * A glob an exclude repeats word for word finds nothing; one glob inside another is not told, and counts.
+ * reading it is a gap. Told for sure, or counted. A brace is each of its alternatives. The excludes rule a folder out where the
+ * walk prunes it (`<literal>/**`), and where each way a glob goes on below it is covered by one of them (covers):
+ * `src/gen/**\/*.css` rules `src/gen` out for `src/**\/*.css`, not for `src/**\/*.{css,scss}`, nor for a glob that finds dotfiles.
+ * A glob an exclude repeats word for word finds nothing.
  */
 export function couldReach(dir: string, globs: readonly string[], exclude: readonly string[] = []): boolean {
-  const named = exclude.some((x) => namesFolder(dir, x));
-  return globs.some((g) => !exclude.includes(g) && reachesBelow(dir, g) && !(named && noDotBelow(dir, g))) && !prunedBy(exclude).some((d) => under(dir, d));
+  if (prunedBy(exclude).some((d) => under(dir, d))) return false;
+  const outs = exclude.flatMap(alternatives);
+  return globs
+    .filter((g) => !exclude.includes(g))
+    .flatMap(alternatives)
+    .some((g) => restsBelow(dir, g)?.some((rest) => !outs.some((x) => takesOut(dir, x, rest))) ?? true);
 }
 
 /**
@@ -464,18 +528,15 @@ function pathsOf(root: string): WalkPaths {
     leavesOut,
     takes: (file, globs, exclude = [], keep = () => true) => matches(file, globs) && !leavesOut(file, exclude) && !pruned(file, exclude) && keep(file),
     reaches: (dir, globs, exclude = []) => {
-      // whether an exclude names the folder: asked only where a glob reaches it
-      const out = () => fits(dir, exclude, true, (d, form, i) => namesFolder(d, FORMS[form](exclude[i]!)));
+      const outs = exclude.flatMap(alternatives);
+      // whether an exclude takes out all that `rest` finds: asked only where a glob reaches the folder
+      const out = (rest: readonly string[]) => fits(dir, outs, true, (d, form, i) => takesOut(d, FORMS[form](outs[i]!), rest));
       // what is still to match below is asked in each form that reaches the folder, and only in those
-      const finds = (of: readonly string[]) =>
-        fits(dir, of, false, (d, form, i) => {
-          const g = FORMS[form](of[i]!);
-          return reachesBelow(d, g) && !(noDotBelow(d, g) && out());
-        });
+      const finds = (of: readonly string[]) => fits(dir, of, false, (d, form, i) => restsBelow(d, FORMS[form](of[i]!))?.some((rest) => !out(rest)) ?? true);
       // a glob that is also an exclude finds nothing where the exclude reaches the folder too: not in NFD, nor where nothing tells
-      const both = globs.filter((g) => exclude.includes(g));
+      const both = globs.filter((g) => exclude.includes(g)).flatMap(alternatives);
       const repeated = (g: string) => fits(dir, [g], true, (d, form) => reachesBelow(d, FORMS[form](g)));
-      return (finds(globs.filter((g) => !exclude.includes(g))) || both.some((g) => !repeated(g) && finds([g]))) && !pruned(dir, exclude);
+      return (finds(globs.filter((g) => !exclude.includes(g)).flatMap(alternatives)) || both.some((g) => !repeated(g) && finds([g]))) && !pruned(dir, exclude);
     },
     named: (paths, files) => {
       const [written, alike] = [new Set(files), accented(files)];
@@ -625,13 +686,20 @@ export async function walkRepo(root: string, globs: readonly string[], exclude: 
     (options.keep === undefined || options.keep(rel));
   const matched = (list: string[]): string[] => [...new Set(list.filter((rel) => isRepoPath(rel) && matches(rel)))].sort();
 
-  // Whether a file the caller wants could be below a folder the walk did not read.
-  const reached = (rel: string) => paths.reaches(rel, contained, exclude) && !(options.rejectsIn?.(rel) && !paths.fits(rel, contained, false, (r, form, i) => reachesDeeper(r, FORMS[form](contained[i]!))));
+  // Whether a file the caller wants could be below a folder the walk did not read: by a glob for a kind it reads.
+  const { endings } = options;
+  const wanted = contained.flatMap(alternatives).filter((g) => endings === undefined || endings.some((e) => couldEndWith(g, e)));
+  const reached = (rel: string) => paths.reaches(rel, wanted, exclude) && !(options.rejectsIn?.(rel) && !paths.fits(rel, wanted, false, (r, form, i) => reachesDeeper(r, FORMS[form](wanted[i]!))));
+  const leadsBelow = async (link: string) => !skipDir(link, path.posix.basename(link)) && reached(link) && (await leadsToFolder(root, link));
   const gaps: RepoGap[] = [];
-  for (const rel of found) {
+  for (const rel of [...found, ...(options.linkedFolders ? linkEntries : [])]) {
     if (isRepoPath(rel) || !matches(rel) || (await isFinderIcon(root, rel))) continue;
     const at = oddPart(rel);
     gaps.push({ path: at, kind: at === rel ? 'file' : 'folder', why: 'name' });
+  }
+  // a link of such a name that is no match itself, with one below it
+  for (const rel of options.linkedFolders ? linkEntries : []) {
+    if (!isRepoPath(rel) && !matches(rel) && (await leadsBelow(rel))) gaps.push({ path: oddPart(rel), kind: 'folder', why: 'name' });
   }
   for (const [rel, code] of unlisted) {
     if (!reached(rel)) continue;
@@ -641,8 +709,7 @@ export async function walkRepo(root: string, globs: readonly string[], exclude: 
   if (!options.linkedFolders) return walk;
   const linkedFolders: string[] = [];
   for (const rel of [...new Set([...linkEntries, ...linksOnWay])].sort()) {
-    if (!isRepoPath(rel) || skipDir(rel, path.posix.basename(rel)) || !reached(rel)) continue;
-    if (await leadsToFolder(root, rel)) linkedFolders.push(rel);
+    if (isRepoPath(rel) && (await leadsBelow(rel))) linkedFolders.push(rel);
   }
   return { ...walk, linkedFolders };
 }

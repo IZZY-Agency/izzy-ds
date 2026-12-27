@@ -92,6 +92,10 @@ it('gapsInScope: every gap for the whole scope; for files, only a gap one of the
   // a changed path the scope can't hold is judged as any other (review 2 of #255, finding 1)
   expect(gapsInScope('.', gaps, files(), all, ['src/b\u0001.css', 'src/locked/c\u0001.css'])).toEqual([gaps[0], gaps[2]]);
   expect(gapsInScope('.', gaps, files(), (f) => !f.includes('b\u0001'), ['src/b\u0001.css'])).toEqual([]);
+  // a changed path that is itself the gap of a folder is a link to one, which no glob matches by its own name (issue #292)
+  const link = { ...odd('src/d\\e'), kind: 'folder' as const };
+  expect(gapsInScope('.', [link], files(), () => false, ['src/d\\e'])).toEqual([link]);
+  expect(gapsInScope('.', [link], files(), () => false, ['src/d\\e/notes.md'])).toEqual([]);
 });
 
 // issue #121: macOS may list a name in another Unicode form than git gives it, and both are one entry there. Real entries,

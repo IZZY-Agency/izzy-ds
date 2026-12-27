@@ -169,7 +169,7 @@ type Selection = Pick<AdapterContext<AndroidOptions>, 'root' | 'config' | 'run'>
 async function sourceFiles(ctx: Selection): Promise<AndroidWalk> {
   const globs = ctx.config.platforms.android?.source ?? [];
   const keep = (f: string) => isKotlin(f) || f.endsWith('.xml');
-  const { files, links, linkedFolders, gaps } = await walkRepo(ctx.root, globs, notChecked(ctx), { keep, linkedFolders: true, run: ctx.run });
+  const { files, links, linkedFolders, gaps } = await walkRepo(ctx.root, globs, notChecked(ctx), { keep, endings: ['.kt', '.kts', '.xml'], linkedFolders: true, run: ctx.run });
   return { files, gaps, links: sourceLinks(links, linkedFolders), takes: (f) => repoPaths(ctx.root, ctx.run).takes(f, globs, notChecked(ctx), keep) };
 }
 

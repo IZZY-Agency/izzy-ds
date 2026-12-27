@@ -7,7 +7,7 @@ import { repoPaths, walkRepo, type RepoGap } from '../../../core/glob.js';
 import { indexRegistry, type RegistryToken } from '../../../core/registry.js';
 import { readTextSafe, resolveInside } from '../../../core/safe-fs.js';
 import type { WebOptions } from '../options.js';
-import { classifyProject, kindsOf, readWebProject, type FileKinds, type WebProject } from '../project.js';
+import { classifyProject, kindsOf, readWebProject, SOURCE_ENDINGS, type FileKinds, type WebProject } from '../project.js';
 import { readTailwindMap, webGeneratedCss } from '../tokens/output.js';
 import { collectScope } from './feeds.js';
 import { propagateFeeds, type Aliases } from './preprocessor.js';
@@ -65,7 +65,7 @@ export async function wholeSourceFiles(ctx: AdapterContext<WebOptions>): Promise
   const known = (file: string) => Object.values(kindsOf([file])).some((list) => list.length > 0);
   const globs = ctx.config.platforms.web?.source ?? [];
   const keep = (file: string) => !generated.files.has(file) && known(file);
-  const { files, links, linkedFolders, gaps } = await walkRepo(ctx.root, globs, generated.globs, { keep, linkedFolders: true, run: ctx.run });
+  const { files, links, linkedFolders, gaps } = await walkRepo(ctx.root, globs, generated.globs, { keep, endings: SOURCE_ENDINGS, linkedFolders: true, run: ctx.run });
   return { ...kindsOf(files), gaps, links: sourceLinks(links, linkedFolders), takes: (file) => repoPaths(ctx.root, ctx.run).takes(file, globs, generated.globs, keep) };
 }
 

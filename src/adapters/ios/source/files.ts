@@ -37,7 +37,7 @@ export async function iosSourceFiles(ctx: AdapterContext<IosOptions>): Promise<I
   const generated = platform?.generated ?? [];
   // `node_modules` too: the walk never enters one, and a scoped name is judged by this filter alone
   const isSource = (f: string) => f.endsWith('.swift') && !emitted.has(f) && !f.split('/').some((seg) => NEVER_SOURCE_DIRS.includes(seg) || seg === 'node_modules');
-  const { files: all, links: linkedFiles, linkedFolders, gaps } = await walkRepo(ctx.root, source, generated, { skipNames: NEVER_SOURCE_DIRS, keep: isSource, linkedFolders: true, run: ctx.run });
+  const { files: all, links: linkedFiles, linkedFolders, gaps } = await walkRepo(ctx.root, source, generated, { skipNames: NEVER_SOURCE_DIRS, keep: isSource, endings: ['.swift'], linkedFolders: true, run: ctx.run });
   const links = sourceLinks(linkedFiles, linkedFolders);
   const paths = repoPaths(ctx.root, ctx.run);
   const takes = (f: string) => paths.takes(f, source, generated, isSource);

@@ -183,7 +183,7 @@ export const isCatalog = (p: string): boolean => p.endsWith('.xcstrings') && !p.
  * folder is ever entered: the kit's holds the gate's own copies and package checkouts, which are not the project's catalogs.
  */
 export async function catalogFiles(root: string, globs: string[], run?: object): Promise<Pick<RepoWalk, 'files' | 'gaps'> & { links: SourceLink[] }> {
-  const { files, links, linkedFolders, gaps } = await walkRepo(root, globs, [], { skipNames: ['.izzy-ds'], keep: isCatalog, linkedFolders: true, run });
+  const { files, links, linkedFolders, gaps } = await walkRepo(root, globs, [], { skipNames: ['.izzy-ds'], keep: isCatalog, endings: ['.xcstrings'], linkedFolders: true, run });
   return { files, gaps, links: sourceLinks(links, linkedFolders) };
 }
 

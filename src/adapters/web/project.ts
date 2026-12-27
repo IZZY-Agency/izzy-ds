@@ -145,6 +145,9 @@ export const SCRIPT_EXT: ReadonlySet<string> = new Set(['.jsx', '.tsx', '.js', '
 /** Source files izzy-ds can't check: indented Sass, Stylus, SugarSS and MDX. Each is reported, never skipped. */
 export const UNSUPPORTED_EXT: ReadonlySet<string> = new Set(['.sass', '.styl', '.sss', '.mdx']);
 
+/** The endings of the files kindsOf gives a kind. */
+export const SOURCE_ENDINGS: readonly string[] = [...CSS_EXT, ...MARKUP_EXT, ...SCRIPT_EXT, ...UNSUPPORTED_EXT];
+
 /** Files by kind, each list sorted by code point; anything else is left out. */
 export function kindsOf(files: readonly string[]): FileKinds & { unsupported: string[] } {
   const kinds = { css: [] as string[], markup: [] as string[], scripts: [] as string[], unsupported: [] as string[] };
