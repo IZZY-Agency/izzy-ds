@@ -17,7 +17,9 @@ import path from 'node:path';
 import { loadCompat } from '../../core/compat.js';
 import { kotlinIdentifier, xmlAttr } from '../../core/escape.js';
 import { packageRoot } from '../../core/package-root.js';
-import { literalGlobPrefix } from '../../core/glob.js';
+import { gapRemedy, lookedElsewhere } from '../../check/gaps.js';
+import { withHint } from '../../check/hints.js';
+import { gapProblem, gapsOnce, literalGlobPrefix, type RepoGap } from '../../core/glob.js';
 import { inConfig, yours, type RefusedOption } from '../../core/option-refusal.js';
 import { isRepoPath, readTextSafe } from '../../core/safe-fs.js';
 import type { InstallContext, PlanStep } from '../../core/seams.js';
@@ -169,17 +171,18 @@ const MAX_SOURCES = 5000;
 /**
  * Where the module's debug or main sources declare `fqn` (a top-level class, object or interface in its package),
  * found by its tokens; the file name is only a cheap filter. `unread` lists the files that mention the name but can't be
- * read for certain.
+ * read for certain, `gaps` the source folders that can't be listed.
  */
-async function declarationsOf(files: ProjectFiles, moduleDir: string, fqn: string, sourceSets: readonly string[]): Promise<{ found: string[]; unread: string[] }> {
+async function declarationsOf(files: ProjectFiles, moduleDir: string, fqn: string, sourceSets: readonly string[]): Promise<{ found: string[]; unread: string[]; gaps: RepoGap[] }> {
   const dot = fqn.lastIndexOf('.');
   const pkg = dot < 0 ? '' : fqn.slice(0, dot);
   const name = fqn.slice(dot + 1);
   const found: string[] = [];
   const unread: string[] = [];
   const sources: string[] = [];
+  const gaps: RepoGap[] = [];
   const walkDir = async (dir: string, depth: number): Promise<void> => {
-    for (const e of await files.list(dir)) {
+    for (const e of await files.list(dir, gaps)) {
       if (sources.length > MAX_SOURCES) return;
       if (e.dir) {
         if (depth < 20) await walkDir(join(dir, e.name), depth + 1);
@@ -208,23 +211,28 @@ async function declarationsOf(files: ProjectFiles, moduleDir: string, fqn: strin
     if (filePkg !== pkg) continue;
     if (tokens.some((t, k) => t.depth === 0 && t.kind === 'ident' && t.text === name && ['object', 'class', 'interface'].includes(tokens[k - 1]?.text ?? ''))) found.push(rel);
   }
-  return { found, unread };
+  return { found, unread, gaps };
 }
 
 const ctxPlannedSources = (files: ProjectFiles, moduleDir: string, sourceSets: readonly string[]): string[] => sourceRoots(sourceSets).flatMap((r) => files.plannedUnder(join(moduleDir, r))).filter((p) => /\.(kt|java)$/.test(p));
+
+// The refusal of an install that needs what a folder holds and can't list it (issue #253).
+const unlisted = (gap: RepoGap, so: string): AndroidInstallError =>
+  new AndroidInstallError(gap.path, withHint(`${gapProblem(gap)}, so ${so}`, `${gapRemedy(gap)}, then plan again`));
 
 // Review codex-1 #2: another Gradle build's folder is a gradleRoot a retry can run with only where a project that build
 // includes applies com.android.application; a build izzy-ds can't read, or one with no app in it (a convention plugins'
 // build-logic), is not offered.
 async function holdsApp(files: ProjectFiles, dir: string): Promise<boolean> {
+  // no gap to say here: it decides only whether a retry is suggested for another build, which the refusal names either way
   try {
-    const settings = await settingsIn(files, dir);
+    const settings = await settingsIn(files, dir, []);
     const text = settings === null ? null : await gradleText(files, settings);
     if (settings === null || text === null) return false;
     const tokens = lexOrRefuse(settings, text, 'none');
     const membership = settingsMembership(settings, tokens, dir);
     if (membership.modules === null) return false;
-    const scanned = await scanProject(files, dir, libsUnreadable(settings, tokens) === null);
+    const scanned = await scanProject(files, dir, libsUnreadable(settings, tokens) === null, []);
     return moduleCandidates(scanned.files, dir, membership.modules).length > 0;
   } catch (e) {
     if (e instanceof AndroidInstallError) return false;
@@ -251,22 +259,26 @@ export async function androidInstallSteps(ctx: InstallContext, kitDir = path.joi
   const compat = await loadCompat();
 
   // the Gradle root and its settings file
-  const gradleRoot = await findRoot(files, config);
-  const settingsFile = await settingsIn(files, gradleRoot);
+  // what could not be looked at (issue #253): `outside` while the Gradle root was searched for, `inside` in this build
+  const outside: RepoGap[] = [];
+  const inside: RepoGap[] = [];
+  const gradleRoot = await findRoot(files, config, outside);
+  const settingsFile = await settingsIn(files, gradleRoot, inside);
   if (settingsFile === null) {
+    if (inside.length > 0) throw unlisted(inside[0]!, 'izzy-ds can\'t read the Gradle settings');
     for (const name of SETTINGS_NAMES) await refuseLinks(root, join(gradleRoot, name));
     throw new AndroidInstallError(gradleRoot, (d) => `${gradleRoot} has no settings.gradle(.kts), so it is not a Gradle root. Set platforms.android.options.gradleRoot${inConfig(d)} to the folder that holds it.`, yours('gradleRoot', 'folder', ROOT_MEANS));
   }
   const settingsText = (await gradleText(files, settingsFile))!;
   // the Gradle command the `next` lines print: the root's wrapper when it has one, else an installed Gradle
-  const rootEntries = await files.list(gradleRoot);
+  const rootEntries = await files.list(gradleRoot, inside);
   const gradleCmd = rootEntries.some((e) => !e.dir && e.name === 'gradlew') ? './gradlew' : 'gradle';
   const hasBuildSrc = rootEntries.some((e) => e.dir && e.name === 'buildSrc');
   const kitRel = path.posix.relative(gradleRoot === '.' ? '' : gradleRoot, KIT_DIR_REL);
   const settingsTokens = lexOrRefuse(settingsFile, settingsText, `add \`includeBuild("${kitRel}")\` as the first line of the \`pluginManagement { }\` block at the top of ${settingsFile}.`);
   const membership = settingsMembership(settingsFile, settingsTokens, gradleRoot);
   const libsWhy = libsUnreadable(settingsFile, settingsTokens);
-  const scan = await scanProject(files, gradleRoot, libsWhy === null);
+  const scan = await scanProject(files, gradleRoot, libsWhy === null, inside);
   const scanned = scan.files;
   // a renamed accessor leaves the default catalog the one Gradle builds: what izzy-ds lacks is the other name
   const libsNote =
@@ -310,7 +322,7 @@ export async function androidInstallSteps(ctx: InstallContext, kitDir = path.joi
         : otherDirs.length === 1 ? { key: 'gradleRoot', example: otherDirs[0]! }
         : otherDirs.length > 1 ? yours('gradleRoot', 'folder', `${ROOT_MEANS} that holds the app: one of ${otherDirs.join(', ')}, which each hold an app module`)
         : chooseModule;
-      throw new AndroidInstallError(gradleRoot, (d) => `${found.length === 0 ? `no project that ${settingsFile} includes applies com.android.application` : `${found.length} projects that ${settingsFile} includes apply com.android.application (${found.map((m) => m.module).join(', ')})`}. izzy-ds installs into one module and does not guess: set platforms.android.options.module${inConfig(d)} (for example ":app").${others(d)}`, option);
+      throw new AndroidInstallError(gradleRoot, (d) => `${found.length === 0 ? `no project that ${settingsFile} includes applies com.android.application` : `${found.length} projects that ${settingsFile} includes apply com.android.application (${found.map((m) => m.module).join(', ')})`}${lookedElsewhere(gapsOnce([...outside, ...inside]))}. izzy-ds installs into one module and does not guess: set platforms.android.options.module${inConfig(d)} (for example ":app").${others(d)}`, option);
     }
     module = found[0]!.module;
   }
@@ -338,7 +350,9 @@ export async function androidInstallSteps(ctx: InstallContext, kitDir = path.joi
     throw new AndroidInstallError(moduleDir, `the module folder ${moduleDir} holds a character a glob of .izzy-ds/config.json cannot hold literally ({, }, \\, "..", a leading ! or a trailing , or |). Rename the folder, or set platforms.android.source and the other globs by hand.`);
   }
   await refuseLinks(root, moduleDir);
-  const listed = (await files.list(moduleDir)).filter((e) => !e.dir && (e.name === 'build.gradle.kts' || e.name === 'build.gradle')).map((e) => e.name);
+  const unread: RepoGap[] = [];
+  const listed = (await files.list(moduleDir, unread)).filter((e) => !e.dir && (e.name === 'build.gradle.kts' || e.name === 'build.gradle')).map((e) => e.name);
+  if (unread.length > 0) throw unlisted(unread[0]!, `izzy-ds can't tell which file Gradle reads for ${module}`);
   if (listed.length !== 1) {
     for (const name of ['build.gradle.kts', 'build.gradle']) await refuseLinks(root, join(moduleDir, name));
     throw new AndroidInstallError(moduleDir, `${moduleDir} holds ${listed.length === 0 ? 'no build.gradle(.kts)' : 'both build.gradle and build.gradle.kts'}, so izzy-ds cannot tell which file Gradle reads for ${module}. Set platforms.android.options.module to the app module, and keep one build file in it.`, appModule());
@@ -473,12 +487,15 @@ export async function androidInstallSteps(ctx: InstallContext, kitDir = path.joi
     }
   });
   if (!valid) throw new AndroidInstallError(manifestFile, `${manifestFile}: the izzyds.gallery meta-data names ${JSON.stringify(gallery)}, which is not a class name in a package. Write the gallery object's full name there (for example ${namespace}.izzyds.AppGallery).`);
-  const { found, unread } = await declarationsOf(files, moduleDir, gallery, sourceSets);
+  const { found, unread: unlexed, gaps: hidden } = await declarationsOf(files, moduleDir, gallery, sourceSets);
   const galleryFile = join(moduleDir, `src/debug/kotlin/${segments.join('/')}.kt`);
-  if (found.length === 0 && unread.length === 0) {
+  if (found.length === 0 && unlexed.length === 0 && hidden.length === 0) {
     steps.push({ kind: 'create', path: galleryFile, contents: galleryObject(segments.slice(0, -1).join('.'), segments.at(-1)!), owner: 'project' });
   } else if (found.length === 0) {
-    galleryNext.push(`${unread.join(', ')} ${unread.length === 1 ? 'mentions' : 'mention'} ${segments.at(-1)} but izzy-ds could not read ${unread.length === 1 ? 'it' : 'them'} for certain, so it created no gallery object. If none declares ${gallery}, create it in ${galleryFile} (an object implementing agency.izzy.ds.kit.DsGallery).`);
+    for (const g of gapsOnce(hidden)) {
+      galleryNext.push(withHint(`${gapProblem(g)}, so izzy-ds can't tell whether ${gallery} is declared there and created no gallery object`, `${gapRemedy(g)}, then plan again`));
+    }
+    if (unlexed.length > 0) galleryNext.push(`${unlexed.join(', ')} ${unlexed.length === 1 ? 'mentions' : 'mention'} ${segments.at(-1)} but izzy-ds could not read ${unlexed.length === 1 ? 'it' : 'them'} for certain, so it created no gallery object. If none declares ${gallery}, create it in ${galleryFile} (an object implementing agency.izzy.ds.kit.DsGallery).`);
   }
   // 5. the workflow
   steps.push({ kind: 'create', path: ANDROID_WORKFLOW_PATH, contents: renderAndroidWorkflow(ctx.packageManager, config.packageDir, CI_RENDERED_SOURCES.every((f) => kitList.includes(f)), opts.gradleCache), owner: 'kit' });
@@ -502,7 +519,12 @@ export async function androidInstallSteps(ctx: InstallContext, kitDir = path.joi
   // read as the build file is once this plan is applied, which is when a next line is read: with the BOM the plan gives the instrumented tests
   const after = plan.planned === null ? { moduleText, moduleTokens } : { moduleText: plan.planned.after, moduleTokens: lexGradle(plan.planned.after, dialect) };
   const needsNext = (await appNeeds(files, { module, gradleRoot, moduleDir, moduleFile, ...after, variant, libs: scan.libs, libsUnread: libsUnreadable(settingsFile, settingsTokens), wired: true }, 'install')).map((n) => n.message);
-  const next = [...needsNext, ...versions.next, ...movedNext, ...variantNext, ...plan.next, ...galleryNext, ...javaNext];
+  const gapNext = [
+    ...gapsOnce(outside).map((g) => withHint(`${gapProblem(g)}, so izzy-ds could not look for a Gradle project there and took ${gradleRoot === '.' ? 'the one in the repository root' : gradleRoot}`,
+      `if the app's project is there, ${gapRemedy(g)} and set platforms.android.options.gradleRoot to it`)),
+    ...gapsOnce(inside).map((g) => withHint(`${gapProblem(g)}, so izzy-ds did not read the Gradle files there${Object.hasOwn(raw, 'module') ? '' : ` and took ${module} for the app`}`, `${gapRemedy(g)}, then plan again`)),
+  ];
+  const next = [...gapNext, ...needsNext, ...versions.next, ...movedNext, ...variantNext, ...plan.next, ...galleryNext, ...javaNext];
   steps.push({
     kind: 'set-platform-config',
     platform: 'android',

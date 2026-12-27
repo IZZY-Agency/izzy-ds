@@ -2,6 +2,7 @@
 // disk, and a refusal for every path that is, or is reached through, a link. Never writes.
 import { lstat, readdir } from 'node:fs/promises';
 import path from 'node:path';
+import { listingGap, type RepoGap } from '../../core/glob.js';
 import { readTextCapped } from '../../core/safe-fs.js';
 import { worded, yours, type OptionRefusal, type RefusedOption, type Wording } from '../../core/option-refusal.js';
 
@@ -95,11 +96,17 @@ export class ProjectFiles {
       .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   }
 
-  /** The files and real folders of a folder, sorted: links are left out, and a folder that can't be listed has none. */
-  async list(rel: string): Promise<{ name: string; dir: boolean }[]> {
+  /**
+   * The files and real folders of a folder, sorted: links are left out. A folder that can't be listed answers none and is
+   * put in `gaps`: the caller says it, or refuses where it found nothing (issue #253). Any other error is thrown.
+   */
+  async list(rel: string, gaps: RepoGap[]): Promise<{ name: string; dir: boolean }[]> {
     try {
       return (await this.entries(rel)).filter((e) => e.kind !== 'link').map((e) => ({ name: e.name, dir: e.kind === 'dir' }));
-    } catch {
+    } catch (err) {
+      const gap = await listingGap(this.root, rel, err);
+      if (gap === null) throw err;
+      gaps.push(gap);
       return [];
     }
   }
