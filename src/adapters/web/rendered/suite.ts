@@ -16,13 +16,14 @@ import { hardCoded, pseudoPresent } from '../pseudo/classify.js';
 import { appearanceAttributes } from '../tokens/appearance.js';
 import { decoratorRegistration } from '../storybook-registration.js';
 import type { RenderConfig } from '../../../core/types.js';
+import { unjudgedItems, type UnjudgedItems } from '../../../core/unjudged.js';
 import { collectTexts } from './collect-text.js';
 import { contentAt, readPageContent, type Known, type PageContent } from './cut-content.js';
 import { endEntrances, loopingAnimations, settle } from './looping-animations.js';
 import { REFLOW_VIEWPORTS, viewportFor } from './matrix.js';
 import { PLAN_ENV, STORYBOOK_CHROME, resultFile, screenshotsComparable, UPDATE_ENV, type RenderPlan, type RenderUnit, type UnitOutcome } from './plan-file.js';
-import { firstMove, doubtfulCount, parkedCount, reflowFaults, unjudgedNote } from './reflow.js';
-import { addTextSpacing, heldSpacing, readHeld, TEXT_SPACING, textSpacingFaults, textSpacingNote } from './text-spacing.js';
+import { firstMove, doubtfulCount, parkedCount, REFLOW_RULE, reflowFaults, reflowUnjudged, unjudgedNote } from './reflow.js';
+import { addTextSpacing, heldSpacing, readHeld, TEXT_SPACING, TEXT_SPACING_RULE, textSpacingFaults, textSpacingNote, textSpacingUnjudged } from './text-spacing.js';
 
 // the ANSI colour codes Playwright's expect messages carry
 const ANSI = /\u001b\[[0-9;]*m/g;
@@ -33,12 +34,24 @@ type AxeResult = NonNullable<UnitOutcome['axe']>[number];
 const targetText = (target: unknown): string =>
   Array.isArray(target) ? target.map((t) => (Array.isArray(t) ? t.join(' >> ') : String(t))).join(' >>> ') : String(target);
 
-async function axe(page: Page, tags: string[]): Promise<AxeResult[]> {
+const AXE_CANNOT_TELL = "axe can't tell whether it passes, and asks for a person's review";
+
+/** What axe can't tell, by rule. One that threw is here too, and then the elements it names are not all it would have looked at. */
+export const axeUnjudged = (incomplete: readonly { id: string; error?: unknown; nodes: readonly { target: unknown }[] }[]): UnjudgedItems[] =>
+  incomplete.flatMap((r) => unjudgedItems(r.id, [
+    ...(r.error !== undefined || r.nodes.length === 0 ? [{ why: AXE_CANNOT_TELL, unknown: true as const }] : []),
+    ...r.nodes.map((n) => ({ why: AXE_CANNOT_TELL, element: targetText(n.target) })),
+  ]));
+
+/** axe's own answer at the page's width: what fails, and by rule what it can't tell (`incomplete`), which no unit fails for. */
+async function axe(page: Page, tags: string[]): Promise<{ axe: AxeResult[]; axeUnjudged?: UnjudgedItems[] }> {
   const { default: AxeBuilder } = await import('@axe-core/playwright');
   const results = await new AxeBuilder({ page }).withTags(tags).analyze();
-  return results.violations.flatMap((v) =>
+  const failed = results.violations.flatMap((v) =>
     v.nodes.map((n) => ({ rule: v.id, impact: (n.impact ?? v.impact ?? null) as string | null, target: targetText(n.target), help: v.help })),
   );
+  const unjudged = axeUnjudged(results.incomplete);
+  return { axe: failed, ...(unjudged.length === 0 ? {} : { axeUnjudged: unjudged }) };
 }
 
 /** The runner's `test` and `expect`, from `@playwright/test` as `<packageDir>` resolves it (the kit spec). */
@@ -215,7 +228,8 @@ async function reflow(browser: Browser, unit: RenderUnit): Promise<UnitOutcome> 
   const narrow = await at(REFLOW_VIEWPORTS.narrow);
   const wide = narrow.cut.length > 0 ? await at(REFLOW_VIEWPORTS.wide) : null;
   const note = unjudgedNote(narrow.unjudged, parkedCount(narrow, wide), doubtfulCount(narrow, wide));
-  return { id: unit.id, reflow: reflowFaults(narrow, wide), ...(note === null ? {} : { reflowNotes: [note] }) };
+  const left = unjudgedItems(REFLOW_RULE, reflowUnjudged(narrow, wide));
+  return { id: unit.id, reflow: reflowFaults(narrow, wide), ...(note === null ? {} : { reflowNotes: [note] }), ...(left.length === 0 ? {} : { reflowUnjudged: left }) };
 }
 
 // The text spacing check's unit: one visit, measured as the page is and again with the spacing a reader may set.
@@ -227,7 +241,8 @@ const textSpacing = (browser: Browser, unit: RenderUnit): Promise<UnitOutcome> =
     const after = await settledContent(page, unit, 'text spacing', 'with the text spacing added', false, known);
     const held = readHeld(await page.evaluate(heldSpacing, { least: TEXT_SPACING, known }), before);
     const note = textSpacingNote(before, after, held);
-    return { id: unit.id, textSpacing: textSpacingFaults(before, after, held), ...(note === null ? {} : { textSpacingNotes: [note] }) };
+    const left = unjudgedItems(TEXT_SPACING_RULE, textSpacingUnjudged(before, after, held));
+    return { id: unit.id, textSpacing: textSpacingFaults(before, after, held), ...(note === null ? {} : { textSpacingNotes: [note] }), ...(left.length === 0 ? {} : { textSpacingUnjudged: left }) };
   }, true);
 
 // One unit: one page visit in its configuration, which each of its checks reads.
@@ -244,7 +259,7 @@ async function render(browser: Browser, unit: RenderUnit, plan: RenderPlan, test
     if (narrow || runs.includes('axe')) {
       const unrest = await endEntrances(page);
       if (unrest !== null) outcome.axeUnrest = unrest;
-      outcome.axe = await axe(page, plan.a11yTags);
+      Object.assign(outcome, await axe(page, plan.a11yTags));
     }
     if (runs.includes('pseudo')) {
       const items = await page.evaluate(collectTexts, unit.gallery === 'storybook' ? STORYBOOK_CHROME : null);

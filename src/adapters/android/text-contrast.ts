@@ -4,6 +4,7 @@
 import { withHint } from '../../check/hints.js';
 import { sha256 } from '../../core/safe-fs.js';
 import type { CheckUnitResult, Finding, RenderConfig } from '../../core/types.js';
+import { unjudgedItems } from '../../core/unjudged.js';
 import { THRESHOLDS, floor2 } from '../../tokens/contrast.js';
 import { exceptableText, TEXT_CONTRAST_RULE, type Exceptable } from './exception-rules.js';
 import { estimatedLow } from './atf-not-run.js';
@@ -184,12 +185,21 @@ export function judgeTextContrast(r: RenderUnitResult, u: ContrastUnit, level: C
   const notVerified = [...c.notVerified, ...undecided.map(({ text, element, window }) => ({ text, element, window, ...OUTLINED }))];
   const advice = [notVerifiedAdvice(notVerified), behindDimAdvice(c.behindDim)].filter((a) => a !== null).join('; ');
   const findings = findingsOf(active.filter((t) => isWeak(t, level)), u, level, cli);
+  // the kit gives no test tag for what it could not verify, so which exception speaks of it is not known (issue #324)
+  const unjudged = unjudgedItems(TEXT_CONTRAST_RULE, [
+    ...c.notVerified.map((t) => ({ why: t.detail, unknown: true as const })),
+    ...undecided.map((t) => {
+      const name = exceptableText(t, cli);
+      return { why: OUTLINED.detail, ...('name' in name ? { element: name.name } : {}) };
+    }),
+  ]);
   return {
     ...base,
     outcome: findings.length > 0 ? 'fail' : 'pass',
     findings,
     detail: summary(active, judged.length - active.length, { ...c, notVerified }, level),
     ...(advice === '' ? {} : { advice }),
+    ...(unjudged.length === 0 ? {} : { unjudged }),
   };
 }
 

@@ -1,7 +1,8 @@
 // The text spacing check (WCAG 2.2 SC 1.4.12, AA; issue #126): the spacing a reader may set, how it is added to a page, and
 // the one place that decides what fails. The suite measures the page (contentAt) before and after, in one visit.
 import { z } from 'zod';
-import { lookedPast, numberOf, refused, unreadable, type Known, type PageContent, type Unjudged } from './cut-content.js';
+import type { UnjudgedItem } from '../../../core/unjudged.js';
+import { elementOf, lookedPast, numberOf, refused, unjudgedOn, unreadable, type Known, type PageContent, type Unjudged } from './cut-content.js';
 
 export const TEXT_SPACING_RULE = 'web/text-spacing';
 
@@ -173,4 +174,25 @@ export function textSpacingNote(before: PageContent, after: PageContent, held = 
   say(missing('removed'), 'whose content is not in the page any more with the spacing');
   say(missing('hidden'), 'that the page hides with the spacing');
   return has.length === 0 ? null : `not judged for being cut off by text spacing: ${has.join(', ')}`;
+}
+
+/**
+ * What the check left unjudged on this page, as data: what textSpacingNote says in words. What is cut off without the spacing
+ * too is judged, as meant, whatever can be told of it with the spacing.
+ */
+export function textSpacingUnjudged(before: PageContent, after: PageContent, held = NOTHING_HELD): UnjudgedItem[] {
+  const [there, meant] = [keysOf(before), new Set(before.cut.map((i) => i.key))];
+  const out = [...unjudgedOn(before), ...unjudgedOn(after, after.unsure.filter((i) => !meant.has(i.key)))];
+  for (const c of after.cut) if (!there.has(c.key)) out.push({ why: 'content that is there only with the spacing, and cut off', element: c.element });
+  const asked = new Map([...before.whole, ...before.unsure].map((i) => [i.key, elementOf(i)]));
+  for (const { key, property, how } of held.texts) {
+    const element = asked.get(key);
+    if (element !== undefined) out.push({ why: how === 'kept' ? `text whose own ${property} kept the spacing out` : `text whose ${property} can't be told`, element, inside: true });
+  }
+  const whole = new Map(before.whole.map((i) => [i.key, elementOf(i)]));
+  for (const { key, how } of after.missing) {
+    const element = whole.get(key);
+    if (element !== undefined && how !== 'lost') out.push({ why: how === 'removed' ? 'content that is not in the page any more with the spacing' : 'content that the page hides with the spacing', element, inside: true });
+  }
+  return out;
 }

@@ -336,6 +336,79 @@ describe('matched, unmatched and not-judged', () => {
     });
   });
 
+  // issue #324: a unit that passed may have left an item unjudged, and says so as data
+  describe('an exception for an item its unit left unjudged', () => {
+    const BUTTON_PATH = 'body > main:nth-of-type(1) > button:nth-of-type(2)';
+    const WHY = 'test input: what cuts it off cannot be told';
+    const unit = (left: CheckUnitResult['unjudged'], findings: Finding[] = []): CheckUnitResult => ({
+      unit: `${unitId('default', DARK)}#reflow`, scope: 'web', stage: 'rendered', outcome: findings.length > 0 ? 'fail' : 'pass', findings, ...(left === undefined ? {} : { unjudged: left }),
+    });
+    const left = (element: string, rule = 'web/reflow') => [{ rule, why: WHY, elements: [element], inside: true as const }];
+    const run = async (ex: Ex, own: CheckUnitResult) =>
+      go(await repo(buttonWith({ rule: 'web/reflow', configurations: 'all', ...ex })), web([...rendered(NIGHTLY_CONFIGS), own], () => true), { tier: 'nightly' });
+
+    it.each([
+      ['by its own path', [BUTTON_PATH]],
+      ['by an element around it, which a finding may name', ['body > main:nth-of-type(1)']],
+      ['by all', 'all' as const],
+    ])('is not judged where it selects the item %s: the run says why and does not fail', async (_how, elements) => {
+      const r = await run({ elements }, unit(left(BUTTON_PATH)));
+      expect(r.exceptions[0]!.status).toBe('not-judged');
+      expect(r.exceptions[0]!.detail).toContain(BUTTON_PATH);
+      expect(r.exceptions[0]!.detail).toContain(WHY);
+      expect(r.results.some((x) => x.unit.startsWith('web:rendered-exception:'))).toBe(false);
+      expect(r.evaluation.exitCode).toBe(0);
+    });
+
+    it.each([
+      ['its unit judged everything', {}, undefined],
+      ['the item is another element', { elements: ['body > main:nth-of-type(1) > button:nth-of-type(1)'] }, left(BUTTON_PATH)],
+      ['its path only begins like the item\'s', { elements: ['body > main:nth-of-type(1) > button:nth-of-type(2'] }, left(BUTTON_PATH)],
+      ['the item lies around its element', { elements: [`${BUTTON_PATH} > span:nth-of-type(1)`] }, left(BUTTON_PATH)],
+      ['the item is unjudged for another rule', {}, left(BUTTON_PATH, 'web/text-spacing')],
+    ])('still matches nothing where %s', async (_what, ex, items) => {
+      const r = await run(ex, unit(items));
+      expect(r.exceptions[0]!.status).toBe('unmatched');
+      expect(r.evaluation.exitCode).toBe(1);
+    });
+
+    // what the unit lists besides names, and where a finding would name just the element listed
+    const listed = (over: object) => [{ rule: 'web/reflow', why: WHY, elements: [] as string[], ...over }];
+    it.each([
+      ['more than it names', { elements: ['main'] }, listed({ more: true }), 'not-judged', "elements it can't name"],
+      ['more than it names, for all', {}, listed({ more: true }), 'not-judged', "elements it can't name"],
+      ['what no exception can name, for all', {}, listed({ unnamed: true }), 'not-judged', 'elements no exception can name'],
+      ['several, for all', {}, listed({ elements: ['main', 'nav'] }), 'not-judged', 'main and others'],
+      ['one beside what no exception can name, for all', {}, listed({ elements: ['main'], unnamed: true }), 'not-judged', 'main and others'],
+      ['what no exception can name, for one it names', { elements: ['main'] }, listed({ unnamed: true }), 'unmatched', undefined],
+      ['an element a finding would name itself, for one around it', { elements: ['body > main'] }, listed({ elements: ['body > main > a'] }), 'unmatched', undefined],
+    ])('left unjudged: %s', async (_what, ex, items, status, says) => {
+      const r = await run(ex, unit(items));
+      expect(r.exceptions[0]!.status).toBe(status);
+      if (says !== undefined) expect(r.exceptions[0]!.detail).toBe(`${unitId('default', DARK)}#reflow could not judge ${says} for web/reflow: ${WHY}; the exception may still cover it, so keep it`);
+    });
+
+    it('is unmatched where only a configuration, a state or a unit it does not select left something', async () => {
+      const at = (state: string, c: RenderConfig): CheckUnitResult[] => rendered(NIGHTLY_CONFIGS).map((u) => (u.unit === unitId(state, c) ? { ...u, unjudged: left(BUTTON_PATH, RULE) } : u));
+      const status = async (units: CheckUnitResult[]) => (await go(await repo(buttonWith({})), web(units), { tier: 'nightly' })).exceptions[0]!.status;
+      expect([await status(at('default', LIGHT)), await status(at('default', DARK)), await status(at('hover', LIGHT))]).toEqual(['not-judged', 'unmatched', 'unmatched']);
+    });
+
+    it('a pr run says nothing new of it, and the report carries it in the unit alone', async () => {
+      const root = await repo(buttonWith({ rule: 'web/reflow', configurations: 'all' }));
+      const r = await go(root, web([...rendered(PR_CONFIGS), unit(left(BUTTON_PATH))], () => true));
+      expect(r.exceptions[0]!.detail).toContain('only a nightly run renders every configuration');
+      expect(r.results.filter((x) => x.unjudged !== undefined).map((x) => [x.unit, x.outcome, x.unjudged])).toEqual([[`${unitId('default', DARK)}#reflow`, 'pass', left(BUTTON_PATH)]]);
+    });
+
+    it('is matched where it covers a finding too', async () => {
+      const found: Finding = { rule: 'web/reflow', scope: 'web', stage: 'rendered', message: 'cut off', render: { component: 'Button', state: 'default', config: DARK, element: BUTTON_PATH } };
+      const r = await run({ elements: 'all' }, unit(left('body > main:nth-of-type(1) > a:nth-of-type(1)'), [found]));
+      expect(r.exceptions[0]!.status).toBe('matched');
+      expect(r.evaluation.exitCode).toBe(0);
+    });
+  });
+
   it('a listed state that matched nothing beside one that did is printed, not failing', async () => {
     const root = await repo(buttonWith({ states: ['default', 'hover'] }));
     const r = await go(root, web(rendered(PR_CONFIGS, [axe('default', LIGHT)])));

@@ -328,3 +328,23 @@ describe("measuredEstimates: the estimates of ATF whose own text the kit measure
     expect(among(FILTERS, low('Filters', { type: 'ERROR' }), low('Filters', { id: 9 }), low('Filters', { check: 'ImageContrastCheck' }), low('Filters', { elementOrAncestorNotEnabled: true }))).toEqual([]);
   });
 });
+
+// issue #324: what the measurement could not tell goes into the unit as data, by the name an exception would use
+describe('what the text contrast unit left unjudged', () => {
+  const OUTLINE = 'the same words are drawn around it, as an outline is, and it is weak without that';
+  const outlined = { ratio: 1, outlinedRatio: 21 };
+
+  it('names a text whose outline decides by its test tag, and says when it has none', () => {
+    const u = judge(texts(outlined, { ...outlined, elementName: null }));
+    expect(u.unjudged).toEqual([{ rule: 'android/text-contrast', why: OUTLINE, elements: ['save'], unnamed: true }]);
+  });
+
+  it('says of what the kit could not verify that its name is not known', () => {
+    const u = judge({ ...texts({ ratio: 9 }), notVerified: [not('no-background', 'nothing opaque is drawn behind the text'), not('shadow', 'the text has a shadow')] });
+    expect(u.unjudged).toEqual(['nothing opaque is drawn behind the text', 'the text has a shadow'].map((why) => ({ rule: 'android/text-contrast', why, elements: [], more: true })));
+  });
+
+  it('lists nothing where all was judged, nor what WCAG exempts', () => {
+    for (const c of [texts({ ratio: 9 }), texts({}), texts({ inactive: true, ...outlined }), { ...texts({ ratio: 9 }), behindDim: 3 }]) expect(judge(c)).not.toHaveProperty('unjudged');
+  });
+});

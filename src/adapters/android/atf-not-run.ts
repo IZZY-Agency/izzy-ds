@@ -244,7 +244,8 @@ const MIN_TARGET_DP = 48;
 
 const atEdge = (a: AtfResult): boolean => a.type === 'NOT_RUN' && a.elementAgainstScrollableEdge === true;
 const targetAtEdge = (a: AtfResult): boolean => atEdge(a) && a.check === 'TouchTargetSizeCheck' && EDGE_TARGET_IDS.has(a.id);
-const contrastAtEdge = (a: AtfResult): boolean => atEdge(a) && a.check === 'TextContrastCheck' && a.id === EDGE_CONTRAST_ID;
+/** Whether [a] says nothing of a text's contrast because only a strip of it is on the screen, at a scrollable edge. */
+export const contrastAtEdge = (a: AtfResult): boolean => atEdge(a) && a.check === 'TextContrastCheck' && a.id === EDGE_CONTRAST_ID;
 const tooSmall = (s: AtfResult['elementFullSize']): boolean => s != null && (s.width < MIN_TARGET_DP || s.height < MIN_TARGET_DP);
 
 /** [a], or the `ERROR` it is when it is a `NOT_RUN` of a target at a scrollable edge whose full size is too small. */

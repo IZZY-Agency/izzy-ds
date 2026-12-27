@@ -15,6 +15,7 @@ import type { AdapterContext } from '../../../core/adapter.js';
 import { readBytesSafe, readTextSafe, removeTreeSafe, resolveInside, sha256, writeFileSafe } from '../../../core/safe-fs.js';
 import type { Spec } from '../../../core/seams.js';
 import type { CheckUnitResult, Finding, Gap, RenderConfig, Tier } from '../../../core/types.js';
+import type { UnjudgedItems } from '../../../core/unjudged.js';
 import { fingerprintAll } from '../../../check/baseline.js';
 import { withHint } from '../../../check/hints.js';
 import { renderedUnitId } from '../../../check/units.js';
@@ -226,9 +227,10 @@ interface Built {
   errors: string[];
   notRun: { check: string; why: string }[]; // a check of the unit that didn't run, by the name its own unit takes
   notes: string[];
+  unjudged: UnjudgedItems[]; // what a check that ran couldn't judge, by its rule
   requires?: 'ci-environment';
 }
-const built = (unit: string): Built => ({ unit, findings: [], errors: [], notRun: [], notes: [] });
+const built = (unit: string): Built => ({ unit, findings: [], errors: [], notRun: [], notes: [], unjudged: [] });
 /**
  * Outcome precedence: error > fail > not-run > pass; detail lists what didn't run (and what the motion pass couldn't
  * judge). A fail unit holds nothing but its findings: a check that didn't run beside a finding is its own not-run unit,
@@ -243,9 +245,10 @@ function resultsOf(b: Built, sibling: (check: string) => string = (c) => `${b.un
       unit: id, scope: 'web', stage: 'rendered', outcome, findings, ...(detail === '' ? {} : { detail }), ...(b.requires === undefined ? {} : { requires: b.requires }),
     };
   };
+  const left = b.unjudged.length === 0 ? {} : { unjudged: b.unjudged };
   if (b.errors.length > 0) return [unit(b.unit, 'error', [], [...b.errors, ...b.notRun.map((n) => n.why), ...b.notes])];
-  if (b.findings.length === 0) return [unit(b.unit, b.notRun.length > 0 ? 'not-run' : 'pass', [], [...b.notRun.map((n) => n.why), ...b.notes])];
-  return [unit(b.unit, 'fail', b.findings, b.notes), ...b.notRun.map((n) => unit(sibling(n.check), 'not-run', [], [n.why]))];
+  if (b.findings.length === 0) return [{ ...unit(b.unit, b.notRun.length > 0 ? 'not-run' : 'pass', [], [...b.notRun.map((n) => n.why), ...b.notes]), ...left }];
+  return [{ ...unit(b.unit, 'fail', b.findings, b.notes), ...left }, ...b.notRun.map((n) => unit(sibling(n.check), 'not-run', [], [n.why]))];
 }
 
 const renderOf = (u: RenderUnit, element?: string, check?: string): NonNullable<Finding['render']> => ({
@@ -353,6 +356,8 @@ export function unitResults(u: RenderUnit, o: UnitOutcome, imp: Impeccable | und
     if (o.error !== undefined && carried.length > 0) main.errors.push(o.error);
     else {
       if (o.axeUnrest !== undefined) main.notes.push(UNREST[o.axeUnrest]);
+      const axeRule = carried.includes('axe-320') ? 'web/axe-320/' : AXE_RULE;
+      main.unjudged.push(...(o.axeUnjudged ?? []).map((l) => ({ ...l, rule: `${axeRule}${l.rule}` })), ...(o.reflowUnjudged ?? []), ...(o.textSpacingUnjudged ?? []));
       if (carried.includes('axe')) {
         if (o.axe === undefined) main.errors.push('axe recorded no result');
         else main.findings.push(...o.axe.map((a) => axeFinding(u, a)));

@@ -15,16 +15,19 @@
 //   and the spec stage reports `<p>/rendered-exception-evidence`, or an error unit when the path couldn't be read;
 // - matched: it suppressed at least one finding in this run. States it lists that matched nothing are printed beside it, as
 //   (in every status from here on) are the printed names it lists by which no exception can name an element (`misnamed`);
-// - unmatched: it suppressed nothing, and every unit it selects was judged in this run. Only a nightly run renders
+// - unmatched: it suppressed nothing, and every unit it selects was judged in this run, with all it selects in them. Only a nightly run renders
 //   every configuration of every component (rendered.ts), so only a nightly run can show that; the run reports
 //   `<p>/rendered-exception-unmatched`;
 // - not-judged: it suppressed nothing, and this run did not judge every unit it selects (a pr run, a platform-wide
-//   rendered gap, a selected state that errored or did not run). Printed with the reason, never failing.
+//   rendered gap, a selected state that errored or did not run), or a unit that ran left unjudged what it selects (issue
+//   #324, leftUnjudged). Printed with the reason, never failing.
 // None of the `<p>/rendered-exception-*` findings can be excepted (they carry no render), baselined or accepted.
 import type { RuleVerdict } from '../core/adapter.js';
 import type { RenderedException, Spec } from '../core/seams.js';
 import type { CheckUnitResult, Finding, Platform, RenderConfig, Tier } from '../core/types.js';
+import type { UnjudgedItems } from '../core/unjudged.js';
 import { implementationExists } from '../spec/integrity.js';
+import { withHint } from './hints.js';
 import { parseRenderedUnitId } from './units.js';
 
 export type ExceptionRuleKind = 'unmatched' | 'expired' | 'rule' | 'evidence';
@@ -266,6 +269,34 @@ export function applyExceptions(results: readonly CheckUnitResult[], inForce: re
   return { results: out, coveredBy };
 }
 
+/** Which of `left`, that a unit left unjudged, `e` selects, in words; undefined when it selects none. */
+function selects(e: RenderedException, left: UnjudgedItems): string | undefined {
+  if (e.elements === 'all') {
+    const [first, ...rest] = left.elements;
+    if (first !== undefined) return rest.length === 0 && left.more === undefined && left.unnamed === undefined ? first : `${first} and others`;
+    return left.more ? "elements it can't name" : 'elements no exception can name';
+  }
+  const named = e.elements;
+  const hit = left.elements.find((el) => named.some((n) => n === el || (left.inside === true && el.startsWith(`${n} > `))));
+  // others are there whose names aren't: one of them may be the exception's
+  return hit ?? (left.more ? "elements it can't name" : undefined);
+}
+
+/**
+ * Why `r`, a unit that ran at a place `e` selects, doesn't show that `e` matches nothing: it left unjudged what `e` selects
+ * (issue #324), so the measurement can't tell, and nothing a team accepted is called stale for that. Undefined when it judged
+ * all of it. This is the one place that matches the two. An element is told by the name a finding would give it, and with
+ * `inside` by that of any element around it too, as a finding names the outermost one that is cut: an exception for a
+ * container is so never called stale while anything inside it is unjudged.
+ */
+function leftUnjudged(e: RenderedException, r: CheckUnitResult): string | undefined {
+  for (const left of r.unjudged ?? []) {
+    const what = left.rule === e.rule ? selects(e, left) : undefined;
+    if (what !== undefined) return withHint(`${r.unit} could not judge ${what} for ${e.rule}: ${left.why}`, 'the exception may still cover it, so keep it');
+  }
+  return undefined;
+}
+
 const ran = (r: CheckUnitResult): boolean => r.outcome === 'pass' || r.outcome === 'fail';
 
 export interface JudgeInput {
@@ -288,7 +319,7 @@ const OWNED: ReadonlySet<string | undefined> = new Set([...Object.values(OWN_CHE
 /**
  * Why an exception that matched nothing can't be called stale in this run, or null when every unit it selects was
  * judged: a nightly run, the platform's rendered stage whole, and at each listed state at least one unit, every unit
- * at a selected configuration passed or failed, and no coverage gap. For a rule whose check has units of its own (ownCheck) only those count,
+ * at a selected configuration passed or failed and left nothing unjudged that it selects, and no coverage gap. For a rule whose check has units of its own (ownCheck) only those count,
  * and for the others none of those.
  */
 export function notJudgedBecause(x: InForce, input: JudgeInput): string | null {
@@ -318,6 +349,11 @@ export function notJudgedBecause(x: InForce, input: JudgeInput): string | null {
     // configuration stands for the state: an adapter leaves an error or not-run unit for every configuration it planned
     // and didn't render (the web adapter's plannedResults), so a selected configuration with no unit isn't in the matrix.
     if (!at.some((r) => ran(r) && parseRenderedUnitId(r.unit)!.config !== null)) return `no ${platform} unit with a well-formed configuration rendered ${x.spec.name}/${state}`;
+    for (const r of at) {
+      const { config } = parseRenderedUnitId(r.unit)!;
+      const left = config !== null && selectsConfig(x.exception, config) ? leftUnjudged(x.exception, r) : undefined;
+      if (left !== undefined) return left;
+    }
   }
   return null;
 }

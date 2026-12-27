@@ -22,7 +22,7 @@ import { readEmulatorRun, type CopyLimits, type EmulatorRun } from './copy-again
 import { chooseEmulator, type EmulatorChoice, type EmulatorRead } from './emulator.js';
 import type { ProcessResult, Runner } from './exec.js';
 import { elementKey, elementName, printedElement, unknownAdvice, unplacedWhy } from './element-names.js';
-import { androidExceptionRules, exceptable } from './exception-rules.js';
+import { androidExceptionRules, atfUnjudged, exceptable } from './exception-rules.js';
 import { gradleLaunch } from './gradle.js';
 import { androidDistDir, type AndroidOptions } from './options.js';
 import {
@@ -843,7 +843,8 @@ export async function runAndroidRendered(ctx: AdapterContext<AndroidOptions>, de
         .filter((a) => a.type === 'NOT_RUN' && !notRunDoesNotApply(a) && !namedByNote(a))
         .map((a) => `${a.check} ${a.id}`))];
       if (skipped.length > 0) return { ...err(withNotes(`ATF reported NOT_RUN for ${skipped.join(', ')}: a check that should have run did not, so this unit is not verified`)), findings };
-      const noted = notes.length === 0 ? {} : { detail: notes.join('; ') };
+      const left = atfUnjudged(r.a11y);
+      const noted = { ...(notes.length === 0 ? {} : { detail: notes.join('; ') }), ...(left.length === 0 ? {} : { unjudged: left }) };
       if (findings.length > 0) return { ...base(unit), outcome: 'fail', findings, requires: 'ci-environment', ...noted, ...warningAdvice(r.a11y, options.a11yFailOn, measured, otherTextEstimates(drawnText, r.a11y)) };
       const suppressed = suppressedOnly(r.a11y);
       if (suppressed !== null) return notRun(withNotes(suppressed));

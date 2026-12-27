@@ -4,7 +4,8 @@
 // check that could not be done are `error` units without a rule, so no exception can name them.
 import type { RuleVerdict } from '../../core/adapter.js';
 import type { Finding } from '../../core/types.js';
-import { ATF_NOT_RUN_TABLE_VERSION } from './atf-not-run.js';
+import { unjudgedItems, type UnjudgedItems } from '../../core/unjudged.js';
+import { ATF_NOT_RUN_TABLE_VERSION, contrastAtEdge, notRunAtScrollableEdge } from './atf-not-run.js';
 import { MAX_ELEMENT_NAME } from './element-names.js';
 import type { AtfResult, MeasuredText } from './render-results.js';
 
@@ -64,6 +65,17 @@ export function exceptable(a: AtfResult): Exceptable {
   if (a.elementName === null) return { refused: 'it has no test tag; give it a Modifier.testTag that no other element of the screen has' };
   return usable(a.elementName);
 }
+
+/**
+ * What of [results] was left unjudged for a doubt, as data (issue #324): a text cut at a scrollable edge. Not what the judge
+ * decides another way or a rule exempts: a cut target whose full size is large enough, contrast on an inactive control, an
+ * estimate for a text the contrast unit measured. No later run finds anything there.
+ */
+export const atfUnjudged = (results: readonly AtfResult[]): UnjudgedItems[] =>
+  unjudgedItems('android/a11y.TextContrastCheck', results.filter((a) => notRunAtScrollableEdge(a) && contrastAtEdge(a)).map((a) => {
+    const name = exceptable(a);
+    return { why: 'its text is cut by a scrollable edge in this configuration', ...('name' in name ? { element: name.name } : {}) };
+  }));
 
 /**
  * What a spec's exception may call the measured text [t] (#167): the name must lead to this text alone. A name of an element

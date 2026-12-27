@@ -294,3 +294,25 @@ describe('impeccableByUnit', () => {
     expect(findings.map((f) => [f.rule, f.render?.element, f.stage])).toEqual([['web/impeccable/low-contrast', 'p', 'rendered']]);
   });
 });
+
+// issue #324: what a check left unjudged goes into the unit as data, and changes nothing else about it
+describe('unitResults with what was left unjudged', () => {
+  const left = (rule: string) => [{ rule, why: 'test input', elements: ['body > a:nth-of-type(1)'] }];
+  it.each<[RenderUnit['checks'], UnitOutcome, UnitOutcome, string]>([
+    [['axe'], { id: '', axe: [] }, { id: '', axe: [], axeUnjudged: left('color-contrast') }, 'web/axe/color-contrast'],
+    [['axe-320'], { id: '', axe: [] }, { id: '', axe: [], axeUnjudged: left('color-contrast') }, 'web/axe-320/color-contrast'],
+    [['reflow'], { id: '', reflow: [] }, { id: '', reflow: [], reflowUnjudged: left('web/reflow') }, 'web/reflow'],
+    [['text-spacing'], { id: '', textSpacing: [] }, { id: '', textSpacing: [], textSpacingUnjudged: left('web/text-spacing') }, 'web/text-spacing'],
+  ])('%j carries it by the rule an exception names', (checks, without, withIt, rule) => {
+    const u = unitWith(checks);
+    const [plain, unit] = [without, withIt].map((o) => unitResults(u, { ...o, id: u.id }, undefined, true, CLI)[0]!);
+    expect(plain!.unjudged).toBeUndefined();
+    expect(unit).toEqual({ ...plain, unjudged: left(rule) });
+  });
+
+  it('a failing unit carries it too', () => {
+    const u = unitWith(['reflow']);
+    const [unit] = unitResults(u, { id: u.id, reflow: [{ element: 'x', by: 5, why: 'scrolls' }], reflowUnjudged: left('web/reflow') }, undefined, true, CLI);
+    expect(unit).toMatchObject({ outcome: 'fail', unjudged: left('web/reflow') });
+  });
+});

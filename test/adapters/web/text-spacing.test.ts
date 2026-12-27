@@ -5,7 +5,7 @@ import { renderedUnitId } from '../../../src/check/units.js';
 import { readPageContent, type ContentItem, type CutItem, type MissingItem, type PageContent } from '../../../src/adapters/web/rendered/cut-content.js';
 import type { RenderUnit, UnitOutcome } from '../../../src/adapters/web/rendered/plan-file.js';
 import { impeccableUnits, unitResults } from '../../../src/adapters/web/rendered/run-rendered.js';
-import { readHeld, textSpacingFaults, textSpacingNote, type HeldSpacing } from '../../../src/adapters/web/rendered/text-spacing.js';
+import { readHeld, textSpacingFaults, textSpacingNote, textSpacingUnjudged, type HeldSpacing } from '../../../src/adapters/web/rendered/text-spacing.js';
 
 const NO_PARAGRAPH = { kept: 0, unread: 0 };
 const NONE = { shadow: 0, shape: 0, frame: 0, blank: 0, bound: 0, margin: 0, spacing: 0, end: 0, edge: 0 };
@@ -148,4 +148,41 @@ describe('a text spacing unit', () => {
 
 it('an answer that is no measurement is refused in the words of the check that asked', () => {
   expect(() => readPageContent('x', 'text spacing')).toThrow(/^the page's answer to the text spacing measurement can't be read, so nothing was checked: /);
+});
+
+// issue #324: what the note counts, as data, by the path an exception would use
+describe('textSpacingUnjudged', () => {
+  const unsure = (name: string) => ({ ...item(name), why: 'edge' as const });
+  const EDGE = expect.stringContaining('content that a script scrolled out of view');
+
+  it('names what could not be judged before or with the spacing, but not what is cut off without it too', () => {
+    const before = content({ unsure: [unsure('a')], whole: [item('b')], cut: [cut('c', 'x', 5)], unjudged: { ...NONE, edge: 1 } });
+    const after = content({ unsure: [unsure('b'), unsure('c'), unsure('new')], unjudged: { ...NONE, edge: 3 } });
+    expect(textSpacingUnjudged(before, after)).toEqual(['a', 'b', 'new'].map((element) => ({ why: EDGE, element, inside: true })));
+  });
+
+  it('names what is there only with the spacing by the element a finding would name', () => {
+    expect(textSpacingUnjudged(content({ whole: [item('a')] }), content({ cut: [cut('a', 'x', 5), cut('new', 'y', 9)] }))).toEqual([
+      { why: 'content that is there only with the spacing, and cut off', element: 'y' },
+    ]);
+  });
+
+  it('names a text that did not take the spacing, unless it is cut off without it too', () => {
+    const held: HeldSpacing = { texts: [
+      { key: 'a#0', property: 'line-height', how: 'kept' }, { key: 'b#0', property: 'word-spacing', how: 'unread' }, { key: 'c#0', property: 'line-height', how: 'kept' },
+    ], paragraphs: NO_PARAGRAPH };
+    const before = content({ whole: [item('a')], unsure: [], cut: [cut('c', 'x', 5)] });
+    before.whole.push(item('b'));
+    expect(textSpacingUnjudged(before, content({}), held)).toEqual([
+      { why: 'text whose own line-height kept the spacing out', element: 'a', inside: true }, { why: "text whose word-spacing can't be told", element: 'b', inside: true },
+    ]);
+  });
+
+  it('names what was whole and is removed or hidden with the spacing by where it was; what is lost is a finding', () => {
+    const before = content({ whole: ['a', 'b', 'c'].map((n) => item(n)), cut: [cut('d', 'x', 5)] });
+    const after = content({ missing: [missing('a#0', 'removed'), missing('b#0', 'hidden', 'z'), missing('c#0', 'lost', 'z'), missing('d#0', 'removed')] });
+    expect(textSpacingUnjudged(before, after)).toEqual([
+      { why: 'content that is not in the page any more with the spacing', element: 'a', inside: true }, { why: 'content that the page hides with the spacing', element: 'b', inside: true },
+    ]);
+  });
 });
