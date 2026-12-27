@@ -575,7 +575,7 @@ describe('runCheck: compat', () => {
 
     it.each([
       ['every file in scope needs the tools', ['src/a.css'], {}],
-      ['the adapter does not say (web and iOS today)', ['src/a.css', CATALOG], { filesForTools: undefined }],
+      ['the adapter does not say (web today)', ['src/a.css', CATALOG], { filesForTools: undefined }],
       ['a file outside the globs needs none', ['src/a.css', 'docs/x.xml'], {}],
     ] as [string, string[], StubInit][])('a refusal stops the platform as before when %s', async (_why, files, init) => {
       const { web, r } = await at(files, { toolVersions: OLD, ...init });
