@@ -31,14 +31,17 @@ import { z } from 'zod';
 import { reportedToAbsolute, resolveToolPath } from '../../check/tool-paths.js';
 import type { AdapterContext } from '../../core/adapter.js';
 import { loadCompat } from '../../core/compat.js';
-import { takesFile, walkRepo, type RepoGap } from '../../core/glob.js';
+import { takesFile, walkRepo } from '../../core/glob.js';
 import { NativeIntegrityError } from '../../core/native.js';
 import { makeScratchDir, mkdirSafe, readBytesCapped, readTextSafe, removeTreeSafe, resolveInside, sha256, writeFileSafe } from '../../core/safe-fs.js';
+import type { CheckScope } from '../../core/seams.js';
 import type { CheckUnitResult, Finding } from '../../core/types.js';
 import { cliCommand } from '../../lifecycle/package.js';
 import { trustRecord, verifyTrust } from '../../lifecycle/trust/store.js';
 import { gapsInScope, unreadUnits } from '../../check/gaps.js';
-import { copyUnits } from './copy.js';
+import { linksInScope, linkUnits, sourceLinks } from '../../check/links.js';
+import { withHint } from '../../check/hints.js';
+import { copyUnits, stringFiles, type AndroidWalk } from './copy.js';
 import { renderDetektYaml } from './detekt-config.js';
 import type { Runner } from './exec.js';
 import { gradleLaunch } from './gradle.js';
@@ -86,6 +89,7 @@ const unit = (id: string, outcome: CheckUnitResult['outcome'], findings: Finding
 const errorUnit = (id: string, detail: string) => unit(id, 'error', [], detail);
 const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err));
 const lastLines = (text: string) => text.trimEnd().split(/\r?\n/).slice(-STDERR_LINES).join('\n');
+/** What detekt judges: Kotlin sources and Kotlin scripts. */
 const isKotlin = (f: string) => f.endsWith('.kt') || f.endsWith('.kts');
 
 /**
@@ -157,20 +161,40 @@ export function trustedByStore(root: string, env: NodeJS.ProcessEnv): (candidate
 
 // The kit's own output folder is left out as a folder, not by the registry's `generated.android` list: a pull request
 // can edit that list, so it must not be able to take a user's file out of the checks (as src/adapters/web/source/files.ts).
-const notChecked = (ctx: AdapterContext<AndroidOptions>) => [...(ctx.config.platforms.android?.generated ?? []), '.izzy-ds/**', `${androidDistDir(ctx.config)}/**`];
+const notChecked = (ctx: Pick<AdapterContext<AndroidOptions>, 'config'>) => [...(ctx.config.platforms.android?.generated ?? []), '.izzy-ds/**', `${androidDistDir(ctx.config)}/**`];
 
-/**
- * The files in scope: `platforms.android.source`, less `generated`, the kit's folder and the kit's own output folder, and
- * what the walk could not look at.
- */
-async function sourceFiles(ctx: AdapterContext<AndroidOptions>): Promise<{ files: string[]; gaps: RepoGap[] }> {
+type Selection = Pick<AdapterContext<AndroidOptions>, 'root' | 'config'>;
+
+/** The walk of `platforms.android.source`, whatever the scope: less `generated`, the kit's folder and the kit's own output folder. */
+async function sourceFiles(ctx: Selection): Promise<AndroidWalk> {
   const globs = ctx.config.platforms.android?.source ?? [];
   const keep = (f: string) => isKotlin(f) || f.endsWith('.xml');
-  const { files: whole, gaps } = await walkRepo(ctx.root, globs, notChecked(ctx), { keep });
-  if (ctx.scope.all) return { files: whole, gaps };
-  const scoped = new Set(ctx.scope.files);
-  return { files: whole.filter((f) => scoped.has(f)), gaps: gapsInScope(ctx.root, gaps, ctx.scope, (f) => takesFile(f, globs, notChecked(ctx), keep), ctx.rejected) };
+  const { files, links, linkedFolders, gaps } = await walkRepo(ctx.root, globs, notChecked(ctx), { keep, linkedFolders: true });
+  return { files, gaps, links: sourceLinks(links, linkedFolders), takes: (f) => takesFile(f, globs, notChecked(ctx), keep) };
 }
+
+/** The walk's files in scope, by kind. `kotlin` is what detekt gets. */
+function takenInScope({ files }: AndroidWalk, scope: CheckScope): { kotlin: string[]; xml: string[] } {
+  const scoped = scope.all ? null : new Set(scope.files);
+  const taken = scoped === null ? files : files.filter((f) => scoped.has(f));
+  return { kotlin: taken.filter(isKotlin), xml: taken.filter((f) => f.endsWith('.xml')) };
+}
+
+// What the two walks met and the stage reads nothing of, as units: the whole run's, kept to the scope. Which walks met a
+// path is told before the scope is, as the unit's words, and a gap's id, hold it.
+function gapsAndLinks(ctx: AdapterContext<AndroidOptions>, source: AndroidWalk, copy: AndroidWalk): { gaps: CheckUnitResult[]; links: CheckUnitResult[] } {
+  const kept = <T extends { path: string }>(of: (walk: AndroidWalk) => readonly T[], inScope: (walk: AndroidWalk) => readonly T[]): [T[], T[]] => {
+    const paths = new Set([...inScope(source), ...inScope(copy)].map((x) => x.path));
+    return [of(source).filter((x) => paths.has(x.path)), of(copy).filter((x) => paths.has(x.path))];
+  };
+  return {
+    gaps: unreadUnits('android', ...kept((w) => w.gaps, (w) => gapsInScope(ctx.root, w.gaps, ctx.scope, w.takes, ctx.rejected))),
+    links: linkUnits('android', ...kept((w) => w.links, (w) => linksInScope(ctx.root, w.links, ctx.scope, w.takes, ctx.rejected))),
+  };
+}
+
+/** The files the stage gives to detekt over this scope (Adapter.filesForTools): its own selection, asked before it runs. */
+export const kotlinForDetekt = async (ctx: Selection & { scope: CheckScope }): Promise<string[]> => takenInScope(await sourceFiles(ctx), ctx.scope).kotlin;
 
 type Java = { bin: string; home: string } | { problem: string };
 
@@ -881,11 +905,15 @@ async function lintUnits(stage: Stage): Promise<CheckUnitResult[]> {
   return [unit(invocation, outcome, [], incomplete.length > 0 ? incomplete.join('\n') : undefined), ...files];
 }
 
+/** What the stage says of the links in scope: Adapter.sourceLinkUnits. */
+export async function androidLinkUnits(ctx: AdapterContext<AndroidOptions>): Promise<CheckUnitResult[]> {
+  return gapsAndLinks(ctx, await sourceFiles(ctx), await stringFiles(ctx)).links;
+}
+
 /** The source stage (see the header). */
 export async function runAndroidSource(ctx: AdapterContext<AndroidOptions>, deps: SourceDeps): Promise<CheckUnitResult[]> {
-  const { files, gaps } = await sourceFiles(ctx);
-  const kotlin = files.filter(isKotlin);
-  const xml = files.filter((f) => f.endsWith('.xml'));
+  const source = await sourceFiles(ctx);
+  const { kotlin, xml } = takenInScope(source, ctx.scope);
   const units: CheckUnitResult[] = [];
 
   const ids = suppressionIds(ctx.options);
@@ -910,7 +938,10 @@ export async function runAndroidSource(ctx: AdapterContext<AndroidOptions>, deps
   const stage = new Stage(ctx, deps, cli, realRoot, scratch?.dir);
   let done = new Set<string>();
   try {
-    if (noPlace !== undefined) units.push(errorUnit('android:source:detekt', `detekt was not run: its files have no place outside the project: ${noPlace}`));
+    if (ctx.noTools) {
+      // the check holds back every Kotlin file it knows of, so one here came to light after it asked (a file made meanwhile)
+      for (const f of kotlin) units.push(errorUnit(`android:source:detekt:${f}`, withHint('detekt did not check this file: the tools were not compared with compat.json for it', 'run the check again')));
+    } else if (noPlace !== undefined) units.push(errorUnit('android:source:detekt', `detekt was not run: its files have no place outside the project: ${noPlace}`));
     else if (kotlin.length > 0) {
       const detekt = await detektUnits(stage, kotlin, suppressions, kitOff);
       units.push(...detekt.units);
@@ -929,6 +960,7 @@ export async function runAndroidSource(ctx: AdapterContext<AndroidOptions>, deps
   if (paths.length > 0) {
     units.push(errorUnit('android:source:paths', `a tool reported locations that are not files of this repository, so their findings could not be placed:\n${paths.join('\n')}`));
   }
-  const copy = await copyUnits(ctx);
-  return [...unreadUnits('android', gaps, copy.gaps), ...units, ...copy.units];
+  const strings = await stringFiles(ctx);
+  const { gaps, links } = gapsAndLinks(ctx, source, strings);
+  return [...gaps, ...links, ...units, ...(await copyUnits(ctx, strings.files))];
 }

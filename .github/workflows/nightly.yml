@@ -101,7 +101,8 @@ jobs:
 
   report:
     needs: [kill-sweep, root-tests]
-    if: ${{ !cancelled() }}
+    # not for a run by hand on another branch, whose result is read in the run; a schedule's ref is the default branch
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

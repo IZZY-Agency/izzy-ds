@@ -2,9 +2,10 @@
 // one that no job names would never run and nobody would see it: every file that asks test/helpers/mac-only.ts whether it
 // can run stands in exactly one list here, and each job runs exactly its list, with IZZY_DS_REQUIRE_MAC_TESTS=1, which
 // turns a skip into a failure.
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { parse } from 'yaml';
 import { describe, expect, it } from 'vitest';
+import { filesOfRepo } from '../helpers/repo-files.js';
 
 const JOBS: Record<string, string[]> = {
   // needs nothing but a Mac, its Xcode and its volumes
@@ -128,8 +129,8 @@ const NAMES_THE_PLATFORM: Record<string, string[]> = {
 };
 
 const SELF = 'test/repo/mac-tests.test.ts';
-const sources = new Map(readdirSync('test', { recursive: true, encoding: 'utf8' }).map((f) => `test/${f.replaceAll('\\', '/')}`)
-  .filter((f) => f.endsWith('.ts') && !f.startsWith('test/fixtures/') && f !== SELF).sort().map((f) => [f, readFileSync(f, 'utf8')]));
+const sources = new Map(filesOfRepo('test')
+  .filter((f) => f.endsWith('.ts') && !f.startsWith('test/fixtures/') && f !== SELF).map((f) => [f, readFileSync(f, 'utf8')]));
 const tests = [...sources.keys()].filter((f) => f.endsWith('.test.ts') && f !== 'test/helpers/mac-only.test.ts');
 const text = sources;
 

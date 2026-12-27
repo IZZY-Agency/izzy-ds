@@ -33,7 +33,7 @@ import { copyUnits } from './copy.js';
 import { choosePacks } from './eslint-packs.js';
 import { runEslint } from './eslint-run.js';
 import { markupLocals } from './feeds.js';
-import { generatedOf, narrow, runScope, summaryOf, withResolvedStylesheets, type ParseCache, type RunScope, type SourceFiles } from './files.js';
+import { generatedOf, narrow, runScope, sourceFiles, summaryOf, withResolvedStylesheets, type ParseCache, type RunScope, type SourceFiles } from './files.js';
 import { designLookups, type DesignLookup } from './impeccable-design.js';
 import { runImpeccable, sourceFindings } from './impeccable-run.js';
 import { markupStyleBlocks } from './preprocessor-compile.js';
@@ -44,6 +44,8 @@ import { prepareTailwind, tailwindUnitsOf } from './tailwind-judge.js';
 import { motionFailure } from './stylelint-rules.js';
 import { checkSites } from './templates/index.js';
 import { gapUnits } from '../../../check/gaps.js';
+import { matchesAny } from '../../../check/files.js';
+import { linkUnits } from '../../../check/links.js';
 import { withHint } from '../../../check/hints.js';
 import { byCodePoint } from '../../../core/order.js';
 import { cliCommand } from '../../../lifecycle/package.js';
@@ -114,6 +116,7 @@ export async function runSource(ctx: AdapterContext<WebOptions>): Promise<CheckU
   const reported = [...stylelint.units, ...templates].flatMap((u) => u.findings);
   const units = [
     ...gapUnits(files.gaps, { prefix: 'web:source', scope: 'web', stage: 'source', globs: 'platforms.web.source' }),
+    ...linkUnits('web', files.links),
     ...stylelint.units,
     ...unsupportedUnits(files.unsupported, 'templates'),
     ...templates,
@@ -124,6 +127,16 @@ export async function runSource(ctx: AdapterContext<WebOptions>): Promise<CheckU
     ...(await copyUnits(ctx)),
   ];
   return units.sort((a, b) => byCodePoint(a.unit, b.unit));
+}
+
+/**
+ * What the stage says of the links in scope: Adapter.sourceLinkUnits. A catalog the config names is read through a link, so
+ * one a source glob matches (an edit of any other starts nothing, linked or not) is its copy and pseudo-locale units.
+ */
+export async function sourceLinkUnits(ctx: AdapterContext<WebOptions>): Promise<CheckUnitResult[]> {
+  const files = ctx.scope.all ? [] : ctx.scope.files.filter((f) => matchesAny(f, ctx.config.platforms.web?.source ?? []));
+  const catalogs = { ...ctx, scope: { all: false as const, files, components: [] }, rejected: [] };
+  return [...linkUnits('web', (await sourceFiles(ctx)).links), ...(await pseudoUnits(catalogs)), ...(await copyUnits(catalogs))];
 }
 
 // ---- stylelint and the compiled check ----
