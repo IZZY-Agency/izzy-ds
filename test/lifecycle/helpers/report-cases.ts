@@ -1,5 +1,5 @@
 // Issue #309: the stopped runs whose next run has something to say, one for each kind of report. Every plan and file is a test input.
-import { existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { expect } from 'vitest';
 import { applyCommand, type ApplyCliOptions } from '../../../src/cli/commands/apply.js';
@@ -9,6 +9,7 @@ import { loadJournal } from '../../../src/lifecycle/plan/journal.js';
 import { saveManifest } from '../../../src/lifecycle/plan/manifest.js';
 import { backupPath, stagingDir } from '../../../src/lifecycle/plan/paths.js';
 import { draftedState } from '../../../src/lifecycle/plan/plan-file.js';
+import type { CommandRunner } from '../../../src/lifecycle/plan/run.js';
 import type { ApplyStep, Plan } from '../../../src/lifecycle/plan/types.js';
 import { fakeIO, writeRepoFile } from '../../support/repo.js';
 import { applyOpts, draft, fakeRunner, planned, stopAt, type Fixture } from './apply-fixture.js';
@@ -18,15 +19,26 @@ const at = (f: Fixture, rel: string) => path.join(f.root, ...rel.split('/'));
 const scope = (f: Fixture) => [f.root, f.home].flatMap((d) => [d, realpathSync.native(d)]);
 const JOURNAL = '.izzy-ds/journal.json';
 const KIT = '.claude/skills/izzy-ds/SKILL.md';
+const KEPT_NOTE = /\/kept\.txt$/; // the note in a kept staging folder: a person can write in it
 const FILES = [KIT, 'docs/x.md', 'docs/y.md', 'docs/new.md', JOURNAL, '.izzy-ds/manifest.json'];
 /** The files a report's run may change, as they are now. */
-export const filesOf = (f: Fixture): (string | null)[] => FILES.map((rel) => (existsSync(at(f, rel)) ? readFileSync(at(f, rel), 'utf8') : null));
+export const filesOf = (f: Fixture): (string | null)[] => {
+  const staging = at(f, '.izzy-ds/staging');
+  const notes = existsSync(staging) ? (readdirSync(staging, { recursive: true }) as string[]).map((n) => n.split(path.sep).join('/')).filter((n) => KEPT_NOTE.test(n)) : [];
+  return [...FILES, ...notes.sort().map((n) => `.izzy-ds/staging/${n}`)].map((rel) => (existsSync(at(f, rel)) ? readFileSync(at(f, rel), 'utf8') : null));
+};
 
 /** `izzy-ds apply …` as the CLI runs it: what it has printed so far, and its exit code once it ended. */
-export const cliRun = (f: Fixture, opts: ApplyCliOptions) => {
+export const cliRun = (f: Fixture, opts: ApplyCliOptions, install?: ReportCase['install']) => {
   const io = fakeIO(f.root, f.env);
-  const ended = applyCommand(opts, io, { runner: fakeRunner().runner });
-  return { ended, said: () => [...io.stdout, ...io.stderr].join('') };
+  let ran = false;
+  const runner: CommandRunner = async () => {
+    const r = await install!(f);
+    ran = true; // it has written all it writes
+    return r;
+  };
+  const ended = applyCommand(opts, io, { runner: install === undefined ? fakeRunner().runner : runner });
+  return { ended, said: () => [...io.stdout, ...io.stderr].join(''), ran: () => ran };
 };
 /** What a run said, but for the list of files it put back: that is no news for a run that finds them put back already. */
 export const reportOf = (said: string): string[] => said.split('\n').filter((l) => l !== '' && !/^izzy-ds apply --rollback: restored |^ {2}\S/.test(l));
@@ -36,6 +48,8 @@ const EDITS: ApplyStep[] = [
   { kind: 'integrate', path: 'docs/y.md', before: 'y\n', after: 'y2\n', description: 'edit' },
   { kind: 'create', path: 'docs/new.md', contents: 'new\n', owner: 'project' },
 ];
+const INSTALL: ApplyStep = { kind: 'run', command: ['npm', 'install'], description: 'install' };
+const LEFT = "npm install, and the rollback doesn't undo what it may have written in node_modules";
 const stopApply = async (f: Fixture, p: Plan, when: When, after = true) => {
   const { stopped, end } = await stopAt(scope(f), { n: 1, after }, () => applyPlan(f.root, applyOpts(f, p, { consented: true })), when);
   expect(stopped, String(end !== undefined && 'error' in end ? end.error : JSON.stringify(end))).toBe(true);
@@ -59,6 +73,10 @@ export interface ReportCase {
   says: string;
   /** What the next run must say again: the whole report, or the part of it that is news to a rollback. */
   again?: string;
+  /** How the next `--rollback` ends and what it says, when that isn't the same: `apply` says that nothing was applied, a rollback that it is done. */
+  next?: { code: number; says: string };
+  /** What the run's own command does (a test input), for a run that starts one. */
+  install?: (f: Fixture) => Promise<{ code: number; stderr: string }>;
 }
 const changedByTheTeam = async (f: Fixture) => {
   const p = await begun(f);
@@ -72,7 +90,7 @@ export const REPORTS: ReportCase[] = [
   {
     name: 'what the commands may have left',
     start: async (f) => {
-      await stopApply(f, await begun(f, [...EDITS, { kind: 'run', command: ['npm', 'install'], description: 'install' }]), savedJournal, false);
+      await stopApply(f, await begun(f, [...EDITS, INSTALL]), savedJournal, false);
       await writeRepoFile(f.root, 'node_modules/.package-lock.json', '{}\n'); // test input: what the install would have left
     },
     code: 0,
@@ -114,5 +132,29 @@ export const REPORTS: ReportCase[] = [
     code: 2,
     says: 'the last apply of this plan failed and its rollback was interrupted',
     again: KEPT,
+  },
+  {
+    name: 'an interrupted rollback `apply` finished, nothing kept',
+    start: async (f) => {
+      await stopApply(f, await begun(f), wrote('new.md'));
+      expect((await stopAt(scope(f), { n: 1, after: true }, () => rollbackPending(f.root, f.env), wrote('y.md'))).stopped).toBe(true);
+    },
+    opts: { yes: true },
+    code: 2,
+    says: 'the last apply of this plan failed and its rollback was interrupted',
+    next: { code: 0, says: 'izzy-ds apply --rollback: restored ' },
+  },
+  {
+    name: "an apply's own rollback",
+    start: (f) => begun(f, [...EDITS, INSTALL]),
+    install: async (f) => {
+      await writeRepoFile(f.root, 'node_modules/.package-lock.json', '{}\n');
+      return { code: 1, stderr: 'test input' };
+    },
+    opts: { yes: true },
+    code: 2,
+    says: 'step 4 failed: npm install exited with code 1',
+    again: LEFT,
+    next: { code: 0, says: LEFT },
   },
 ];

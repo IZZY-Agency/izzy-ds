@@ -7,7 +7,7 @@ import { register } from 'node:module';
 
 register(new URL('./ts-resolve.mjs', import.meta.url));
 const { applyCommand } = await import(new URL('../../../src/cli/commands/apply.ts', import.meta.url).href);
-const { written } = await import(new URL('../../../src/cli/command-io.ts', import.meta.url).href);
+const { leave, written } = await import(new URL('../../../src/cli/command-io.ts', import.meta.url).href);
 
 // Codex review A2-11: a leading global `--root <dir>`, as the real CLI takes it (the project root; the shell's folder stays
 // io.root, as processIO keeps it)
@@ -29,4 +29,5 @@ const io = {
   ...(rootGiven === undefined ? {} : { findRoot: async () => rootGiven }),
 };
 const runner = async () => ({ code: 0, stderr: '' }); // test input: no command is run
-process.exitCode = await applyCommand({ yes: args.includes('--yes'), rollback: args.includes('--rollback'), adopt: args.includes('--adopt') }, io, { runner });
+const reportMs = Number(process.env.IZZY_TEST_REPORT_MS) || undefined; // how long a report may take (a test input)
+leave(await applyCommand({ yes: args.includes('--yes'), rollback: args.includes('--rollback'), adopt: args.includes('--adopt') }, io, { runner, reportMs }));

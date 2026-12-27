@@ -606,7 +606,7 @@ describe.skipIf(process.platform === 'win32')('the kill sweep', () => {
 
   // Issue #309: each kind of report, its run killed at any point: that run had said it, whole, or the next rollback says it, with
   // the exit code the first would have had; no file differs, whichever run ended it. A listing (the third) is #314's rollback too.
-  for (const { name, start, opts = { rollback: true }, code, again } of REPORTS) {
+  for (const { name, start, opts = { rollback: true }, code, again, next: then, install } of REPORTS) {
     it(`a run with something to say (${name}), killed at any point: it was said, or the next --rollback says it`, async () => {
       const mine = own;
       const undo = selfReadsAsDead(); // the runs before it are killed in `start` already
@@ -619,10 +619,10 @@ describe.skipIf(process.platform === 'win32')('the kill sweep', () => {
           await start(f);
           return { f };
         };
-        const kill = (s: Run) => (s.run = cliRun(s.f, opts)).ended;
+        const kill = (s: Run) => (s.run = cliRun(s.f, opts, install)).ended;
         const ref = await begin();
         expect(await kill(ref)).toBe(code);
-        const expected = { files: JSON.stringify(filesOf(ref.f)), report: reportOf(plain(ref, ref.run!.said())).join('\n') };
+        const expected = { files: plain(ref, JSON.stringify(filesOf(ref.f))), report: reportOf(plain(ref, ref.run!.said())).join('\n') };
         await drop(mine, ref.f);
         expect(expected.report).toContain(again ?? '');
         const r = await sweep(mine, `the report of ${name}`, begin, kill, async (s, point) => {
@@ -631,9 +631,12 @@ describe.skipIf(process.platform === 'win32')('the kill sweep', () => {
           const next = cliRun(s.f, { rollback: true });
           const ended = await next.ended;
           const said = plain(s, over ? s.run!.said() : next.said());
-          if (again === undefined ? reportOf(said).join('\n') !== expected.report : !said.includes(again)) failures.push(`${point}: ${over ? 'the killed run' : 'the next one'} said ${said}`);
-          if (ended !== (over ? 0 : code)) failures.push(`${point}: the next one ended with ${ended}`);
-          if (JSON.stringify(filesOf(s.f)) !== expected.files) failures.push(`${point}: the files differ`);
+          const nothing = install !== undefined && !s.run!.ran(); // killed before its command had left anything: no word on it is right, and one too many is
+          const says = over ? again : (then?.says ?? again);
+          const right = says === undefined ? reportOf(said).join('\n') === expected.report : said.includes(says);
+          if (!nothing && !right) failures.push(`${point}: ${over ? 'the killed run' : 'the next one'} said ${said}`);
+          if (ended !== (over ? 0 : (then?.code ?? code))) failures.push(`${point}: the next one ended with ${ended}`);
+          if (plain(s, JSON.stringify(filesOf(s.f))) !== expected.files) failures.push(`${point}: the files differ`);
           if (recordOfRepo(s) !== undefined) failures.push(`${point}: the record is still there`);
           return failures;
         });
