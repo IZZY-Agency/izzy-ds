@@ -1,6 +1,19 @@
 // The links of a source walk as units, and the ones a scoped run answers for (issue #252). The paths are test inputs.
-import { describe, expect, it } from 'vitest';
+import path from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
 import { linksInScope, linkUnits, type SourceLink } from '../../src/check/links.js';
+import { makeRepo, removeRepo } from '../support/repo.js';
+
+// The real lstatSync, but ENOENT for the paths a test puts here: a volume that keeps two Unicode forms of one name apart.
+const absent = vi.hoisted(() => new Set<string>());
+vi.mock('node:fs', async (original) => {
+  const fs = await original<typeof import('node:fs')>();
+  const lstatSync = (...a: Parameters<typeof fs.lstatSync>) => {
+    if (absent.has(String(a[0]))) throw Object.assign(new Error('ENOENT: test input'), { code: 'ENOENT' });
+    return fs.lstatSync(...a);
+  };
+  return { ...fs, lstatSync };
+});
 
 const link = (path: string, folder = false, file = !folder): SourceLink => ({ path, file, folder });
 const css = (f: string) => f.endsWith('.css');
@@ -19,6 +32,19 @@ describe('linksInScope', () => {
     expect(linksInScope('/nowhere', links, scope('src/dir2/deep/a.css'), css)).toEqual([links[2]]);
     expect(linksInScope('/nowhere', links, scope('src/dir2/a.md', 'src/other.css'), css)).toEqual([]);
   });
+});
+
+// review 1 of #283, finding 2: an edited real file is not the link beside it whose name is the same letters in the other form
+it('linksInScope: the other Unicode form is another entry where the file system shows it', async () => {
+  const [split, composed] = ['src/cafe\u0301.css', 'src/caf\u00e9.css'];
+  const root = await makeRepo({ [split]: '' });
+  const named = (...files: string[]) => linksInScope(root, [link(split)], scope(...files), () => false).length;
+  absent.add(path.join(root, composed));
+  expect([named(composed), named(split), named(composed, split)]).toEqual([0, 1, 1]);
+  absent.add(path.join(root, split)); // neither is there: nothing shows two entries
+  expect(named(composed)).toBe(1);
+  absent.clear();
+  await removeRepo(root);
 });
 
 describe('linkUnits', () => {

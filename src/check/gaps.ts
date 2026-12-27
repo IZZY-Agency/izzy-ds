@@ -77,11 +77,11 @@ export function unreadUnits(platform: 'ios' | 'android', source: readonly RepoGa
 const nfc = (p: string) => p.normalize('NFC');
 
 /**
- * Whether the file system shows that `named`, another spelling of the gap's path, is another entry than the gap's: both
+ * Whether the file system shows that `named`, another spelling of the gap's (or a link's) path, is another entry than it: both
  * are there and differ, or one is there and the other is not. macOS finds a name by either Unicode form; most Linux ones
  * keep the two apart, as two entries. Any other answer (a failed lookup, or neither there any more) shows nothing.
  */
-function isAnother(root: string, gap: RepoGap, named: string): boolean {
+export function isAnother(root: string, gap: Pick<RepoGap, 'path'>, named: string): boolean {
   const look = (rel: string): string => {
     try {
       const { dev, ino } = lstatSync(path.join(root, ...rel.split('/')), { bigint: true });

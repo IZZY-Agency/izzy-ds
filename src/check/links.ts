@@ -8,7 +8,7 @@ import { isConfigGlob } from '../core/config.js';
 import { literalGlobPrefix } from '../core/glob.js';
 import type { CheckScope } from '../core/seams.js';
 import type { CheckUnitResult } from '../core/types.js';
-import { gapsInScope } from './gaps.js';
+import { gapsInScope, isAnother } from './gaps.js';
 import { withHint } from './hints.js';
 
 /** A link of a source walk. One named like a file (`src/theme.css`) that leads to a folder, or to nothing, is both. */
@@ -34,13 +34,15 @@ export const linksOf = (root: string, files: readonly string[]): string[] =>
 
 /**
  * The links a scoped run answers for: one that is itself a file of the scope, or that such a file lies below, judged as
- * the gap of a folder is (gapsInScope). The whole scope answers for every link.
+ * the gap of a folder is (gapsInScope): the other Unicode form of its name counts unless it is shown to be another entry.
+ * The whole scope answers for every link.
  */
 export function linksInScope(root: string, links: readonly SourceLink[], scope: CheckScope, takes: (file: string) => boolean, rejected: readonly string[] = []): SourceLink[] {
   if (scope.all) return [...links];
-  const named = new Set(scope.files.map((f) => f.normalize('NFC')));
+  const nfc = (p: string) => p.normalize('NFC');
+  const named = (l: SourceLink) => scope.files.some((f) => f === l.path || (nfc(f) === nfc(l.path) && !isAnother(root, l, f)));
   const below = new Set(gapsInScope(root, links.map((l) => ({ path: l.path, kind: 'folder', why: 'unreadable' })), scope, takes, rejected).map((g) => g.path));
-  return links.filter((l) => named.has(l.path.normalize('NFC')) || below.has(l.path));
+  return links.filter((l) => named(l) || below.has(l.path));
 }
 
 // What to do, in words that hold wherever the link leads, as izzy-ds does not look: outside the repository, or to nothing.
