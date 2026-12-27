@@ -97,9 +97,19 @@ async function edit({ files = [FILE], tools = 'there', source = ['app/src/main/k
   };
   const env = { IZZY_DS_CACHE_DIR: cache, PATH: '', ...(tools === 'absent' ? {} : { IZZY_DS_JAVA_HOME: jdk }) };
   const trusted = async () => false;
+  // how often the check asks the adapter each of its questions before the stage runs
+  const asked = { links: 0, files: 0, versions: 0 };
+  const forTools: string[] = []; // the files it says go to a tool
   const adapter = {
     ...androidAdapter,
-    toolVersions: (r: string, stages?: readonly import('../../../src/core/types.js').Stage[]) => androidToolVersions(r, { env, run, trusted }, stages),
+    sourceLinkUnits: (ctx: Parameters<NonNullable<typeof androidAdapter.sourceLinkUnits>>[0]) => (asked.links++, androidAdapter.sourceLinkUnits!(ctx)),
+    filesForTools: async (...args: Parameters<NonNullable<typeof androidAdapter.filesForTools>>) => {
+      asked.files++;
+      const files = await androidAdapter.filesForTools!(...args);
+      forTools.push(...files);
+      return files;
+    },
+    toolVersions: (r: string, stages?: readonly import('../../../src/core/types.js').Stage[]) => (asked.versions++, androidToolVersions(r, { env, run, trusted }, stages)),
     run: (ctx: Parameters<typeof androidAdapter.run>[0], stage: Parameters<typeof androidAdapter.run>[1]) => {
       if (stage !== 'source') throw new Error(`test input: the ${stage} stage is not expected at edit`);
       return runAndroidSource(ctx, { run, env, rulesJar: async (e) => path.join(cache, `izzy-ds-detekt-rules-${e}.jar`), trusted });
@@ -107,7 +117,7 @@ async function edit({ files = [FILE], tools = 'there', source = ['app/src/main/k
   };
   const report = await runCheck({ root, tier: 'edit', scope: { all: false, files, components: [] } }, { readOnly: true, host: 'darwin', env: {}, deps: { adapters: [adapter], coreChecks: [] } });
   const units = report.results.filter((r) => r.scope === 'android');
-  return { units, results: units.map((r): [string, string] => [r.unit, r.outcome]), calls, exitCode: report.evaluation.exitCode };
+  return { units, results: units.map((r): [string, string] => [r.unit, r.outcome]), calls, asked, forTools, exitCode: report.evaluation.exitCode };
 }
 
 describe('check --tier edit on a Compose app (review 2 S4)', () => {
@@ -188,7 +198,7 @@ describe('check --tier edit with the Android tools absent (issue #145)', () => {
     expect((await edit({ tools: 'absent', files: [KT, FILE], ...ON_THE_FOLDER })).results).toEqual([...REFUSED, ['android:source:not-checked', 'error'], [`android:source:copy:${FILE}`, 'fail']]);
   });
 
-  it('a Kotlin file below a linked folder: the stage takes none, so no refusal and nothing held back', async () => {
+  it('a Kotlin file below a linked folder: the stage takes none, so it names the link, with no refusal and nothing held back', async () => {
     const linked = 'app/src/main/linked/Screen.kt';
     const prepare = (root: string) => {
       mkdirSync(path.join(root, 'elsewhere'));
@@ -196,7 +206,7 @@ describe('check --tier edit with the Android tools absent (issue #145)', () => {
       symlinkSync('../../../elsewhere', path.join(root, path.dirname(linked)));
     };
     expect(await edit({ tools: 'absent', files: [linked, FILE], source: ['app/**/*.kt'], prepare })).toMatchObject({
-      results: [[`android:source:copy:${FILE}`, 'fail']], calls: [], exitCode: 1,
+      results: [[`android:source:link:${path.dirname(linked)}`, 'error'], [`android:source:copy:${FILE}`, 'fail']], calls: [], exitCode: 2,
     });
   });
 
@@ -232,7 +242,52 @@ describe('check --tier edit with the Android tools absent (issue #145)', () => {
     expect(await edit({ tools: 'absent', files: [file], source: WIDE })).toMatchObject({ results: expected, calls: [] });
   });
 
-  it.each([['a Kotlin file', KT], ['a Kotlin build file', 'build.gradle.kts'], ['a Kotlin script on its own', 'scripts/tool.kts']])('%s needs the tools: refused', async (_kind, file) => {
-    expect((await edit({ tools: 'absent', files: [file], source: WIDE })).results).toEqual(REFUSED);
+  it.each([['a Kotlin file', KT], ['a Kotlin build file', 'build.gradle.kts'], ['a Kotlin script on its own', 'scripts/tool.kts']])('%s needs the tools: refused, and no other Kotlin file of the project is named', async (_kind, file) => {
+    expect(await edit({ tools: 'absent', files: [file], source: WIDE })).toMatchObject({ results: REFUSED, forTools: [file] });
+  });
+
+  // Where issue #145 meets issue #252: a link is no file the stage gives to a tool, so its unit needs none. The linked
+  // folder is the harder one: no glob matches its own path, only the stage's walk knows that the source lies behind it.
+  describe.skipIf(process.platform === 'win32')('a changed link', () => {
+    const LINKED_FILE = 'app/src/main/kotlin/demo/Linked.kt';
+    const LINKED_FOLDER = 'app/src/main/kotlin/linked';
+    const LINKED_STRINGS = 'app/src/main/res/values-de/strings.xml';
+    const prepare = (root: string) => {
+      mkdirSync(path.join(root, 'elsewhere'));
+      writeFileSync(path.join(root, 'elsewhere/Other.kt'), 'package demo\n');
+      writeFileSync(path.join(root, 'elsewhere/strings.xml'), '<resources />\n');
+      mkdirSync(path.dirname(path.join(root, LINKED_STRINGS)), { recursive: true });
+      symlinkSync(path.join(root, 'elsewhere/Other.kt'), path.join(root, LINKED_FILE));
+      symlinkSync(path.join(root, 'elsewhere'), path.join(root, LINKED_FOLDER));
+      symlinkSync(path.join(root, 'elsewhere/strings.xml'), path.join(root, LINKED_STRINGS));
+    };
+    const LINKS = [['a linked Kotlin file', LINKED_FILE], ['a linked folder', LINKED_FOLDER], ['a linked strings file', LINKED_STRINGS]];
+
+    it.each(LINKS)('%s alone: its unit, and no tool is asked for; exit 2', async (_kind, file) => {
+      const { units, results, calls, asked, exitCode } = await edit({ tools: 'absent', files: [file], prepare });
+      expect(results).toEqual([[`android:source:link:${file}`, 'error']]);
+      expect(units[0]!.detail).toContain('does not follow links');
+      expect(calls).toEqual([]);
+      expect(asked).toEqual({ links: 1, files: 1, versions: 0 });
+      expect(exitCode).toBe(2);
+    });
+
+    it.each(LINKS)('%s beside a Kotlin file: the refusals, the Kotlin file as not checked, and the unit of the link; exit 2', async (_kind, file) => {
+      const { units, results, calls, asked, exitCode } = await edit({ tools: 'absent', files: [KT, file], prepare });
+      expect(results).toEqual([...REFUSED, ['android:source:not-checked', 'error'], [`android:source:link:${file}`, 'error']]);
+      const { detail } = units.find((u) => u.unit === 'android:source:not-checked')!;
+      expect(detail).toContain(KT);
+      expect(detail).not.toContain(file);
+      expect(calls).toEqual([]);
+      expect(asked).toEqual({ links: 1, files: 1, versions: 1 });
+      expect(exitCode).toBe(2);
+    });
+
+    it('one the stage leaves out, beside a Kotlin file: the refusals alone, as for the Kotlin file by itself', async () => {
+      const { results, asked, exitCode } = await edit({ tools: 'absent', files: [KT, LINKED_FILE], generated: [LINKED_FILE], prepare });
+      expect(results).toEqual(REFUSED);
+      expect(asked).toEqual({ links: 1, files: 1, versions: 1 });
+      expect(exitCode).toBe(2);
+    });
   });
 });

@@ -11,7 +11,7 @@ import { AXE_RULE_IDS, AXE_VERSION } from './rendered/axe-rules.js';
 import { REFLOW_RULE } from './rendered/reflow.js';
 import { runRendered } from './rendered/run-rendered.js';
 import { webScan } from './scan.js';
-import { runSource } from './source/run-source.js';
+import { runSource, sourceLinkUnits } from './source/run-source.js';
 import { guardedSource } from './tool-guard.js';
 import { webTokenOutput } from './tokens/output.js';
 import { webToolVersions } from './tools.js';
@@ -49,6 +49,7 @@ export const webAdapter = defineAdapter<WebOptions>({
     // stage runs Playwright in a child, and says in a unit what it can't run (rendered/run-rendered.ts)
     return stage === 'source' ? guardedSource(ctx.root, () => runSource(ctx)) : runRendered(ctx);
   },
+  sourceLinkUnits,
   tokenUsage: webTokenUsage,
   dependencies: webDependencies,
   scan: (root) => webScan(root),
