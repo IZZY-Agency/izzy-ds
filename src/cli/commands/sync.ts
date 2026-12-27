@@ -18,6 +18,7 @@ import { OwnershipError } from '../../lifecycle/plan/ownership.js';
 import { writePlan } from '../../lifecycle/plan/plan-file.js';
 import { PLAN_DIFF_PATH, PLAN_PATH, PlanError, type Plan } from '../../lifecycle/plan/types.js';
 import { exitCodeTwo, line, planningTime, plural, processIO, type CommandIO } from '../command-io.js';
+import { printedTexts } from './init.js';
 
 export interface SyncCliOptions {
   ref?: string;
@@ -66,8 +67,9 @@ export async function syncCommand(opts: SyncCliOptions, io: CommandIO, deps: Syn
   return printingFrom(io.root, () => syncBody(opts, io, deps));
 }
 async function syncBody(opts: SyncCliOptions, io: CommandIO, deps: SyncDeps): Promise<0 | 1 | 2> {
+  let root = io.root;
   try {
-    const root = io.findRoot ? await io.findRoot() : io.root;
+    root = io.findRoot ? await io.findRoot() : io.root;
     // the same environment for the planning gates (finalizePlan) as for the record: one per-user folder
     const plan = await planSync(root, { ...(opts.ref === undefined ? {} : { ref: opts.ref }), createdAt: planningTime(io) }, { ...deps, env: io.env });
     // nothing to apply: no plan is written, so a pending one (init's, say) stays as it is (PR #21 review), as init does
@@ -88,7 +90,10 @@ async function syncBody(opts: SyncCliOptions, io: CommandIO, deps: SyncDeps): Pr
     return plan.conflicts.length > 0 ? 1 : 0;
   } catch (e) {
     if (e instanceof PlanError || e instanceof OwnershipError || e instanceof UnsafePathError || e instanceof ConfigError || e instanceof GitError) {
-      io.err(line(`izzy-ds sync: ${e.message}`));
+      // issue #71: a command in a refusal as the reader's shell runs it, naming the root when that shell is elsewhere, as
+      // migrate prints its own
+      const [message] = e instanceof PlanError ? await printedTexts([e.message], root, undefined, deps.pkgRoot, io.root) : [e.message];
+      io.err(line(`izzy-ds sync: ${message}`));
       return 2;
     }
     throw e;

@@ -99,6 +99,7 @@ const NAMES_THE_PLATFORM: Record<string, string[]> = {
     'test/check/attest-check.test.ts',
     'test/check/git-resolve.test.ts',
     'test/check/prepare.test.ts',
+    'test/cli/printed-retry.test.ts',
     'test/cli/printed-review1.test.ts',
     'test/lifecycle/apply-round10.test.ts',
     'test/lifecycle/apply-round12.test.ts',

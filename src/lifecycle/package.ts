@@ -317,7 +317,8 @@ const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
  * the steps after its own install, and cliCommand's, e.g. `Then run <plain> init …`) as the reader runs it: each `plain`
  * that stands as a command word (at the start or after a space, followed by a space) becomes `printed`, in one pass, so
  * a `printed` that holds another `plain` is never rewritten again, and inserted as it is (re-check R4-15: no `$&`
- * expansion). Any other line is returned as it is.
+ * expansion). Any other line is returned as it is. A `plain` inside an argument or a quoted value is that value's own text
+ * and stays (argumentSpans, issue #154).
  */
 export function asPrinted(step: string, plain: string | readonly string[], printed: string): string {
   const plains = (typeof plain === 'string' ? [plain] : [...plain]).filter((p) => p !== '' && p !== printed);
@@ -325,7 +326,7 @@ export function asPrinted(step: string, plain: string | readonly string[], print
   const alternatives = [...new Set(plains)].sort((a, b) => b.length - a.length).map(escapeRegExp).join('|');
   // issue #27 (U3-3): a command that already names its root (` --root ` right after it) is one the engine rendered: that
   // fragment is left as it is, and every other command in the same text is still rewritten
-  const kept = renderedRoots(step);
+  const kept = argumentSpans(step);
   return step.replace(new RegExp(`(?<=^| )(?:${alternatives})(?= )(?! --root )`, 'g'), (m: string, at: number) => (inSpans(kept, at) ? m : printed));
 }
 
@@ -342,11 +343,27 @@ function renderedRoots(text: string): [number, number][] {
     // not): a ` --root ` inside some other quoted value (issue #27 U3-3) starts no root
     if (!/izzy-ds(?:@\S+|\.cmd)?['"]?$/.test(text.slice(Math.max(0, at - 4096), at))) continue;
     const start = at + ' --root '.length;
-    spans.push([start, printedWordEnd(text, start)]);
+    const end = printedWordEnd(text, start);
+    spans.push([start, end === -1 ? text.length : end]);
+  }
+  return spans;
+}
+// Issue #154. Invariant: the launcher's rewrite never touches an argument. The spans of a text no launcher stands in: the
+// word after a flag (` --owners <word>`, ` --root <word>`), as printedWord writes it, and any other word that starts with a
+// quote (a value a message shows through JSON.stringify), read from the left, so a flag or a quote inside one starts
+// nothing. A quote that never closes is prose, and starts none. Limit: as renderedRoots', issue #40 is the structural fix.
+function argumentSpans(text: string): [number, number][] {
+  const spans: [number, number][] = [];
+  const start = /(?<= --[a-z][a-z0-9-]* )(?=\S)|(?<=^|[\s(])(?=['"])/g;
+  for (let m = start.exec(text); m !== null; m = start.exec(text)) {
+    const end = printedWordEnd(text, m.index);
+    if (end !== -1) spans.push([m.index, end]);
+    start.lastIndex = Math.max(end, m.index + 1); // an empty match never moves on by itself
   }
   return spans;
 }
 const inSpans = (spans: readonly [number, number][], at: number) => spans.some(([a, b]) => at >= a && at < b);
+// Where the word that starts at `at` ends, or -1 when a quote in it never closes.
 function printedWordEnd(t: string, at: number): number {
   let k = at;
   const paren = (from: number): number => {
@@ -368,7 +385,8 @@ function printedWordEnd(t: string, at: number): number {
     const c = t[k]!;
     if (c === "'") {
       const e = t.indexOf("'", k + 1);
-      k = e === -1 ? t.length : e + 1;
+      if (e === -1) return -1;
+      k = e + 1;
     } else if (c === '"') {
       k++;
       while (k < t.length && t[k] !== '"') {
@@ -376,6 +394,7 @@ function printedWordEnd(t: string, at: number): number {
         else if (t[k] === '$' && t[k + 1] === '(') k = paren(k + 1);
         else k++;
       }
+      if (k >= t.length) return -1;
       k++;
     } else if (c === '\\') k += 2;
     else k++;

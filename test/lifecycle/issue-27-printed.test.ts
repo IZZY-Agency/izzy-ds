@@ -134,3 +134,21 @@ describe.skipIf(process.platform === 'win32')('a root whose path holds a control
     expect(psWord('C:\\a\u0001"$`\u201cb')).toBe('"C:\\a$([char]0x0001)`"`$```\u201cb"');
   });
 });
+
+// Issue #154. Invariant: the launcher's rewrite changes a launcher only, never an argument or a quoted value holding its text.
+describe('a stored prefix inside an argument or a quoted value stays', () => {
+  const local = './node_modules/.bin/izzy-ds';
+  const cases: [string, string, string][] = [
+    ['an argument named before the command', `so drop --option 'ios.appTarget=Demo ${plain} QA', then run ${plain} init`, `so drop --option 'ios.appTarget=Demo ${plain} QA', then run ${printed} init`],
+    ['a bare argument that is the launcher itself', `run ${plain} init --package-dir ${local} --agents codex`, `run ${printed} init --package-dir ${local} --agents codex`],
+    ['a value shown through JSON.stringify', `ios.appTarget "a \\"b\\" ${plain} QA" contradicts; run ${plain} init`, `ios.appTarget "a \\"b\\" ${plain} QA" contradicts; run ${printed} init`],
+    ['a flag inside a quoted value', `--owners "x --foo 'y" isn't there; run ${plain} init --owners 'z'`, `--owners "x --foo 'y" isn't there; run ${printed} init --owners 'z'`],
+    ['a quote inside an argument', `drop --owners 'a "b'; run ${plain} init --prefix "c d"`, `drop --owners 'a "b'; run ${printed} init --prefix "c d"`],
+    ['a PowerShell argument with a doubled quote', `run ${plain} init --owners 'O''Brien ${plain} QA' again`, `run ${printed} init --owners 'O''Brien ${plain} QA' again`],
+    ['a quote that never closes is prose', `the folder 'x is odd; run ${plain} init`, `the folder 'x is odd; run ${printed} init`],
+    ['a double quote that never closes is prose', `Unexpected token in "{ x; run ${plain} init`, `Unexpected token in "{ x; run ${printed} init`],
+  ];
+  it.each(cases)('%s', (_name, text, expected) => {
+    expect(asPrinted(text, [plain, local], printed)).toBe(expected);
+  });
+});
