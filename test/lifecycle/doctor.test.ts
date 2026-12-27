@@ -1536,7 +1536,9 @@ describe('review 1: hooks as update recognises them, and advice that works (D05,
 
     it("a file that can't be read as a hook file is named, with no advice about its hooks", async () => {
       expect(await withHooks({ [LOCAL]: { hooks: [] } })).toEqual([['problem', `${LOCAL} doesn't have a hook file's form (or is over 1 MiB), so impeccable's hooks can't be checked in it`]]);
-      expect(await withHooks({ [SHARED]: '{ (test input)' })).toEqual([]); // the shared file's own problem is listed
+      const both = await setUp({ manifest: { version: 1, kit: KIT, files: {}, blocks: {}, impeccable: { installer: '4.7.0', bundles: { 'claude-code': '4.7.0' } } } });
+      await writeRepoFile(both.root, SHARED, '{ (test input)');
+      expect((await hookItems(both)).map((i) => i.message)).toEqual([`${SHARED}: cannot merge a commented or invalid JSON file; make it valid JSON without comments`]); // said once
     });
 
     it("names the package folder in the init of a nested package", async () => {

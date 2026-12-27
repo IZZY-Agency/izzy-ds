@@ -162,8 +162,8 @@ export async function impeccableHooks(root: string, agent: AgentId, installer: s
   const holding: { at: string; doc: unknown }[] = [];
   for (const at of shared === undefined ? [file] : [file, shared]) {
     try {
-      const { text, tooLarge } = await readTextCapped(root, at, MAX_HOOK_FILE);
-      if (tooLarge || registersImpeccable(at, text) === null) return { kind: 'unread', file: at };
+      const { text } = await readTextCapped(root, at, MAX_HOOK_FILE); // '' for a file past the cap, which is no hook file
+      if (registersImpeccable(at, text) === null) return { kind: 'unread', file: at };
       const doc = JSON.parse(text) as unknown;
       if (handlersOf(doc).some(runsImpeccable)) holding.push({ at, doc });
     } catch (e) {

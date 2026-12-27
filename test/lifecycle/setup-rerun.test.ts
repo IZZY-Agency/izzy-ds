@@ -262,6 +262,7 @@ describe('an impeccable hook file deleted while the skill is in place (issue #83
     expect(await state({ [LOCAL]: '{ // a comment (test input)\n}' })).toBe('ok');
     expect(await state({ [LOCAL]: '{"hooks": []}' })).toBe('ok');
     expect(await state({ [`${LOCAL}/x`]: '' })).toBe('ok'); // a folder at the path
+    expect(await state({ [LOCAL]: `{}${' '.repeat(1024 * 1024)}` })).toBe('ok'); // over the size a hook file is read at
     expect(await state({ [HOST]: '{ // a comment (test input)\n}' })).toBe('ok');
     expect(await state({}, 'claude-code', '4.6.0')).toBe('ok');
   });
