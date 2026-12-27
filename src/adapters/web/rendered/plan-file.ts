@@ -6,6 +6,7 @@
 // This module is a leaf: the suite bundle (dist/web/rendered.js) imports it, so it imports nothing heavy.
 import { sha256 } from '../../../core/safe-fs.js';
 import type { Finding, RenderConfig } from '../../../core/types.js';
+import type { UnjudgedItems } from '../../../core/unjudged.js';
 import type { TextItem } from '../pseudo/classify.js';
 import type { ReflowFault } from './reflow.js';
 import type { TextSpacingFault } from './text-spacing.js';
@@ -41,18 +42,24 @@ export interface RenderPlan {
   a11yTags: string[];
   units: RenderUnit[];
 }
+/** What goes before axe's own rule id in a finding, by the check: at 320 px alone it is another rule (issue #270). */
+export const AXE_RULES = { 'axe': 'web/axe/', 'axe-320': 'web/axe-320/' } as const;
+
 export interface UnitOutcome {
   id: string;
   error?: string;
   axe?: { rule: string; impact: string | null; target: string; help: string }[]; // at the width of the unit's visit
+  axeUnjudged?: UnjudgedItems[]; // what axe says it can't tell (its `incomplete`), by the rule of its finding (AXE_RULES)
   axeUnrest?: 'running' | 'no-frame'; // why the page may not have been at rest when axe read it (endEntrances); absent: it was
   pseudo?: { wired: boolean; hardCoded: TextItem[] };
   motion?: Finding[]; // loopingAnimations' findings
   motionNotes?: string[]; // what the motion pass couldn't judge (a hover that failed, a covered parking point)
   reflow?: ReflowFault[];
   reflowNotes?: string[]; // what the reflow check couldn't look at (content in a shadow root or a frame, under a clip-path; what only the narrow page has, out of view)
+  reflowUnjudged?: UnjudgedItems[]; // the same as data (CheckUnitResult.unjudged)
   textSpacing?: TextSpacingFault[];
   textSpacingNotes?: string[]; // what the text spacing check couldn't look at, or compare
+  textSpacingUnjudged?: UnjudgedItems[]; // the same as data
   visual?: { status: 'match' | 'diff' | 'missing' | 'updated'; message?: string };
 }
 

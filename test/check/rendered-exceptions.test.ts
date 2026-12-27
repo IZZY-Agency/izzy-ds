@@ -17,7 +17,10 @@ import { testRegistry } from '../support/fixtures.js';
 import { makeRepo, removeRepo } from '../support/repo.js';
 import { stubAdapter } from '../support/stub-adapter.js';
 import type { RenderUnit } from '../../src/adapters/web/rendered/plan-file.js';
+import type { MissingItem, PageContent } from '../../src/adapters/web/rendered/cut-content.js';
 import { mergeStorybookA11y, unitResults } from '../../src/adapters/web/rendered/run-rendered.js';
+import { TEXT_SPACING_RULE, textSpacingUnjudged } from '../../src/adapters/web/rendered/text-spacing.js';
+import { UNJUDGED_MOST, unjudgedField, unjudgedItems } from '../../src/core/unjudged.js';
 
 const BUTTON = readFileSync(new URL('../fixtures/specs/components/button.md', import.meta.url), 'utf8');
 const SPEC = 'specs/components/button.md';
@@ -333,6 +336,142 @@ describe('matched, unmatched and not-judged', () => {
       const units = [...at('reflow', 'pass'), ...at('axe-320', 'error')];
       expect((await status('web/reflow', units))[0]).toBe('unmatched');
       expect((await status('web/axe/color-contrast', units))[0]).toBe('unmatched');
+    });
+  });
+
+  // issue #324: a unit that passed may have left an item unjudged, and says so as data
+  describe('an exception for an item its unit left unjudged', () => {
+    const BUTTON_PATH = 'body > main:nth-of-type(1) > button:nth-of-type(2)';
+    const WHY = 'test input: what cuts it off cannot be told';
+    const unit = (left: CheckUnitResult['unjudged'], findings: Finding[] = []): CheckUnitResult => ({
+      unit: `${unitId('default', DARK)}#reflow`, scope: 'web', stage: 'rendered', outcome: findings.length > 0 ? 'fail' : 'pass', findings, ...(left === undefined ? {} : { unjudged: left }),
+    });
+    const left = (element: string, rule = 'web/reflow') => [{ rule, why: WHY, elements: [element], inside: true as const }];
+    const run = async (ex: Ex, own: CheckUnitResult) =>
+      go(await repo(buttonWith({ rule: 'web/reflow', configurations: 'all', ...ex })), web([...rendered(NIGHTLY_CONFIGS), own], () => true), { tier: 'nightly' });
+
+    it.each([
+      ['by its own path', [BUTTON_PATH]],
+      ['by an element around it, which a finding may name', ['body > main:nth-of-type(1)']],
+      ['by all', 'all' as const],
+    ])('is not judged where it selects the item %s: the run says why and does not fail', async (_how, elements) => {
+      const r = await run({ elements }, unit(left(BUTTON_PATH)));
+      expect(r.exceptions[0]!.status).toBe('not-judged');
+      expect(r.exceptions[0]!.detail).toContain(BUTTON_PATH);
+      expect(r.exceptions[0]!.detail).toContain(WHY);
+      expect(r.results.some((x) => x.unit.startsWith('web:rendered-exception:'))).toBe(false);
+      expect(r.evaluation.exitCode).toBe(0);
+    });
+
+    it.each([
+      ['its unit judged everything', {}, undefined],
+      ['the item is another element', { elements: ['body > main:nth-of-type(1) > button:nth-of-type(1)'] }, left(BUTTON_PATH)],
+      ['its path only begins like the item\'s', { elements: ['body > main:nth-of-type(1) > button:nth-of-type(2'] }, left(BUTTON_PATH)],
+      ['the item lies around its element', { elements: [`${BUTTON_PATH} > span:nth-of-type(1)`] }, left(BUTTON_PATH)],
+      ['the item is unjudged for another rule', {}, left(BUTTON_PATH, 'web/text-spacing')],
+    ])('still matches nothing where %s', async (_what, ex, items) => {
+      const r = await run(ex, unit(items));
+      expect(r.exceptions[0]!.status).toBe('unmatched');
+      expect(r.evaluation.exitCode).toBe(1);
+    });
+
+    // what the unit lists besides names, and where a finding would name just the element listed
+    const MORE = 'everything for web/reflow, and its list of that is not complete: there was more than it holds, or something it has no name for';
+    const listed = (over: object) => [{ rule: 'web/reflow', why: WHY, elements: [] as string[], ...over }];
+    it.each([
+      ['more than it names', { elements: ['main'] }, listed({ more: true }), 'not-judged', MORE],
+      ['more than it names, for all', {}, listed({ more: true }), 'not-judged', MORE],
+      ['more than it names, beside another element', { elements: ['main'] }, listed({ elements: ['nav'], more: true }), 'not-judged', MORE],
+      ['more than it names, before the entry that names it', { elements: ['main'] }, [...listed({ more: true }), { rule: 'web/reflow', why: 'the reason of main', elements: ['main'] }], 'not-judged', 'main for web/reflow: the reason of main'],
+      ['more than it names, before an entry for all', {}, [...listed({ more: true }), { rule: 'web/reflow', why: 'the reason of main', elements: ['main'] }], 'not-judged', 'main for web/reflow: the reason of main'],
+      ['what no exception can name, for all', {}, listed({ unnamed: true }), 'not-judged', `elements no exception can name for web/reflow: ${WHY}`],
+      ['several, for all', {}, listed({ elements: ['main', 'nav'] }), 'not-judged', `main and others for web/reflow: ${WHY}`],
+      ['one beside what no exception can name, for all', {}, listed({ elements: ['main'], unnamed: true }), 'not-judged', `main and others for web/reflow: ${WHY}`],
+      ['what no exception can name, for one it names', { elements: ['main'] }, listed({ unnamed: true }), 'unmatched', undefined],
+      ['an element a finding would name itself, for one around it', { elements: ['body > main'] }, listed({ elements: ['body > main > a'] }), 'unmatched', undefined],
+    ])('left unjudged: %s', async (_what, ex, items, status, says) => {
+      const r = await run(ex, unit(items));
+      expect(r.exceptions[0]!.status).toBe(status);
+      if (says !== undefined) expect(r.exceptions[0]!.detail).toBe(`${unitId('default', DARK)}#reflow could not judge ${says}; the exception may still cover it, so keep it`);
+    });
+
+    it('is unmatched where only a configuration, a state or a unit it does not select left something', async () => {
+      const at = (state: string, c: RenderConfig): CheckUnitResult[] => rendered(NIGHTLY_CONFIGS).map((u) => (u.unit === unitId(state, c) ? { ...u, unjudged: left(BUTTON_PATH, RULE) } : u));
+      const status = async (units: CheckUnitResult[]) => (await go(await repo(buttonWith({})), web(units), { tier: 'nightly' })).exceptions[0]!.status;
+      expect([await status(at('default', LIGHT)), await status(at('default', DARK)), await status(at('hover', LIGHT))]).toEqual(['not-judged', 'unmatched', 'unmatched']);
+    });
+
+    // review 2 of #345, finding 1: the page puts the text elsewhere with the spacing, and it was accepted where it was or where it is
+    describe('that text spacing moves', () => {
+      const [MAIN, ASIDE] = ['body > main:nth-of-type(1)', 'body > aside:nth-of-type(1)'];
+      const content = (over: Partial<PageContent>): PageContent => ({
+        scrolls: [], cut: [], whole: [], unsure: [], missing: [], unjudged: { shadow: 0, shape: 0, frame: 0, blank: 0, bound: 0, margin: 0, spacing: 0, end: 0, edge: 0 }, rtl: false, incomplete: null, ...over,
+      });
+      const at = (box: string) => ({ id: '', kind: 'p', place: `${box} > p:nth-of-type(1)#0`, key: '1#0', name: 'test input' });
+      const doubt = { ...at(MAIN), why: 'edge' as const };
+      const cutThere = { ...at(ASIDE), element: ASIDE, by: 5, gone: false };
+      const hiddenThere: MissingItem = { key: '1#0', how: 'hidden', element: `${ASIDE} > p:nth-of-type(1)` };
+      it.each([
+        ['unsure before, cut off there', content({ unsure: [doubt] }), content({ cut: [cutThere] })],
+        ['unsure before, whole there', content({ unsure: [doubt] }), content({ whole: [at(ASIDE)] })],
+        ['whole before, unsure there', content({ whole: [at(MAIN)] }), content({ unsure: [{ ...doubt, ...at(ASIDE) }] })],
+        ['whole before, hidden there', content({ whole: [at(MAIN)] }), content({ missing: [hiddenThere] })],
+      ])('%s: is not judged by the place before nor by the one with the spacing', async (_what, before, after) => {
+        const own = { ...unit(unjudgedItems(TEXT_SPACING_RULE, textSpacingUnjudged(before, after))), unit: `${unitId('default', DARK)}#text-spacing` };
+        const of = async (element: string) => {
+          const r = await run({ rule: TEXT_SPACING_RULE, elements: [element] }, own);
+          return [r.exceptions[0]!.status, r.evaluation.exitCode];
+        };
+        expect([await of(MAIN), await of(ASIDE), await of('body > nav:nth-of-type(1)')]).toEqual([['not-judged', 0], ['not-judged', 0], ['unmatched', 1]]);
+      });
+    });
+
+    // review 2 of #345, finding 4: the reason printed is that of the item, wherever in the run it is named
+    describe('in several units', () => { // a run's units are in the order of their ids, dark before light
+      const reflowAt = (state: string, c: RenderConfig, items: CheckUnitResult['unjudged'], outcome: CheckUnitResult['outcome'] = 'pass'): CheckUnitResult =>
+        ({ ...unit(items), unit: `${unitId(state, c)}#reflow`, outcome });
+      const more = [{ rule: 'web/reflow', why: WHY, elements: [], more: true as const }];
+      const saysOf = async (states: string[], ...own: CheckUnitResult[]) =>
+        (await go(await repo(buttonWith({ rule: 'web/reflow', configurations: 'all', elements: ['body > main:nth-of-type(1)'], states })), web([...rendered(NIGHTLY_CONFIGS), ...own], () => true), { tier: 'nightly' })).exceptions[0]!;
+      const NAMED = (at: string) => `${at}#reflow could not judge ${BUTTON_PATH} for web/reflow: ${WHY}; the exception may still cover it, so keep it`;
+      const UNNAMED = `${unitId('default', DARK)}#reflow could not judge ${MORE}; the exception may still cover it, so keep it`;
+
+      it('says the first that names an item, after one whose list is only incomplete', async () => {
+        expect(await saysOf(['default'], reflowAt('default', DARK, more), reflowAt('default', LIGHT, left(BUTTON_PATH)))).toMatchObject({ status: 'not-judged', detail: NAMED(unitId('default', LIGHT)) });
+        expect((await saysOf(['default'], reflowAt('default', DARK, left(BUTTON_PATH)), reflowAt('default', LIGHT, left(`${BUTTON_PATH} > b`)))).detail).toBe(NAMED(unitId('default', DARK)));
+      });
+      it('says it of a later state too', async () => {
+        expect((await saysOf(['default', 'hover'], reflowAt('default', DARK, more), reflowAt('hover', LIGHT, left(BUTTON_PATH)))).detail).toBe(NAMED(unitId('hover', LIGHT)));
+      });
+      it('says the first list that is incomplete where none names one, also before a state that did not run', async () => {
+        expect((await saysOf(['default'], reflowAt('default', DARK, more), reflowAt('default', LIGHT, more))).detail).toBe(UNNAMED);
+        expect((await saysOf(['default', 'hover'], reflowAt('default', DARK, more), reflowAt('hover', LIGHT, undefined, 'not-run'))).detail).toBe(UNNAMED);
+        // what did not run is a reason of its own, and the first stays the one said
+        expect((await saysOf(['default', 'hover'], reflowAt('default', DARK, undefined, 'not-run'), reflowAt('hover', LIGHT, left(BUTTON_PATH)))).detail).toBe(`${unitId('default', DARK)}#reflow did not pass or fail`);
+        expect((await saysOf(['default', 'hover'], reflowAt('default', DARK, undefined), reflowAt('hover', LIGHT, undefined, 'not-run'))).detail).toBe(`${unitId('hover', LIGHT)}#reflow did not pass or fail`);
+      });
+    });
+
+    // review 2 of #345, finding 5: the entry that stands for the rules a unit had no room to name
+    it('is not judged, whatever its rule, where the unit could not name every rule', async () => {
+      const field = unjudgedField([{ rule: 'r'.repeat(UNJUDGED_MOST.size), items: [{ why: WHY, element: 'main' }] }]);
+      const r = await run({ elements: ['nav'] }, unit(field));
+      expect([r.exceptions[0]!.status, r.evaluation.exitCode]).toEqual(['not-judged', 0]);
+      expect(r.exceptions[0]!.detail).toContain(MORE);
+    });
+
+    it('a pr run says nothing new of it, and the report carries it in the unit alone', async () => {
+      const root = await repo(buttonWith({ rule: 'web/reflow', configurations: 'all' }));
+      const r = await go(root, web([...rendered(PR_CONFIGS), unit(left(BUTTON_PATH))], () => true));
+      expect(r.exceptions[0]!.detail).toContain('only a nightly run renders every configuration');
+      expect(r.results.filter((x) => x.unjudged !== undefined).map((x) => [x.unit, x.outcome, x.unjudged])).toEqual([[`${unitId('default', DARK)}#reflow`, 'pass', left(BUTTON_PATH)]]);
+    });
+
+    it('is matched where it covers a finding too', async () => {
+      const found: Finding = { rule: 'web/reflow', scope: 'web', stage: 'rendered', message: 'cut off', render: { component: 'Button', state: 'default', config: DARK, element: BUTTON_PATH } };
+      const r = await run({ elements: 'all' }, unit(left('body > main:nth-of-type(1) > a:nth-of-type(1)'), [found]));
+      expect(r.exceptions[0]!.status).toBe('matched');
+      expect(r.evaluation.exitCode).toBe(0);
     });
   });
 

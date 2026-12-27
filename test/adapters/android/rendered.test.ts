@@ -934,6 +934,15 @@ describe('runAndroidRendered', () => {
     expect(u.local.detail).toBe(`local JVM ATF: no issues; ${notes}`);
   });
 
+  // issue #324: as data, for an accepted exception; a target that was checked by its full size is no doubt
+  it('what an edge leaves of a text is unjudged in the unit too, whether it passes or fails', async () => {
+    const text = atEdge('TextContrastCheck', 16, 'ds.text', { elementKind: 'name', elementName: { name: 'ds.text', count: 1 } } as Partial<AtfResult>);
+    const unjudged = [{ rule: 'android/a11y.TextContrastCheck', why: 'its text is cut by a scrollable edge in this configuration', elements: ['ds.text'] }];
+    expect((await judged([text, atEdge('TouchTargetSizeCheck', 4, 'ds.row')])).ci).toMatchObject({ outcome: 'pass', unjudged });
+    expect((await judged([text, atEdge('TouchTargetSizeCheck', 4, 'ds.row', { elementFullSize: { width: 40, height: 40, cut: true } })])).ci).toMatchObject({ outcome: 'fail', unjudged });
+    expect((await judged([atEdge('TouchTargetSizeCheck', 4, 'ds.row')])).ci).not.toHaveProperty('unjudged');
+  });
+
   const SMALL = [{ width: 101, height: 47, cut: true }, { width: 47, height: 48, cut: true }, { width: 101, height: 47, cut: false }];
   it.each([3, 4, 5].flatMap((id) => SMALL.map((size) => ({ id, size, ...size }))))(
     'a target whose full size is below 48 dp is a finding at any a11yFailOn, as an ERROR of its id would be: $id, $width x $height, cut $cut', async ({ id, size }) => {

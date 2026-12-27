@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { ATF_NOT_RUN_TABLE_VERSION } from '../../../src/adapters/android/atf-not-run.js';
-import { ANDROID_CHECKS, exceptable, exceptableText, MAX_ELEMENT_NAME } from '../../../src/adapters/android/exception-rules.js';
+import { ANDROID_CHECKS, atfUnjudged, exceptable, exceptableText, MAX_ELEMENT_NAME } from '../../../src/adapters/android/exception-rules.js';
 import { androidAdapter } from '../../../src/adapters/android/index.js';
 import { NAMELESS_ELEMENT } from './atf-fixtures.js';
 import type { AtfResult, MeasuredText } from '../../../src/adapters/android/render-results.js';
@@ -106,5 +106,29 @@ describe('what an exception calls a measured text', () => {
     ['a kit from before', undefined, "this project's copy of the kit is older than this izzy-ds and reports no test tag; run npx izzy-ds update"],
   ])('%s: refused, and says what to do', (_what, name, refused) => {
     expect(of(name)).toEqual({ refused });
+  });
+});
+
+// issue #324: which results of ATF leave an accepted exception undecided
+describe('atfUnjudged', () => {
+  // test input
+  const edge = (over: Partial<AtfResult>): AtfResult => ({
+    check: 'TextContrastCheck', type: 'NOT_RUN', id: 16, element: 'title', elementOrAncestorNotEnabled: false, elementAgainstScrollableEdge: true,
+    elementFullSize: { width: 281, height: 44, cut: true }, ...NAMELESS_ELEMENT, elementKind: 'name', elementName: { name: 'title', count: 1 }, message: 'test input', ...over,
+  } as AtfResult);
+  const RULE = 'android/a11y.TextContrastCheck';
+  const why = 'its text is cut by a scrollable edge in this configuration';
+
+  it('names a text cut at a scrollable edge as its finding would, and says when no exception can', () => {
+    expect(atfUnjudged([edge({})])).toEqual([{ rule: RULE, why, elements: ['title'] }]);
+    expect(atfUnjudged([edge({ elementName: null })])).toEqual([{ rule: RULE, why, elements: [], unnamed: true }]);
+  });
+
+  it('leaves out what was judged another way, what a rule exempts, and what fails the unit', () => {
+    expect(atfUnjudged([
+      edge({ check: 'TouchTargetSizeCheck', id: 3, elementFullSize: { width: 281, height: 48, cut: true } }), // checked by its full size
+      edge({ type: 'WARNING', id: 11, elementOrAncestorNotEnabled: true }), edge({ type: 'WARNING', id: 11 }), edge({ id: 4 }),
+      edge({ elementFullSize: { width: 281, height: 44, cut: false } }), edge({ elementAgainstScrollableEdge: false }),
+    ])).toEqual([]);
   });
 });

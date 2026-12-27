@@ -3,6 +3,7 @@
 // contentAt uses nothing from outside its own body: no import, no helper of this module. It only measures; what fails is
 // decided in reflow.ts and text-spacing.ts. The page may answer anything: readPageContent checks what came back.
 import { z } from 'zod';
+import { UNJUDGED_MOST, type UnjudgedItem } from '../../../core/unjudged.js';
 
 /** One text or control: what tells it apart at another width, where the page may order or render it differently. */
 export interface ContentItem {
@@ -63,6 +64,7 @@ export interface PageContent {
   unsure: UnsureItem[]; // what is there and can't be judged; `unjudged` counts what makes it so
   missing: MissingItem[]; // only when contentAt was given what an earlier measurement knew
   unjudged: Unjudged;
+  hosts?: { place: string; why: 'shadow' | 'frame' }[]; // the elements whose shadow root or page wasn't looked into, which `unjudged` counts, as far as they can be listed (UNJUDGED_MOST); absent without one
   rtl: boolean; // the page runs right to left: then its left edge isn't the one no scrolling passes, and nothing here holds
   incomplete: { what: (typeof BUDGETS)[number]; most: number } | null; // the bound the walk stopped at; the rest is then empty
 }
@@ -82,6 +84,7 @@ const CONTENT = z.strictObject({
   unsure: z.array(z.strictObject({ ...ITEM, why: z.enum(['shape', ...OWN]) })).max(ITEMS),
   missing: z.array(z.strictObject({ key: ITEM.key, element: text(10_000), how: z.enum(['lost', 'hidden', 'removed']) })).max(ITEMS),
   unjudged: z.strictObject({ shadow: count(MOST + 1), shape: count(MOST + 2), frame: count(), blank: count(), bound: count(), margin: count(), spacing: count(), end: count(), edge: count() }),
+  hosts: z.array(z.strictObject({ place: text(UNJUDGED_MOST.name), why: z.enum(['shadow', 'frame']) })).max(UNJUDGED_MOST.items).optional(),
   rtl: z.boolean(),
   incomplete: z.strictObject({ what: z.enum(BUDGETS), most: px }).nullable(),
 }) satisfies z.ZodType<PageContent>;
@@ -106,6 +109,10 @@ function impossible(c: PageContent): string | null {
     return null;
   };
   const counts = (): string | null => {
+    for (const why of ['shadow', 'frame'] as const) {
+      const named = (c.hosts ?? []).filter((h) => h.why === why).length;
+      if (named > c.unjudged[why]) return `unjudged.${why}: ${c.unjudged[why]}, with ${named} in hosts`;
+    }
     for (const why of OWN) if (c.unjudged[why] !== unsure(why)) return `unjudged.${why}: ${c.unjudged[why]}, not the ${unsure(why)} in unsure`;
     return c.unjudged.shape > shaped || (shaped > 0 && c.unjudged.shape === 0) ? `unjudged.shape: ${c.unjudged.shape}, with ${shaped} in unsure` : null;
   };
@@ -147,6 +154,19 @@ const KINDS: Record<keyof Unjudged, string> = {
 /** What contentAt didn't judge on this page, a phrase for each kind. */
 export const lookedPast = (u: Unjudged): string[] =>
   (Object.keys(KINDS) as (keyof Unjudged)[]).filter((k) => u[k] > 0).map((k) => `${KINDS[k]} (${u[k]} on this page)`);
+
+/**
+ * What contentAt left unjudged on this page, for a unit's `unjudged` (issue #324): the elements of `unsure`, and those whose
+ * shadow root or page it didn't look into. A finding names the outermost element that is cut off, so it may be one around
+ * these (`inside`). A host that is counted and not in `hosts` is one nobody can name.
+ */
+export function unjudgedOn(c: PageContent, unsure: readonly UnsureItem[] = c.unsure): UnjudgedItem[] {
+  const out: UnjudgedItem[] = unsure.map((i) => ({ why: KINDS[i.why], element: elementOf(i), inside: true }));
+  const hosts = c.hosts ?? [];
+  for (const h of hosts) out.push({ why: KINDS[h.why], element: h.place, inside: true });
+  for (const why of ['shadow', 'frame'] as const) if (hosts.filter((h) => h.why === why).length < c.unjudged[why]) out.push({ why: KINDS[why], unknown: true });
+  return out;
+}
 
 /**
  * Judges each text, each field and each control that draws no text (an icon button) of the page, a control by its box: `cut`
@@ -746,6 +766,15 @@ export function contentAt({ chrome = null, known = new Map(), first = false }: {
     else out.cut.push({ ...item, element: pathOf(culprit(el, v)), by: Math.round(v.by), gone: v.gone });
     return true;
   };
+  // counted always; named only within what readPageContent takes (UNJUDGED_MOST's items and name, which this can't read), or a
+  // page would be an error for a host nothing judges
+  const HOSTS = { most: 200, place: 2_000 };
+  const unseen = (el: Element, why: 'shadow' | 'frame') => {
+    out.unjudged[why] += 1;
+    if (out.hosts !== undefined && out.hosts.length >= HOSTS.most) return;
+    const place = pathOf(el);
+    if (place.length <= HOSTS.place) (out.hosts ??= []).push({ place, why });
+  };
   // whether a text of the element, or inside it, was judged
   const visit = (el: Element, around: Element | null): boolean => {
     const matches = native(Element, el, 'matches');
@@ -753,11 +782,11 @@ export function contentAt({ chrome = null, known = new Map(), first = false }: {
     const style = getComputedStyle(el);
     // an element with `display: contents` has no box, so checkVisibility calls it hidden; what it holds is drawn
     if (style.display !== 'contents' && !native(Element, el, 'checkVisibility')({ opacityProperty: true })) return false;
-    if (native(Element, el, 'shadowRoot') !== null) out.unjudged.shadow += 1;
+    if (native(Element, el, 'shadowRoot') !== null) unseen(el, 'shadow');
     const visible = style.visibility === 'visible';
     if (visible && matches(FRAME)) {
       const b = rectOf(el);
-      if (b.width > 1 && b.height > 1) out.unjudged.frame += 1;
+      if (b.width > 1 && b.height > 1) unseen(el, 'frame');
       return false; // what it holds is its fallback, not shown
     }
     const shape = around ?? (cutsShape(style) ? el : null);

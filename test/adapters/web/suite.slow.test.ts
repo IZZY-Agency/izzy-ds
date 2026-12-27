@@ -48,6 +48,17 @@ beforeAll(async () => {
   const colours = '<style>body{background:#fff;color:#000;font:16px/1.5 sans-serif}button{border:0;padding:8px 12px;font:inherit}' +
     '.filled{color:#0a0b10;background:#f5c542}.faint{color:#999;background:#aaa}.mid{color:#666;background:#fff}p a{color:#222;text-decoration:none}</style>';
   writeFileSync(path.join(site, 'colours/index.html'), `<!doctype html><html lang="en" data-brand="fx" data-theme="dark" dir="ltr"><head><meta charset="utf-8"><title>Colours</title>${colours}</head><body>${BANNER}<main><button class="filled">Filled test button</button> <button class="faint">Faint test button</button> <button class="mid">Middle test button</button><p>Test input text with <a href="#t">a link in it</a> and more text after it.</p><img src="data:image/gif;base64,R0lGODlhAQABAAAAACw="></main></body></html>`);
+  // test input: what the checks can't judge (issue #324). axe can't tell the contrast of text on a gradient; a clip-path
+  // holds a button, an element has an open shadow root, and a frame holds what no check looks into
+  mkdirSync(path.join(site, 'doubt'));
+  writeFileSync(path.join(site, 'doubt/index.html'), `<!doctype html><html lang="en" data-brand="fx" data-theme="dark" dir="ltr"><head><meta charset="utf-8"><title>Doubt</title></head><body style="background:#fff;color:#000"><main><p style="background:linear-gradient(#fff,#ccc);color:#999">Test input</p><div style="clip-path:inset(0)"><button>Clipped</button></div><section><x-a></x-a></section><iframe title="Test input" srcdoc="x"></iframe></main><script>document.querySelector('x-a').attachShadow({mode:'open'}).innerHTML='<b>Test input</b>'</script></body></html>`);
+  // test input: a frame whose path in the page has more than 10,000 characters, and 201 frames side by side
+  const framed = (body: string) => `<!doctype html><html lang="en" data-brand="fx" data-theme="dark" dir="ltr"><head><meta charset="utf-8"><title>Frames</title></head><body><main><p>Test input</p>${body}</main></body></html>`;
+  const frame = '<iframe title="Test input" style="width:20px;height:20px;border:0"></iframe>';
+  for (const [name, body] of [['deep', `${'<section>'.repeat(450)}${frame}${'</section>'.repeat(450)}`], ['many', frame.repeat(201)]] as const) {
+    mkdirSync(path.join(site, name));
+    writeFileSync(path.join(site, name, 'index.html'), framed(body));
+  }
   server = await serveStatic(site);
 }, 60_000);
 afterAll(async () => {
@@ -81,6 +92,54 @@ describe('renderUnit', () => {
     // past the deadline: at most the element in hand (its scroll, hover and park, HOVER_MS each), then the context's
     // close; the slack covers the readings and a loaded machine
     expect(took).toBeLessThan(timeout / 2 + 3 * HOVER_MS + 4000);
+  }, 60_000);
+
+  // issue #324: what a check can't tell comes back as data, by the name a finding would have
+  it("gives what axe can't tell by rule and element, at either width, and no finding of it", async () => {
+    for (const check of ['axe', 'axe-320'] as const) {
+      const u = unitAt(`${server.url}/doubt/`, [check]);
+      const outcome = await renderUnit(browser, u, planOf(u), infoWith(30_000), false, Date.now());
+      expect(outcome.error).toBeUndefined();
+      expect(outcome.axeUnjudged?.filter((l) => l.rule.endsWith('/color-contrast'))).toEqual([
+        { rule: `web/${check}/color-contrast`, why: "axe can't tell whether it passes, and asks for a person's review", elements: ['p'] },
+      ]);
+      expect(outcome.axe!.filter((a) => a.rule === 'color-contrast')).toEqual([]);
+    }
+  }, 60_000);
+
+  it("gives what reflow and text spacing can't tell by the path of its element, a shadow root's and a frame's by its host", async () => {
+    const at = (what: string) => `body > main:nth-of-type(1) > ${what}`;
+    for (const [check, rule] of [['reflow', 'web/reflow'], ['text-spacing', 'web/text-spacing']] as const) {
+      const u = unitAt(`${server.url}/doubt/`, [check]);
+      const outcome = await renderUnit(browser, u, planOf(u), infoWith(30_000), false, Date.now());
+      expect(outcome.error).toBeUndefined();
+      expect(check === 'reflow' ? outcome.reflowUnjudged : outcome.textSpacingUnjudged).toEqual([
+        { rule, why: 'content under a clip-path or a mask', elements: [at('div:nth-of-type(1) > button:nth-of-type(1)')], inside: true },
+        { rule, why: 'content in a shadow root', elements: [at('section:nth-of-type(1) > x-a:nth-of-type(1)')], inside: true },
+        { rule, why: 'content in a frame', elements: [at('iframe:nth-of-type(1)')], inside: true },
+      ]);
+    }
+  }, 60_000);
+
+  // review 1 of #345, finding 3: what the page can't name in full it counts, and the unit's outcome and words stay
+  it('a frame deeper than a name may be, and more of them than are listed, fail nothing and leave the count', async () => {
+    for (const [page, count] of [['deep', 1], ['many', 201]] as const) {
+      for (const [check, words] of [['reflow', 'at 320 px'], ['text-spacing', 'by text spacing']] as const) {
+        const u = unitAt(`${server.url}/${page}/`, [check]);
+        const outcome = await renderUnit(browser, u, planOf(u), infoWith(30_000), false, Date.now());
+        expect([page, outcome.error]).toEqual([page, undefined]);
+        expect(outcome.reflow ?? outcome.textSpacing).toEqual([]);
+        expect(outcome.reflowNotes ?? outcome.textSpacingNotes).toEqual([`not judged for being cut off ${words}: content in a frame (${count} on this page)`]);
+        const left = outcome.reflowUnjudged ?? outcome.textSpacingUnjudged;
+        expect(left).toEqual([expect.objectContaining({ why: 'content in a frame', more: true })]);
+        expect(left![0]!.elements).toHaveLength(page === 'deep' ? 0 : 199);
+      }
+    }
+  }, 120_000);
+
+  it('gives nothing of the kind for a page that was judged whole', async () => {
+    const u = unitAt(`${server.url}/few/`, ['reflow']);
+    expect(await renderUnit(browser, u, planOf(u), infoWith(30_000), false, Date.now())).toEqual({ id: u.id, reflow: [] });
   }, 60_000);
 
   it('a test with no timeout (0, as `--timeout 0` or `--debug` gives) gives the hover step no deadline (round 3, finding 4)', async () => {

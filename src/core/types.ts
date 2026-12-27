@@ -1,3 +1,5 @@
+import type { UnjudgedItems } from './unjudged.js';
+
 export type Platform = 'web' | 'ios' | 'android';
 export type Scope = 'core' | Platform; // 'core' = freshness, spec integrity, token tests
 export type Level = 'observe' | 'baseline' | 'strict';
@@ -55,6 +57,9 @@ export interface CheckUnitResult {
   findings: Finding[];
   detail?: string; // why 'error' or 'not-run'
   advice?: string; // a sentence for a person, when a passing or failing unit asks for something besides its findings; formatHuman prints it for both
+  // what its checks left unjudged for a doubt of the measurement, by rule and reason (issue #324): the outcome and the
+  // findings say nothing of it. Absent: nothing was
+  unjudged?: UnjudgedItems[];
   // 'ci-environment': can only run faithfully in the pinned CI image. 'build': needs a build of the project, and this run
   // starts none (AdapterContext.readOnly). 'temp-folder': this run keeps a tool's files in the system temp folder, whose
   // path the tool can't be given. Only a `not-run` unit of a read-only run has one of the last two, so no stored report does

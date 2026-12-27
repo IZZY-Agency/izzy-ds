@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import type { Browser } from '@playwright/test';
 import type { RenderConfig } from '../../../src/core/types.js';
 import type { RenderUnit } from '../../../src/adapters/web/rendered/plan-file.js';
-import { hoverDeadline, renderUnit } from '../../../src/adapters/web/rendered/suite.js';
+import { axeUnjudged, hoverDeadline, renderUnit } from '../../../src/adapters/web/rendered/suite.js';
 
 describe('hoverDeadline', () => {
   it("is half of the test's timeout from the test's start", () => {
@@ -14,6 +14,20 @@ describe('hoverDeadline', () => {
 
   it('is no deadline at all when the test has no timeout (0)', () => {
     expect(hoverDeadline(1_000_000, 0)).toBe(Infinity);
+  });
+});
+
+// issue #324. Test input: the shape of axe's `incomplete`, which also holds a rule that threw
+describe('axeUnjudged', () => {
+  const why = "axe can't tell whether it passes, and asks for a person's review";
+  it("names the elements by rule, as a finding's target is written, and says when a rule didn't look at all it should", () => {
+    expect(axeUnjudged([
+      { id: 'color-contrast', nodes: [{ target: ['p'] }, { target: ['iframe', ['x-a', 'b']] }] },
+      { id: 'image-alt', error: { message: 'test input' }, nodes: [{ target: ['img'] }] }, { id: 'label', nodes: [] },
+    ], 'web/axe/')).toEqual([
+      { rule: 'web/axe/color-contrast', why, elements: ['p', 'iframe >>> x-a >> b'] },
+      { rule: 'web/axe/image-alt', why, elements: ['img'], more: true }, { rule: 'web/axe/label', why, elements: [], more: true },
+    ]);
   });
 });
 

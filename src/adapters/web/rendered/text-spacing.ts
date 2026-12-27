@@ -1,7 +1,8 @@
 // The text spacing check (WCAG 2.2 SC 1.4.12, AA; issue #126): the spacing a reader may set, how it is added to a page, and
 // the one place that decides what fails. The suite measures the page (contentAt) before and after, in one visit.
 import { z } from 'zod';
-import { lookedPast, numberOf, refused, unreadable, type Known, type PageContent, type Unjudged } from './cut-content.js';
+import type { UnjudgedItem } from '../../../core/unjudged.js';
+import { elementOf, lookedPast, numberOf, refused, unjudgedOn, unreadable, type Known, type PageContent, type Unjudged } from './cut-content.js';
 
 export const TEXT_SPACING_RULE = 'web/text-spacing';
 
@@ -173,4 +174,37 @@ export function textSpacingNote(before: PageContent, after: PageContent, held = 
   say(missing('removed'), 'whose content is not in the page any more with the spacing');
   say(missing('hidden'), 'that the page hides with the spacing');
   return has.length === 0 ? null : `not judged for being cut off by text spacing: ${has.join(', ')}`;
+}
+
+/**
+ * What the check left unjudged on this page, as data: what textSpacingNote says in words. What is cut off without the spacing
+ * too is judged, as meant, whatever can be told of it with the spacing.
+ */
+export function textSpacingUnjudged(before: PageContent, after: PageContent, held = NOTHING_HELD): UnjudgedItem[] {
+  const [there, meant] = [keysOf(before), new Set(before.cut.map((i) => i.key))];
+  // the page may put an item elsewhere with the spacing, and a finding names where it is then: the element that is cut there, or
+  // whose loss is a finding, else its own. It is named by where it was too: an exception accepted there isn't shown to be stale
+  // by a text nobody could judge (review 2 of #345)
+  const now = new Map<string, { element: string; inside?: true }>([
+    ...after.missing.filter((m) => m.element !== '').map((m) => [m.key, m.how === 'lost' ? { element: m.element } : { element: m.element, inside: true }] as const),
+    ...[...after.whole, ...after.unsure].map((i) => [i.key, { element: elementOf(i), inside: true }] as const),
+    ...after.cut.map((c) => [c.key, { element: c.element }] as const),
+  ]);
+  const was = new Map([...before.whole, ...before.unsure].map((i) => [i.key, { element: elementOf(i), inside: true as const }]));
+  const named = (why: string, key: string): UnjudgedItem[] => {
+    const [is, before] = [now.get(key), was.get(key)];
+    return [is?.element === before?.element ? undefined : is, before].flatMap((at) => (at === undefined ? [] : [{ why, ...at }]));
+  };
+  // unjudgedOn gives the items of `unsure` first, in their order, and then the hosts, which have no key
+  const on = (c: PageContent, unsure: PageContent['unsure']) => unjudgedOn(c, unsure).flatMap((i, n) => (n < unsure.length ? named(i.why, unsure[n]!.key) : [i]));
+  const out = [...on(before, before.unsure), ...on(after, after.unsure.filter((i) => !meant.has(i.key)))];
+  for (const c of after.cut) if (!there.has(c.key)) out.push({ why: 'content that is there only with the spacing, and cut off', element: c.element });
+  for (const { key, property, how } of held.texts) {
+    if (was.has(key)) out.push(...named(how === 'kept' ? `text whose own ${property} kept the spacing out` : `text whose ${property} can't be told`, key));
+  }
+  const whole = new Set(before.whole.map((i) => i.key));
+  for (const { key, how } of after.missing) {
+    if (whole.has(key) && how !== 'lost') out.push(...named(how === 'removed' ? 'content that is not in the page any more with the spacing' : 'content that the page hides with the spacing', key));
+  }
+  return out;
 }

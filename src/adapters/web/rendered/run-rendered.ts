@@ -15,6 +15,7 @@ import type { AdapterContext } from '../../../core/adapter.js';
 import { readBytesSafe, readTextSafe, removeTreeSafe, resolveInside, sha256, writeFileSafe } from '../../../core/safe-fs.js';
 import type { Spec } from '../../../core/seams.js';
 import type { CheckUnitResult, Finding, Gap, RenderConfig, Tier } from '../../../core/types.js';
+import type { UnjudgedItems } from '../../../core/unjudged.js';
 import { fingerprintAll } from '../../../check/baseline.js';
 import { withHint } from '../../../check/hints.js';
 import { renderedUnitId } from '../../../check/units.js';
@@ -34,7 +35,7 @@ import { defaultLooks, renderMatrix } from './matrix.js';
 import { REFLOW_RULE, type ReflowFault } from './reflow.js';
 import { TEXT_SPACING, TEXT_SPACING_RULE, type TextSpacingFault } from './text-spacing.js';
 import {
-  OWN_VISIT, PLAN_ENV, resultFile, RUNS_DIR, SCREENSHOTS_DIR, screenshotsComparable, UPDATE_ENV, type RenderCheck, type RenderPlan,
+  AXE_RULES, OWN_VISIT, PLAN_ENV, resultFile, RUNS_DIR, SCREENSHOTS_DIR, screenshotsComparable, UPDATE_ENV, type RenderCheck, type RenderPlan,
   type RenderUnit, type RunLayout, type UnitOutcome,
 } from './plan-file.js';
 import { runBuild, startServer, type Running } from './server.js';
@@ -211,7 +212,7 @@ export function plannedResults(
     if (wide === undefined || !wide.checks.includes('axe')) return undefined;
     const own = judged(wide).find((r) => r.unit === wide.id);
     return own === undefined || own.outcome === 'error' ? undefined
-      : { findings: own.findings.filter((f) => f.rule.startsWith(AXE_RULE)), atRest: outcomes.get(wide.id)?.axeUnrest === undefined };
+      : { findings: own.findings.filter((f) => f.rule.startsWith(AXE_RULES.axe)), atRest: outcomes.get(wide.id)?.axeUnrest === undefined };
   };
   return units.flatMap((u) => judged(u, u.checks.includes('axe-320') ? axeAtWide(u) : undefined));
 }
@@ -226,9 +227,10 @@ interface Built {
   errors: string[];
   notRun: { check: string; why: string }[]; // a check of the unit that didn't run, by the name its own unit takes
   notes: string[];
+  unjudged: UnjudgedItems[]; // what a check that ran couldn't judge, by its rule
   requires?: 'ci-environment';
 }
-const built = (unit: string): Built => ({ unit, findings: [], errors: [], notRun: [], notes: [] });
+const built = (unit: string): Built => ({ unit, findings: [], errors: [], notRun: [], notes: [], unjudged: [] });
 /**
  * Outcome precedence: error > fail > not-run > pass; detail lists what didn't run (and what the motion pass couldn't
  * judge). A fail unit holds nothing but its findings: a check that didn't run beside a finding is its own not-run unit,
@@ -243,15 +245,15 @@ function resultsOf(b: Built, sibling: (check: string) => string = (c) => `${b.un
       unit: id, scope: 'web', stage: 'rendered', outcome, findings, ...(detail === '' ? {} : { detail }), ...(b.requires === undefined ? {} : { requires: b.requires }),
     };
   };
+  const left = b.unjudged.length === 0 ? {} : { unjudged: b.unjudged };
   if (b.errors.length > 0) return [unit(b.unit, 'error', [], [...b.errors, ...b.notRun.map((n) => n.why), ...b.notes])];
-  if (b.findings.length === 0) return [unit(b.unit, b.notRun.length > 0 ? 'not-run' : 'pass', [], [...b.notRun.map((n) => n.why), ...b.notes])];
-  return [unit(b.unit, 'fail', b.findings, b.notes), ...b.notRun.map((n) => unit(sibling(n.check), 'not-run', [], [n.why]))];
+  if (b.findings.length === 0) return [{ ...unit(b.unit, b.notRun.length > 0 ? 'not-run' : 'pass', [], [...b.notRun.map((n) => n.why), ...b.notes]), ...left }];
+  return [{ ...unit(b.unit, 'fail', b.findings, b.notes), ...left }, ...b.notRun.map((n) => unit(sibling(n.check), 'not-run', [], [n.why]))];
 }
 
 const renderOf = (u: RenderUnit, element?: string, check?: string): NonNullable<Finding['render']> => ({
   component: u.component, state: u.state, config: u.config, ...(element === undefined ? {} : { element }), ...(check === undefined ? {} : { check }),
 });
-const AXE_RULE = 'web/axe/';
 /** axe's findings at 1280 px as the state's own unit reports them, and whether the page was at rest when axe read it there. */
 interface AxeAtWide { findings: readonly Finding[]; atRest: boolean }
 const UNREST: Record<NonNullable<UnitOutcome['axeUnrest']>, string> = {
@@ -260,7 +262,7 @@ const UNREST: Record<NonNullable<UnitOutcome['axeUnrest']>, string> = {
 };
 type AxeNode = NonNullable<UnitOutcome['axe']>[number];
 const axeFinding = (u: RenderUnit, a: AxeNode): Finding => ({
-  rule: `${AXE_RULE}${a.rule}`, scope: 'web', stage: 'rendered', message: `${a.help} (axe ${a.rule}${a.impact === null ? '' : `, ${a.impact}`})`,
+  rule: `${AXE_RULES.axe}${a.rule}`, scope: 'web', stage: 'rendered', message: `${a.help} (axe ${a.rule}${a.impact === null ? '' : `, ${a.impact}`})`,
   render: renderOf(u, a.target),
 });
 /**
@@ -279,7 +281,7 @@ function axeNarrowFindings(u: RenderUnit, narrow: readonly AxeNode[], atRest: bo
   const twice = at.length - only.length;
   return {
     findings: only.map(({ a, twin }) => ({
-      ...twin, rule: `web/axe-320/${a.rule}`, message: `at 320 CSS px wide${atRest && wide?.atRest === true ? ', and not at 1280' : ''}: ${twin.message}`, render: renderOf(u, a.target, 'axe-320'),
+      ...twin, rule: `${AXE_RULES['axe-320']}${a.rule}`, message: `at 320 CSS px wide${atRest && wide?.atRest === true ? ', and not at 1280' : ''}: ${twin.message}`, render: renderOf(u, a.target, 'axe-320'),
     })),
     notes: [
       ...(twice === 0 ? [] : [twice === 1
@@ -289,6 +291,19 @@ function axeNarrowFindings(u: RenderUnit, narrow: readonly AxeNode[], atRest: bo
       ...(wide?.atRest === false && only.length > 0 ? ['at 1280 CSS px axe read the page before its animations were known to be over, so these faults may be there too'] : []),
     ],
   };
+}
+/**
+ * What axe can't tell at 320 px, without the elements it found the same fault of at 1280: a finding of those is left out here
+ * (axeNarrowFindings), so an exception for web/axe-320/<rule> can never match one, and none may be kept for it (issue #324).
+ * They are compared in the same way, by the id a finding of each would have.
+ */
+function axeNarrowUnjudged(u: RenderUnit, narrow: readonly UnjudgedItems[], wide: AxeAtWide | undefined): UnjudgedItems[] {
+  const twins = narrow.map((l) => l.elements.map((target) => ({ target, twin: axeFinding(u, { rule: l.rule.slice(AXE_RULES['axe-320'].length), impact: null, target, help: '' }) })));
+  const ids = fingerprintAll([...twins.flat().map((x) => x.twin), ...(wide?.findings ?? [])]);
+  const wideIds = new Set((wide?.findings ?? []).map((f) => ids.get(f)!.id));
+  return narrow
+    .map((l, i): UnjudgedItems => ({ ...l, elements: twins[i]!.filter((x) => !wideIds.has(ids.get(x.twin)!.id)).map((x) => x.target) }))
+    .filter((l) => l.elements.length > 0 || l.unnamed === true || l.more === true);
 }
 const hardCodedFinding = (u: RenderUnit, t: TextItem): Finding => ({
   rule: 'web/hard-coded-string', scope: 'web', stage: 'rendered',
@@ -353,6 +368,7 @@ export function unitResults(u: RenderUnit, o: UnitOutcome, imp: Impeccable | und
     if (o.error !== undefined && carried.length > 0) main.errors.push(o.error);
     else {
       if (o.axeUnrest !== undefined) main.notes.push(UNREST[o.axeUnrest]);
+      main.unjudged.push(...(carried.includes('axe-320') ? axeNarrowUnjudged(u, o.axeUnjudged ?? [], axeWide) : o.axeUnjudged ?? []), ...(o.reflowUnjudged ?? []), ...(o.textSpacingUnjudged ?? []));
       if (carried.includes('axe')) {
         if (o.axe === undefined) main.errors.push('axe recorded no result');
         else main.findings.push(...o.axe.map((a) => axeFinding(u, a)));

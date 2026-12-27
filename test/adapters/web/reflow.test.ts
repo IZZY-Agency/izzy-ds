@@ -6,7 +6,7 @@ import { renderedUnitId } from '../../../src/check/units.js';
 import { BUDGETS, readPageContent, type ContentItem, type PageContent, type UnsureItem } from '../../../src/adapters/web/rendered/cut-content.js';
 import { defaultLooks } from '../../../src/adapters/web/rendered/matrix.js';
 import type { RenderUnit } from '../../../src/adapters/web/rendered/plan-file.js';
-import { doubtfulCount, firstMove, parkedCount, reflowFaults, unjudgedNote } from '../../../src/adapters/web/rendered/reflow.js';
+import { doubtfulCount, firstMove, parkedCount, reflowFaults, reflowUnjudged, unjudgedNote } from '../../../src/adapters/web/rendered/reflow.js';
 import { impeccableUnits, unitResults } from '../../../src/adapters/web/rendered/run-rendered.js';
 import type { ThemesManifest } from '../../../src/adapters/web/tokens/output.js';
 
@@ -299,4 +299,48 @@ describe('the reflow unit', () => {
     const main: RenderUnit = { ...unit, id: renderedUnitId('web', 'Button', 'default', look), checks: ['visual', 'axe'] };
     expect(impeccableUnits([main, unit], { ...look })).toEqual([main]);
   });
+});
+
+// issue #324: what the note counts, as data, by the path an exception would use
+describe('reflowUnjudged', () => {
+  const unsure = (place: string, key: string, why: UnsureItem['why']): UnsureItem => ({ ...item('x', { place, key }), why });
+
+  it('names the element of each item that was not judged, a text by its element, and says that a finding may name one around it', () => {
+    const narrow = content({ unsure: [unsure('body > p:nth-of-type(1)#0', '1#0', 'edge'), unsure('body > button:nth-of-type(1)', '2', 'shape')], unjudged: { ...NONE, edge: 1, shape: 1 } });
+    expect(reflowUnjudged(narrow, null)).toEqual([
+      { why: expect.stringContaining('content that a script scrolled out of view'), element: 'body > p:nth-of-type(1)', inside: true },
+      { why: 'content under a clip-path or a mask', element: 'body > button:nth-of-type(1)', inside: true },
+    ]);
+  });
+
+  it('names a shadow root and a frame by its host, and says so where a host is counted and not named', () => {
+    const hosts = [{ place: 'body > x-a:nth-of-type(1)', why: 'shadow' as const }, { place: 'body > iframe:nth-of-type(1)', why: 'frame' as const }];
+    const both = [{ why: 'content in a shadow root', element: hosts[0]!.place, inside: true }, { why: 'content in a frame', element: hosts[1]!.place, inside: true }];
+    expect(reflowUnjudged(content({ hosts, unjudged: { ...NONE, shadow: 1, frame: 1 } }), null)).toEqual(both);
+    expect(reflowUnjudged(content({ hosts, unjudged: { ...NONE, shadow: 1, frame: 2 } }), null)).toEqual([...both, { why: 'content in a frame', unknown: true }]);
+    expect(reflowUnjudged(content({ unjudged: { ...NONE, shadow: 1 } }), null)).toEqual([{ why: 'content in a shadow root', unknown: true }]);
+  });
+
+  it('names what is parked and what is doubtful at 1280 px by the element a finding would name, and nothing that was judged', () => {
+    const [parked, doubtful, both, lost, only] = ['p', 'd', 'b', 'l', 'o'].map((n, i) => cut(n, `el-${n}`, 5, { place: n, key: String(i) }));
+    const narrow = content({ cut: [{ ...parked!, gone: true }, doubtful!, { ...both!, gone: true }, lost!, only!], whole: [item('w', { place: 'w', key: '9' })] });
+    const wide = content({ cut: [both!], whole: [item('l', { place: 'l', key: '3' })], unsure: [unsure('d', '1', 'edge')].map((u) => ({ ...u, name: 'd' })), unjudged: { ...NONE, edge: 1 } });
+    expect([parkedCount(narrow, wide), doubtfulCount(narrow, wide)]).toEqual([1, 1]);
+    expect(reflowFaults(narrow, wide).map((f) => f.element)).toEqual(['el-l', 'el-o']);
+    expect(reflowUnjudged(narrow, wide)).toEqual([
+      { why: 'content that exists only at 320 px and lies wholly out of view', element: 'el-p' },
+      { why: "content cut off at 320 px that can't be judged at 1280 px", element: 'el-d' },
+    ]);
+  });
+
+  it('is empty for a page that was judged whole', () => {
+    expect(reflowUnjudged(content({ whole: [item('w')] }), null)).toEqual([]);
+  });
+});
+
+it('a page that names more hosts than it counts is refused', () => {
+  const hosts = [{ place: 'a', why: 'shadow' as const }, { place: 'b', why: 'shadow' as const }];
+  expect(readPageContent(content({ hosts, unjudged: { ...NONE, shadow: 2 } }), 'reflow').hosts).toEqual(hosts);
+  expect(() => readPageContent(content({ hosts, unjudged: { ...NONE, shadow: 1, frame: 1 } }), 'reflow')).toThrow('unjudged.shadow: 1, with 2 in hosts');
+  expect(() => readPageContent({ ...content({ unjudged: { ...NONE, shadow: 1 } }), hosts: [{ place: 'a', why: 'shape' }] }, 'reflow')).toThrow('hosts.0.why');
 });

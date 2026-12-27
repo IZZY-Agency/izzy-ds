@@ -1,6 +1,7 @@
 // The reflow check (WCAG 2.2 SC 1.4.10, AA; issue #125): the one place that decides what fails. The suite measures the
 // page (contentAt) at REFLOW_VIEWPORTS.narrow and, only when something is cut there, again at `wide`.
-import { elementOf, lookedPast, type ContentItem, type PageContent, type Unjudged } from './cut-content.js';
+import type { UnjudgedItem } from '../../../core/unjudged.js';
+import { elementOf, lookedPast, unjudgedOn, type ContentItem, type PageContent, type Unjudged } from './cut-content.js';
 
 export const REFLOW_RULE = 'web/reflow';
 
@@ -81,6 +82,22 @@ export function doubtfulCount(narrow: PageContent, wide: PageContent | null): nu
   if (wide === null) return 0;
   const wholeAt = matcher(narrow, wide);
   return new Set(narrow.cut.filter((c) => wholeAt(c) === 'unsure').map(elementOf)).size;
+}
+
+/**
+ * What the check left unjudged on this page, as data: what unjudgedNote says in words. What is parked or doubtful was
+ * measured as cut off, so a finding would name just the element the measurement names.
+ */
+export function reflowUnjudged(narrow: PageContent, wide: PageContent | null): UnjudgedItem[] {
+  const out = unjudgedOn(narrow);
+  if (wide === null) return out;
+  const wholeAt = matcher(narrow, wide);
+  for (const c of narrow.cut) {
+    const whole = wholeAt(c);
+    if (whole === 'unsure') out.push({ why: "content cut off at 320 px that can't be judged at 1280 px", element: c.element });
+    else if (whole === null && c.gone) out.push({ why: 'content that exists only at 320 px and lies wholly out of view', element: c.element });
+  }
+  return out;
 }
 
 /**
