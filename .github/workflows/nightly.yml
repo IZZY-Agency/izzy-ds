@@ -107,6 +107,7 @@ jobs:
   # a container is given no loop device, and the tests need no root.
   no-birth-time:
     runs-on: ubuntu-24.04
+    # the whole job took 22 seconds on 27 December 2026: the limit is for a slow install, and ends a hang
     timeout-minutes: 15
     strategy:
       fail-fast: false
