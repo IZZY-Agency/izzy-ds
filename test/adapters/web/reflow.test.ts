@@ -322,10 +322,11 @@ describe('reflowUnjudged', () => {
   });
 
   it('names what is parked and what is doubtful at 1280 px by the element a finding would name, and nothing that was judged', () => {
-    const [parked, doubtful, both, lost] = ['p', 'd', 'b', 'l'].map((n, i) => cut(n, `el-${n}`, 5, { place: n, key: String(i) }));
-    const narrow = content({ cut: [{ ...parked!, gone: true }, doubtful!, both!, lost!], whole: [item('w', { place: 'w', key: '9' })] });
+    const [parked, doubtful, both, lost, only] = ['p', 'd', 'b', 'l', 'o'].map((n, i) => cut(n, `el-${n}`, 5, { place: n, key: String(i) }));
+    const narrow = content({ cut: [{ ...parked!, gone: true }, doubtful!, { ...both!, gone: true }, lost!, only!], whole: [item('w', { place: 'w', key: '9' })] });
     const wide = content({ cut: [both!], whole: [item('l', { place: 'l', key: '3' })], unsure: [unsure('d', '1', 'edge')].map((u) => ({ ...u, name: 'd' })), unjudged: { ...NONE, edge: 1 } });
     expect([parkedCount(narrow, wide), doubtfulCount(narrow, wide)]).toEqual([1, 1]);
+    expect(reflowFaults(narrow, wide).map((f) => f.element)).toEqual(['el-l', 'el-o']);
     expect(reflowUnjudged(narrow, wide)).toEqual([
       { why: 'content that exists only at 320 px and lies wholly out of view', element: 'el-p' },
       { why: "content cut off at 320 px that can't be judged at 1280 px", element: 'el-d' },
