@@ -8,6 +8,9 @@ export interface CommandIO {
   findRoot?: () => Promise<string>;
   out(s: string): void;
   err(s: string): void;
+  // Issue #309: as `out` and `err`, and resolves once the text is written, not queued; rejects when it can't be (the reader
+  // closed the pipe). Absent (a test's IO that keeps its text in memory): `out` and `err`
+  print?(to: 'out' | 'err', s: string): Promise<void>;
   env: NodeJS.ProcessEnv;
   today(): string; // UTC YYYY-MM-DD
   // the time now, a full UTC ISO 8601 string: a plan's createdAt, so two planning runs never share a digest (Plan 3, PR #21
@@ -18,6 +21,23 @@ export interface CommandIO {
 /** The planning time a command stamps on its plan: `io.now()`, or the clock's full UTC ISO 8601 time. */
 export const planningTime = (io: CommandIO): string => io.now?.() ?? new Date().toISOString();
 
+/**
+ * Writes `s` and resolves once it is out: on POSIX a pipe's writes are queued, on Windows a terminal's are (Node's "A note on
+ * process I/O"). A closed pipe rejects, with the error of the write; the stream's own `error` event, which ends a process that
+ * has no listener for it, is then left to this one, so what the command still says elsewhere is printed and its exit code is its own.
+ */
+export function written(stream: NodeJS.WritableStream, s: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const failed = (e: Error) => reject(e);
+    stream.on('error', failed);
+    stream.write(s, (e) => {
+      if (e != null) return reject(e); // `failed` stays: the event comes after this, and again at each further write
+      stream.removeListener('error', failed);
+      resolve();
+    });
+  });
+}
+
 /** The process's IO; the root is found from the current folder, or is the global `--root` when given. */
 export function processIO(rootOption?: string): CommandIO {
   return {
@@ -25,6 +45,7 @@ export function processIO(rootOption?: string): CommandIO {
     findRoot: () => projectRoot(process.cwd(), rootOption),
     out: (s) => void process.stdout.write(s),
     err: (s) => void process.stderr.write(s),
+    print: (to, s) => written(to === 'out' ? process.stdout : process.stderr, s),
     env: process.env,
     today: () => new Date().toISOString().slice(0, 10),
     now: () => new Date().toISOString(),

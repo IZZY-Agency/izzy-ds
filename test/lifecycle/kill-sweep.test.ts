@@ -12,6 +12,7 @@ import { stagingDir } from '../../src/lifecycle/plan/paths.js';
 import type { ApplyStep, Plan } from '../../src/lifecycle/plan/types.js';
 import { pendingRecordPath, userStateDir } from '../../src/lifecycle/user-dir.js';
 import { writeRepoFile } from '../support/repo.js';
+import { REPORTS, cliRun, filesOf, reportOf } from './helpers/report-cases.js';
 import { TODAY, applyOpts, draft, dropFixture, fakeRunner, makeFixture, planned, releaseStops, selfReadsAsDead, stopAt, type Fixture } from './helpers/apply-fixture.js';
 import { readTreeFoldersAndLinks as readTree, type TreeEntry } from './helpers/tree.js';
 import { cliAt } from './helpers/printed.js';
@@ -92,7 +93,7 @@ async function scenario(mine: Own, before: (root: string) => void = () => {}): P
 const scopeOf = (f: Fixture) => [f.root, realpathSync.native(f.root), f.home, realpathSync.native(f.home)];
 const noPlanFiles = (tree: Record<string, TreeEntry>) =>
   Object.fromEntries(Object.entries(tree).filter(([p]) => p !== '.izzy-ds/plan.json' && p !== '.izzy-ds/plan.diff'));
-const recordOfRepo = (s: Scenario): unknown => {
+const recordOfRepo = (s: { f: Fixture }): unknown => {
   const file = pendingRecordPath(s.f.env);
   if (!existsSync(file)) return undefined;
   return (JSON.parse(readFileSync(file, 'utf8')) as { transactions: Record<string, unknown> }).transactions[realpathSync.native(s.f.root)];
@@ -100,7 +101,7 @@ const recordOfRepo = (s: Scenario): unknown => {
 
 // What a recovered repo and the per-user folder may still hold: no debris of any kind. `kept`: the staging folder a
 // rollback kept for the team (kept.txt and the versions from before the apply), which stays.
-async function debris(s: Scenario, kept: string | null = null): Promise<string[]> {
+async function debris(s: { f: Fixture }, kept: string | null = null): Promise<string[]> {
   const found: string[] = [];
   const tree = await readTree(s.f.root);
   // writeFileSafe's temp files and mkdirSafe's temp folders (round 6) alike: readTree lists folders too
@@ -137,7 +138,7 @@ const messageOf = (r: unknown) => (r instanceof Error ? r.message : `finished ${
 // One sweep: a counting run, then every point (2 × calls − rejecting calls at STRIDE 1), each in a fresh scenario.
 // `start` makes the scenario, `kill` is the run stopped at the point, `recover` checks what follows it and returns the
 // failures. The self-check holds at STRIDE 1: every point counted is one where the run stopped.
-async function sweep<S extends Scenario>(
+async function sweep<S extends { f: Fixture }>(
   mine: Own,
   name: string,
   start: () => Promise<S>,
@@ -199,7 +200,7 @@ const sameState = (s: Scenario, tree: Record<string, TreeEntry>): Record<string,
 // The expected points at STRIDE 1 (the self-check asserts the exact count): they only size each test's limit. Counted on
 // 2026-12-26, every one but the remove's corrected: the others had stayed at older counts (a failing apply's at 600 for 861). The rollback's
 // and the adopt's hold one call more since issue #139, the read of plan.json for what the commands left.
-const POINTS = { clean: 847, failing: 861, rollback: 232, rollbackLinked: 260, kept: 214, adopt: 264, runStep: 483, remove: 1259 };
+const POINTS = { clean: 847, failing: 861, rollback: 232, rollbackLinked: 260, kept: 214, adopt: 264, runStep: 483, remove: 1259, overLocks: 0, report: 0 };
 
 describe.skipIf(process.platform === 'win32')('the kill sweep', () => {
   for (const recover of ['rollback', 'apply'] as const) {
@@ -564,6 +565,86 @@ describe.skipIf(process.platform === 'win32')('the kill sweep', () => {
     writeFileSync(at('newdir/team.md'), "the team's file\n");
     return { f, plan, original };
   }
+  // Issue #300: a rollback over the two locks a killed apply left (the user's and the repository's), killed at any point, those
+  // of each lock's takeover included, and the run that clears a dead takeover lock killed as well, right after it moved it
+  // aside: the next one finishes with nothing to do by hand, and no lock, nor what a lock was moved to, is left.
+  it("a rollback over a killed apply's locks, killed at any point: the next one finishes, with nothing to do by hand", async () => {
+    const mine = own;
+    const undo = selfReadsAsDead(); // the apply is killed in `start` already
+    try {
+      const start = async () => {
+        const s = await scenario(mine);
+        const last = (op: string, args: readonly string[]) => op === 'rename' && args[1]!.endsWith('SKILL.md');
+        expect((await stopAt(scopeOf(s.f), { n: 1, after: true }, () => applyPlan(s.f.root, applyOpts(s.f, s.plan)), last)).stopped).toBe(true);
+        return s;
+      };
+      const left = (s: Scenario) => [userStateDir(s.f.env), path.join(s.f.root, '.izzy-ds')].flatMap((d) => (existsSync(d) ? readdirSync(d) : [])).filter((n) => n.endsWith('.takeover')).length;
+      let takeovers = 0;
+      let twice = 0;
+      const r = await sweep(mine, "the rollback over a killed apply's locks", start, (s) => rollbackPending(s.f.root, s.f.env), async (s, point) => {
+        const failures: string[] = [];
+        if (left(s) > 0) {
+          takeovers++;
+          const moved = (op: string, args: readonly string[]) => op === 'rename' && args[1]!.includes('.takeover.dead-');
+          if ((await stopAt(scopeOf(s.f), { n: 1, after: true }, () => rollbackPending(s.f.root, s.f.env), moved)).stopped) twice++;
+        }
+        await rollbackPending(s.f.root, s.f.env);
+        if (JSON.stringify(await readTree(s.f.root)) !== JSON.stringify(s.original)) failures.push(`${point}: the tree isn't as before the apply`);
+        for (const d of await debris(s)) failures.push(`${point}: left ${d}`);
+        for (const n of readdirSync(path.join(s.f.root, '.izzy-ds'))) if (n.startsWith('apply.lock')) failures.push(`${point}: left .izzy-ds/${n}`);
+        return failures;
+      }, Math.max(1, Math.floor(STRIDE / 3)));
+      if (STRIDE === 1) expect(r.points).toBe(2 * r.ops - r.rejected);
+      if (STRIDE === 1) console.info(`takeover locks left: ${takeovers}, their clearing killed too: ${twice}`);
+      expect(r.failures.join('\n')).toBe('');
+      expect(Math.min(takeovers, twice)).toBeGreaterThan(0);
+    } finally {
+      undo();
+    }
+  }, limit(POINTS.overLocks));
+
+  // Issue #309: each kind of report, its run killed at any point: that run had said it, whole, or the next rollback says it, with
+  // the exit code the first would have had; no file differs, whichever run ended it. A listing (the third) is #314's rollback too.
+  for (const { name, start, opts = { rollback: true }, code, again } of REPORTS) {
+    it(`a run with something to say (${name}), killed at any point: it was said, or the next --rollback says it`, async () => {
+      const mine = own;
+      const undo = selfReadsAsDead(); // the runs before it are killed in `start` already
+      // each fixture has its own root, and its plan its own digest
+      const plain = (s: { f: Fixture }, text: string) => text.replaceAll(realpathSync.native(s.f.root), '<root>').replaceAll(s.f.root, '<root>').replaceAll(/sha256:[0-9a-f]{64}|staging\/[0-9a-f]{64}/g, '<id>');
+      try {
+        type Run = { f: Fixture; run?: ReturnType<typeof cliRun> };
+        const begin = async (): Promise<Run> => {
+          const f = await fixture(mine);
+          await start(f);
+          return { f };
+        };
+        const kill = (s: Run) => (s.run = cliRun(s.f, opts)).ended;
+        const ref = await begin();
+        expect(await kill(ref)).toBe(code);
+        const expected = { files: JSON.stringify(filesOf(ref.f)), report: reportOf(plain(ref, ref.run!.said())).join('\n') };
+        await drop(mine, ref.f);
+        expect(expected.report).toContain(again ?? '');
+        const r = await sweep(mine, `the report of ${name}`, begin, kill, async (s, point) => {
+          const failures: string[] = [];
+          const over = recordOfRepo(s) === undefined;
+          const next = cliRun(s.f, { rollback: true });
+          const ended = await next.ended;
+          const said = plain(s, over ? s.run!.said() : next.said());
+          if (again === undefined ? reportOf(said).join('\n') !== expected.report : !said.includes(again)) failures.push(`${point}: ${over ? 'the killed run' : 'the next one'} said ${said}`);
+          if (ended !== (over ? 0 : code)) failures.push(`${point}: the next one ended with ${ended}`);
+          if (JSON.stringify(filesOf(s.f)) !== expected.files) failures.push(`${point}: the files differ`);
+          if (recordOfRepo(s) !== undefined) failures.push(`${point}: the record is still there`);
+          return failures;
+        });
+        expect(r.points).toBeGreaterThan(0);
+        if (STRIDE === 1) expect(r.points).toBe(2 * r.ops - r.rejected);
+        expect(r.failures.join('\n')).toBe('');
+      } finally {
+        undo();
+      }
+    }, limit(POINTS.report));
+  }
+
   for (const recover of ['rollback', 'apply'] as const) {
     it(`a rollback that keeps what it can't safely undo, killed at any point, then ${recover === 'rollback' ? '--rollback' : 'apply'}: the same kept list, nothing through the link`, async () => {
       const mine = own;

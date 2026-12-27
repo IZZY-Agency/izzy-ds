@@ -10,7 +10,7 @@ import type { Command } from 'commander';
 import { GitError } from '../../check/git.js';
 import { ConfigError } from '../../core/config.js';
 import { UnsafePathError } from '../../core/safe-fs.js';
-import { ApplyError, adoptPending, applyPlan, assertApplyMayStart, finishStoppedRemove, printingFrom, rollbackPending, type ApplyOptions } from '../../lifecycle/plan/apply.js';
+import { ApplyError, adoptPending, applyPlan, assertApplyMayStart, finishStoppedRemove, printingFrom, rollbackPending, type ApplyOptions, type RollbackEnd } from '../../lifecycle/plan/apply.js';
 import { applyConfirmation } from '../../lifecycle/plan/consent.js';
 import { printedCli, printedSteps, readerPath, shellElsewhere } from '../../lifecycle/package.js';
 import { leftAfterRemove } from '../../lifecycle/remove.js';
@@ -98,6 +98,15 @@ async function applyBody(opts: ApplyCliOptions, io: CommandIO, deps: ApplyDeps):
   // issue #139: what a finished rollback doesn't undo, printed after its outcome and on the same stream
   const lines: string[] = [];
   const left = (s: string) => void lines.push(line(`izzy-ds apply: ${s}`));
+  // issue #309: a rollback's end is printed in one write while its record is there, and the record goes once that is out
+  let reported: RollbackEnd | null = null;
+  const report = async (end: RollbackEnd) => {
+    const said = lines.splice(0).join(''); // gone from `lines`, so a write that failed isn't followed by half of it elsewhere
+    if (end.error !== null) await print('err', line(`izzy-ds apply: ${end.error.message}`) + said);
+    else await print('out', [`izzy-ds apply --rollback: restored ${plural(end.restored.length, 'file')}`, ...end.restored.map((p) => `  ${p}`)].map(line).join('') + said);
+    reported = end;
+  };
+  const print = (to: 'out' | 'err', s: string) => io.print?.(to, s) ?? Promise.resolve(io[to](s));
   try {
     if (opts.adopt && !opts.rollback) {
       io.err(line('izzy-ds apply: --adopt goes only with --rollback (apply --rollback --adopt)'));
@@ -116,7 +125,8 @@ async function applyBody(opts: ApplyCliOptions, io: CommandIO, deps: ApplyDeps):
     const root = await applyRoot(io);
     const pkg = deps.pkgRoot === undefined ? {} : { pkgRoot: deps.pkgRoot }; // the printed commands' version (tests)
     if (opts.rollback) {
-      const restored = opts.adopt ? await adoptPending(root, io.env, { note, left, ...pkg }) : await rollbackPending(root, io.env, { note, left, ...pkg });
+      const restored = opts.adopt ? await adoptPending(root, io.env, { note, left, report, ...pkg }) : await rollbackPending(root, io.env, { note, left, report, ...pkg });
+      if (reported !== null) return 0;
       io.out(line(`izzy-ds apply --rollback: restored ${plural(restored.length, 'file')}`));
       for (const p of restored) io.out(line(`  ${p}`));
       for (const s of lines) io.out(s);
@@ -193,6 +203,7 @@ async function applyBody(opts: ApplyCliOptions, io: CommandIO, deps: ApplyDeps):
       ...review,
       note,
       left,
+      report,
     };
     const result = await applyPlan(root, applyOpts);
     if (result.status === 'nothing-to-apply') io.out(line('izzy-ds apply: nothing to apply'));
@@ -216,6 +227,7 @@ async function applyBody(opts: ApplyCliOptions, io: CommandIO, deps: ApplyDeps):
     }
     return 0;
   } catch (e) {
+    if (reported !== null && (reported as RollbackEnd).error === e) return 2; // printed already
     if (e instanceof ApplyError) {
       io.err(line(`izzy-ds apply: ${e.message}`));
       for (const s of lines) io.err(s);

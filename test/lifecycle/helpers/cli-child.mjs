@@ -7,6 +7,7 @@ import { register } from 'node:module';
 
 register(new URL('./ts-resolve.mjs', import.meta.url));
 const { applyCommand } = await import(new URL('../../../src/cli/commands/apply.ts', import.meta.url).href);
+const { written } = await import(new URL('../../../src/cli/command-io.ts', import.meta.url).href);
 
 // Codex review A2-11: a leading global `--root <dir>`, as the real CLI takes it (the project root; the shell's folder stays
 // io.root, as processIO keeps it)
@@ -23,6 +24,7 @@ const io = {
   env: process.env,
   out: (s) => void process.stdout.write(s),
   err: (s) => void process.stderr.write(s),
+  print: (to, s) => written(to === 'out' ? process.stdout : process.stderr, s),
   today: () => '2026-11-13',
   ...(rootGiven === undefined ? {} : { findRoot: async () => rootGiven }),
 };

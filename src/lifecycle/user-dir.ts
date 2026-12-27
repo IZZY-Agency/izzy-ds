@@ -984,6 +984,84 @@ async function moveLockAway(lock: string, judged: string, what: string, shared =
   await removeLockFolder(away, shared).catch(() => undefined); // a leftover is swept once its recorded owner is gone
 }
 
+// Issue #300: a takeover lock whose own run was killed. The proof that it is dead is every lock's (ownerGone: made on this
+// host, its process gone), but no lock is above it, so two runs can judge the same one dead at once, and the slower one must
+// not move the lock the faster one has made at that name since. So it is moved, in one rename, to a name made from its owner
+// record: the slower run's rename meets the folder the faster one moved there, and a rename never replaces a folder that
+// holds an owner record (as holdLock's own). That folder therefore stays while any run may still act on what it read:
+// every run makes its temp folder (lockTemp) before it reads the lock and keeps it until it has the lock or gives up, so with the
+// moved folder there, and after that no temp folder of a live run, none is left (sweepMovedTakeovers). A run killed at any
+// point of this leaves the dead lock where it was, or at the other name; both are cleared by the next run.
+const takeoverOf = (lock: string) => `${lock}.takeover`;
+const movedTakeover = (lock: string, o: LockOwner) => `${lock}.dead-${createHash('sha256').update(JSON.stringify([o.pid, o.startedAt, o.host])).digest('hex').slice(0, 16)}`;
+async function moveDeadTakeover(lock: string, judged: Extract<LockState, { kind: 'owned' }>, what: string): Promise<void> {
+  const away = movedTakeover(lock, judged.owner);
+  const still = async () => {
+    const now = await readLockState(lock);
+    return now.kind === 'owned' && now.id === judged.id;
+  };
+  const left = (why: string) => new PlanError('locked', `${lock} was left by a stopped run${why}; if no izzy-ds ${what} is running, delete it and re-run`);
+  if ((await lstatOrNull(away)) !== null) {
+    if (await still()) throw left(` but can't be moved away (${away} is there already)`); // a copy of it put back by hand
+    return; // another run moved it: the next read decides
+  }
+  try {
+    await renameRetrying(lock, away);
+  } catch (e) {
+    if (await still()) throw left(` but can't be moved away (${codeOf(e) || (e as Error).message})`);
+  }
+}
+// null: nothing there; an entry that can't be looked at is an error, never an absent one.
+const lstatOrNull = (p: string) =>
+  lstat(p).catch((e: unknown) => {
+    if (isMissing(e)) return null;
+    throw e;
+  });
+// Before a lock is taken: a dead takeover lock beside it (a run killed once it had moved the lock) is cleared by taking it, its
+// temp and released folders go by the rule of every lock's, and what earlier ones were moved to is deleted. Best effort: what
+// stays is met, and named, by the run that needs it.
+async function clearDeadTakeover(stateDir: string, lock: string, opts: LockOptions): Promise<void> {
+  const takeover = takeoverOf(lock);
+  try {
+    await sweepLockLeftovers(stateDir, takeover, opts.shared === undefined ? undefined : { uid: opts.shared.uid });
+    const state = await readLockState(takeover);
+    if (state.kind === 'owned' && ownerGone(state.owner)) await holdLock(stateDir, takeover, { ...opts, waitMs: 0, takeover: true }, async () => undefined);
+  } catch {
+    // left as it was
+  }
+  await sweepMovedTakeovers(stateDir, takeover, opts.shared);
+}
+async function sweepMovedTakeovers(stateDir: string, takeover: string, shared?: { uid: number | undefined }): Promise<void> {
+  const base = path.basename(takeover);
+  const list = () => readdir(stateDir).catch(() => [] as string[]);
+  const moved = (await list()).filter((n) => n.startsWith(`${base}.dead-`) && /^[0-9a-f]{16}$/.test(n.slice(`${base}.dead-`.length)));
+  if (moved.length === 0) return;
+  // read after the folders were seen: a run that read the takeover lock before it was moved had its temp folder by then
+  for (const name of (await list()).filter((n) => n.startsWith(`${base}.tmp-`))) {
+    const owner = await tempOwner(path.join(stateDir, name));
+    if (owner === null || !ownerGone(owner)) return;
+  }
+  for (const name of moved) {
+    const entry = path.join(stateDir, name);
+    const st = await lstat(entry).catch(() => null);
+    if (!st?.isDirectory()) continue;
+    if (shared?.uid !== undefined && !runsAsRoot(shared.uid) && st.uid !== shared.uid) continue;
+    const read = await ownerRecord(entry);
+    if (read.kind === 'invalid' || (read.kind === 'owner' && !ownerGone(read.owner))) continue;
+    await removeLockFolder(entry, true, st, read.kind === 'owner' ? read.owner : undefined).catch(() => undefined);
+  }
+}
+// A takeover lock that isn't known to be dead: which of the two cases it is, and what to look at before it is deleted by hand.
+const takeoverHeld = (owner: LockOwner, lock: string, what: string) =>
+  new PlanError(
+    'locked',
+    owner.host === hostname()
+      ? `${lock} belongs to process ${owner.pid} of this machine (started ${owner.startedAt}), which is running: an izzy-ds run that is clearing a stopped run's lock, or, when that ` +
+        `izzy-ds run has ended, another program with its number; wait for it to finish, or, if process ${owner.pid} is not an izzy-ds ${what}, delete ${lock} and re-run`
+      : `${lock} belongs to an izzy-ds run on another host (${ownerText(owner)}), and izzy-ds can't see from here whether it is still running; wait for it to finish, or, ` +
+        `if no izzy-ds ${what} is running on ${owner.host}, delete ${lock} and re-run`,
+  );
+
 // Moves a lock whose owner is dead out of the way, one taker at a time (round 3, row 7): under `<lock>.takeover`, made the
 // same way as any lock, the lock is read again and moved only while it is still the one judged dead (same owner, same
 // folder). Two runs can then never both move it, so no run displaces a live holder that took it meanwhile.
@@ -995,7 +1073,7 @@ async function takeOver(
   adopt?: LockOwner,
 ): Promise<boolean> {
   let adopted = false;
-  await holdLock(stateDir, `${lock}.takeover`, { ...opts, held: (owner) => opts.held(owner, lock), neverTakeOver: true }, async () => {
+  await holdLock(stateDir, takeoverOf(lock), { ...opts, held: (owner, l) => takeoverHeld(owner, l, opts.what), takeover: true }, async () => {
     const now = await readLockState(lock);
     if (now.kind === 'owned' && now.id === judged.id && now.owner.pid === judged.owner.pid && now.owner.startedAt === judged.owner.startedAt && ownerGone(now.owner)) {
       if (adopt === undefined) {
@@ -1015,6 +1093,7 @@ async function takeOver(
       adopted = true;
     }
   });
+  await sweepMovedTakeovers(stateDir, takeoverOf(lock), opts.shared);
   return adopted;
 }
 
@@ -1022,7 +1101,7 @@ interface LockOptions {
   waitMs: number;
   what: string;
   held: (owner: LockOwner, lock: string) => PlanError;
-  neverTakeOver?: boolean;
+  takeover?: boolean; // the lock is another lock's takeover lock: a dead one is moved aside (moveDeadTakeover), with no lock above it
   // The checkout claim (A1-2): its folder 0755 and owner record 0644, so every user of the checkout can read who holds
   // it; `uid`, the run's, tells another user's claim, refused with `foreign`; `holder`: as root, who what it makes gets.
   // `reserved` (S1-3): asked before a dead claim carrying a reserving digest is taken over; it throws to refuse, and with
@@ -1050,6 +1129,7 @@ async function holdLock<T>(stateDir: string, lock: string, opts: LockOptions, fn
   await refuseOddLock(lock);
   const shared = opts.shared;
   await sweepLockLeftovers(stateDir, lock, shared === undefined ? undefined : { uid: shared.uid });
+  if (opts.takeover !== true) await clearDeadTakeover(stateDir, lock, opts);
   const temp = lockTemp(lock);
   await mkdir(temp, { mode: shared === undefined ? 0o700 : 0o755 });
   const deadline = Date.now() + opts.waitMs;
@@ -1078,10 +1158,6 @@ async function holdLock<T>(stateDir: string, lock: string, opts: LockOptions, fn
       if (state.kind === 'ownerless') throw ownerlessError(lock, opts.what); // planted or corrupt: never taken over
       if (state.kind === 'owned') {
         if (ownerGone(state.owner)) {
-          // a takeover lock is never taken over: a crash inside a takeover is the only way to leave one (round 3, row 7)
-          if (opts.neverTakeOver === true) {
-            throw new PlanError('locked', `${lock} was left by a stopped run; if no izzy-ds ${opts.what} is running, delete it and re-run`);
-          }
           // every takeover of this run within one deadline (A1-12): a lock that stays put is named, never retried for ever
           // S1-3: a dead claim carrying the digest its begin was reserving is the only sign of that transaction in the
           // checkout; it is taken over only by a run the caller lets finish it (`reserved`), never released unread
@@ -1095,6 +1171,11 @@ async function holdLock<T>(stateDir: string, lock: string, opts: LockOptions, fn
           takeoverDeadline ??= Date.now() + TAKEOVER_MS;
           if (Date.now() >= takeoverDeadline) {
             throw new PlanError('locked', `${lock} was left by a stopped run and is still there after ${TAKEOVER_MS / 1000} s of takeovers; if no izzy-ds ${opts.what} is running, delete it and re-run`);
+          }
+          // issue #300: a crash inside a takeover is the only way to leave one of these; no lock is above it to take it under
+          if (opts.takeover === true) {
+            await moveDeadTakeover(lock, state, opts.what);
+            continue;
           }
           const mine: LockOwner | undefined = reservation === undefined ? undefined : { pid: process.pid, startedAt: ownStartedAt, host: hostname(), ...reservation };
           if (await takeOver(stateDir, lock, state, opts, mine)) {
