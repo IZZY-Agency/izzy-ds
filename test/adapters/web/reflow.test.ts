@@ -186,7 +186,10 @@ describe('reflowFaults', () => {
     const narrow = content({ cut: [cut('k', 'x', 9), cut('l', 'x', 9, { place: 'l#0' }), cut('m', 'x', 9, { place: 'l#2' })] });
     const wide = (why: UnsureItem['why']) => content({ unsure: ['k', 'l', 'm'].map((name) => ({ ...item(name), why })) });
     for (const why of ['shape', 'blank', 'margin', 'spacing'] as const) expect([why, reflowFaults(narrow, wide(why)), doubtfulCount(narrow, wide(why)), parkedCount(narrow, wide(why))]).toEqual([why, [], 2, 0]);
-    // one that is judged and one that isn't, alike in all but their place: which it is can't be told, so it has no match
+    // cut there too, or not judged there, alike in all but their place: neither makes it fail, and which it is can't be told
+    const neither = content({ cut: [cut('k', 'x', 9, { place: 'p' })], unsure: [{ ...item('k', { place: 'q' }), why: 'shape' }] });
+    expect([reflowFaults(content({ cut: [cut('k', 'x', 9)] }), neither), doubtfulCount(content({ cut: [cut('k', 'x', 9)] }), neither)]).toEqual([[], 1]);
+    // one that is judged whole and one that isn't, alike in all but their place: which it is can't be told, so it has no match
     const both = content({ whole: [item('k', { place: 'p' })], unsure: [{ ...item('k', { place: 'q' }), why: 'shape' }] });
     expect([reflowFaults(content({ cut: [cut('k', 'x', 9)] }), both), doubtfulCount(content({ cut: [cut('k', 'x', 9)] }), both)]).toEqual([[{ element: 'x', by: 9, why: 'unmatched', text: 'k' }], 0]);
     expect([doubtfulCount(narrow, content({})), doubtfulCount(content({}), null)]).toEqual([0, 0]);

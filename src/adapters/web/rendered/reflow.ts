@@ -43,7 +43,8 @@ function matcher(narrow: PageContent, wide: PageContent): (item: ContentItem) =>
     for (const m of [same, same.filter((w) => w.name === item.name), same.filter((w) => w.place === item.place)]) {
       if (new Set(m.map((w) => w.whole)).size === 1) return m[0]!.whole;
     }
-    return null;
+    // whichever it is, it isn't known to be whole there
+    return same.length > 0 && same.every((w) => w.whole !== true) ? 'unsure' : null;
   };
 }
 
