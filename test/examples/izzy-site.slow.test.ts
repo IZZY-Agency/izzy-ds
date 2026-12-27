@@ -9,8 +9,9 @@ import { EXAMPLE, webCopy } from '../support/example-copy.js';
 import { exampleFolder, buildExample, EXAMPLE_APP } from '../support/example-site.js';
 import { cssProblems, pageProblems, provenWeb } from '../support/page-copy.js';
 import { readFixture } from '../support/site-copy.js';
+import { limit } from '../helpers/limits.js';
 
-vi.setConfig({ testTimeout: 30_000, hookTimeout: 240_000 });
+vi.setConfig({ testTimeout: limit(30_000), hookTimeout: 240_000 });
 
 const app = EXAMPLE_APP;
 let out: string;

@@ -15,8 +15,9 @@ import { serveStatic } from '../../../src/adapters/web/rendered/static-server.js
 import { renderUnit } from '../../../src/adapters/web/rendered/suite.js';
 import { EXAMPLE_STATES as STATES, buildExample, exampleFolder, statePage } from '../../support/example-site.js';
 import { past, type Side } from '../../support/past-edge.js';
+import { limit } from '../../helpers/limits.js';
 
-vi.setConfig({ testTimeout: 30_000, hookTimeout: 180_000 });
+vi.setConfig({ testTimeout: limit(30_000), hookTimeout: 180_000 });
 
 const FIXTURES = path.join(import.meta.dirname, '../../fixtures/web-reflow');
 const config: RenderConfig = { brand: 'izzy', appearance: 'dark', direction: 'ltr', textSize: 'default', locale: 'en' };

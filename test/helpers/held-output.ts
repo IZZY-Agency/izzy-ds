@@ -4,7 +4,7 @@ import type { ChildProcess } from 'node:child_process';
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { expect, onTestFinished, vi } from 'vitest';
-import { limit } from './limits.js';
+import { CHILD_MS, limit } from './limits.js';
 import { commandLine, gone } from './processes.js';
 import { tempDir } from './temp.js';
 
@@ -18,8 +18,9 @@ const until = async (ok: () => boolean, ms: number): Promise<boolean> => {
   for (const end = now() + ms; now() < end && !ok(); ) await new Promise((r) => setTimeout(r, 25));
   return ok();
 };
-/** How long a process has to end by itself once the lifeline has gone (it looks every 100 ms), before it is killed. */
-const LIFELINE_MS = limit(2_000);
+/** How long a process has to end by itself once the lifeline has gone (it looks every 100 ms), before it is killed.
+ * Two tests wait it out, so it has the Windows runner's allowance alone. */
+const LIFELINE_MS = 2_000 + CHILD_MS;
 export const allGone = (pids: number[]): Promise<boolean> => until(() => pids.every(gone), STUCK_MS);
 
 export interface Holders {

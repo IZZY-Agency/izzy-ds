@@ -7,6 +7,7 @@ import { runIosSource, SWIFTLINT_PATHS_UNIT } from '../../../../src/adapters/ios
 import { IZZY_SWIFTLINT_RULES } from '../../../../src/adapters/ios/source/swiftlint-config.js';
 import { SWIFTLINT_CONFIG } from '../../../../src/adapters/ios/source/swiftlint.js';
 import { checkerAnswer, ctx, deps, fakeXcode, isChecker, isSwiftLint, lintFiles, repo, tools, violation } from './support.js';
+import { limit } from '../../../helpers/limits.js';
 
 const A = '// test input\nimport SwiftUI\n\nstruct A: View {\n    var body: some View {\n        Text("b").padding(13)\n    }\n}\n';
 const SWIFT = { 'ios/App/A.swift': A, 'ios/App/B.swift': '// test input\nlet b = 1\n' };
@@ -224,7 +225,7 @@ describe('runIosSource', () => {
     expect(lint.map((c) => lintFiles(c).length)).toEqual([200, 1]);
     expect(lint.flatMap(lintFiles)).toEqual(Object.keys(files).sort());
     expect(units).toHaveLength(201);
-  }, 30_000); // 201 files written and read: about 2.5 s alone, more under the shared machine's load
+  }, limit(30_000)); // 201 files written and read: about 2.5 s alone, more under the shared machine's load
 
   it("the request's registry drops symbols of non-emitted types", async () => {
     const root = await repo(SWIFT);

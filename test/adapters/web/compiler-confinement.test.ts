@@ -10,6 +10,7 @@ import { childCompiler, outsideTrace, readAllowed } from '../../../src/adapters/
 import type { ToolRun } from '../../../src/adapters/web/source/stylelint-run.js';
 import { LINTERS, linkKitPackages, runOn } from './run-on.js';
 import { tempDir } from '../../helpers/temp.js';
+import { limit } from '../../helpers/limits.js';
 
 // The compilers run the project's SCSS and Less: nothing may load from outside the repo, run repo JavaScript, or
 // fetch over the network. Every file below is a test input.
@@ -275,7 +276,7 @@ describe('Less never opens a file outside the repo', () => {
 });
 
 describe('a FIFO', () => {
-  it('is never opened: Less refuses it for @import, (inline) and data-uri(); Sass does not find it', { timeout: 20_000 }, async () => {
+  it('is never opened: Less refuses it for @import, (inline) and data-uri(); Sass does not find it', { timeout: limit(20_000) }, async () => {
     const run = await runOn(
       {
         'f1.less': "@import 'pipe';\n",

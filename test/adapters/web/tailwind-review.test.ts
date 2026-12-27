@@ -23,6 +23,7 @@ import { tailwindUnits } from '../../../src/adapters/web/source/tailwind-judge.j
 import { guardedSource } from '../../../src/adapters/web/tool-guard.js';
 import { tempDir } from '../../helpers/temp.js';
 import { git, isolateGit } from '../../support/git.js';
+import { limit } from '../../helpers/limits.js';
 
 const fixture = realpathSync(path.join(import.meta.dirname, '../../fixtures/web-tailwind'));
 
@@ -85,7 +86,7 @@ describe('row 2: a small @source input never exhausts the run', () => {
     const line = lineOf(root, 'src/app/globals.css', '9007199254740992');
     expect(errorOf(units)).toMatchObject({ outcome: 'error' });
     expect(errorOf(units)!.detail).toContain(`src/app/globals.css:${line}: @source not inline(…) has a range bound that isn't a safe integer (9007199254740992)`);
-  }, 30_000);
+  }, limit(30_000));
 
   it('refuses more than 10,000 classes from one directive, and a step of 0', async () => {
     const big = copyOf((r) => appendEntry(r, '/* test input */\n@source inline("p-{1..20000}");\n'));
@@ -98,14 +99,14 @@ describe('row 2: a small @source input never exhausts the run', () => {
     const lines = Array.from({ length: 6 }, (_, i) => `@source not inline("m${i}-{1..9000}");`).join('\n');
     const root = copyOf((r) => appendEntry(r, `/* test input */\n${lines}\n`));
     expect(errorOf(await tailwind(root))!.detail).toMatch(/@source not inline\(…\): the @source inline directives expand to 54001 classes in all, more than 50000/);
-  }, 30_000);
+  }, limit(30_000));
 
   it('still compiles a legitimate p-{1..4}', async () => {
     const root = copyOf((r) => appendEntry(r, '/* test input */\n@source inline("p-{1..4}");\n'));
     const units = await tailwind(root);
     expect(errorOf(units)).toBeUndefined();
     expect(unitOf(units, 'web:source:tailwind:src/components/Card.tsx')?.outcome).toBe('fail');
-  }, 30_000);
+  }, limit(30_000));
 
   it('kills a compile that never answers at the deadline, with an honest error', async () => {
     // test input: a tailwindcss in range whose compile busy-loops for 20 s
@@ -121,7 +122,7 @@ describe('row 2: a small @source input never exhausts the run', () => {
     const units = await tailwind(root);
     expect(Date.now() - start).toBeLessThan(10_000);
     expect(units).toEqual([{ unit: 'web:source:tailwind', scope: 'web', stage: 'source', outcome: 'error', findings: [], detail: "src/app/globals.css: Tailwind didn't finish in 1 s" }]);
-  }, 30_000);
+  }, limit(30_000));
 });
 
 describe('row 3: an entry outside the source globs is checked with its closure', () => {
@@ -151,7 +152,7 @@ describe('row 4: an arbitrary value from @source inline() is reported', () => {
     const at = findingsOf(await tailwind(root)).filter((f) => f.file === 'src/app/globals.css' && f.line === line);
     expect(at.map((f) => [f.rule, f.snippet])).toEqual([['web/tailwind-utility-value', 'p-[13px]']]);
     expect(at[0]!.message).toContain('compiles to "padding: 13px"');
-  }, 30_000);
+  }, limit(30_000));
 });
 
 describe("row 5: Tailwind's feeds reach the source definitions", () => {
@@ -201,7 +202,7 @@ describe('row 7: what @source inline(…) generates feeds the slots', () => {
     const ring = findingsOf(await tailwind(root)).filter((f) => f.file === 'src/app/globals.css' && f.line === line && f.snippet === 'ring');
     expect(ring.length).toBe(1);
     expect(ring[0]!.message).toContain('compiles to "--tw-ring-shadow: ');
-  }, 30_000);
+  }, limit(30_000));
 });
 
 describe("row 8: a package's own dependencies resolve from the package", () => {
@@ -222,7 +223,7 @@ describe("row 8: a package's own dependencies resolve from the package", () => {
     const units = await tailwind(root);
     expect(errorOf(units)).toBeUndefined();
     expect(unitOf(units, 'web:source:tailwind:src/components/Dep.tsx')).toMatchObject({ outcome: 'pass' });
-  }, 30_000);
+  }, limit(30_000));
 
   it('under npm, takes the nested version of a dependency, not the hoisted one', async () => {
     const root = copyOf((r) => {
@@ -235,7 +236,7 @@ describe("row 8: a package's own dependencies resolve from the package", () => {
     const units = await tailwind(root);
     expect(errorOf(units)).toBeUndefined();
     expect(unitOf(units, 'web:source:tailwind:src/components/Dep.tsx')).toMatchObject({ outcome: 'pass' });
-  }, 30_000);
+  }, limit(30_000));
 });
 
 describe('row 9: helper calls in Vue and Svelte script blocks', () => {
@@ -264,7 +265,7 @@ describe('row 9: helper calls in Vue and Svelte script blocks', () => {
     for (const file of ['src/components/Script.vue', 'src/components/Script.svelte']) {
       expect(findings.filter((f) => f.file === file).map((f) => [f.line, f.snippet]), file).toEqual([[4, 'p-px']]);
     }
-  }, 30_000);
+  }, limit(30_000));
 });
 
 // W1 guide replay (w1-guide-report.md, Info and N1): how a finding reads.
@@ -279,7 +280,7 @@ describe('the message of a compiled declaration', () => {
     const [transition] = findings.filter((f) => f.snippet === 'transition');
     expect(transition!.message).toMatch(/a var\(\) fallback must be a token too; Tailwind's transition utilities fall back/);
     for (const f of findings) expect(f.message, f.message).not.toContain('.;');
-  }, 30_000);
+  }, limit(30_000));
 });
 
 // PR #14 Codex re-review (0c2273a..84e0ff3), three P2s.
@@ -358,7 +359,7 @@ describe('PR #16 round 4: a package variant gives no source motion finding', () 
     const units = await source(root);
     expect(errorOf(units)).toBeUndefined();
     expect(motionOf(units)).toEqual([]);
-  }, 30_000);
+  }, limit(30_000));
 });
 
 describe("PR #16 round 5, row 9: the sibling check compares a declaration's conditions one by one, never by their text", () => {
@@ -379,7 +380,7 @@ describe("PR #16 round 5, row 9: the sibling check compares a declaration's cond
     expect(errorOf(units)).toBeUndefined();
     const found = findingsOf(units).filter((f) => f.file === 'src/components/Sep.tsx' && f.rule === 'web/tailwind-utility-value');
     expect(found.map((f) => [f.snippet, f.message.includes('Raw fallback "ease"')])).toEqual([['consumer', true]]);
-  }, 30_000);
+  }, limit(30_000));
 });
 
 describe('PR #16 round 6, row 5: a repeated class attribute never shares a sibling group', () => {
@@ -401,7 +402,7 @@ describe('PR #16 round 6, row 5: a repeated class attribute never shares a sibli
     expect(errorOf(units)).toBeUndefined();
     const count = (file: string) => findingsOf(units).filter((f) => f.file === file && f.rule === 'web/tailwind-utility-value').length;
     expect([count('src/pages/one.html'), count('src/pages/both.html'), count('src/pages/repeated.html')]).toEqual([1, 0, 1]);
-  }, 30_000);
+  }, limit(30_000));
 });
 
 describe('round 3, row 3: only the files scanned this run leave the build unjudged', () => {
@@ -518,7 +519,7 @@ describe('round 4, row 4: an escaped reset is still a reset', () => {
     });
     const ease = findingsOf(await tailwind(root)).filter((f) => f.file === 'src/components/Reset.tsx' && f.snippet === 'transition' && f.message.includes('transition-timing-function'));
     expect(ease.map((f) => f.line)).toEqual([2]);
-  }, 30_000);
+  }, limit(30_000));
 });
 
 describe("round 4, row 5: the exemption comes from the config's generators, for token definitions only", () => {

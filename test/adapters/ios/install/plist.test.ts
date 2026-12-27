@@ -9,6 +9,7 @@ import { describe, expect, it } from 'vitest';
 import { IosInstallError } from '../../../../src/adapters/ios/install/error.js';
 import { MAX_PLIST_DEPTH, MAX_PLIST_NODES, MAX_PLIST_VALUE_CHARS, readPlist, type PlistDict, type PlistNode } from '../../../../src/adapters/ios/install/plist.js';
 import { expectSameVerdict, onMac } from './plutil.js';
+import { limit } from '../../../helpers/limits.js';
 
 const FILE = 'App.xcodeproj/project.pbxproj';
 const read = (text: string): PlistDict => readPlist(text, FILE);
@@ -139,7 +140,7 @@ describe('readPlist', () => {
     expect(read(ok).entries).toHaveLength(1);
   });
 
-  it('reads a large file in one pass (100,000 objects)', { timeout: 30_000 }, () => {
+  it('reads a large file in one pass (100,000 objects)', { timeout: limit(30_000) }, () => {
     const lines = Array.from({ length: 100_000 }, (_, i) => `\t\t${i.toString(16).toUpperCase().padStart(24, '0')} /* f${i}.swift */ = {isa = PBXFileReference; path = "f${i}.swift"; sourceTree = "<group>"; };`);
     const root = read(`// !$*UTF8*$!\n{\n\tobjects = {\n${lines.join('\n')}\n\t};\n}\n`);
     const objects = entry(root, 'objects');

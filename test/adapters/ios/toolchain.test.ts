@@ -10,6 +10,7 @@ import {
 import { ToolRefusals } from '../../../src/check/tool-refusals.js';
 import { sha256 } from '../../../src/core/safe-fs.js';
 import { tempDir } from '../../helpers/temp.js';
+import { limit } from '../../helpers/limits.js';
 
 // Every path and file below is a test input: a temp tree shaped like the parts of Xcode 27.0 the adapter checks
 // (verified on /Applications/Xcode.app), not a real Xcode.
@@ -485,7 +486,7 @@ describe('execFileExec', () => {
     } finally {
       for (const pid of pids) if (pid > 0 && alive(pid)) process.kill(pid, 'SIGKILL'); // the test's own processes
     }
-  }, 30_000);
+  }, limit(30_000));
 
   // I18: a helper in another process group keeps the pipes open after the leader exits; the run still settles.
   it('settles after the kill grace period when a helper keeps the pipes open', async () => {
@@ -500,7 +501,7 @@ describe('execFileExec', () => {
     } finally {
       try { process.kill(pid); } catch { /* already gone */ }
     }
-  }, 20_000);
+  }, limit(20_000));
 
   // I19: the caller's env object is untouched, and the child gets exactly it (no NODE_V8_COVERAGE added by Node).
   it('passes exactly the given environment and never mutates it', async () => {

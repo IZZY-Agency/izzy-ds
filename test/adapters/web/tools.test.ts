@@ -13,6 +13,7 @@ import {
 } from '../../../src/adapters/web/tools.js';
 import { loadCompat } from '../../../src/core/compat.js';
 import { tempDir } from '../../helpers/temp.js';
+import { limit } from '../../helpers/limits.js';
 
 const repoRoot = path.resolve(fileURLToPath(new URL('../../..', import.meta.url)));
 // Test inputs: literal traits and needs, not real projects.
@@ -371,14 +372,14 @@ describe('package.json probes open only small regular files (PR #13 row 9)', () 
     await expect(installedVersion(dir, 'tailwindcss')).rejects.toBeInstanceOf(PackageReadRefused);
     await expect(readWebProject(dir, '.')).rejects.toBeInstanceOf(PackageReadRefused);
     expect(Date.now() - started).toBeLessThan(2000);
-  }, 20_000);
+  }, limit(20_000));
 
   it('refuses a FIFO in the repo, unopened', async () => {
     await mkdir(path.join(dir, 'node_modules/eslint'), { recursive: true });
     execFileSync('mkfifo', [path.join(dir, 'node_modules/eslint/package.json')]);
     const err = await installedVersion(dir, 'eslint').catch((e: unknown) => e);
     expect(err).toEqual(new PackageReadRefused(path.join(dir, 'node_modules/eslint/package.json'), 'is not a regular file'));
-  }, 20_000);
+  }, limit(20_000));
 
   it('refuses a package.json over 1 MiB, and reads one of 1 MiB', async () => {
     const big = (bytes: number) => `{"version":"1.0.0","pad":"${'x'.repeat(bytes - 29)}"}\n`;

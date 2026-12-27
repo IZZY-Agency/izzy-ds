@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { runIosSource, SWIFTLINT_PATHS_UNIT } from '../../../../src/adapters/ios/source/run-source.js';
 import { SWIFTLINT_BIN } from '../../../../src/adapters/ios/toolchain.js';
 import { checkerAnswer, ctx, deps, isSwiftLint, lintFiles, repo, tools, violation } from './support.js';
+import { limit } from '../../../helpers/limits.js';
 
 const SWIFT = { 'ios/App/A.swift': '// test input\nlet a = 1\n', 'ios/App/B.swift': '// test input\nlet b = 1\n' };
 const outcomes = (units: { unit: string; outcome: string }[]) => units.map((u) => [u.unit, u.outcome]);
@@ -97,7 +98,7 @@ describe("SwiftLint's report is accepted only for the chunk that produced it (V0
     expect(byUnit.get('ios:source:ios/App/F000.swift')?.outcome).toBe('error');
     expect(byUnit.get('ios:source:ios/App/F199.swift')?.outcome).toBe('error');
     expect(byUnit.get('ios:source:ios/App/F200.swift')).toMatchObject({ outcome: 'pass', findings: [] });
-  }, 30_000); // 201 files written and read: about 2.5 s alone, more under the shared machine's load
+  }, limit(30_000)); // 201 files written and read: about 2.5 s alone, more under the shared machine's load
 });
 
 describe('SwiftLint is the pinned executable before every lint run (V08)', () => {

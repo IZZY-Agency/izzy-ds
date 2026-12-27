@@ -10,6 +10,7 @@ import { execFileSync } from 'node:child_process';
 import { describe, expect, it } from 'vitest';
 import { threadCpuMs } from '../../helpers/cpu.js';
 import { lessRetokenizedChars, linearLessSyntax, loadSyntaxOf, MAX_LESS_CHARS, MAX_LESS_RETOKENIZATION, verifiedLess, withLessLimit, type KitSyntax } from '../../../src/adapters/web/source/stylelint-config.js';
+import { limit } from '../../helpers/limits.js';
 
 const repoRoot = path.resolve(fileURLToPath(new URL('../../..', import.meta.url)));
 const require = createRequire(import.meta.url);
@@ -85,7 +86,7 @@ describe('without the parser and input files, postcss-less\'s own parse stays be
     const limited = withLessLimit(real);
     expect(() => limited.parse(`${'a'.repeat(MAX_LESS_CHARS + 1)}`, { from: '/repo/a.less' })).toThrow(/^\/repo\/a\.less is 524,289 characters, over izzy-ds's limit of 524,288 for this postcss-less: its parse looks each node's source up in the whole text, which takes quadratic time \(about 15 s at the limit\)/);
     expect(() => limited.parse(`/*${'x'.repeat(MAX_LESS_CHARS - 4)}*/`)).not.toThrow();
-  }, 30_000);
+  }, limit(30_000));
 });
 
 describe('quoted comments: the parser reads the rest of the text after each as a slice, never a copy (round 3, finding 3)', () => {
@@ -194,5 +195,5 @@ describe('a postcss-less the linear parse is not verified on keeps its own parse
     expect(lessRetokenizedChars(text).chars).toBeLessThan(MAX_LESS_RETOKENIZATION);
     expect(limited.parse(text, { from: '/repo/a.less' }).nodes.length).toBeGreaterThan(100);
     expect(limited.parse(SHAPES.blocks!(9000), { from: '/repo/a.less' }).nodes.length).toBe(9000);
-  }, 30_000);
+  }, limit(30_000));
 });
