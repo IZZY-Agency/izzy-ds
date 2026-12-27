@@ -2,14 +2,17 @@
 // \u00e9) and decomposed (NFD, e\u0301). macOS finds a name by either, and a check whose glob or changed path held the other form
 // than the folder lists read nothing there and passed. The token documents are the test/fixtures/tokens/basic test inputs
 // (prefix fx); the web files below are test inputs too.
-import { chmodSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import realFs, { chmodSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync, type BigIntStats } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { runBuild } from '../../../src/build/run-build.js';
 import { runCheck } from '../../../src/check/run.js';
+import { checkCommand } from '../../../src/cli/commands/check.js';
 import { loadConfig } from '../../../src/core/config.js';
 import { packageRoot } from '../../../src/core/package-root.js';
 import { copyFixture } from '../../helpers/tokens-fixture.js';
+import { fakeIO } from '../../support/repo.js';
 import { formsAreOne } from '../../support/unicode.js';
 
 // The real lstatSync; what sameEntry (src/core/glob.ts) asks of the file system is counted, by the bigint it alone asks for.
@@ -81,6 +84,36 @@ describe('what a check asks the file system of a name', () => {
     expect(asked.map((p) => path.relative(root, p))).toEqual([...once, ...once]);
     rmSync(at(FOLDER.NFD), { recursive: true });
   });
+
+  // The Stylelint plugin runs in the project's own Stylelint, from dist, where a mock of this file does not reach: so node:fs
+  // itself is counted, and answers as a volume that keeps the forms apart (the folder in the other form is not there).
+  it('as often for many stylesheets as for one, in the Stylelint rules too', async () => {
+    const other = at(FOLDER.NFC);
+    const real = realFs.lstatSync;
+    const calls: string[] = [];
+    const count = async (files: number) => {
+      for (let i = 0; i < files; i++) write(`${FOLDER.NFD}/f${i}.css`, '/* Test input */\n.a {\n  color: var(--fx-color-text-default);\n}\n');
+      calls.splice(0);
+      expect(await check()).toEqual([0, 0, []]);
+      return calls.length;
+    };
+    configure({ source: [PLAIN, `${FOLDER.NFD}/*.css`], generated: ['tokens-dist/**', `${FOLDER.NFC}/**`] });
+    realFs.lstatSync = ((p: string, o?: { bigint: true }): BigIntStats => {
+      if (o?.bigint === true) calls.push(p);
+      if (p === other) throw Object.assign(new Error('ENOENT: test input'), { code: 'ENOENT' });
+      return real(p, o!);
+    }) as typeof real;
+    syncBuiltinESMExports();
+    try {
+      const one = await count(1);
+      expect(one).toBeGreaterThan(0);
+      expect(await count(6)).toBe(one);
+    } finally {
+      realFs.lstatSync = real;
+      syncBuiltinESMExports();
+      rmSync(at(FOLDER.NFD), { recursive: true });
+    }
+  });
 });
 
 describe.runIf(formsAreOne()).each(FORMS)('a folder listed in %s', (disk) => {
@@ -107,6 +140,21 @@ describe.runIf(formsAreOne()).each(FORMS)('a folder listed in %s', (disk) => {
     configure({ source: [PLAIN, `**/${path.posix.basename(FOLDER[glob])}/*.css`] });
     expect(await check()).toEqual(failed(bad));
     expect(await check([bad])).toEqual(failed(bad));
+  });
+
+  // `??` counts the letter and its accent of the decomposed name: the stage is started for the file under either name
+  it.each(FORMS)('a wildcard that fits the decomposed name only: `izzy-ds check --tier edit --files` in %s checks it', async (named) => {
+    configure({ source: ['src/Caf??/*.css', PLAIN] });
+    const io = fakeIO(root);
+    expect(await checkCommand({ tier: 'edit', stage: ['source'], platform: ['web'], files: [`${FOLDER[named]}/bad.css`] }, io)).toBe(1);
+    expect(io.stdout.join('\n')).toContain(bad);
+    expect(await check()).toEqual(failed(bad));
+  });
+
+  it.runIf(locks)('locked: named by the run where only what an exclude keeps could be below it', async () => {
+    configure({ source: ['src/Caf??/.hidden/*.css', PLAIN], generated: ['tokens-dist/**', `**/${path.posix.basename(FOLDER.NFC)}/**`] });
+    chmodSync(at(dir), 0);
+    expect(await check()).toEqual([2, 0, [`web:source:unread:${dir}`]]);
   });
 
   it.each(FORMS)('`generated` in %s leaves it out', async (glob) => {

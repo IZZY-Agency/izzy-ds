@@ -67,6 +67,7 @@ export interface CompileOptions {
   loadPaths: readonly string[]; // repo-relative
   prepend: readonly string[]; // repo-relative files injected before every entry and block
   generated: readonly string[]; // config globs, repo-relative
+  run?: object; // the check run (AdapterContext.run)
   timeoutSeconds?: number; // web option preprocessor.timeoutSeconds (1–600): one compile's deadline; default 60
 }
 
@@ -953,7 +954,7 @@ export async function compileEntries(p: WebProject, files: readonly string[], op
   const confine = confineOf(p);
   const allowed = confine.allowed;
   const inRun = new Set(files);
-  const inRepo = repoPaths(p.root);
+  const inRepo = repoPaths(p.root, opts.run);
   const generated = (rel: string) => inRepo.leavesOut(rel, opts.generated);
 
   // The run's stylesheets, read once.

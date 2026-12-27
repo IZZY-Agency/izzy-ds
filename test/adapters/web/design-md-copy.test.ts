@@ -84,6 +84,25 @@ describe('a DESIGN.md impeccable would load in place of the generated one', () =
     }
   }, 120_000);
 
+  // git's name of the folder is composed, the walk's is the disk's: the copy a stylesheet's lookup finds is the one git lists
+  it.runIf(formsAreOne())('one copy is one unit and one finding, by git\'s name, found by a lookup, by git, or by both', async () => {
+    const [disk, listed] = ['src/e\u0301cran', 'src/\u00e9cran'];
+    mkdirSync(path.join(root, disk));
+    writeFileSync(path.join(root, disk, 'b.css'), '/* Test input */\n.b {\n  color: var(--fx-color-text-default);\n}\n');
+    for (const f of ['DESIGN.md', 'DESIGN.json']) copyFileSync(path.join(root, 'DESIGN.md'), path.join(root, disk, f));
+    const units = (report: Awaited<ReturnType<typeof check>>) =>
+      report.results.filter((r) => r.unit.startsWith('web:source:design-md') && r.unit.includes('cran')).map((r) => [r.unit, r.findings.map((f) => f.file)]);
+    const once = ['DESIGN.json', 'DESIGN.md'].map((f) => [`web:source:design-md:${listed}/${f}`, [`${listed}/${f}`]]);
+    try {
+      expect(units(await check())).toEqual(once);
+      for (const files of [[`${disk}/b.css`], [`${disk}/b.css`, `${disk}/DESIGN.md`], [`${listed}/b.css`, `${listed}/DESIGN.md`]]) {
+        expect(units(await runCheck({ root, tier: 'edit', scope: { all: false, files, components: [] } }, { readOnly: true, env: {} }))).toEqual(once);
+      }
+    } finally {
+      rmSync(path.join(root, disk), { recursive: true });
+    }
+  }, 120_000);
+
   // Off impeccable's lookup path, a DESIGN.md in the git work tree (tracked, or untracked and not ignored, outside
   // node_modules) is judged only when it is a design-system document: kit-format DESIGN.md frontmatter. Many repos keep
   // an architecture doc under that name.

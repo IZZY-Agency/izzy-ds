@@ -9,7 +9,7 @@
 // folder is excluded, dot entries included. A cheap suffix test runs before each `path.posix.matchesGlob` (only for
 // a final brace group with two or more plain alternatives, or a literal ending), and resolveInside runs once per
 // start directory, not per file: below a start the walk never follows a link.
-import { lstatSync, type Dirent } from 'node:fs';
+import { lstatSync, readdirSync, type BigIntStats, type Dirent } from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import path from 'node:path';
 import { isRepoPath, resolveInside, UnsafePathError } from './safe-fs.js';
@@ -253,12 +253,14 @@ const prunedBy = (exclude: readonly string[]) =>
 // holds no group (`*(.)a`).
 const neverDotted = (seg: string) => seg === '**' || (/^[\w*?-]/.test(seg) && !seg.includes('('));
 
-// True when an exclude `**/<name>/**` takes out every file `glob` could find below `dir`. matchesGlob reads such an exclude
-// as every path below a folder of that name but one with a dot name after it, or before it: so `dir` has no such name on its
-// way (it takes out a plain file right in `dir`), and the segments of `glob` still to match from there match none.
-function takenOut(dir: string, glob: string, exclude: readonly string[]): boolean {
-  const names = (x: string) => x.startsWith('**/') && x.endsWith('/**') && !x.slice(3, -3).includes('/') && isLiteral(x.slice(3, -3));
-  if (dir === '' || !exclude.some((x) => names(x) && path.posix.matchesGlob(`${dir}/x`, x))) return false;
+// True when an exclude `**/<name>/**` names the folder `dir` or one on its way. matchesGlob reads such an exclude as every path
+// below a folder of that name but one with a dot name after it, or before it: so it takes out a plain file right in `dir`, and
+// every file a glob could find below it when the glob finds no dotfile there (noDotBelow).
+const namesFolder = (dir: string, exclude: string): boolean =>
+  dir !== '' && exclude.startsWith('**/') && exclude.endsWith('/**') && !exclude.slice(3, -3).includes('/') && isLiteral(exclude.slice(3, -3)) && path.posix.matchesGlob(`${dir}/x`, exclude);
+
+// True when the segments of `glob` still to match below `dir`, which it reaches, match no name with a leading dot.
+function noDotBelow(dir: string, glob: string): boolean {
   const g = glob.split('/');
   const at = segmentsBelow(dir, g);
   return at !== null && g.slice(Math.min(...at)).every(neverDotted);
@@ -267,12 +269,13 @@ function takenOut(dir: string, glob: string, exclude: readonly string[]): boolea
 /**
  * True when a walk of `globs` less `exclude` could find a file below the folder `dir` ('' for the root), so that not
  * reading it is a gap. An exclude rules a folder out where the walk prunes it (`<literal>/**`), or where it names a folder at
- * any depth and the glob could find no dotfile there (takenOut); any other, such as one with a wildcard before its last `**`,
+ * any depth and the glob could find no dotfile there (noDotBelow); any other, such as one with a wildcard before its last `**`,
  * takes files out one by one and may keep one there (a dotfile).
  * A glob an exclude repeats word for word finds nothing; one glob inside another is not told, and counts.
  */
 export function couldReach(dir: string, globs: readonly string[], exclude: readonly string[] = []): boolean {
-  return globs.some((g) => !exclude.includes(g) && reachesBelow(dir, g) && !takenOut(dir, g, exclude)) && !prunedBy(exclude).some((d) => under(dir, d));
+  const named = exclude.some((x) => namesFolder(dir, x));
+  return globs.some((g) => !exclude.includes(g) && reachesBelow(dir, g) && !(named && noDotBelow(dir, g))) && !prunedBy(exclude).some((d) => under(dir, d));
 }
 
 /**
@@ -288,35 +291,60 @@ export function takesFile(file: string, globs: readonly string[], exclude: reado
 //
 // `\u00e9` is one character (NFC) or `e` and an accent (NFD). macOS keeps the form a name was made with and finds it by either;
 // most Linux volumes keep the two apart, as two entries; git usually gives NFC. So a path matches a glob as written, or when
-// both match in NFC and the file system finds the path's own entry by its other form. It is asked about the path, never the
-// glob, so a wildcard may stand anywhere, and only where the two answers differ: an ASCII path costs no call.
+// both match in one form and the file system finds the path's own entry by its other spelling. It is asked about the path, never
+// the glob, so a wildcard may stand anywhere, and only where the answer hangs on it: an ASCII path costs no call.
 const ASCII = /^[\u0000-\u007f]*$/;
 const nfc = (s: string): string => s.normalize('NFC');
+const nfd = (s: string): string => s.normalize('NFD');
+// The ways a path is compared with a glob, both put in one form: as they are written, in NFC, in NFD. The last is for a
+// wildcard that counts characters: `Caf??` is the folder `Cafe\u0301`, and so also `Caf\u00e9` where the two are one.
+const FORMS = [(s: string) => s, nfc, nfd] as const;
+type Form = 0 | 1 | 2;
 
 /**
  * What the file system says of two spellings of one path: `one` entry, `two` (both there and different, or one there and
- * the other not), `gone` (neither is there), or `unknown` (a lookup failed), which shows nothing.
+ * the other not), `gone` (neither is there), or `unknown` (a lookup failed, or the volume gives no inode), which shows nothing.
+ * Equal numbers show one entry only where it can have no second name: a folder, or a file with one link. For a file with more,
+ * the listing of its folder tells whether both spellings are names of it.
  */
 export function sameEntry(root: string, own: string, other: string): 'one' | 'two' | 'gone' | 'unknown' {
-  const look = (rel: string): string => {
+  const at = (rel: string) => path.join(root, ...rel.split('/'));
+  const look = (rel: string): BigIntStats | 'absent' | 'unknown' => {
     try {
-      const { dev, ino } = lstatSync(path.join(root, ...rel.split('/')), { bigint: true });
-      return `${dev}:${ino}`;
+      return lstatSync(at(rel), { bigint: true });
     } catch (err) {
       return ['ENOENT', 'ENOTDIR'].includes(String(codeOf(err))) ? 'absent' : 'unknown';
     }
   };
   const [a, b] = [look(own), look(other)];
   if (a === 'unknown' || b === 'unknown') return 'unknown';
-  if (a !== b) return 'two';
-  return a === 'absent' ? 'gone' : 'one';
+  if (a === 'absent' || b === 'absent') return a === b ? 'gone' : 'two';
+  if (a.ino === 0n || b.ino === 0n) return 'unknown';
+  if (a.dev !== b.dev || a.ino !== b.ino) return 'two';
+  if (a.isDirectory() || a.nlink === 1n) return 'one';
+  const [dir, otherDir] = [path.posix.dirname(own), path.posix.dirname(other)];
+  if (dir !== otherDir) {
+    const dirs = sameEntry(root, dir, otherDir);
+    if (dirs !== 'one') return dirs;
+  }
+  const [name, otherName] = [path.posix.basename(own), path.posix.basename(other)];
+  if (name === otherName) return 'one';
+  try {
+    const names = readdirSync(at(dir));
+    return names.includes(name) && names.includes(otherName) ? 'two' : 'one';
+  } catch {
+    return 'unknown';
+  }
 }
 
 /** How a repository's paths compare with globs and with each other, in either Unicode form of a name (repoPaths). */
 export interface RepoPaths {
   /** Whether one of `globs` matches `file`. Counts where nothing tells whether the two forms are one entry. */
   matches(file: string, globs: readonly string[]): boolean;
-  /** The same of exclude globs. Does not count where nothing tells: the file is then checked. */
+  /**
+   * The same of exclude globs. Does not count where nothing tells, nor for a wildcard that fits only the decomposed spelling
+   * of a path given in the other (`Cafe*` for `Caf\u00e9`), which nobody may have meant: the file is then checked.
+   */
   leavesOut(file: string, exclude: readonly string[]): boolean;
   /** takesFile, in either form. */
   takes(file: string, globs: readonly string[], exclude?: readonly string[], keep?: (file: string) => boolean): boolean;
@@ -324,63 +352,111 @@ export interface RepoPaths {
   reaches(dir: string, globs: readonly string[], exclude?: readonly string[]): boolean;
   /** Those of `paths`, each as a walk lists it, that one of `files` names; counts where nothing tells. */
   named(paths: readonly string[], files: readonly string[]): string[];
+  /** The other way round, for many questions of the same `paths`, which are read once: those of them that a name asked for names. */
+  finder(paths: readonly string[]): (asked: string) => string[];
 }
 
 // What a walk asks too.
 interface WalkPaths extends RepoPaths {
-  /** `test` of the path as written, or of its NFC, which `test` is told, where the two forms count as one entry. */
-  either(rel: string, sure: boolean, test: (rel: string, composed: boolean) => boolean): boolean;
+  /**
+   * `test` of the path against `glob` as written, or with both in one form (`test` is told which) where the spellings count as
+   * one entry. `sure`, for an exclude: only where the file system shows it, and never in NFD (leavesOut).
+   */
+  fits(rel: string, glob: string, sure: boolean, test: (rel: string, form: Form) => boolean): boolean;
+  /** Whether the entry `name` of the folder `dir` ('' for the root) counts as the one `asked` names. */
+  isEntry(dir: string, name: string, asked: string): boolean;
+}
+
+// The names a glob starts with, up to its first segment with a wildcard: each is the spelling asked for of that part of a path.
+function literalStart(glob: string): string[] {
+  const segs = glob.split('/');
+  const magic = segs.findIndex((s) => !isLiteral(s));
+  return magic === -1 ? segs : segs.slice(0, magic);
 }
 
 function pathsOf(root: string): WalkPaths {
   const asked = new Map<string, ReturnType<typeof sameEntry>>();
-  // Whether the other form of `rel` is the same entry. Each accented name on the way is asked for itself, from the root down:
-  // two files that are one by a hard link are not one path where their folders are two. Below a folder that is gone the
-  // answer is that of the names above it, as one volume treats all its names alike.
-  const forms = (rel: string): 'one' | 'two' | 'unknown' => {
+  // Whether the part of a path that ends in its segment `i` is the same entry with `other` for that name, in the folder as spelled.
+  const ask = (segs: readonly string[], i: number, other: string) => {
+    const above = segs.slice(0, i);
+    const [own, as] = [[...above, segs[i]!].join('/'), [...above, other].join('/')];
+    const key = `${own}\0${as}`;
+    const said = asked.get(key) ?? sameEntry(root, own, as);
+    asked.set(key, said);
+    return said;
+  };
+  // the other form of a name, or null when it has none
+  const otherForm = (seg: string): string | null => {
+    const other = nfc(seg) === seg ? nfd(seg) : nfc(seg);
+    return other === seg ? null : other;
+  };
+  // Whether `rel` is the same entry in the spelling asked for. Each name is asked for itself, from the root down: two files that
+  // are one by a hard link are not one path where their folders are two. Where the spelling of a name is known (`typed`), exactly
+  // that pair is asked, and nothing where it is written the same: volumes with different rules may lie on one path. Below a
+  // wildcard no spelling is known, so each name with another form is asked by that.
+  const forms = (rel: string, typed: readonly string[]): 'one' | 'two' | 'unknown' => {
     const segs = rel.split('/');
-    let answer: 'one' | 'two' | 'unknown' = 'two'; // no name with another form to ask by: the spellings are what they are
+    let answer: 'one' | 'two' = 'two'; // no name to ask about: the spellings are what they are
     for (const [i, seg] of segs.entries()) {
-      const other = nfc(seg) === seg ? seg.normalize('NFD') : nfc(seg);
-      if (other === seg) continue;
-      const at = segs.slice(0, i + 1).join('/');
-      const said = asked.get(at) ?? sameEntry(root, at, [...segs.slice(0, i), other].join('/'));
-      asked.set(at, said);
-      if (said === 'gone') return answer === 'one' ? 'one' : 'unknown';
+      const other = i < typed.length ? typed[i]! : otherForm(seg);
+      if (other === null || other === seg) continue;
+      const said = ask(segs, i, other);
+      if (said === 'gone') {
+        // nothing is there to ask: the nearest name above it that has two forms tells what the volume does with them
+        for (let j = i - 1; j >= 0; j--) {
+          const form = otherForm(segs[j]!);
+          const above = form === null ? 'gone' : ask(segs, j, form);
+          if (above !== 'gone') return above;
+        }
+        return 'unknown';
+      }
       if (said !== 'one') return said;
       answer = 'one';
     }
     return answer;
   };
   // `sure`: only where the file system shows one entry; else also where nothing tells
-  const counts = (rel: string, sure: boolean): boolean => (sure ? forms(rel) === 'one' : forms(rel) !== 'two');
-  const either: WalkPaths['either'] = (rel, sure, test) => test(rel, false) || (!ASCII.test(rel) && test(nfc(rel), true) && counts(rel, sure));
-  const inForm = (globs: readonly string[], composed: boolean) => (composed ? globs.map(nfc) : globs);
+  const counts = (said: ReturnType<typeof forms>, sure: boolean): boolean => (sure ? said === 'one' : said !== 'two');
+  const fits: WalkPaths['fits'] = (rel, glob, sure, test) =>
+    test(rel, 0) || (!ASCII.test(rel) && (test(nfc(rel), 1) || (!sure && test(nfd(rel), 2))) && counts(forms(rel, literalStart(glob)), sure));
   const hits = (file: string, globs: readonly string[], sure: boolean) =>
-    either(file, sure, (f, composed) => inForm(globs, composed).some((g) => path.posix.matchesGlob(f, g)));
+    globs.some((g) => fits(file, g, sure, (f, form) => path.posix.matchesGlob(f, FORMS[form](g))));
   // an exclude `<literal>/**` takes out the folder it names, whatever is below: so that folder alone is asked for
   const pruned = (rel: string, exclude: readonly string[]) =>
-    prunedBy(exclude).some((d) => {
-      const folder = rel.split('/').slice(0, d.split('/').length).join('/');
-      return either(folder, true, (f, composed) => f === (composed ? nfc(d) : d));
-    });
+    prunedBy(exclude).some((d) => fits(rel.split('/').slice(0, d.split('/').length).join('/'), d, true, (f, form) => f === FORMS[form](d)));
   const matches: RepoPaths['matches'] = (file, globs) => hits(file, globs, false);
   const leavesOut: RepoPaths['leavesOut'] = (file, exclude) => hits(file, exclude, true);
+  // the names of a list with an accent, by their NFC
+  const accented = (list: readonly string[]) => {
+    const byName = new Map<string, string[]>();
+    for (const f of new Set(list)) {
+      if (ASCII.test(f)) continue;
+      const alike = byName.get(nfc(f));
+      if (alike) alike.push(f);
+      else byName.set(nfc(f), [f]);
+    }
+    return (name: string): readonly string[] => (ASCII.test(name) ? [] : (byName.get(nfc(name)) ?? []));
+  };
+  const names = (listed: string, other: string) => listed === other || counts(forms(listed, other.split('/')), false);
   return {
-    either,
+    fits,
+    isEntry: (dir, name, other) => name === other || (nfc(name) === nfc(other) && counts(forms(dir === '' ? name : `${dir}/${name}`, [...(dir === '' ? [] : dir.split('/')), other]), false)),
     matches,
     leavesOut,
     takes: (file, globs, exclude = [], keep = () => true) => matches(file, globs) && !leavesOut(file, exclude) && !pruned(file, exclude) && keep(file),
-    reaches: (dir, globs, exclude = []) =>
-      globs.some(
-        (g) =>
-          !exclude.includes(g) &&
-          either(dir, false, (d, composed) => reachesBelow(d, composed ? nfc(g) : g)) &&
-          !either(dir, true, (d, composed) => (composed ? takenOut(d, nfc(g), exclude.map(nfc)) : takenOut(d, g, exclude))),
-      ) && !pruned(dir, exclude),
+    reaches: (dir, globs, exclude = []) => {
+      const named = exclude.some((x) => fits(dir, x, true, (d, form) => namesFolder(d, FORMS[form](x))));
+      // what is still to match below is asked in each form that reaches the folder, and only in those
+      const finds = (g: string) => fits(dir, g, false, (d, form) => reachesBelow(d, FORMS[form](g)) && !(named && noDotBelow(d, FORMS[form](g))));
+      return globs.some((g) => !exclude.includes(g) && finds(g)) && !pruned(dir, exclude);
+    },
     named: (paths, files) => {
-      const [written, composed] = [new Set(files), new Set(files.map(nfc))];
-      return paths.filter((p) => written.has(p) || (!ASCII.test(p) && composed.has(nfc(p)) && counts(p, false)));
+      const [written, alike] = [new Set(files), accented(files)];
+      return paths.filter((p) => written.has(p) || alike(p).some((f) => names(p, f)));
+    },
+    finder: (paths) => {
+      const [written, alike] = [new Set(paths), accented(paths)];
+      return (f) => (ASCII.test(f) ? (written.has(f) ? [f] : []) : alike(f).filter((p) => names(p, f)));
     },
   };
 }
@@ -422,7 +498,7 @@ export async function walkRepo(root: string, globs: readonly string[], exclude: 
   const prunedDirs = prunedBy(exclude);
   const matchedExcludes = exclude.filter((g) => !(g.endsWith('/**') && prunedDirs.includes(g.slice(0, -3))));
   const paths = walkPaths(root, options.run);
-  const prunes = (rel: string) => prunedDirs.length > 0 && paths.either(rel, true, (r, composed) => prunedDirs.some((d) => (composed ? nfc(d) : d) === r));
+  const prunes = (rel: string) => prunedDirs.some((d) => paths.fits(rel, d, true, (r, form) => r === FORMS[form](d)));
   const skipDir = (rel: string, name: string) => name === 'node_modules' || rel === '.git' || prunes(rel) || skipNames.has(name);
 
   // One listing per directory per call. A directory that is gone lists nothing; so does one that can't be read, which is
@@ -450,9 +526,7 @@ export async function walkRepo(root: string, globs: readonly string[], exclude: 
     for (const seg of start === '' ? [] : start.split('/')) {
       const below = (name: string) => (dir === '' ? name : `${dir}/${name}`);
       const entries = await list(dir);
-      const entry =
-        entries?.find((e) => e.name === seg) ??
-        (ASCII.test(seg) ? undefined : entries?.find((e) => paths.either(below(e.name), false, (r, composed) => composed && r === nfc(below(seg)))));
+      const entry = entries?.find((e) => e.name === seg) ?? (ASCII.test(seg) ? undefined : entries?.find((e) => paths.isEntry(dir, e.name, seg)));
       if (entry === undefined) return null;
       const rel = below(entry.name);
       if (entry.isSymbolicLink()) linksOnWay.push(rel);
@@ -463,9 +537,10 @@ export async function walkRepo(root: string, globs: readonly string[], exclude: 
   };
 
   interface Plan { glob: string; start: string; suffixes: string[] }
-  // each glob as written, then in NFC, for a path in the same form (RepoPaths)
-  const formsOf = (glob: string, start = ''): [Plan, Plan] => [{ glob, start, suffixes: suffixesOf(glob) }, { glob: nfc(glob), start: nfc(start), suffixes: suffixesOf(nfc(glob)) }];
-  const plans: [Plan, Plan][] = [];
+  // each glob in each of the FORMS, for a path in the same one
+  type Plans = { typed: string; plans: readonly Plan[] };
+  const formsOf = (glob: string, start = ''): Plans => ({ typed: glob, plans: FORMS.map((to) => ({ glob: to(glob), start: to(start), suffixes: suffixesOf(to(glob)) })) });
+  const plans: Plans[] = [];
   const from = new Set<string>(); // where the walk starts, as the disk spells it
   const contained: string[] = []; // the globs whose start is a repo path: the ones a folder can be a gap of
   for (const glob of globs) {
@@ -512,7 +587,7 @@ export async function walkRepo(root: string, globs: readonly string[], exclude: 
     return suffixes.some((s) => name.endsWith(s)) && path.posix.matchesGlob(rel, glob);
   };
   const excludePlans = matchedExcludes.map((g) => formsOf(g));
-  const oneOf = (of: readonly [Plan, Plan][], rel: string, sure: boolean) => paths.either(rel, sure, (r, composed) => of.some((p) => passes(r, p[composed ? 1 : 0])));
+  const oneOf = (of: readonly Plans[], rel: string, sure: boolean) => of.some((p) => paths.fits(rel, p.typed, sure, (r, form) => passes(r, p.plans[form]!)));
   const matches = (rel: string) =>
     oneOf(plans, rel, false) &&
     !oneOf(excludePlans, rel, true) &&
@@ -520,7 +595,7 @@ export async function walkRepo(root: string, globs: readonly string[], exclude: 
   const matched = (list: string[]): string[] => [...new Set(list.filter((rel) => isRepoPath(rel) && matches(rel)))].sort();
 
   // Whether a file the caller wants could be below a folder the walk did not read.
-  const reached = (rel: string) => paths.reaches(rel, contained, exclude) && !(options.rejectsIn?.(rel) && !paths.either(rel, false, (r, composed) => contained.some((g) => reachesDeeper(r, composed ? nfc(g) : g))));
+  const reached = (rel: string) => paths.reaches(rel, contained, exclude) && !(options.rejectsIn?.(rel) && !contained.some((g) => paths.fits(rel, g, false, (r, form) => reachesDeeper(r, FORMS[form](g)))));
   const gaps: RepoGap[] = [];
   for (const rel of found) {
     if (isRepoPath(rel) || !matches(rel) || (await isFinderIcon(root, rel))) continue;

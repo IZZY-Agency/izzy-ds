@@ -36,9 +36,9 @@ export async function iosTokenUsage(ctx: AdapterContext<IosOptions>, files: stri
   for (const f of new Set(files)) {
     if (gapsInScope(ctx.root, gaps, { all: false, files: [f], components: [] }, takes).length > 0) onUnread?.(f);
   }
-  const paths = repoPaths(ctx.root, ctx.run);
+  const find = repoPaths(ctx.root, ctx.run).finder(all);
   const askedAs = new Map<string, string[]>();
-  for (const f of new Set(files)) for (const listed of paths.named(all, [f])) askedAs.set(listed, [...(askedAs.get(listed) ?? []), f]);
+  for (const f of new Set(files)) for (const listed of find(f)) askedAs.set(listed, [...(askedAs.get(listed) ?? []), f]);
   const inScope = [...askedAs.keys()].sort();
   if (inScope.length === 0) return {};
   const usage = usageToTokens(ctx, (await runChecker(ctx, { inScope, all }, deps)).usage);

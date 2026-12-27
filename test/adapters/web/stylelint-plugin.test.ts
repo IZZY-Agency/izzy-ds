@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
-import { createRequire } from 'node:module';
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { createRequire, syncBuiltinESMExports } from 'node:module';
+import fs, { mkdirSync, rmSync, writeFileSync, type BigIntStats } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import stylelint from 'stylelint';
@@ -134,6 +134,43 @@ describe('izzy-ds stylelint plugin', () => {
     };
     expect(await run([`src/${typed}/**`])).toBe(0);
     expect(await run(['src/other/**'])).toBeGreaterThan(0);
+  });
+
+  // The plugin runs from dist, so node:fs itself is counted. The folder in the other form is not there, as on a volume that keeps
+  // the forms apart, so each rule goes on to judge the sheet.
+  it('asks the file system of a folder once for a sheet, whatever its rules, and once for a run', async () => {
+    const [disk, typed] = ['Cafe\u0301', 'Caf\u00e9'];
+    const projectRoot = tempDir('izzy-plugin-asks-');
+    mkdirSync(join(projectRoot, 'src', disk), { recursive: true });
+    const other = join(projectRoot, 'src', typed);
+    const real = fs.lstatSync;
+    let calls = 0;
+    fs.lstatSync = ((p: string, o?: { bigint: true }): BigIntStats => {
+      if (o?.bigint === true) calls++;
+      if (p === other) throw Object.assign(new Error('ENOENT: test input'), { code: 'ENOENT' });
+      return real(p, o!);
+    }) as typeof real;
+    syncBuiltinESMExports();
+    const asks = async (options: Record<string, unknown>) => {
+      calls = 0;
+      for (const file of ['a.css', 'b.css', 'c.css']) {
+        const on = [true, { registry, generated: [`src/${typed}/**`], root: projectRoot, ...options }];
+        const res = await stylelint.lint({
+          code, codeFilename: join(projectRoot, 'src', disk, file), // test input
+          config: { plugins: [pluginPath()], rules: { [RULES.use]: on, [RULES.declaration]: on, [RULES.redeclare]: on, [RULES.transitionAll]: on } } as never,
+        });
+        expect(res.results[0]!.invalidOptionWarnings).toEqual([]);
+        expect(res.results[0]!.warnings.length).toBeGreaterThan(0);
+      }
+      return calls;
+    };
+    try {
+      expect(await asks({})).toBe(3 * 2); // by itself, Stylelint is asked of one sheet at a time
+      expect(await asks({ run: {} })).toBe(2);
+    } finally {
+      fs.lstatSync = real;
+      syncBuiltinESMExports();
+    }
   });
 
   it('reads the registry from registryPath relative to the working directory', async () => {

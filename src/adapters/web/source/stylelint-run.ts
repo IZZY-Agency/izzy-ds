@@ -42,6 +42,7 @@ export interface StylelintRunOptions {
   feeds: Feeds; // collected across the whole run (collectScope)
   aliases?: ReadonlyMap<string, readonly Alias[]>; // the names each source definition refers to (collectScope); default none
   generated: string[]; // config globs, repo-relative
+  run?: object; // the check run (AdapterContext.run): what it asks of the file system is asked once
   // The kit files checked with only their registry token definitions exempt (a consumer's mounted copy of the home's
   // CSS, files.ts generatedOf): a finding on such a definition there, in the source pass or the compiled check, is
   // dropped (PR #14 round 5 row 1). Default none.
@@ -389,6 +390,7 @@ export async function runStylelint(p: WebProject, files: string[], opts: Styleli
       prepend: opts.preprocessor?.prepend ?? [],
       ...(opts.preprocessor?.timeoutSeconds !== undefined ? { timeoutSeconds: opts.preprocessor.timeoutSeconds } : {}),
       generated: opts.generated,
+      run: opts.run,
     })
     : null;
   const runFeeds = outcome === null ? opts.feeds : compiledFeeds(opts.feeds, opts.aliases ?? new Map(), outcome.compiled);
@@ -402,6 +404,7 @@ export async function runStylelint(p: WebProject, files: string[], opts: Styleli
     feeds,
     generated: opts.generated,
     root: p.root,
+    run: opts.run,
     variables: Object.fromEntries([...opts.variables].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([k, v]) => [k, [...v]])),
     functions: [...opts.functions].sort(),
   });
@@ -530,7 +533,7 @@ export async function runStylelint(p: WebProject, files: string[], opts: Styleli
     const checked = opts.factFiles === undefined ? null : new Set(opts.compileFiles ?? files);
     const ours = (file: string) => checked === null || checked.has(file);
     failed.push(...outcome.failed.filter((f) => ours(f.file)));
-    const lintConfig = compiledStylelintConfig({ izzyPlugin: pluginPath(), registry: opts.registry, tailwind: opts.tailwind, feeds, root: p.root, generated: opts.generated });
+    const lintConfig = compiledStylelintConfig({ izzyPlugin: pluginPath(), registry: opts.registry, tailwind: opts.tailwind, feeds, root: p.root, run: opts.run, generated: opts.generated });
     // A compiled finding is new unless a source-level finding of its rule sits on the same property at that line (and
     // column, when the map gives one), and it counts once: a partial that several entries include gives the same
     // (rule, file, line, snippet) each time.

@@ -1,24 +1,37 @@
 // Issue #277: one name has two Unicode forms, precomposed (NFC, \u00e9) and decomposed (NFD, e\u0301). A glob in the other form
 // than the disk's reaches what the file system finds by either, and only that. Names and contents are test inputs.
-import { chmodSync, linkSync, lstatSync, mkdirSync, rmSync, symlinkSync } from 'node:fs';
+import { chmodSync, linkSync, lstatSync, mkdirSync, readdirSync, rmSync, symlinkSync, type BigIntStats } from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { repoPaths, walkRepo } from '../../src/core/glob.js';
+import { repoPaths, sameEntry, walkRepo } from '../../src/core/glob.js';
 import { makeRepo } from '../support/repo.js';
 import { formsAreOne } from '../support/unicode.js';
 
 // The real lstatSync, counted, but for a code a test puts here for a path (relative to the repository): ENOENT is how a volume that
 // keeps the two forms apart answers for the one that is not there; no test can make a disk answer EIO.
+// `told` puts other numbers into the answer for a path: a volume that gives no inode, or a file with a second name. `listedToo` adds
+// a name to a folder's listing, as a volume that keeps the forms apart lists both.
 const broken = vi.hoisted(() => new Map<string, string>());
+const told = vi.hoisted(() => new Map<string, { ino?: bigint; nlink?: bigint }>());
+const listedToo = vi.hoisted(() => new Map<string, string>());
 vi.mock('node:fs', async (original) => {
   const fs = await original<typeof import('node:fs')>();
   const look = vi.fn((...a: Parameters<typeof fs.lstatSync>) => {
-    for (const [rel, code] of broken) if (String(a[0]).endsWith(`/${rel}`)) throw Object.assign(new Error(`${code}: test input`), { code });
-    return fs.lstatSync(...a);
+    const at = String(a[0]).replaceAll('\\', '/'); // Windows joins with a backslash
+    for (const [rel, code] of broken) if (at.endsWith(`/${rel}`)) throw Object.assign(new Error(`${code}: test input`), { code });
+    const stat = fs.lstatSync(...a);
+    for (const [rel, numbers] of told) if (at.endsWith(`/${rel}`)) Object.assign(stat as BigIntStats, numbers);
+    return stat;
   });
-  return { ...fs, lstatSync: look };
+  const names = (dir: string) => {
+    const at = dir.replaceAll('\\', '/');
+    return [...fs.readdirSync(dir), ...[...listedToo].filter(([rel]) => at.endsWith(`/${rel}`)).map(([, name]) => name)];
+  };
+  return { ...fs, lstatSync: look, readdirSync: vi.fn(names) };
 });
-afterEach(() => broken.clear());
+afterEach(() => {
+  for (const m of [broken, told, listedToo]) m.clear();
+});
 const asked = () => vi.mocked(lstatSync).mock.calls.length;
 const counted = async <T>(run: () => T | Promise<T>): Promise<[T, number]> => {
   const before = asked();
@@ -150,6 +163,105 @@ it('the answers of one run are kept for each root by itself', async () => {
   expect([a, b].map((root) => repoPaths(root, run).takes(`src/${NFD}/A.swift`, [`src/${NFC}/*.swift`]))).toEqual([one, false]);
 });
 
+describe.each(orders)('a wildcard that counts the characters of one form: a folder listed in %s, a path given in %s', (_d, _t, disk, given) => {
+  // `Caf??` holds the letter and its accent as two characters, `Caf?` as one: each is the same folder where both forms are
+  it.runIf(one).each(['src/Caf??/*.css', 'src/Caf?/*.css'])('%s matches either spelling, and the walk agrees', async (glob) => {
+    const root = await makeRepo({ [`src/${disk}/a.css`]: '' });
+    for (const name of [disk, given]) expect(repoPaths(root).matches(`src/${name}/a.css`, [glob])).toBe(true);
+    expect((await walkRepo(root, [glob])).files).toEqual([`src/${disk}/a.css`]);
+  });
+
+  it.runIf(one)('with a name typed in the other form further on', async () => {
+    const root = await makeRepo({ [`src/${disk}/${disk}.css`]: '' });
+    expect(repoPaths(root).matches(`src/${given}/${given}.css`, [`src/Caf??/${NFC}.css`])).toBe(true);
+    expect((await walkRepo(root, [`src/Caf??/${NFC}.css`])).files).toEqual([`src/${disk}/${disk}.css`]);
+  });
+
+  it('not where the file system keeps the forms apart', async () => {
+    const root = await makeRepo({ [`src/${NFC}/a.css`]: '' });
+    broken.set(`src/${NFD}`, 'ENOENT');
+    expect(repoPaths(root).matches(`src/${NFC}/a.css`, ['src/Caf??/*.css'])).toBe(false);
+  });
+});
+
+// `Cafe*` names the decomposed form only by its first letters: a file nobody named must not go unchecked for it
+it('an exclude is not read in the decomposed form: the file is checked', async () => {
+  const root = await makeRepo({ [`src/${NFC}.css`]: '' });
+  expect((await walkRepo(root, ['src/Cafe*'])).files).toEqual(one ? [`src/${NFC}.css`] : []);
+  expect(repoPaths(root).leavesOut(`src/${NFC}.css`, ['src/Cafe*'])).toBe(false);
+  expect((await walkRepo(root, ['src/*.css'], ['src/Cafe*'])).files).toEqual([`src/${NFC}.css`]);
+});
+
+describe('sameEntry: equal numbers are one entry only where the entry can have no second name', () => {
+  const [a, b] = [`src/${NFD}.css`, `src/${NFC}.css`];
+  const linked = async () => {
+    const root = await makeRepo({ [a]: '' });
+    mkdirSync(path.join(root, 'other'));
+    linkSync(path.join(root, a), path.join(root, 'other/second.css'));
+    return root;
+  };
+  it.runIf(one)('a file with a second name elsewhere is one entry where the folder lists one spelling', async () => {
+    expect(sameEntry(await linked(), a, b)).toBe('one');
+  });
+  it.runIf(one)('it is two entries where the folder lists both spellings', async () => {
+    const root = await linked();
+    listedToo.set('src', `${NFC}.css`);
+    expect(sameEntry(root, a, b)).toBe('two');
+    expect(repoPaths(root).leavesOut(a, [b])).toBe(false);
+  });
+  it.runIf(one)('a folder, and a file with one name, are asked no listing', async () => {
+    const root = await makeRepo({ [a]: '', [`src/${NFD}/x.css`]: '' });
+    vi.mocked(readdirSync).mockClear();
+    expect([sameEntry(root, a, b), sameEntry(root, `src/${NFD}`, `src/${NFC}`)]).toEqual(['one', 'one']);
+    expect(readdirSync).not.toHaveBeenCalled();
+  });
+  it.runIf(one)('a volume that gives no inode shows nothing', async () => {
+    const root = await makeRepo({ [a]: '' });
+    for (const p of [a, b]) told.set(p, { ino: 0n });
+    expect(sameEntry(root, a, b)).toBe('unknown');
+    expect([repoPaths(root).matches(a, [b]), repoPaths(root).leavesOut(a, [b])]).toEqual([true, false]);
+    broken.set(b, 'ENOENT'); // but a name that is not there is another one
+    expect(sameEntry(root, a, b)).toBe('two');
+  });
+});
+
+it.runIf(one && locks)('an exclude takes a folder out only for the form in which a glob reaches it', async () => {
+  // `Caf??` reaches the folder as listed, and `.hidden` below it, which `**/<name>/**` does not take out
+  const root = await makeRepo({ [`src/${NFD}/.hidden/bad.css`]: '', [`src/${NFD}/ok.css`]: '' });
+  const exclude = [`**/${NFC}/**`];
+  chmodSync(path.join(root, 'src', NFD), 0);
+  try {
+    const gap = [{ path: `src/${NFD}`, kind: 'folder', why: 'unreadable', code: 'EACCES' }];
+    expect((await walkRepo(root, ['src/Caf??/.hidden/*.css'], exclude)).gaps).toEqual(gap);
+    expect(repoPaths(root).reaches(`src/${NFD}`, ['src/Caf??/.hidden/*.css'], exclude)).toBe(true);
+    // a glob that finds no dotfile there finds nothing: each of its files is left out
+    expect((await walkRepo(root, ['src/Caf??/*.css'], exclude)).gaps).toEqual([]);
+  } finally {
+    chmodSync(path.join(root, 'src', NFD), 0o755);
+  }
+});
+
+// A volume that keeps the forms apart, and one below it that does not: only the names whose spellings differ are asked about
+describe.runIf(one)('a repository over two volumes with different rules', () => {
+  const [mount, typed] = [`src/${NFC}/mount/E\u0301cran`, `src/${NFC}/mount/\u00c9cran`];
+  const tree = { [`${mount}/bad.css`]: '' };
+  it('a glob typed in the other form below the mount reaches the file', async () => {
+    const root = await makeRepo(tree);
+    broken.set(`src/${NFD}`, 'ENOENT');
+    for (const g of [`${typed}/*.css`, `${typed}/bad.css`]) {
+      expect((await walkRepo(root, [g])).files).toEqual([`${mount}/bad.css`]);
+      expect(repoPaths(root).takes(`${mount}/bad.css`, [g])).toBe(true);
+    }
+    expect((await walkRepo(root, ['src/**/*.css'], [`${typed}/**`])).files).toEqual([]);
+    expect(repoPaths(root).named([`${mount}/bad.css`], [`${typed}/bad.css`])).toEqual([`${mount}/bad.css`]);
+  });
+  it('a deleted file is judged by the nearest folder that is there', async () => {
+    const root = await makeRepo({ [`src/${NFC}/a.css`]: '' });
+    broken.set(`src/${NFD}`, 'ENOENT');
+    expect(repoPaths(root).takes(`src/${NFC}/\u00e9t\u00e9.css`, [`src/${NFC}/e\u0301te\u0301.css`])).toBe(false);
+  });
+});
+
 describe('named: which walked paths a changed path names', () => {
   it('as written, or in the other form where both are one entry or nothing tells', async () => {
     const root = await makeRepo({ [`src/${NFD}.css`]: '', 'src/a.css': '' });
@@ -171,6 +283,15 @@ describe.skipIf(one)('two folders whose names differ only by form (a volume that
       for (const g of [`src/${disk}/*.swift`, `**/${disk}/*.swift`]) expect((await walkRepo(root, [g])).files).toEqual([`src/${disk}/A.swift`]);
       for (const x of [`src/${disk}/**`, `**/${disk}/**`]) expect((await walkRepo(root, ['src/**/*.swift'], [x])).files).toEqual([`src/${other}/A.swift`]);
       expect(repoPaths(root).named([`src/${disk}/A.swift`], [`src/${other}/A.swift`])).toEqual([]);
+    }
+  });
+  it('two names of one file in one folder are two entries', async () => {
+    const root = await makeRepo({ [`src/${NFC}.css`]: '' });
+    linkSync(path.join(root, 'src', `${NFC}.css`), path.join(root, 'src', `${NFD}.css`));
+    expect(sameEntry(root, `src/${NFC}.css`, `src/${NFD}.css`)).toBe('two');
+    for (const [, , disk, other] of orders) {
+      expect((await walkRepo(root, ['src/*.css'], [`src/${disk}.css`])).files).toEqual([`src/${other}.css`]);
+      expect(repoPaths(root).named([`src/${disk}.css`], [`src/${other}.css`])).toEqual([]);
     }
   });
   it('also where their files are hard links of each other', async () => {

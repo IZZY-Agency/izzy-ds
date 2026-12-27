@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { checkerRequestSchema, checkerResponseSchema, spawnChecker } from '../../../../src/adapters/ios/source/checker.js';
 import { iosTokenUsage } from '../../../../src/adapters/ios/source/token-usage.js';
 import { IosToolError } from '../../../../src/adapters/ios/toolchain.js';
@@ -73,6 +73,24 @@ describe('iosTokenUsage', () => {
     const { exec, calls } = tools({ checker: checkerAnswer((req) => ({ usage: Object.fromEntries(req.files.map((f) => [f, ['Color.ds.textDefault']])) })) });
     expect(await iosTokenUsage(ctx(root), [typed], deps(exec))).toEqual({ [typed]: ['color.text.default'] });
     expect((JSON.parse(calls.find(isChecker)!.opts.input!) as { files: string[] }).files).toEqual([disk]);
+  });
+
+  it('looks through the source files once, however many files it is asked for', async () => {
+    const files = Array.from({ length: 150 }, (_, i) => `ios/App/F${i}.swift`); // test inputs
+    const root = await repo(Object.fromEntries(files.map((f) => [f, ''])));
+    const { exec } = tools({ checker: checkerAnswer((req) => ({ usage: Object.fromEntries(req.files.map((f) => [f, ['Color.ds.textDefault']])) })) });
+    const has = vi.spyOn(Set.prototype, 'has');
+    try {
+      const count = async (asked: string[]) => {
+        has.mockClear();
+        expect(Object.keys(await iosTokenUsage(ctx(root), asked, deps(exec)))).toHaveLength(asked.length);
+        return has.mock.calls.length;
+      };
+      const forOne = await count(files.slice(0, 1));
+      expect((await count(files)) - forOne).toBeLessThan(files.length * 10); // not one look at each file for each asked for
+    } finally {
+      has.mockRestore();
+    }
   });
 
   it('spawns nothing for files outside the source set, and refuses off macOS', async () => {
