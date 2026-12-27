@@ -155,7 +155,9 @@ describe.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('the s
     lock(root, 'apps');
     const web = (o: Partial<SetupOptions>) => planSetup(root, opts({ platforms: ['web'], ...o }), { adapters: adapters.filter((a) => a.platform === 'web'), env: env() });
     await expect(web({})).rejects.toThrow(/^web: packageDir "\." has no web framework .*apps can't be listed \(EACCES\)/);
-    expect((await web({ packageDir: '.' })).steps.some((s) => s.kind === 'create' && s.path === CONFIG_PATH)).toBe(true);
+    const { steps, notes } = await web({ packageDir: '.' });
+    expect(steps.some((s) => s.kind === 'create' && s.path === CONFIG_PATH)).toBe(true);
+    expect(notes).toEqual([expect.stringMatching(/^apps can't be listed .* took packageDir "\."/), expect.stringContaining('web is set up at level baseline')]); // the folder first
     // a re-run: the config's own key is a decision, the default of a config without one is not
     const config = (extra: object) => fs.writeFileSync(path.join(root, CONFIG_PATH), `${JSON.stringify({ ...written, ...extra }, null, 2)}\n`);
     const { packageDir: _dir, ...written } = JSON.parse((await web({ packageDir: '.' })).steps.flatMap((s) => (s.kind === 'create' && s.path === CONFIG_PATH ? [s.contents] : []))[0]!) as Record<string, unknown>;
@@ -171,13 +173,13 @@ describe.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('the s
   it('one folder is one note, with what each platform makes of it, and nothing after the apply', async () => {
     const hidden = 'android/app/src/main/kotlin/hidden';
     const install = path.resolve('test/fixtures/android/install-app');
-    const root = await repo({ [`${hidden}/x`]: '', 'other/x': '' });
+    const root = await repo({ [`${hidden}/x`]: '', 'a/x': '' });
     fs.cpSync(path.join(install, 'android'), path.join(root, 'android'), { recursive: true });
     // Android's first build maps every Material 3 role: the kit's example set, as setup-next-button.test.ts
     fs.rmSync(path.join(root, 'tokens'), { recursive: true });
     fs.cpSync('examples/izzy/tokens', path.join(root, 'tokens'), { recursive: true });
     lock(root, hidden);
-    lock(root, 'other');
+    lock(root, 'a'); // before `android`, so Android's detection meets it too: its installer speaks for it
     const real = (a: Adapter) => (a.platform === 'android' ? { optionsSchema: a.optionsSchema, installSteps: (ctx: InstallContext) => androidInstallSteps(ctx, KIT_DIR) } : {});
     const deps = { adapters: adapters.map((a) => Object.assign(lifecycleStub(a.platform), { detect: a.detect }, real(a))), env: env() };
     const readable = (dir: string) => `make the folder readable (run chmod u+rx ${dir} from the repository root)`;
@@ -185,13 +187,12 @@ describe.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('the s
     const about = (lines: readonly string[]) => lines.filter((l) => l.includes("can't be listed"));
     const found = await planSetup(root, opts({ prefix: 'izzy' }), deps);
     expect(about(found.notes)).toEqual([
+      `a can't be listed (EACCES), so izzy-ds could not look for a web or iOS project there, and izzy-ds took android as the Gradle root, and another may be in that folder; ${readable('a')}; if the app's project is there, set platforms.android.options.gradleRoot to it; then plan again`,
       expect.stringMatching(new RegExp(`^${hidden} can't be listed \\(EACCES\\), so izzy-ds could not look for an iOS project there, and ${gallery}; make the folder readable`)),
-      `other can't be listed (EACCES), so izzy-ds could not look for a web or iOS project there, and izzy-ds took android as the Gradle root, and another may be in that folder; ${readable('other')}; if the app's project is there, set platforms.android.options.gradleRoot to it; then plan again`,
     ]);
     expect(about(found.next)).toEqual([]);
-    expect(found.notes.slice(0, 2)).toEqual(about(found.notes)); // before every other note
     const named = await planSetup(root, opts({ platforms: ['android'], prefix: 'izzy' }), deps);
-    expect(about(named.notes)).toEqual([expect.stringMatching(new RegExp(`, so ${gallery}; `)), expect.stringMatching(/, so izzy-ds took android as the Gradle root/)]);
+    expect(about(named.notes)).toEqual([expect.stringMatching(/, so izzy-ds took android as the Gradle root/), expect.stringMatching(new RegExp(`, so ${gallery}; `))]);
     expect(about(named.next)).toEqual([]);
   });
 });
