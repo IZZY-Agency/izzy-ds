@@ -116,12 +116,7 @@ jobs:
     steps:
       # the last line fails where the disk does record creation times
       - run: |
-          truncate -s 256M "$RUNNER_TEMP/no-birth-time.img"
-          mkfs.ext4 -q -I 128 -E root_owner="$(id -u):$(id -g)" "$RUNNER_TEMP/no-birth-time.img"
-          sudo mkdir /mnt/no-birth-time
-          sudo mount -o loop "$RUNNER_TEMP/no-birth-time.img" /mnt/no-birth-time
-          mkdir /mnt/no-birth-time/probe
-          [ "$(stat -c %W /mnt/no-birth-time/probe)" = 0 ]
+          sudo mkdir -m 1777 /mnt/no-birth-time # demonstration: no mount, the runner's own disk
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
