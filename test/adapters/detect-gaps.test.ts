@@ -103,6 +103,12 @@ describe.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('a fol
     expect(await detectIos(root, { maxSwiftFiles: 2, maxSwiftBytes: 1024 })).toEqual({ found: false, gaps: [] });
     expect(await detectIos(root, { maxSwiftFiles: 3, maxSwiftBytes: 1024 })).toEqual({ found: false, gaps: [unlisted('deep/locked')] });
   });
+
+  it('ios: with a budget of zero no Swift file is read', async () => {
+    const root = project(ios);
+    expect(await detectIos(root, { maxSwiftFiles: 1, maxSwiftBytes: 1024 })).toEqual({ found: true, gaps: [] });
+    expect(await detectIos(root, { maxSwiftFiles: 0, maxSwiftBytes: 1024 })).toEqual({ found: false, gaps: [] });
+  });
 });
 
 describe.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('readingGap', () => {

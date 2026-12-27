@@ -86,6 +86,7 @@ async function holdsSwiftUiProject(root: string, limits: DetectLimits, gaps: Rep
 
 /** Whether a Swift file under `dir` declares a SwiftUI App (breadth first; SKIP folders are not entered). */
 async function holdsSwiftUiApp(root: string, dir: string, limits: DetectLimits, budget: { files: number }, gaps: RepoGap[]): Promise<boolean> {
+  if (budget.files <= 0) return false;
   let level = [dir];
   while (level.length > 0) {
     const next: string[] = [];
