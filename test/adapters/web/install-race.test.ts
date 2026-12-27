@@ -4,6 +4,7 @@ import { chmodSync, cpSync, mkdirSync, realpathSync, writeFileSync } from 'node:
 import path from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { parseConfig } from '../../../src/core/config.js';
+import { gapLines } from '../../helpers/gap-lines.js';
 import { tempDir } from '../../helpers/temp.js';
 
 const after = vi.hoisted(() => ({ walk: null as null | (() => void) }));
@@ -31,8 +32,8 @@ it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('pins the to
     platforms: { web: { level: 'strict', source: ['src/**'] } }, packageDir: '.',
   }));
   const look = async () => {
-    const steps = JSON.stringify(await webInstallSteps({ root, config, mode: 'init', packageManager: 'npm', plannedFiles: new Map() }));
-    return { pinned: steps.includes('postcss-scss'), said: steps.includes("src/shared can't be listed (EACCES)") };
+    const steps = await webInstallSteps({ root, config, mode: 'init', packageManager: 'npm', plannedFiles: new Map() });
+    return { pinned: JSON.stringify(steps).includes('postcss-scss'), said: gapLines(steps).some((l) => l.startsWith("src/shared can't be listed (EACCES)")) };
   };
   chmodSync(shared, 0o000);
   after.walk = () => chmodSync(shared, 0o755);

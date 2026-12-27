@@ -37,10 +37,10 @@ describe('webAdapter', () => {
   });
 
   it('detects a configured or a framework web project, and not a Swift package', async () => {
-    expect(await webAdapter.detect(fixture('web-source'))).toBe(true); // .izzy-ds/config.json has platforms.web
-    expect(await webAdapter.detect(fixture('web-react'))).toBe(true); // .izzy-ds/config.json has platforms.web too
-    expect(await webAdapter.detect(fixture('web-react-eslint8'))).toBe(true); // no config: its package.json lists react
-    expect(await webAdapter.detect(fixture('web-detect/none'))).toBe(false); // only Package.swift
+    expect(await webAdapter.detect(fixture('web-source'))).toEqual({ found: true, gaps: [] }); // .izzy-ds/config.json has platforms.web
+    expect(await webAdapter.detect(fixture('web-react'))).toEqual({ found: true, gaps: [] }); // .izzy-ds/config.json has platforms.web too
+    expect(await webAdapter.detect(fixture('web-react-eslint8'))).toEqual({ found: true, gaps: [] }); // no config: its package.json lists react
+    expect(await webAdapter.detect(fixture('web-detect/none'))).toEqual({ found: false, gaps: [] }); // only Package.swift
   });
 
   it('runs the source stage, and the rendered stage through runRendered (a project with no rendered options: one setup unit)', async () => {

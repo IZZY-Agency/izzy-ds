@@ -200,7 +200,8 @@ export async function composeNotes(files: ProjectFiles, app: AppModule, by: Said
 
   // the command for each kind: the unit tests' compiler reads the one classpath, and that the instrumented tests have no
   // version at all shows only on the other. Flavours leave <variant>AndroidTest there; the other shapers may not
-  const gradle = (await files.list(gradleRoot)).some((e) => !e.dir && e.name === 'gradlew') ? './gradlew' : 'gradle';
+  // no gap to say here: it only picks the wrapper or an installed Gradle for the command, and the settings were read there
+  const gradle = (await files.list(gradleRoot, [])).some((e) => !e.dir && e.name === 'gradlew') ? './gradlew' : 'gradle';
   const insight = (configuration: string, run: string) => `\`${gradle} ${module}:dependencyInsight --configuration ${configuration} --dependency ui-test-junit4 -P${run}=check\``;
   const shaper = VARIANT_SHAPERS.find((name) => !['productFlavors', 'flavorDimensions'].includes(name) && mentions(moduleTokens, name).length > 0);
   const commandOf = (kind: Kind): string => {

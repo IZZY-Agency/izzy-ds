@@ -16,7 +16,7 @@ import { stringify } from 'yaml';
 import { loadCompat } from '../../core/compat.js';
 import type { Config } from '../../core/config.js';
 import { isRepoPath, readTextSafe } from '../../core/safe-fs.js';
-import type { InstallContext, PackageManager, PlanStep, UncoveredUnit } from '../../core/seams.js';
+import type { InstallContext, InstallGap, PackageManager, PlanStep, UncoveredUnit } from '../../core/seams.js';
 import { ACTION_PINS } from '../../lifecycle/ci/pins.js';
 import { ciInstallSteps } from '../../lifecycle/ci/workflow.js';
 import { devDependencyPinsStep, installStep } from '../../lifecycle/wire/deps.js';
@@ -25,9 +25,9 @@ import { kitWebFiles } from './kit-files.js';
 import { decoratorRegistration } from './storybook-registration.js';
 import { pseudoLocaleOf, webOptionsSchema, type CatalogSpec, type RenderedOptions } from './options.js';
 import { findWebPackageDirs, kindsOf, MARKUP_EXT, readWebProject, type WebProject } from './project.js';
-import { gapRemedy } from '../../check/gaps.js';
+import { lookedElsewhere } from '../../check/gaps.js';
 import { withHint } from '../../check/hints.js';
-import { couldEndWith, gapProblem, walkRepo, type RepoGap } from '../../core/glob.js';
+import { couldEndWith, walkRepo, type RepoGap } from '../../core/glob.js';
 import { byCodePoint } from '../../core/order.js';
 import { pseudoFiles } from './pseudo/catalogs.js';
 import { RENDERED_SETUP_UNIT } from './rendered/run-rendered.js';
@@ -319,12 +319,23 @@ export async function webInstallSteps(ctx: InstallContext): Promise<PlanStep[]> 
   // PR #29 review F13: the package classified here and the ones detection found (findWebPackageDirs, which put web in
   // the plan) must agree. A packageDir with no web framework while an app is elsewhere is refused, never installed as a
   // source-only app with a rendered gap.
+  // So is the default packageDir where that search found none and could not look everywhere (issue #253). One that was named
+  // is taken, and what could not be looked in is said.
+  let unsearched: RepoGap[] = [];
   if (project.frameworks.length === 0) {
-    const apps = (await findWebPackageDirs(root)).filter((d) => d !== packageDir);
+    const { dirs, gaps } = await findWebPackageDirs(root);
+    unsearched = gaps;
+    const apps = dirs.filter((d) => d !== packageDir);
     if (apps.length > 0) {
       throw new Error(
-        `packageDir ${JSON.stringify(packageDir)} has no web framework in its package.json, but ${apps.join(', ')} ${apps.length === 1 ? 'has' : 'have'} one; ` +
+        `packageDir ${JSON.stringify(packageDir)} has no web framework in its package.json, but ${apps.join(', ')} ${apps.length === 1 ? 'has' : 'have'} one${lookedElsewhere(gaps)}; ` +
           `run init with --package-dir ${apps[0]} (on a re-run, set packageDir in .izzy-ds/config.json), so the tools and izzy-ds install where the app is`,
+      );
+    }
+    if (gaps.length > 0 && ctx.packageDirDefaulted === true) {
+      throw new Error(
+        withHint(`packageDir "." has no web framework in its package.json, no other package with one was found${lookedElsewhere(gaps)}`,
+          "then run this again, or name the app's folder with --package-dir (--package-dir . for the one in the repository root)"),
       );
     }
   }
@@ -409,8 +420,15 @@ export async function webInstallSteps(ctx: InstallContext): Promise<PlanStep[]> 
   steps.unshift(pinStep, { ...installStep(ctx.packageManager, packageDir), description: `Install the tools izzy-ds drives for this web project, at the versions it supports: ${pins.map(([n, v]) => `${n}@${v}`).join(', ')}` });
 
   const unpinned = [...new Map([markup, scss, less].flatMap((k) => k.unread).map((g) => [g.path, g])).values()].sort((a, b) => byCodePoint(a.path, b.path));
-  const next = unpinned.map((g) =>
-    withHint(`${gapProblem(g)}, so a tool that izzy-ds needs to check it may not be pinned`, `${gapRemedy(g)}, and the next check names any tool that is missing`));
+  const unread: InstallGap[] = [
+    ...unsearched.map((gap) => ({
+      gap,
+      so: `izzy-ds could not look for a web app there and took packageDir ${JSON.stringify(packageDir)}, which has no web framework in its package.json`,
+      if: { there: 'the app', then: 'set packageDir to its folder (init --package-dir, or .izzy-ds/config.json on a re-run)' },
+    })),
+    ...unpinned.map((gap) => ({ gap, so: 'a tool that izzy-ds needs to check it may not be pinned', tells: 'the next check names any tool that is missing' })),
+  ];
+  const next: string[] = [];
   if (gallery.kind === 'storybook' && !(await previewImportsDecorator(root, at(gallery.configDir)))) next.push(registrationNext(at(gallery.configDir)));
   if (gallery.kind === 'astro' && parsed.i18n.catalogs.length > 0) {
     const locales = await astroLocalesStep(root, packageDir, pseudoLocaleOf(parsed, config));
@@ -419,7 +437,7 @@ export async function webInstallSteps(ctx: InstallContext): Promise<PlanStep[]> 
   }
 
   // 6. the config patch; 7. the web CI job
-  steps.push({ kind: 'set-platform-config', platform: 'web', patch, ...(parsed.rendered === null ? { uncovered: [nothingToRender(ctx)] } : {}), ...(next.length > 0 ? { next } : {}) });
+  steps.push({ kind: 'set-platform-config', platform: 'web', patch, ...(parsed.rendered === null ? { uncovered: [nothingToRender(ctx)] } : {}), ...(unread.length > 0 ? { unread } : {}), ...(next.length > 0 ? { next } : {}) });
   const image = compat.tools['playwright-image'];
   if (image === undefined) throw new Error('compat.json has no playwright-image');
   steps.push({ kind: 'create', path: WEB_WORKFLOW_PATH, contents: renderWebWorkflow(ctx.packageManager, packageDir, image), owner: 'kit' });

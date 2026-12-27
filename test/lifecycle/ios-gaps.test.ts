@@ -51,13 +51,13 @@ describe.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('a fol
       const update = await planUpdate(root, { createdAt: at(hour) }, with_);
       for (const plan of [again, update]) expect(plan.steps.filter((s) => s.kind === 'set-platform-config')).toEqual([]);
       const about = (lines: readonly string[]) => lines.filter((l) => l.includes('Locked') || l.includes(CONFIG_PATH));
-      return { setup: about(again.next), update: about(update.notes) };
+      return { setup: about(again.notes), next: about(again.next), update: about(update.notes) };
     };
     fs.mkdirSync(path.join(root, 'Locked'));
     const readable = await said('10');
     fs.chmodSync(path.join(root, 'Locked'), 0o000);
     try {
-      expect(await said('11')).toEqual({ setup: [LINE, ...readable.setup], update: [`ios: ${LINE}`, ...readable.update] });
+      expect(await said('11')).toEqual({ setup: [LINE, ...readable.setup], next: readable.next, update: [`ios: ${LINE}`, ...readable.update] });
     } finally {
       fs.chmodSync(path.join(root, 'Locked'), 0o755);
     }

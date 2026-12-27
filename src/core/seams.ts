@@ -1,6 +1,7 @@
 // Seam types shared by tokens (Plan 1), specs/check (Plan 2), lifecycle (Plan 3) and adapters (Plans 4-6).
 // Types only. One-way: this module never imports adapter.ts.
 import type { Config, PlatformConfig } from './config.js';
+import type { RepoGap } from './glob.js';
 import type { DtcgType } from './names.js';
 import type { Registry } from './registry.js';
 import type { CheckUnitResult, Platform, Stage, Tier } from './types.js';
@@ -108,14 +109,28 @@ export type PlanStep =
       patch: Partial<Pick<PlatformConfig, 'source' | 'generated' | 'components' | 'galleries' | 'translations' | 'options'>>;
       // units this install can't cover (see UncoveredUnit); setup consumes it and never writes it into the plan
       uncovered?: UncoveredUnit[];
+      // what the install could not look at, and what that means for what it planned: setup and update say each folder once, in
+      // the plan's `notes`, before anything is written (issue #253)
+      unread?: InstallGap[];
       // changes the developer makes by hand after the apply (one the install can't make safely); setup moves them into
       // the plan's `next` and never writes them into the plan's steps
       next?: string[];
     };
 export type PackageManager = 'npm' | 'pnpm' | 'yarn-classic' | 'yarn-berry'; // Plan 3 detects it
+/** A place an install could not look in. In words: `<the gap>, so <so>; <what to do>` (check/gaps.ts, gapNote). */
+export interface InstallGap {
+  gap: RepoGap;
+  so: string; // what follows for the plan: `izzy-ds took android as the Gradle root, and another may be in that folder`
+  if?: { there: string; then: string }; // the way on: `if <there> is there, <make it readable> and <then>`
+  tells?: string; // what says more once it is readable: `the next check names any tool that is missing`
+  again?: string; // what to run again; absent: `plan again`
+}
 export interface InstallContext {
   root: string;
   config: Config;
+  // config.packageDir is the default of a setup nobody named it to, not a decision (--package-dir, or the key of the config
+  // on disk); absent: a decision, as in an update
+  packageDirDefaulted?: boolean;
   mode: 'init' | 'adopt';
   // the paths of the plan's steps the caller keeps; absent: all of them. An adapter may leave out checks that only the
   // other steps need.

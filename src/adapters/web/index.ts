@@ -1,7 +1,7 @@
 // The web adapter (Plan 4 Task 16): the source stage, the rendered stage, token output, token usage, the module graph and
 // the install steps (Task 15) and the read-only adoption scan (Task 14). This module only exports: src/adapters/index.ts
 // lists the adapter.
-import { defineAdapter } from '../../core/adapter.js';
+import { defineAdapter, type Detection } from '../../core/adapter.js';
 import { ConfigError, FILE_FIELD, loadConfig } from '../../core/config.js';
 import { webDependencies } from './graph.js';
 import { webInstallSteps } from './install.js';
@@ -19,13 +19,15 @@ import { webToolVersions } from './tools.js';
 import { webTokenUsage } from './usage.js';
 
 /** A web project: `.izzy-ds/config.json` configures `platforms.web`, or a package.json at depth ≤ 2 lists a web framework. */
-async function detect(root: string): Promise<boolean> {
+async function detect(root: string): Promise<Detection> {
   try {
-    if ((await loadConfig(root)).platforms.web !== undefined) return true;
+    if ((await loadConfig(root)).platforms.web !== undefined) return { found: true, gaps: [] };
   } catch (err) {
     if (!(err instanceof ConfigError && err.field === FILE_FIELD)) throw err; // no config: look for a web package
   }
-  return (await findWebPackageDirs(root)).length > 0;
+  const { dirs, gaps } = await findWebPackageDirs(root);
+  // a folder that can be entered and not listed can hold the app it found, by name: that one was not looked for in vain
+  return { found: dirs.length > 0, gaps: gaps.filter((g) => !dirs.includes(g.path)) };
 }
 
 export const webAdapter = defineAdapter<WebOptions>({

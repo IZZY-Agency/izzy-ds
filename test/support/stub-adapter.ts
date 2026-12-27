@@ -36,7 +36,7 @@ export function stubAdapter(platform: Platform, init: StubInit = {}): StubAdapte
     optionsSchema: z.strictObject({}),
     outputOptionsSchema: z.strictObject({}),
     tokenOutput: { platform, generate: async () => [] },
-    detect: async () => false,
+    detect: async () => ({ found: false, gaps: [] }),
     async toolVersions(_root, stages) {
       calls.push({ method: 'toolVersions', ...(stages === undefined ? {} : { stages }) });
       if (init.toolVersions instanceof Error) throw init.toolVersions;

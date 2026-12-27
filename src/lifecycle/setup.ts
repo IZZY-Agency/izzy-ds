@@ -13,14 +13,14 @@ import { gapProblem, walkRepo } from '../core/glob.js';
 import { OUTPUT_DIR, homeLayout } from '../core/layout.js';
 import { byCodePoint } from '../core/order.js';
 import { REGISTRY_PATH, type Registry } from '../core/registry.js';
-import { packageDirStep, packageDirWayOut } from './config-edit.js';
+import { namesPackageDir, packageDirStep, packageDirWayOut } from './config-edit.js';
 import type { GeneratedFile } from '../core/seams.js';
 import { designMdMirror } from '../tokens/design-md/mirror.js';
 import type { Adapter } from '../core/adapter.js';
 import { CONFIG_PATH, ConfigError, parseConfig, type Config, type HomePin, type PlatformConfig } from '../core/config.js';
 import { packageRoot } from '../core/package-root.js';
 import { readTextCapped, readTextSafe } from '../core/safe-fs.js';
-import type { PlanStep, UncoveredUnit } from '../core/seams.js';
+import type { InstallGap, PlanStep, UncoveredUnit } from '../core/seams.js';
 import type { Platform } from '../core/types.js';
 import { RESOLVER_PATH } from '../tokens/resolver.js';
 import { loadExpectedCases } from '../tokens/expected-output.js';
@@ -34,7 +34,7 @@ import { OWNERS_PATH, OwnersError, codeownersFileFor, codeownersGenerator, parse
 import { ArtifactError, homeArtifactGenerator } from './home/artifact.js';
 import { tokensGenerator } from '../tokens/generator.js';
 import { proposePlatformConfig } from './defaults.js';
-import { assertPackageDir, detectPlatforms } from './detect.js';
+import { assertLooked, assertPackageDir, detectPlatforms, planGapNotes } from './detect.js';
 import { assertRepoTop } from './repo-top.js';
 import { foundationSteps } from './foundations.js';
 import { fetchHomeArtifact, parseHomeSpec, type GitRunner } from './home/git.js';
@@ -616,9 +616,12 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
   if (onDisk !== null) assertAgrees(onDisk, opts, await cliCommand(root, onDisk.packageDir, pkgRoot));
   // the chosen platforms: the config's on a re-run, else --platforms, else the ones an adapter detects (none: a config
   // with no platform yet). Known here so that each --option is checked against them before anything is planned
-  const chosen = onDisk !== null ? (Object.keys(onDisk.platforms) as Platform[]) : [...new Set(opts.platforms ?? (await detectPlatforms(root, deps.adapters)))];
+  const detected = onDisk === null && opts.platforms === undefined ? await detectPlatforms(root, deps.adapters) : null;
+  if (detected !== null) assertLooked(detected, 'or, to go on without looking there, name the platforms with --platforms');
+  const chosen = onDisk !== null ? (Object.keys(onDisk.platforms) as Platform[]) : [...new Set(opts.platforms ?? detected!.platforms)];
   // the package folder and a consumer's --home before an option's meaning (review codex-1 #9; its form is checked first)
   const packageDir = onDisk?.packageDir ?? opts.packageDir ?? '.';
+  const packageDirDefaulted = opts.packageDir === undefined && (onDisk === null || !(await namesPackageDir(root)));
   const { pm, lockfile, conflict: lockConflict } = await packageInfo(root, packageDir);
   const homeOption = opts.home ?? (onDisk?.home === undefined ? undefined : `${onDisk.home.url}#${onDisk.home.ref}`);
   if (consumer && homeOption === undefined) throw new PlanError('invalid', 'a consumer needs --home <url>#<ref>');
@@ -658,7 +661,7 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
   const level = opts.mode === 'init' ? 'strict' : 'observe';
   // Plan 5 Task 11 ruling: a platform only detected, whose install refuses, is never left out silently; while another
   // detected platform remains, its refusal says how to go on without it (review codex-1 R19: with none, the refusal alone)
-  const detectedOnly = onDisk === null && opts.platforms === undefined;
+  const detectedOnly = detected !== null;
   const refusalText = (p: Platform, message: string): string => {
     const others = chosen.filter((o) => o !== p);
     return detectedOnly && others.length > 0
@@ -707,6 +710,7 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
 
   // 4. the adapters' install steps; their config patches are folded into step 1's config (a re-run's into `config` alone)
   const installNext: string[] = [];
+  const installGaps = new Map<Platform, InstallGap[]>();
   // review H19: the adapters' runs marked afterBuild, in the adapter's order and the adapters' order, for step 10
   const afterBuild: PlanStep[] = [];
   let rerunText = configStep === null ? await readTextOptional(root, CONFIG_PATH) : null;
@@ -715,7 +719,7 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
     if (adapter === undefined) throw new PlanError('invalid', `${p}: izzy-ds has no adapter for this platform`);
     let planned: PlanStep[];
     try {
-      planned = await adapter.installSteps({ root, config, mode: opts.mode, packageManager: pm, plannedFiles: await plannedContents(root, steps) });
+      planned = await adapter.installSteps({ root, config, packageDirDefaulted, mode: opts.mode, packageManager: pm, plannedFiles: await plannedContents(root, steps) });
     } catch (e) {
       if (!(e instanceof Error)) throw e;
       // issue #143: a refusal that an option settles, on a setup that creates the config, has no file to point at: it is
@@ -749,7 +753,8 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
         const checked = target?.optionsSchema.safeParse(s.patch.options);
         if (checked === undefined || !checked.success) throw new PlanError('invalid', `${s.platform}: the installer's options aren't valid for the ${s.platform} adapter`);
       }
-      const { uncovered, next: manual, ...step } = s; // the reports are setup's to read: they never reach the plan's steps
+      const { uncovered, unread, next: manual, ...step } = s; // the reports are setup's to read: they never reach the plan's steps
+      installGaps.set(s.platform, [...(installGaps.get(s.platform) ?? []), ...(unread ?? [])]);
       installNext.push(...(manual ?? [])); // changes the developer makes by hand after the apply (F06, F08)
       if (configStep === null) {
         // a re-run: the patch is a step on the config on disk, which finalizePlan drops when it changes nothing, and an
@@ -869,7 +874,7 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
       steps,
       conflicts: lockConflict === undefined || !steps.some((st) => st.kind === 'run' && st.command[0] === PM_COMMANDS[pm].install[0]) ? conflicts : [...conflicts, { path: lockfile, reason: lockConflict }],
       hooks,
-      notes,
+      notes: [...planGapNotes(detected?.gaps ?? [], installGaps).map((n) => n.line), ...notes],
       next,
       kitBlocks,
       runsNeedFileSteps: true,
