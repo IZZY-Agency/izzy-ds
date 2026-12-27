@@ -56,6 +56,15 @@ describe('nightly.yml', () => {
     for (const [name, job] of Object.entries(tests)) if (name !== 'root-tests') expect(job.container).toBeUndefined();
   });
 
+  it('runs the tests of a file system with no birth time on one, checked before anything else runs', () => {
+    const { steps } = tests['no-birth-time']!;
+    const mount = steps.find((s) => s.run !== undefined)!.run!;
+    expect(mount).toContain('mkfs.ext4 -q -I 128 '); // an inode of 128 bytes has no room for a creation time
+    expect(mount.trim().split('\n').at(-1)).toBe('[ "$(stat -c %W /mnt/no-birth-time/probe)" = 0 ]');
+    // with the variable a test on another disk fails, where without it it would skip itself
+    expect(steps.find((s) => s.id === 'tests')!.run).toMatch(/^TMPDIR=\/mnt\/no-birth-time IZZY_NO_BIRTH_TIME=1 npx vitest run /);
+  });
+
   // a schedule's ref is the default branch; a run by hand on another one proves that branch's work, and its result is read there
   it('opens or continues an issue for the default branch alone, never for a run by hand on another branch', () => {
     expect(report.if).toBe("${{ !cancelled() && github.ref == 'refs/heads/main' }}");
