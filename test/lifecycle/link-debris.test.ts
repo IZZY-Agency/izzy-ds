@@ -903,6 +903,29 @@ describe('a file the apply created that is not there, the link where it was (iss
     expect(tree(A)[FILE]).toBe(NEW);
   });
 
+  it("the file's folder moved away right before the rollback's unlink, and the team's own with a file of that name in its place after it: listed once", async () => {
+    await written();
+    const real = promises.unlink;
+    promises.unlink = (async (file: string) => {
+      if (!file.endsWith(path.join(...FILE.split('/')))) return real(file);
+      renameSync(at(MADE[1]!), at('tools/away'));
+      return real(file).finally(() => {
+        mkdirSync(at(MADE[1]!));
+        writeFileSync(at(FILE), TEAM);
+      });
+    }) as typeof real;
+    syncBuiltinESMExports();
+    try {
+      const said = messageOf(await caught(rollbackPending(f.root, f.env)));
+      expect(said).toContain(`${SKILL}: its folder .claude/skills/izzy-ds isn't the one the apply created`);
+      expect(said.split(`${SKILL}: `)).toHaveLength(2);
+    } finally {
+      promises.unlink = real;
+      syncBuiltinESMExports();
+    }
+    expect(readFileSync(at(FILE), 'utf8')).toBe(TEAM);
+  });
+
   it("the same in the apply's own rollback: it doesn't finish, and the next one deletes the file", async () => {
     const p = await planned(f, draft('update', [CREATE, INSTALL], { packageManager: 'npm' }));
     const said = messageOf(await awayFor('unlink', FILE, MADE[1]!, () => caught(applyPlan(f.root, applyOpts(f, p, { runner: fakeRunner(() => 1).runner })))));
