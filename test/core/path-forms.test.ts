@@ -150,6 +150,23 @@ it('what matches as written is never taken away, and asks nothing', async () => 
   expect(await counted(async () => (await walkRepo(root, [`src/${NFD}/*.swift`])).files)).toEqual([[`src/${NFD}/A.swift`], 0]);
 });
 
+it('a path that one glob matches as written asks nothing, whichever glob stands first', async () => {
+  const root = await makeRepo({ [`src/${NFC}/a.css`]: '' });
+  const file = `src/${NFC}/a.css`;
+  const both = ['src/Caf??/*.css', 'src/**/*.css'];
+  for (const globs of [both, [...both].reverse()]) {
+    expect(await counted(async () => (await walkRepo(root, globs)).files)).toEqual([[file], 0]);
+    expect(await counted(() => repoPaths(root).matches(file, globs))).toEqual([true, 0]);
+    expect(await counted(() => repoPaths(root).reaches(`src/${NFC}`, globs))).toEqual([true, 0]);
+  }
+  const outs = [`src/${NFD}/**`, `src/${NFC}/**`];
+  for (const exclude of [outs, [...outs].reverse()]) {
+    expect(await counted(async () => (await walkRepo(root, ['src/**/*.css'], exclude)).files)).toEqual([[], 0]);
+    expect(await counted(() => repoPaths(root).takes(file, ['src/**/*.css'], exclude))).toEqual([false, 0]);
+    expect(await counted(() => repoPaths(root).reaches(`src/${NFC}`, ['src/**/*.css'], exclude))).toEqual([false, 0]);
+  }
+});
+
 it('an ASCII repository asks the file system nothing, whatever the globs hold', async () => {
   const root = await makeRepo(Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`src/d${i}/A.swift`, ''])));
   const [walk, calls] = await counted(() => walkRepo(root, ['src/**/*.swift', `src/${NFC}/**`, `**/${NFD}/*`], [`**/${NFC}/**`, `src/${NFD}/**`]));
@@ -227,6 +244,15 @@ describe('sameEntry: equal numbers are one entry only where the entry can have n
     expect([sameEntry(root, a, b), sameEntry(root, `src/${NFD}`, `src/${NFC}`)]).toEqual(['one', 'one']);
     expect(readdirSync).not.toHaveBeenCalled();
   });
+  it.runIf(one)('a folder of many files with a second name is listed once for a run', async () => {
+    const files = Array.from({ length: 20 }, (_, i) => `src/${NFD}-${i}.css`);
+    const root = await makeRepo(Object.fromEntries(files.map((f) => [f, ''])));
+    mkdirSync(path.join(root, 'other'));
+    for (const [i, f] of files.entries()) linkSync(path.join(root, f), path.join(root, `other/${i}.css`));
+    vi.mocked(readdirSync).mockClear();
+    expect((await walkRepo(root, ['src/*.css'], [`src/${NFC}-*.css`])).files).toEqual([]);
+    expect(readdirSync).toHaveBeenCalledTimes(1);
+  });
   it.runIf(one)('a volume that gives no inode shows nothing', async () => {
     const root = await makeRepo({ [a]: '' });
     for (const p of [a, b]) told.set(p, { ino: 0n });
@@ -279,6 +305,29 @@ it.runIf(one && locks)('an exclude takes a folder out only for the form in which
   } finally {
     chmodSync(path.join(root, 'src', NFD), 0o755);
   }
+});
+
+it.runIf(one && locks)('a glob that is also an exclude still reaches the folder it fits only as decomposed', async () => {
+  const both = 'src/Caf??/*.css';
+  for (const [disk, reached] of [[NFC, true], [NFD, false]] as const) {
+    const root = await makeRepo({ [`src/${disk}/bad.css`]: '' });
+    // a file there is checked: an exclude is not read in the decomposed form
+    expect((await walkRepo(root, [both], [both])).files).toEqual(reached ? [`src/${disk}/bad.css`] : []);
+    chmodSync(path.join(root, 'src', disk), 0);
+    try {
+      expect((await walkRepo(root, [both], [both])).gaps).toEqual(reached ? [{ path: `src/${disk}`, kind: 'folder', why: 'unreadable', code: 'EACCES' }] : []);
+    } finally {
+      chmodSync(path.join(root, 'src', disk), 0o755);
+    }
+  }
+});
+it('a glob that is also an exclude in the other form of the folder reaches nothing, but where nothing tells', async () => {
+  const root = await makeRepo({ [`src/${NFD}/a.css`]: '' });
+  const both = [`src/${NFC}/*.css`];
+  expect(repoPaths(root).reaches(`src/${NFD}`, both, both)).toBe(false);
+  broken.set(`src/${NFC}`, 'EIO'); // then a file there counts for the glob and not for the exclude
+  expect(repoPaths(root).takes(`src/${NFD}/a.css`, both, both)).toBe(true);
+  expect(repoPaths(root).reaches(`src/${NFD}`, both, both)).toBe(true);
 });
 
 // A volume that keeps the forms apart, and one below it that does not: only the names whose spellings differ are asked about

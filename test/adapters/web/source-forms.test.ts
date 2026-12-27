@@ -157,6 +157,13 @@ describe.runIf(formsAreOne()).each(FORMS)('a folder listed in %s', (disk) => {
     expect(await check()).toEqual([2, 0, [`web:source:unread:${dir}`]]);
   });
 
+  it.runIf(locks && disk === 'NFC')('locked: named also where `generated` holds the same wildcard, which does not take the composed name out', async () => {
+    configure({ source: ['src/Caf??/*.css', PLAIN], generated: ['tokens-dist/**', 'src/Caf??/*.css'] });
+    expect(await check()).toEqual(failed(bad));
+    chmodSync(at(dir), 0);
+    expect(await check()).toEqual([2, 0, [`web:source:unread:${dir}`]]);
+  });
+
   it.each(FORMS)('`generated` in %s leaves it out', async (glob) => {
     configure({ source: ['src/**/*.css'], generated: ['tokens-dist/**', `${FOLDER[glob]}/**`] });
     expect(await check()).toEqual([0, 0, []]);
