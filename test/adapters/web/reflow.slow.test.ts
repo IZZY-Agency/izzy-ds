@@ -2,7 +2,7 @@
 // side is the example as it is. Each failing or control page is one of its pages with one CSS change, a test input from
 // test/fixtures/web-reflow/<Component>.<name>.css.
 // Slow-tier file: it needs the example installed (`npm ci --prefix examples/izzy/web`) and Chromium.
-import { cpSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { chromium, type Browser, type Page } from '@playwright/test';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -13,13 +13,13 @@ import type { Running } from '../../../src/adapters/web/rendered/server.js';
 import { contentAt } from '../../../src/adapters/web/rendered/cut-content.js';
 import { serveStatic } from '../../../src/adapters/web/rendered/static-server.js';
 import { renderUnit } from '../../../src/adapters/web/rendered/suite.js';
-import { exampleFolder, buildExample } from '../../support/example-site.js';
+import { EXAMPLE_STATES as STATES, buildExample, exampleFolder, statePage } from '../../support/example-site.js';
+import { past, type Side } from '../../support/past-edge.js';
 
 vi.setConfig({ testTimeout: 30_000, hookTimeout: 180_000 });
 
 const FIXTURES = path.join(import.meta.dirname, '../../fixtures/web-reflow');
 const config: RenderConfig = { brand: 'izzy', appearance: 'dark', direction: 'ltr', textSize: 'default', locale: 'en' };
-const STATES = 'en/izzy-ds/states';
 
 let browser: Browser;
 let server: Running;
@@ -32,21 +32,10 @@ beforeAll(async () => {
   for (const file of readdirSync(FIXTURES)) {
     const [component, name] = file.split('.') as [string, string];
     const css = readFileSync(path.join(FIXTURES, file), 'utf8');
-    const to = path.join(site, STATES, component, name);
-    mkdirSync(to);
-    cpSync(path.join(site, STATES, component, 'default/index.html'), path.join(to, 'index.html'));
-    const html = readFileSync(path.join(to, 'index.html'), 'utf8');
-    const out = html.replace('</head>', `<style>${css}</style></head>`);
-    expect(out).not.toBe(html);
-    writeFileSync(path.join(to, 'index.html'), out);
+    statePage(site, component, 'default', name, '</head>', `<style>${css}</style></head>`);
   }
   // test inputs: one of the pages above with one change of its HTML
-  const variant = (component: string, from: string, name: string, find: string, put: string) => {
-    const html = readFileSync(path.join(site, STATES, component, from, 'index.html'), 'utf8');
-    expect(html).toContain(find);
-    mkdirSync(path.join(site, STATES, component, name));
-    writeFileSync(path.join(site, STATES, component, name, 'index.html'), html.replace(find, () => put));
-  };
+  const variant = (component: string, from: string, name: string, find: string, put: string) => statePage(site, component, from, name, find, put);
   // the Navigation that is cut off, its links marked as no part of the page
   variant('Navigation', 'no-wrap-wrapper-hidden', 'inert', '<nav ', '<nav inert ');
   variant('Navigation', 'no-wrap-wrapper-hidden', 'aria-hidden', '<nav ', '<nav aria-hidden="true" ');
@@ -93,30 +82,6 @@ async function reflowAt(component: string, state: string): Promise<UnitOutcome> 
   };
   const plan: RenderPlan = { v: 1, root: site, results: 'results', a11yTags: [], units: [unit] };
   return renderUnit(browser, unit, plan, { timeout: 0, snapshotPath: () => path.join(site, 'unused.png') }, false, Date.now());
-}
-type Side = 'left' | 'right' | 'top' | 'bottom';
-/**
- * What the check must report, measured in the page itself with none of the check's code, since a text's width differs from
- * one machine to the next: how far the box of `what` (`text`: the text in it) goes past the `side` of the box, inside the
- * border, of `edge`; past the page's sides without one. The report is that number rounded, so half a pixel is all it may differ by.
- */
-async function past(page: Page, what: string, side: Side, edge: string | null = null, text = true): Promise<number> {
-  const px = await page.evaluate(([what, side, edge, text]) => {
-    const one = (selector: string): HTMLElement => {
-      const all = document.querySelectorAll<HTMLElement>(selector);
-      if (all.length !== 1) throw new Error(`${all.length} elements match ${selector}`);
-      return all[0]!;
-    };
-    const range = document.createRange();
-    range.selectNodeContents(one(what));
-    const box = (text ? range : one(what)).getBoundingClientRect();
-    if (edge === null) return side === 'left' ? -box.left : box.right - innerWidth;
-    const e = one(edge);
-    const [left, top] = [e.getBoundingClientRect().left + e.clientLeft, e.getBoundingClientRect().top + e.clientTop];
-    return { left: left - box.left, right: box.right - left - e.clientWidth, top: top - box.top, bottom: box.bottom - top - e.clientHeight }[side];
-  }, [what, side, edge, text] as const);
-  expect(px, `${what} is not past the ${side} edge`).toBeGreaterThan(1);
-  return expect.closeTo(px, -Math.log10(2 * 0.51)) as number;
 }
 /** `past` in a state's page, at the width where the check judges it. */
 async function pastIn(component: string, state: string, ...measured: [what: string, side: Side, edge?: string | null, text?: boolean]): Promise<number> {

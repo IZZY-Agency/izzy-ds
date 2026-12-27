@@ -132,8 +132,10 @@ export function pageConfigProblem(had: PageConfig, c: RenderConfig, storybook: b
 
 // One page visit: `use` gets the unit's page, loaded and in the unit's configuration (reduced motion, as every check but
 // the motion pass wants), in a context of its own at the viewport `vp`. `thrown` gathers what the page throws and doesn't
-// catch, from the visit's start to its end.
-async function visit<T>(browser: Browser, unit: RenderUnit, vp: ReturnType<typeof viewportFor>, use: (page: Page, thrown: readonly string[]) => Promise<T>): Promise<T> {
+// catch, from the visit's start to its end. `bypassCSP` lets the kit's own style sheet into a page whose policy refuses it.
+async function visit<T>(
+  browser: Browser, unit: RenderUnit, vp: ReturnType<typeof viewportFor>, use: (page: Page, thrown: readonly string[]) => Promise<T>, bypassCSP = false,
+): Promise<T> {
   const attrs = appearanceAttributes(unit.config.appearance);
   const context = await browser.newContext({
     viewport: { width: vp.width, height: vp.height },
@@ -144,6 +146,7 @@ async function visit<T>(browser: Browser, unit: RenderUnit, vp: ReturnType<typeo
     forcedColors: 'none',
     reducedMotion: 'reduce',
     locale: unit.config.locale,
+    bypassCSP,
   });
   try {
     const page = await context.newPage();
@@ -172,35 +175,41 @@ const SAMPLE_MS = 100; // between two measurements
 /**
  * What `contentAt` gives when two measurements in a row, SAMPLE_MS apart and with every animation at its end, agree on all
  * that counts (firstMove): how `toHaveScreenshot` waits for a page (animations disabled, two screenshots alike). Throws
- * when a script still moves the layout after SETTLE_MS.
+ * when a script still moves the layout after SETTLE_MS; `when` says in the error which page it was. `compared`: what is whole there
+ * counts too, since another measurement is compared with it.
  */
-async function settledContent(page: Page, chrome: string | null, width: number): Promise<PageContent> {
+async function settledContent(page: Page, unit: RenderUnit, check: 'reflow' | 'text spacing', when: string, compared: boolean): Promise<PageContent> {
+  const chrome = unit.gallery === 'storybook' ? STORYBOOK_CHROME : null;
   let last: PageContent | null = null;
   for (const end = Date.now() + SETTLE_MS; ; await page.waitForTimeout(SAMPLE_MS)) {
     await page.evaluate(settle);
-    const content = readPageContent(await page.evaluate(contentAt, chrome));
-    const moved = last === null ? '' : firstMove(last, content, width === REFLOW_VIEWPORTS.wide.width);
+    const content = readPageContent(await page.evaluate(contentAt, chrome), check);
+    const moved = last === null ? '' : firstMove(last, content, compared);
     if (moved === null) return content;
     if (last !== null && Date.now() > end) {
-      throw new Error(`the layout did not settle at ${width} px: two measurements ${SAMPLE_MS} ms apart still differ after ${SETTLE_MS / 1000} s, so nothing was checked; the first difference is ${moved}`);
+      throw new Error(`the layout did not settle ${when}: two measurements ${SAMPLE_MS} ms apart still differ after ${SETTLE_MS / 1000} s, so nothing was checked; the first difference is ${moved}`);
     }
     last = content;
   }
 }
 
-// The reflow check's unit: the page at 320 px, and once more at 1280 px only when something is cut off at 320. A page that
-// threw may not have rendered, and an empty page has nothing to cut and nothing to compare with: the unit is an error.
+// A visit whose page is measured (contentAt). A page that threw may not have rendered, and an empty page has nothing to cut
+// and nothing to compare with: the unit is an error.
+const measured = <T>(browser: Browser, unit: RenderUnit, vp: ReturnType<typeof viewportFor>, use: (page: Page) => Promise<T>, bypassCSP = false): Promise<T> =>
+  visit(browser, unit, vp, async (page, thrown) => {
+    // the attribute is checked already; the measurement takes the left edge for the one no scrolling passes
+    if (await page.evaluate(() => [document.documentElement, document.body].some((el) => getComputedStyle(el).direction === 'rtl'))) {
+      throw new Error('the page runs right to left by its CSS (direction: rtl on <html> or <body>), not left to right as its dir attribute says, so nothing was checked; set the direction with the dir attribute');
+    }
+    const result = await use(page);
+    if (thrown.length > 0) throw new Error(`the page threw an error, so nothing was checked: ${thrown[0]}`);
+    return result;
+  }, bypassCSP);
+
+// The reflow check's unit: the page at 320 px, and once more at 1280 px only when something is cut off at 320.
 async function reflow(browser: Browser, unit: RenderUnit): Promise<UnitOutcome> {
   const at = (vp: ReturnType<typeof viewportFor>): Promise<PageContent> =>
-    visit(browser, unit, vp, async (page, thrown) => {
-      // the attribute is checked already; the measurement takes the left edge for the one no scrolling passes
-      if (await page.evaluate(() => [document.documentElement, document.body].some((el) => getComputedStyle(el).direction === 'rtl'))) {
-        throw new Error('the page runs right to left by its CSS (direction: rtl on <html> or <body>), not left to right as its dir attribute says, so nothing was checked; set the direction with the dir attribute');
-      }
-      const content = await settledContent(page, unit.gallery === 'storybook' ? STORYBOOK_CHROME : null, vp.width);
-      if (thrown.length > 0) throw new Error(`the page threw an error, so nothing was checked: ${thrown[0]}`);
-      return content;
-    });
+    measured(browser, unit, vp, (page) => settledContent(page, unit, 'reflow', `at ${vp.width} px`, vp === REFLOW_VIEWPORTS.wide));
   const narrow = await at(REFLOW_VIEWPORTS.narrow);
   const wide = narrow.cut.length > 0 ? await at(REFLOW_VIEWPORTS.wide) : null;
   const note = unjudgedNote(narrow.unjudged, parkedCount(narrow, wide));

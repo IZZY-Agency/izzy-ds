@@ -1,7 +1,7 @@
 // What of a rendered page a reader can't get into view: the measurement behind the reflow check (WCAG 1.4.10, issue
-// #125). It runs in the page through `page.evaluate(contentAt, chrome)`, which sends the function's source text, so
+// #125) and the text spacing check (WCAG 1.4.12, issue #126). It runs in the page through `page.evaluate(contentAt, chrome)`, which sends the function's source text, so
 // contentAt uses nothing from outside its own body: no import, no helper of this module. It only measures; what fails is
-// reflowFaults' decision (reflow.ts). The page may answer anything: readPageContent checks what came back.
+// decided in reflow.ts and text-spacing.ts. The page may answer anything: readPageContent checks what came back.
 import { z } from 'zod';
 
 /** One text or control: what tells it apart at another width, where the page may order or render it differently. */
@@ -17,7 +17,7 @@ export interface CutItem extends ContentItem {
   by: number; // CSS px, rounded
   gone: boolean; // nothing of it is in view, nor can be scrolled into it; else a part is
 }
-/** Elements that hold content contentAt doesn't judge, by kind. The unit's detail says so (reflow.ts). */
+/** Elements that hold content contentAt doesn't judge, by kind. The unit's detail says so (lookedPast). */
 export interface Unjudged {
   shadow: number; // an open shadow root, not looked into
   shape: number; // a clip-path or a mask: what it holds is neither cut nor whole
@@ -48,17 +48,25 @@ const CONTENT = z.strictObject({
   incomplete: z.strictObject({ what: z.enum(BUDGETS), most: px }).nullable(),
 }) satisfies z.ZodType<PageContent>;
 
-/** What `contentAt` answered, checked before anything is decided on it; throws when it is no whole measurement. */
-export function readPageContent(answer: unknown): PageContent {
+/** What `contentAt` answered, checked before anything is decided on it; throws when it is no whole measurement. `check` names the check that asks. */
+export function readPageContent(answer: unknown, check: 'reflow' | 'text spacing'): PageContent {
   const read = CONTENT.safeParse(answer);
   if (!read.success) {
     const { path, message } = read.error.issues[0]!;
-    throw new Error(`the page's answer to the reflow measurement can't be read, so nothing was checked: ${path.join('.')}: ${message}`);
+    throw new Error(`the page's answer to the ${check} measurement can't be read, so nothing was checked: ${path.join('.')}: ${message}`);
   }
   const over = read.data.incomplete;
-  if (over !== null) throw new Error(`the page has more than ${over.most} ${over.what}, more than the reflow check measures, so nothing was checked`);
+  if (over !== null) throw new Error(`the page has more than ${over.most} ${over.what}, more than the ${check} check measures, so nothing was checked`);
   return read.data;
 }
+
+/** The path of the item's element: a text's place ends in its number there. */
+export const elementOf = (i: ContentItem) => i.place.replace(/#\d+$/, '');
+
+const KINDS: Record<keyof Unjudged, string> = { shadow: 'content in a shadow root', shape: 'content under a clip-path or a mask', frame: 'content in a frame' };
+/** What contentAt didn't judge on this page, a phrase for each kind. */
+export const lookedPast = (u: Unjudged): string[] =>
+  (Object.keys(KINDS) as (keyof Unjudged)[]).filter((k) => u[k] > 0).map((k) => `${KINDS[k]} (${u[k]} on this page)`);
 
 /**
  * Judges each text, each field and each control that draws no text (an icon button) of the page, a control by its box: `cut`

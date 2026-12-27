@@ -1,7 +1,7 @@
 // The IZZY example app as `astro build` writes it, for tests that render its real components (izzy-site.slow.test.ts,
 // reflow.slow.test.ts). It needs the example installed (`npm ci --prefix examples/izzy/web`).
 import { execFile } from 'node:child_process';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { packageRoot } from '../../src/core/package-root.js';
@@ -41,4 +41,16 @@ export function exampleBuild(out: string, args: string[] = [], pseudo = false) {
 export async function buildExample(...build: Parameters<typeof exampleBuild>): Promise<void> {
   const { file, args, options } = exampleBuild(...build);
   await run(file, args, options);
+}
+
+/** Where a build of the example has its gallery's states, a folder for each component. */
+export const EXAMPLE_STATES = 'en/izzy-ds/states';
+
+/** Makes a page for `<component>/<name>` in the build `site`, a test input: the page of the state `from` with `find` replaced by `put`. */
+export function statePage(site: string, component: string, from: string, name: string, find: string, put: string): void {
+  const page = (state: string) => path.join(site, EXAMPLE_STATES, component, state, 'index.html');
+  const html = readFileSync(page(from), 'utf8');
+  if (!html.includes(find)) throw new Error(`${component}/${from} has no ${find}`);
+  mkdirSync(path.dirname(page(name)));
+  writeFileSync(page(name), html.replace(find, () => put));
 }

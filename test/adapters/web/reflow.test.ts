@@ -32,7 +32,7 @@ const cut = (name: string, element: string, by: number, more: Partial<ContentIte
 describe('readPageContent', () => {
   it('takes a measurement as it is', () => {
     const c = content({ scrolls: [{ element: 'x', by: 1 }], cut: [cut('k', 'x', 9)], whole: [item('k')] });
-    expect(readPageContent(c)).toEqual(c);
+    expect(readPageContent(c, 'reflow')).toEqual(c);
   });
 
   it.each([
@@ -42,12 +42,12 @@ describe('readPageContent', () => {
     ['a path too long', { ...content({}), cut: [cut('k', 'x'.repeat(10_001), 9)] }],
     ['too many items', { ...content({}), whole: Array.from({ length: 40_001 }, () => item('k')) }],
   ])('refuses %s', (_, answer) => {
-    expect(() => readPageContent(answer)).toThrow(/^the page's answer to the reflow measurement can't be read, so nothing was checked: /);
+    expect(() => readPageContent(answer, 'reflow')).toThrow(/^the page's answer to the reflow measurement can't be read, so nothing was checked: /);
   });
 
   it('refuses a measurement that stopped before the end of the page', () => {
     for (const what of ['elements', 'text nodes', 'lines of text', 'texts and controls'] as const) {
-      expect(() => readPageContent(content({ incomplete: { what, most: 5 } }))).toThrow(`the page has more than 5 ${what}, more than the reflow check measures, so nothing was checked`);
+      expect(() => readPageContent(content({ incomplete: { what, most: 5 } }), 'reflow')).toThrow(`the page has more than 5 ${what}, more than the reflow check measures, so nothing was checked`);
     }
   });
 });
