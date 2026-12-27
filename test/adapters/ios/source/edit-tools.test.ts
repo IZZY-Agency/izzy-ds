@@ -101,11 +101,16 @@ describe('check --tier edit with the iOS tools absent (issue #145)', () => {
   });
 
   // the stage takes a scoped name for the listed one where the file system finds it by either form (review codex-1, V06; issue
-  // #277), so the name it holds back is the scope's; on a volume that keeps the forms apart it names no file, and nothing is held back
+  // #277), so the name it holds back is the scope's; on a volume that keeps the forms apart it names a file that is not there, and nothing is held back
   it('a Swift file whose scoped name is in another Unicode form is held back, by the name the scope gives it', async () => {
     const [listed, scoped] = ['ios/App/\u00c9cran.swift', 'ios/App/E\u0301cran.swift'];
     const { units, results } = await edit({ files: [scoped, CATALOG], more: { [listed]: CODE } });
-    if (!formsAreOne()) return expect(results).toEqual([COPY]);
+    if (!formsAreOne()) {
+      // two names there, and only the listed one is on disk: the scope names a file that is not there, and is told so
+      expect(results).toEqual([DELETED, COPY]);
+      expect(units[0]!.advice).toBe(`these changed paths are not there now (deleted or moved, or never there), so nothing in them was checked: "${scoped}"`);
+      return;
+    }
     expect(results).toEqual([['ios:compat:xcode', 'error'], HELD, COPY]);
     expect(units[1]!.detail).toContain(`: "${scoped}"; fix`);
   });
