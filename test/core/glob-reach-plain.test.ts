@@ -2,7 +2,7 @@
 // Each case holds a file the walk reads when the folder is open; closed, the folder has to be a gap. The files are test inputs.
 import { chmodSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { keepEndings, repoPaths, walkRepo, type WalkOptions } from '../../src/core/glob.js';
 import { tempDir } from '../helpers/temp.js';
 import { formsAreOne } from '../support/unicode.js';
@@ -46,6 +46,8 @@ describe.skipIf(!locks)('a closed folder with a file the walk would read is a ga
     ['an ending in a brace that a letter folds into', 'App', 'Home.swift', ['App/{*[[:alpha:]].\u017fwift,x.md}'], [], swift, eitherCase],
     ['an exclude with more `**` than the matcher follows', 'src/manual', `${deep}x.css`, [`src/[m]anual/${deep}x.css`], [`src/manual/**/${'a/**/'.repeat(203)}*.css`], {}, shortStars],
     // found beside them
+    // review 2 of #330: a brace that makes a segment a whole `**`, which spans folders
+    ...['*{,x}*', '{*,}*', '{*,x}*', '*{x,}*', '{,*}{,*}', '*{x,{,y}}*', '{*,*}*'].map((s): Case => [`a segment that can be a whole globstar: ${s}`, 'src/styles', 'global.css', [`${s}/*.css`], []]),
     ['an exclude with three `**`, whose reach the matcher counts too short', 'src/manual', 'x/y/z/t.css', ['src/*/x/y/z/t.css'], ['src/manual/**/x/y/**/z/**/t.css'], {}, shortStars],
     ['an exclude with two `**` and a dotfile, which the matcher never finds', 'src/manual', 'gen/.x.css', ['src/*/gen/.x.css'], ['src/**/gen/**/.x.css'], {}, shortStars],
     ['two alternatives with `**`, which the matcher makes one wider pattern', 'src/q/x/.d/y', 'c/f.css', ['src/{q/**/.d/c,q/.d/**/c}/*.css'], []],
@@ -91,7 +93,8 @@ describe('keepEndings', () => {
 });
 
 describe('the work of telling is bounded', () => {
-  const TIME = 2000; // milliseconds; the walk of 1,000 folders takes about 200 here, and took 3,600 before the work was kept
+  // milliseconds: a guard, wide for a runner that stalls; what is done once is held by the count of the matcher's answers
+  const TIME = 20_000;
   const linkFolders = (n: number) => {
     mkdirSync(path.join(root, 'shared'));
     mkdirSync(path.join(root, 'src'));
@@ -104,8 +107,12 @@ describe('the work of telling is bounded', () => {
     const globs = many(50, (i) => `src/**/*${i}.css`);
     const exclude = many(50, (i) => `src/*/**/*${i}.css`);
     const start = performance.now();
+    const asked = vi.spyOn(path.posix, 'matchesGlob');
     const { linkedFolders } = await walkRepo(root, globs, exclude, { linkedFolders: true });
+    const times = asked.mock.calls.length;
+    asked.mockRestore();
     expect(performance.now() - start).toBeLessThan(TIME);
+    expect(times).toBeLessThan(5 * 1000); // some for each folder, not for each folder and glob
     expect(linkedFolders).toEqual([]);
     expect((await walkRepo(root, [...globs, 'src/**/*.scss'], exclude, { linkedFolders: true })).linkedFolders).toHaveLength(1000);
   });

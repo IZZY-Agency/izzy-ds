@@ -12,6 +12,7 @@
 import { lstatSync, readdirSync, type BigIntStats, type Dirent } from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import path from 'node:path';
+import { byCodePoint } from './order.js';
 import { isRepoPath, resolveInside, UnsafePathError } from './safe-fs.js';
 
 const codeOf = (err: unknown): unknown => (err as NodeJS.ErrnoException | null)?.code;
@@ -224,19 +225,27 @@ export class WalkGapError extends Error {
 // `{`, `(` and `[` each closed in `seg`: a group that spans a `/` leaves its segments unbalanced.
 const balanced = (seg: string) => ['{}', '()', '[]'].every(([open, close]) => seg.split(open!).length === seg.split(close!).length);
 
-// Whether a brace could leave the segment `seg` empty, `.` or `..`, which the matcher takes out (`{,a}/b` is `b` too): its
-// segments then stand elsewhere. Not one with a character of its own beside its groups (`*{,.min}.css`).
-function mayVanish(seg: string): boolean {
-  if (seg === '' || seg === '.' || seg === '..') return true;
-  if (!/[{,]\.{0,2}[,}]/.test(seg)) return false;
+// The characters of `seg` outside its braces.
+function besideBraces(seg: string): string {
   let depth = 0;
+  let out = '';
   for (const c of seg) {
     if (c === '{') depth++;
     else if (c === '}') depth--;
-    else if (depth === 0 && c !== '.') return false;
+    else if (depth === 0) out += c;
   }
-  return true;
+  return out;
 }
+
+// Whether a brace could leave the segment `seg` empty, `.` or `..`, which the matcher takes out (`{,a}/b` is `b` too): its
+// segments then stand elsewhere. Not one with a character of its own beside its groups (`*{,.min}.css`).
+const mayVanish = (seg: string): boolean =>
+  seg === '' || seg === '.' || seg === '..' || (/[{,]\.{0,2}[,}]/.test(seg) && /^\.*$/.test(besideBraces(seg)));
+
+// Whether a brace could make the segment `seg` a whole `**`, which spans folders: `*{,x}*` does, by its empty alternative. Not
+// one with a character other than `*` beside its groups, nor one whose alternatives are all read and none is `**` (`{*.css,*.scss}`).
+const maySpan = (seg: string): boolean =>
+  seg.includes('{') && /^\**$/.test(besideBraces(seg)) && (alternatives(seg)?.some(([only]) => only === '**') ?? true);
 
 // The plain language (issue #294): what a folder is ruled out by is told from the segments of a pattern, and Node's matcher is
 // not in every shape what its segments say. It drops or joins the alternatives of a brace, folds letters outside ASCII in a
@@ -251,7 +260,8 @@ const MAX_SEGMENTS = 64; // of a glob or an exclude that is compared
 // The `**` of an exclude that is compared: with a third the matcher looks for the parts between them in too short a stretch
 // (`a/**\/x/y/**\/z/**\/t` misses `a/x/y/z/t`), and far more are past its own limit.
 const MAX_GLOBSTARS = 2;
-// The steps all comparisons of one walk may take, about a second: after them this proof rules out no more folders.
+// The steps all comparisons of one walk may take, about a second: after them this proof rules out no more folders. A walk asks in
+// the order of the paths, not of the listings, so the same tree gives the same gaps.
 const MAX_STEPS = 20_000_000;
 
 /**
@@ -302,8 +312,8 @@ interface ReadGlob {
 function readGlob(glob: string): ReadGlob {
   if (glob.endsWith('/')) return { ways: [], braced: false }; // it names folders only, so no file
   const segs = glob.split('/');
-  // not told: a `\`, a group across `/`, a brace holding `**`, a segment that may be none
-  const told = !glob.includes('\\') && segs.every((s) => balanced(s) && !(s !== '**' && s.includes('**') && /[{(]/.test(s)) && !(segs.length > 1 && mayVanish(s)));
+  // not told: a `\`, a group across `/`, a brace holding `**`, a segment that may be none or a whole `**`
+  const told = !glob.includes('\\') && segs.every((s) => balanced(s) && !(s !== '**' && s.includes('**') && /[{(]/.test(s)) && !(segs.length > 1 && mayVanish(s)) && !maySpan(s));
   return told ? { ways: [segs], braced: false } : { ways: alternatives(glob), braced: true };
 }
 
@@ -435,7 +445,7 @@ function reachOf(globs: readonly string[], exclude: readonly string[]): Reach {
   };
   // Whether each way `glob` goes on below `dir` is taken out by one exclude.
   const takenOut = (dir: string, glob: string): boolean => {
-    if (outs.length === 0 || !ASCII.test(dir)) return false;
+    if (steps < 0 || outs.length === 0 || !ASCII.test(dir)) return false;
     const compared = against(glob);
     if (compared === null || compared.tables.length === 0) return false;
     const { g, tables } = compared;
@@ -836,17 +846,17 @@ export async function walkRepo(root: string, globs: readonly string[], exclude: 
     gaps.push({ path: at, kind: at === rel ? 'file' : 'folder', why: 'name' });
   }
   // a link of such a name that is no match itself, with one below it
-  for (const rel of options.linkedFolders ? linkEntries : []) {
+  for (const rel of options.linkedFolders ? [...linkEntries].sort(byCodePoint) : []) {
     if (!isRepoPath(rel) && !matches(rel) && (await leadsBelow(rel))) gaps.push({ path: oddPart(rel), kind: 'folder', why: 'name' });
   }
-  for (const [rel, code] of unlisted) {
+  for (const [rel, code] of [...unlisted].sort(([a], [b]) => byCodePoint(a, b))) {
     if (!reached(rel)) continue;
     gaps.push(await unlistedGap(root, rel, code));
   }
   const walk: RepoWalk = { files: matched(found), links: matched(linkEntries), gaps: gapsOnce(gaps) };
   if (!options.linkedFolders) return walk;
   const linkedFolders: string[] = [];
-  for (const rel of [...new Set([...linkEntries, ...linksOnWay])].sort()) {
+  for (const rel of [...new Set([...linkEntries, ...linksOnWay])].sort(byCodePoint)) {
     if (isRepoPath(rel) && (await leadsBelow(rel))) linkedFolders.push(rel);
   }
   return { ...walk, linkedFolders };

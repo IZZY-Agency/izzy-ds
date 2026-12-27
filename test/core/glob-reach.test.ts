@@ -44,6 +44,13 @@ describe('couldReach: a brace that holds a slash is each of its alternatives', (
     ['src/manual', 'src/x{,y}/*.css', [], false],
     ['src/manual', 'src/{a,b}/?.css', [], false], // a brace within a segment is read with it, beside any wildcard
     ['src/manual', 'src/x{,y}/?.css', [], false],
+    // a brace with stars that never makes the segment a whole `**`, and one that can or is not told
+    ['src/manual', 'lib/{*.css,*.scss}', [], false],
+    ['src/manual', '{*a,*b}/*.css', [], false],
+    ['src/manual', '*{a,b}*/?.css', [], false],
+    ['src/manual', 'src*{,x}*/*.css', [], false],
+    ['src/manual', '*{,x}*/?.css', [], true],
+    ['src/manual', '*{1..2}*/*.css', [], true],
     // an empty alternative leaves a double slash, which the matcher reads as one
     ['src/manual', 'src/{,x/y}/manual/*.css', [], true],
     ['src/a/b}', 'src/{a/b,c}}/*.css', [], true], // a `}` with no pair is a plain character
