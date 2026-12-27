@@ -317,7 +317,8 @@ const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
  * the steps after its own install, and cliCommand's, e.g. `Then run <plain> init …`) as the reader runs it: each `plain`
  * that stands as a command word (at the start or after a space, followed by a space) becomes `printed`, in one pass, so
  * a `printed` that holds another `plain` is never rewritten again, and inserted as it is (re-check R4-15: no `$&`
- * expansion). Any other line is returned as it is.
+ * expansion). Any other line is returned as it is. A `plain` inside an argument or a quoted value is that value's own text
+ * and stays (argumentSpans, issue #154).
  */
 export function asPrinted(step: string, plain: string | readonly string[], printed: string): string {
   const plains = (typeof plain === 'string' ? [plain] : [...plain]).filter((p) => p !== '' && p !== printed);
@@ -325,28 +326,31 @@ export function asPrinted(step: string, plain: string | readonly string[], print
   const alternatives = [...new Set(plains)].sort((a, b) => b.length - a.length).map(escapeRegExp).join('|');
   // issue #27 (U3-3): a command that already names its root (` --root ` right after it) is one the engine rendered: that
   // fragment is left as it is, and every other command in the same text is still rewritten
-  const kept = renderedRoots(step);
+  const kept = argumentSpans(step);
   return step.replace(new RegExp(`(?<=^| )(?:${alternatives})(?= )(?! --root )`, 'g'), (m: string, at: number) => (inSpans(kept, at) ? m : printed));
 }
 
-// Review 1 L07. Invariant: a root a rendered command names (the word after ` --root `) is never rewritten, even when
-// its text holds a stored prefix (`npx izzy-ds@<version>` inside a quoted folder name): rewriting there would split the
-// root into several arguments. The spans of those words, read as printedWord writes them: single-quoted parts (a POSIX
+// Review 1 L07, issue #154. Invariant: the launcher's rewrite never touches an argument, a root a rendered command names
+// included (the word after ` --root `, whose folder name may hold `npx izzy-ds@<version>`): rewriting there would change
+// it or split it into several. The spans of a text no launcher stands in: the word after a flag (` --owners <word>`), and
+// any other word that starts with a quote (an operand, or a value or project text a message quotes), read from the left, so
+// a flag or a quote inside one starts nothing. A word is read as printedWord writes it: single-quoted parts (a POSIX
 // `'\''` or a PowerShell doubled quote between them), double-quoted parts (a backtick or a backslash escapes the next
-// character; `$(…)` kept whole) and plain characters, up to unquoted white space. Limit (issue #40 is the structural
-// fix): a text naming a root another way than ` --root <word>` isn't recognised.
-function renderedRoots(text: string): [number, number][] {
+// character; `$(…)` kept whole) and plain characters, up to unquoted white space. A quote that never closes is prose, and
+// starts none. Limits (issue #40 is the structural fix): project text without quotes that reads as a command is taken for
+// one, and a raw name that starts with a quote can pair with a quote after a command, which then stays as it is stored.
+function argumentSpans(text: string): [number, number][] {
   const spans: [number, number][] = [];
-  for (let at = text.indexOf(' --root '); at !== -1; at = text.indexOf(' --root ', at + 1)) {
-    // only right after an izzy-ds command word (`izzy-ds@<version>`, a launcher `…izzy-ds` or `…izzy-ds.cmd`, quoted or
-    // not): a ` --root ` inside some other quoted value (issue #27 U3-3) starts no root
-    if (!/izzy-ds(?:@\S+|\.cmd)?['"]?$/.test(text.slice(Math.max(0, at - 4096), at))) continue;
-    const start = at + ' --root '.length;
-    spans.push([start, printedWordEnd(text, start)]);
+  const start = /(?<= --[a-z][a-z0-9-]* )(?=\S)|(?<=^|[\s(])(?=['"])/g;
+  for (let m = start.exec(text); m !== null; m = start.exec(text)) {
+    const end = printedWordEnd(text, m.index);
+    if (end !== -1) spans.push([m.index, end]);
+    start.lastIndex = Math.max(end, m.index + 1); // an empty match never moves on by itself
   }
   return spans;
 }
 const inSpans = (spans: readonly [number, number][], at: number) => spans.some(([a, b]) => at >= a && at < b);
+// Where the word that starts at `at` ends, or -1 when a quote in it never closes.
 function printedWordEnd(t: string, at: number): number {
   let k = at;
   const paren = (from: number): number => {
@@ -368,7 +372,8 @@ function printedWordEnd(t: string, at: number): number {
     const c = t[k]!;
     if (c === "'") {
       const e = t.indexOf("'", k + 1);
-      k = e === -1 ? t.length : e + 1;
+      if (e === -1) return -1;
+      k = e + 1;
     } else if (c === '"') {
       k++;
       while (k < t.length && t[k] !== '"') {
@@ -376,6 +381,7 @@ function printedWordEnd(t: string, at: number): number {
         else if (t[k] === '$' && t[k + 1] === '(') k = paren(k + 1);
         else k++;
       }
+      if (k >= t.length) return -1;
       k++;
     } else if (c === '\\') k += 2;
     else k++;
@@ -458,8 +464,8 @@ export async function printedSteps(lines: readonly string[], root: string, packa
  *
  * It rewrites only a stored command (PR #37 review G08): one of the two prefixes cliCommand can store for this project
  * and package folder (localCli's, `npx izzy-ds@<version>`), as a whole word, after `run `, followed by a space, which is
- * how every stored message names one. A quoted page label or a file name holding the same words elsewhere stays as it is;
- * a quoted text that itself says `run <that prefix> ` would still be rewritten.
+ * how every stored message names one, and never inside an argument or a quoted text (argumentSpans, issue #154). A file
+ * name without quotes that itself says `run <that prefix> ` is still rewritten (issue #40).
  *
  * Callers escape the text for the terminal first; the printed command is inserted escaped as apply and init print it
  * (the CLI's line(): a tab in the root stays a tab inside its quotes, PR #37 review G05), so pasting it names the same
@@ -471,7 +477,7 @@ export async function printedTexts(root: string, packageDir: string, pkgRoot: st
   if (stored.length === 0) return (text) => text;
   const at = new RegExp(`(?<=(?:^|[^\\w-])run )(?:${stored.sort((x, y) => y.length - x.length).map(escapeRegExp).join('|')})(?= )`, 'g');
   return (text) => {
-    const kept = renderedRoots(text); // review 1 L07
+    const kept = argumentSpans(text); // review 1 L07, issue #154
     return text.replace(at, (m: string, offset: number) => (inSpans(kept, offset) ? m : printed));
   };
 }
