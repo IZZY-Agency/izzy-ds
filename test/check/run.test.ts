@@ -354,7 +354,7 @@ describe('runCheck: compat', () => {
     const CODE = ['src/b.css', 'src/a.css'];
     const wide = { platforms: { web: { ...WEB, source: ['src/**/*'] } } };
     // as an adapter's own stage chooses its files: a walk of the globs, then the scope. All but XML goes to a tool
-    const forTools: NonNullable<StubInit['filesForTools']> = async (root, config, scope) => {
+    const forTools: NonNullable<StubInit['filesForTools']> = async ({ root, config, scope }) => {
       const { files } = await walkRepo(root, config.platforms.web?.source ?? [], [], { keep: (f) => !f.endsWith('.xml') });
       return scope.all ? files : files.filter((f) => scope.files.includes(f));
     };
@@ -447,11 +447,11 @@ describe('runCheck: compat', () => {
       expect(byUnit(named.r, 'web:source:not-checked')?.detail).toContain(': "src/a.css";');
     });
 
-    it('the adapter is asked once, with the root, the config and the scope of the run', async () => {
+    it('the adapter is asked once, with the context of the run', async () => {
       const seen: unknown[] = [];
-      const ask: StubInit['filesForTools'] = async (root, config, scope) => (seen.push([existsSync(path.join(root, 'src/a.css')), config.platforms.web?.source, scope]), []);
-      await at(['src/a.css'], { toolVersions: OLD, filesForTools: ask });
-      expect(seen).toEqual([[true, ['src/**/*'], { all: false, files: ['src/a.css'], components: [] }]]);
+      const ask: StubInit['filesForTools'] = async (ctx) => (seen.push([existsSync(path.join(ctx.root, 'src/a.css')), ctx.config.platforms.web?.source, ctx.scope, ctx.tier, ctx.rejected, Object.keys(ctx.registry.tokens).length > 0, 'noTools' in ctx]), []);
+      await at(['src/a.css'], { toolVersions: OLD, filesForTools: ask }, { rejected: ['src/a\\b.css'] });
+      expect(seen).toEqual([[true, ['src/**/*'], { all: false, files: ['src/a.css'], components: [] }, 'edit', ['src/a\\b.css'], true, false]]);
     });
 
     // AdapterContext.noTools: with no comparison behind it, the stage must start no tool, whatever it finds in its scope
