@@ -199,7 +199,7 @@ const sameState = (s: Scenario, tree: Record<string, TreeEntry>): Record<string,
 // The expected points at STRIDE 1 (the self-check asserts the exact count): they only size each test's limit. Counted on
 // 2026-12-26, every one but the remove's corrected: the others had stayed at older counts (a failing apply's at 600 for 861). The rollback's
 // and the adopt's hold one call more since issue #139, the read of plan.json for what the commands left.
-const POINTS = { clean: 847, failing: 861, rollback: 232, kept: 214, adopt: 264, runStep: 483, remove: 1259 };
+const POINTS = { clean: 847, failing: 861, rollback: 232, rollbackLinked: 260, kept: 214, adopt: 264, runStep: 483, remove: 1259 };
 
 describe.skipIf(process.platform === 'win32')('the kill sweep', () => {
   for (const recover of ['rollback', 'apply'] as const) {
@@ -369,6 +369,39 @@ describe.skipIf(process.platform === 'win32')('the kill sweep', () => {
     if (STRIDE === 1) expect(r.points).toBe(2 * r.ops - r.rejected);
     expect(r.failures.join('\n')).toBe('');
   }, limit(POINTS.rollback));
+
+  // Issue #256: the same below a linked agent folder. Every path is at its recorded place, so the next --rollback may list
+  // nothing (it would throw): not a file the first one deleted before it was killed among the folders it removed
+  it('a rollback through a linked agent folder, killed at any point, is finished by the next --rollback, with nothing said and nothing left behind', async () => {
+    const mine = own;
+    const begun = async () => {
+      const s = await scenario(mine, (root) => {
+        mkdirSync(path.join(root, 'tools/claude'), { recursive: true });
+        symlinkSync('tools/claude', path.join(root, '.claude'));
+      });
+      await beginTransaction(s.f.root, s.plan, s.f.env);
+      for (const i of [0, 1, 2, 3]) await applyStepAt(s.f.root, s.plan, i, applyOpts(s.f, s.plan));
+      expect(existsSync(path.join(s.f.root, 'tools/claude/skills/izzy-ds/SKILL.md'))).toBe(true);
+      return s;
+    };
+    const r = await sweep(
+      mine,
+      'the rollback through a link',
+      begun,
+      (s) => rollbackPending(s.f.root, s.f.env),
+      async (s, point) => {
+        const failures: string[] = [];
+        await rollbackPending(s.f.root, s.f.env);
+        if (JSON.stringify(await readTree(s.f.root)) !== JSON.stringify(s.original)) failures.push(`${point}: the tree isn't as before`);
+        for (const d of await debris(s)) failures.push(`${point}: left ${d}`);
+        return failures;
+      },
+      Math.max(1, Math.floor(STRIDE / 3)),
+    );
+    expect(r.ops).toBeGreaterThan(5);
+    if (STRIDE === 1) expect(r.points).toBe(2 * r.ops - r.rejected);
+    expect(r.failures.join('\n')).toBe('');
+  }, limit(POINTS.rollbackLinked));
 
   it('an adopt killed at any point (the record lost) is finished by --rollback, or --adopt when that names it, with nothing left behind', async () => {
     const mine = own;

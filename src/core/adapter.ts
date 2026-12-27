@@ -39,6 +39,10 @@ export interface Adapter<O = unknown> {
   // true when its source stage also reads the platform's `translations` (iOS: the copy units over String Catalogs), so a
   // scoped edit of a translation file runs that stage (review codex-1 R14); absent: only `source` files do
   sourceReadsTranslations?: true;
+  // What its source stage says of the symbolic links among the files of `ctx.scope`, found by that stage's own walk and
+  // without a tool (web, Android): a scoped edit of a link runs the stage only where this names one (issue #252). Absent:
+  // where a glob matches the link's own path, as for any file
+  sourceLinkUnits?(ctx: AdapterContext<O>): Promise<CheckUnitResult[]>;
   // the files of `ctx.scope` that the source stage would give to a tool at the edit tier, spelled as the scope spells them. It
   // is the stage's own selection (the same walk, exclusions and scope, by the same code), never a second judgement of a
   // path. The check then asks for tool versions only when it names a file, and a refused tool holds back those files

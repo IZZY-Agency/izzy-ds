@@ -1,0 +1,120 @@
+// Issue #252, review 2 of #283, on `izzy-ds check` with the registered Android adapter: what a scoped run says of a link is what
+// the whole run says of it. No case has a Kotlin file the stage takes, so no tool runs and an edit asks for none (issue #145);
+// `toolVersions` only counts how often a run asks, which a project that lacks the tools would answer with exit 2. The
+// string files are test inputs.
+import { chmodSync, existsSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { beforeEach, describe, expect, it } from 'vitest';
+import { androidAdapter } from '../../../src/adapters/android/index.js';
+import { runCheck } from '../../../src/check/run.js';
+import type { CheckScope } from '../../../src/core/seams.js';
+import { keptToScope } from '../../helpers/scoped-run.js';
+import { tempDir } from '../../helpers/temp.js';
+import { testRegistry } from '../../support/fixtures.js';
+
+const LOUD = '<resources>\n    <string name="loud">Saved!</string>\n</resources>\n';
+const RES = 'app/src/main/res';
+let root: string;
+let asked: number;
+beforeEach(() => {
+  root = realpathSync(tempDir('izzy-android-links-'));
+  asked = 0;
+});
+const at = (rel: string) => path.join(root, rel);
+const write = (rel: string, text: string) => {
+  mkdirSync(path.dirname(at(rel)), { recursive: true });
+  writeFileSync(at(rel), text);
+};
+const link = (target: string, rel: string) => {
+  mkdirSync(path.dirname(at(rel)), { recursive: true });
+  symlinkSync(at(target), at(rel));
+};
+const configure = (android: Record<string, unknown>) => {
+  write('.izzy-ds/config.json', JSON.stringify({
+    version: 1, role: 'both', prefix: 'izzy', sourceLocale: 'en', locales: ['en'], a11yLevel: 'AA', core: { level: 'strict', gaps: [] },
+    platforms: { android: { level: 'strict', gaps: [], source: ['app/**/*.kt'], generated: [], options: {}, ...android } },
+    outputs: ['android'], outputOptions: {}, globalStyles: [], levelChanges: [],
+  }));
+  write('tokens-dist/registry.json', JSON.stringify(testRegistry(['color.text.default'])));
+};
+const adapter = { ...androidAdapter, toolVersions: async () => (asked++, {}) };
+const check = (tier: 'pr' | 'edit', scope: CheckScope) =>
+  runCheck({ root, tier, scope, stages: ['source'], platforms: ['android'] }, { readOnly: true, env: {}, deps: { adapters: [adapter], coreChecks: [] } });
+const edit = (...files: string[]) => check('edit', { all: false, files, components: [] });
+const NONE = { unit: 'android:source:none', scope: 'android', stage: 'source', outcome: 'not-run', findings: [], detail: 'adapter returned no results' };
+
+// `named`: the ids both runs give. The edit asks for no tool: a link is no file the stage gives to one.
+const same = async (files: string[], named: string[]) => {
+  const kept = keptToScope((await check('pr', { all: true })).results, files);
+  expect(kept.map((u) => u.unit)).toEqual(named);
+  asked = 0;
+  const r = await edit(...files);
+  expect(r.results).toEqual(kept);
+  expect(asked).toBe(0);
+};
+
+describe.skipIf(process.platform === 'win32')("Android: a scoped run gives the whole run's answer, kept to the scope", () => {
+  it('finding 6: a link its own rules leave out starts nothing: a pseudo-locale, the kit\'s folder and its output folder', async () => {
+    write('shared/strings.xml', LOUD);
+    const pseudo = `${RES}/values-en-rXA/strings.xml`;
+    configure({ source: ['**/*.kt', '.izzy-ds/**/*.kt'], translations: [`${RES}/values-en-rXA/*.xml`, `${RES}/values-*/*.xml`] });
+    const kit = ['.izzy-ds/Linked.kt', 'tokens-dist/android/Linked.kt'];
+    for (const rel of [pseudo, ...kit]) link('shared/strings.xml', rel);
+    for (const rel of [pseudo, ...kit]) await same([rel], []);
+    link('shared/strings.xml', `${RES}/values-fr/strings.xml`);
+    await same([`${RES}/values-fr/strings.xml`], [`android:source:link:${RES}/values-fr/strings.xml`]);
+  });
+
+  it.each(['a link', 'a file'])('finding 4: %s whose own name is node_modules is what the walk says it is', async (kind) => {
+    configure({ translations: ['res/*'] });
+    write('shared/strings.xml', LOUD);
+    if (kind === 'a link') link('shared/strings.xml', 'res/node_modules');
+    else write('res/node_modules', LOUD);
+    await same(['res/node_modules'], [kind === 'a link' ? 'android:source:link:res/node_modules' : 'android:source:copy:res/node_modules']);
+  });
+
+  it('a string file is read by the name the folder lists, whichever Unicode form git gives', async () => {
+    const [listed, named] = ['res/values/cafe\u0301.xml', 'res/values/caf\u00e9.xml'];
+    configure({ translations: ['res/values/*.xml'] });
+    write(listed, LOUD);
+    if (!existsSync(at(named))) return; // this volume keeps the two forms apart
+    await same([named], [`android:source:copy:${listed}`]);
+  });
+
+  it('a file below a link both walks reach: the link is said with both keys, as the whole run says it', async () => {
+    configure({ translations: ['app/**/strings.xml'] });
+    write('shared/strings.xml', LOUD);
+    link('shared', 'app/linked');
+    await same(['app/linked/strings.xml'], ['android:source:link:app/linked']);
+    await same(['app/linked/A.kt'], ['android:source:link:app/linked']);
+    expect((await edit('app/linked/A.kt')).results[0]!.detail).toContain('platforms.android.source or platforms.android.translations');
+  });
+
+  it.skipIf(process.getuid?.() === 0)('a string file in a folder that cannot be listed is not lost: the folder is said', async () => {
+    const dir = `${RES}/values-fr`;
+    write(`${dir}/strings.xml`, LOUD);
+    write(`${RES}/values/strings.xml`, LOUD);
+    chmodSync(at(dir), 0o000);
+    try {
+      configure({ translations: [`${RES}/values*/strings.xml`] });
+      await same([`${dir}/strings.xml`], [`android:source:unread:${dir}`]); // the source globs reach the folder too
+      configure({ source: ['app/src/main/kotlin/**/*.kt'], translations: [`${RES}/values*/strings.xml`] });
+      await same([`${dir}/strings.xml`], [`android:source:copy:unread:${dir}`]);
+      await same([`${dir}/strings.xml`, `${RES}/values/strings.xml`], [`android:source:copy:unread:${dir}`, `android:source:copy:${RES}/values/strings.xml`]);
+    } finally {
+      chmodSync(at(dir), 0o755);
+    }
+  });
+
+  // as before #252: a changed path the walk does not return and no link covers is answered as a deleted one is
+  it('a string file that is gone, or that is in a folder the walk never enters, is no answer alone and nothing beside another', async () => {
+    configure({ translations: ['**/strings.xml'] });
+    write('node_modules/pkg/strings.xml', LOUD);
+    write('app/real/strings.xml', LOUD);
+    for (const file of ['app/gone/strings.xml', 'node_modules/pkg/strings.xml']) {
+      const alone = await edit(file);
+      expect([alone.results, alone.evaluation.exitCode], file).toEqual([[NONE], 1]);
+      await same([file, 'app/real/strings.xml'], ['android:source:copy:app/real/strings.xml']);
+    }
+  });
+});

@@ -80,6 +80,14 @@ export interface RepoWalk {
   gaps: RepoGap[]; // sorted by path
 }
 
+/** The answer of a walk with `linkedFolders`. */
+export interface LinkedRepoWalk extends RepoWalk {
+  // The symbolic links the walk did not enter where one of its globs could match below, sorted: to a folder, or to what
+  // can't be told (a target that is gone). A glob's start folder, or one on the way to it, is among them; one whose own
+  // path the globs match too is in `links` as well.
+  linkedFolders: string[];
+}
+
 export interface WalkOptions {
   // Folder names pruned at every depth during the walk, never listed: what is under one (dot entries included) is never
   // returned (PR #44 review 2, T18).
@@ -89,6 +97,8 @@ export interface WalkOptions {
   keep?: (file: string) => boolean;
   // With `keep`: true when it rejects every file right in this folder, so a folder no glob reaches deeper in is no gap.
   rejectsIn?: (dir: string) => boolean;
+  // Answer `linkedFolders` too (LinkedRepoWalk). Asked for, as each link then costs a look at its target.
+  linkedFolders?: boolean;
 }
 
 // The file the macOS Finder puts in a folder with an icon of its own: the system's, never a project's, so no gap. It holds
@@ -215,6 +225,10 @@ export function takesFile(file: string, globs: readonly string[], exclude: reado
   return globs.some(matches) && !exclude.some(matches) && !prunedBy(exclude).some((d) => under(file, d)) && keep(file);
 }
 
+/** Whether the link `rel` leads to a folder, or to what can't be told. Only the kind of its target is asked, never what it holds. */
+const leadsToFolder = (root: string, rel: string): Promise<boolean> =>
+  fsp.stat(path.join(root, ...rel.split('/'))).then((s) => s.isDirectory(), () => true);
+
 /**
  * The repo's regular files that match one of `globs` and none of `exclude` (`path.posix.matchesGlob`), as sorted
  * repo-relative POSIX paths. Excludes win over includes. An exclude of the form `<literal>/**` removes that whole
@@ -224,7 +238,9 @@ export function takesFile(file: string, globs: readonly string[], exclude: reado
  * could match below it (couldReach); where the folder around it can't be entered, that one is the gap. So is a
  * matching name that is no repo path.
  */
-export async function walkRepo(root: string, globs: readonly string[], exclude: readonly string[] = [], options: WalkOptions = {}): Promise<RepoWalk> {
+export async function walkRepo(root: string, globs: readonly string[], exclude: readonly string[], options: WalkOptions & { linkedFolders: true }): Promise<LinkedRepoWalk>;
+export async function walkRepo(root: string, globs: readonly string[], exclude?: readonly string[], options?: WalkOptions): Promise<RepoWalk>;
+export async function walkRepo(root: string, globs: readonly string[], exclude: readonly string[] = [], options: WalkOptions = {}): Promise<RepoWalk | LinkedRepoWalk> {
   const skipNames = new Set(options.skipNames ?? []);
   // `<literal>/**` excludes prune their directory; the others are matched per file
   const prunedDirs = prunedBy(exclude);
@@ -248,12 +264,14 @@ export async function walkRepo(root: string, globs: readonly string[], exclude: 
     listed.set(rel, entries);
     return entries;
   };
+  const linksOnWay: string[] = []; // the links that kept the walk from a glob's start
   // True when every segment of `start` is a real directory with exactly that name (no symlink, nothing pruned).
   const isRealDir = async (start: string): Promise<boolean> => {
     let dir = '';
     for (const seg of start === '' ? [] : start.split('/')) {
       const rel = dir === '' ? seg : `${dir}/${seg}`;
       const entry = (await list(dir))?.find((e) => e.name === seg);
+      if (entry?.isSymbolicLink()) linksOnWay.push(rel);
       if (!entry?.isDirectory() || skipDir(rel, seg)) return false;
       dir = rel;
     }
@@ -313,6 +331,8 @@ export async function walkRepo(root: string, globs: readonly string[], exclude: 
     const segs = rel.split('/');
     return segs.map((_, i) => segs.slice(0, i + 1).join('/')).find((p) => !isRepoPath(p))!;
   };
+  // Whether a file the caller wants could be below a folder the walk did not read.
+  const reached = (rel: string) => couldReach(rel, contained, exclude) && !(options.rejectsIn?.(rel) && !contained.some((g) => reachesDeeper(rel, g)));
   const gaps = new Map<string, RepoGap>();
   for (const rel of found) {
     if (isRepoPath(rel) || !matches(rel) || (await isFinderIcon(root, rel))) continue;
@@ -320,7 +340,7 @@ export async function walkRepo(root: string, globs: readonly string[], exclude: 
     gaps.set(at, { path: at, kind: at === rel ? 'file' : 'folder', why: 'name' });
   }
   for (const [rel, code] of unlisted) {
-    if (!couldReach(rel, contained, exclude) || (options.rejectsIn?.(rel) && !contained.some((g) => reachesDeeper(rel, g)))) continue;
+    if (!reached(rel)) continue;
     const closed = await closedAround(root, rel);
     if (closed !== null && (closed === '' || isRepoPath(closed))) {
       gaps.set(closed, { path: closed === '' ? '.' : closed, kind: 'folder', why: 'unreadable', code, listed: true });
@@ -330,7 +350,14 @@ export async function walkRepo(root: string, globs: readonly string[], exclude: 
     } else gaps.set(rel, { path: rel === '' ? '.' : rel, kind: 'folder', why: 'unreadable', code });
   }
   const byPath = (a: RepoGap, b: RepoGap) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
-  return { files: matched(found), links: matched(linkEntries), gaps: [...gaps.values()].sort(byPath) };
+  const walk: RepoWalk = { files: matched(found), links: matched(linkEntries), gaps: [...gaps.values()].sort(byPath) };
+  if (!options.linkedFolders) return walk;
+  const linkedFolders: string[] = [];
+  for (const rel of [...new Set([...linkEntries, ...linksOnWay])].sort()) {
+    if (!isRepoPath(rel) || skipDir(rel, path.posix.basename(rel)) || !reached(rel)) continue;
+    if (await leadsToFolder(root, rel)) linkedFolders.push(rel);
+  }
+  return { ...walk, linkedFolders };
 }
 
 /** `walkRepo` for a caller that needs every file: any gap is a WalkGapError that names them all. */

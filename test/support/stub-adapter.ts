@@ -14,6 +14,7 @@ export interface StubInit {
   toolVersions?: Record<string, string | null> | Error;
   hosts?: NodeJS.Platform[];
   sourceReadsTranslations?: true;
+  sourceLinkUnits?: NonNullable<Adapter['sourceLinkUnits']>;
   filesForTools?: Adapter['filesForTools'];
 }
 export interface StubAdapter extends Adapter {
@@ -67,6 +68,7 @@ export function stubAdapter(platform: Platform, init: StubInit = {}): StubAdapte
   };
   if (init.hosts) adapter.hosts = init.hosts;
   if (init.sourceReadsTranslations) adapter.sourceReadsTranslations = true;
+  if (init.sourceLinkUnits) adapter.sourceLinkUnits = init.sourceLinkUnits;
   if (init.filesForTools) adapter.filesForTools = init.filesForTools;
   return adapter;
 }

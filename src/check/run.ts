@@ -57,6 +57,7 @@ import { CLOSURE_PLATFORMS, getGraph, type DependencyGraph, type DigestExtras } 
 import { gapUnitId } from './gaps.js';
 import { withHint } from './hints.js';
 import { installHint } from './install-hint.js';
+import { linksOf } from './links.js';
 import {
   applyExceptions, exceptionsOf, isExceptionRule, judgeValidity, misnamed, notJudgedBecause, unmatchedUnit, type ExceptionReport, type InForce, type Validity,
 } from './rendered-exceptions.js';
@@ -219,9 +220,30 @@ export async function checkRun(opts: RunCheckOptions, extras: RunCheckExtras = {
     return [...(pc?.source ?? []), ...(pa.adapter.sourceReadsTranslations === true ? (pc?.translations ?? []) : [])];
   };
   const editsSource = (pa: PreparedAdapter, files: readonly string[]) => files.some((f) => matchesAny(f, sourceGlobs(pa)));
-  const runsStage = (pa: PreparedAdapter, stage: AdapterStage): boolean => {
+  // Whether a changed link is a link the source stage names, only that stage's own walk can tell: the adapter is asked, and
+  // a link it says nothing of starts nothing. An adapter that can't be asked goes by its globs, as for any file (issue #252)
+  const changed = scope.all ? [] : scope.files;
+  const asksLinks = (pa: PreparedAdapter) => pa.onHost && pa.adapter.sourceLinkUnits !== undefined;
+  const links = new Set(tier === 'edit' && has('source') && ready.some(asksLinks) ? linksOf(root, changed) : []);
+  const editedFiles = (pa: PreparedAdapter) => (asksLinks(pa) ? changed.filter((f) => !links.has(f)) : changed);
+  const namesLink = async (pa: PreparedAdapter): Promise<boolean> => {
+    if (links.size === 0 || !asksLinks(pa)) return false;
+    try {
+      return (await pa.adapter.sourceLinkUnits!({ ...pa.ctx, scope: { all: false, files: [...links], components: [] } })).length > 0;
+    } catch {
+      return true; // the stage meets the same failure, and says it
+    }
+  };
+  // asked at most once per platform: the gate and the split by tools (below) both need the answer
+  const linkAnswers = new Map<PreparedAdapter, Promise<boolean>>();
+  const editsLink = (pa: PreparedAdapter): Promise<boolean> => {
+    const answer = linkAnswers.get(pa) ?? namesLink(pa);
+    linkAnswers.set(pa, answer);
+    return answer;
+  };
+  const runsStage = async (pa: PreparedAdapter, stage: AdapterStage): Promise<boolean> => {
     if (!has(stage)) return false;
-    if (stage === 'source' && tier === 'edit' && !scope.all) return editsSource(pa, [...scope.files, ...(opts.rejected ?? [])]);
+    if (stage === 'source' && tier === 'edit' && !scope.all) return editsSource(pa, [...editedFiles(pa), ...(opts.rejected ?? [])]) || editsLink(pa);
     return true;
   };
   // At edit over a scope: the files the source stage would give to a tool, as the adapter's own selection finds them, and
@@ -232,11 +254,14 @@ export async function checkRun(opts: RunCheckOptions, extras: RunCheckExtras = {
     const named = await pa.adapter.filesForTools({ ...pa.ctx, scope }).then((files) => new Set(files), () => undefined);
     if (named === undefined) return undefined;
     const rest = scope.files.filter((f) => !named.has(f));
-    return { held: scope.files.filter((f) => named.has(f)), others: editsSource(pa, [...rest, ...(opts.rejected ?? [])]), rest: { ...scope, files: rest } };
+    // a changed link is never a file for a tool, and is something else for the stage only where the stage names it
+    const others = editsSource(pa, [...editedFiles(pa).filter((f) => !named.has(f)), ...(opts.rejected ?? [])]) || (await editsLink(pa));
+    return { held: scope.files.filter((f) => named.has(f)), others, rest: { ...scope, files: rest } };
   };
   const toRun: { pa: PreparedAdapter; stages: AdapterStage[] }[] = [];
   for (const pa of ready) {
-    const st = ADAPTER_STAGES.filter((s) => runsStage(pa, s));
+    const st: AdapterStage[] = [];
+    for (const s of ADAPTER_STAGES) if (await runsStage(pa, s)) st.push(s);
     // Off-host: none of its methods is called and its tools are never compared.
     if (!pa.onHost) {
       for (const s of st) results.push(offHostUnit(pa, `${pa.platform}:${s}`, s));
@@ -319,9 +344,9 @@ export async function checkRun(opts: RunCheckOptions, extras: RunCheckExtras = {
       results.push(...(await runStage(pa, 'source', rest, { mayBeEmpty: true, noTools })));
       continue;
     }
-    // selected only by a changed name no path can hold: the adapter says whether it would check that file, and nothing is
-    // an answer (issue #121)
-    const mayBeEmpty = tier === 'edit' && !scope.all && !editsSource(pa, scope.files);
+    // selected only by a changed name no path can hold, or by a changed link: the adapter says whether it would check
+    // that file, or what that link leads to, and nothing is an answer (issues #121 and #252)
+    const mayBeEmpty = tier === 'edit' && !scope.all && !editsSource(pa, editedFiles(pa));
     results.push(...(await runStage(pa, 'source', tier === 'edit' ? scope : { all: true }, { mayBeEmpty, noTools })));
   }
   // 7. Rendered, on the same platforms: the components the graph selects, with cached results reused (rendered.ts).

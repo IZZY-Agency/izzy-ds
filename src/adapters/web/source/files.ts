@@ -3,6 +3,7 @@
 import path from 'node:path';
 import type { AdapterContext } from '../../../core/adapter.js';
 import { gapsInScope } from '../../../check/gaps.js';
+import { linksInScope, sourceLinks, type SourceLink } from '../../../check/links.js';
 import { takesFile, walkRepo, type RepoGap } from '../../../core/glob.js';
 import { indexRegistry, type RegistryToken } from '../../../core/registry.js';
 import { readTextSafe, resolveInside } from '../../../core/safe-fs.js';
@@ -20,6 +21,7 @@ import type { FeedKey, ValueScope } from './value-check.js';
 export interface SourceFiles extends FileKinds {
   unsupported: string[];
   gaps: RepoGap[]; // what the walk of the source globs could not look at: each an `error` unit (issue #121)
+  links: SourceLink[]; // the symbolic links the source globs match, or could match below: each an `error` unit (issue #252)
 }
 
 /** The whole source set, and how its walk judges one file, for the scope of a run (narrow). */
@@ -65,16 +67,16 @@ export async function wholeSourceFiles(ctx: AdapterContext<WebOptions>): Promise
   const known = (file: string) => Object.values(kindsOf([file])).some((list) => list.length > 0);
   const globs = ctx.config.platforms.web?.source ?? [];
   const keep = (file: string) => !isGenerated(generated, file) && known(file);
-  const { files, gaps } = await walkRepo(ctx.root, globs, generated.globs, { keep });
-  return { ...kindsOf(files), gaps, takes: (file) => takesFile(file, globs, generated.globs, keep) };
+  const { files, links, linkedFolders, gaps } = await walkRepo(ctx.root, globs, generated.globs, { keep, linkedFolders: true });
+  return { ...kindsOf(files), gaps, links: sourceLinks(links, linkedFolders), takes: (file) => takesFile(file, globs, generated.globs, keep) };
 }
 
-/** A source set intersected with `scope.files` (unchanged for the whole scope), with the gaps those files, or the run's rejected paths, lie in. */
+/** A source set intersected with `scope.files` (unchanged for the whole scope), with the gaps and links those files, or the run's rejected paths, lie in. */
 export function narrow({ takes, ...files }: WholeSource, { root, scope, rejected }: Pick<AdapterContext<WebOptions>, 'root' | 'scope' | 'rejected'>): SourceFiles {
   if (scope.all) return files;
   const scoped = new Set(scope.files);
   const keep = (file: string) => scoped.has(file);
-  return { css: files.css.filter(keep), markup: files.markup.filter(keep), scripts: files.scripts.filter(keep), unsupported: files.unsupported.filter(keep), gaps: gapsInScope(root, files.gaps, scope, takes, rejected) };
+  return { css: files.css.filter(keep), markup: files.markup.filter(keep), scripts: files.scripts.filter(keep), unsupported: files.unsupported.filter(keep), gaps: gapsInScope(root, files.gaps, scope, takes, rejected), links: linksInScope(root, files.links, scope, takes, rejected) };
 }
 
 /**
