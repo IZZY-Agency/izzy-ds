@@ -85,14 +85,23 @@ function indexLinks(home: string, ...rels: string[]): void {
 const modeOf = (home: string, rel: string) => git(home, 'ls-files', '--stage', '--', rel).slice(0, 6);
 
 const STAGES = '(this stages each file it names as it is now, in place of any version staged before)';
-const inSubmodule = (files: string, at: string) =>
-  `${files}: in the submodule ${at}, so the home's commit holds only a link to a commit of the submodule, not the file; a release needs a file committed in the home itself: move it out of the submodule, or make the submodule a folder of the home (run git --literal-pathspecs rm -f --cached -- ${at}, which leaves its files on disk, delete its section of .gitmodules, move ${at}/.git out of the home, then run git --literal-pathspecs add -- ${at})`;
+const IN_HOME = "a release needs a file committed in the home itself: move the home's files out of it, into a folder of the home";
+const WHY = 'or the file is marked assume-unchanged or skip-worktree';
+const spaced = (files: string) => files.replaceAll(', ', ' ');
+const inSubmodule = (files: string, at: string) => `${files}: in the submodule ${at}, so the home's commit holds only a link to a commit of it, not the file; ${IN_HOME}`;
+const inRepository = (files: string, at: string) => `${files}: in ${at}, a git repository of its own, so git add takes at most a link to a commit of it, not the file; ${IN_HOME}`;
+const ignored = (files: string, rule: string) => `${files}: ignored by git (${rule}), so git add leaves it out of the commit; change that rule, or run git --literal-pathspecs add -f -- ${spaced(files)}`;
 const link = (files: string, flags = '') =>
-  `${files}: a symbolic link in git's index, and git add keeps it one here (core.symlinks is false, or the file is marked assume-unchanged or skip-worktree); a release needs a regular file: put the text a consumer should get in it (it may hold the link's target now; a generated file needs nothing), then run git -c core.symlinks=true --literal-pathspecs add --renormalize ${flags}-- ${files.replaceAll(', ', ' ')} ${STAGES}`;
+  `${files}: a symbolic link in git's index, and git add keeps it one here (core.symlinks is false, ${WHY}); a release needs a regular file: put the text a consumer should get in it (it may hold the link's target now; a generated file needs nothing), then run git -c core.symlinks=true --literal-pathspecs add --renormalize ${flags}-- ${spaced(files)} ${STAGES}`;
 const executable = (files: string) =>
-  `${files}: executable in git's index (mode 100755), and git add keeps it so here (core.fileMode is false, or the file is marked assume-unchanged or skip-worktree); a release needs a file that isn't executable: run git update-index --chmod=-x -- ${files.replaceAll(', ', ' ')} ${STAGES}`;
+  `${files}: executable in git's index (mode 100755), and git add keeps it so here (core.fileMode is false, ${WHY}); a release needs a file that isn't executable: run git update-index --chmod=-x -- ${spaced(files)} (this changes the mode git holds, and stages the file as it is now unless it is marked)`;
 const executableOnDisk = (files: string) =>
-  `${files}: executable on disk, which the build keeps and git add records; a release needs a file that isn't executable: take the executable bit away (chmod a-x)`;
+  `${files}: executable on disk, and git add records that; a release needs a file that isn't executable: take the executable bit away (chmod a-x)`;
+const missing = (files: string, what: string, flags = '') =>
+  `${files}: ${what} in git's index and missing on disk, and git add would keep it so once it is written; run git --literal-pathspecs rm --cached ${flags}-- ${spaced(files)}, and git add it like a new file after the build`;
+const unfinished = (files: string, what: string) => `${files}: its merge is not finished, and git add would record it as ${what}, as our side has it; resolve it and git add it`;
+const marked = (files: string, mark: string) =>
+  `${files}: marked ${mark} in git's index, so git add and git commit keep its old bytes in place of those this build writes; run git update-index --no-${mark} -- ${spaced(files)}`;
 const refusal = (...parts: string[]) => [...parts, 'every consumer would refuse the release as it is; build again once that is done'].join('; ');
 
 describe('what a release takes of a git tree or index', () => {
@@ -109,8 +118,21 @@ describe('what a release takes of a git tree or index', () => {
   });
 });
 
+// runs every git command a refusal prints, in its order, as printed (no name in these tests needs quotes)
+function runPrinted(home: string, said: string): void {
+  const commands = [...said.matchAll(/(?:run|then) git (.+?)(?=, then git | \(this |, and git add it|; |, then build|$)/g)].map((m) => m[1]!);
+  expect(commands.length, said).toBeGreaterThan(0);
+  for (const command of commands) git(home, ...command.split(' '));
+}
+
+const checked = async (home: string) => {
+  const spy = vi.spyOn(process, 'cwd').mockReturnValue(home);
+  const units = await freshnessCheck.run({ root: home, config: await loadConfig(home) } as Parameters<typeof freshnessCheck.run>[0]).finally(() => spy.mockRestore());
+  return units.map((u) => [u.outcome, u.detail]);
+};
+
 describe('a file in a submodule', () => {
-  it('is refused by the build and by check, and the way out it names releases it', async () => {
+  it('is refused by the build and by check, with no command, and releases once it is moved into the home', async () => {
     const home = await newHome();
     initRepo(home);
     addSubmodule(home, 'specs/ext', { 'a.md': '# A (test input)\n', 'b.md': '# B (test input)\n' });
@@ -119,14 +141,10 @@ describe('a file in a submodule', () => {
     expect(fs.existsSync(path.join(home, ARTIFACT_PATH))).toBe(false);
     git(home, 'commit', '-q', '-m', 'the submodule (test input)');
     expect(await refused(home)).toBe(want);
-    const spy = vi.spyOn(process, 'cwd').mockReturnValue(home);
-    const units = await freshnessCheck.run({ root: home, config: await loadConfig(home) } as Parameters<typeof freshnessCheck.run>[0]).finally(() => spy.mockRestore());
-    expect(units.map((u) => [u.outcome, u.detail])).toEqual([['error', want]]);
+    expect(await checked(home)).toEqual([['error', want]]);
+    expect(want).not.toMatch(/run git/); // how a team takes a submodule apart is theirs (review 1 of #315, finding 8)
 
-    git(home, '--literal-pathspecs', 'rm', '-q', '-f', '--cached', '--', 'specs/ext');
-    fs.writeFileSync(path.join(home, '.gitmodules'), '');
-    fs.rmSync(path.join(home, 'specs/ext/.git'), { recursive: true });
-    git(home, '--literal-pathspecs', 'add', '--', 'specs/ext');
+    for (const name of ['a.md', 'b.md']) fs.renameSync(path.join(home, 'specs/ext', name), path.join(home, 'specs', name));
     await build(home);
     expect(await releaseAndSync(home)).toEqual(synced);
   });
@@ -139,6 +157,19 @@ describe('a file in a submodule', () => {
     expect(said).toContain('tokens-dist/artifact.json, ');
     expect(said).toContain('tokens-dist/registry.json: in the submodule tokens-dist, so ');
     expect(said).not.toContain('PRODUCT.md');
+  });
+
+  it('is refused when the listed path is the submodule, and builds once a file is there', async () => {
+    const home = await newHome();
+    initRepo(home);
+    addSubmodule(home, ARTIFACT_PATH, { 'readme.txt': 'test input\n' });
+    expect(await refused(home)).toBe(
+      refusal(`${ARTIFACT_PATH}: a submodule, so the home's commit holds only a link to a commit of it, not a file; a release needs a file there: move the submodule to another folder`),
+    );
+    fs.rmSync(path.join(home, ARTIFACT_PATH), { recursive: true });
+    expect(modeOf(home, ARTIFACT_PATH)).toBe('160000'); // the next git add takes the file the build writes
+    await build(home);
+    expect(await releaseAndSync(home)).toEqual(synced);
   });
 
   it('is no matter in a home that is itself a submodule', async () => {
@@ -158,6 +189,71 @@ function initRepoWith(root: string): void {
   initRepo(root);
 }
 
+describe('a file in a repository of its own that the home has not added', () => {
+  // a repository with one commit below the home's specs/
+  function nest(home: string): void {
+    const at = path.join(home, 'specs/ext');
+    write(at, 'deep/a.md', '# A (test input)\n');
+    initRepo(at);
+  }
+
+  it('is refused, and releases once it is moved into the home', async () => {
+    const home = await newHome();
+    initRepo(home);
+    nest(home);
+    expect(await refused(home)).toBe(refusal(inRepository('specs/ext/deep/a.md', 'specs/ext')));
+    fs.renameSync(path.join(home, 'specs/ext/deep/a.md'), path.join(home, 'specs/a.md'));
+    await build(home);
+    expect(await releaseAndSync(home)).toEqual(synced);
+  });
+
+  it('builds where the home tracks a file below it: git add then takes the others too', async () => {
+    const home = await newHome();
+    write(home, 'specs/ext/tracked.md', '# Tracked (test input)\n');
+    initRepo(home);
+    nest(home);
+    expect(await refused(home)).toBe('built');
+    expect(await releaseAndSync(home)).toEqual(synced);
+  });
+
+  it('builds where the .git below is no repository: git takes the folder for an ordinary one', async () => {
+    const home = await newHome();
+    initRepo(home);
+    write(home, 'specs/one/a.md', '# A (test input)\n');
+    fs.mkdirSync(path.join(home, 'specs/one/.git'));
+    write(home, 'specs/two/b.md', '# B (test input)\n');
+    write(home, 'specs/two/.git', 'gitdir: ../nowhere\n');
+    expect(await refused(home)).toBe('built');
+    expect(await releaseAndSync(home)).toEqual(synced);
+  });
+});
+
+describe('a file git ignores', () => {
+  it('is refused with the rule, and each way out releases it', async () => {
+    for (const way of ['the command', 'the rule']) {
+      const home = await newHome();
+      write(home, '.gitignore', '# drafts (test input)\ndraft*.md\n');
+      initRepo(home);
+      write(home, 'specs/draft.md', '# Draft (test input)\n');
+      const said = await refused(home);
+      expect(said, way).toBe(refusal(ignored('specs/draft.md', '.gitignore:2: draft*.md')));
+      if (way === 'the command') runPrinted(home, said);
+      else write(home, '.gitignore', '');
+      await build(home);
+      expect(await releaseAndSync(home), way).toEqual(synced);
+    }
+  });
+
+  it('builds when git tracks it all the same, or a later rule keeps it', async () => {
+    const home = await newHome();
+    write(home, 'specs/draft.md', '# Draft (test input)\n');
+    initRepo(home);
+    write(home, '.gitignore', '*.md\n!DESIGN.md\n!index.md\n');
+    expect(await refused(home)).toBe('built');
+    expect(await releaseAndSync(home)).toEqual(synced);
+  });
+});
+
 describe("a symbolic link in git's index that the checkout shows as a file", () => {
   it('is refused, edited or not, and the command it names releases it', async () => {
     const home = await newHome();
@@ -168,7 +264,7 @@ describe("a symbolic link in git's index that the checkout shows as a file", () 
     git(home, 'add', '-A');
     expect(modeOf(home, 'PRODUCT.md')).toBe('120000'); // git add keeps it a link
     expect(await refused(home)).toBe(refusal(link('PRODUCT.md')));
-    git(home, '-c', 'core.symlinks=true', '--literal-pathspecs', 'add', '--renormalize', '--', 'PRODUCT.md');
+    runPrinted(home, await refused(home));
     await build(home);
     expect(await releaseAndSync(home)).toEqual(synced);
   });
@@ -194,8 +290,9 @@ describe("a symbolic link in git's index that the checkout shows as a file", () 
       git(home, 'update-index', mark, 'PRODUCT.md');
       git(home, 'config', 'core.symlinks', 'true');
       write(home, 'PRODUCT.md', PRODUCT);
-      expect(await refused(home), mark).toBe(refusal(link('PRODUCT.md', flags.map((f) => `${f} `).join(''))));
-      git(home, '-c', 'core.symlinks=true', '--literal-pathspecs', 'add', '--renormalize', ...flags, '--', 'PRODUCT.md');
+      const said = await refused(home);
+      expect(said, mark).toBe(refusal(link('PRODUCT.md', flags.map((f) => `${f} `).join(''))));
+      runPrinted(home, said);
       await build(home);
       expect(await releaseAndSync(home), mark).toEqual(synced);
     }
@@ -208,10 +305,27 @@ describe("a symbolic link in git's index that the checkout shows as a file", () 
     git(home, 'add', '-A');
     git(home, 'commit', '-q', '-m', 'built (test input)');
     indexLinks(home, 'DESIGN.md', ARTIFACT_PATH);
-    expect(await refused(home)).toBe(refusal(link(`DESIGN.md, ${ARTIFACT_PATH}`)));
-    git(home, '-c', 'core.symlinks=true', '--literal-pathspecs', 'add', '--renormalize', '--', 'DESIGN.md', ARTIFACT_PATH);
+    const said = await refused(home);
+    expect(said).toBe(refusal(link(`DESIGN.md, ${ARTIFACT_PATH}`)));
+    runPrinted(home, said);
     await build(home);
     expect(await releaseAndSync(home)).toEqual(synced);
+  });
+
+  it('is refused in its own words when it is a generated file missing on disk', async () => {
+    for (const [mark, flags] of [[null, ''], ['--skip-worktree', '--sparse ']] as const) {
+      const home = await newHome();
+      initRepo(home);
+      indexLinks(home, 'DESIGN.md');
+      git(home, 'commit', '-q', '-m', 'the link (test input)');
+      if (mark !== null) git(home, 'update-index', mark, 'DESIGN.md');
+      fs.rmSync(path.join(home, 'DESIGN.md'));
+      const said = await refused(home);
+      expect(said, String(mark)).toBe(refusal(missing('DESIGN.md', 'a symbolic link', flags)));
+      runPrinted(home, said);
+      await build(home);
+      expect(await releaseAndSync(home), String(mark)).toEqual(synced);
+    }
   });
 });
 
@@ -221,10 +335,48 @@ describe("a file that is executable in git's index", () => {
     initRepo(home);
     git(home, 'config', 'core.fileMode', 'false');
     git(home, 'update-index', '--chmod=+x', 'PRODUCT.md');
-    expect(await refused(home)).toBe(refusal(executable('PRODUCT.md')));
-    git(home, 'update-index', '--chmod=-x', '--', 'PRODUCT.md');
+    write(home, 'PRODUCT.md', '# Product, edited (test input)\n');
+    vi.stubEnv('GIT_CONFIG', path.join(home, 'nowhere')); // `git config` alone reads it; git add goes by the repository's
+    const said = await refused(home);
+    expect(said).toBe(refusal(executable('PRODUCT.md')));
+    vi.stubEnv('GIT_CONFIG', undefined);
+    runPrinted(home, said);
+    // as the refusal says: the command stages the contents with the mode
+    expect(git(home, 'show', ':PRODUCT.md')).toBe('# Product, edited (test input)\n');
     await build(home);
     expect(await releaseAndSync(home)).toEqual(synced);
+  });
+
+  it('is refused in its own words when it is a generated file missing on disk', async () => {
+    const home = await newHome();
+    write(home, 'DESIGN.md', 'x\n');
+    initRepo(home);
+    git(home, 'config', 'core.fileMode', 'false');
+    git(home, 'update-index', '--chmod=+x', 'DESIGN.md');
+    git(home, 'commit', '-q', '-m', 'the bit (test input)');
+    fs.rmSync(path.join(home, 'DESIGN.md'));
+    const said = await refused(home);
+    expect(said).toBe(refusal(missing('DESIGN.md', 'executable')));
+    runPrinted(home, said);
+    await build(home);
+    expect(await releaseAndSync(home)).toEqual(synced);
+  });
+
+  // older than #272: an input that is executable on disk was refused whatever git would record
+  it.skipIf(!posix)('builds when only the disk says so and git records a plain file', async () => {
+    const home = await newHome();
+    initRepo(home);
+    git(home, 'config', 'core.fileMode', 'false');
+    write(home, 'specs/new.md', '# New (test input)\n');
+    for (const rel of ['specs/new.md', 'PRODUCT.md']) fs.chmodSync(path.join(home, rel), 0o755);
+    expect(await refused(home)).toBe('built');
+    expect(await releaseAndSync(home)).toEqual(synced);
+    git(home, 'config', 'core.fileMode', 'true');
+    expect(await refused(home)).toBe(refusal(executableOnDisk('PRODUCT.md, specs/new.md')));
+    for (const rel of ['specs/new.md', 'PRODUCT.md']) fs.chmodSync(path.join(home, rel), 0o654); // git looks at the owner's bit
+    expect(await refused(home)).toBe('built');
+    git(home, 'add', '-A');
+    expect([modeOf(home, 'PRODUCT.md'), modeOf(home, 'specs/new.md')]).toEqual(['100644', '100644']);
   });
 
   it.skipIf(!posix)('builds where git sees that the file on disk is not: the next git add makes it a plain file', async () => {
@@ -259,25 +411,87 @@ describe("a file that is executable in git's index", () => {
     expect(await refused(home)).toBe('built');
   });
 
-  it('is judged by our side of a merge that is not finished, the side git add takes the mode from', async () => {
-    for (const [ours, theirs, want] of [['-', '+', 'built'], ['+', '-', refusal(executable('PRODUCT.md'))]] as const) {
+});
+
+describe('a listed path whose merge is not finished', () => {
+  // a home whose `rel` conflicts: `theirs` and `ours` (the branch checked out) each commit it with their text and mode
+  async function conflict(rel: string, theirs: '+' | '-', ours: '+' | '-'): Promise<string> {
+    const home = await newHome();
+    initRepo(home);
+    await build(home);
+    git(home, 'add', '-A');
+    git(home, 'commit', '-q', '-m', 'built (test input)');
+    git(home, 'config', 'core.fileMode', 'false');
+    for (const [branch, sign] of [['theirs', theirs], ['main', ours]] as const) {
+      git(home, 'checkout', '-q', ...(branch === 'main' ? [] : ['-b']), branch);
+      write(home, rel, `# Text of ${branch} (test input)\n`);
+      git(home, 'add', rel);
+      git(home, 'update-index', `--chmod=${sign}x`, rel);
+      git(home, 'commit', '-q', '-m', `${branch} (test input)`);
+    }
+    expect(() => git(home, 'merge', '-q', 'theirs')).toThrow();
+    expect(git(home, 'ls-files', '--unmerged').split('\n')[1]).toMatch(ours === '+' ? /^100755 \S+ 2\t/ : /^100644 \S+ 2\t/);
+    write(home, rel, '# Text of both (test input)\n');
+    return home;
+  }
+
+  it("is refused as that where our side's mode, which git add keeps, is no file's", async () => {
+    const home = await conflict('PRODUCT.md', '-', '+');
+    if (posix) fs.chmodSync(path.join(home, 'PRODUCT.md'), 0o644); // git wrote it with our side's bit
+    expect(await refused(home)).toBe(refusal(unfinished('PRODUCT.md', 'executable')));
+    git(home, 'add', 'PRODUCT.md');
+    const said = await refused(home); // now it is a file like any other
+    expect(said).toBe(refusal(executable('PRODUCT.md')));
+    runPrinted(home, said);
+    await build(home);
+    expect(await releaseAndSync(home)).toEqual(synced);
+  });
+
+  it('is refused as that where our side is a link git add keeps', async () => {
+    const home = await newHome();
+    initRepo(home);
+    for (const branch of ['theirs', 'main']) {
+      git(home, 'checkout', '-q', ...(branch === 'main' ? [] : ['-b']), branch);
+      indexLinks(home, 'PRODUCT.md');
+      write(home, 'PRODUCT.md', `${branch}.md`);
+      git(home, 'add', 'PRODUCT.md');
+      git(home, 'commit', '-q', '-m', `${branch} (test input)`);
+    }
+    expect(() => git(home, 'merge', '-q', 'theirs')).toThrow();
+    write(home, 'PRODUCT.md', PRODUCT);
+    expect(await refused(home)).toBe(refusal(unfinished('PRODUCT.md', 'a symbolic link')));
+  });
+
+  it('builds where git add records a file: a build is how a conflict in a generated file is settled', async () => {
+    for (const rel of ['tokens-dist/registry.json', 'PRODUCT.md']) {
+      const home = await conflict(rel, '+', '-');
+      if (rel !== 'PRODUCT.md') write(home, rel, git(home, 'show', `HEAD~1:${rel}`)); // a registry the build can read
+      expect(await refused(home), rel).toBe('built');
+      expect(await releaseAndSync(home), rel).toEqual(synced);
+    }
+  });
+});
+
+describe('a generated file git was told not to look at', () => {
+  it('is refused where the build changes it, and the command it names releases it', async () => {
+    for (const mark of ['assume-unchanged', 'skip-worktree']) {
       const home = await newHome();
       initRepo(home);
-      git(home, 'config', 'core.fileMode', 'false');
-      for (const [branch, sign] of [['theirs', theirs], ['main', ours]] as const) {
-        git(home, 'checkout', '-q', ...(branch === 'main' ? [] : ['-b']), branch);
-        write(home, 'PRODUCT.md', `# Product of ${branch} (test input)\n`);
-        git(home, 'add', 'PRODUCT.md');
-        git(home, 'update-index', `--chmod=${sign}x`, 'PRODUCT.md');
-        git(home, 'commit', '-q', '-m', `${branch} (test input)`);
-      }
-      expect(() => git(home, 'merge', '-q', 'theirs')).toThrow();
-      write(home, 'PRODUCT.md', '# Product of both (test input)\n');
-      fs.chmodSync(path.join(home, 'PRODUCT.md'), 0o644); // git wrote it with the bit of the side it took
-      expect(git(home, 'ls-files', '--unmerged').split('\n')[1]).toMatch(ours === '+' ? /^100755 \S+ 2\t/ : /^100644 \S+ 2\t/);
-      expect(await refused(home), `${ours} ${theirs}`).toBe(want);
+      await build(home);
       git(home, 'add', '-A');
-      expect(modeOf(home, 'PRODUCT.md')).toBe(ours === '+' ? '100755' : '100644');
+      git(home, 'commit', '-q', '-m', 'built (test input)');
+      git(home, 'update-index', `--${mark}`, 'tokens-dist/css/tokens.css', ARTIFACT_PATH, 'specs/index.md');
+      expect(await refused(home), mark).toBe('built'); // the same bytes: git keeps what the build writes
+      const scale = 'tokens/foundation/scale.tokens.json';
+      const before = fs.readFileSync(path.join(home, scale), 'utf8');
+      const after = before.replace('"value": 12,', '"value": 14,');
+      expect(after).not.toBe(before);
+      write(home, scale, after);
+      const said = await refused(home);
+      expect(said, mark).toBe(refusal(marked(`${ARTIFACT_PATH}, tokens-dist/css/tokens.css`, mark)));
+      runPrinted(home, said);
+      await build(home);
+      expect(await releaseAndSync(home), mark).toEqual(synced);
     }
   });
 });
@@ -317,6 +531,9 @@ describe('every bad path at once, and what stays as it was', () => {
   });
 
   it('a home in no repository builds', async () => {
-    expect(await refused(await newHome())).toBe('built');
+    const home = await newHome();
+    write(home, '.gitignore', 'PRODUCT.md\n');
+    fs.chmodSync(path.join(home, 'PRODUCT.md'), 0o755); // no git records either
+    expect(await refused(home)).toBe('built');
   });
 });

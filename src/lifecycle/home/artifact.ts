@@ -238,14 +238,12 @@ const refusedInput = (seen: { kind: 'link' | 'other'; at: string }) =>
       : `${seen.at} is not a regular file or folder, and a home artifact only carries regular files at plain paths`,
   );
 
-// A file the artifact takes from disk: plain on the way down (never a symlink), a regular file, no executable bit.
+// A file the artifact takes from disk: plain on the way down (never a symlink), a regular file. Whether its executable bit
+// matters is git's to say (entryRefusals): a volume may show every file as executable.
 async function readInput(root: string, rel: string): Promise<Uint8Array> {
   const seen = await inspect(root, rel, 'file');
   if (seen.kind === 'missing') throw new ArtifactError(rel, `${rel} is missing`);
   if (seen.kind !== 'plain') throw refusedInput(seen);
-  if (process.platform !== 'win32' && (seen.mode & 0o111) !== 0) {
-    throw new ArtifactError(rel, `${rel} is executable (mode ${(seen.mode & 0o777).toString(8)}); a home artifact only carries non-executable files`);
-  }
   // issue #25 (U3-6): on its descriptor, never past the fetch's per-file cap, so an oversized input costs at most that
   const read = await readBytesCapped(root, rel, MAX_HOME_FILE_BYTES);
   if (read.tooLarge) throw new ArtifactError(rel, `${rel} is ${read.size} bytes; a consumer fetches a home file of at most 16 MiB`);
@@ -366,14 +364,16 @@ export const homeArtifactGenerator: Generator = {
     // The DESIGN.md copies below a packageDir (design-md/mirror.ts) repeat the root files for impeccable's lookup in the
     // home's own web app; a consumer never reads them, so they stay out.
     const mirrors = mirrorHomes(config);
+    const made = new Map<string, string | Uint8Array>(); // what this build writes at a listed path
     for (const f of generated.filter((g) => !mirrors.has(g.path))) {
       const generator = madeBy.get(f.path) ?? '?';
       take(f.path, f.contents, `generator ${JSON.stringify(generator)}`);
+      made.set(f.path, f.contents);
       names.add(generator);
     }
 
     // The inputs only disk holds: the canonical token sources, every spec and PRODUCT.md. A generated file wins. Each is a
-    // regular, non-executable file at a plain path (readInput).
+    // regular file at a plain path (readInput).
     const checked = await assertPlainSpecs(root);
     const specs = await specFiles(root); // the list: only now, so a spec that check saw is in it, or the build is refused
     const listed = new Set(specs);
@@ -421,7 +421,7 @@ export const homeArtifactGenerator: Generator = {
     if (await inWorkTree(root)) {
       await assertNoCommitConversion(root, [...hashes.keys(), ARTIFACT_PATH], expandedIds);
       // after it: with no conversion left, git stores the bytes as they are
-      await assertNextCommitHolds(root, [...hashes.keys(), ARTIFACT_PATH], inputs);
+      await assertNextCommitHolds(root, [...hashes.keys(), ARTIFACT_PATH], inputs, made.set(ARTIFACT_PATH, contents));
     }
     // the fetch's other caps (A4-11): the files listed, and every mirrored byte with tokens-dist/artifact.json's own
     if (Object.keys(files).length > MAX_HOME_FILES) {
@@ -541,7 +541,7 @@ interface IndexEntry {
   object: string;
   stage: string;
   skipped: boolean; // skip-worktree: git add needs --sparse to touch it
-  unwatched: boolean; // skip-worktree or assume-unchanged: git add -A leaves the entry as it is, whatever is on disk
+  assumed: boolean; // assume-unchanged
 }
 
 // The most bytes of paths one git call is given: Windows takes a command line of at most 32,767 characters.
@@ -581,25 +581,42 @@ const printedCommands = (head: string, rels: readonly string[]): string[] =>
 
 /**
  * Refuses (ArtifactError, naming every such file and its repair in one message) a home whose next commit, as `git add -A`
- * makes it, would not hold what the artifact lists; every consumer refuses such a release, and only after the tag. Two
- * reasons: git keeps no regular file at a listed path (entryRefusals, issue #272), or keeps other bytes for an input than
- * the build hashed (staleInputs, issue #262). `rels`: every path of the release. `inputs`: those the build reads and never
- * writes. A path with no entry yet (a first build's output, a new spec) is no reason: the next `git add` makes one.
+ * makes it, would not hold what the artifact lists; every consumer refuses such a release, and only after the tag. Three
+ * reasons: git keeps no regular file at a listed path (entryRefusals, issue #272), keeps other bytes for an input than the
+ * build hashed (staleInputs, issue #262), or was told not to look at a file the build is about to change. `rels`: every
+ * path of the release. `inputs`: those the build reads and never writes. `made`: what it writes at the others.
+ *
+ * This foresees git, it doesn't ask it, so it can be wrong in two ways, and they are not equal. It never refuses a build
+ * git would commit rightly. Where it can't know, it lets the build through, and sync stays the guard: a case-only rename
+ * git keeps under the old spelling, a path sparse-checkout rules leave out though it is on disk, another index
+ * (GIT_INDEX_FILE), a home whose own folder is a submodule that lost its `.git`, a file git ignores while a pathspec
+ * variable is set. A repair it prints works as printed and puts no file in a commit but those it names.
  */
-async function assertNextCommitHolds(root: string, rels: readonly string[], inputs: ReadonlyMap<string, BlobIds>): Promise<void> {
+async function assertNextCommitHolds(root: string, rels: readonly string[], inputs: ReadonlyMap<string, BlobIds>, made: ReadonlyMap<string, string | Uint8Array>): Promise<void> {
   const index = await indexEntries(root, [...new Set(rels.map((rel) => rel.split('/')[0]!))]);
-  const entries = await entryRefusals(root, rels, index);
-  // a link's or a submodule's entry names no bytes of the file; its own repair stages them
-  const stale = await staleInputs(root, new Map([...inputs].filter(([rel]) => !entries.replaced.has(rel))), index);
-  if (entries.told.length === 0 && stale.size === 0) return;
+  const refused = await entryRefusals(root, rels, index);
+  // the repair of a path that is no file in the index stages the file anew, and the entry there names none of its bytes
+  const kept = (rel: string) => !refused.some((r) => r.anew && r.files.includes(rel));
+  for (const mark of ['assumed', 'skipped'] as const) {
+    const files = [...made].filter(([rel, bytes]) => kept(rel) && index.get(rel)?.some((e) => e[mark] && !holds(e, blobIds(Buffer.from(bytes))))).map(([rel]) => rel).sort(byCodePoint);
+    if (files.length === 0) continue;
+    const name = mark === 'assumed' ? 'assume-unchanged' : 'skip-worktree';
+    refused.push({
+      files,
+      anew: false,
+      text: `marked ${name} in git's index, so git add and git commit keep its old bytes in place of those this build writes; run ${printedCommands(`${await gitAt(root, process.cwd())} update-index --no-${name} -- `, files).join(', then ')}`,
+    });
+  }
+  const stale = await staleInputs(root, new Map([...inputs].filter(([rel]) => kept(rel))), index);
+  if (refused.length === 0 && stale.size === 0) return;
   const names = [...stale.keys()].sort(byCodePoint);
-  const git = await gitAt(root, process.cwd());
   const last =
     names.length === 0
       ? 'every consumer would refuse the release as it is; build again once that is done'
-      : `${names.join(', ')}: git's index holds other bytes than the working tree and git sees no change, so git add and git commit keep the old bytes and every consumer would refuse the release; run ${renormalizeCommands(names, [...stale.values()].includes(true), git).join(', then ')} ${WHAT_IT_STAGES}, then build`;
-  throw new ArtifactError(entries.first ?? names[0]!, [...entries.told, last].join('; '));
+      : `${names.join(', ')}: git's index holds other bytes than the working tree and git sees no change, so git add and git commit keep the old bytes and every consumer would refuse the release; run ${renormalizeCommands(names, [...stale.values()].includes(true), await gitAt(root, process.cwd())).join(', then ')} ${WHAT_IT_STAGES}, then build`;
+  throw new ArtifactError(refused[0]?.files[0] ?? names[0]!, [...refused.map((r) => `${r.files.join(', ')}: ${r.text}`), last].join('; '));
 }
+const holds = (entry: IndexEntry, ids: BlobIds): boolean => entry.object === (entry.object.length === ids.sha256.length ? ids.sha256 : ids.sha1);
 
 // The index's entries at and below `tops`, by path: one each, or one for each side of an unfinished merge (stages 1 to 3).
 async function indexEntries(root: string, tops: readonly string[]): Promise<Map<string, IndexEntry[]>> {
@@ -609,8 +626,7 @@ async function indexEntries(root: string, tops: readonly string[]): Promise<Map<
     if (m === null) throw unreadable('ls-files', record);
     const [, tag, mode, object, stage, rel] = m as unknown as [string, string, string, string, string, string];
     if (!tops.includes(rel.split('/')[0]!)) throw unreadable('ls-files', record);
-    const skipped = tag.toUpperCase() === 'S';
-    const entry = { mode, object, stage, skipped, unwatched: skipped || tag !== tag.toUpperCase() };
+    const entry = { mode, object, stage, skipped: tag.toUpperCase() === 'S', assumed: tag !== tag.toUpperCase() };
     const sides = index.get(rel);
     if (sides === undefined) index.set(rel, [entry]);
     else if (sides.some((e) => e.stage === stage)) throw unreadable('ls-files', record);
@@ -619,15 +635,22 @@ async function indexEntries(root: string, tops: readonly string[]): Promise<Map<
   return index;
 }
 
+// Listed paths the next commit won't hold, with one cause and one way out. `anew`: that way out stages the file anew.
+interface Refusal {
+  files: string[];
+  anew: boolean;
+  text: string; // what they are, what a release needs, the repair
+}
+
 /**
- * The listed paths where the next `git add` leaves no regular, non-executable file (releaseEntryProblem), one text for each
- * way out. The mode it records is git's documented rule, not `git diff-files`' answer, which is about the disk as it is
- * now, and a generated file is only written after this: the file's own (the build writes a regular file, and keeps an
- * executable bit it finds), but the entry stays a link where core.symlinks is false, keeps its executable bit or its lack
- * where core.fileMode is false, and stays whole where git was told not to look. In an unfinished merge the entry is our
- * side's. `replaced`: the paths whose repair stages the file anew. `first`: the first path told.
+ * The listed paths where the next `git add` leaves no regular, non-executable file (releaseEntryProblem). The mode it
+ * records is git's documented rule, not `git diff-files`' answer, which is about the disk as it is now, and a generated
+ * file is only written after this: the file's own (the build writes a regular file, and keeps an executable bit it finds),
+ * but the entry stays a link where core.symlinks is false, keeps its executable bit or its lack where core.fileMode is
+ * false, and stays whole where git was told not to look. In an unfinished merge the entry is our side's. A path with no
+ * entry (a first build's output, a new spec) gets one, unless git ignores it or a repository of its own holds it.
  */
-async function entryRefusals(root: string, rels: readonly string[], index: ReadonlyMap<string, readonly IndexEntry[]>): Promise<{ told: string[]; first: string | undefined; replaced: Set<string> }> {
+async function entryRefusals(root: string, rels: readonly string[], index: ReadonlyMap<string, readonly IndexEntry[]>): Promise<Refusal[]> {
   const asked = new Map<string, boolean>();
   const setting = async (key: 'core.symlinks' | 'core.fileMode'): Promise<boolean> => {
     let on = asked.get(key);
@@ -642,61 +665,126 @@ async function entryRefusals(root: string, rels: readonly string[], index: Reado
     const sides = index.get(at);
     return sides?.find((e) => e.stage === '2') ?? sides?.[0];
   };
+  const unwatched = (entry: IndexEntry | undefined) => entry !== undefined && (entry.skipped || entry.assumed);
   // the mode the next git add records at `rel`; undefined for a new file, which it adds as a plain one
-  const nextMode = async (rel: string, entry: IndexEntry | undefined): Promise<string | undefined> => {
-    if (entry?.unwatched === true) return entry.mode;
+  const nextMode = async (rel: string, entry: IndexEntry | undefined, seen: Seen): Promise<string | undefined> => {
+    if (entry !== undefined && unwatched(entry)) return entry.mode;
     if (entry?.mode === '120000' && !(await setting('core.symlinks'))) return entry.mode;
-    const seen = await inspect(root, rel, 'file');
+    if (entry?.mode === '160000' && seen.kind === 'other' && seen.at === rel) return entry.mode; // the submodule's folder is still there
     const executable = seen.kind === 'plain' && (seen.mode & 0o100) !== 0; // the bit git looks at
     const kept = entry?.mode === '100755';
     const recorded = executable !== kept && !(await setting('core.fileMode')) ? kept : executable;
     return recorded ? '100755' : entry && '100644';
   };
-  const submodules = new Map<string, string[]>();
-  const links: string[] = [];
-  const executables: string[] = [];
-  const onDisk: string[] = [];
-  for (const rel of [...rels].sort(byCodePoint)) {
+
+  const groups = new Map<string, string[]>(); // what the paths of a group are, by its key -> the paths
+  const add = (key: string, rel: string) => {
+    const files = groups.get(key);
+    if (files === undefined) groups.set(key, [rel]);
+    else files.push(rel);
+  };
+  const sorted = [...rels].sort(byCodePoint);
+  const fresh = sorted.filter((rel) => releaseEntryProblem(rel, (at) => entryAt(at)?.mode)?.kind === 'absent');
+  const nested = await ownRepositories(root, fresh, index);
+  const ignored = await ignoredRules(root, fresh.filter((rel) => !nested.has(rel)));
+  for (const rel of sorted) {
+    const repository = nested.get(rel);
+    if (repository !== undefined) {
+      add(`repository ${repository}`, rel);
+      continue;
+    }
     const entry = entryAt(rel);
-    const mode = await nextMode(rel, entry);
+    const seen = await inspect(root, rel, 'file');
+    const rule = ignored.get(rel);
+    if (rule !== undefined) add(`${seen.kind === 'missing' ? 'ignored-missing' : 'ignored'} ${rule.source}:${rule.line}: ${rule.pattern}`, rel);
+    const mode = await nextMode(rel, entry, seen);
     let problem = releaseEntryProblem(rel, (at) => (at !== rel ? entryAt(at)?.mode : entry && mode));
-    if (problem?.kind === 'absent' && mode !== undefined) problem = releaseEntryProblem(rel, () => mode); // a new file, in no submodule
+    if (problem?.kind === 'absent' && mode !== undefined) problem = releaseEntryProblem(rel, () => mode); // a new file
     if (problem === null || problem.kind === 'absent') continue;
-    if (problem.kind === 'submodule') {
-      const files = submodules.get(problem.at);
-      if (files === undefined) submodules.set(problem.at, [rel]);
-      else files.push(rel);
-    } else if (problem.kind === 'link') links.push(rel);
-    // executable: INDEX_ENTRY takes no mode of the kind 'other'
-    else (entry?.unwatched !== true && (await setting('core.fileMode')) ? onDisk : executables).push(rel);
+    const link = problem.kind === 'link';
+    if (problem.kind === 'submodule') add(`submodule ${problem.at}`, rel);
+    else if (entry !== undefined && entry.stage !== '0') add(link ? 'merge-link' : 'merge-executable', rel);
+    // link or executable: INDEX_ENTRY takes no mode of the kind 'other'
+    else if (seen.kind === 'missing') add(link ? 'missing-link' : 'missing-executable', rel);
+    else if (link) add('link', rel);
+    else add(!unwatched(entry) && (await setting('core.fileMode')) ? 'on-disk' : 'executable', rel);
   }
-  const inSubmodules = [...submodules.values()].flat();
-  const first = [...inSubmodules, ...links, ...executables, ...onDisk][0];
-  if (first === undefined) return { told: [], first, replaced: new Set() };
+  if (groups.size === 0) return [];
+
   const git = await gitAt(root, process.cwd());
-  const sparse = links.some((rel) => entryAt(rel)!.skipped) ? '--sparse ' : '';
+  const sparse = (files: readonly string[]) => (files.some((rel) => entryAt(rel)?.skipped === true) ? '--sparse ' : '');
+  const run = (command: string, files: readonly string[]) => `run ${printedCommands(`${git} ${command} -- `, files).join(', then ')}`;
   const why = 'or the file is marked assume-unchanged or skip-worktree';
-  const told: string[] = [];
-  for (const [at, files] of submodules) {
-    const folder = printedWord(at);
-    told.push(
-      `${files.join(', ')}: in the submodule ${at}, so the home's commit holds only a link to a commit of the submodule, not the file; a release needs a file committed in the home itself: move it out of the submodule, or make the submodule a folder of the home (run ${git} --literal-pathspecs rm -f --cached -- ${folder}, which leaves its files on disk, delete its section of .gitmodules, move ${at}/.git out of the home, then run ${git} --literal-pathspecs add -- ${folder})`,
-    );
+  const inHome = "a release needs a file committed in the home itself: move the home's files out of it, into a folder of the home";
+  const text = (key: string, files: readonly string[]): string => {
+    const at = key.slice(key.indexOf(' ') + 1);
+    switch (key.split(' ')[0]) {
+      case 'submodule':
+        return files.includes(at)
+          ? "a submodule, so the home's commit holds only a link to a commit of it, not a file; a release needs a file there: move the submodule to another folder"
+          : `in the submodule ${at}, so the home's commit holds only a link to a commit of it, not the file; ${inHome}`;
+      case 'repository':
+        return `in ${at}, a git repository of its own, so git add takes at most a link to a commit of it, not the file; ${inHome}`;
+      case 'ignored':
+        return `ignored by git (${at}), so git add leaves it out of the commit; change that rule, or ${run('--literal-pathspecs add -f', files)}`;
+      case 'ignored-missing':
+        return `ignored by git (${at}), so git add leaves it out of the commit; change that rule`;
+      case 'merge-link':
+      case 'merge-executable':
+        return `its merge is not finished, and git add would record it as ${key === 'merge-link' ? 'a symbolic link' : 'executable'}, as our side has it; resolve it and git add it`;
+      case 'missing-link':
+      case 'missing-executable':
+        return `${key === 'missing-link' ? 'a symbolic link' : 'executable'} in git's index and missing on disk, and git add would keep it so once it is written; ${run(`--literal-pathspecs rm --cached ${sparse(files)}`.trimEnd(), files)}, and git add it like a new file after the build`;
+      case 'link':
+        return `a symbolic link in git's index, and git add keeps it one here (core.symlinks is false, ${why}); a release needs a regular file: put the text a consumer should get in it (it may hold the link's target now; a generated file needs nothing), then ${run(`-c core.symlinks=true --literal-pathspecs add --renormalize ${sparse(files)}`.trimEnd(), files)} ${WHAT_IT_STAGES}`;
+      case 'executable':
+        return `executable in git's index (mode 100755), and git add keeps it so here (core.fileMode is false, ${why}); a release needs a file that isn't executable: ${run('update-index --chmod=-x', files)} (this changes the mode git holds, and stages the file as it is now unless it is marked)`;
+      default:
+        return "executable on disk, and git add records that; a release needs a file that isn't executable: take the executable bit away (chmod a-x)";
+    }
+  };
+  return [...groups].map(([key, files]) => ({ files, anew: /^(submodule|merge-|missing-|link)/.test(key), text: text(key, files) }));
+}
+
+/**
+ * The folder above each of `rels` (paths with no index entry) that is a repository of its own, where there is one: `git
+ * add` takes such a folder as a link to its commit. Not where the home already tracks a file below it (git then adds the
+ * others too), nor where its `.git` is none git can use (git takes the folder for an ordinary one).
+ */
+async function ownRepositories(root: string, rels: readonly string[], index: ReadonlyMap<string, unknown>): Promise<Map<string, string>> {
+  const known = new Map<string, boolean>();
+  const isOwn = async (at: string): Promise<boolean> => {
+    const dir = path.join(root, ...at.split('/'));
+    if ((await lstat(path.join(dir, '.git')).catch(() => null)) === null) return false;
+    if ([...index.keys()].some((tracked) => tracked.startsWith(`${at}/`))) return false;
+    const top = await remoteGit(['rev-parse', '--show-prefix'], { cwd: dir }).catch(() => null); // '' at a repository's top
+    return top !== null && top.code === 0 && Buffer.from(top.stdout).toString('utf8') === '\n';
+  };
+  const out = new Map<string, string>();
+  for (const rel of rels) {
+    const parts = rel.split('/');
+    for (let n = 1; n < parts.length; n++) {
+      const at = parts.slice(0, n).join('/');
+      let own = known.get(at);
+      if (own === undefined) known.set(at, (own = await isOwn(at)));
+      if (!own) continue;
+      out.set(rel, at);
+      break;
+    }
   }
-  if (links.length > 0) {
-    told.push(
-      `${links.join(', ')}: a symbolic link in git's index, and git add keeps it one here (core.symlinks is false, ${why}); a release needs a regular file: put the text a consumer should get in it (it may hold the link's target now; a generated file needs nothing), then run ${printedCommands(`${git} -c core.symlinks=true --literal-pathspecs add --renormalize ${sparse}-- `, links).join(', then ')} ${WHAT_IT_STAGES}`,
-    );
+  return out;
+}
+
+// The rule by which git ignores each of `rels`, paths with no index entry (`git add` takes a tracked file whatever a rule
+// says). None where git can't say: check-ignore refuses to run under a pathspec variable (GIT_ICASE_PATHSPECS), with which
+// `git add` works. The home's check says so then (build/freshness.ts).
+async function ignoredRules(root: string, rels: readonly string[]): Promise<Map<string, IgnoreRule>> {
+  try {
+    return (await ignoredBy(root, rels)) ?? new Map<string, IgnoreRule>();
+  } catch (err) {
+    if (!(err instanceof GitError)) throw err;
+    return new Map();
   }
-  if (executables.length > 0) {
-    told.push(
-      `${executables.join(', ')}: executable in git's index (mode 100755), and git add keeps it so here (core.fileMode is false, ${why}); a release needs a file that isn't executable: run ${printedCommands(`${git} update-index --chmod=-x -- `, executables).join(', then ')} ${WHAT_IT_STAGES}`,
-    );
-  }
-  if (onDisk.length > 0) {
-    told.push(`${onDisk.join(', ')}: executable on disk, which the build keeps and git add records; a release needs a file that isn't executable: take the executable bit away (chmod a-x)`);
-  }
-  return { told, first, replaced: new Set([...inSubmodules, ...links]) };
 }
 
 /**
@@ -712,9 +800,7 @@ async function entryRefusals(root: string, rels: readonly string[], index: Reado
 async function staleInputs(root: string, inputs: ReadonlyMap<string, BlobIds>, index: ReadonlyMap<string, readonly IndexEntry[]>): Promise<Map<string, boolean>> {
   const stale = new Map<string, boolean>();
   for (const [rel, ids] of inputs) {
-    for (const { object, skipped } of index.get(rel) ?? []) {
-      if (object !== (object.length === ids.sha256.length ? ids.sha256 : ids.sha1)) stale.set(rel, skipped);
-    }
+    for (const entry of index.get(rel) ?? []) if (!holds(entry, ids)) stale.set(rel, entry.skipped);
   }
   for (const batch of pathspecBatches([...stale.keys()])) {
     const asked = new Set(batch);
