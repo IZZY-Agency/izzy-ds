@@ -483,9 +483,9 @@ export function contentAt({ chrome = null, known = new Map(), first = false }: {
   const hasMargin = (style: CSSStyleDeclaration, painted: boolean) => style.overflowClipMargin !== '0px'
     && (style.overflowX === 'clip' || style.overflowY === 'clip' || (painted && style.overflowX === 'visible' && style.overflowY === 'visible'));
   interface Slack { x: number; y: number } // the loss that doesn't count yet, on each axis
-  // `sure`: whether what shows of the region now is told: that of one region alone, not turned by an angle. `cut`: whether
-  // something cuts into the region, so that the content itself is judged there
-  interface Moves { back: number; on: number; told: boolean; sure: boolean; fromEnd: boolean; cut: boolean }
+  // `sure`: whether what shows of the region now is told: that of one region alone, not turned by an angle. `cut`: that
+  // something cuts into the region on that axis, so that the content itself is judged there, and whether it shows there as the page is
+  interface Moves { back: number; on: number; told: boolean; sure: boolean; fromEnd: boolean; cut: 'shows' | 'not yet' | null }
   // whether a region's scrolling snaps along an axis: then it may stop at a few places alone. By `proximity` too:
   // measured in a region of 100 px, it stops nowhere within 33 px of such a place, but at it (page-walk.slow.test.ts)
   const snaps = (style: CSSStyleDeclaration, axis: 'x' | 'y') => {
@@ -579,12 +579,12 @@ export function contentAt({ chrome = null, known = new Map(), first = false }: {
     // each side of it by itself. Where something does, all of it at once, at a whole number of px, which is what the browser scrolls by.
     // Where a size isn't one, at the side that is cut and in a scrolling from the right or the bottom: 1 px less for sure
     const inView = ({ axis, from, to, atStart, atEnd }: { axis: 'x' | 'y'; from: Side; to: Side; atStart: boolean; atEnd: boolean }, by: Moves, [first, last]: [number, number], cut: boolean) => {
-      if (by.sure && drawn[from] >= first - slack[axis] && drawn[to] <= last + slack[axis]) return true; // as the page is
+      if (by.sure && drawn[from] >= first - slack[axis] && drawn[to] <= last + slack[axis]) return 'shows'; // as the page is
       // how far it still is from each edge at the farthest of the scrolling
       const [before, after] = [first - drawn[from] - by.on, drawn[to] - by.back - last];
       const brought = (off: number, here: boolean) => off <= slack[axis] - ((here || by.fromEnd) && Math.abs(off - Math.round(off)) > 0.01 ? 1 : 0);
       const fits = !cut || (drawn[to] - drawn[from] <= last - first + slack[axis] && drawn[to] - last - slack[axis] <= Math.floor(drawn[from] - first + slack[axis]));
-      return by.told && fits && brought(before, atStart) && brought(after, atEnd);
+      return by.told && fits && brought(before, atStart) && brought(after, atEnd) ? 'not yet' : null;
     };
     // Where something cuts into the box of a region that scrolls, what counts there is the content itself, not that box: what no
     // scrolling brings into the rest of the region is lost, by its own loss, and what some position of it shows all of is in
@@ -600,9 +600,10 @@ export function contentAt({ chrome = null, known = new Map(), first = false }: {
         const cut = atStart || atEnd;
         if (cut && Math.min(most[to], outer[to]) - Math.max(most[from], outer[from]) <= slack[axis]) continue; // nothing of the region shows: it is lost with it
         // by what shows of the region for sure
-        if (!inView(side, by, [Math.max(least[from], inner[from]), Math.min(least[to], inner[to])], cut)) doubted ??= 'edge';
-        by.cut = true;
+        const seen = inView(side, by, [Math.max(least[from], inner[from]), Math.min(least[to], inner[to])], cut);
+        if (seen === null) doubted ??= 'edge';
         if (!cut) continue;
+        by.cut = seen ?? 'not yet';
         const lost = (side: Side, loss: number) => loss > slack[axis] + 1.5 + (may?.[side] ?? 0);
         const [starts, ends] = [lost(from, outer[from] - drawn[from] - by.on), lost(to, drawn[to] - by.back - outer[to])];
         if (ends) most[from] = Math.max(most[from], drawn[from] - by.back);
@@ -674,11 +675,15 @@ export function contentAt({ chrome = null, known = new Map(), first = false }: {
             whys[axis] = 'edge';
             const exact = turnOf(region).plain && !sticks[axis] && near(drawn[from], scrolled) !== null;
             const [back, on] = !exact ? [Infinity, Infinity] : atEnd ? [-scrolled, range + scrolled] : [range - scrolled, scrolled];
-            const alone: Moves = { back, on, told: exact && !snaps(style, axis), sure: turnOf(region).square, fromEnd: atEnd, cut: false };
+            const alone: Moves = { back, on, told: exact && !snaps(style, axis), sure: turnOf(region).square, fromEnd: atEnd, cut: null };
             const inside = moves[axis];
-            // Where something cuts into a region inside this one, what showed of the content there has to be in view here too: by the
-            // scrolling of this one alone, since what the two bring in together isn't told
-            if (inside?.cut === true && !inView({ axis, from, to, atStart: false, atEnd: false }, alone, [own.inner[from], own.inner[to]], true)) doubted ??= 'edge';
+            // Where something cuts into a region inside this one, what shows of the content there has to be in view here too: by the
+            // scrolling of this one alone, since what the two bring in together isn't told, nor where the content is drawn by then
+            if (inside !== null && inside.cut !== null) {
+              const seen = inside.cut === 'shows' ? inView({ axis, from, to, atStart: false, atEnd: false }, alone, [own.inner[from], own.inner[to]], true) : null;
+              if (seen === null) doubted ??= 'edge';
+              alone.cut = seen ?? 'not yet'; // for the next region around it
+            }
             moves[axis] = inside === null ? alone : { ...alone, back: inside.back + back, on: inside.on + on, told: false, sure: false };
           };
           if (across) {

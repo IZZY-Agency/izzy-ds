@@ -1236,6 +1236,9 @@ describe('a scrolling region that something around it cuts (#340)', () => {
     const wide = box('width:100px;height:60px;overflow:auto', button(150) + box('height:100px', ''));
     expect([await said(high), await said(wide)]).toEqual(['whole', 'whole']); // nothing cuts these
     expect([await said(hiding(high)), await said(hiding(wide, 'height:40px'))]).toEqual(['whole', 'whole']);
+    // the same in a region around it, which is lower than the button too
+    const nested = (cut: string) => said(box('width:150px;height:50px;overflow:hidden auto', box(`width:60px;height:40px;${cut}`, box('width:100px;height:40px;overflow:auto;scrollbar-width:none', button(20, 'height:60px'))) + box('height:100px', '')));
+    expect([await nested(''), await nested('overflow:clip')]).toEqual(['whole', 'whole']);
   });
   it('nor what the scrolling of the region itself does not bring in: layout containment lets it out below', async () => {
     const page = (top: number) => said(hiding(region('', box('contain:layout;width:280px;height:60px', button(20, `position:relative;top:${top}px`)))));
@@ -1283,7 +1286,8 @@ describe('a scrolling region that something around it cuts (#340)', () => {
     expect([await down('x'), await down('inline'), await down('block', 'writing-mode:vertical-lr')]).toEqual(['whole', 'whole', 'whole']);
     const across = (type: string, more = '') => said(snapping(`scroll-snap-type:${type} mandatory;${more}`, 'left:70px'));
     expect([await across('inline'), await across('block', 'writing-mode:vertical-lr'), await across('block'), await across('y')]).toEqual(['edge', 'edge', 'whole', 'whole']);
-    // the card cuts it across, and what would have to bring it in is the scrolling down
+    // the card cuts it across, and what would have to bring it in is the scrolling down. Without the card it is whole, and still this is not:
+    // main calls it cut, and in other pages no place where the scrolling stops shows all of such a one (review 2 of #360, ruling 3; #363)
     expect(await said(snapping('scroll-snap-type:y mandatory', 'top:120px;left:0'))).toBe('edge');
   });
   it('in a region that is turned what lies in the box around it is not known to show, but for one turned by a quarter', async () => {
@@ -1293,9 +1297,13 @@ describe('a scrolling region that something around it cuts (#340)', () => {
     expect(await on(before, (p) => p.evaluate(() => {
       const [button, region] = [document.querySelector('button')!, document.querySelector('button')!.parentElement!];
       const [b, around] = [button.getBoundingClientRect(), region.getBoundingClientRect()];
-      const hit = [0, 100].map((px) => (region.scrollTo(px, 0), document.elementFromPoint((b.left + b.right) / 2, (b.top + b.bottom) / 2) === button));
+      const hit = [0, 50, 100].map((px) => {
+        region.scrollTo(px, 0);
+        const now = button.getBoundingClientRect(); // the scrolling moves it
+        return [region.scrollLeft, document.elementFromPoint((now.left + now.right) / 2, (now.top + now.bottom) / 2) === button];
+      });
       return { hit, inside: b.left >= around.left && b.right <= around.right && b.top >= around.top && b.bottom <= around.bottom };
-    }))).toEqual({ hit: [false, false], inside: true });
+    }))).toEqual({ hit: [[0, false], [50, false], [100, false]], inside: true });
     expect([await said(before), await said(page('rotate:45deg', 'left:-20px;top:60px')), await said(page('transform:skewX(-45deg)', 'left:-20px;top:60px'))]).toEqual(['edge', 'edge', 'edge']);
     const around = box('width:160px;height:160px;overflow:clip', box('margin-left:100px;transform:rotate(45deg);transform-origin:0 0', box('position:relative;width:100px;height:100px;overflow:auto;scrollbar-width:none', box('width:200px;height:100px', '') + button(10, 'position:absolute;left:-20px;top:60px'))));
     expect(await said(around)).toBe('edge');
@@ -1341,6 +1349,43 @@ describe('a scrolling region that something around it cuts (#340)', () => {
     expect([await scaled(31), await scaled(32)]).toEqual(['whole', 'edge']);
     // where nothing cuts the inner one this is not asked
     expect([await said(page(380, 20, 0)), await said(page(20, 260, 0))]).toEqual(['whole', 'whole']);
+  });
+  it('where a scrolling of the inner region has to bring it in there, the outer one is not told to show it, wherever it is drawn as the page is', async () => {
+    // the inner region is scrolled to the left, from the right, and shows at 70 to 110 px of the outer one alone
+    const page = (outer: string, at: number, left = -30) => box(`position:relative;width:60px;height:50px;overflow:auto hidden;scrollbar-width:none;${outer}`,
+      box('position:absolute;left:0;top:0;width:60px;height:50px;scroll-snap-align:start', '') + box(`position:absolute;left:${at}px;top:0;width:60px;height:50px;scroll-snap-align:start`, '')
+      + box('margin-left:70px;width:40px;height:40px;overflow:clip', box('position:relative;width:100px;height:40px;direction:rtl;overflow:auto hidden;scrollbar-width:none', box('width:200px;height:20px', '') + button(20, `position:absolute;left:${left}px;top:0`))));
+    // where the outer one stops, and how far the button shows at most, by a pointer, at every whole px of both
+    const seen = (body: string) => on(body, (p) => p.evaluate(() => {
+      const button = document.querySelector('button')!;
+      const [inner, outer] = [button.parentElement!, document.querySelector('div')!];
+      const stops = new Set<number>();
+      let most = 0;
+      for (let x = 0; x <= outer.scrollWidth - outer.clientWidth; x++) {
+        outer.scrollLeft = x;
+        stops.add(outer.scrollLeft);
+        for (let y = 0; y >= inner.clientWidth - inner.scrollWidth; y--) {
+          inner.scrollLeft = y;
+          const { left, top } = button.getBoundingClientRect();
+          most = Math.max(most, Array.from({ length: 20 }, (_, i) => document.elementFromPoint(left + i + 0.5, top + 4) === button).filter(Boolean).length);
+        }
+      }
+      return { stops: stops.size > 2 ? 'any' : [...stops], most };
+    }));
+    const snapping = page('scroll-snap-type:x mandatory', 130);
+    expect(await seen(snapping)).toEqual({ stops: [0, 130], most: 0 });
+    expect(await said(snapping)).toBe('edge');
+    // an outer one that stops anywhere shows it, which isn't told either
+    expect(await seen(page('', 130))).toEqual({ stops: 'any', most: 20 });
+    expect(await said(page('', 130))).toBe('edge');
+    // it shows in the inner one as the page is, and the outer one brings that in
+    expect(await said(page('', 130, 10))).toBe('whole');
+    // nor does a third one around the two: what the second has to bring in is not where it is drawn as the page is
+    const third = (width: number) => box(`position:relative;width:${width}px;height:50px;overflow:auto hidden;scrollbar-width:none`, box('width:200px', page('', 130, 10)));
+    expect([await said(third(90)), await said(third(40))]).toEqual(['edge', 'edge']);
+    // but where it shows in both as the page is
+    const all = (width: number) => said(box(`width:${width}px;height:50px;overflow:auto hidden;scrollbar-width:none`, box('width:200px', page('', 130, 10).replace('margin-left:70px', 'margin-left:0'))));
+    expect([await all(90), await all(20)]).toEqual(['whole', 'whole']);
   });
   it('a text that the added spacing takes out of view fails web/text-spacing there, and one that stays in view does not', async () => {
     const text = (left: number, width: number) => hiding(box('width:260px;height:60px;overflow:auto hidden', box(`margin-left:${left}px;width:max-content;white-space:nowrap`, 'Test input') + box(`width:${width}px;height:1px`, '')), 'width:200px;height:60px');
