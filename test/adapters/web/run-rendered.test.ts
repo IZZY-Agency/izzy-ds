@@ -337,6 +337,38 @@ describe('axe at 320 px', () => {
     const [r] = unitResults(unitWith(['axe', 'motion']), { id: state.id, axe: [], motion: [...motion], motionNotes: ['test input: a note'], motionUnjudged: left }, undefined, true, CLI);
     expect(r).toEqual({ ...base, outcome, findings: [...motion], detail: 'test input: a note', unjudged: left });
   });
+  // issue #354: axe judged the page without the frames in which it would wait for good
+  const FRAME = 'body > main:nth-of-type(1) > iframe:nth-of-type(1)';
+  const embed = (...names: string[]) => names.map((frame) => ({ frame }));
+  const NO_SCRIPT = 'no script runs there, as in a sandbox without allow-scripts, and axe waits for a timer after each rule; not judged: what';
+  it.each<[string, NonNullable<UnitOutcome['axeFramesLeft']>, string, true | undefined]>([
+    ['one that runs no scripts', embed(FRAME), `axe left out the frame ${FRAME}: ${NO_SCRIPT} it shows, and its title; check that by hand`, undefined],
+    ['one that gave no timer', [{ frame: FRAME, noTimerWithin: 7_900 }], `axe left out the frame ${FRAME}: no timer of 0 ms called back there within 8 s (a fake clock holds them back, or the page was busy that long), and axe waits for a timer after each rule; ` +
+      "not judged: what it shows, and its title; give the frame's page the browser's own clock, without a fake one, or check that by hand", true],
+    ['two', embed('a', 'b'), `axe left out the frames a, b: ${NO_SCRIPT} they show, and their title; check that by hand`, undefined],
+    ['more than are named', embed(...Array.from({ length: 12 }, (_, i) => `f${i}`)), `axe left out the frames f0, f1, f2, f3, f4, f5, f6, f7, f8, f9 and 2 more: ${NO_SCRIPT} they show, and their title; check that by hand`, undefined],
+    ['a name too long for a sentence', embed(`${'x'.repeat(10)}${'y'.repeat(300)}`), `axe left out the frame …${'y'.repeat(300)}: ${NO_SCRIPT} it shows, and its title; check that by hand`, undefined],
+  ])('names a frame axe was kept out of, at either width, and stores no result that a busy moment may have made: %s', (_, axeFramesLeft, detail, partial) => {
+    const left = [{ rule: 'web/axe-320/frame-title', why: 'test input', elements: [], more: true as const }];
+    const [wide] = unitResults(unitWith(['axe', 'motion']), { id: state.id, axe: [], axeFramesLeft, motion: [motionFinding(state)] }, undefined, true, CLI);
+    const narrow = judge([own], { id: own.id, axe: [], axeFramesLeft, axeUnjudged: left });
+    expect([wide!.outcome, wide!.detail, wide!.partial, wide!.findings]).toEqual(['fail', detail, partial, [motionFinding(state)]]);
+    expect([narrow.outcome, narrow.detail, narrow.partial, narrow.unjudged]).toEqual(['pass', detail, partial, left]);
+  });
+  it('names the frames of each reason in a sentence of their own', () => {
+    const [r] = unitResults(unitWith(['axe']), { id: state.id, axe: [], axeFramesLeft: [{ frame: 'a' }, { frame: 'b', noTimerWithin: 5000 }, { frame: 'c' }] }, undefined, true, CLI);
+    expect(r!.detail!.match(/axe left out the frames? [^:]*/g)).toEqual(['axe left out the frames a, c', 'axe left out the frame b']);
+    expect(r!.partial).toBe(true);
+  });
+  it.each<[string, string[], string[], boolean]>([
+    ['the same frame at both widths', [FRAME], [FRAME], true], ['a frame at 320 px alone', [], [FRAME], true], ['a frame at 1280 px alone', [FRAME], [], false],
+  ])('says "not at 1280" of a fault unless axe was kept out of more there: %s', (_, at1280, at320, claims) => {
+    const r = judge([state, own], { id: state.id, axe: [], axeFramesLeft: embed(...at1280) }, { ...NARROW, axeFramesLeft: embed(...at320) });
+    expect(rules(r)).toEqual(ALONE);
+    for (const f of r.findings) expect(f.message.startsWith('at 320 CSS px wide, and not at 1280: ')).toBe(claims);
+    expect((r.detail ?? '').includes('at 1280 CSS px axe left out a frame that it judged here, so these faults may be there too')).toBe(!claims);
+  });
+
   it.each([['alone', ['axe']], ['beside a finding of another check', ['axe', 'motion']]] as const)('an axe that did not run at 1280 px (%s) is no result there to compare with', (_, checks) => {
     const wide = unitWith([...checks]);
     const r = judge([wide, own], { id: wide.id, axeNotRun: { noTimerWithin: 5000 }, ...(checks.length === 2 ? { motion: [motionFinding(wide)] } : {}) }, NARROW);

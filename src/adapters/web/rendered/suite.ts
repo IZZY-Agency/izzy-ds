@@ -22,6 +22,7 @@ import { contentAt, readPageContent, type Known, type PageContent } from './cut-
 import { endEntrances, loopingAnimations, settle } from './looping-animations.js';
 import { frameWait, hoverDeadline, timersRun, timerWait } from './page-clock.js';
 import { REFLOW_VIEWPORTS, viewportFor } from './matrix.js';
+import { silentFrames, type SilentFrame } from './silent-frames.js';
 import { AXE_RULES, PLAN_ENV, STORYBOOK_CHROME, resultFile, screenshotsComparable, UPDATE_ENV, type RenderPlan, type RenderUnit, type UnitOutcome } from './plan-file.js';
 import { firstMove, doubtfulCount, parkedCount, REFLOW_RULE, reflowFaults, reflowUnjudged, unjudgedNote } from './reflow.js';
 import { addTextSpacing, heldSpacing, readHeld, TEXT_SPACING, TEXT_SPACING_RULE, textSpacingFaults, textSpacingNote, textSpacingUnjudged } from './text-spacing.js';
@@ -37,21 +38,34 @@ const targetText = (target: unknown): string =>
 
 const AXE_CANNOT_TELL = "axe can't tell whether it passes, and asks for a person's review";
 
-/** What axe can't tell, by rule, named with the `prefix` its findings have (AXE_RULES). One that threw is here too, and then the elements it names are not all it would have looked at. */
-export const axeUnjudged = (incomplete: readonly { id: string; error?: unknown; nodes: readonly { target: unknown }[] }[], prefix: string): UnjudgedItems[] =>
-  unjudgedField(incomplete.map((r) => ({ rule: `${prefix}${r.id}`, items: [
+const AXE_FRAME = 'axe was kept out of a frame in which no timer calls back';
+
+/**
+ * What axe can't tell, by rule, named with the `prefix` its findings have (AXE_RULES). One that threw is here too, and then the
+ * elements it names are not all it would have looked at. `outside`: the rules that did not see the whole page, as a frame was
+ * left out of it. Nobody knows what axe would have called the elements in there, nor the frame's own.
+ */
+export const axeUnjudged = (incomplete: readonly { id: string; error?: unknown; nodes: readonly { target: unknown }[] }[], prefix: string, outside: readonly string[] = []): UnjudgedItems[] =>
+  unjudgedField([...incomplete.map((r) => ({ rule: `${prefix}${r.id}`, items: [
     ...(r.error !== undefined || r.nodes.length === 0 ? [{ why: AXE_CANNOT_TELL, unknown: true as const }] : []),
     ...r.nodes.map((n) => ({ why: AXE_CANNOT_TELL, element: targetText(n.target) })),
-  ] })));
+    ...(outside.includes(r.id) ? [{ why: AXE_FRAME, unknown: true as const }] : []),
+  ] })), ...outside.filter((id) => !incomplete.some((r) => r.id === id)).map((id) => ({ rule: `${prefix}${id}`, items: [{ why: AXE_FRAME, unknown: true as const }] }))]);
 
-/** axe's own answer at the page's width: what fails, and by rule what it can't tell (`incomplete`), which no unit fails for. */
-async function axe(page: Page, tags: string[], prefix: string): Promise<{ axe: AxeResult[]; axeUnjudged?: UnjudgedItems[] }> {
+/** axe's own answer at the page's width, without the frames in `silent`: what fails, and by rule what it can't tell (`incomplete`), which no unit fails for. */
+async function axe(page: Page, tags: string[], prefix: string, silent: readonly SilentFrame[]): Promise<{ axe: AxeResult[]; axeUnjudged?: UnjudgedItems[] }> {
   const { default: AxeBuilder } = await import('@axe-core/playwright');
-  const results = await new AxeBuilder({ page }).withTags(tags).analyze();
+  const builder = new AxeBuilder({ page }).withTags(tags);
+  for (const { selectors } of silent) { // axe's labelled forms are for two and more
+    const [first, second, ...more] = selectors.map(([tree, inner, ...deeper]) => (inner === undefined ? tree! : { fromShadowDom: [tree!, inner, ...deeper] as [string, string, ...string[]] }));
+    builder.exclude(second === undefined ? first! : { fromFrames: [first!, second, ...more] });
+  }
+  const results = await builder.analyze();
   const failed = results.violations.flatMap((v) =>
     v.nodes.map((n) => ({ rule: v.id, impact: (n.impact ?? v.impact ?? null) as string | null, target: targetText(n.target), help: v.help })),
   );
-  const unjudged = axeUnjudged(results.incomplete, prefix);
+  const ran = [...results.violations, ...results.passes, ...results.incomplete, ...results.inapplicable].map((r) => r.id);
+  const unjudged = axeUnjudged(results.incomplete, prefix, silent.length === 0 ? [] : [...new Set(ran)]);
   return { axe: failed, ...(unjudged.length === 0 ? {} : { axeUnjudged: unjudged }) };
 }
 
@@ -252,11 +266,14 @@ async function render(browser: Browser, unit: RenderUnit, plan: RenderPlan, test
     if (narrow || runs.includes('axe')) {
       const unrest = await endEntrances(page);
       // the page as axe would read it: an entrance that ends can be what gives the timers back
-      const wait = timerWait(started, testInfo.timeout, runs.includes('motion'));
+      const timer = () => timerWait(started, testInfo.timeout, runs.includes('motion'));
+      const wait = timer();
       if (!(await timersRun(page, wait))) outcome.axeNotRun = { noTimerWithin: wait };
       else {
         if (unrest !== null) outcome.axeUnrest = unrest;
-        Object.assign(outcome, await axe(page, plan.a11yTags, AXE_RULES[narrow ? 'axe-320' : 'axe']));
+        const silent = await silentFrames(page, timer);
+        if (silent.length > 0) outcome.axeFramesLeft = silent.map(({ selectors: _, ...left }) => left);
+        Object.assign(outcome, await axe(page, plan.a11yTags, AXE_RULES[narrow ? 'axe-320' : 'axe'], silent));
       }
     }
     if (runs.includes('pseudo')) {

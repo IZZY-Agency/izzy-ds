@@ -213,7 +213,7 @@ export function plannedResults(
     if (wide === undefined || !wide.checks.includes('axe') || outcomes.get(wide.id)?.axeNotRun !== undefined) return undefined;
     const own = judged(wide).find((r) => r.unit === wide.id);
     return own === undefined || own.outcome === 'error' ? undefined
-      : { findings: own.findings.filter((f) => f.rule.startsWith(AXE_RULES.axe)), atRest: outcomes.get(wide.id)?.axeUnrest === undefined };
+      : { findings: own.findings.filter((f) => f.rule.startsWith(AXE_RULES.axe)), atRest: outcomes.get(wide.id)?.axeUnrest === undefined, left: (outcomes.get(wide.id)?.axeFramesLeft ?? []).map((f) => f.frame) };
   };
   return units.flatMap((u) => judged(u, u.checks.includes('axe-320') ? axeAtWide(u) : undefined));
 }
@@ -256,8 +256,8 @@ function resultsOf(b: Built, sibling: (check: string) => string = (c) => `${b.un
 const renderOf = (u: RenderUnit, element?: string, check?: string): NonNullable<Finding['render']> => ({
   component: u.component, state: u.state, config: u.config, ...(element === undefined ? {} : { element }), ...(check === undefined ? {} : { check }),
 });
-/** axe's findings at 1280 px as the state's own unit reports them, and whether the page was at rest when axe read it there. */
-interface AxeAtWide { findings: readonly Finding[]; atRest: boolean }
+/** axe's findings at 1280 px as the state's own unit reports them, whether the page was at rest when axe read it there, and the frames it was kept out of. */
+interface AxeAtWide { findings: readonly Finding[]; atRest: boolean; left: readonly string[] }
 const UNREST: Record<NonNullable<UnitOutcome['axeUnrest']>, string> = {
   running: 'axe read the page while an animation was still running, so what it found can depend on the moment',
   'no-frame': 'axe read the page before its animations were known to be over (it gave no animation frame in time), so what it found can depend on the moment',
@@ -266,6 +266,24 @@ const UNREST: Record<NonNullable<UnitOutcome['axeUnrest']>, string> = {
 const axeNotRun = (id: string, { noTimerWithin }: NonNullable<UnitOutcome['axeNotRun']>): string =>
   withHint(`axe did not run: no timer of 0 ms called back ${notWithin(noTimerWithin)}, and axe waits for one after each rule`,
     `give the state the browser's own clock, without a fake one, or, at level baseline, list ${id} in platforms.web.gaps with the reason`);
+type FrameLeft = NonNullable<UnitOutcome['axeFramesLeft']>[number];
+const FRAMES_NAMED = 10; // in one sentence; a name longer than this many characters keeps its end, where the frame is
+const FRAME_NAME = 300;
+/** What axe was kept out of, one sentence for each reason: which frames, why, and what nobody judged there. */
+function framesLeft(left: readonly FrameLeft[]): string[] {
+  const reasons = new Map<string, FrameLeft[]>();
+  for (const f of left) {
+    const why = f.noTimerWithin === undefined ? 'no script runs there, as in a sandbox without allow-scripts' : `no timer of 0 ms called back there ${notWithin(f.noTimerWithin)}`;
+    reasons.set(why, [...(reasons.get(why) ?? []), f]);
+  }
+  return [...reasons].map(([why, frames]) => {
+    const names = frames.slice(0, FRAMES_NAMED).map((f) => (f.frame.length > FRAME_NAME ? `…${f.frame.slice(-FRAME_NAME)}` : f.frame));
+    const more = frames.length - names.length;
+    const one = frames.length === 1;
+    return withHint(`axe left out the frame${one ? '' : 's'} ${names.join(', ')}${more === 0 ? '' : ` and ${more} more`}: ${why}, and axe waits for a timer after each rule; not judged: what ${one ? 'it shows, and its' : 'they show, and their'} title`,
+      `${frames[0]!.noTimerWithin === undefined ? '' : "give the frame's page the browser's own clock, without a fake one, or "}check that by hand`);
+  });
+}
 type AxeNode = NonNullable<UnitOutcome['axe']>[number];
 const axeFinding = (u: RenderUnit, a: AxeNode): Finding => ({
   rule: `${AXE_RULES.axe}${a.rule}`, scope: 'web', stage: 'rendered', message: `${a.help} (axe ${a.rule}${a.impact === null ? '' : `, ${a.impact}`})`,
@@ -274,20 +292,21 @@ const axeFinding = (u: RenderUnit, a: AxeNode): Finding => ({
 /**
  * What axe found at 320 px (issue #270), without what it also found at 1280 (`wide`; undefined: no result there in this
  * run). "Not at 1280" is said only of two pages at rest: where an animation may still have run, the moment may be the
- * difference.
+ * difference. Nor is it said where axe was kept out of a frame at 1280 that it judged here (`left`: those it was kept out of here).
  * Two are the same when the finding at 1280 px would have the same id: the one a baseline and an exception know it by. The
  * rule is one of its own, web/axe-320/<rule>: under web/axe/<rule> what is accepted at 320 px alone would hide the same fault
  * at 1280 later.
  */
-function axeNarrowFindings(u: RenderUnit, narrow: readonly AxeNode[], atRest: boolean, wide: AxeAtWide | undefined): { findings: Finding[]; notes: string[] } {
+function axeNarrowFindings(u: RenderUnit, narrow: readonly AxeNode[], atRest: boolean, wide: AxeAtWide | undefined, left: readonly FrameLeft[]): { findings: Finding[]; notes: string[] } {
   const at = narrow.map((a) => ({ a, twin: axeFinding(u, a) }));
   const ids = fingerprintAll([...at.map((x) => x.twin), ...(wide?.findings ?? [])]);
   const wideIds = new Set((wide?.findings ?? []).map((f) => ids.get(f)!.id));
   const only = at.filter((x) => !wideIds.has(ids.get(x.twin)!.id));
   const twice = at.length - only.length;
+  const unseen = (wide?.left ?? []).some((name) => !left.some((f) => f.frame === name));
   return {
     findings: only.map(({ a, twin }) => ({
-      ...twin, rule: `${AXE_RULES['axe-320']}${a.rule}`, message: `at 320 CSS px wide${atRest && wide?.atRest === true ? ', and not at 1280' : ''}: ${twin.message}`, render: renderOf(u, a.target, 'axe-320'),
+      ...twin, rule: `${AXE_RULES['axe-320']}${a.rule}`, message: `at 320 CSS px wide${atRest && wide?.atRest === true && !unseen ? ', and not at 1280' : ''}: ${twin.message}`, render: renderOf(u, a.target, 'axe-320'),
     })),
     notes: [
       ...(twice === 0 ? [] : [twice === 1
@@ -295,6 +314,7 @@ function axeNarrowFindings(u: RenderUnit, narrow: readonly AxeNode[], atRest: bo
         : `${twice} faults that axe found at 320 CSS px are there at 1280 too, and are findings of the state's own unit`]),
       ...(wide === undefined && only.length > 0 ? ['axe has no result at 1280 CSS px in this run, so these faults may be there too'] : []),
       ...(wide?.atRest === false && only.length > 0 ? ['at 1280 CSS px axe read the page before its animations were known to be over, so these faults may be there too'] : []),
+      ...(unseen && only.length > 0 ? ['at 1280 CSS px axe left out a frame that it judged here, so these faults may be there too'] : []),
     ],
   };
 }
@@ -375,6 +395,9 @@ export function unitResults(u: RenderUnit, o: UnitOutcome, imp: Impeccable | und
     if (o.error !== undefined && carried.length > 0) main.errors.push(o.error);
     else {
       if (o.axeUnrest !== undefined) main.notes.push(UNREST[o.axeUnrest]);
+      main.notes.push(...framesLeft(o.axeFramesLeft ?? []));
+      // a frame without scripts is the same the next time; one that gave no timer in time may only have been busy
+      if (o.axeFramesLeft?.some((f) => f.noTimerWithin !== undefined)) main.partial = true;
       main.unjudged.push(...(carried.includes('axe-320') ? axeNarrowUnjudged(u, o.axeUnjudged ?? [], axeWide) : o.axeUnjudged ?? []), ...(o.reflowUnjudged ?? []), ...(o.textSpacingUnjudged ?? []));
       if (carried.includes('axe')) {
         // An axe that did not run is one unit, `#axe`, whatever else the visit found: a team lists that id as a gap, and it
@@ -393,7 +416,7 @@ export function unitResults(u: RenderUnit, o: UnitOutcome, imp: Impeccable | und
         if (o.axeNotRun !== undefined) main.notRun.push({ check: 'axe-320', why: axeNotRun(u.id, o.axeNotRun) });
         else if (o.axe === undefined) main.errors.push('axe recorded no result');
         else {
-          const { findings, notes } = axeNarrowFindings(u, o.axe, o.axeUnrest === undefined, axeWide);
+          const { findings, notes } = axeNarrowFindings(u, o.axe, o.axeUnrest === undefined, axeWide, o.axeFramesLeft ?? []);
           main.findings.push(...findings);
           main.notes.push(...notes);
         }

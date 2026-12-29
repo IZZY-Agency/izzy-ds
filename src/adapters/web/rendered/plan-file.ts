@@ -51,6 +51,7 @@ export interface UnitOutcome {
   axe?: { rule: string; impact: string | null; target: string; help: string }[]; // at the width of the unit's visit
   axeUnjudged?: UnjudgedItems[]; // what axe says it can't tell (its `incomplete`), by the rule of its finding (AXE_RULES)
   axeNotRun?: { noTimerWithin: number }; // axe did not run: the ms the page was given for a timer (timersRun); absent: it did, or it is no check of the unit
+  axeFramesLeft?: { frame: string; noTimerWithin?: number }[]; // the frames axe was kept out of (silentFrames), with the ms each was given for a timer; without: it runs no scripts
   axeUnrest?: 'running' | 'no-frame'; // why the page may not have been at rest when axe read it (endEntrances); absent: it was
   pseudo?: { wired: boolean; hardCoded: TextItem[] };
   motion?: Finding[]; // loopingAnimations' findings
