@@ -167,7 +167,8 @@ const unitResult = z
 // now is counted as not judged.
 // Format 13 (#339): a format 12 entry may hold a pass of the check for hard-coded strings that didn't read a form's text, or a
 // finding of it at a wrong place; as with format 9, the kit's version doesn't tell the two apart.
-const CACHE_FORMAT = 13;
+// Format 14 (#340): a format 13 entry may hold a fail for content that shows, in a scrolling region that something around it cuts.
+const CACHE_FORMAT = 14;
 const entry = z.object({ version: z.literal(CACHE_FORMAT), key: z.string(), digest: z.string().min(1), results: z.array(unitResult) }).strict();
 
 interface OddPath {
