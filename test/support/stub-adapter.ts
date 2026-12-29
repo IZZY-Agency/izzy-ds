@@ -18,6 +18,7 @@ export interface StubInit {
   filesForTools?: Adapter['filesForTools'];
   filesForCompile?: Adapter['filesForCompile'];
   sourceAlsoReads?: Adapter['sourceAlsoReads'];
+  sourceLeavesOut?: Adapter['sourceLeavesOut'];
 }
 export interface StubAdapter extends Adapter {
   calls: { method: string; stage?: string; stages?: readonly Stage[]; scope?: CheckScope; files?: string[]; noTools?: true }[];
@@ -74,5 +75,6 @@ export function stubAdapter(platform: Platform, init: StubInit = {}): StubAdapte
   if (init.filesForTools) adapter.filesForTools = init.filesForTools;
   if (init.filesForCompile) adapter.filesForCompile = init.filesForCompile;
   if (init.sourceAlsoReads) adapter.sourceAlsoReads = init.sourceAlsoReads;
+  if (init.sourceLeavesOut) adapter.sourceLeavesOut = init.sourceLeavesOut;
   return adapter;
 }

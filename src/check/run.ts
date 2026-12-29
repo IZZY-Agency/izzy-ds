@@ -16,7 +16,9 @@
 //   <p>:rendered in a read-only run without builds (not-run, build);
 //   <p>:source:not-checked (error): at edit, the files in scope a refused tool held back while the stage ran on the
 //   others (Adapter.filesForTools);
-//   <p>:source:deleted (pass, with an advice): at edit, the changed paths of the platform that are not there (issue #295).
+//   <p>:source:deleted (pass, with an advice): at edit, the changed paths of the platform that are not there (issue #295);
+//   <p>:source:left-out (pass, with an advice): at edit, the changed files the source stage leaves out, with the reason
+//   (Adapter.sourceLeavesOut, issue #328); an error when the adapter fails to say.
 // The rendered stage (rendered.ts) adds <p>:rendered for a digest it can't compute and <p>:coverage:<Name>/<state>.
 // Evaluation turns a unit into an error, dropping its findings, when a finding's file isn't a repo path (so no such
 // path is ever stored) or when two findings in the run share one baseline id (so one accepted entry can never cover
@@ -33,7 +35,7 @@
 // served from the cache is a pass or fail of identical inputs, so it counts exactly as the fresh unit it reuses.
 // --update-baseline prunes nothing at all after a run that exits 2 (baseline-ops.ts).
 import { adapters as registeredAdapters } from '../adapters/index.js';
-import type { Adapter } from '../core/adapter.js';
+import type { Adapter, LeftOutFile } from '../core/adapter.js';
 import { compareTools, loadCompat, type Compat } from '../core/compat.js';
 import { ConfigError, loadConfig, policiesOf, type Config } from '../core/config.js';
 import { isCI } from '../core/env.js';
@@ -270,6 +272,21 @@ export async function checkRun(opts: RunCheckOptions, extras: RunCheckExtras = {
     const others = editsSource(pa, [...editedFiles(pa).filter((f) => !named.has(f)), ...(opts.rejected ?? [])]) || (await editsLink(pa));
     return { held: scope.files.filter((f) => named.has(f)), others, rest: { ...scope, files: rest } };
   };
+  // The changed files the source stage leaves out, with its reasons (issue #328). They stay in the stage's scope as well, as
+  // a compile may read one through an import
+  const leftOutOf = async (pa: PreparedAdapter): Promise<LeftOutFile[] | CheckUnitResult> => {
+    if (pa.adapter.sourceLeavesOut === undefined) return [];
+    const there = editedFiles(pa).filter((f) => !gone.has(f) && repoPaths(root, run).matches(f, sourceGlobs(pa)));
+    const also = new Set(pa.adapter.sourceAlsoReads?.(pa.ctx, there) ?? []);
+    const files = there.filter((f) => !also.has(f));
+    if (files.length === 0) return [];
+    try {
+      return await pa.adapter.sourceLeavesOut({ ...pa.ctx, scope: { all: false, files, components: [] } });
+    } catch (err) {
+      return errorUnit(`${pa.platform}:source:left-out`, pa.platform, 'source', messageOf(err));
+    }
+  };
+  const leftOut = new Map<PreparedAdapter, LeftOutFile[]>();
   const toRun: { pa: PreparedAdapter; stages: AdapterStage[] }[] = [];
   for (const pa of ready) {
     const st: AdapterStage[] = [];
@@ -283,6 +300,9 @@ export async function checkRun(opts: RunCheckOptions, extras: RunCheckExtras = {
       for (const s of st) if (deleted.length === 0 || editsMore(pa)) results.push(offHostUnit(pa, `${pa.platform}:${s}`, s));
       continue;
     }
+    const left = tier === 'edit' && !scope.all && st.includes('source') ? await leftOutOf(pa) : [];
+    if (Array.isArray(left)) leftOut.set(pa, left);
+    else results.push(left);
     // The rendered stage is a build: a run that may start none leaves it out here, whoever the caller is (issue #172).
     if (noBuilds && st.includes('rendered')) results.push(notBuiltUnit(pa.platform, cli));
     const allowed = noBuilds ? st.filter((s) => s !== 'rendered') : st;
@@ -313,6 +333,10 @@ export async function checkRun(opts: RunCheckOptions, extras: RunCheckExtras = {
     const { tools, errors } = compared[i]!;
     results.push(...errors);
     const split = splits[i];
+    // one a refused tool holds back is said below, as not checked
+    const refused = new Set(errors.length > 0 ? split?.held : []);
+    const left = (leftOut.get(entry.pa) ?? []).filter(({ file }) => !refused.has(file));
+    if (left.length > 0) results.push(leftOutUnit(entry.pa.platform, left));
     if (split?.held.length === 0) passed.push({ ...entry, tools: {}, noTools: true });
     else if (tools && errors.length === 0) passed.push({ ...entry, tools });
     else if (split !== undefined) {
@@ -375,8 +399,10 @@ export async function checkRun(opts: RunCheckOptions, extras: RunCheckExtras = {
       continue;
     }
     // selected only by a changed name no path can hold, or by a changed link: the adapter says whether it would check
-    // that file, or what that link leads to, and nothing is an answer (issues #121 and #252). So it is where every file is gone
-    const mayBeEmpty = tier === 'edit' && !scope.all && !editsSource(pa, editedFiles(pa).filter((f) => !gone.has(f)));
+    // that file, or what that link leads to, and nothing is an answer (issues #121 and #252). So it is where every file is
+    // gone, or is one the adapter gave a reason to leave out
+    const answered = new Set([...gone, ...(leftOut.get(pa) ?? []).map((x) => x.file)]);
+    const mayBeEmpty = tier === 'edit' && !scope.all && !editsSource(pa, editedFiles(pa).filter((f) => !answered.has(f)));
     results.push(...(await runStage(pa, 'source', tier === 'edit' ? scope : { all: true }, { mayBeEmpty, noTools })));
   }
   // 7. Rendered, on the same platforms: the components the graph selects, with cached results reused (rendered.ts).
@@ -505,7 +531,7 @@ function notCheckedUnit(p: Platform, files: readonly string[], compiled: readonl
   };
 }
 
-const MAX_NAMED = 20; // how many of the paths that are gone are named, the rest counted
+const MAX_NAMED = 20; // how many of the paths that are gone, or left out, are named, the rest counted
 
 // It passes, as nothing is wrong with a deleted file, and its advice is printed under every policy. Without git, which a hook may
 // not have, a path that is gone can't be told from one that never was, so the words hold for both.
@@ -515,6 +541,17 @@ function deletedUnit(p: Platform, files: readonly string[]): CheckUnitResult {
   return {
     unit: `${p}:source:deleted`, scope: p, stage: 'source', outcome: 'pass', findings: [],
     advice: `these changed paths are not there now (deleted or moved, or never there), so nothing in them was checked: ${names}${more}`,
+  };
+}
+
+// It passes too: the project's own globs reach a file the stage has no check for. A reason is said once, after its files.
+function leftOutUnit(p: Platform, files: readonly LeftOutFile[]): CheckUnitResult {
+  const byWhy = Map.groupBy([...files].sort((a, b) => compare(a.why, b.why) || compare(a.file, b.file)).slice(0, MAX_NAMED), (x) => x.why);
+  const names = [...byWhy].map(([why, of]) => `${of.map((x) => quoted(x.file)).join(', ')} (${why})`).join('; ');
+  const more = files.length > MAX_NAMED ? `, and ${files.length - MAX_NAMED} more` : '';
+  return {
+    unit: `${p}:source:left-out`, scope: p, stage: 'source', outcome: 'pass', findings: [],
+    advice: `the source stage leaves these changed files out, so it checked none of them by itself: ${names}${more}`,
   };
 }
 

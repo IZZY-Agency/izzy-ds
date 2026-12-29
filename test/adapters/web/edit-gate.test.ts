@@ -42,6 +42,7 @@ const copy = (file: string, outcome = 'fail'): [string, string] => [`web:source:
 const pseudo = (outcome = 'pass'): [string, string] => [`web:source:pseudo-locale:${PSEUDO}`, outcome];
 const DELETED: [string, string] = ['web:source:deleted', 'pass'];
 const NOT_CHECKED: [string, string] = ['web:source:not-checked', 'error'];
+const LEFT_OUT: [string, string] = ['web:source:left-out', 'pass'];
 const compats = (r: Awaited<ReturnType<typeof edit>>) => r.results.filter(([u]) => u.startsWith('web:compat'));
 
 beforeEach(async () => {
@@ -55,6 +56,53 @@ beforeEach(async () => {
   await runBuild(root, await loadConfig(root));
 });
 afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+describe('a changed file the source stage leaves out, on web (issue #328)', () => {
+  const rows: [string, string, string][] = [
+    ['a note', 'src/README.md', 'it is no stylesheet, template or script'],
+    ['a picture', 'src/logo.png', 'it is no stylesheet, template or script'],
+    ['a script under node_modules', 'src/node_modules/p/a.js', 'it lies in a node_modules folder, which the check never enters'],
+    ['a generated stylesheet', 'src/gen/a.css', 'platforms.web.generated leaves it out'],
+    ["the kit's own stylesheet", 'tokens-dist/css/tokens.css', 'izzy-ds writes this file, and the freshness check compares it'],
+  ];
+  it.each(rows)('%s alone: it is named with the reason, no tool is asked for, exit 0; beside a catalog both are said', async (_kind, file, why) => {
+    configure({ source: ['src/**/*', 'tokens-dist/**/*'], generated: ['src/gen/**'] });
+    if (!file.startsWith('tokens-dist/')) write(file, 'test input\n');
+    const alone = await edit([file]);
+    expect(alone.results).toEqual([LEFT_OUT]);
+    expect(alone.report.results[0]!.advice).toBe(`the source stage leaves these changed files out, so it checked none of them by itself: "${file}" (${why})`);
+    expect(alone.code).toBe(0);
+    expect((await edit([file, FR])).results).toEqual([LEFT_OUT, copy(FR)]);
+  });
+
+  it('a catalog and a kind izzy-ds reports as unsupported are not left out', async () => {
+    configure({ source: ['src/**/*', 'locales/*'] });
+    write('src/a.sass', 'a\n'); // test input
+    expect((await edit([FR])).results).toEqual([copy(FR)]);
+    expect((await edit(['src/a.sass'])).results).not.toContainEqual(LEFT_OUT);
+  });
+});
+
+// The globs `izzy-ds init` writes for web (src/lifecycle/defaults.ts), over a clean file of each kind they match
+describe('a clean file under the installed globs at edit, on web (issue #328)', () => {
+  const clean: [string, string][] = [ // test inputs
+    ['src/c.css', CSS], ['src/c.scss', CSS.replace('/* Test input */', '// Test input')], ['src/c.less', CSS], ['src/C.tsx', TSX], ['src/C.jsx', TSX],
+    ['src/c.html', '<p style="color: var(--fx-color-text-default)">a</p>\n'], ['src/C.vue', '<template><p>a</p></template>\n'], ['src/C.svelte', '<p>a</p>\n'], ['src/C.astro', '<p>a</p>\n'],
+  ];
+  const installed = { source: ['src/**/*.{css,scss,less,astro,vue,svelte,tsx,jsx,html}'] };
+  it.each(clean)('%s: the tools there it has passing units and nothing fails; absent it is refused', async (file, text) => {
+    configure(installed);
+    write(file, text);
+    const absent = await edit([file]);
+    expect([absent.results, absent.code]).toEqual([compats(absent), 2]);
+    packageJson({ sass: '1.0.0', less: '4.0.0' });
+    withTools();
+    const r = await edit([file]);
+    expect(r.results.filter(([, o]) => o === 'fail' || o === 'error' || o === 'not-run')).toEqual([]);
+    expect(r.results.filter(([u, o]) => u.endsWith(`:${file}`) && o === 'pass').length).toBeGreaterThan(0);
+    expect(r.code).toBe(0);
+  }, 120_000);
+});
 
 // no npm tool is installed in these but where a test says so
 describe('an edited translation catalog at edit (issue #285)', () => {
@@ -242,13 +290,13 @@ describe('a deleted file at edit, on web (issue #295)', () => {
       configure({ source: ['src/**/*'] });
       write('src/README.md', 'test input\n');
       packageJson({ tailwindcss: '4.0.0' });
-      expect(await edit(['src/README.md'])).toMatchObject({ results: [['web:source:none', 'not-run']], code: 1 });
+      expect(await edit(['src/README.md'])).toMatchObject({ results: [LEFT_OUT], code: 0 }); // issue #328
       write('src/tw.css', "@import 'tailwindcss';\n");
       const held = await edit(['src/README.md']);
       expect(held.results).toEqual([...compats(held), NOT_CHECKED]);
       expect(held.report.results.at(-1)!.detail).toMatch(/were not checked, as .*: "src\/README\.md"; a stylesheet that is compiled may read these paths, so they need the tools: "src\/README\.md"/);
       write('src/tw2.css', "@import 'tailwindcss';\n"); // two, and none named: the check compiles neither
-      expect((await edit(['src/README.md'])).results).toEqual([['web:source:none', 'not-run']]);
+      expect((await edit(['src/README.md'])).results).toEqual([LEFT_OUT]);
       configure({ options: { tailwindEntry: 'src/tw.css' } });
       expect((await edit(['src/README.md'])).results).toContainEqual(NOT_CHECKED);
     });

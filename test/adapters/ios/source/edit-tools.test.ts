@@ -30,12 +30,13 @@ interface Edit {
   tools?: 'there' | 'absent' | 'no SwiftLint'; // the last: an Xcode is there, SwiftLint is not
   source?: string[];
   generated?: string[];
+  translations?: string[];
   more?: Record<string, string>; // files besides FILES
   prepare?: (root: string) => void;
 }
 
-async function edit({ files, tools: which = 'absent', source = ['ios/**/*.swift'], generated = [], more = {}, prepare }: Edit) {
-  const ios = { level: 'strict', source, generated, translations: ['ios/**/*.xcstrings'], options: OPTIONS };
+async function edit({ files, tools: which = 'absent', source = ['ios/**/*.swift'], generated = [], translations = ['ios/**/*.xcstrings'], more = {}, prepare }: Edit) {
+  const ios = { level: 'strict', source, generated, translations, options: OPTIONS };
   const registry = testRegistry(['color.text.default']);
   const root = await (which === 'there' ? repo : makeRepo)({
     '.izzy-ds/config.json': JSON.stringify({ version: 1, role: 'both', prefix: 'izzy', sourceLocale: 'en', locales: ['en'], a11yLevel: 'AA', core: { level: 'observe' }, platforms: { ios }, outputs: ['ios'] }),
@@ -56,6 +57,52 @@ const COPY: [string, string] = [`ios:source:copy:${CATALOG}`, 'fail'];
 const HELD: [string, string] = ['ios:source:not-checked', 'error'];
 
 const DELETED: [string, string] = ['ios:source:deleted', 'pass'];
+
+const LEFT_OUT: [string, string] = ['ios:source:left-out', 'pass'];
+
+describe('a changed file the source stage leaves out, on iOS (issue #328)', () => {
+  const [NO_SWIFT, NO_CATALOG] = ['it is no Swift file (.swift)', 'it is no String Catalog (.xcstrings)'];
+  const PRUNED = 'it lies in a folder that holds no source of the project (.izzy-ds, .build, DerivedData, Pods)';
+  const rows: [string, string, Partial<Edit>, string][] = [
+    ['a .strings file under wide translations', 'ios/App/fr.lproj/Localizable.strings', { translations: ['ios/**/*'] }, NO_CATALOG],
+    ['a file neither walk takes', 'ios/App/View.m', { source: ['ios/**/*'], translations: ['ios/**/*'] }, `${NO_SWIFT}, and ${NO_CATALOG}`],
+    ['a Swift file under node_modules', 'ios/node_modules/p/B.swift', {}, 'it lies in a node_modules folder, which the check never enters'],
+    ['a Swift file under Pods', 'ios/Pods/P/B.swift', {}, PRUNED],
+    ['a generated Swift file', 'ios/Gen/B.swift', { generated: ['ios/Gen/**'] }, 'platforms.ios.generated leaves it out'],
+    ['a token file izzy-ds writes', TOKENS, {}, 'izzy-ds writes this file'],
+    ["a catalog of the kit's folder", 'ios/.izzy-ds/A.xcstrings', { translations: ['ios/.izzy-ds/*.xcstrings', 'ios/**/*.xcstrings'] }, 'it lies in a .izzy-ds folder, which izzy-ds writes'],
+  ];
+  it.each(rows)('%s alone: it is named with the reason, no tool is asked for, exit 0; beside a catalog both are said', async (_kind, file, over, why) => {
+    const more = { [file]: 'test input\n' };
+    const alone = await edit({ ...over, files: [file], more });
+    expect(alone.results).toEqual([LEFT_OUT]);
+    expect(alone.units[0]!.advice).toBe(`the source stage leaves these changed files out, so it checked none of them by itself: "${file}" (${why})`);
+    expect([alone.calls, alone.exitCode]).toEqual([[], 0]);
+    expect((await edit({ ...over, files: [file, CATALOG], more })).results).toEqual([LEFT_OUT, COPY]);
+  });
+});
+
+describe.skipIf(process.platform === 'win32')('Swift under node_modules below a linked folder (issue #328)', () => {
+  it('is left out: the iOS walk would take no such file, so no link answers for it', async () => {
+    const prepare = (root: string) => symlinkSync('../shared', path.join(root, 'ios/Linked'));
+    const r = await edit({ files: ['ios/Linked/node_modules/B.swift'], more: { 'shared/node_modules/B.swift': CODE }, prepare });
+    expect([r.results, r.exitCode]).toEqual([[LEFT_OUT], 0]);
+  });
+});
+
+// `ios/**/*.swift` and `ios/**/*.xcstrings` are what `izzy-ds add ios` writes for a project in ios/ (install/steps.ts)
+describe('a clean file under the installed globs at edit, on iOS (issue #328)', () => {
+  const CLEAN = 'ios/App/Clean.xcstrings';
+  const more = { [CLEAN]: JSON.stringify({ sourceLanguage: 'en', strings: { Welcome: { extractionState: 'extracted_with_value' } }, version: '1.0' }) }; // test input
+  it.each(['there', 'absent'] as const)('a String Catalog, the tools %s: its copy unit passes, exit 0', async (which) => {
+    expect(await edit({ files: [CLEAN], tools: which, more })).toMatchObject({ results: [[`ios:source:copy:${CLEAN}`, 'pass']], exitCode: 0 });
+  });
+  it('a Swift file: a unit of each tool passes it; without the tools it is refused', async () => {
+    const there = await edit({ files: [SWIFT], tools: 'there' });
+    expect([there.results.every(([, o]) => o === 'pass'), there.results.length > 0, there.exitCode]).toEqual([true, true, 0]);
+    expect(await edit({ files: [SWIFT] })).toMatchObject({ results: [['ios:compat:xcode', 'error']], exitCode: 2 });
+  });
+});
 
 describe('a deleted file at edit, on iOS (issue #295)', () => {
   const gone = (file: string) => ({ files: [file], prepare: (root: string) => rmSync(path.join(root, file)) });
@@ -126,15 +173,15 @@ describe('check --tier edit with the iOS tools absent (issue #145)', () => {
     symlinkSync('../elsewhere', path.join(root, 'ios/Linked'));
   };
   it.each([
-    ['under platforms.ios.generated', SWIFT, { generated: ['ios/App/A.swift'] }, []],
-    ['a token file the registry names', TOKENS, {}, []],
-    ['in Pods', 'ios/Pods/P.swift', { more: { 'ios/Pods/P.swift': CODE } }, []],
-    ['a folder of that name', 'ios/Dir.swift', { prepare: (root) => mkdirSync(path.join(root, 'ios/Dir.swift')) }, []],
-    ['a link', SWIFT, { prepare: link(SWIFT) }, [[`ios:source:link:${SWIFT}`, 'error']]],
-    ['below a linked folder', 'ios/Linked/A.swift', { prepare: linkedFolder }, [['ios:source:link:ios/Linked', 'error']]],
+    ['under platforms.ios.generated', SWIFT, { generated: ['ios/App/A.swift'] }, [LEFT_OUT, COPY]],
+    ['a token file the registry names', TOKENS, {}, [LEFT_OUT, COPY]],
+    ['in Pods', 'ios/Pods/P.swift', { more: { 'ios/Pods/P.swift': CODE } }, [LEFT_OUT, COPY]],
+    ['a folder of that name', 'ios/Dir.swift', { prepare: (root) => mkdirSync(path.join(root, 'ios/Dir.swift')) }, [COPY]],
+    ['a link', SWIFT, { prepare: link(SWIFT) }, [COPY, [`ios:source:link:${SWIFT}`, 'error']]],
+    ['below a linked folder', 'ios/Linked/A.swift', { prepare: linkedFolder }, [COPY, ['ios:source:link:ios/Linked', 'error']]],
   ] as [string, string, Partial<Edit>, [string, string][]][])('Swift that is %s asks for no tool', async (_what, file, over, said) => {
     const { results, calls } = await edit({ files: [file, CATALOG], ...over });
-    expect(results).toEqual([COPY, ...said]);
+    expect(results).toEqual(said);
     expect(calls).toEqual([]);
     expect((await edit({ tools: 'there', files: [file, CATALOG], ...over })).results).toEqual(results);
   });
@@ -158,7 +205,7 @@ describe('check --tier edit with the iOS tools absent (issue #145)', () => {
 
   // what a wide glob may reach besides: the stage takes no such file
   it.each(['ios/App/Info.plist', 'ios/App/View.m', 'ios/App/Upper.SWIFT'])('%s needs no tool', async (file) => {
-    expect(await edit({ files: [file], source: ['ios/**/*'], more: { [file]: 'test input\n' } })).toMatchObject({ results: [['ios:source:none', 'not-run']], calls: [] });
+    expect(await edit({ files: [file], source: ['ios/**/*'], more: { [file]: 'test input\n' } })).toMatchObject({ results: [LEFT_OUT], calls: [], exitCode: 0 });
   });
 });
 

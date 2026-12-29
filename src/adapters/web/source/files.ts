@@ -1,7 +1,8 @@
 // The web source set and the run-wide value scope (Plan 4 Task 9): which files the source stage checks, and what every
 // check of them shares (the registry index with the Tailwind theme names, feeds, preprocessor variables, functions).
-import type { AdapterContext } from '../../../core/adapter.js';
+import type { AdapterContext, LeftOutFile } from '../../../core/adapter.js';
 import { gapsInScope } from '../../../check/gaps.js';
+import { byGenerated, leftOutFiles } from '../../../check/left-out.js';
 import { linksInScope, sourceLinks, type SourceLink } from '../../../check/links.js';
 import { keepEndings, repoPaths, walkRepo, type RepoGap } from '../../../core/glob.js';
 import { indexRegistry, type RegistryToken } from '../../../core/registry.js';
@@ -58,15 +59,32 @@ export async function sourceFiles(ctx: AdapterContext<WebOptions>): Promise<Sour
   return narrow(await wholeSourceFiles(ctx), ctx);
 }
 
-/** The whole source set, whatever the context's scope: one walk of the source globs. */
-export async function wholeSourceFiles(ctx: AdapterContext<WebOptions>): Promise<WholeSource> {
+// a name counts as a gap only for a file some check reads: one of a known kind
+const known = (file: string) => Object.values(kindsOf([file])).some((list) => list.length > 0);
+
+/** The changed files the walk below doesn't take, and why (Adapter.sourceLeavesOut). A compile may still read one through an import. */
+export async function webLeftOut(ctx: AdapterContext<WebOptions>): Promise<LeftOutFile[]> {
+  const { takes, globs, generated } = await sourceRules(ctx);
+  const leftByGenerated = byGenerated(ctx, 'web', globs, generated.globs);
+  const why = (file: string): string | undefined =>
+    generated.files.has(file) ? 'izzy-ds writes this file, and the freshness check compares it'
+    : leftByGenerated(file) ?? (known(file) ? undefined : 'it is no stylesheet, template or script');
+  return leftOutFiles(ctx, [{ globs, takes, why }]);
+}
+
+// how the walk of the source globs judges a path
+async function sourceRules(ctx: AdapterContext<WebOptions>) {
   const generated = await generatedOf(ctx);
-  // a name counts as a gap only for a file some check reads: one of a known kind
-  const known = (file: string) => Object.values(kindsOf([file])).some((list) => list.length > 0);
   const globs = ctx.config.platforms.web?.source ?? [];
   const keep = keepEndings(SOURCE_ENDINGS, { anyCase: true, and: (file) => !generated.files.has(file) && known(file) });
+  return { generated, globs, keep, takes: (file: string) => repoPaths(ctx.root, ctx.run).takes(file, globs, generated.globs, keep) };
+}
+
+/** The whole source set, whatever the context's scope: one walk of the source globs. */
+export async function wholeSourceFiles(ctx: AdapterContext<WebOptions>): Promise<WholeSource> {
+  const { generated, globs, keep, takes } = await sourceRules(ctx);
   const { files, links, linkedFolders, gaps } = await walkRepo(ctx.root, globs, generated.globs, { keep, linkedFolders: true, run: ctx.run });
-  return { ...kindsOf(files), gaps, links: sourceLinks(links, linkedFolders), takes: (file) => repoPaths(ctx.root, ctx.run).takes(file, globs, generated.globs, keep) };
+  return { ...kindsOf(files), gaps, links: sourceLinks(links, linkedFolders), takes };
 }
 
 /** A source set intersected with `scope.files` (unchanged for the whole scope), with the gaps and links those files, or the run's rejected paths, lie in. */

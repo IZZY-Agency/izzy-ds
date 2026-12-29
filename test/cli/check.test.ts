@@ -3,6 +3,7 @@
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { symlink } from 'node:fs/promises';
 import path from 'node:path';
+import { androidAdapter } from '../../src/adapters/android/index.js';
 import { cliAt } from '../lifecycle/helpers/printed.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -140,6 +141,22 @@ async function acceptCompact(root: string, findings: Finding[]): Promise<string>
   return text;
 }
 const entries = async (root: string): Promise<BaselineEntry[]> => (await loadBaseline(root)).entries;
+
+// issue #328, with the registered Android adapter: the paths go through the real walk rules on each host CI runs this on
+describe('check --tier edit --files, of a file the source stage leaves out or finds clean', () => {
+  const RES = 'app/src/main/res';
+  const [PSEUDO, LAYOUT] = [`${RES}/values-en-rXA/strings.xml`, `${RES}/layout/main.xml`]; // test inputs
+  const android = { level: 'strict', source: ['app/src/main/res/layout*/**/*.xml'], translations: [`${RES}/values*/strings.xml`] };
+
+  it('names it with the reason, passes the clean one, and exits 0', async () => {
+    const root = await repo({ platforms: { android }, outputs: ['android'] }, { [PSEUDO]: '<resources />\n', [LAYOUT]: '<LinearLayout />\n' });
+    const { code, out } = await check(root, { tier: 'edit', files: [PSEUDO, LAYOUT], json: true }, { adapters: [androidAdapter] });
+    const { results } = JSON.parse(out) as CheckReport;
+    expect(results.map((r) => [r.unit, r.outcome])).toEqual([['android:source:left-out', 'pass'], [`android:source:suppressions:${LAYOUT}`, 'pass']]);
+    expect(results[0]!.advice).toContain(`"${PSEUDO}" (it is in a pseudo-locale's folder`);
+    expect(code).toBe(0);
+  });
+});
 
 describe('output', () => {
   it('--json: out parses to the report, and the return value equals its exitCode', async () => {

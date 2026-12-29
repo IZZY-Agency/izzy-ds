@@ -39,6 +39,12 @@ export interface Detection {
   gaps: RepoGap[];
 }
 
+/** A changed file a source stage leaves out (Adapter.sourceLeavesOut). `why`: a clause of its own, about one file ("it is …"). */
+export interface LeftOutFile {
+  file: string; // as the scope spells it
+  why: string;
+}
+
 export interface Adapter<O = unknown> {
   platform: Platform;
   optionsSchema: ZodType<O>; // validates platforms.<p>.options (per-app settings)
@@ -53,6 +59,12 @@ export interface Adapter<O = unknown> {
   // `translations`, by the name its options give them, as `files` spells them and whether or not one is there: web's
   // translation catalogs. A scoped edit of one runs that stage (issue #285). Absent: there are none
   sourceAlsoReads?(ctx: AdapterContext<O>, files: readonly string[]): string[];
+  // Those of `ctx.scope`'s files that its source stage leaves out, each with the reason (issue #328): the check then says so, as
+  // only the adapter can tell such a file from one its stage lost. Asked at the edit tier only, of changed files that are
+  // there, that a glob matches, that are no link and that sourceAlsoReads doesn't name. It is the stage's own selection (its
+  // walks' `takes`), and a reason is a fact found for that file: one that nothing here explains is not named, and no result
+  // for it is then a fault. Absent: no file is
+  sourceLeavesOut?(ctx: AdapterContext<O>): Promise<LeftOutFile[]>;
   // What its source stage says of the symbolic links among the files of `ctx.scope`, found by that stage's own walk and
   // without a tool (all three): a scoped edit of a link runs the stage only where this names one (issue #252). Absent:
   // where a glob matches the link's own path, as for any file

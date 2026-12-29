@@ -391,6 +391,107 @@ describe('runCheck: stages and tiers', () => {
     });
   });
 
+  // issue #328
+  describe('a changed file that is there and that the source stage leaves out', () => {
+    const said = (p: string, names: string) => ({
+      unit: `${p}:source:left-out`, scope: p, stage: 'source', outcome: 'pass', findings: [],
+      advice: `the source stage leaves these changed files out, so it checked none of them by itself: ${names}`,
+    });
+    // test input: the stage takes `.css`, and gives its two reasons as a real adapter does
+    const leaves: NonNullable<StubInit['sourceLeavesOut']> = async (ctx) =>
+      ctx.scope.all ? [] : ctx.scope.files.filter((f) => !f.endsWith('.css')).map((file) => ({ file, why: file.endsWith('.md') ? 'a note' : 'an asset' }));
+    const at = async (files: string[], init: StubInit = {}, there = files, opts: Partial<RunCheckOptions> = {}) => {
+      const root = await repo({ ...WEB_IOS, platforms: { ...WEB_IOS.platforms, web: { ...WEB, source: ['src/**/*'] } } }, Object.fromEntries(there.map((f) => [f, ''])));
+      const answers = (stage: string, scope: CheckScope) => (scope.all ? [] : scope.files.filter((f) => f.endsWith('.css') && there.includes(f)).map((f) => unit(`web:source:${f}`, 'web', stage as 'source')));
+      const web = stubAdapter('web', { sourceLeavesOut: leaves, run: answers, ...init });
+      const r = await go(root, { tier: 'edit', scope: { all: false, files, components: [] }, ...opts }, { deps: { adapters: [web, stubAdapter('ios')] } });
+      return { r, web, units: r.results.map((x) => x.unit), code: r.evaluation.exitCode };
+    };
+
+    it('alone: it is named with the reason, the run passes, and the human report prints it', async () => {
+      const { r, code } = await at(['src/a.md']);
+      expect(r.results).toEqual([said('web', '"src/a.md" (a note)')]);
+      expect(code).toBe(0);
+      expect(formatHuman(r).split('\n').filter((l) => l.includes('src/a.md'))).toEqual([expect.stringMatching(/^ADVICE .*web:source:left-out.*"src\/a\.md" \(a note\)/)]);
+    });
+
+    it('beside a file the stage reads, and one that is gone: each is said, and the stage still gets the whole scope', async () => {
+      const files = ['src/a.md', 'src/c.css', 'src/gone.md'];
+      const { r, web, code } = await at(files, {}, ['src/a.md', 'src/c.css']);
+      expect(r.results.map((x) => x.unit)).toEqual(['web:source:deleted', 'web:source:left-out', 'web:source:src/c.css']);
+      expect(byUnit(r, 'web:source:left-out')).toEqual(said('web', '"src/a.md" (a note)'));
+      expect(runCalls(web).map((c) => c.scope)).toEqual([{ all: false, files, components: [] }]);
+      expect(code).toBe(0);
+    });
+
+    it('files of one reason stand together, 20 are named over every reason, and the rest counted', async () => {
+      const notes = Array.from({ length: 12 }, (_, i) => `src/${String(i).padStart(2, '0')}.md`);
+      const pngs = Array.from({ length: 11 }, (_, i) => `src/${String(i).padStart(2, '0')}.png`);
+      const q = (fs: string[]) => fs.map((f) => JSON.stringify(f)).join(', ');
+      expect((await at([...pngs, ...notes].reverse())).r.results).toEqual([said('web', `${q(notes)} (a note); ${q(pngs.slice(0, 8))} (an asset), and 3 more`)]);
+      expect((await at([...notes, ...pngs.slice(0, 8)])).r.results).toEqual([said('web', `${q(notes)} (a note); ${q(pngs.slice(0, 8))} (an asset)`)]);
+      expect((await at(['src/a\u007f, b.md'])).r.results).toEqual([said('web', '"src/a\\u007f, b.md" (a note)')]);
+    });
+
+    // the general rule: only a reason makes no answer an answer
+    it('a file the adapter gives no reason for is still no result, alone or beside one that is left out', async () => {
+      expect(await at(['src/c.css'], { run: () => [] })).toMatchObject({ units: ['web:source:none'], code: 1 });
+      expect(await at(['src/a.md', 'src/c.css'], { run: () => [] })).toMatchObject({ units: ['web:source:left-out', 'web:source:none'], code: 1 });
+      expect(await at(['src/a.md'], { sourceLeavesOut: undefined })).toMatchObject({ units: ['web:source:none'], code: 1 });
+    });
+
+    it('an adapter that fails to say is an error, beside a file the stage reads too', async () => {
+      const sourceLeavesOut = async () => { throw new Error('test input: no answer'); };
+      const alone = await at(['src/a.md'], { sourceLeavesOut });
+      expect(alone).toMatchObject({ units: ['web:source:left-out', 'web:source:none'], code: 2 });
+      expect(alone.r.results[0]).toEqual(unit('web:source:left-out', 'web', 'source', { outcome: 'error', detail: 'test input: no answer' }));
+      expect(await at(['src/a.md', 'src/c.css'], { sourceLeavesOut })).toMatchObject({ units: ['web:source:left-out', 'web:source:src/c.css'], code: 2 });
+    });
+
+    it('what the stage says besides stands', async () => {
+      const gap = () => [unit('web:source:unread:src', 'web', 'source', { outcome: 'error' })];
+      expect(await at(['src/a.md'], { run: gap })).toMatchObject({ units: ['web:source:left-out', 'web:source:unread:src'], code: 2 });
+    });
+
+    it('the adapter is asked of the files a glob matches, that are there, are no link and that it does not read besides', async () => {
+      const asked: unknown[] = [];
+      const files = ['src/a.md', 'src/gone.md', 'src/fr.json', 'docs/x.md'];
+      const { units: ids } = await at(files, {
+        sourceAlsoReads: (_ctx, fs) => fs.filter((f) => f.endsWith('.json')),
+        sourceLeavesOut: async (ctx) => (asked.push(ctx.scope), []),
+      }, ['src/a.md', 'src/fr.json', 'docs/x.md']);
+      expect(asked).toEqual([{ all: false, files: ['src/a.md'], components: [] }]);
+      expect(ids).toEqual(['web:source:deleted', 'web:source:none']);
+      asked.length = 0;
+      await at(['docs/x.md'], { sourceLeavesOut: async (ctx) => (asked.push(ctx.scope), []) });
+      expect(asked).toEqual([]);
+    });
+
+    it.skipIf(process.platform === 'win32')('a changed link is not one of them', async () => {
+      const root = await repo({ ...WEB_IOS, platforms: { ...WEB_IOS.platforms, web: { ...WEB, source: ['src/**/*'] } } }, { 'src/a.md': '' });
+      symlinkSync('a.md', path.join(root, 'src/b.md'));
+      const web = stubAdapter('web', { sourceLeavesOut: leaves, sourceLinkUnits: async () => [], run: () => [] });
+      const r = await go(root, { tier: 'edit', scope: { all: false, files: ['src/a.md', 'src/b.md'], components: [] } }, { deps: { adapters: [web, stubAdapter('ios')] } });
+      expect(r.results).toEqual([said('web', '"src/a.md" (a note)')]);
+    });
+
+    // web: a file of no kind the walk takes, that a compile may read through an import
+    it('one a refused tool holds back is not checked, and not left out as well; with the tools it is said', async () => {
+      const init: StubInit = { filesForTools: async (ctx) => (ctx.scope.all ? [] : ctx.scope.files.filter((f) => f === 'src/a.md')), filesForCompile: async () => ['src/a.md'] };
+      const refused = await at(['src/a.md', 'src/b.md'], { ...init, toolVersions: { stylelint: '17.15.0' } });
+      expect(refused).toMatchObject({ units: ['web:compat:stylelint', 'web:source:left-out', 'web:source:not-checked'], code: 2 });
+      expect(byUnit(refused.r, 'web:source:left-out')).toEqual(said('web', '"src/b.md" (a note)'));
+      expect((await at(['src/a.md'], init)).r.results).toEqual([said('web', '"src/a.md" (a note)')]);
+    });
+
+    it('off its host the adapter is not asked, and at pr nothing is said', async () => {
+      const never: NonNullable<StubInit['sourceLeavesOut']> = async () => { throw new Error('test input: asked'); };
+      expect((await at(['src/a.md'], { hosts: ['aix'], sourceLeavesOut: never })).units).toEqual(['web:source']);
+      const pr = await at(['src/a.md'], { run: withSource([sourceUnit('web')]) }, ['src/a.md'], { tier: 'pr' });
+      expect(pr.units).not.toContain('web:source:left-out');
+    });
+  });
+
   // issue #252: git names a changed link to a folder by the link's own path, which no file glob matches
   it.skipIf(process.platform === 'win32')('edit with only a link to a folder a source glob could match below runs the source stage of the adapter that names such links, and only it', async () => {
     const root = await repo(WEB_IOS);
