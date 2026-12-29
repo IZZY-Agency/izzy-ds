@@ -38,7 +38,7 @@ const targetText = (target: unknown): string =>
 
 const AXE_CANNOT_TELL = "axe can't tell whether it passes, and asks for a person's review";
 
-const AXE_FRAME = 'axe was kept out of a frame in which no timer calls back';
+const AXE_FRAME = 'axe was kept out of a frame'; // why is in the sentence that names the frame (framesLeft in run-rendered.ts)
 
 /**
  * What axe can't tell, by rule, named with the `prefix` its findings have (AXE_RULES). One that threw is here too, and then the
@@ -52,6 +52,9 @@ export const axeUnjudged = (incomplete: readonly { id: string; error?: unknown; 
     ...(outside.includes(r.id) ? [{ why: AXE_FRAME, unknown: true as const }] : []),
   ] })), ...outside.filter((id) => !incomplete.some((r) => r.id === id)).map((id) => ({ rule: `${prefix}${id}`, items: [{ why: AXE_FRAME, unknown: true as const }] }))]);
 
+/** Whether an axe node is in a frame, or is the element of one: axe judges neither where it is kept out of that frame. */
+const framed = (n: { target: unknown; html: string }): boolean => (Array.isArray(n.target) && n.target.length > 1) || /^<i?frame[\s/>]/i.test(n.html);
+
 /** axe's own answer at the page's width, without the frames in `silent`: what fails, and by rule what it can't tell (`incomplete`), which no unit fails for. */
 async function axe(page: Page, tags: string[], prefix: string, silent: readonly SilentFrame[]): Promise<{ axe: AxeResult[]; axeUnjudged?: UnjudgedItems[] }> {
   const { default: AxeBuilder } = await import('@axe-core/playwright');
@@ -62,7 +65,7 @@ async function axe(page: Page, tags: string[], prefix: string, silent: readonly 
   }
   const results = await builder.analyze();
   const failed = results.violations.flatMap((v) =>
-    v.nodes.map((n) => ({ rule: v.id, impact: (n.impact ?? v.impact ?? null) as string | null, target: targetText(n.target), help: v.help })),
+    v.nodes.map((n) => ({ rule: v.id, impact: (n.impact ?? v.impact ?? null) as string | null, target: targetText(n.target), help: v.help, ...(framed(n) ? { framed: true as const } : {}) })),
   );
   const ran = [...results.violations, ...results.passes, ...results.incomplete, ...results.inapplicable].map((r) => r.id);
   const unjudged = axeUnjudged(results.incomplete, prefix, silent.length === 0 ? [] : [...new Set(ran)]);

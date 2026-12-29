@@ -302,7 +302,7 @@ const axeFinding = (u: RenderUnit, a: AxeNode): Finding => ({
 /**
  * What axe found at 320 px (issue #270), without what it also found at 1280 (`wide`; undefined: no result there in this
  * run). "Not at 1280" is said only of two pages at rest: where an animation may still have run, the moment may be the
- * difference. Nor is it said of a fault inside a frame where axe was kept out of any frame at 1280: a path doesn't tell whether that
+ * difference. Nor is it said of a fault in a frame, or on its element, where axe was kept out of any frame at 1280: a path doesn't tell whether that
  * was the same one, as the page can order its frames in another way there. What is in the page's own document was judged.
  * Two are the same when the finding at 1280 px would have the same id: the one a baseline and an exception know it by. The
  * rule is one of its own, web/axe-320/<rule>: under web/axe/<rule> what is accepted at 320 px alone would hide the same fault
@@ -314,7 +314,7 @@ function axeNarrowFindings(u: RenderUnit, narrow: readonly AxeNode[], atRest: bo
   const wideIds = new Set((wide?.findings ?? []).map((f) => ids.get(f)!.id));
   const only = at.filter((x) => !wideIds.has(ids.get(x.twin)!.id));
   const twice = at.length - only.length;
-  const unseen = (a: AxeNode): boolean => wide?.framesLeft === true && a.target.includes(' >>> '); // the join of the path into a frame (targetText in suite.ts)
+  const unseen = (a: AxeNode): boolean => wide?.framesLeft === true && a.framed === true;
   return {
     findings: only.map(({ a, twin }) => ({
       ...twin, rule: `${AXE_RULES['axe-320']}${a.rule}`, message: `at 320 CSS px wide${atRest && wide?.atRest === true && !unseen(a) ? ', and not at 1280' : ''}: ${twin.message}`, render: renderOf(u, a.target, 'axe-320'),
@@ -325,7 +325,7 @@ function axeNarrowFindings(u: RenderUnit, narrow: readonly AxeNode[], atRest: bo
         : `${twice} faults that axe found at 320 CSS px are there at 1280 too, and are findings of the state's own unit`]),
       ...(wide === undefined && only.length > 0 ? ['axe has no result at 1280 CSS px in this run, so these faults may be there too'] : []),
       ...(wide?.atRest === false && only.length > 0 ? ['at 1280 CSS px axe read the page before its animations were known to be over, so these faults may be there too'] : []),
-      ...(only.some((x) => unseen(x.a)) ? ['at 1280 CSS px axe left out a frame, so the faults that are inside a frame here may be there too'] : []),
+      ...(only.some((x) => unseen(x.a)) ? ['at 1280 CSS px axe left out a frame, so the faults that are in a frame here, or on its element, may be there too'] : []),
     ],
   };
 }

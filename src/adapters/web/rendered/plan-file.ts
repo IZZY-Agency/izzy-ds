@@ -48,7 +48,7 @@ export const AXE_RULES = { 'axe': 'web/axe/', 'axe-320': 'web/axe-320/' } as con
 export interface UnitOutcome {
   id: string;
   error?: string;
-  axe?: { rule: string; impact: string | null; target: string; help: string }[]; // at the width of the unit's visit
+  axe?: { rule: string; impact: string | null; target: string; help: string; framed?: true }[]; // at the width of the unit's visit; `framed`: in a frame, or the element of one
   axeUnjudged?: UnjudgedItems[]; // what axe says it can't tell (its `incomplete`), by the rule of its finding (AXE_RULES)
   axeNotRun?: { noTimerWithin: number } | { framesUnread: number; within: number }; // axe did not run: the ms the page was given for a timer (timersRun), or how many of its frames could not be read in how many ms (silentFrames); absent: it did, or it is no check of the unit
   axeFramesLeft?: { frame: string; noTimerWithin?: number; noAnswerWithin?: number }[]; // the frames axe was kept out of (silentFrames)

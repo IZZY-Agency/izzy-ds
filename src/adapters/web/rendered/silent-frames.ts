@@ -22,8 +22,9 @@ interface Place { selectors: string[]; name: string; sandboxed: boolean }
 /**
  * In the page: where the frame of `frame` is, null when axe never enters it, so that it has nothing to lose and costs no wait,
  * or 'unfound' when its path does not lead to it alone. Whether axe enters is its own question, whether a screen reader reaches
- * the frame. Each reason for null here is a row of silent-frames.slow.test.ts, where axe runs without any exclusion. A frame that
- * is taken for reachable and is not is only named for nothing; the other way round axe would hang in it.
+ * the frame. Each reason for null here is a row of silent-frames.slow.test.ts, where axe runs without any exclusion. Both ways to
+ * be wrong count: in a frame that is taken for hidden axe can hang, and one that is taken for reachable axe enters on the way to a
+ * silent frame inside it that it is kept out of, and reports what it would never have read.
  */
 function placeOf(frame: Element): Place | null | 'unfound' {
   // read from the prototypes: a form's field stands in for the form's property of its name (`<input name="parentElement">`)
@@ -40,6 +41,12 @@ function placeOf(frame: Element): Place | null | 'unfound' {
   if (!['iframe', 'frame'].includes(kind(frame)) || ['hidden', 'collapse'].includes(getComputedStyle(frame).visibility)) return null;
   // The tree as axe reads it: a slotted element is where its slot is, and the slots themselves are not there. What is set on a
   // slot, or a closed <details> around the slot of its summary, hides nothing from axe, whatever the browser shows.
+  const flat = (el: Element): Element[] => { // the element, or what a slot stands for: its assigned nodes, or its own content
+    if (!(el instanceof HTMLSlotElement)) return [el];
+    const assigned = read(HTMLSlotElement, el, 'assignedNodes')();
+    return assigned.length === 0 ? inTree(el) : assigned.flatMap((n) => (n instanceof Element ? flat(n) : []));
+  };
+  const inTree = (of: Element): Element[] => [...read(Element, of, 'children')].flatMap(flat);
   const way: Element[] = [];
   for (let el: Element | null = frame; el !== null;) {
     if (kind(el) !== 'slot') way.push(el);
@@ -53,7 +60,7 @@ function placeOf(frame: Element): Place | null | 'unfound' {
     const parent = way[i + 1];
     return style.display === 'none' || (el !== frame && style.contentVisibility === 'hidden')
       || attribute(el, 'aria-hidden')?.trim().toLowerCase() === 'true' || attribute(el, 'inert') !== null
-      || (parent !== undefined && kind(parent) === 'details' && attribute(parent, 'open') === null && kind(el) !== 'summary');
+      || (parent !== undefined && kind(parent) === 'details' && attribute(parent, 'open') === null && inTree(parent).find((e) => kind(e) === 'summary') !== el);
   });
   if (hidden) return null;
 
@@ -92,12 +99,14 @@ function placeOf(frame: Element): Place | null | 'unfound' {
 function scriptless(): true | Promise<false> {
   const said = (): boolean => {
     try {
-      if (!window.matchMedia('(scripting: none)').matches || document.contentType !== 'text/html') return false;
-      // A page's own matchMedia can say anything, so the HTML parser is asked too: it makes elements of what is in a <noscript>
-      // only where no script runs. (The XML parser always does, so such a page is asked for a timer.)
+      // A page's own matchMedia can say anything, also yes to every query, so the HTML parser is asked too: it makes elements of
+      // what is in a <noscript> only where no script runs. (The XML parser always does, so such a page is asked for a timer.)
+      // Its answer is read in two ways, as a page can have its own querySelector as well.
+      const says = (query: string) => window.matchMedia(query).matches;
+      if (!says('(scripting: none)') || says('not (scripting: none)') || document.contentType !== 'text/html') return false;
       const probe = document.createElement('div');
       probe.innerHTML = '<noscript><p></p></noscript>';
-      return probe.querySelector('p') !== null;
+      return probe.querySelector('p') !== null && probe.firstElementChild?.firstElementChild?.localName === 'p';
     } catch {
       return false;
     }
@@ -106,11 +115,12 @@ function scriptless(): true | Promise<false> {
   return new Promise((done) => { setTimeout(() => done(false), 0); });
 }
 
-/** What `ask` gives, asked once more where it fails: a frame that has gone to another page is asked there. */
-const twice = async <T>(ask: () => Promise<T>): Promise<T> => {
+/** What `ask` gives, asked once more where it fails before `end`: a frame that has gone to another page is asked there. */
+const twice = async <T>(ask: () => Promise<T>, end: number): Promise<T> => {
   try {
     return await ask();
-  } catch {
+  } catch (err) {
+    if (Date.now() >= end) throw err; // the visit has gone on without this answer
     return ask();
   }
 };
@@ -131,7 +141,10 @@ export async function silentFrames(page: Page, bound: number): Promise<SilentFra
   const look = async (frame: Frame): Promise<Place | null | 'unfound' | typeof LATE> => {
     const time = end - Date.now();
     try {
-      return time <= 0 ? LATE : await answered(() => twice(async () => (await frame.frameElement()).evaluate(placeOf)), time);
+      return time <= 0 ? LATE : await answered(() => twice(async () => {
+        const element = await frame.frameElement();
+        return Date.now() < end ? element.evaluate(placeOf) : LATE;
+      }, end), time);
     } catch {
       return frame.isDetached() ? null : 'unfound'; // it went away, and axe does not see it; or the page broke what is read there
     }
@@ -150,7 +163,7 @@ export async function silentFrames(page: Page, bound: number): Promise<SilentFra
       const within = loaded ? left : Math.min(left, UNLOADED_MS);
       let answer: Awaited<ReturnType<typeof scriptless>> | typeof LATE;
       try {
-        answer = await answered(() => twice(() => frame.evaluate(scriptless)), within);
+        answer = await answered(() => twice(() => frame.evaluate(scriptless), end), within);
       } catch {
         return frame.isDetached() ? NONE : out({ noAnswerWithin: bound });
       }

@@ -76,7 +76,7 @@ describe('axeUnjudged', () => {
   });
   // issue #354: nobody knows what axe would have called anything in a frame it was kept out of
   it('says of every rule that ran that there is more, where a frame was left out', () => {
-    const frame = 'axe was kept out of a frame in which no timer calls back';
+    const frame = 'axe was kept out of a frame';
     expect(axeUnjudged([{ id: 'color-contrast', nodes: [{ target: ['p'] }] }], 'web/axe-320/', ['frame-title', 'color-contrast'])).toEqual([
       { rule: 'web/axe-320/color-contrast', why, elements: ['p'] }, { rule: 'web/axe-320/color-contrast', why: frame, elements: [], more: true },
       { rule: 'web/axe-320/frame-title', why: frame, elements: [], more: true },

@@ -34,6 +34,7 @@ const held = (body = '') => frame('title="held"', NO_TIMERS + body);
 const inShadow = (html: string, mode: 'open' | 'closed' = 'open', light = '', attrs = '') => `<div ${attrs}>${light}</div><script>document.currentScript.previousElementSibling.attachShadow({ mode: '${mode}' }).innerHTML = ${JSON.stringify(html).replaceAll('<', '\\u003c')};</script>`;
 // a mock that names one query, and says that no script runs where one does
 const NO_SCRIPTING = "<script>window.matchMedia = (q) => ({ matches: q === '(scripting: none)' });</script>";
+const FOUND = 'const real = Element.prototype.querySelector; Element.prototype.querySelector = function (s) { return real.call(this, s) ?? document.body; };';
 // takes away what the look at a frame's place reads, so that it throws in this document
 const NO_LOOK = '<script>delete window.ShadowRoot;</script>';
 
@@ -69,6 +70,10 @@ const HIDING: [way: string, where: string, body: string, hidden: boolean][] = [
   ['a closed <details>', 'around a slot', inShadow('<details><summary>Test input</summary><slot></slot></details>', 'open', SILENT), true],
   ['a closed <details>', 'the parent of its summary', `<details><summary>Test input ${SILENT}</summary></details>`, false],
   ['a closed <details>', 'around the slot of its summary', inShadow('<details><slot></slot></details>', 'open', `<summary>Test input ${SILENT}</summary>`), false],
+  ['a closed <details>', 'the parent of its second summary', `<details><summary>Test input</summary><summary>${SILENT}</summary></details>`, true],
+  ['a closed <details>', 'around the slot of its second summary', inShadow('<details><slot></slot></details>', 'open', `<summary>Test input</summary><summary>${SILENT}</summary>`), true],
+  ['a closed <details>', "around a slot whose own content is the first summary", inShadow(`<details><slot name="none"><summary>Test input</summary></slot><summary>${SILENT}</summary></details>`), true],
+  ['a closed <details>', 'around a slot in a slot with the first summary', `<div><template shadowrootmode="open"><div><template shadowrootmode="open"><details><slot></slot><summary>${SILENT}</summary></details></template><slot></slot></div></template><summary>Test input</summary></div>`, true],
   ['not slotted', 'in an open host', inShadow('', 'open', SILENT), true],
   ['not slotted', 'in an open host, deeper', inShadow('', 'open', `<p>${SILENT}</p>`), true],
   ['not slotted', 'in a closed host', inShadow('', 'closed', SILENT), false],
@@ -101,6 +106,15 @@ const CASES: Case[] = [
   ['on a page without CSS.escape', `<script>delete CSS.escape;</script>${SILENT}`, [PAGE], [NO_SCRIPTS(`${MAIN}(1)`)]],
   ['a good frame that says no script runs there', frame('id="good" title="good"', NO_SCRIPTING), [PAGE, 'image-alt #good >>> img'], undefined],
   ['a page that holds its timers and says no script runs there', held(NO_SCRIPTING), [PAGE], [NO_TIMER(`${MAIN}(1)`)]],
+  // two APIs of the page alone: every query matches, and what is not found is the page's body
+  ['a good frame whose matchMedia and querySelector always have an answer', frame('id="good" title="good"', `<script>window.matchMedia = () => ({ matches: true }); ${FOUND}</script>`), [PAGE, 'image-alt #good >>> img'], undefined],
+  ['a good frame that says no script runs there, and whose querySelector always has an answer', frame('id="good" title="good"', NO_SCRIPTING + `<script>${FOUND}</script>`), [PAGE, 'image-alt #good >>> img'], undefined],
+  ['a good frame that says no script runs there, and whose firstElementChild is always there', frame('id="good" title="good"', NO_SCRIPTING + "<script>Object.defineProperty(Element.prototype, 'firstElementChild', { get: () => document.createElement('p') });</script>"), [PAGE, 'image-alt #good >>> img'], undefined],
+  // a sanitizer's innerHTML: DOMParser makes elements of what is in a <noscript>, as no script runs in its document
+  ['a good frame whose matchMedia matches all and whose innerHTML is sanitized', frame('id="good" title="good"', "<script>window.matchMedia = () => ({ matches: true }); Object.defineProperty(Element.prototype, 'innerHTML', { set(html) { this.replaceChildren(...new DOMParser().parseFromString('<body>' + html, 'text/html').body.childNodes); } });</script>"), [PAGE, 'image-alt #good >>> img'], undefined],
+  // axe enters a frame on the way to one it is kept out of, also one that it would have stayed out of by itself
+  ['silent in good, in the second summary of a closed <details>', `<details><summary>Test input</summary><summary>${good('good', SILENT)}</summary></details>`, [PAGE], undefined],
+  ['a frame without a title', frame('id="good"'), [PAGE, 'frame-title #good', 'image-alt #good >>> img'], undefined],
   // the XML parser reads a <noscript> as elements everywhere, so there it proves nothing
   ['a good XHTML frame that says no script runs there', '<iframe id="good" title="good" src="/xhtml"></iframe>', [PAGE, 'image-alt #good >>> img'], undefined],
   ['sandbox, XHTML', '<iframe sandbox src="/xhtml"></iframe>', [PAGE], [NO_TIMER(`${MAIN}(1)`)]],
@@ -210,6 +224,11 @@ describe('axe on a page with a frame that gives no timer back', () => {
     expect([open.includes('web/axe/frame-title'), open.includes('web/axe/image-alt'), open.every((r) => r.startsWith('web/axe/'))]).toEqual([left !== undefined, left !== undefined, true]);
   }, limit(30_000));
 
+  it('says which faults are in a frame, or on the element of one', async () => {
+    const o = await visit(unitAt('a frame without a title', ['axe']));
+    expect(o.axe!.map((a) => [a.rule, a.target, a.framed]).sort()).toEqual([['frame-title', '#good', true], ['image-alt', '#good >>> img', true], ['image-alt', 'img', undefined]]);
+  }, limit(30_000));
+
   it('the visit keeps what its other checks find, at both widths, and is no error', async () => {
     const units = [unitAt('sandbox', ['axe', 'pseudo', 'motion']), unitAt('sandbox', ['axe-320'], 'axe-320')];
     const outcomes = await Promise.all(units.map((u) => visit(u, 30_000)));
@@ -275,6 +294,16 @@ describe('axe on a page with a frame that gives no timer back', () => {
       vi.spyOn(f, 'frameElement').mockImplementation(async () => { const found = await look(); vi.spyOn(Date, 'now').mockImplementation(() => clock() + 4990); return found; });
     })).toEqual(leftOut({ noAnswerWithin: 5000 }));
     expect(ask).not.toHaveBeenCalled();
+    // and what comes back after the time asks nothing more: a failed question is not asked again, nor the element for its place
+    const past = (f: Frame, then: () => Promise<never> | ReturnType<Frame['frameElement']>) => {
+      const clock = Date.now.bind(Date);
+      return vi.spyOn(f, 'frameElement').mockImplementation(async () => { vi.spyOn(Date, 'now').mockImplementation(() => clock() + 5001); return then(); });
+    };
+    expect(await asked('a plain frame', 5000, (f) => { element = past(f, () => Promise.reject(gone)); })).toEqual({ left: [], unread: 1 });
+    expect(element).toHaveBeenCalledTimes(1);
+    const place = vi.fn(() => Promise.resolve(null));
+    expect(await asked('a plain frame', 5000, (f) => { past(f, () => Promise.resolve({ evaluate: place } as unknown as Awaited<ReturnType<Frame['frameElement']>>)); })).toEqual({ left: [], unread: 1 });
+    expect(place).not.toHaveBeenCalled();
     // it has not loaded, and had less than the second after which axe gives up on such a frame
     expect(await asked('no frame', 500, () => undefined, LAZY)).toEqual(leftOut({ noAnswerWithin: 500 }));
   }, limit(30_000));

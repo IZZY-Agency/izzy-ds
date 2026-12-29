@@ -7,6 +7,7 @@ import type { AdapterContext } from '../../../src/core/adapter.js';
 import { loadConfig } from '../../../src/core/config.js';
 import { evaluate } from '../../../src/core/outcomes.js';
 import type { Finding, Level, RenderConfig } from '../../../src/core/types.js';
+import { fingerprintAll } from '../../../src/check/baseline.js';
 import { parseRenderedUnitId, renderedUnitId } from '../../../src/check/units.js';
 import { webOptionsSchema, type WebOptions } from '../../../src/adapters/web/options.js';
 import { renderMatrix } from '../../../src/adapters/web/rendered/matrix.js';
@@ -378,7 +379,7 @@ describe('axe at 320 px', () => {
       `give the state frames that answer, or, at level baseline, list ${axeUnit} in platforms.web.gaps with the reason`);
   });
   // A path is a position, and the page can order its frames in another way at the other width: it does not say which frame it is
-  const INSIDE: UnitOutcome = { ...NARROW, axe: NARROW.axe!.map((a, i) => (i === 0 ? { ...a, target: `${FRAME} >>> img` } : a)) };
+  const INSIDE: UnitOutcome = { ...NARROW, axe: NARROW.axe!.map((a, i) => (i === 0 ? { ...a, target: `${FRAME} >>> img`, framed: true as const } : a)) };
   it.each<[string, string[], string[], boolean]>([
     ['the same path at both widths', [FRAME], [FRAME], false], ['a frame at 320 px alone', [], [FRAME], true], ['a frame at 1280 px alone', [FRAME], [], false],
   ])('says "not at 1280" of a fault inside a frame only if axe was in every frame there: %s', (_, at1280, at320, claims) => {
@@ -389,7 +390,17 @@ describe('axe at 320 px', () => {
     expect([inside!.length > 0, page!.length > 0]).toEqual([true, true]);
     expect([inside!.every(claim), inside!.some(claim)]).toEqual([claims, claims]);
     expect(page!.every(claim)).toBe(true); // axe judged the page's own document there, whatever frame it left out
-    expect((r.detail ?? '').includes('at 1280 CSS px axe left out a frame, so the faults that are inside a frame here may be there too')).toBe(!claims);
+    expect((r.detail ?? '').includes('at 1280 CSS px axe left out a frame, so the faults that are in a frame here, or on its element, may be there too')).toBe(!claims);
+  });
+  it('goes by what axe said of the element, not by its path, and the ids of the findings do not know it', () => {
+    const at320 = (first: object): UnitOutcome => ({ ...NARROW, axe: [{ ...node('frame-title', '#preview'), ...first }, node('image-alt', 'img[data-label="A >>> B"]')] });
+    const run = (first: object) => judge([state, own], { id: state.id, axe: [], axeFramesLeft: embed(FRAME) }, at320(first)).findings;
+    const [framed, plain] = [run({ framed: true }), run({})];
+    const claims = (all: Finding[]) => all.map((f) => f.message.startsWith('at 320 CSS px wide, and not at 1280: '));
+    expect([claims(framed), claims(plain)]).toEqual([[false, true], [true, true]]);
+    const ids = (all: Finding[]) => [...fingerprintAll(all).values()].map((x) => x.id);
+    expect(ids(framed)).toEqual(ids(plain));
+    expect(framed.map((f) => f.render)).toEqual(plain.map((f) => f.render));
   });
   it('says nothing of 1280 where a frame was left out there and no fault is inside one', () => {
     const r = judge([state, own], { id: state.id, axe: [], axeFramesLeft: embed(FRAME) }, NARROW);
