@@ -270,10 +270,14 @@ async function render(browser: Browser, unit: RenderUnit, plan: RenderPlan, test
       const wait = timerWait(started, testInfo.timeout, after);
       if (!(await timersRun(page, wait))) outcome.axeNotRun = { noTimerWithin: wait };
       else {
-        if (unrest !== null) outcome.axeUnrest = unrest;
-        const silent = await silentFrames(page, timerWait(started, testInfo.timeout, { ...after, axe: true }));
-        if (silent.length > 0) outcome.axeFramesLeft = silent.map(({ selectors: _, ...left }) => left);
-        Object.assign(outcome, await axe(page, plan.a11yTags, AXE_RULES[narrow ? 'axe-320' : 'axe'], silent));
+        const forFrames = timerWait(started, testInfo.timeout, { ...after, axe: true });
+        const { left, unread } = await silentFrames(page, forFrames);
+        if (unread > 0) outcome.axeNotRun = { framesUnread: unread, within: forFrames };
+        else {
+          if (unrest !== null) outcome.axeUnrest = unrest;
+          if (left.length > 0) outcome.axeFramesLeft = left.map(({ selectors: _, ...frame }) => frame);
+          Object.assign(outcome, await axe(page, plan.a11yTags, AXE_RULES[narrow ? 'axe-320' : 'axe'], left));
+        }
       }
     }
     if (runs.includes('pseudo')) {

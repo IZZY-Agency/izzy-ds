@@ -3,6 +3,9 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { judgeTextContrast } from '../../src/adapters/android/text-contrast.js';
 import type { MeasuredText, RenderUnitResult } from '../../src/adapters/android/render-results.js';
+import type { RenderUnit, UnitOutcome } from '../../src/adapters/web/rendered/plan-file.js';
+import { unitResults } from '../../src/adapters/web/rendered/run-rendered.js';
+import { axeUnjudged } from '../../src/adapters/web/rendered/suite.js';
 import { pruneBaseline, updateBaseline } from '../../src/check/baseline-ops.js';
 import { loadBaseline, saveBaseline, withAccepted } from '../../src/check/baseline.js';
 import { runCheck } from '../../src/check/run.js';
@@ -202,5 +205,24 @@ describe('--update-baseline and an accepted finding whose element the run could 
     const report = await p.run([unit('web', { unjudged: left(WEB_RULE, { elements: [MAIN] }) }), unit('web', { outcome: 'not-run', detail: 'test input' }, {}, 'reflow')]);
     expect(await pruneBaseline(p.root, report)).toEqual({ removed: [], unjudged: [] });
     expect((await loadBaseline(p.root)).entries).toHaveLength(1);
+  });
+});
+
+// issue #354: axe is kept out of a frame in which it would wait for good, so nobody knows whether a fault in there is still there
+describe('an accepted axe finding inside a frame', () => {
+  const FRAME = `${MAIN} > iframe:nth-of-type(1)`;
+  const NONE_LEFT: Partial<UnitOutcome> = { axe: [] };
+  const out = (prefix: string, why: Partial<NonNullable<UnitOutcome['axeFramesLeft']>[number]>): Partial<UnitOutcome> =>
+    ({ axe: [], axeFramesLeft: [{ frame: FRAME, ...why }], axeUnjudged: axeUnjudged([], prefix, ['image-alt', 'frame-title']) });
+
+  it.each([['web/axe/', 'axe', undefined], ['web/axe-320/', 'axe-320', 'axe-320']] as const)('%s stays while axe is kept out of the frame, and goes once axe judged it', async (prefix, check, own) => {
+    const u: RenderUnit = { id: renderedUnitId('web', 'Button', 'default', LIGHT, own), component: 'Button', state: 'default', config: LIGHT, url: 'http://test.invalid', checks: [check], screenshot: '' };
+    const results = (o: Partial<UnitOutcome>) => unitResults(u, { id: u.id, ...o }, undefined, true, 'izzy-ds');
+    const [found] = results({ axe: [{ rule: 'image-alt', impact: 'critical', target: `${FRAME} >>> img`, help: 'test input' }] });
+    expect(found!.findings.map((f) => f.rule)).toEqual([`${prefix}image-alt`]);
+    const { next } = await project('web', found!.findings);
+    expect(await next(...results(out(prefix, {})))).toMatchObject(KEPT);
+    expect(await next(...results(out(prefix, { noTimerWithin: 8000 })))).toMatchObject(KEPT);
+    expect(await next(...results(NONE_LEFT))).toMatchObject(REMOVED);
   });
 });

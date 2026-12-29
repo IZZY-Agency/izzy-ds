@@ -186,7 +186,7 @@ describe('renderUnit', () => {
     const [o, narrow] = (await Promise.all(units.map((u, i) => renderUnit(browser, u, planOf(u), infoWith(want.limits[i]!), false, Date.now())))) as [UnitOutcome, UnitOutcome];
     expect(o.error).toBeUndefined();
     expect(o.axe?.map((a) => `${a.rule} ${a.target}`)).toEqual(want.axe);
-    const waited = (n: UnitOutcome) => n.axeNotRun?.noTimerWithin;
+    const waited = (n: UnitOutcome) => (n.axeNotRun as { noTimerWithin: number } | undefined)?.noTimerWithin;
     // what is left of 6 s and of 12 s once the page is there
     expect([waited(o), waited(narrow)].map((ms) => ms !== undefined && ms >= 3000)).toEqual([want.late, want.late]);
     if (want.late) expect([waited(o)! <= 6000, waited(narrow)! <= 12_000]).toEqual([true, true]);

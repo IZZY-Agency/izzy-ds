@@ -40,7 +40,7 @@ const MOTION_MS = 2_000; // the motion pass without its hover step: reading loop
 const AXE_MS = 5_000; // axe on the page, 0.2 to 1.5 s in the pages of issue #354
 const needed = (after: After): number => END_MS + (after.axe ? AXE_MS : 0) + (after.visual ? SCREENSHOT_MS : 0) + (after.motion ? MOTION_MS : 0);
 // what a page is asked for when nothing is left: one that works answers in a few ms (4.2 at most over 60 visits) and is judged
-export const LEAST_MS = 250;
+const LEAST_MS = 250;
 
 /** How long the page is asked for a timer before axe: to two thirds of the time to the visit's next limit, the end of its hover step or its own. */
 export function timerWait(started: number, timeout: number, after: After, now = Date.now()): number {
@@ -97,5 +97,8 @@ export async function timersRun(page: Page, bound: number): Promise<boolean> {
   return (await answered(() => page.evaluate(() => new Promise<void>((done) => { setTimeout(done, 0); })), bound)) !== LATE;
 }
 
-/** What was measured when nothing came within `bound` ms: which of the two it was isn't known. */
-export const notWithin = (bound: number): string => `within ${bound < 10_000 ? Math.round(bound / 100) / 10 : Math.round(bound / 1000)} s (a fake clock holds them back, or the page was busy that long)`;
+const rounded = (ms: number): number => (ms < 10_000 ? Math.round(ms / 100) / 10 : Math.round(ms / 1000));
+/** `within 8 s`, or `within 1.5 to 8 s` where the waits differed. */
+export const within = (...waits: number[]): string => `within ${[...new Set([Math.min(...waits), Math.max(...waits)].map(rounded))].join(' to ')} s`;
+/** What was measured when nothing came within `waits` ms: which of the two it was isn't known. */
+export const notWithin = (...waits: number[]): string => `${within(...waits)} (a fake clock holds them back, or the page was busy that long)`;
