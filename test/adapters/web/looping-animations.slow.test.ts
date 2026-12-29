@@ -9,8 +9,11 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { packageRoot } from '../../../src/core/package-root.js';
 import type { Finding, RenderConfig } from '../../../src/core/types.js';
 import { renderedUnitId } from '../../../src/check/units.js';
+import type { UnjudgedItem } from '../../../src/core/unjudged.js';
 import { HOVER_MS, loopingAnimations } from '../../../src/adapters/web/rendered/looping-animations.js';
+import { timersRun } from '../../../src/adapters/web/rendered/page-clock.js';
 import type { RenderUnit } from '../../../src/adapters/web/rendered/plan-file.js';
+import { limit } from '../../helpers/limits.js';
 
 const config: RenderConfig = { brand: 'fx', appearance: 'dark', direction: 'ltr', textSize: 'default', locale: 'en' };
 // test input: the unit the findings belong to (no page is visited through its URL here)
@@ -189,10 +192,12 @@ describe('loopingAnimations', () => {
       `${BANNER}<button type="button" class="hover:scale-105">Grow</button><button type="button" class="plain">Plain</button>`, { hasTouch: true });
     try {
       expect(await page.evaluate(() => matchMedia('(hover: hover)').matches)).toBe(false);
+      const left: UnjudgedItem[] = [];
       const details: string[] = [];
-      const findings = await loopingAnimations(page, unit, details);
+      const findings = await loopingAnimations(page, unit, details, undefined, undefined, left);
       expect(byRule(findings, 'web/hover-scale')).toEqual([]);
       expect(details).toEqual(["hover scale: not checked: the page doesn't match (hover: hover)"]);
+      expect(left).toEqual([{ why: "the page doesn't match (hover: hover)", unknown: true }]);
     } finally {
       await closePage(page);
     }
@@ -360,4 +365,146 @@ describe('loopingAnimations', () => {
       await closePage(page);
     }
   }, 60_000);
+
+  // issue #318: a page may hold its animation frames back (a story with a fake clock), for good or from some moment on
+  const HELD = 'no animation frame came within 2 s (a fake clock holds them back, or the page was busy that long)';
+  const WHY = 'no animation frame came in time';
+  const CLOCK = "give the state the browser's own clock, without a fake one, to have it judged";
+  // test input: `after` frames are given as the browser gives them, and then none
+  const holds = (after: number) => `<script>{ const real = window.requestAnimationFrame.bind(window); let left = ${after}; window.requestAnimationFrame = (f) => (left-- > 0 ? real(f) : 0); }</script>`;
+  const GROWS = '<style>.grow:hover { scale: 1.05 }</style>';
+  const BUTTONS = '<button type="button" class="grow">One</button><button type="button" class="grow">Two</button>';
+
+  it('a page that gives no animation frame: the loops and the transitions are reported, the hover step is not run and says so', async () => {
+    const page = await pageWith(`${GROWS}<style>@keyframes spin { to { rotate: 1turn } } .spin { animation: spin 1s linear infinite } .all { transition: all 200ms } .wide { transition: width 200ms }</style>${holds(0)}`,
+      `${BANNER}<p class="spin">Spins</p><p class="all">All</p><p class="wide">Wide</p>${BUTTONS}`);
+    try {
+      const details: string[] = [];
+      const left: UnjudgedItem[] = [];
+      const findings = await loopingAnimations(page, unit, details, Infinity, () => 2000, left);
+      expect(findings).toEqual([looping('body > p:nth-of-type(1)', 'spin'), transitionAll('body > p:nth-of-type(2)', '200ms'), layout('body > p:nth-of-type(3)', 'width', '200ms')]);
+      expect(details).toEqual([`hover scale: not checked: ${HELD}, so nothing that scales on hover was judged; ${CLOCK}`]);
+      expect(left).toEqual([{ why: WHY, unknown: true }]); // nothing was looked for, so what is there isn't known
+      expect(await page.evaluate(() => matchMedia('(prefers-reduced-motion: reduce)').matches)).toBe(true);
+    } finally {
+      await closePage(page);
+    }
+  }, limit(10_000));
+
+  // two frames before the page is read, then four for each element: two after the scroll, two between the parked readings
+  it.each([[2, 1, 0], [4, 1, 0], [6, 2, 1], [8, 2, 1]])('a page that gives %i frames and then none: the hover step stops before button %i and keeps what it judged', async (frames, button, judged) => {
+    const page = await pageWith(`${GROWS}${holds(frames)}`, `${BANNER}${BUTTONS}`);
+    try {
+      const details: string[] = [];
+      const left: UnjudgedItem[] = [];
+      const findings = await loopingAnimations(page, unit, details, Infinity, () => 2000, left);
+      expect(details).toEqual([`hover scale: stopped before "body > button:nth-of-type(${button})" after judging ${judged} of 2 elements: ${HELD}; ${CLOCK}`]);
+      // the ones not reached by name, and that a hover on one of them could scale something else
+      expect(left).toEqual([...[1, 2].slice(judged).map((n) => ({ why: WHY, element: `body > button:nth-of-type(${n})`, inside: true })), { why: WHY, unknown: true }]);
+      const first = 'body > button:nth-of-type(1)';
+      expect(findings).toEqual(judged === 0 ? [] : [hoverScale(first, '1.05', first)]);
+      expect(await page.evaluate(() => document.documentElement.children.length)).toBe(2); // the parking element is gone
+    } finally {
+      await closePage(page);
+    }
+  }, limit(10_000));
+
+  // review 1 of #355: a request can be lost for good (made while a fake clock was in place), so the page is asked again
+  it('a frame or a timer that is lost once is asked for again', async () => {
+    const page = await pageWith(`${GROWS}<script>for (const name of ['requestAnimationFrame', 'setTimeout']) { const real = window[name].bind(window); let first = true; window[name] = (...a) => { if (first) { first = false; return 0; } return real(...a); }; }</script>`, `${BANNER}${BUTTONS}`);
+    try {
+      expect(await timersRun(page, 4000)).toBe(true);
+      const details: string[] = [];
+      expect(await loopingAnimations(page, unit, details, Infinity, () => 4000)).toHaveLength(2);
+      expect(details).toEqual([]);
+    } finally {
+      await closePage(page);
+    }
+  }, limit(10_000));
+
+  // review 1 of #355, finding 3: a step that stopped for another reason left as much out
+  const button = (n: number) => `body > button:nth-of-type(${n})`;
+  const DIALOG = '<dialog id="d"><p>Modal</p></dialog>';
+  it.each<[string, string, string, number, string, string[]]>([
+    ['whose parking point is covered from the start', DIALOG, "document.getElementById('d').showModal()", Infinity, 'the parking point was covered', [button(1), button(2)]],
+    ['whose parking point a hover covers', DIALOG, "document.querySelector('button').addEventListener('mouseenter', () => document.getElementById('d').showModal())", Infinity, 'the parking point was covered', [button(1), button(2)]],
+    // test input: the element the pointer is parked on never stands still, so Playwright does not hover it
+    ['where the pointer can\'t be parked', '', "let n = 0; const shake = () => { document.documentElement.querySelector(':scope > div')?.style.setProperty('left', n++ % 2 ? '0px' : '-0.4px', 'important'); requestAnimationFrame(shake); }; shake()", Infinity, "the pointer couldn't be parked", [button(1), button(2)]],
+    ['whose time budget is used up', '', '', 0, 'the time budget of the hover step was used up', [button(1), button(2)]],
+    ['where every element is judged', '', '', Infinity, '', []],
+  ])('a page %s: what the hover step did not reach is data too', async (_, extra, script, deadline, why, names) => {
+    const page = await pageWith(GROWS, `${BANNER}${BUTTONS}${extra}<script>${script}</script>`);
+    try {
+      const [details, left]: [string[], UnjudgedItem[]] = [[], []];
+      await loopingAnimations(page, unit, details, deadline, undefined, left);
+      expect(details).toHaveLength(names.length === 0 ? 0 : 1);
+      expect(left).toEqual(names.length === 0 ? [] : [...names.map((element) => ({ why, element, inside: true })), { why, unknown: true }]);
+    } finally {
+      await closePage(page);
+    }
+  }, limit(10_000));
+
+  // review 2 of #355, finding 3: the step goes on after an element it could not reach, and what that one scales is not known
+  it.each([
+    ['hovered', '<div style="position:absolute;inset:auto 0 0 0;height:60px;background:#fff"></div>', '', `it couldn't be hovered within ${HOVER_MS} ms`],
+    // test input: an element that moves in every frame, so Playwright does not call it stable and scrolls nothing
+    ['scrolled into view', '', "const b = document.querySelectorAll('button')[1]; let n = 0; const go = () => { b.style.marginLeft = `${n++ % 2 * 9}px`; requestAnimationFrame(go); }; go()", `it couldn't be scrolled into view within ${HOVER_MS} ms`],
+  ])('an element that could not be %s is data, and the others are judged', async (_, cover, script, why) => {
+    const page = await pageWith(`${GROWS}<style>body { position: relative; min-height: 200px } button + button { position: absolute; bottom: 10px; left: 0 }</style>`, `${BANNER}${BUTTONS}${cover}<script>${script}</script>`);
+    try {
+      const [details, left]: [string[], UnjudgedItem[]] = [[], []];
+      const findings = await loopingAnimations(page, unit, details, Infinity, undefined, left);
+      expect(details).toEqual([expect.stringContaining(`hover scale: "${button(2)}" not judged: ${why}`)]);
+      expect(left).toEqual([{ why, element: button(2), inside: true }, { why, unknown: true }]);
+      expect(findings).toEqual([hoverScale(button(1), '1.05', button(1))]);
+    } finally {
+      await closePage(page);
+    }
+  }, limit(10_000));
+
+  it('with no time left the page is not asked for a frame, and the step says how much it judged', async () => {
+    const page = await pageWith(`${GROWS}${holds(0)}`, `${BANNER}${BUTTONS}`);
+    try {
+      const details: string[] = [];
+      expect(await loopingAnimations(page, unit, details, 0, () => 0)).toEqual([]);
+      expect(details).toEqual(['hover scale: stopped at its time budget after judging 0 of 2 elements']);
+    } finally {
+      await closePage(page);
+    }
+  }, limit(10_000));
+
+  // two frames are waited for in time, and then the time of the step is nearly over
+  it('a wait too short to say anything of the frames, inside the step, is its time budget too', async () => {
+    const page = await pageWith(`${GROWS}${holds(2)}`, `${BANNER}${BUTTONS}`);
+    try {
+      const [details, waits] = [[] as string[], [2000]];
+      await loopingAnimations(page, unit, details, Infinity, () => waits.shift() ?? 100);
+      expect(details).toEqual(['hover scale: stopped at its time budget after judging 0 of 2 elements']);
+    } finally {
+      await closePage(page);
+    }
+  }, limit(10_000));
+
+  it('a wait too short to say anything of the frames is is the time budget, not the page\'s clock', async () => {
+    const page = await pageWith(`${GROWS}${holds(0)}`, `${BANNER}${BUTTONS}`);
+    try {
+      const [details, left]: [string[], UnjudgedItem[]] = [[], []];
+      expect(await loopingAnimations(page, unit, details, Infinity, () => 100, left)).toEqual([]);
+      expect(details).toEqual(['hover scale: not checked: its time budget was used up']);
+      expect(left).toEqual([{ why: 'the time budget of the hover step was used up', unknown: true }]);
+    } finally {
+      await closePage(page);
+    }
+  }, limit(10_000));
+
+  it('a page that gives every frame is not told so, at the same bound', async () => {
+    const page = await pageWith(`${GROWS}${holds(1000)}`, `${BANNER}${BUTTONS}`);
+    try {
+      const details: string[] = [];
+      expect(await loopingAnimations(page, unit, details)).toHaveLength(2);
+      expect(details).toEqual([]);
+    } finally {
+      await closePage(page);
+    }
+  }, limit(10_000));
 });

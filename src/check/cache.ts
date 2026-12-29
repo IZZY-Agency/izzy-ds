@@ -131,7 +131,8 @@ const unjudgedField = z.array(unjudgedItems).refine((field) => {
   return unjudgedSize(field) <= UNJUDGED_MOST.size && [...listed.values()].every((n) => n <= UNJUDGED_MOST.items);
 });
 
-// Only pass and fail are ever cached, so only they are ever accepted back.
+// Only pass and fail are ever cached, so only they are ever accepted back. `partial` is not a key here, so a result that left a
+// step out is neither written nor read (issue #318).
 const unitResult = z
   .object({
     unit: z.string(),
@@ -167,7 +168,9 @@ const unitResult = z
 // now is counted as not judged.
 // Format 13 (#339): a format 12 entry may hold a pass of the check for hard-coded strings that didn't read a form's text, or a
 // finding of it at a wrong place; as with format 9, the kit's version doesn't tell the two apart.
-const CACHE_FORMAT = 13;
+// Format 14 (#318): a format 13 entry may hold a pass whose hover step stopped half way, which reads as one that judged
+// everything; such a result is now `partial`, and never stored.
+const CACHE_FORMAT = 14;
 const entry = z.object({ version: z.literal(CACHE_FORMAT), key: z.string(), digest: z.string().min(1), results: z.array(unitResult) }).strict();
 
 interface OddPath {
