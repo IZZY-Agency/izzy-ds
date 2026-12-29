@@ -31,6 +31,8 @@ describe('web renderedExceptionRules', () => {
     'web/hard-coded-string',
     'web/looping-animation',
     'web/transition-all',
+    'web/animated-layout-property',
+    'web/hover-scale',
     'web/impeccable/overused-font', // impeccable has its own reasoned inline marker
     'web/storybook-a11y/color-contrast',
     'web/storybook-a11y-override',

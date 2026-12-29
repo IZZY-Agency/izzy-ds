@@ -710,6 +710,30 @@ describe('runRenderedStage through runCheck: the cache', () => {
     expect(units(second)).toEqual(expectedUnits('web', ALL_WEB));
   });
 
+  // review 1 of #355, finding 3: a pass or a fail whose unit left a step out is measured again, as an error is
+  it.each(['pass', 'fail'] as const)("a component with a partial %s isn't cached, and the next run measures it whole", async (outcome) => {
+    const root = await repo();
+    let calls = 0;
+    const id = renderedUnitId('web', 'Card', 'disabled', LIGHT);
+    const web = webStub({ run: (stage, scope) => {
+      if (stage === 'rendered') calls++;
+      return gallery('web', (u) => (calls === 1 && u.unit === id ? { ...u, outcome, partial: true } : u))!(stage, scope);
+    } });
+    expect(byUnit(await go(root, {}, { deps: { adapters: [web] } }), id)).toMatchObject({ outcome, partial: true });
+    expect(await cacheKeys(root)).toEqual(keysOf('web', ['Button', 'FormRow', 'Icon'], 'pr'));
+    const second = await go(root, {}, { deps: { adapters: [web] } });
+    expect(renderedCalls(web)).toEqual([{ all: true }, { all: false, files: [], components: ['Card'] }]);
+    expect(byUnit(second, id)).toEqual(pass(id, 'web'));
+  });
+
+  // a route judged in part (a long page, one with a dialog open) says nothing of the components: only its own entry is left out
+  it('a partial route keeps @platform out of the cache, and the components in it', async () => {
+    const root = await repo();
+    const web = webStub({ run: (stage, scope) => gallery('web', (u) => (u.unit === ROUTE ? { ...u, partial: true } : u))!(stage, scope) });
+    await go(root, {}, { deps: { adapters: [web] } });
+    expect(await cacheKeys(root)).toEqual(keysOf('web', ALL_WEB, 'pr').filter((k) => k[2] !== '@platform'));
+  });
+
   it('scope all with no component hit but an @platform hit → the components alone, never { all: true }', async () => {
     const root = await repo();
     let calls = 0;
