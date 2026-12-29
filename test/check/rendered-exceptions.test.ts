@@ -16,6 +16,7 @@ import type { CheckUnitResult, Finding, RenderConfig } from '../../src/core/type
 import { testRegistry } from '../support/fixtures.js';
 import { makeRepo, removeRepo } from '../support/repo.js';
 import { stubAdapter } from '../support/stub-adapter.js';
+import { webAdapter } from '../../src/adapters/web/index.js';
 import type { RenderUnit } from '../../src/adapters/web/rendered/plan-file.js';
 import type { MissingItem, PageContent } from '../../src/adapters/web/rendered/cut-content.js';
 import { mergeStorybookA11y, unitResults } from '../../src/adapters/web/rendered/run-rendered.js';
@@ -372,6 +373,24 @@ describe('matched, unmatched and not-judged', () => {
     ])('still matches nothing where %s', async (_what, ex, items) => {
       const r = await run(ex, unit(items));
       expect(r.exceptions[0]!.status).toBe('unmatched');
+      expect(r.evaluation.exitCode).toBe(1);
+    });
+
+    // issue #318: the state's unit passes, and the unit beside it says that axe did not run
+    it('is not judged where axe did not run beside a pass', async () => {
+      const spec = buttonWith({ rule: 'web/axe/image-alt', configurations: 'all', elements: [BUTTON_PATH] });
+      const at = rendered(NIGHTLY_CONFIGS).map((r) => (r.unit === unitId('default', DARK) ? { ...r, partial: true as const } : r));
+      const beside: CheckUnitResult = { unit: `${unitId('default', DARK)}#axe`, scope: 'web', stage: 'rendered', outcome: 'not-run', findings: [], detail: 'test input' };
+      const status = async (units: CheckUnitResult[]) => (await go(await repo(spec), web(units), { tier: 'nightly' })).exceptions[0]!.status;
+      expect([await status([...at, beside]), await status(rendered(NIGHTLY_CONFIGS))]).toEqual(['not-judged', 'unmatched']);
+    });
+
+    // the data of a hover step that was left out keeps no exception: the web adapter takes none for a motion rule
+    it('an exception for web/hover-scale is refused by the web adapter, whatever the unit left out', async () => {
+      const left = { partial: true as const, unjudged: [{ rule: 'web/hover-scale', why: WHY, elements: [], more: true as const }] };
+      const at = rendered(NIGHTLY_CONFIGS).map((r) => (r.unit === unitId('default', DARK) ? { ...r, ...left } : r));
+      const r = await go(await repo(buttonWith({ rule: 'web/hover-scale', configurations: 'all', elements: [BUTTON_PATH] })), web(at, (rule) => webAdapter.renderedExceptionRules!(rule).allowed), { tier: 'nightly' });
+      expect(r.exceptions[0]!.status).toBe('refused');
       expect(r.evaluation.exitCode).toBe(1);
     });
 

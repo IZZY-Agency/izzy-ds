@@ -1,18 +1,25 @@
 // The suite's per-unit render (Plan 4 Task 12, round 2): what one Playwright test of the rendered pass records, run here
 // with Playwright's Chromium and test inputs served by serveStatic from a temp folder (each page carries the FAKE DATA
 // banner).
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { execFile } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
 import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { chromium, type Browser } from '@playwright/test';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { RenderConfig } from '../../../src/core/types.js';
 import { renderedUnitId } from '../../../src/check/units.js';
-import type { RenderPlan, RenderUnit } from '../../../src/adapters/web/rendered/plan-file.js';
+import { packageRoot } from '../../../src/core/package-root.js';
+import { resultFile, type RenderPlan, type RenderUnit, type UnitOutcome } from '../../../src/adapters/web/rendered/plan-file.js';
 import { serveStatic } from '../../../src/adapters/web/rendered/static-server.js';
 import type { Running } from '../../../src/adapters/web/rendered/server.js';
+import { plannedResults } from '../../../src/adapters/web/rendered/run-rendered.js';
 import { HOVER_MS } from '../../../src/adapters/web/rendered/looping-animations.js';
 import { collectTexts } from '../../../src/adapters/web/rendered/collect-text.js';
 import { renderUnit, storyRendered } from '../../../src/adapters/web/rendered/suite.js';
+import { limit } from '../../helpers/limits.js';
 import { tempDir } from '../../helpers/temp.js';
 
 const BANNER = '<div translate="no" style="background:#b00020;color:#fff;padding:4px 8px;font:700 14px/1.4 sans-serif">FAKE DATA — test input</div>';
@@ -59,6 +66,22 @@ beforeAll(async () => {
     mkdirSync(path.join(site, name));
     writeFileSync(path.join(site, name, 'index.html'), framed(body));
   }
+  // test input (issue #318): a page whose clock its story holds, wholly or in part. Every check of a visit has something to
+  // find on it: an image without alt (axe), a text outside the pseudo brackets, a loop, a transition of all, a button that grows
+  const clocks = { 'frames': 'window.requestAnimationFrame = () => 0;', 'timers': 'window.setTimeout = () => 0;', 'frames-timers': 'window.requestAnimationFrame = () => 0; window.setTimeout = () => 0;', 'none': '',
+    // slow, not held (review 1 of #355): what is asked for in the first 3.5 s after the first call comes when they are over
+    'timers-late': '{ const real = window.setTimeout.bind(window); let open; window.setTimeout = (f, ms = 0, ...a) => { open ??= performance.now() + 3500; return real(f, Math.max(ms, open - performance.now()), ...a); }; }',
+    'frames-late': '{ const real = window.requestAnimationFrame.bind(window), wait = window.setTimeout.bind(window); let open; window.requestAnimationFrame = (f) => { open ??= performance.now() + 3500; return wait(() => real(f), Math.max(0, open - performance.now())); }; }' };
+  for (const [name, script] of Object.entries(clocks)) {
+    mkdirSync(path.join(site, `held-${name}`));
+    writeFileSync(path.join(site, `held-${name}`, 'index.html'), `<!doctype html><html lang="en" data-brand="fx" data-theme="dark" dir="ltr"><head><meta charset="utf-8"><title>⟦Held⟧</title><script>${script}</script>
+<style>@keyframes spin{to{rotate:1turn}}.spin{animation:spin 1s linear infinite}.all{transition:all 200ms}button{padding:16px}button:hover{scale:1.05}</style></head><body>${BANNER}<main><p class="spin">⟦Test input⟧</p><p class="all">Plain</p><img src="data:image/gif;base64,R0lGODlhAQABAAAAACw="><button type="button">⟦Grow⟧</button></main></body></html>`);
+  }
+  // test input: a page that gives its timers back when its entrance animation has ended, a minute long unless it is brought there
+  mkdirSync(path.join(site, 'held-entrance'));
+  writeFileSync(path.join(site, 'held-entrance/index.html'), `<!doctype html><html lang="en" data-brand="fx" data-theme="dark" dir="ltr"><head><meta charset="utf-8"><title>Entrance</title>
+<style>@keyframes rise{from{translate:0 8px}}main{animation:rise 60s}</style></head><body>${BANNER}<main><img src="data:image/gif;base64,R0lGODlhAQABAAAAACw="></main>
+<script>{const real=window.setTimeout;window.setTimeout=()=>0;document.querySelector('main').addEventListener('animationend',()=>{window.setTimeout=real;});}</script></body></html>`);
   server = await serveStatic(site);
 }, 60_000);
 afterAll(async () => {
@@ -141,6 +164,92 @@ describe('renderUnit', () => {
     const u = unitAt(`${server.url}/few/`, ['reflow']);
     expect(await renderUnit(browser, u, planOf(u), infoWith(30_000), false, Date.now())).toEqual({ id: u.id, reflow: [] });
   }, 60_000);
+
+  // issue #318: each of these visits was an error with nothing kept; axe waits for a timer of 0 ms after each rule
+  const heldUnits = (page: string) => {
+    const wide = unitAt(`${server.url}/held-${page}/`, ['axe', 'pseudo', 'motion']);
+    return [wide, { ...wide, id: renderedUnitId('web', 'Links', 'default', config, 'axe-320'), checks: ['axe-320'] as RenderUnit['checks'] }];
+  };
+  const IMAGE = 'image-alt img';
+  // The waits come from the visit's limit, so a held page is judged here at a limit of 18 s (a wide visit asks for a timer until
+  // 6 s and for frames until 9 s, a narrow one until 12 s), and a slow one at the limits of a run
+  const HELD = 18_000;
+  it.each([
+    ['none', { axe: [IMAGE], late: false, hover: true, limits: [90_000, 30_000] }],
+    ['timers-late', { axe: [IMAGE], late: false, hover: true, limits: [90_000, 30_000] }],
+    ['frames-late', { axe: [IMAGE], late: false, hover: true, limits: [90_000, 30_000] }],
+    ['frames', { axe: [IMAGE], late: false, hover: false, limits: [HELD, HELD] }],
+    ['timers', { axe: undefined, late: true, hover: true, limits: [HELD, HELD] }],
+    ['frames-timers', { axe: undefined, late: true, hover: false, limits: [HELD, HELD] }],
+  ])('a page that holds back its %s keeps every result that does not need them, and a slow one all', async (page, want) => {
+    const units = heldUnits(page);
+    const [o, narrow] = (await Promise.all(units.map((u, i) => renderUnit(browser, u, planOf(u), infoWith(want.limits[i]!), false, Date.now())))) as [UnitOutcome, UnitOutcome];
+    expect(o.error).toBeUndefined();
+    expect(o.axe?.map((a) => `${a.rule} ${a.target}`)).toEqual(want.axe);
+    const waited = (n: UnitOutcome) => n.axeNotRun?.noTimerWithin;
+    // what is left of 6 s and of 12 s once the page is there
+    expect([waited(o), waited(narrow)].map((ms) => ms !== undefined && ms >= 3000)).toEqual([want.late, want.late]);
+    if (want.late) expect([waited(o)! <= 6000, waited(narrow)! <= 12_000]).toEqual([true, true]);
+    expect(o.pseudo!.wired).toBe(true);
+    expect(o.pseudo!.hardCoded.map((t) => t.text)).toEqual(['Plain']);
+    expect(o.motion!.map((f) => f.rule)).toEqual(['web/looping-animation', 'web/transition-all', ...(want.hover ? ['web/hover-scale'] : [])]);
+    expect((o.motionNotes ?? []).map((n) => /^hover scale: not checked: no animation frame came within [\d.]+ s \(/.test(n))).toEqual(want.hover ? [] : [true]);
+    expect(o.motionUnjudged).toEqual(want.hover ? undefined : [{ rule: 'web/hover-scale', why: 'no animation frame came in time', elements: [], more: true }]);
+    expect([narrow.error, narrow.axe?.map((a) => `${a.rule} ${a.target}`)]).toEqual([undefined, want.axe]);
+
+    // as a run judges them: the state's unit fails for what was found, and an axe that did not run is a unit of its own
+    const results = plannedResults(units, new Map([[units[0]!.id, o], [units[1]!.id, narrow]]), () => 'no result', new Map(), true, 'izzy-ds');
+    const at = (check?: string) => renderedUnitId('web', 'Links', 'default', config, check);
+    expect(results.map((r) => [r.unit, r.outcome])).toEqual([[at(), 'fail'], ...(!want.late ? [[at('axe-320'), 'pass']] : [[at('axe'), 'not-run'], [at('axe-320'), 'not-run']])]);
+  }, limit(30_000));
+
+  // review 1 of #355: main started axe with the entrances over, so the page is asked for a timer only then
+  it('a page whose timers work once its entrance is over is judged by axe', async () => {
+    const u = unitAt(`${server.url}/held-entrance/`, ['axe']);
+    const outcome = await renderUnit(browser, u, planOf(u), infoWith(30_000), false, Date.now());
+    expect([outcome.error, outcome.axeNotRun, outcome.axe?.map((x) => `${x.rule} ${x.target}`)]).toEqual([undefined, undefined, [IMAGE]]);
+  }, limit(30_000));
+
+  // review 2 of #355, finding 1: renderUnit alone never meets the limit Playwright gives a test, so these run in Playwright, each
+  // test at the limit of a run, and what is read is the outcome the suite wrote. A page answers after the seconds in its address.
+  it('a page that is ready late is judged, or left out, within its limit', async () => {
+    const pages: Record<string, string> = {
+      held: '<script>window.setTimeout = () => 0</script>', plain: '',
+      entrance: '<script>window.setTimeout = window.requestAnimationFrame = () => 0</script><style>@keyframes rise{from{translate:0 8px}}main{animation:rise 60s}</style>',
+      frames: '<script>window.requestAnimationFrame = () => 0</script><style>@keyframes spin{to{rotate:1turn}}p{animation:spin 1s linear infinite}</style>',
+    };
+    const late = http.createServer((q, r) => {
+      const [, name, seconds] = q.url!.split('/');
+      setTimeout(() => r.setHeader('content-type', 'text/html').end(`<!doctype html><html lang="en" data-brand="fx" data-theme="dark" dir="ltr"><head><meta charset="utf-8"><title>Late</title>${pages[name!]}</head><body>${BANNER}<main><p>Test input</p><img src="data:image/gif;base64,R0lGODlhAQABAAAAACw="><button type="button">Test input</button></main></body></html>`), Number(seconds) * 1000);
+    });
+    await new Promise<void>((done) => late.listen(0, '127.0.0.1', done));
+    const dir = tempDir('izzy-ds-suite-limit-');
+    const at = (name: string, seconds: number, checks: RenderUnit['checks']) => ({ ...unitAt(`http://127.0.0.1:${(late.address() as AddressInfo).port}/${name}/${seconds}/`, checks), id: `${name} ${checks.join()}` });
+    const units = [at('held', 26, ['axe-320']), at('plain', 26, ['axe-320']), at('frames', 43, ['axe', 'motion']), at('entrance', 27, ['axe-320'])];
+    writeFileSync(path.join(dir, 'plan.json'), JSON.stringify({ v: 1, root: dir, results: 'results', a11yTags: A11Y_AA, units }));
+    const suite = pathToFileURL(path.join(packageRoot(), 'src/adapters/web/rendered/suite.ts')).href;
+    writeFileSync(path.join(dir, 'rendered.spec.mjs'), `import { test, expect } from ${JSON.stringify(import.meta.resolve('@playwright/test'))};\nimport { defineRenderedSuite } from ${JSON.stringify(suite)};\ndefineRenderedSuite({ test, expect });\n`);
+    writeFileSync(path.join(dir, 'playwright.config.mjs'), `import kit from ${JSON.stringify(pathToFileURL(path.join(packageRoot(), 'templates/web/playwright.config.mjs')).href)};\nexport default { ...kit, testDir: ${JSON.stringify(dir)}, outputDir: ${JSON.stringify(path.join(dir, 'out'))}, workers: 4, reporter: 'line' };\n`);
+    try {
+      const cli = path.join(path.dirname(fileURLToPath(import.meta.resolve('@playwright/test'))), 'cli.js');
+      const said = await new Promise<string>((done) => {
+        execFile(process.execPath, [cli, 'test', '-c', path.join(dir, 'playwright.config.mjs')], { cwd: dir, env: { ...process.env, IZZY_DS_WEB_PLAN: path.join(dir, 'plan.json') } }, (_, out, err) => done(out + err));
+      });
+      const [held, plain, frames, entrance] = units.map((u) => {
+        const file = path.join(dir, resultFile(u.id, 'results'));
+        return existsSync(file) ? (JSON.parse(readFileSync(file, 'utf8')) as UnitOutcome) : said;
+      }) as [UnitOutcome, UnitOutcome, UnitOutcome, UnitOutcome];
+      expect(held).toEqual({ id: units[0]!.id, axeNotRun: { noTimerWithin: expect.any(Number) } });
+      // its entrance waits for frames that never come, and leaves the timer its time
+      expect(entrance).toEqual({ id: units[3]!.id, axeNotRun: { noTimerWithin: expect.any(Number) } });
+      expect(plain.axe?.map((a) => a.rule)).toEqual(['image-alt']);
+      expect([frames.axe?.map((a) => a.rule), frames.motion?.map((f) => f.rule)]).toEqual([['image-alt'], ['web/looping-animation']]);
+      expect(frames.motionUnjudged).toEqual([expect.objectContaining({ rule: 'web/hover-scale', more: true })]);
+    } finally {
+      late.closeAllConnections();
+      await new Promise((done) => late.close(done));
+    }
+  }, limit(120_000));
 
   it('a test with no timeout (0, as `--timeout 0` or `--debug` gives) gives the hover step no deadline (round 3, finding 4)', async () => {
     const u = unitAt(`${server.url}/few/`, ['motion']);
