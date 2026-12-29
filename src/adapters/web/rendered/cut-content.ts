@@ -49,7 +49,7 @@ export interface Unjudged {
   margin: number; // a text or control that goes past a box with an overflow-clip-margin, which may show it
   spacing: number; // a text cut along its lines whose letter spacing is no one length (`calc(1px + 10%)`): so its blank isn't known
   end: number; // a text or control that layout containment may put past the end of a scrolling, where that end isn't known (FAR, Turn)
-  edge: number; // a text or control before what shows of a region or page that was scrolled from a start that isn't known (startOf), or cut by a box that may not hold it (holderOf), or where the edge of a box that isn't drawn plain isn't told (clipBox), or in a region that <html> cuts into
+  edge: number; // a text or control before what shows of a region or page that was scrolled from a start that isn't known (startOf), or cut by a box that may not hold it (holderOf), or where the edge of a box that isn't drawn plain isn't told (clipBox), or in a region that <html> cuts into, or a text of a font under 2 px that loses half a px or less
 }
 /** What contentAt takes only so many of, on one page. */
 export const BUDGETS = ['elements', 'text nodes', 'lines of text', 'words in text that keeps its spaces', 'texts and controls'] as const;
@@ -149,7 +149,7 @@ const KINDS: Record<keyof Unjudged, string> = {
   margin: "content in a box with an overflow-clip-margin, whose clip edge can't be told",
   spacing: "text cut off along its lines whose letter-spacing can't be told",
   end: "content that runs out of a box with layout containment, where how far a region or the page scrolls to it can't be told",
-  edge: "content that a script scrolled out of view, in an absolute box that a box around it may or may not hold, or at the edge of a box that is scaled, mirrored or turned, of a cell with collapsed borders or in no table, or of an <html> that cuts into a scrolling region, where what cuts it off can't be told",
+  edge: "content that a script scrolled out of view, in an absolute box that a box around it may or may not hold, or at the edge of a box that is scaled, mirrored or turned, of a cell with collapsed borders or in no table, or of an <html> that cuts into a scrolling region, where what cuts it off can't be told, or text of a font under 2 px that loses half a px or less",
 };
 /** What contentAt didn't judge on this page, a phrase for each kind. */
 export const lookedPast = (u: Unjudged): string[] =>
@@ -179,7 +179,7 @@ export function unjudgedOn(c: PageContent, unsure: readonly UnsureItem[] = c.uns
  *
  * One tolerance for every edge, the page's scrolling included: a loss counts when it is more than half a pixel, as the
  * browser rounds what a page scrolls. Across its lines (up and down, but for vertical writing) a text counts from a quarter
- * of its font size: a line's box is taller than its letters. The blank at the end of a text's lines is no part of it (lettersBox); where the browser put that blank
+ * of its font size, where that is more than half a pixel too: a line's box is taller than its letters. The blank at the end of a text's lines is no part of it (lettersBox); where the browser put that blank
  * can't be told of a text that is mirrored, turned or runs down, and a loss no larger than it is `unsure` there; any
  * loss is, where how large the blank is drawn can't be told either.
  */
@@ -551,7 +551,8 @@ export function contentAt({ chrome = null, known = new Map(), first = false }: {
       for (const { side, by } of past(box, edge)) {
         const axis = side === 'left' || side === 'right' ? 'x' : 'y';
         if (by <= slack[axis] + out) continue;
-        if ((may !== null || doubt[side] > 0) && by <= doubt[side] + SLACK + out) doubted ??= whys[axis];
+        // half a px or less is never a cut: a font under 2 px has a slack below that, and its loss would be told as 0 px
+        if (by <= doubt[side] + SLACK + out) doubted ??= whys[axis];
         else if (!sure) doubted ??= 'edge';
         else if (found === null || (found.hider === hider && by > found.by)) found = { by, side, edge, hider };
       }

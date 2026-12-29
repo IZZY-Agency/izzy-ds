@@ -163,7 +163,9 @@ const unitResult = z
 // Format 10 (#321): the same of a format 9 entry, for ten older faults of that measurement and one of tables.
 // Format 11 (#324): a format 10 entry says nothing of what its unit left unjudged, which would read as a unit that judged
 // everything, and an accepted exception for such an item as one that matches nothing.
-const CACHE_FORMAT = 11;
+// Format 12 (#338): a format 11 entry may hold a fail for a text of a font under 2 px that loses half a px ("cut by 1"), which
+// now is counted as not judged.
+const CACHE_FORMAT = 12;
 const entry = z.object({ version: z.literal(CACHE_FORMAT), key: z.string(), digest: z.string().min(1), results: z.array(unitResult) }).strict();
 
 interface OddPath {

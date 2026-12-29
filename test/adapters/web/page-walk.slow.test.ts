@@ -1141,3 +1141,45 @@ describe.concurrent('what makes the page scroll keeps the name that a project ma
     expect([await by('', 900, 0), await by('', 900, 200), await by('', 900, 580)]).toEqual([[['div', 580]], [['div', 580]], [['html', 580]]]);
   });
 });
+
+describe('a text of a font under 2 px (#338)', () => {
+  // a text whose first line starts `loss` px above the box that hides it
+  const text = (font: number, loss: number, css = '') => box(`overflow:hidden;height:60px;${css}`, `<p style="margin:0;font:${font}px/1 sans-serif;position:relative;top:${-loss}px">Test input</p>`);
+  /** What is said of the text, and by how much the browser draws it above the box. */
+  const judged = (body: string) => on(body, async (page) => {
+    const loss = await page.evaluate(() => {
+      const range = document.createRange();
+      range.selectNodeContents(document.querySelector('p')!);
+      return document.querySelector('div')!.getBoundingClientRect().top - range.getClientRects()[0]!.top;
+    });
+    return { loss, said: verdicts(readPageContent(await page.evaluate(contentAt, {}), 'reflow')) };
+  });
+  it('the page of the issue is measured, and its text is counted as not judged', async () => {
+    const page = (padding: number) => at(`<div style="overflow:hidden;height:9px"><p style="margin:0;padding-top:${padding}px;margin-top:-1px;font:1px/1 sans-serif">Test input</p></div>`);
+    const c = await page(0.6);
+    expect([verdicts(c), c.unjudged.edge]).toEqual([['edge'], 1]);
+    expect(reflowFaults(c, null)).toEqual([]);
+    expect([verdicts(await page(0.7)), verdicts(await page(0.8)), verdicts(await page(0.25))]).toEqual([['edge'], ['whole'], [1]]);
+  });
+  it('a loss of half a px or less is never a cut; from 2 px on, a quarter of the font size decides alone', async () => {
+    const seen = new Set<string>();
+    for (const font of [1, 1.5, 1.9, 2, 2.1, 3, 16]) {
+      for (const top of [0.25, 0.375, 0.45, 0.5, 0.5625, 0.75, 1, 4.25]) {
+        const { loss, said } = await judged(text(font, top));
+        const expected = loss <= font / 4 ? 'whole' : loss <= 0.5 ? 'edge' : Math.round(loss);
+        expect(said, `${font}px, ${loss}px above the box`).toEqual([expected]);
+        seen.add(`${font < 2 ? 'under' : 'from'} 2px: ${typeof expected === 'number' ? 'cut' : expected}`);
+      }
+    }
+    expect([...seen].sort()).toEqual(['from 2px: cut', 'from 2px: whole', 'under 2px: cut', 'under 2px: edge', 'under 2px: whole']);
+  });
+  it('nor past the end of a scrolling, which the browser tells to half a px', async () => {
+    // written down the page, so that its lines are cut off sideways; layout containment keeps it out of what the region scrolls
+    const past = (px: number, font = 1) => said(box('overflow:auto;width:200px;height:60px', box('contain:layout;width:200px;height:50px', `<p style="position:absolute;margin:0;right:${-px}px;writing-mode:vertical-rl;font:${font}px/1 sans-serif">Test input</p>`)));
+    expect([await past(0.5), await past(0.875), await past(1.25), await past(0.875, 2), await past(1.25, 2)]).toEqual(['whole', 'edge', 1, 'whole', 1]);
+  });
+  it('a control is cut from more than half a px on, whatever its font', async () => {
+    const lost = (px: number) => said(box('overflow:hidden;height:60px', button(20, `font-size:1px;position:relative;top:${-px}px`)));
+    expect([await lost(0.375), await lost(0.5), await lost(0.5625)]).toEqual(['whole', 'whole', 1]);
+  });
+});
