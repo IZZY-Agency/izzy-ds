@@ -93,7 +93,8 @@ describe('--update-baseline and an accepted finding whose element the run could 
     ['the item lies inside its element, which a finding may name', left(WEB_RULE, { elements: [BUTTON], inside: true }), KEPT],
     ['the list of the rule is not complete', left(WEB_RULE, { more: true }), KEPT],
     ['the unit could not name every rule', unjudgedField([{ rule: 'r'.repeat(UNJUDGED_MOST.size), items: [{ why: WHY, element: BUTTON }] }]), KEPT],
-    ['an item of the rule has no name', left(WEB_RULE, { elements: ['nav'], unnamed: true }), KEPT],
+    // as for an exception that names it: an entry has a name, so an item without one is another's
+    ['another item of the rule has no name an exception can use', left(WEB_RULE, { elements: ['nav'], unnamed: true }), REMOVED],
     ['the item is another element', left(WEB_RULE, { elements: ['body > nav:nth-of-type(1)'], inside: true }), REMOVED],
     ['the item lies inside its element, but a finding would name the item itself', left(WEB_RULE, { elements: [BUTTON] }), REMOVED],
     ['its path only begins like the item\'s', left(WEB_RULE, { elements: [`${MAIN}0 > a`], inside: true }), REMOVED],
@@ -170,6 +171,17 @@ describe('--update-baseline and an accepted finding whose element the run could 
     const { removed, unjudged } = await pruneBaseline(p.root, report);
     const places = (es: typeof removed) => es.map((e) => (e.identity.kind === 'rendered' ? e.identity : null)).map((i) => [i?.element, i?.state, i?.config.appearance]);
     expect([places(removed), places(unjudged.map((u) => u.entry))]).toEqual([[[gone, 'default', 'light']], [[MAIN, 'default', 'light']]]);
+  });
+
+  // review 1 of #359, finding 1: a suppressed finding was seen, so its entry is not one the run could not judge
+  it('an entry whose finding an exception suppresses is removed, whatever else of its rule its unit left unjudged', async () => {
+    const f = finding(ANDROID_RULE, { element: 'row (2)' });
+    const p = await project('android', [f]);
+    const suppressed = { ...f, suppression: { marker: 'rendered-exceptions[0] in specs/components/button.md', reason: 'IZZY: test input', exception: { file: 'specs/components/button.md', index: 0, evidence: [] } } };
+    const report = await p.run([unit('android', { outcome: 'fail', findings: [suppressed], unjudged: left(ANDROID_RULE, { elements: ['save'], more: true }) })]);
+    expect([report.findings.length, report.suppressions.length, report.evaluation.exitCode]).toEqual([0, 1, 0]);
+    const { removed, unjudged } = await pruneBaseline(p.root, report);
+    expect([removed.map((e) => e.id), unjudged, (await loadBaseline(p.root)).entries]).toEqual([[report.suppressions[0]!.id], [], []]);
   });
 
   it('pruneBaseline gives the closest reason of all the units at its place, in any order', async () => {

@@ -54,12 +54,14 @@ export function leftUnjudged(e: Accepted, r: CheckUnitResult): Left | undefined 
 const PRINTS_THE_NAME: Readonly<Record<Platform, boolean>> = { web: true, android: false, ios: false };
 
 /**
- * Whether the unit `r` left unjudged what a baseline entry speaks of, by the `element` it prints on platform `p`: the
- * `element` itself, as an exception would be told; or something of its `rule` that can't be told from it, and then every
- * entry of the rule there stays, since one that stays too long costs a line, and one removed too soon a failure for nothing new.
+ * Whether the unit `r` left unjudged what a baseline entry speaks of, by the `element` it prints on its `platform`: the
+ * `element`, by the match of an exception that names it (leftUnjudged); or its `rule`, when what the unit left can't be told
+ * from the element. That is so when the unit's list is not complete, and, where a platform doesn't print the exception's name,
+ * whenever it lists anything of the rule: an entry that stays too long costs a line, one removed too soon a failure for
+ * nothing new.
  */
 export function entryLeftUnjudged({ platform, rule, element }: { platform: Platform; rule: string; element: string }, r: CheckUnitResult): 'element' | 'rule' | undefined {
   const left = leftUnjudged({ rule, elements: [element] }, r);
   if (left !== undefined) return left.by === 'name' ? 'element' : 'rule';
-  return ofRule(rule, r).some((l) => l.unnamed || !PRINTS_THE_NAME[platform]) ? 'rule' : undefined;
+  return !PRINTS_THE_NAME[platform] && ofRule(rule, r).length > 0 ? 'rule' : undefined;
 }

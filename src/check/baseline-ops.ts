@@ -101,7 +101,9 @@ export async function pruneBaseline(root: string, report: CheckReport): Promise<
   const seen = new Set([...report.findings.map((f) => f.id), ...report.withheld]);
   const inRun = ranSuccessfullyIn(report);
   const leftBy = unjudgedIn(report);
-  const unjudged = pruned(baseline, seen, inRun).removed.flatMap((entry): UnjudgedEntry[] => {
+  // a suppressed finding was found, so its element was judged: the exception has taken it over, and its entry goes as any other
+  const judged = new Set([...seen, ...report.suppressions.map((f) => f.id)]);
+  const unjudged = pruned(baseline, judged, inRun).removed.flatMap((entry): UnjudgedEntry[] => {
     const by = leftBy(entry);
     return by === undefined ? [] : [{ entry, by }];
   });
