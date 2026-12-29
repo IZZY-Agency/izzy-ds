@@ -49,7 +49,7 @@ export interface Unjudged {
   margin: number; // a text or control that goes past a box with an overflow-clip-margin, which may show it
   spacing: number; // a text cut along its lines whose letter spacing is no one length (`calc(1px + 10%)`): so its blank isn't known
   end: number; // a text or control that layout containment may put past the end of a scrolling, where that end isn't known (FAR, Turn)
-  edge: number; // a text or control before what shows of a region or page that was scrolled from a start that isn't known (startOf), or cut by a box that may not hold it (holderOf), or where the edge of a box that isn't drawn plain isn't told (clipBox), or in a region that <html> cuts into, or a text of a font under 2 px that loses half a px or less
+  edge: number; // a text or control before what shows of a region or page that was scrolled from a start that isn't known (startOf), or cut by a box that may not hold it (holderOf), or where the edge of a box that isn't drawn plain isn't told (clipBox), or in a region that something cuts into (scrollInto), or a text of a font under 2 px that loses half a px or less
 }
 /** What contentAt takes only so many of, on one page. */
 export const BUDGETS = ['elements', 'text nodes', 'lines of text', 'words in text that keeps its spaces', 'texts and controls'] as const;
@@ -149,7 +149,7 @@ const KINDS: Record<keyof Unjudged, string> = {
   margin: "content in a box with an overflow-clip-margin, whose clip edge can't be told",
   spacing: "text cut off along its lines whose letter-spacing can't be told",
   end: "content that runs out of a box with layout containment, where how far a region or the page scrolls to it can't be told",
-  edge: "content that a script scrolled out of view, in an absolute box that a box around it may or may not hold, or at the edge of a box that is scaled, mirrored or turned, of a cell with collapsed borders or in no table, or of an <html> that cuts into a scrolling region, where what cuts it off can't be told, or text of a font under 2 px that loses half a px or less",
+  edge: "content that a script scrolled out of view, in an absolute box that a box around it may or may not hold, or at the edge of a box that is scaled, mirrored or turned, of a cell with collapsed borders or in no table, or of what cuts into a scrolling region, where what cuts it off can't be told, or text of a font under 2 px that loses half a px or less",
 };
 /** What contentAt didn't judge on this page, a phrase for each kind. */
 export const lookedPast = (u: Unjudged): string[] =>
@@ -410,33 +410,34 @@ export function contentAt({ chrome = null, known = new Map(), first = false }: {
     return box;
   };
   // how an element is drawn, from its own transform and zoom and those around it. `upright`: with its axes and their
-  // directions as they are, moved and scaled at most; `straight`: mirrored or turned by a half too; `plain`: at its own size too, moved at most; `zoomed`: by a CSS zoom;
+  // directions as they are, moved and scaled at most; `straight`: mirrored or turned by a half too; `square`: by a quarter too, so that the box
+  // around it is what it is drawn as; `plain`: at its own size too, moved at most; `zoomed`: by a CSS zoom;
   // `most`: how many times as large as its own px anything in it can be, by transforms alone, so without a zoom
-  interface Turn { upright: boolean; straight: boolean; plain: boolean; zoomed: boolean; most: number }
+  interface Turn { upright: boolean; straight: boolean; square: boolean; plain: boolean; zoomed: boolean; most: number }
   const turns = new Map<Element, Turn>();
   const turnOf = (el: Element): Turn => {
     const known = turns.get(el);
     if (known !== undefined) return known;
     const parent = native(Node, el, 'parentElement');
-    const around = parent === null ? { upright: true, straight: true, plain: true, zoomed: false, most: 1 } : turnOf(parent);
+    const around = parent === null ? { upright: true, straight: true, square: true, plain: true, zoomed: false, most: 1 } : turnOf(parent);
     const style = getComputedStyle(el);
-    let own = { upright: true, straight: true, plain: el instanceof HTMLElement, most: 1 }; // an <svg> may draw what it holds at any size
+    let own = { upright: true, straight: true, square: true, plain: el instanceof HTMLElement, most: 1 }; // an <svg> may draw what it holds at any size
     // a transform does nothing to an inline element, nor to one without a box
     if (!(el instanceof HTMLElement && (style.display === 'inline' || style.display === 'contents'))) {
       const [rotate, scale] = [style.rotate === 'none' ? '0deg' : style.rotate, style.scale === 'none' ? '1' : style.scale];
       const deep = rotate.includes(' ') || scale.split(' ').length > 2; // about another axis than the page's
       const m = deep ? null : new DOMMatrix(`rotate(${rotate}) scale(${scale.split(' ').join(', ')}) ${style.transform === 'none' ? '' : style.transform}`);
-      if (m === null || !m.is2D) own = { upright: false, straight: false, plain: false, most: Infinity };
+      if (m === null || !m.is2D) own = { upright: false, straight: false, square: false, plain: false, most: Infinity };
       else {
         const [sum, det] = [m.a ** 2 + m.b ** 2 + m.c ** 2 + m.d ** 2, m.a * m.d - m.b * m.c];
         const straight = m.b === 0 && m.c === 0 && style.offsetPath === 'none';
         const upright = straight && m.a > 0 && m.d > 0;
         // a move towards the eye is told by a third length, and enlarges in a perspective
-        own = { upright, straight, plain: own.plain && upright && m.a === 1 && m.d === 1 && style.translate.split(' ').length < 3, most: Math.sqrt((sum + Math.sqrt(Math.max(0, sum ** 2 - 4 * det ** 2))) / 2) };
+        own = { upright, straight, square: straight || (m.a === 0 && m.d === 0 && style.offsetPath === 'none'), plain: own.plain && upright && m.a === 1 && m.d === 1 && style.translate.split(' ').length < 3, most: Math.sqrt((sum + Math.sqrt(Math.max(0, sum ** 2 - 4 * det ** 2))) / 2) };
       }
     }
     const zoomed = around.zoomed || parseFloat(style.zoom) !== 1;
-    const turn = { upright: around.upright && own.upright, straight: around.straight && own.straight, plain: around.plain && own.plain && !zoomed, zoomed, most: around.most * own.most };
+    const turn = { upright: around.upright && own.upright, straight: around.straight && own.straight, square: around.square && own.square, plain: around.plain && own.plain && !zoomed, zoomed, most: around.most * own.most };
     turns.set(el, turn);
     return turn;
   };
@@ -482,6 +483,15 @@ export function contentAt({ chrome = null, known = new Map(), first = false }: {
   const hasMargin = (style: CSSStyleDeclaration, painted: boolean) => style.overflowClipMargin !== '0px'
     && (style.overflowX === 'clip' || style.overflowY === 'clip' || (painted && style.overflowX === 'visible' && style.overflowY === 'visible'));
   interface Slack { x: number; y: number } // the loss that doesn't count yet, on each axis
+  // `sure`: whether what shows of the region now is told: that of one region alone, not turned by an angle. `cut`: that
+  // something cuts into the region on that axis, so that the content itself is judged there, and whether it shows there as the page is
+  interface Moves { back: number; on: number; told: boolean; sure: boolean; fromEnd: boolean; cut: 'shows' | 'not yet' | null }
+  // whether a region's scrolling snaps along an axis: then it may stop at a few places alone. By `proximity` too:
+  // measured in a region of 100 px, it stops nowhere within 33 px of such a place, but at it (page-walk.slow.test.ts)
+  const snaps = (style: CSSStyleDeclaration, axis: 'x' | 'y') => {
+    const [along] = style.scrollSnapType.split(' ');
+    return along === 'both' || along === axis || along === ((style.writingMode === 'horizontal-tb') === (axis === 'y') ? 'block' : 'inline');
+  };
   // Walks from `start` through the boxes that can clip it: an absolutely placed element is clipped by its containing block
   // (offsetParent), a fixed one by the window alone. `whole`: `drawn` is the element's own box, which its own overflow
   // doesn't clip. A loss no larger than `may` be blank is no verdict.
@@ -515,8 +525,10 @@ export function contentAt({ chrome = null, known = new Map(), first = false }: {
     // or one that hides what runs out of it, and so maybe all of it: then nothing farther out is told, not the page's edges either
     let swayed = false;
     // On an axis where a region's own box stands for what it scrolls: how far the scrolling, of all such regions together, can move
-    // the content itself, back and on. Without end where that isn't told
-    const moves: { x: { back: number; on: number } | null; y: { back: number; on: number } | null } = { x: null, y: null };
+    // the content itself, back and on. Without end where that isn't told: then `told` is false, as it is in a region inside another,
+    // whose own box moves too, and in one that snaps, which may not stop where it would show. `fromEnd`: the scrolling starts at
+    // the right or the bottom
+    const moves: { x: Moves | null; y: Moves | null } = { x: null, y: null };
     let sticks = { x: false, y: false }; // whether it is in a sticky box, or is one, that keeps to a side of the window or region it scrolls in
     // The box that an absolute one is placed in. The browser's answer, the offsetParent, may be nearer: it stops at a box of
     // another zoom too, and at <body>, and from a box in the flow at a table and its cells. One that isn't positioned, and has no style
@@ -559,8 +571,45 @@ export function contentAt({ chrome = null, known = new Map(), first = false }: {
     };
     // what a box clips: past the outer of its edges it is a loss, and between the two that isn't told
     const clip = ({ outer, inner }: Pick<Edges, 'outer' | 'inner'>, hider: Element | null, sure?: boolean, out = 0) => {
+      scrollInto(outer, inner);
       lose(outer, hider, { outer, inner }, sure, out);
       unknown(inner);
+    };
+    // Whether the content is in view between two edges, as the page is or by a scrolling: on an axis where nothing cuts the region,
+    // each side of it by itself. Where something does, all of it at once, at a whole number of px, which is what the browser scrolls by.
+    // Where a size isn't one, at the side that is cut and in a scrolling from the right or the bottom: 1 px less for sure
+    const inView = ({ axis, from, to, atStart, atEnd }: { axis: 'x' | 'y'; from: Side; to: Side; atStart: boolean; atEnd: boolean }, by: Moves, [first, last]: [number, number], cut: boolean) => {
+      if (by.sure && drawn[from] >= first - slack[axis] && drawn[to] <= last + slack[axis]) return 'shows'; // as the page is
+      // how far it still is from each edge at the farthest of the scrolling
+      const [before, after] = [first - drawn[from] - by.on, drawn[to] - by.back - last];
+      const brought = (off: number, here: boolean) => off <= slack[axis] - ((here || by.fromEnd) && Math.abs(off - Math.round(off)) > 0.01 ? 1 : 0);
+      const fits = !cut || (drawn[to] - drawn[from] <= last - first + slack[axis] && drawn[to] - last - slack[axis] <= Math.floor(drawn[from] - first + slack[axis]));
+      return by.told && fits && brought(before, atStart) && brought(after, atEnd) ? 'not yet' : null;
+    };
+    // Where something cuts into the box of a region that scrolls, what counts there is the content itself, not that box: what no
+    // scrolling brings into the rest of the region is lost, by its own loss, and what some position of it shows all of is in
+    // view. Between the two nothing is told: a part of it at a time is all that shows, or the scrolling isn't told.
+    // The region scrolls by whole px, as far as two rounded sizes say: so what is lost counts by 1.5 px more than elsewhere
+    const scrollInto = (outer: Box, inner: Box) => {
+      const cutAt = (axis: 'x' | 'y', side: Side) => past(box, inner).some((p) => p.side === side && p.by > slack[axis]);
+      const axes = ([['x', 'left', 'right'], ['y', 'top', 'bottom']] as const).map(([axis, from, to]) => ({ axis, from, to, by: moves[axis], atStart: cutAt(axis, from), atEnd: cutAt(axis, to) }));
+      if (!axes.some(({ by, atStart, atEnd }) => by !== null && (atStart || atEnd))) return;
+      for (const side of axes) {
+        const { axis, from, to, by, atStart, atEnd } = side;
+        if (by === null) continue;
+        const cut = atStart || atEnd;
+        if (cut && Math.min(most[to], outer[to]) - Math.max(most[from], outer[from]) <= slack[axis]) continue; // nothing of the region shows: it is lost with it
+        // by what shows of the region for sure
+        const seen = inView(side, by, [Math.max(least[from], inner[from]), Math.min(least[to], inner[to])], cut);
+        if (seen === null) doubted ??= 'edge';
+        if (!cut) continue;
+        by.cut = seen ?? 'not yet';
+        const lost = (side: Side, loss: number) => loss > slack[axis] + 1.5 + (may?.[side] ?? 0);
+        const [starts, ends] = [lost(from, outer[from] - drawn[from] - by.on), lost(to, drawn[to] - by.back - outer[to])];
+        if (ends) most[from] = Math.max(most[from], drawn[from] - by.back);
+        if (starts) most[to] = Math.min(most[to], drawn[to] + by.on);
+        Object.assign(box, { [from]: starts ? drawn[from] + by.on : Math.max(box[from], inner[from]), [to]: ends ? drawn[to] - by.back : Math.min(box[to], inner[to]) });
+      }
     };
     // where the scrolling of a region starts, from the edge of its own box there: 0, or less by what was scrolled. That is exact
     // where the region is drawn at its own size and not too far out (FAR). Elsewhere how large the scrolled px are drawn isn't
@@ -624,9 +673,18 @@ export function contentAt({ chrome = null, known = new Map(), first = false }: {
             Object.assign(least, { [from]: own.inner[from], [to]: own.inner[to] });
             Object.assign(doubt, { [from]: own.inner[from] - own.outer[from], [to]: own.outer[to] - own.inner[to] });
             whys[axis] = 'edge';
-            const { back, on } = moves[axis] ?? { back: 0, on: 0 };
-            if (!turnOf(region).plain || sticks[axis] || near(drawn[from], scrolled) === null) moves[axis] = { back: Infinity, on: Infinity };
-            else moves[axis] = atEnd ? { back: back - scrolled, on: on + range + scrolled } : { back: back + range - scrolled, on: on + scrolled };
+            const exact = turnOf(region).plain && !sticks[axis] && near(drawn[from], scrolled) !== null;
+            const [back, on] = !exact ? [Infinity, Infinity] : atEnd ? [-scrolled, range + scrolled] : [range - scrolled, scrolled];
+            const alone: Moves = { back, on, told: exact && !snaps(style, axis), sure: turnOf(region).square, fromEnd: atEnd, cut: null };
+            const inside = moves[axis];
+            // Where something cuts into a region inside this one, what shows of the content there has to be in view here too: by the
+            // scrolling of this one alone, since what the two bring in together isn't told, nor where the content is drawn by then
+            if (inside !== null && inside.cut !== null) {
+              const seen = inside.cut === 'shows' ? inView({ axis, from, to, atStart: false, atEnd: false }, alone, [own.inner[from], own.inner[to]], true) : null;
+              if (seen === null) doubted ??= 'edge';
+              alone.cut = seen ?? 'not yet'; // for the next region around it
+            }
+            moves[axis] = inside === null ? alone : { ...alone, back: inside.back + back, on: inside.on + on, told: false, sure: false };
           };
           if (across) {
             const [scrolled, wide] = [native(Element, el, 'scrollLeft'), native(Element, el, 'scrollWidth')];
@@ -681,18 +739,6 @@ export function contentAt({ chrome = null, known = new Map(), first = false }: {
     // Not told of a fixed box there (issue #304)
     if (!fixed && paints(htmlStyle)) {
       const own = clipBox(html);
-      // A region that runs past that edge still shows some of what it holds, or can: there a loss is what of the content itself no
-      // scrolling brings in, and else that isn't told. By 1.5 px more than elsewhere: a scrollWidth is a whole number (upTo)
-      unknown(own.inner);
-      for (const [axis, from, to] of [['x', 'left', 'right'], ['y', 'top', 'bottom']] as const) {
-        const by = moves[axis];
-        if (by === null || Math.min(most[to], own.outer[to]) - Math.max(most[from], own.outer[from]) <= slack[axis]) continue; // none of it shows
-        const lost = (side: Side, loss: number) => loss > slack[axis] + 1.5 + (may?.[side] ?? 0);
-        const [ends, starts] = [lost(to, drawn[to] - by.back - own.outer[to]), lost(from, own.outer[from] - drawn[from] - by.on)];
-        if (ends) most[from] = Math.max(most[from], drawn[from] - by.back);
-        if (starts) most[to] = Math.min(most[to], drawn[to] + by.on);
-        Object.assign(box, { [from]: starts ? drawn[from] + by.on : Math.max(box[from], own.outer[from]), [to]: ends ? drawn[to] - by.back : Math.min(box[to], own.outer[to]) });
-      }
       clip(own, null, !swayed);
     }
     // the page itself, by its sides alone: nothing scrolls past where it starts, nor past the end edge when it hides its

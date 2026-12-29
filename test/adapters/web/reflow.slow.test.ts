@@ -355,9 +355,10 @@ describe.concurrent('contentAt', () => {
     expect(await gone(box('overflow:hidden', link('top:30px') + link('top:40px')))).toEqual([false, true]);
     // each box leaves a part, the two together nothing
     expect(await gone(box('overflow:hidden;width:100px;margin-left:300px', box('overflow:hidden;width:60px;left:-60px', link('left:40px'))) + '<style>body{overflow-x:hidden}</style>')).toEqual([true]);
-    // a region that scrolls can show what it holds, but nothing when it is out of view itself
+    // a region that scrolls shows what its scrolling brings into the part of it that is in view (#340): of the link, 10 px at 250
+    // and nothing at 290, where that part is 30 px wide and the link comes no nearer than 60. Out of view itself it shows nothing
     const region = (left: number) => box(`overflow-x:auto;width:100px;left:${left}px`, link('left:150px')) + '<style>body{overflow-x:hidden}</style>';
-    expect([await gone(region(0)), await gone(region(290)), await gone(region(320))]).toEqual([[], [false], [true]]);
+    expect([await gone(region(0)), await gone(region(250)), await gone(region(290)), await gone(region(320))]).toEqual([[], [false], [true], [true]]);
     // a line's box is taller than its letters: what is left of it here shows none
     expect(await gone('<div style="height:20px;overflow:hidden"><p style="margin:19px 0 0">Test input</p></div>')).toEqual([true]);
   });
@@ -443,9 +444,10 @@ describe.concurrent('contentAt', () => {
       expect([await turned('', 4, 'transform:scaleX(-1)'), await turned('', 5, 'transform:scaleX(-1)')]).toEqual([['whole'], [1]]);
     });
 
-    it('and judges the box of a region that scrolls, which has no blank, on each axis', async () => {
-      const region = (outer: string) => at(`<div style="transform:skewX(.1deg);width:60px"><div style="${outer};overflow:hidden"><div style="width:60px;height:30px;overflow:auto;font-size:8px;letter-spacing:4px;white-space:nowrap">Test input that scrolls</div></div></div>`);
-      expect((await Promise.all([region('width:57px'), region('height:27px')])).map((c) => [c.unsure.length, c.cut.map((i) => i.by)])).toEqual([[0, [3]], [0, [3]]]);
+    it('and judges the box of a region that scrolls, which has no blank, where nothing of it shows, and else tells no loss: what it scrolls may show (#340)', async () => {
+      const region = (outer: string, inner = '') => at(`<div style="transform:skewX(.1deg);width:60px"><div style="${outer};overflow:hidden"><div style="${inner}width:60px;height:30px;overflow:auto;font-size:8px;letter-spacing:4px;white-space:nowrap">Test input that scrolls</div></div></div>`);
+      const told = await Promise.all([region('width:57px'), region('height:27px'), region('width:57px', 'margin-left:57px;'), region('height:27px', 'margin-top:27px;')]);
+      expect(told.map((c) => [c.unsure.length, c.cut.map((i) => [i.by, i.gone])])).toEqual([[1, []], [1, []], [0, [[60, true]]], [0, [[30, true]]]]);
     });
 
     it('and tells a loss that is larger at a farther box, whatever the first one takes', async () => {

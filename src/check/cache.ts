@@ -170,7 +170,8 @@ const unitResult = z
 // finding of it at a wrong place; as with format 9, the kit's version doesn't tell the two apart.
 // Format 14 (#318): a format 13 entry may hold a pass whose hover step stopped half way, which reads as one that judged
 // everything; such a result is now `partial`, and never stored.
-const CACHE_FORMAT = 14;
+// Format 15 (#340): a format 14 entry may hold a fail for content that shows, in a scrolling region that something around it cuts.
+const CACHE_FORMAT = 15;
 const entry = z.object({ version: z.literal(CACHE_FORMAT), key: z.string(), digest: z.string().min(1), results: z.array(unitResult) }).strict();
 
 interface OddPath {
