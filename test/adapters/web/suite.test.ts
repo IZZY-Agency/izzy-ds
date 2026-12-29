@@ -5,7 +5,47 @@ import { describe, expect, it } from 'vitest';
 import type { Browser } from '@playwright/test';
 import type { RenderConfig } from '../../../src/core/types.js';
 import type { RenderUnit } from '../../../src/adapters/web/rendered/plan-file.js';
-import { axeUnjudged, hoverDeadline, renderUnit } from '../../../src/adapters/web/rendered/suite.js';
+import { answered, entrancesWait, frameWait, hoverDeadline, LATE, timerWait } from '../../../src/adapters/web/rendered/page-clock.js';
+import { axeUnjudged, renderUnit } from '../../../src/adapters/web/rendered/suite.js';
+
+// review 1 of #355: how long a page's own clock is waited for comes from what the visit's limit leaves, not from a fixed time
+describe('the waits for the page\'s clock', () => {
+  const start = 1_000_000;
+  const at = (s: number) => start + s * 1000;
+  const [ALONE, SHOT, MOTION] = [{ motion: false, visual: false }, { motion: false, visual: true }, { motion: true, visual: true }];
+  it('a timer: two thirds of the way to the next limit, the end of the visit or of the hover step', () => {
+    expect([timerWait(start, 30_000, ALONE, at(1)), timerWait(start, 30_000, SHOT, at(1)), timerWait(start, 90_000, MOTION, at(1))]).toEqual([19_000, 19_000, 29_000]);
+  });
+  it('a timer asked late: a sixth of the limit, but never into what the visit still needs (review 2 of #355)', () => {
+    expect([timerWait(start, 90_000, MOTION, at(40)), timerWait(start, 90_000, MOTION, at(78)), timerWait(start, 30_000, SHOT, at(19)), timerWait(start, 30_000, ALONE, at(26))]).toEqual([15_000, 2_000, 3_000, 1_000]);
+    // a page that works answers in a few ms, so it is asked even then
+    expect([timerWait(start, 30_000, ALONE, at(28)), timerWait(start, 30_000, SHOT, at(27))]).toEqual([250, 250]);
+  });
+  it('the entrances before it: their own 3 s, or half of what is left', () => {
+    expect([entrancesWait(start, 30_000, ALONE, at(1)), entrancesWait(start, 30_000, ALONE, at(25)), entrancesWait(start, 30_000, ALONE, at(29)), entrancesWait(start, 0, ALONE, at(500))]).toEqual([3_000, 1_000, 250, 3_000]);
+  });
+  it('a frame: until the hover step closes, and not a moment longer', () => {
+    expect([frameWait(start, 90_000, at(20)), frameWait(start, 90_000, at(44)), frameWait(start, 90_000, at(50))]).toEqual([25_000, 1_000, 0]);
+  });
+  // the first request can be the one that is answered late, and the second the one that is lost
+  it('either of the two requests counts, and neither past the end', async () => {
+    const asked = (...after: (number | null)[]) => () => new Promise<number>((done) => {
+      const ms = after.shift();
+      if (typeof ms === 'number') setTimeout(() => done(ms), ms);
+    });
+    expect(await Promise.all([answered(asked(1500, null), 2000), answered(asked(null, 1), 2000), answered(asked(null, null), 20)])).toEqual([1500, 1, LATE]);
+  });
+  it('the end stays where it was when the runner itself was held up', async () => {
+    const [from, stall] = [Date.now(), Date.now() + 1900];
+    const asked = answered(() => new Promise(() => undefined), 2000);
+    while (Date.now() < stall); // test input: a runner with something else to do
+    expect(await asked).toBe(LATE);
+    expect(Date.now() - from).toBeLessThan(2700); // 2.9 s with a second half counted from then
+  });
+  it('30 s where the test has no timeout (0)', () => {
+    expect([timerWait(start, 0, MOTION, at(500)), frameWait(start, 0, at(500))]).toEqual([30_000, 30_000]);
+  });
+});
 
 describe('hoverDeadline', () => {
   it("is half of the test's timeout from the test's start", () => {
