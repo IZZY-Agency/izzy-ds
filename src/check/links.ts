@@ -32,6 +32,12 @@ export const linksOf = (root: string, files: readonly string[]): string[] =>
     }
   });
 
+/** The first folder on the way to `file` that is a symbolic link now, or undefined: what lies below it no walk reads. */
+export const linkAbove = (root: string, file: string): string | undefined => {
+  const folders = file.split('/').slice(0, -1);
+  return folders.map((_, i) => folders.slice(0, i + 1).join('/')).find((d) => linksOf(root, [d]).length > 0);
+};
+
 /**
  * Which of `files` are not there: the file system says that there is no such entry (ENOENT), or that a folder of the path is
  * none (ENOTDIR). Any other failure to look says nothing of it, and a link is there wherever it leads.

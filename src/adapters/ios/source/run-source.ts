@@ -26,8 +26,9 @@
 import { realpath } from 'node:fs/promises';
 import { unreadUnits } from '../../../check/gaps.js';
 import { withHint } from '../../../check/hints.js';
+import { leftOutFiles } from '../../../check/left-out.js';
 import { linksInScope, linkUnits } from '../../../check/links.js';
-import type { AdapterContext } from '../../../core/adapter.js';
+import type { AdapterContext, LeftOutFile } from '../../../core/adapter.js';
 import { UnsafePathError } from '../../../core/safe-fs.js';
 import type { CheckUnitResult, Finding } from '../../../core/types.js';
 import { CATALOG_BUILD_UNIT, runCatalogGate } from '../catalog/gate.js';
@@ -36,8 +37,8 @@ import type { IosOptions } from '../options.js';
 import { cleanResults, ownOf } from '../tool-output.js';
 import { IosToolError, resolveChecker, tierDeveloperDir } from '../toolchain.js';
 import { checkerRegistry, checkerRequest, runCheckerRequest } from './checker.js';
-import { iosCatalogs, iosCopyUnits, type LinkWalk } from './copy.js';
-import { iosSourceFiles, type IosSourceFiles } from './files.js';
+import { catalogRules, iosCatalogs, iosCopyUnits, type LinkWalk } from './copy.js';
+import { iosSourceFiles, swiftRules, type IosSourceFiles } from './files.js';
 import { CHANGED_DURING_CHECK, fileIdentity, readySwiftFiles, sameIdentity } from './inputs.js';
 import { lintFiles, pinnedSwiftLint } from './swiftlint.js';
 
@@ -81,6 +82,9 @@ function linksOfRun(ctx: AdapterContext<IosOptions>, source: LinkWalk, copy: Lin
   const kept = (w: LinkWalk) => w.links.filter((l) => met.has(l.path));
   return linkUnits('ios', kept(source), kept(copy));
 }
+
+/** The changed files neither walk takes, and why (Adapter.sourceLeavesOut). */
+export const iosLeftOut = async (ctx: AdapterContext<IosOptions>): Promise<LeftOutFile[]> => leftOutFiles(ctx, [swiftRules(ctx), catalogRules(ctx)]);
 
 /** What the stage says of the links in scope: Adapter.sourceLinkUnits. */
 export async function iosLinkUnits(ctx: AdapterContext<IosOptions>): Promise<CheckUnitResult[]> {

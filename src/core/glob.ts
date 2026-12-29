@@ -512,7 +512,9 @@ export function couldReach(dir: string, globs: readonly string[], exclude: reado
  */
 export function takesFile(file: string, globs: readonly string[], exclude: readonly string[] = [], keep: (file: string) => boolean = () => true): boolean {
   const matches = (g: string) => path.posix.matchesGlob(file, g);
-  return globs.some(matches) && !exclude.some(matches) && !prunedBy(exclude).some((d) => under(file, d)) && keep(file);
+  // the folders it lies in: a file at the very path of a pruned folder is none, and a walk answers it
+  const above = file.split('/').slice(0, -1).join('/');
+  return globs.some(matches) && !exclude.some(matches) && !prunedBy(exclude).some((d) => under(above, d)) && keep(file);
 }
 
 // ---- one name in two Unicode forms (issues #277 and #296) ----
@@ -599,6 +601,8 @@ interface WalkPaths extends RepoPaths {
   fits(rel: string, globs: readonly string[], sure: boolean, test: (rel: string, form: Form, i: number) => boolean): boolean;
   /** `reaches`, for the many folders of one walk. */
   reachesFor(dir: string, reach: Reach): boolean;
+  /** Whether the folder `dir` is one of `pruned` (prunedBy), or lies in one, in either form: a walk never enters it. */
+  inPruned(dir: string, pruned: readonly string[]): boolean;
   /** Whether the entry `name` of the folder `dir` ('' for the root) counts as the one `asked` names. */
   isEntry(dir: string, name: string, asked: string): boolean;
 }
@@ -668,10 +672,9 @@ function pathsOf(root: string): WalkPaths {
   const hits = (file: string, globs: readonly string[], sure: boolean) =>
     fits(file, globs, sure, (f, form, i) => path.posix.matchesGlob(f, FORMS[form](globs[i]!)));
   // an exclude `<literal>/**` takes out the folder it names, whatever is below: so that folder alone is asked for
-  const pruned = (rel: string, exclude: readonly string[]) => {
-    const dirs = prunedBy(exclude);
-    return dirs.some((d) => under(rel, d)) || dirs.some((d) => fits(rel.split('/').slice(0, d.split('/').length).join('/'), [d], true, (f, form) => f === FORMS[form](d)));
-  };
+  const inPruned: WalkPaths['inPruned'] = (dir, pruned) =>
+    // as written first: a folder one of them fits so is asked nothing about
+    pruned.some((d) => under(dir, d)) || pruned.some((d) => fits(dir.split('/').slice(0, d.split('/').length).join('/'), [d], true, (f, form) => f === FORMS[form](d)));
   const matches: RepoPaths['matches'] = (file, globs) => hits(file, globs, false);
   const leavesOut: RepoPaths['leavesOut'] = (file, exclude) => hits(file, exclude, true);
   // the names of a list with an accent, by their NFC
@@ -695,7 +698,7 @@ function pathsOf(root: string): WalkPaths {
     // which for a glob that can't be read matters only below a name with two forms
     const both = globs.filter((g) => exclude.includes(g));
     const repeated = (g: string) => fits(dir, [g], true, (d, form) => reach.below(d, FORMS[form](g), ASCII.test(dir)));
-    return (finds(globs.filter((g) => !exclude.includes(g))) || both.some((g) => !repeated(g) && finds([g]))) && !pruned(dir, exclude);
+    return (finds(globs.filter((g) => !exclude.includes(g))) || both.some((g) => !repeated(g) && finds([g]))) && !inPruned(dir, prunedBy(exclude));
   };
   const asReach = new Map<string, Reach>(); // of the globs asked about so far
   const reachFor = (globs: readonly string[], exclude: readonly string[]): Reach => {
@@ -707,10 +710,11 @@ function pathsOf(root: string): WalkPaths {
   const names = (listed: string, other: string) => listed === other || counts(forms(listed, other.split('/')), false);
   return {
     fits,
+    inPruned,
     isEntry: (dir, name, other) => name === other || (nfc(name) === nfc(other) && counts(forms(dir === '' ? name : `${dir}/${name}`, [...(dir === '' ? [] : dir.split('/')), other]), false)),
     matches,
     leavesOut,
-    takes: (file, globs, exclude = [], keep = () => true) => matches(file, globs) && !leavesOut(file, exclude) && !pruned(file, exclude) && keep(file),
+    takes: (file, globs, exclude = [], keep = () => true) => matches(file, globs) && !leavesOut(file, exclude) && !inPruned(file.split('/').slice(0, -1).join('/'), prunedBy(exclude)) && keep(file),
     reaches: (dir, globs, exclude = []) => reaches(dir, reachFor(globs, exclude)),
     reachesFor: reaches,
     named: (paths, files) => {
@@ -761,8 +765,7 @@ export async function walkRepo(root: string, globs: readonly string[], exclude: 
   const prunedDirs = prunedBy(exclude);
   const matchedExcludes = exclude.filter((g) => !(g.endsWith('/**') && prunedDirs.includes(g.slice(0, -3))));
   const paths = walkPaths(root, options.run);
-  const prunes = (rel: string) => paths.fits(rel, prunedDirs, true, (r, form, i) => r === FORMS[form](prunedDirs[i]!));
-  const skipDir = (rel: string, name: string) => name === 'node_modules' || rel === '.git' || prunes(rel) || skipNames.has(name);
+  const skipDir = (rel: string, name: string) => name === 'node_modules' || rel === '.git' || paths.inPruned(rel, prunedDirs) || skipNames.has(name);
 
   // One listing per directory per call. A directory that is gone lists nothing; so does one that can't be read, which is
   // kept in `unlisted` for the gaps.

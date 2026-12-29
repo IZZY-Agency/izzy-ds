@@ -716,6 +716,18 @@ describe('runAndroidSource: Lint', () => {
     expect(g.args.filter((a) => a.startsWith('-Pizzyds.composeLints'))).toEqual(['-Pizzyds.composeLints=true']);
   });
 
+  // issue #328: at edit nothing else is said of such a file; elsewhere Lint has a unit of its own, and a pass per file only adds lines
+  it('a clean XML file has a passing unit at edit over a scope, and there only', async () => {
+    const LAYOUT = 'app/src/main/res/layout/clean.xml';
+    write(LAYOUT, '<LinearLayout />\n'); // test input
+    const scoped: CheckScope = { all: false, files: [LAYOUT], components: [] };
+    const said = async (tier: Tier, scope: CheckScope) =>
+      (await runAndroidSource(ctx({ tier, scope }), deps(fake().run))).filter((u) => u.unit === `android:source:suppressions:${LAYOUT}`).map((u) => u.outcome);
+    expect(await said('edit', scoped)).toEqual(['pass']);
+    expect(await said('edit', { all: true })).toEqual([]);
+    expect(await said('pr', scoped)).toEqual([]);
+  });
+
   it('S12: on Windows Lint is the launcher\'s refusal and nothing is spawned', async () => {
     withGradle();
     const { run, calls } = fake();

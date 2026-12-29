@@ -12,6 +12,7 @@ import { REFLOW_RULE } from './rendered/reflow.js';
 import { TEXT_SPACING_RULE } from './rendered/text-spacing.js';
 import { runRendered } from './rendered/run-rendered.js';
 import { webScan } from './scan.js';
+import { webLeftOut } from './source/files.js';
 import { catalogsAmong, filesForWebCompile, filesForWebTools, runSource, sourceLinkUnits } from './source/run-source.js';
 import { guardedSource } from './tool-guard.js';
 import { webTokenOutput } from './tokens/output.js';
@@ -55,6 +56,7 @@ export const webAdapter = defineAdapter<WebOptions>({
   },
   sourceLinkUnits,
   sourceAlsoReads: catalogsAmong,
+  sourceLeavesOut: webLeftOut,
   filesForTools: filesForWebTools,
   filesForCompile: filesForWebCompile,
   tokenUsage: webTokenUsage,

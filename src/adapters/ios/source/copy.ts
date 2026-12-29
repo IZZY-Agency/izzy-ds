@@ -8,6 +8,7 @@
 import { gapsInScope } from '../../../check/gaps.js';
 import { COPY_RULE, copyTellMessage, copyTells } from '../../../check/copy-tells.js';
 import { locate, positions, type Located } from '../../../check/json-locate.js';
+import type { WalkRules } from '../../../check/left-out.js';
 import type { SourceLink } from '../../../check/links.js';
 import type { AdapterContext } from '../../../core/adapter.js';
 import { repoPaths, type RepoGap } from '../../../core/glob.js';
@@ -99,10 +100,23 @@ export interface LinkWalk {
   takes: (file: string) => boolean;
 }
 
+/** How the walk below judges a path. */
+export function catalogRules(ctx: AdapterContext<IosOptions>): WalkRules {
+  const globs = ctx.config.platforms.ios?.translations ?? [];
+  return {
+    globs,
+    takes: (f) => repoPaths(ctx.root, ctx.run).takes(f, globs, [], isCatalog),
+    why: (f) =>
+      !f.endsWith('.xcstrings') ? 'it is no String Catalog (.xcstrings)'
+      : f.split('/').includes('.izzy-ds') ? 'it lies in a folder named .izzy-ds, which the catalog checks skip'
+      : undefined,
+  };
+}
+
 /** The walk of `platforms.ios.translations`, whatever the scope. */
 export async function iosCatalogs(ctx: AdapterContext<IosOptions>): Promise<{ files: string[]; gaps: RepoGap[] } & LinkWalk> {
-  const translations = ctx.config.platforms.ios?.translations ?? [];
-  return { ...(await catalogFiles(ctx.root, translations, ctx.run)), takes: (f) => repoPaths(ctx.root, ctx.run).takes(f, translations, [], isCatalog) };
+  const { globs, takes } = catalogRules(ctx);
+  return { ...(await catalogFiles(ctx.root, [...globs], ctx.run)), takes };
 }
 
 /**

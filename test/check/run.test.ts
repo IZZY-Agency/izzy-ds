@@ -1,6 +1,6 @@
 // Configs, registries, specs, adapter results, compat pins, baseline entries, reasons, hosts and environments below
 // are test inputs.
-import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { chmod, mkdir, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -24,6 +24,8 @@ import { loadSpecs } from '../../src/spec/load.js';
 import { linksInScope, linkUnits, sourceLinks } from '../../src/check/links.js';
 import { testRegistry } from '../support/fixtures.js';
 import { makeRepo, removeRepo } from '../support/repo.js';
+import { formsAreOne } from '../support/unicode.js';
+import { tempDir } from '../helpers/temp.js';
 import { stubAdapter, type StubAdapter, type StubInit } from '../support/stub-adapter.js';
 import type { AdapterContext } from '../../src/core/adapter.js';
 import { webOptionsSchema, type WebOptions } from '../../src/adapters/web/options.js';
@@ -165,7 +167,7 @@ describe('runCheck: stages and tiers', () => {
   // review 2 of #255, finding 1
   it('edit with only a rejected path under the source globs asks that adapter, whose empty answer is an answer then and only then', async () => {
     const root = await repo(WEB_IOS, { 'src/a.css': '' });
-    const none = { unit: 'web:source:none', scope: 'web', stage: 'source', outcome: 'not-run', findings: [], detail: 'adapter returned no results' };
+    const none = { unit: 'web:source:none', scope: 'web', stage: 'source', outcome: 'not-run', findings: [], detail: 'adapter returned no results for these changed paths: "src/a.css"' };
     const edit = async (files: string[], rejected?: string[]) => {
       const web = passing('web', { run: () => [] });
       const ios = passing('ios');
@@ -388,6 +390,253 @@ describe('runCheck: stages and tiers', () => {
       const scope: CheckScope = { all: false, files: ['src/a.css'], components: [] };
       const r = await go(root, { tier: 'pr', scope }, { deps: { adapters: [passing('web')] } });
       expect(r.results.map((x) => x.unit)).not.toContain('web:source:deleted');
+    });
+  });
+
+  // issue #328
+  describe('a changed file that is there and that the source stage leaves out', () => {
+    const said = (p: string, names: string) => ({
+      unit: `${p}:source:left-out`, scope: p, stage: 'source', outcome: 'pass', findings: [],
+      advice: `the source stage leaves these changed paths out, so it checked none of them by itself: ${names}`,
+    });
+    // test input: the stage takes `.css`, and gives its two reasons as a real adapter does
+    const leaves: NonNullable<StubInit['sourceLeavesOut']> = async (ctx) =>
+      ctx.scope.all ? [] : ctx.scope.files.filter((f) => !f.endsWith('.css')).map((file) => ({ file, why: file.endsWith('.md') ? 'a note' : 'an asset' }));
+    const at = async (files: string[], init: StubInit = {}, there = files, opts: Partial<RunCheckOptions> = {}) => {
+      const root = await repo({ ...WEB_IOS, platforms: { ...WEB_IOS.platforms, web: { ...WEB, source: ['src/**/*'] } } }, Object.fromEntries(there.map((f) => [f, ''])));
+      const answers = (stage: string, scope: CheckScope) => (scope.all ? [] : scope.files.filter((f) => f.endsWith('.css') && there.includes(f)).map((f) => unit(`web:source:${f}`, 'web', stage as 'source')));
+      const web = stubAdapter('web', { sourceLeavesOut: leaves, run: answers, ...init });
+      const r = await go(root, { tier: 'edit', scope: { all: false, files, components: [] }, ...opts }, { deps: { adapters: [web, stubAdapter('ios')] } });
+      return { r, web, units: r.results.map((x) => x.unit), code: r.evaluation.exitCode };
+    };
+
+    it('alone: it is named with the reason, the run passes, and the human report prints it', async () => {
+      const { r, code } = await at(['src/a.md']);
+      expect(r.results).toEqual([said('web', '"src/a.md" (a note)')]);
+      expect(code).toBe(0);
+      expect(formatHuman(r).split('\n').filter((l) => l.includes('src/a.md'))).toEqual([expect.stringMatching(/^ADVICE .*web:source:left-out.*"src\/a\.md" \(a note\)/)]);
+    });
+
+    it('beside a file the stage reads, and one that is gone: each is said, and the stage still gets the whole scope', async () => {
+      const files = ['src/a.md', 'src/c.css', 'src/gone.md'];
+      const { r, web, code } = await at(files, {}, ['src/a.md', 'src/c.css']);
+      expect(r.results.map((x) => x.unit)).toEqual(['web:source:deleted', 'web:source:left-out', 'web:source:src/c.css']);
+      expect(byUnit(r, 'web:source:left-out')).toEqual(said('web', '"src/a.md" (a note)'));
+      expect(runCalls(web).map((c) => c.scope)).toEqual([{ all: false, files, components: [] }]);
+      expect(code).toBe(0);
+    });
+
+    it('files of one reason stand together, 20 are named over every reason, and the rest counted', async () => {
+      const notes = Array.from({ length: 12 }, (_, i) => `src/${String(i).padStart(2, '0')}.md`);
+      const pngs = Array.from({ length: 11 }, (_, i) => `src/${String(i).padStart(2, '0')}.png`);
+      const q = (fs: string[]) => fs.map((f) => JSON.stringify(f)).join(', ');
+      expect((await at([...pngs, ...notes].reverse())).r.results).toEqual([said('web', `${q(notes.slice(0, 10))} (a note); ${q(pngs.slice(0, 10))} (an asset), and 3 more`)]);
+      expect((await at([...notes, ...pngs.slice(0, 8)])).r.results).toEqual([said('web', `${q(notes)} (a note); ${q(pngs.slice(0, 8))} (an asset)`)]);
+      expect((await at(['src/a\u007f, b.md'])).r.results).toEqual([said('web', '"src/a\\u007f, b.md" (a note)')]);
+    });
+
+    // the general rule: only a reason makes no answer an answer
+    it('a file the adapter gives no reason for is still no result, alone or beside one that is left out', async () => {
+      expect(await at(['src/c.css'], { run: () => [] })).toMatchObject({ units: ['web:source:none'], code: 1 });
+      expect(await at(['src/a.md', 'src/c.css'], { run: () => [] })).toMatchObject({ units: ['web:source:left-out', 'web:source:none'], code: 1 });
+      expect(await at(['src/a.md'], { sourceLeavesOut: undefined })).toMatchObject({ units: ['web:source:none'], code: 1 });
+    });
+
+    it('an adapter that fails to say is an error, beside a file the stage reads too', async () => {
+      const sourceLeavesOut = async () => { throw new Error('test input: no answer'); };
+      const alone = await at(['src/a.md'], { sourceLeavesOut });
+      expect(alone).toMatchObject({ units: ['web:source:left-out', 'web:source:none'], code: 2 });
+      expect(alone.r.results[0]).toEqual(unit('web:source:left-out', 'web', 'source', { outcome: 'error', detail: 'test input: no answer' }));
+      expect(await at(['src/a.md', 'src/c.css'], { sourceLeavesOut })).toMatchObject({ units: ['web:source:left-out', 'web:source:src/c.css'], code: 2 });
+    });
+
+    it('what the stage says besides stands', async () => {
+      const gap = () => [unit('web:source:unread:src', 'web', 'source', { outcome: 'error' })];
+      expect(await at(['src/a.md'], { run: gap })).toMatchObject({ units: ['web:source:left-out', 'web:source:unread:src'], code: 2 });
+    });
+
+    it('the adapter is asked of the files a glob matches, that are there, are no link and that it does not read besides', async () => {
+      const asked: unknown[] = [];
+      const files = ['src/a.md', 'src/gone.md', 'src/fr.json', 'docs/x.md'];
+      const { units: ids } = await at(files, {
+        sourceAlsoReads: (_ctx, fs) => fs.filter((f) => f.endsWith('.json')),
+        sourceLeavesOut: async (ctx) => (asked.push(ctx.scope), []),
+      }, ['src/a.md', 'src/fr.json', 'docs/x.md']);
+      expect(asked).toEqual([{ all: false, files: ['src/a.md'], components: [] }]);
+      expect(ids).toEqual(['web:source:deleted', 'web:source:none']);
+      asked.length = 0;
+      await at(['docs/x.md'], { sourceLeavesOut: async (ctx) => (asked.push(ctx.scope), []) });
+      expect(asked).toEqual([]);
+    });
+
+    it.skipIf(process.platform === 'win32')('a changed link is not one of them', async () => {
+      const root = await repo({ ...WEB_IOS, platforms: { ...WEB_IOS.platforms, web: { ...WEB, source: ['src/**/*'] } } }, { 'src/a.md': '' });
+      symlinkSync('a.md', path.join(root, 'src/b.md'));
+      const web = stubAdapter('web', { sourceLeavesOut: leaves, sourceLinkUnits: async () => [], run: () => [] });
+      const r = await go(root, { tier: 'edit', scope: { all: false, files: ['src/a.md', 'src/b.md'], components: [] } }, { deps: { adapters: [web, stubAdapter('ios')] } });
+      expect(r.results).toEqual([said('web', '"src/a.md" (a note)')]);
+    });
+
+    // web: a file of no kind the walk takes, that a compile may read through an import
+    it('one a refused tool holds back is not checked, and not left out as well; with the tools it is said', async () => {
+      const init: StubInit = { filesForTools: async (ctx) => (ctx.scope.all ? [] : ctx.scope.files.filter((f) => f === 'src/a.md')), filesForCompile: async () => ['src/a.md'] };
+      const refused = await at(['src/a.md', 'src/b.md'], { ...init, toolVersions: { stylelint: '17.15.0' } });
+      expect(refused).toMatchObject({ units: ['web:compat:stylelint', 'web:source:not-checked', 'web:source:left-out'], code: 2 });
+      expect(byUnit(refused.r, 'web:source:left-out')).toEqual(said('web', '"src/b.md" (a note)'));
+      expect((await at(['src/a.md'], init)).r.results).toEqual([said('web', '"src/a.md" (a note)')]);
+    });
+
+    // web: no stylesheet imports Tailwind, so there is no compile to name (review 1 of #357, finding 6)
+    it('one a refused tool holds back is named as not checked where it is the only file and no compile is the reason', async () => {
+      const filesForTools: StubInit['filesForTools'] = async (ctx) => (ctx.scope.all ? [] : ctx.scope.files);
+      const refused = await at(['src/a.md'], { filesForTools, toolVersions: { stylelint: '17.15.0' } });
+      expect(refused).toMatchObject({ units: ['web:compat:stylelint', 'web:source:not-checked'], code: 2 });
+      expect(byUnit(refused.r, 'web:source:not-checked')!.detail).toContain(': "src/a.md"; fix');
+      // one that has no reason to be left out: the refusal is the whole answer, as before
+      expect((await at(['src/c.css'], { filesForTools, toolVersions: { stylelint: '17.15.0' } })).units).toEqual(['web:compat:stylelint']);
+    });
+
+    // review 1 of #357, finding 2: whatever the adapter answers
+    it('a file that a unit of the stage names, by its id or in a finding, is not called left out as well', async () => {
+      const own = (f: string) => () => [unit(`web:source:copy:${f}`, 'web', 'source')];
+      expect((await at(['src/a.md'], { run: own('src/a.md') })).units).toEqual(['web:source:copy:src/a.md']);
+      const finding: Finding = { rule: 'web/x', scope: 'web', stage: 'source', message: 'test input', file: 'src/a.md', snippet: 'x' };
+      expect((await at(['src/a.md', 'src/b.md'], { run: () => [unit('web:source:all', 'web', 'source', { outcome: 'fail', findings: [finding] })] })).r.results[0]).toEqual(said('web', '"src/b.md" (a note)'));
+      expect((await at(['src/a.md'], { run: own('lib/src/a.md') })).units).toEqual(['web:source:left-out', 'web:source:copy:lib/src/a.md']); // another file
+    });
+    // the stage names a file as the disk lists it, the edit as it was typed: one entry on macOS, two on most Linux volumes
+    it.each([['caf\u00e9', 'cafe\u0301'], ['cafe\u0301', 'caf\u00e9']])('a file typed as %j that the stage names as %j is not called left out where the two are one', async (typed, listed) => {
+      const [edited, named] = [`src/${typed}.md`, `src/${listed}.md`];
+      const finding: Finding = { rule: 'web/x', scope: 'web', stage: 'source', message: 'test input', file: named, snippet: 'x' };
+      for (const said of [unit(`web:source:copy:${named}`, 'web', 'source'), unit('web:source:all', 'web', 'source', { outcome: 'fail', findings: [finding] })]) {
+        const { units } = await at([edited], { run: () => [said] }, [edited, named]);
+        expect(units).toEqual([...(formsAreOne() ? [] : ['web:source:left-out']), said.unit]);
+      }
+    });
+    // review 2 of #357, finding 1
+    it("a unit of another platform or another stage names no file of this platform's source stage", async () => {
+      for (const other of [unit('ios:source:copy:src/a.md', 'ios', 'source'), unit('web:rendered:src/a.md', 'web', 'rendered')]) {
+        expect((await at(['src/a.md'], { run: () => [other] })).r.results[0]).toEqual(said('web', '"src/a.md" (a note)'));
+      }
+    });
+    it.skipIf(process.platform === 'win32')('a unit of a file whose name holds a colon names that file alone', async () => {
+      const r = await at(['src/x:src/a.md', 'src/a.md'], { run: () => [unit('web:source:copy:src/x:src/a.md', 'web', 'source')] });
+      expect(r.r.results[0]).toEqual(said('web', '"src/a.md" (a note)'));
+    });
+
+    // review 1 of #357, finding 7: UTF-16 puts U+10000 (a surrogate pair) before U+E000
+    it('the paths are in code-point order before the list is cut', async () => {
+      const ascii = Array.from({ length: 19 }, (_, i) => `src/${String(i).padStart(2, '0')}.md`);
+      const [bmp, astral] = ['src/\u{e000}.md', 'src/\u{10000}.md'];
+      const advice = (await at([astral, bmp, ...ascii])).r.results[0]!.advice!;
+      expect([advice.includes(JSON.stringify(bmp)), advice.includes(JSON.stringify(astral)), advice.endsWith(', and 1 more')]).toEqual([true, false, true]);
+      const none = (await at([astral, bmp, ...ascii], { sourceLeavesOut: undefined })).r.results[0]!.detail!;
+      expect([none.includes(JSON.stringify(bmp)), none.includes(JSON.stringify(astral)), none.endsWith(', and 1 more')]).toEqual([true, false, true]);
+    });
+
+    // review 2 of #357, finding 5: the reasons' order is the other way round than their files'
+    it('the list is cut by path and then grouped by reason, the reasons in the order of their first file', async () => {
+      const files = Array.from({ length: 21 }, (_, i) => `src/${String(i).padStart(2, '0')}.md`);
+      const why = (file: string) => (file === 'src/00.md' || file === 'src/02.md' ? 'z note' : 'a note');
+      const { r } = await at([...files].reverse(), { sourceLeavesOut: async (ctx) => (ctx.scope.all ? [] : ctx.scope.files.map((file) => ({ file, why: why(file) }))) });
+      const rest = files.slice(0, 20).filter((f) => why(f) === 'a note').map((f) => `"${f}"`).join(', ');
+      expect(r.results).toEqual([said('web', `"src/00.md", "src/02.md" (z note); ${rest} (a note), and 1 more`)]);
+    });
+
+    // review 1 of #357, finding 5: it is the line that stops an agent's edit
+    it('no result names the changed files that no reason covers, and only those', async () => {
+      const detail = async (files: string[], init: StubInit = {}, there = files) => byUnit((await at(files, { run: () => [], ...init }, there)).r, 'web:source:none')?.detail;
+      expect(await detail(['src/a.md', 'src/d.css', 'src/c.css', 'src/gone.css', 'docs/x.css'], {}, ['src/a.md', 'src/d.css', 'src/c.css', 'docs/x.css']))
+        .toBe('adapter returned no results for these changed paths: "src/c.css", "src/d.css"');
+      expect(await detail(['src/a.md'], { sourceLeavesOut: undefined })).toBe('adapter returned no results for these changed paths: "src/a.md"');
+    });
+
+    // review 1 of #357, finding 4
+    it('a folder named like a file is not asked about, and keeps its answer', async () => {
+      const root = await repo({ ...WEB_IOS, platforms: { ...WEB_IOS.platforms, web: { ...WEB, source: ['src/**/*'] } } }, { 'src/README.md/a.css': '' });
+      const web = stubAdapter('web', { sourceLeavesOut: async () => { throw new Error('test input: asked'); }, run: () => [] });
+      const r = await go(root, { tier: 'edit', scope: { all: false, files: ['src/README.md'], components: [] } }, { deps: { adapters: [web, stubAdapter('ios')] } });
+      expect([r.results.map((u) => [u.unit, u.detail]), r.evaluation.exitCode]).toEqual([[['web:source:none', 'adapter returned no results for these changed paths: "src/README.md"']], 1]);
+    });
+    // no edit of such a file could ever pass otherwise, as the stage follows no link at any tier
+    it.skipIf(process.platform === 'win32')('a file below a linked folder is left out for the link, wherever that leads, and the adapter is not asked of it', async () => {
+      const root = await repo({ ...WEB_IOS, platforms: { ...WEB_IOS.platforms, web: { ...WEB, source: ['src/**/*'] } } }, { 'shared/deep/b.md': '', 'src/a.md': '' });
+      const outside = tempDir('izzy-ds-run-outside-');
+      writeFileSync(path.join(outside, 'b.md'), ''); // test input
+      symlinkSync('../shared', path.join(root, 'src/inside'));
+      symlinkSync(outside, path.join(root, 'src/outside'));
+      const asked: string[] = [];
+      const spy: NonNullable<StubInit['sourceLeavesOut']> = async (ctx) => (asked.push(...(ctx.scope.all ? ['all'] : ctx.scope.files)), leaves(ctx));
+      const edit = async (files: string[], init: StubInit = {}) => {
+        asked.length = 0;
+        return go(root, { tier: 'edit', scope: { all: false, files, components: [] } }, { deps: { adapters: [stubAdapter('web', { sourceLeavesOut: spy, run: () => [], ...init }), stubAdapter('ios')] } });
+      };
+      for (const [file, link] of [['src/inside/deep/b.md', 'src/inside'], ['src/outside/b.md', 'src/outside']] as const) {
+        const why = `"${file}" (it lies below "${link}", a symbolic link, which the walk of the source stage does not follow)`;
+        for (const init of [{}, { sourceLinkUnits: async () => [] }, { sourceLeavesOut: undefined }] satisfies StubInit[]) {
+          const r = await edit([file], init);
+          expect([r.results, r.evaluation.exitCode]).toEqual([[said('web', why)], 0]);
+          expect(asked).toEqual([]);
+        }
+        expect((await edit([file, 'src/a.md'])).results).toEqual([said('web', `"src/a.md" (a note); ${why}`)]);
+        expect(asked).toEqual(['src/a.md']);
+        // where the stage names the link, that is the answer
+        const named = () => [unit(`web:source:link:${link}`, 'web', 'source', { outcome: 'error' })];
+        expect((await edit([file], { run: named })).results.map((u) => u.unit)).toEqual([`web:source:link:${link}`]);
+      }
+      // the first link on the way; what is gone is gone; a changed link is not told, wherever it is
+      symlinkSync('deep', path.join(root, 'shared/again'));
+      symlinkSync('b.md', path.join(root, 'shared/deep/l.md'));
+      const r = await edit(['src/inside/again/b.md', 'src/inside/gone.md', 'src/inside/deep/l.md'], { sourceLinkUnits: async () => [] });
+      expect(r.results.map((u) => u.unit)).toEqual(['web:source:deleted', 'web:source:left-out']);
+      expect(r.results[1]).toEqual(said('web', '"src/inside/again/b.md" (it lies below "src/inside", a symbolic link, which the walk of the source stage does not follow)'));
+    });
+    it.skipIf(process.platform === 'win32')('a changed link itself is not asked about, also of an adapter that names no links', async () => {
+      const root = await repo({ ...WEB_IOS, platforms: { ...WEB_IOS.platforms, web: { ...WEB, source: ['src/**/*'] } } }, { 'src/a.md': '' });
+      symlinkSync('a.md', path.join(root, 'src/l.md'));
+      const r = await go(root, { tier: 'edit', scope: { all: false, files: ['src/l.md'], components: [] } }, { deps: { adapters: [stubAdapter('web', { sourceLeavesOut: leaves, run: () => [] }), stubAdapter('ios')] } });
+      expect([r.results.map((u) => u.unit), r.evaluation.exitCode]).toEqual([['web:source:none'], 1]);
+    });
+    it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('a file that can not be looked at is not asked about', async () => {
+      const root = await repo({ ...WEB_IOS, platforms: { ...WEB_IOS.platforms, web: { ...WEB, source: ['src/**/*'] } } }, { 'src/shut/a.md': '' });
+      chmodSync(path.join(root, 'src/shut'), 0);
+      try {
+        const r = await go(root, { tier: 'edit', scope: { all: false, files: ['src/shut/a.md'], components: [] } }, { deps: { adapters: [stubAdapter('web', { sourceLeavesOut: leaves, run: () => [] }), stubAdapter('ios')] } });
+        expect([r.results.map((u) => u.unit), r.evaluation.exitCode]).toEqual([['web:source:none'], 1]);
+      } finally {
+        chmodSync(path.join(root, 'src/shut'), 0o755);
+      }
+    });
+    it('where a refused tool stops the whole stage, a file left out is still said', async () => {
+      const r = await at(['src/a.md', 'src/c.css'], { toolVersions: { stylelint: '17.15.0' } });
+      expect(r).toMatchObject({ units: ['web:compat:stylelint', 'web:source:left-out'], code: 2 });
+    });
+    it.skipIf(process.platform === 'win32')('an adapter that fails to say is one unit, beside a file below a link too', async () => {
+      const root = await repo({ ...WEB_IOS, platforms: { ...WEB_IOS.platforms, web: { ...WEB, source: ['src/**/*'] } } }, { 'src/a.md': '', 'shared/b.md': '' });
+      symlinkSync('../shared', path.join(root, 'src/linked'));
+      const web = stubAdapter('web', { sourceLeavesOut: async () => { throw new Error('test input: no answer'); }, run: () => [] });
+      const r = await go(root, { tier: 'edit', scope: { all: false, files: ['src/a.md', 'src/linked/b.md'], components: [] } }, { deps: { adapters: [web, stubAdapter('ios')] } });
+      expect(r.results.map((u) => [u.unit, u.outcome, u.detail])).toEqual([
+        ['web:source:left-out', 'error', 'test input: no answer'],
+        ['web:source:none', 'not-run', 'adapter returned no results for these changed paths: "src/a.md", "src/linked/b.md"'],
+      ]);
+    });
+    it('a file that goes before the adapter is asked is said as deleted', async () => {
+      const root = await repo({ ...WEB_IOS, platforms: { ...WEB_IOS.platforms, web: { ...WEB, source: ['src/**/*'] } } }, { 'src/a.md': '', 'src/b.md': '' });
+      // test input: it is asked this after the check has looked which files are there
+      const sourceAlsoReads: StubInit['sourceAlsoReads'] = () => (rmSync(path.join(root, 'src/a.md'), { force: true }), []);
+      const web = stubAdapter('web', { sourceLeavesOut: leaves, sourceAlsoReads, run: () => [] });
+      const r = await go(root, { tier: 'edit', scope: { all: false, files: ['src/a.md', 'src/b.md'], components: [] } }, { deps: { adapters: [web, stubAdapter('ios')] } });
+      expect([r.results.map((u) => u.unit), r.evaluation.exitCode]).toEqual([['web:source:deleted', 'web:source:left-out'], 0]);
+      expect(r.results[0]!.advice).toContain(': "src/a.md"');
+      expect(r.results[1]).toEqual(said('web', '"src/b.md" (a note)'));
+    });
+
+    it('off its host the adapter is not asked, and at pr nothing is said', async () => {
+      const never: NonNullable<StubInit['sourceLeavesOut']> = async () => { throw new Error('test input: asked'); };
+      expect((await at(['src/a.md'], { hosts: ['aix'], sourceLeavesOut: never })).units).toEqual(['web:source']);
+      const pr = await at(['src/a.md'], { run: withSource([sourceUnit('web')]) }, ['src/a.md'], { tier: 'pr' });
+      expect(pr.units).not.toContain('web:source:left-out');
     });
   });
 

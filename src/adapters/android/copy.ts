@@ -10,6 +10,7 @@
 import { XMLValidator } from 'fast-xml-parser';
 import path from 'node:path';
 import { COPY_RULE, copyTellMessage, copyTells } from '../../check/copy-tells.js';
+import type { WalkRules } from '../../check/left-out.js';
 import { sourceLinks, type SourceLink } from '../../check/links.js';
 import type { AdapterContext } from '../../core/adapter.js';
 import { repoPaths, walkRepo, type RepoGap } from '../../core/glob.js';
@@ -119,12 +120,23 @@ export interface AndroidWalk {
   takes: (file: string) => boolean; // whether it would return this file if it is there
 }
 
+const keep = (f: string) => !isPseudo(path.posix.dirname(f));
+
+/** How the walk below judges a path. */
+export function stringRules(ctx: AdapterContext<AndroidOptions>): WalkRules {
+  const globs = ctx.config.platforms.android?.translations ?? [];
+  return {
+    globs,
+    takes: (f) => repoPaths(ctx.root, ctx.run).takes(f, globs, [], keep),
+    why: (f) => (keep(f) ? undefined : `it is in a folder named for a pseudo-locale (${[...PSEUDO].join(', ')}), which the copy checks skip`),
+  };
+}
+
 /** The walk of `platforms.android.translations`, whatever the scope. */
 export async function stringFiles(ctx: AdapterContext<AndroidOptions>): Promise<AndroidWalk> {
-  const globs = ctx.config.platforms.android?.translations ?? [];
-  const keep = (f: string) => !isPseudo(path.posix.dirname(f));
-  const { files, links, linkedFolders, gaps } = await walkRepo(ctx.root, globs, [], { keep, rejectsIn: isPseudo, linkedFolders: true, run: ctx.run });
-  return { files, gaps, links: sourceLinks(links, linkedFolders), takes: (f) => repoPaths(ctx.root, ctx.run).takes(f, globs, [], keep) };
+  const { globs, takes } = stringRules(ctx);
+  const { files, links, linkedFolders, gaps } = await walkRepo(ctx.root, [...globs], [], { keep, rejectsIn: isPseudo, linkedFolders: true, run: ctx.run });
+  return { files, gaps, links: sourceLinks(links, linkedFolders), takes };
 }
 
 /**

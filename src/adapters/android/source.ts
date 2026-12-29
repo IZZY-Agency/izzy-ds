@@ -14,7 +14,8 @@
 //   lintUnits); and
 //   android:source:lint:<file>: `fail` with that invocation's findings in the file. No file passes on Lint's word.
 // - android:source:suppressions:<file>: the suppression markers of a file no detekt unit reports (an XML file, or a
-//   Kotlin file whose detekt run didn't complete), `fail` only.
+//   Kotlin file whose detekt run didn't complete), `fail` only; at edit also `pass`, for an XML file in scope that has none,
+//   as nothing else is said of it there (issue #328).
 // - android:source:copy:<file>: copy.ts.
 // - android:source:unread:<path>, or android:source:copy:unread:<path> where only the copy rules' walk met it: `error`, a
 //   folder that could not be listed, or a name no path can hold.
@@ -29,7 +30,7 @@ import { hostname } from 'node:os';
 import path from 'node:path';
 import { z } from 'zod';
 import { reportedToAbsolute, resolveToolPath } from '../../check/tool-paths.js';
-import type { AdapterContext } from '../../core/adapter.js';
+import type { AdapterContext, LeftOutFile } from '../../core/adapter.js';
 import { loadCompat } from '../../core/compat.js';
 import { keepEndings, repoPaths, walkRepo } from '../../core/glob.js';
 import { NativeIntegrityError } from '../../core/native.js';
@@ -39,9 +40,10 @@ import type { CheckUnitResult, Finding } from '../../core/types.js';
 import { cliCommand } from '../../lifecycle/package.js';
 import { trustRecord, verifyTrust } from '../../lifecycle/trust/store.js';
 import { gapsInScope, unreadUnits } from '../../check/gaps.js';
+import { byGenerated, leftOutFiles } from '../../check/left-out.js';
 import { linksInScope, linkUnits, sourceLinks } from '../../check/links.js';
 import { withHint } from '../../check/hints.js';
-import { copyUnits, stringFiles, type AndroidWalk } from './copy.js';
+import { copyUnits, stringFiles, stringRules, type AndroidWalk } from './copy.js';
 import { renderDetektYaml } from './detekt-config.js';
 import type { Runner } from './exec.js';
 import { gradleLaunch } from './gradle.js';
@@ -93,6 +95,7 @@ const lastLines = (text: string) => text.trimEnd().split(/\r?\n/).slice(-STDERR_
 /** What detekt judges: Kotlin sources and Kotlin scripts. */
 const KOTLIN = ['.kt', '.kts'];
 const isKotlin = keepEndings(KOTLIN);
+const isRead = keepEndings([...KOTLIN, '.xml']);
 
 /**
  * Whether an engine's CLI can be given `value` inside a joined list. detekt 1.23.8 splits `--input`, `--plugins` and
@@ -163,16 +166,30 @@ export function trustedByStore(root: string, env: NodeJS.ProcessEnv): (candidate
 
 // The kit's own output folder is left out as a folder, not by the registry's `generated.android` list: a pull request
 // can edit that list, so it must not be able to take a user's file out of the checks (as src/adapters/web/source/files.ts).
-const notChecked = (ctx: Pick<AdapterContext<AndroidOptions>, 'config'>) => [...(ctx.config.platforms.android?.generated ?? []), '.izzy-ds/**', `${androidDistDir(ctx.config)}/**`];
+const kitFolders = (ctx: Pick<AdapterContext<AndroidOptions>, 'config'>) => ['.izzy-ds/**', `${androidDistDir(ctx.config)}/**`];
+const notChecked = (ctx: Pick<AdapterContext<AndroidOptions>, 'config'>) => [...(ctx.config.platforms.android?.generated ?? []), ...kitFolders(ctx)];
 
 type Selection = Pick<AdapterContext<AndroidOptions>, 'root' | 'config' | 'run'>;
 
 /** The walk of `platforms.android.source`, whatever the scope: less `generated`, the kit's folder and the kit's own output folder. */
 async function sourceFiles(ctx: Selection): Promise<AndroidWalk> {
   const globs = ctx.config.platforms.android?.source ?? [];
-  const keep = keepEndings([...KOTLIN, '.xml']);
-  const { files, links, linkedFolders, gaps } = await walkRepo(ctx.root, globs, notChecked(ctx), { keep, linkedFolders: true, run: ctx.run });
-  return { files, gaps, links: sourceLinks(links, linkedFolders), takes: (f) => repoPaths(ctx.root, ctx.run).takes(f, globs, notChecked(ctx), keep) };
+  const { files, links, linkedFolders, gaps } = await walkRepo(ctx.root, globs, notChecked(ctx), { keep: isRead, linkedFolders: true, run: ctx.run });
+  return { files, gaps, links: sourceLinks(links, linkedFolders), takes: sourceTakes(ctx) };
+}
+
+const sourceTakes = (ctx: Selection) => (f: string): boolean =>
+  repoPaths(ctx.root, ctx.run).takes(f, ctx.config.platforms.android?.source ?? [], notChecked(ctx), isRead);
+
+/** The changed files neither walk takes, and why (Adapter.sourceLeavesOut). */
+export async function androidLeftOut(ctx: AdapterContext<AndroidOptions>): Promise<LeftOutFile[]> {
+  const globs = ctx.config.platforms.android?.source ?? [];
+  const generated = byGenerated(ctx, 'android', globs, ctx.config.platforms.android?.generated ?? []);
+  const why = (f: string): string | undefined => {
+    if (!repoPaths(ctx.root, ctx.run).takes(f, globs, kitFolders(ctx))) return `it lies in .izzy-ds or ${androidDistDir(ctx.config)}, the kit's own folders, which the check skips`;
+    return generated(f) ?? (isRead(f) ? undefined : 'it is no Kotlin (.kt, .kts) or XML (.xml) file');
+  };
+  return leftOutFiles(ctx, [{ globs, takes: sourceTakes(ctx), why }, stringRules(ctx)]);
 }
 
 /** The walk's files in scope, by kind. `kotlin` is what detekt gets. */
@@ -921,6 +938,8 @@ export async function androidLinkUnits(ctx: AdapterContext<AndroidOptions>): Pro
   return gapsAndLinks(ctx, await sourceFiles(ctx), await stringFiles(ctx)).links;
 }
 
+const CLEAN_XML = 'read for suppression markers, and it has none; Android Lint does not run at the edit tier';
+
 /** The source stage (see the header). */
 export async function runAndroidSource(ctx: AdapterContext<AndroidOptions>, deps: SourceDeps): Promise<CheckUnitResult[]> {
   const source = await sourceFiles(ctx);
@@ -966,6 +985,7 @@ export async function runAndroidSource(ctx: AdapterContext<AndroidOptions>, deps
 
   for (const [f, found] of suppressions) {
     if (!done.has(f) && found.length > 0) units.push(unit(`android:source:suppressions:${f}`, 'fail', found));
+    else if (ctx.tier === 'edit' && !ctx.scope.all && !isKotlin(f)) units.push(unit(`android:source:suppressions:${f}`, 'pass', [], CLEAN_XML));
   }
   const paths = [...stage.outsideRoot.map((p) => `outside the repository: ${p}`), ...stage.unresolved];
   if (paths.length > 0) {

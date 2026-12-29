@@ -41,7 +41,10 @@ const adapter = { ...androidAdapter, toolVersions: async () => (asked++, {}) };
 const check = (tier: 'pr' | 'edit', scope: CheckScope) =>
   runCheck({ root, tier, scope, stages: ['source'], platforms: ['android'] }, { readOnly: true, env: {}, deps: { adapters: [adapter], coreChecks: [] } });
 const edit = (...files: string[]) => check('edit', { all: false, files, components: [] });
-const NONE = { unit: 'android:source:none', scope: 'android', stage: 'source', outcome: 'not-run', findings: [], detail: 'adapter returned no results' };
+const LEFT_OUT = {
+  unit: 'android:source:left-out', scope: 'android', stage: 'source', outcome: 'pass', findings: [],
+  advice: 'the source stage leaves these changed paths out, so it checked none of them by itself: "node_modules/pkg/strings.xml" (it lies in a node_modules folder, which the check never enters)',
+};
 
 // `named`: the ids both runs give. The edit asks for no tool: a link is no file the stage gives to one.
 const same = async (files: string[], named: string[]) => {
@@ -89,6 +92,22 @@ describe.skipIf(process.platform === 'win32')("Android: a scoped run gives the w
     await same(['app/linked/strings.xml'], ['android:source:link:app/linked']);
     await same(['app/linked/A.kt'], ['android:source:link:app/linked']);
     expect((await edit('app/linked/A.kt')).results[0]!.detail).toContain('platforms.android.source or platforms.android.translations');
+  });
+
+  // the walk stops at the link, so it is neither the node_modules folder nor the kind that leaves the file out (issue #328)
+  it('a file below a link and below a node_modules folder in it is the link; one of no kind the stage reads is left out for the link', async () => {
+    write('shared/node_modules/A.kt', 'package demo\n'); // test inputs
+    write('shared/note.txt', 'test input\n');
+    configure({ source: ['app/**/*'] });
+    link('shared', 'app/linked');
+    await same(['app/linked/node_modules/A.kt'], ['android:source:link:app/linked']);
+    const note = await edit('app/linked/note.txt');
+    const below = (link: string) => expect.stringMatching(new RegExp(`\\(it lies below "${link}", a symbolic link, which the walk of the source stage does not follow\\)$`));
+    expect([note.results.map((u) => [u.unit, u.advice]), note.evaluation.exitCode]).toEqual([[['android:source:left-out', below('app/linked')]], 0]);
+    write('elsewhere/A.kt', 'package demo\n');
+    link('elsewhere', 'app/node_modules'); // the folder itself is the link: no walk names it
+    const inside = await edit('app/node_modules/A.kt');
+    expect([inside.results.map((u) => [u.unit, u.advice]), inside.evaluation.exitCode]).toEqual([[['android:source:left-out', below('app/node_modules')]], 0]);
   });
 
   // issue #292
@@ -145,15 +164,15 @@ describe.skipIf(process.platform === 'win32')("Android: a scoped run gives the w
     }
   });
 
-  // as before #252: a changed path that is there, that the walk does not return and no link covers
-  it('a string file in a folder the walk never enters is no answer alone and nothing beside another; one that is gone is named and fails nothing', async () => {
+  // a changed path that is there, that the walk does not return and no link covers
+  it('a string file in a folder the walk never enters is named and fails nothing (issue #328); one that is gone is named and fails nothing', async () => {
     configure({ translations: ['**/strings.xml'] });
     write('node_modules/pkg/strings.xml', LOUD);
     write('app/real/strings.xml', LOUD);
     const [inside, gone] = ['node_modules/pkg/strings.xml', 'app/gone/strings.xml'];
     const alone = await edit(inside);
-    expect([alone.results, alone.evaluation.exitCode]).toEqual([[NONE], 1]);
-    await same([inside, 'app/real/strings.xml'], ['android:source:copy:app/real/strings.xml']);
+    expect([alone.results, alone.evaluation.exitCode]).toEqual([[LEFT_OUT], 0]);
+    expect((await edit(inside, 'app/real/strings.xml')).results.map((u) => u.unit)).toEqual(['android:source:left-out', 'android:source:copy:app/real/strings.xml']);
     const deleted = await edit(gone); // issue #295
     expect([deleted.results.map((u) => [u.unit, u.outcome]), deleted.evaluation.exitCode]).toEqual([[['android:source:deleted', 'pass']], 0]);
     expect((await edit(gone, 'app/real/strings.xml')).results.map((u) => u.unit)).toEqual(['android:source:deleted', 'android:source:copy:app/real/strings.xml']);
