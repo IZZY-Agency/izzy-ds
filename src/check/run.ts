@@ -276,7 +276,7 @@ export async function checkRun(opts: RunCheckOptions, extras: RunCheckExtras = {
   };
   // The changed files the source stage leaves out, with its reasons (issue #328). They stay in the stage's scope as well, as
   // a compile may read one through an import. What the paths are is looked at here, right before the adapter is asked. It gets
-  // regular files of the project only: one below a link is left out for the link, as no walk follows one, and nothing is said of
+  // regular files of the project only: one below a link is left out for the link, as no walk follows one (a compile may, for an import), and nothing is said of
   // a changed link or a folder, which `:source:none` then names unless the stage has an answer
   const leftOutOf = async (pa: PreparedAdapter): Promise<{ files: LeftOut[]; error?: CheckUnitResult }> => {
     const matched = changed.filter((f) => repoPaths(root, run).matches(f, sourceGlobs(pa)));
@@ -286,7 +286,7 @@ export async function checkRun(opts: RunCheckOptions, extras: RunCheckExtras = {
     const [below, asked]: [LeftOut[], string[]] = [[], []];
     for (const file of there.filter((f) => !also.has(f))) {
       const link = linkAbove(root, file);
-      if (link !== undefined) below.push({ file, link, why: `it lies below ${quoted(link)}, a symbolic link, and the check follows no link` });
+      if (link !== undefined) below.push({ file, link, why: `it lies below ${quoted(link)}, a symbolic link, which the walk of the source stage does not follow` });
       else if (await isPlainFileAt(root, file).catch(() => false)) asked.push(file); // one that can't be looked at is a gap of the walk's
     }
     if (asked.length === 0 || pa.adapter.sourceLeavesOut === undefined) return { files: below };
@@ -559,23 +559,25 @@ function deletedUnit(p: Platform, files: readonly string[]): CheckUnitResult {
 // `link`: the one it lies below, where that is why
 type LeftOut = LeftOutFile & { link?: string };
 
-// It passes too: the project's own globs reach a file the stage has no check for. A reason is said once, after its files. A
-// file that one of `units`, the stage's own, names is not left out, whatever the adapter answered: by its unit id
-// (`<p>:source:…:<path>`, the longest path of the edit where one ends in another) or in a finding. The unit of a link
-// speaks for the files below it. The stage names each as the disk lists it, the edit as it was typed, so either form counts.
+// It passes too: the project's own globs reach a file the stage has no check for. The first of them by path are named, and a
+// reason is said once, after its files. A file that a unit of this platform's source stage names is not left out, whatever
+// the adapter answered: by its unit id (`<p>:source:…:<path>`, the longest path of the edit where one ends in another) or in a
+// finding. The unit of a link speaks for the files below it. The stage names each as the disk lists it, the edit as it was
+// typed, so either form counts.
 function leftOutUnits(p: Platform, all: readonly LeftOut[], units: readonly CheckUnitResult[], scope: CheckScope, paths: RepoPaths): CheckUnitResult[] {
   if (all.length === 0) return [];
   const find = paths.finder([...(scope.all ? [] : scope.files), ...all.flatMap((x) => x.link ?? [])]);
   // the ends of a unit's id, the longest first
   const ends = (id: string) => id.split(':').slice(1).map((_, i, parts) => parts.slice(i).join(':'));
-  const named = new Set(units.flatMap((u) => [...(ends(u.unit).map(find).find((of) => of.length > 0) ?? []), ...u.findings.flatMap((f) => find(f.file ?? ''))]));
+  const own = units.filter((u) => u.scope === p && u.stage === 'source');
+  const named = new Set(own.flatMap((u) => [...(ends(u.unit).map(find).find((of) => of.length > 0) ?? []), ...u.findings.flatMap((f) => find(f.file ?? ''))]));
   const files = all.filter((x) => !named.has(x.file) && !(x.link !== undefined && named.has(x.link)));
   if (files.length === 0) return [];
-  const byWhy = Map.groupBy([...files].sort((a, b) => byCodePoint(a.why, b.why) || byCodePoint(a.file, b.file)).slice(0, MAX_NAMED), (x) => x.why);
+  const byWhy = Map.groupBy([...files].sort((a, b) => byCodePoint(a.file, b.file)).slice(0, MAX_NAMED), (x) => x.why);
   const names = [...byWhy].map(([why, of]) => `${of.map((x) => quoted(x.file)).join(', ')} (${why})`).join('; ');
   return [{
     unit: `${p}:source:left-out`, scope: p, stage: 'source', outcome: 'pass', findings: [],
-    advice: `the source stage leaves these changed files out, so it checked none of them by itself: ${names}${andMore(files.length)}`,
+    advice: `the source stage leaves these changed paths out, so it checked none of them by itself: ${names}${andMore(files.length)}`,
   }];
 }
 

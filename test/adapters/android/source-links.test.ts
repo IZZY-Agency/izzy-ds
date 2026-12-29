@@ -43,7 +43,7 @@ const check = (tier: 'pr' | 'edit', scope: CheckScope) =>
 const edit = (...files: string[]) => check('edit', { all: false, files, components: [] });
 const LEFT_OUT = {
   unit: 'android:source:left-out', scope: 'android', stage: 'source', outcome: 'pass', findings: [],
-  advice: 'the source stage leaves these changed files out, so it checked none of them by itself: "node_modules/pkg/strings.xml" (it lies in a node_modules folder, which the check never enters)',
+  advice: 'the source stage leaves these changed paths out, so it checked none of them by itself: "node_modules/pkg/strings.xml" (it lies in a node_modules folder, which the check never enters)',
 };
 
 // `named`: the ids both runs give. The edit asks for no tool: a link is no file the stage gives to one.
@@ -102,7 +102,7 @@ describe.skipIf(process.platform === 'win32')("Android: a scoped run gives the w
     link('shared', 'app/linked');
     await same(['app/linked/node_modules/A.kt'], ['android:source:link:app/linked']);
     const note = await edit('app/linked/note.txt');
-    const below = (link: string) => expect.stringMatching(new RegExp(`\\(it lies below "${link}", a symbolic link, and the check follows no link\\)$`));
+    const below = (link: string) => expect.stringMatching(new RegExp(`\\(it lies below "${link}", a symbolic link, which the walk of the source stage does not follow\\)$`));
     expect([note.results.map((u) => [u.unit, u.advice]), note.evaluation.exitCode]).toEqual([[['android:source:left-out', below('app/linked')]], 0]);
     write('elsewhere/A.kt', 'package demo\n');
     link('elsewhere', 'app/node_modules'); // the folder itself is the link: no walk names it

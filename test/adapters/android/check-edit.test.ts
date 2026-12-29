@@ -170,7 +170,7 @@ describe('a changed file the source stage leaves out, on Android (issue #328)', 
     const over = { tools: 'absent' as const, generated: ['app/src/main/gen/**'], prepare: there(file), ...(source ? { source } : {}) };
     const alone = await edit({ ...over, files: [file] });
     expect(alone.results).toEqual([LEFT_OUT]);
-    expect(alone.units[0]!.advice).toBe(`the source stage leaves these changed files out, so it checked none of them by itself: "${file}" (${why})`);
+    expect(alone.units[0]!.advice).toBe(`the source stage leaves these changed paths out, so it checked none of them by itself: "${file}" (${why})`);
     expect([alone.asked.versions, alone.calls, alone.exitCode]).toEqual([0, [], 0]);
     const both = await edit({ ...over, files: [file, FILE] });
     expect(both.results).toContainEqual(LEFT_OUT);

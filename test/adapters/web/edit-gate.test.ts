@@ -70,7 +70,7 @@ describe('a changed file the source stage leaves out, on web (issue #328)', () =
     if (!file.startsWith('tokens-dist/')) write(file, 'test input\n');
     const alone = await edit([file]);
     expect(alone.results).toEqual([LEFT_OUT]);
-    expect(alone.report.results[0]!.advice).toBe(`the source stage leaves these changed files out, so it checked none of them by itself: "${file}" (${why})`);
+    expect(alone.report.results[0]!.advice).toBe(`the source stage leaves these changed paths out, so it checked none of them by itself: "${file}" (${why})`);
     expect(alone.code).toBe(0);
     expect((await edit([file, FR])).results).toEqual([LEFT_OUT, copy(FR)]);
   });

@@ -77,7 +77,7 @@ describe('a changed file the source stage leaves out, on iOS (issue #328)', () =
     const more = { [file]: 'test input\n' };
     const alone = await edit({ ...over, files: [file], more });
     expect(alone.results).toEqual([LEFT_OUT]);
-    expect(alone.units[0]!.advice).toBe(`the source stage leaves these changed files out, so it checked none of them by itself: "${file}" (${why})`);
+    expect(alone.units[0]!.advice).toBe(`the source stage leaves these changed paths out, so it checked none of them by itself: "${file}" (${why})`);
     expect([alone.calls, alone.exitCode]).toEqual([[], 0]);
     expect((await edit({ ...over, files: [file, CATALOG], more })).results).toEqual([LEFT_OUT, COPY]);
   });
@@ -88,7 +88,7 @@ describe.skipIf(process.platform === 'win32')('Swift under node_modules below a 
     const prepare = (root: string) => symlinkSync('../shared', path.join(root, 'ios/Linked'));
     const r = await edit({ files: ['ios/Linked/node_modules/B.swift'], more: { 'shared/node_modules/B.swift': CODE }, prepare });
     expect([r.results, r.exitCode]).toEqual([[LEFT_OUT], 0]);
-    expect(r.units[0]!.advice).toContain('"ios/Linked/node_modules/B.swift" (it lies below "ios/Linked", a symbolic link, and the check follows no link)');
+    expect(r.units[0]!.advice).toContain('"ios/Linked/node_modules/B.swift" (it lies below "ios/Linked", a symbolic link, which the walk of the source stage does not follow)');
   });
 });
 

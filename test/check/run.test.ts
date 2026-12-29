@@ -397,7 +397,7 @@ describe('runCheck: stages and tiers', () => {
   describe('a changed file that is there and that the source stage leaves out', () => {
     const said = (p: string, names: string) => ({
       unit: `${p}:source:left-out`, scope: p, stage: 'source', outcome: 'pass', findings: [],
-      advice: `the source stage leaves these changed files out, so it checked none of them by itself: ${names}`,
+      advice: `the source stage leaves these changed paths out, so it checked none of them by itself: ${names}`,
     });
     // test input: the stage takes `.css`, and gives its two reasons as a real adapter does
     const leaves: NonNullable<StubInit['sourceLeavesOut']> = async (ctx) =>
@@ -430,7 +430,7 @@ describe('runCheck: stages and tiers', () => {
       const notes = Array.from({ length: 12 }, (_, i) => `src/${String(i).padStart(2, '0')}.md`);
       const pngs = Array.from({ length: 11 }, (_, i) => `src/${String(i).padStart(2, '0')}.png`);
       const q = (fs: string[]) => fs.map((f) => JSON.stringify(f)).join(', ');
-      expect((await at([...pngs, ...notes].reverse())).r.results).toEqual([said('web', `${q(notes)} (a note); ${q(pngs.slice(0, 8))} (an asset), and 3 more`)]);
+      expect((await at([...pngs, ...notes].reverse())).r.results).toEqual([said('web', `${q(notes.slice(0, 10))} (a note); ${q(pngs.slice(0, 10))} (an asset), and 3 more`)]);
       expect((await at([...notes, ...pngs.slice(0, 8)])).r.results).toEqual([said('web', `${q(notes)} (a note); ${q(pngs.slice(0, 8))} (an asset)`)]);
       expect((await at(['src/a\u007f, b.md'])).r.results).toEqual([said('web', '"src/a\\u007f, b.md" (a note)')]);
     });
@@ -513,6 +513,12 @@ describe('runCheck: stages and tiers', () => {
         expect(units).toEqual([...(formsAreOne() ? [] : ['web:source:left-out']), said.unit]);
       }
     });
+    // review 2 of #357, finding 1
+    it("a unit of another platform or another stage names no file of this platform's source stage", async () => {
+      for (const other of [unit('ios:source:copy:src/a.md', 'ios', 'source'), unit('web:rendered:src/a.md', 'web', 'rendered')]) {
+        expect((await at(['src/a.md'], { run: () => [other] })).r.results[0]).toEqual(said('web', '"src/a.md" (a note)'));
+      }
+    });
     it.skipIf(process.platform === 'win32')('a unit of a file whose name holds a colon names that file alone', async () => {
       const r = await at(['src/x:src/a.md', 'src/a.md'], { run: () => [unit('web:source:copy:src/x:src/a.md', 'web', 'source')] });
       expect(r.r.results[0]).toEqual(said('web', '"src/a.md" (a note)'));
@@ -526,6 +532,15 @@ describe('runCheck: stages and tiers', () => {
       expect([advice.includes(JSON.stringify(bmp)), advice.includes(JSON.stringify(astral)), advice.endsWith(', and 1 more')]).toEqual([true, false, true]);
       const none = (await at([astral, bmp, ...ascii], { sourceLeavesOut: undefined })).r.results[0]!.detail!;
       expect([none.includes(JSON.stringify(bmp)), none.includes(JSON.stringify(astral)), none.endsWith(', and 1 more')]).toEqual([true, false, true]);
+    });
+
+    // review 2 of #357, finding 5: the reasons' order is the other way round than their files'
+    it('the list is cut by path and then grouped by reason, the reasons in the order of their first file', async () => {
+      const files = Array.from({ length: 21 }, (_, i) => `src/${String(i).padStart(2, '0')}.md`);
+      const why = (file: string) => (file === 'src/00.md' || file === 'src/02.md' ? 'z note' : 'a note');
+      const { r } = await at([...files].reverse(), { sourceLeavesOut: async (ctx) => (ctx.scope.all ? [] : ctx.scope.files.map((file) => ({ file, why: why(file) }))) });
+      const rest = files.slice(0, 20).filter((f) => why(f) === 'a note').map((f) => `"${f}"`).join(', ');
+      expect(r.results).toEqual([said('web', `"src/00.md", "src/02.md" (z note); ${rest} (a note), and 1 more`)]);
     });
 
     // review 1 of #357, finding 5: it is the line that stops an agent's edit
@@ -557,7 +572,7 @@ describe('runCheck: stages and tiers', () => {
         return go(root, { tier: 'edit', scope: { all: false, files, components: [] } }, { deps: { adapters: [stubAdapter('web', { sourceLeavesOut: spy, run: () => [], ...init }), stubAdapter('ios')] } });
       };
       for (const [file, link] of [['src/inside/deep/b.md', 'src/inside'], ['src/outside/b.md', 'src/outside']] as const) {
-        const why = `"${file}" (it lies below "${link}", a symbolic link, and the check follows no link)`;
+        const why = `"${file}" (it lies below "${link}", a symbolic link, which the walk of the source stage does not follow)`;
         for (const init of [{}, { sourceLinkUnits: async () => [] }, { sourceLeavesOut: undefined }] satisfies StubInit[]) {
           const r = await edit([file], init);
           expect([r.results, r.evaluation.exitCode]).toEqual([[said('web', why)], 0]);
@@ -574,7 +589,7 @@ describe('runCheck: stages and tiers', () => {
       symlinkSync('b.md', path.join(root, 'shared/deep/l.md'));
       const r = await edit(['src/inside/again/b.md', 'src/inside/gone.md', 'src/inside/deep/l.md'], { sourceLinkUnits: async () => [] });
       expect(r.results.map((u) => u.unit)).toEqual(['web:source:deleted', 'web:source:left-out']);
-      expect(r.results[1]).toEqual(said('web', '"src/inside/again/b.md" (it lies below "src/inside", a symbolic link, and the check follows no link)'));
+      expect(r.results[1]).toEqual(said('web', '"src/inside/again/b.md" (it lies below "src/inside", a symbolic link, which the walk of the source stage does not follow)'));
     });
     it.skipIf(process.platform === 'win32')('a changed link itself is not asked about, also of an adapter that names no links', async () => {
       const root = await repo({ ...WEB_IOS, platforms: { ...WEB_IOS.platforms, web: { ...WEB, source: ['src/**/*'] } } }, { 'src/a.md': '' });
