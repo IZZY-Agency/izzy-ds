@@ -166,8 +166,10 @@ const unitResult = z
 // everything, and an accepted exception for such an item as one that matches nothing.
 // Format 12 (#338): a format 11 entry may hold a fail for a text of a font under 2 px that loses half a px ("cut by 1"), which
 // now is counted as not judged.
-// Format 14 (#318): a format 12 entry may hold a pass whose hover step stopped half way, which reads as one that judged
-// everything; such a result is now `partial`, and never stored. (13 is taken by pull request #352.)
+// Format 13 (#339): a format 12 entry may hold a pass of the check for hard-coded strings that didn't read a form's text, or a
+// finding of it at a wrong place; as with format 9, the kit's version doesn't tell the two apart.
+// Format 14 (#318): a format 13 entry may hold a pass whose hover step stopped half way, which reads as one that judged
+// everything; such a result is now `partial`, and never stored.
 const CACHE_FORMAT = 14;
 const entry = z.object({ version: z.literal(CACHE_FORMAT), key: z.string(), digest: z.string().min(1), results: z.array(unitResult) }).strict();
 

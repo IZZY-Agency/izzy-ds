@@ -168,6 +168,20 @@ describe('rendered-result cache', () => {
     expect(await readCache(root, KEY, D1)).toBeNull();
   });
 
+  // Issue #339: a format 12 entry may hold a pass of the check for hard-coded strings that missed the text of a form.
+  it("ignores an entry in format 12, written before a form's text was read whatever its fields are named", async () => {
+    const root = await repo();
+    await writeFileSafe(root, rel(KEY), JSON.stringify({ version: 12, key: KEY, digest: D1, results: [PASS] }));
+    expect(await readCache(root, KEY, D1)).toBeNull();
+  });
+
+  // Issue #318: a format 13 entry may hold a pass whose hover step stopped half way, which reads as one that judged everything.
+  it('ignores an entry in format 13, written before a result with a step left out was kept out of the cache', async () => {
+    const root = await repo();
+    await writeFileSafe(root, rel(KEY), JSON.stringify({ version: 13, key: KEY, digest: D1, results: [PASS] }));
+    expect(await readCache(root, KEY, D1)).toBeNull();
+  });
+
   it('bad JSON, a wrong key, version 13 or 15 and a bad shape all miss', async () => {
     const root = await repo();
     const good = { version: 14, key: KEY, digest: D1, results: [PASS] };
@@ -186,8 +200,8 @@ describe('rendered-result cache', () => {
       JSON.stringify({ ...good, version: 9 }), // format 9: the same (issue #321)
       JSON.stringify({ ...good, version: 10 }), // format 10: doesn't say what its unit left unjudged (issue #324)
       JSON.stringify({ ...good, version: 11 }), // format 11: may hold a false failure of a text under 2 px (issue #338)
-      JSON.stringify({ ...good, version: 12 }), // format 12: may hold a pass whose hover step stopped half way (issue #318)
-      JSON.stringify({ ...good, version: 13 }),
+      JSON.stringify({ ...good, version: 12 }), // format 12: may hold a pass that didn't read a form's text (issue #339)
+      JSON.stringify({ ...good, version: 13 }), // format 13: may hold a pass whose hover step stopped half way (issue #318)
       JSON.stringify({ ...good, version: 15 }),
       JSON.stringify({ ...good, results: [{ ...PASS, partial: true }] }),
       JSON.stringify({ ...good, results: [{ ...PASS, unjudged: [{ rule: 'r', why: 'w' }] }] }),
