@@ -50,11 +50,12 @@ export interface UnitOutcome {
   error?: string;
   axe?: { rule: string; impact: string | null; target: string; help: string }[]; // at the width of the unit's visit
   axeUnjudged?: UnjudgedItems[]; // what axe says it can't tell (its `incomplete`), by the rule of its finding (AXE_RULES)
-  axeNotRun?: 'no-timer'; // why axe did not run (timersRun); absent: it did, or it is no check of the unit
+  axeNotRun?: { noTimerWithin: number }; // axe did not run: the ms the page was given for a timer (timersRun); absent: it did, or it is no check of the unit
   axeUnrest?: 'running' | 'no-frame'; // why the page may not have been at rest when axe read it (endEntrances); absent: it was
   pseudo?: { wired: boolean; hardCoded: TextItem[] };
   motion?: Finding[]; // loopingAnimations' findings
   motionNotes?: string[]; // what the motion pass couldn't judge (a hover that failed, a covered parking point)
+  motionUnjudged?: UnjudgedItems[]; // what a hover step that was left out or stopped did not judge; absent: it went through
   reflow?: ReflowFault[];
   reflowNotes?: string[]; // what the reflow check couldn't look at (content in a shadow root or a frame, under a clip-path; what only the narrow page has, out of view)
   reflowUnjudged?: UnjudgedItems[]; // the same as data (CheckUnitResult.unjudged)

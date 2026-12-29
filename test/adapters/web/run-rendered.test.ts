@@ -5,7 +5,8 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { AdapterContext } from '../../../src/core/adapter.js';
 import { loadConfig } from '../../../src/core/config.js';
-import type { Finding, RenderConfig } from '../../../src/core/types.js';
+import { evaluate } from '../../../src/core/outcomes.js';
+import type { Finding, Level, RenderConfig } from '../../../src/core/types.js';
 import { parseRenderedUnitId, renderedUnitId } from '../../../src/check/units.js';
 import { webOptionsSchema, type WebOptions } from '../../../src/adapters/web/options.js';
 import { renderMatrix } from '../../../src/adapters/web/rendered/matrix.js';
@@ -13,7 +14,7 @@ import { AXE_RULES, type RenderUnit, type UnitOutcome } from '../../../src/adapt
 import { impeccableByUnit, plannedResults, planUnits, unitResults } from '../../../src/adapters/web/rendered/run-rendered.js';
 import { axeUnjudged } from '../../../src/adapters/web/rendered/suite.js';
 import { cacheKey, readCache, writeCache } from '../../../src/check/cache.js';
-import { UNJUDGED_MOST, unjudgedSize } from '../../../src/core/unjudged.js';
+import { UNJUDGED_MOST, unjudgedItems, unjudgedSize } from '../../../src/core/unjudged.js';
 import type { ThemesManifest } from '../../../src/adapters/web/tokens/output.js';
 import { makeRepo, removeRepo } from '../../support/repo.js';
 import { STORED_CLI as CLI } from '../../lifecycle/helpers/printed.js';
@@ -279,28 +280,66 @@ describe('axe at 320 px', () => {
     expect(of({}).detail).toBeUndefined();
   });
 
-  // issue #318: axe waits for a timer of the page after each rule, so it does not run where the page holds its timers back
-  const NO_TIMER = 'axe did not run: the page holds its timers back (a setTimeout of 0 ms did not call back within 3 s), and axe waits for one after each rule; ' +
-    "give the state the browser's own clock, without a fake one, or, at level baseline, list this unit in platforms.web.gaps with the reason";
-  it("an axe that did not run is not-run in the state's unit, and a unit of its own beside a finding", () => {
-    const both = unitWith(['axe', 'pseudo', 'motion']);
-    const kept: UnitOutcome = { id: both.id, axeNotRun: 'no-timer', pseudo: { wired: true, hardCoded: [] }, motion: [], motionNotes: ['test input: a note'] };
-    expect(unitResults(both, kept, undefined, true, CLI)).toEqual([
-      { unit: both.id, scope: 'web', stage: 'rendered', outcome: 'not-run', findings: [], detail: `${NO_TIMER}; test input: a note` },
-    ]);
-    const axeUnit = renderedUnitId('web', 'Button', 'default', DARK_EN, 'axe');
-    expect(unitResults(both, { ...kept, motion: [motionFinding(both)] }, undefined, true, CLI)).toEqual([
-      { unit: both.id, scope: 'web', stage: 'rendered', outcome: 'fail', findings: [motionFinding(both)], detail: 'test input: a note' },
-      { unit: axeUnit, scope: 'web', stage: 'rendered', outcome: 'not-run', findings: [], detail: NO_TIMER },
-    ]);
+  // issue #318: axe waits for a timer of the page after each rule, so it does not run where the page gives none back. Such an
+  // axe has one unit of its own, whatever else the visit found (review 1 of #355, finding 4), and that one alone blocks
+  const axeUnit = renderedUnitId('web', 'Button', 'default', DARK_EN, 'axe');
+  const noTimer = (id: string, seconds: number) => `axe did not run: no timer of 0 ms called back within ${seconds} s (a fake clock holds them back, or the page was busy that long), and axe waits for one after each rule; ` +
+    `give the state the browser's own clock, without a fake one, or, at level baseline, list ${id} in platforms.web.gaps with the reason`;
+  const held = { axeNotRun: { noTimerWithin: 29_300 } };
+  const POINTS = `axe did not run: see ${axeUnit}`;
+  const notRun = { unit: axeUnit, scope: 'web', stage: 'rendered', outcome: 'not-run', findings: [], detail: noTimer(axeUnit, 29) };
+  const base = { unit: state.id, scope: 'web', stage: 'rendered', partial: true };
+  const pseudoFinding = { wired: true, hardCoded: [{ text: 'Plain', where: 'p' }] } as NonNullable<UnitOutcome['pseudo']>;
+  it.each<[string, RenderUnit['checks'], Partial<UnitOutcome>, object]>([
+    ['nothing else found', ['axe', 'pseudo', 'motion'], { pseudo: { wired: true, hardCoded: [] }, motion: [], motionNotes: ['test input: a note'] }, { outcome: 'pass', findings: [], detail: `${POINTS}; test input: a note` }],
+    ['a finding of the motion pass', ['axe', 'motion'], { motion: [motionFinding(state)] }, { outcome: 'fail', findings: [motionFinding(state)], detail: POINTS }],
+    ['a finding of the pseudo-locale', ['axe', 'pseudo'], { pseudo: pseudoFinding }, { outcome: 'fail', findings: [expect.objectContaining({ rule: 'web/hard-coded-string' })], detail: POINTS }],
+    ['no pseudo-locale on the page', ['axe', 'pseudo'], { pseudo: { wired: false, hardCoded: [] } }, { outcome: 'not-run', findings: [], detail: `pseudo-locale not loaded on this page; ${POINTS}` }],
+    ['axe alone planned', ['axe'], {}, { outcome: 'pass', findings: [], detail: `${POINTS}; no other check was planned for this unit` }],
+  ])("an axe that did not run is not-run in its own unit, and the state's unit has only what ran: %s", (_, checks, o, own) => {
+    expect(unitResults(unitWith(checks), { id: state.id, ...held, ...o }, undefined, true, CLI)).toEqual([{ ...base, ...own }, notRun]);
+  });
+  it('does not say that nothing else was planned beside a finding of impeccable', () => {
+    const [own] = unitResults(unitWith(['axe']), { id: state.id, ...held }, { findings: [motionFinding(state)] }, true, CLI);
+    expect([own!.outcome, own!.detail]).toEqual(['fail', POINTS]);
+  });
+  // where the visit never reported nobody knows whether axe could have run: the state's error stands, and no #axe is made up
+  it("a visit without a result is the state's error alone", () => {
+    const u = unitWith(['axe', 'motion']);
+    expect(plannedResults([u], new Map([[u.id, null]]), () => 'test input: no result', new Map(), true, CLI).map((r) => [r.unit, r.outcome, r.detail])).toEqual([[u.id, 'error', 'test input: no result']]);
   });
   it('an axe that did not run at 320 px is not-run in its own unit, whatever the state\'s unit found', () => {
-    const r = judge([state, own], { id: state.id, axe: NARROW.axe! }, { id: own.id, axeNotRun: 'no-timer' });
-    expect([r.outcome, r.findings, r.detail]).toEqual(['not-run', [], NO_TIMER]);
+    const r = judge([state, own], { id: state.id, axe: NARROW.axe! }, { id: own.id, axeNotRun: { noTimerWithin: 19_600 } });
+    expect([r.outcome, r.findings, r.detail]).toEqual(['not-run', [], noTimer(own.id, 20)]);
+  });
+  // The units of a state in the default look and what a run exits with: observe, baseline, baseline with both axe units listed as
+  // gaps, strict. The tables in the description of #355 are these rows; the ids of a state are the same with a finding and without
+  const HOVER = { motion: [], motionNotes: ['test input'], motionUnjudged: unjudgedItems('web/hover-scale', [{ why: 'test input', unknown: true }]) };
+  const LOOP = { ...HOVER, motion: [motionFinding(state)] };
+  it.each<[string, Partial<UnitOutcome>, Partial<UnitOutcome>, string[], number[]]>([
+    ['frames held, nothing found', { axe: [], ...HOVER }, { axe: [] }, ['pass', '#axe-320 pass'], [0, 0, 0, 0]],
+    ['frames held, a finding', { axe: [], ...LOOP }, { axe: [] }, ['fail', '#axe-320 pass'], [0, 1, 1, 1]],
+    ['timers held, nothing found', { ...held, motion: [] }, held, ['pass', '#axe not-run', '#axe-320 not-run'], [0, 1, 0, 1]],
+    ['both held, nothing found', { ...held, ...HOVER }, held, ['pass', '#axe not-run', '#axe-320 not-run'], [0, 1, 0, 1]],
+    ['both held, a finding', { ...held, ...LOOP }, held, ['fail', '#axe not-run', '#axe-320 not-run'], [0, 1, 1, 1]],
+    ['the visits ran out of time', { error: 'test input' }, { error: 'test input' }, ['error', '#axe-320 error'], [2, 2, 2, 2]],
+  ])('the units and the exit codes: %s', (_, wide, narrow, want, codes) => {
+    const units = [unitWith(['axe', 'motion']), own];
+    const results = plannedResults(units, new Map([[state.id, { id: state.id, ...wide }], [own.id, { id: own.id, ...narrow }]]), () => 'test input: no result', new Map(), true, CLI);
+    expect(results.map((r) => `${r.unit.slice(state.id.length)} ${r.outcome}`.trim())).toEqual(want);
+    const gaps = [axeUnit, own.id].map((unit) => ({ unit, reason: 'test input' }));
+    const exit = (level: Level, listed: typeof gaps = []) => evaluate(results, { web: { level, gaps: listed } }, () => false, { ci: true }).exitCode;
+    expect([exit('observe'), exit('baseline'), exit('baseline', gaps), exit('strict')]).toEqual(codes);
+  });
+  // what the hover step left out: data an exception is judged by, and a result no later run may take for a whole one
+  it.each([['pass', []], ['fail', [motionFinding(state)]]] as const)('a hover step that was left out or stopped is in the unit as data (%s)', (outcome, motion) => {
+    const left = unjudgedItems('web/hover-scale', [{ why: 'test input', unknown: true }]);
+    const [r] = unitResults(unitWith(['axe', 'motion']), { id: state.id, axe: [], motion: [...motion], motionNotes: ['test input: a note'], motionUnjudged: left }, undefined, true, CLI);
+    expect(r).toEqual({ ...base, outcome, findings: [...motion], detail: 'test input: a note', unjudged: left });
   });
   it.each([['alone', ['axe']], ['beside a finding of another check', ['axe', 'motion']]] as const)('an axe that did not run at 1280 px (%s) is no result there to compare with', (_, checks) => {
     const wide = unitWith([...checks]);
-    const r = judge([wide, own], { id: wide.id, axeNotRun: 'no-timer', ...(checks.length === 2 ? { motion: [motionFinding(wide)] } : {}) }, NARROW);
+    const r = judge([wide, own], { id: wide.id, axeNotRun: { noTimerWithin: 5000 }, ...(checks.length === 2 ? { motion: [motionFinding(wide)] } : {}) }, NARROW);
     expect(rules(r)).toEqual(ALONE);
     for (const f of r.findings) expect(f.message.startsWith('at 320 CSS px wide: ')).toBe(true);
     expect(r.detail).toBe('axe has no result at 1280 CSS px in this run, so these faults may be there too');

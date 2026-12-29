@@ -5,7 +5,35 @@ import { describe, expect, it } from 'vitest';
 import type { Browser } from '@playwright/test';
 import type { RenderConfig } from '../../../src/core/types.js';
 import type { RenderUnit } from '../../../src/adapters/web/rendered/plan-file.js';
-import { axeUnjudged, hoverDeadline, renderUnit } from '../../../src/adapters/web/rendered/suite.js';
+import { answered, frameWait, hoverDeadline, LATE, timerWait } from '../../../src/adapters/web/rendered/page-clock.js';
+import { axeUnjudged, renderUnit } from '../../../src/adapters/web/rendered/suite.js';
+
+// review 1 of #355: how long a page's own clock is waited for comes from what the visit's limit leaves, not from a fixed time
+describe('the waits for the page\'s clock', () => {
+  const start = 1_000_000;
+  const at = (s: number) => start + s * 1000;
+  it('a timer: two thirds of the way to the next limit, the end of the visit or of the hover step', () => {
+    expect(timerWait(start, 30_000, false, at(1))).toBe(19_000);
+    expect(timerWait(start, 90_000, true, at(1))).toBe(29_000);
+  });
+  it('a frame: until the hover step closes', () => {
+    expect(frameWait(start, 90_000, at(20))).toBe(25_000);
+  });
+  it('a sixth of the limit at least, however late it is asked', () => {
+    expect([timerWait(start, 30_000, false, at(29)), timerWait(start, 90_000, true, at(80)), frameWait(start, 90_000, at(44))]).toEqual([5_000, 15_000, 15_000]);
+  });
+  // the first request can be the one that is answered late, and the second the one that is lost
+  it('either of the two requests counts, and neither past the end', async () => {
+    const asked = (...after: (number | null)[]) => () => new Promise<number>((done) => {
+      const ms = after.shift();
+      if (typeof ms === 'number') setTimeout(() => done(ms), ms);
+    });
+    expect(await Promise.all([answered(asked(1500, null), 2000), answered(asked(null, 1), 2000), answered(asked(null, null), 20)])).toEqual([1500, 1, LATE]);
+  });
+  it('30 s where the test has no timeout (0)', () => {
+    expect([timerWait(start, 0, true, at(500)), frameWait(start, 0, at(500))]).toEqual([30_000, 30_000]);
+  });
+});
 
 describe('hoverDeadline', () => {
   it("is half of the test's timeout from the test's start", () => {

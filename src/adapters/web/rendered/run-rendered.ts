@@ -30,7 +30,8 @@ import { homeFilesCommand } from '../../../core/layout.js';
 import { cliCommand } from '../../../lifecycle/package.js';
 import { missingChromium, missingChromiumDetail } from './browser.js';
 import { impeccableBrowserEnv } from './impeccable-browser.js';
-import { CLOCK_MS, loopingAnimationConfig } from './looping-animations.js';
+import { loopingAnimationConfig } from './looping-animations.js';
+import { notWithin } from './page-clock.js';
 import { defaultLooks, renderMatrix } from './matrix.js';
 import { REFLOW_RULE, type ReflowFault } from './reflow.js';
 import { TEXT_SPACING, TEXT_SPACING_RULE, type TextSpacingFault } from './text-spacing.js';
@@ -228,6 +229,7 @@ interface Built {
   notRun: { check: string; why: string }[]; // a check of the unit that didn't run, by the name its own unit takes
   notes: string[];
   unjudged: UnjudgedItems[]; // what a check that ran couldn't judge, by its rule
+  partial?: true; // CheckUnitResult.partial
   requires?: 'ci-environment';
 }
 const built = (unit: string): Built => ({ unit, findings: [], errors: [], notRun: [], notes: [], unjudged: [] });
@@ -245,7 +247,7 @@ function resultsOf(b: Built, sibling: (check: string) => string = (c) => `${b.un
       unit: id, scope: 'web', stage: 'rendered', outcome, findings, ...(detail === '' ? {} : { detail }), ...(b.requires === undefined ? {} : { requires: b.requires }),
     };
   };
-  const left = b.unjudged.length === 0 ? {} : { unjudged: b.unjudged };
+  const left = { ...(b.unjudged.length === 0 ? {} : { unjudged: b.unjudged }), ...(b.partial === undefined ? {} : { partial: b.partial }) };
   if (b.errors.length > 0) return [unit(b.unit, 'error', [], [...b.errors, ...b.notRun.map((n) => n.why), ...b.notes])];
   if (b.findings.length === 0) return [{ ...unit(b.unit, b.notRun.length > 0 ? 'not-run' : 'pass', [], [...b.notRun.map((n) => n.why), ...b.notes]), ...left }];
   return [{ ...unit(b.unit, 'fail', b.findings, b.notes), ...left }, ...b.notRun.map((n) => unit(sibling(n.check), 'not-run', [], [n.why]))];
@@ -260,10 +262,10 @@ const UNREST: Record<NonNullable<UnitOutcome['axeUnrest']>, string> = {
   running: 'axe read the page while an animation was still running, so what it found can depend on the moment',
   'no-frame': 'axe read the page before its animations were known to be over (it gave no animation frame in time), so what it found can depend on the moment',
 };
-const AXE_NOT_RUN: Record<NonNullable<UnitOutcome['axeNotRun']>, string> = {
-  'no-timer': withHint(`axe did not run: the page holds its timers back (a setTimeout of 0 ms did not call back within ${CLOCK_MS / 1000} s), and axe waits for one after each rule`,
-    "give the state the browser's own clock, without a fake one, or, at level baseline, list this unit in platforms.web.gaps with the reason"),
-};
+/** Why the unit `id`, axe's own at either width, is not-run. */
+const axeNotRun = (id: string, { noTimerWithin }: NonNullable<UnitOutcome['axeNotRun']>): string =>
+  withHint(`axe did not run: no timer of 0 ms called back ${notWithin(noTimerWithin)}, and axe waits for one after each rule`,
+    `give the state the browser's own clock, without a fake one, or, at level baseline, list ${id} in platforms.web.gaps with the reason`);
 type AxeNode = NonNullable<UnitOutcome['axe']>[number];
 const axeFinding = (u: RenderUnit, a: AxeNode): Finding => ({
   rule: `${AXE_RULES.axe}${a.rule}`, scope: 'web', stage: 'rendered', message: `${a.help} (axe ${a.rule}${a.impact === null ? '' : `, ${a.impact}`})`,
@@ -369,17 +371,26 @@ export function unitResults(u: RenderUnit, o: UnitOutcome, imp: Impeccable | und
   const carried = u.checks.filter((c) => c !== 'visual');
   if (carried.length > 0 || imp !== undefined) {
     const main = built(u.id);
+    let axeUnit: CheckUnitResult | undefined;
     if (o.error !== undefined && carried.length > 0) main.errors.push(o.error);
     else {
       if (o.axeUnrest !== undefined) main.notes.push(UNREST[o.axeUnrest]);
       main.unjudged.push(...(carried.includes('axe-320') ? axeNarrowUnjudged(u, o.axeUnjudged ?? [], axeWide) : o.axeUnjudged ?? []), ...(o.reflowUnjudged ?? []), ...(o.textSpacingUnjudged ?? []));
       if (carried.includes('axe')) {
-        if (o.axeNotRun !== undefined) main.notRun.push({ check: 'axe', why: AXE_NOT_RUN[o.axeNotRun] });
-        else if (o.axe === undefined) main.errors.push('axe recorded no result');
+        // An axe that did not run is one unit, `#axe`, whatever else the visit found: a team lists that id as a gap, and it
+        // must not move when another check finds something. This unit then has only what ran, and says so first. A visit
+        // that never reported (`o.error` above) is the state's error: nobody knows whether axe could have run in it.
+        if (o.axeNotRun !== undefined) {
+          const id = checkUnitOf(u, 'axe');
+          axeUnit = plain(id, 'not-run', axeNotRun(id, o.axeNotRun));
+          main.partial = true;
+          main.notes.push(`axe did not run: see ${id}`);
+          if (carried.length === 1 && imp === undefined) main.notes.push('no other check was planned for this unit');
+        } else if (o.axe === undefined) main.errors.push('axe recorded no result');
         else main.findings.push(...o.axe.map((a) => axeFinding(u, a)));
       }
       if (carried.includes('axe-320')) {
-        if (o.axeNotRun !== undefined) main.notRun.push({ check: 'axe-320', why: AXE_NOT_RUN[o.axeNotRun] });
+        if (o.axeNotRun !== undefined) main.notRun.push({ check: 'axe-320', why: axeNotRun(u.id, o.axeNotRun) });
         else if (o.axe === undefined) main.errors.push('axe recorded no result');
         else {
           const { findings, notes } = axeNarrowFindings(u, o.axe, o.axeUnrest === undefined, axeWide);
@@ -396,6 +407,10 @@ export function unitResults(u: RenderUnit, o: UnitOutcome, imp: Impeccable | und
         if (o.motion === undefined) main.errors.push('the motion pass recorded no result');
         else main.findings.push(...o.motion);
         main.notes.push(...(o.motionNotes ?? []));
+        if (o.motionUnjudged !== undefined) {
+          main.unjudged.push(...o.motionUnjudged);
+          main.partial = true;
+        }
       }
       if (carried.includes('reflow')) {
         if (o.reflow === undefined) main.errors.push('the reflow check recorded no result');
@@ -413,7 +428,7 @@ export function unitResults(u: RenderUnit, o: UnitOutcome, imp: Impeccable | und
         else main.findings.push(...imp.findings);
       }
     }
-    out.push(...resultsOf(main, (c) => checkUnitOf(u, c)));
+    out.push(...resultsOf(main, (c) => checkUnitOf(u, c)), ...(axeUnit === undefined ? [] : [axeUnit]));
   }
   if (u.checks.includes('visual')) {
     const shot = built(shotUnitOf(u));

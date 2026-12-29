@@ -63,12 +63,20 @@ beforeAll(async () => {
   }
   // test input (issue #318): a page whose clock its story holds, wholly or in part. Every check of a visit has something to
   // find on it: an image without alt (axe), a text outside the pseudo brackets, a loop, a transition of all, a button that grows
-  const clocks = { 'frames': 'window.requestAnimationFrame = () => 0;', 'timers': 'window.setTimeout = () => 0;', 'frames-timers': 'window.requestAnimationFrame = () => 0; window.setTimeout = () => 0;', 'none': '' };
+  const clocks = { 'frames': 'window.requestAnimationFrame = () => 0;', 'timers': 'window.setTimeout = () => 0;', 'frames-timers': 'window.requestAnimationFrame = () => 0; window.setTimeout = () => 0;', 'none': '',
+    // slow, not held (review 1 of #355): what is asked for in the first 3.5 s after the first call comes when they are over
+    'timers-late': '{ const real = window.setTimeout.bind(window); let open; window.setTimeout = (f, ms = 0, ...a) => { open ??= performance.now() + 3500; return real(f, Math.max(ms, open - performance.now()), ...a); }; }',
+    'frames-late': '{ const real = window.requestAnimationFrame.bind(window), wait = window.setTimeout.bind(window); let open; window.requestAnimationFrame = (f) => { open ??= performance.now() + 3500; return wait(() => real(f), Math.max(0, open - performance.now())); }; }' };
   for (const [name, script] of Object.entries(clocks)) {
     mkdirSync(path.join(site, `held-${name}`));
     writeFileSync(path.join(site, `held-${name}`, 'index.html'), `<!doctype html><html lang="en" data-brand="fx" data-theme="dark" dir="ltr"><head><meta charset="utf-8"><title>⟦Held⟧</title><script>${script}</script>
 <style>@keyframes spin{to{rotate:1turn}}.spin{animation:spin 1s linear infinite}.all{transition:all 200ms}button{padding:16px}button:hover{scale:1.05}</style></head><body>${BANNER}<main><p class="spin">⟦Test input⟧</p><p class="all">Plain</p><img src="data:image/gif;base64,R0lGODlhAQABAAAAACw="><button type="button">⟦Grow⟧</button></main></body></html>`);
   }
+  // test input: a page that gives its timers back when its entrance animation has ended, a minute long unless it is brought there
+  mkdirSync(path.join(site, 'held-entrance'));
+  writeFileSync(path.join(site, 'held-entrance/index.html'), `<!doctype html><html lang="en" data-brand="fx" data-theme="dark" dir="ltr"><head><meta charset="utf-8"><title>Entrance</title>
+<style>@keyframes rise{from{translate:0 8px}}main{animation:rise 60s}</style></head><body>${BANNER}<main><img src="data:image/gif;base64,R0lGODlhAQABAAAAACw="></main>
+<script>{const real=window.setTimeout;window.setTimeout=()=>0;document.querySelector('main').addEventListener('animationend',()=>{window.setTimeout=real;});}</script></body></html>`);
   server = await serveStatic(site);
 }, 60_000);
 afterAll(async () => {
@@ -158,27 +166,43 @@ describe('renderUnit', () => {
     return [wide, { ...wide, id: renderedUnitId('web', 'Links', 'default', config, 'axe-320'), checks: ['axe-320'] as RenderUnit['checks'] }];
   };
   const IMAGE = 'image-alt img';
+  // The waits come from the visit's limit, so a held page is judged here at a limit of 18 s (a wide visit asks for a timer until
+  // 6 s and for frames until 9 s, a narrow one until 12 s), and a slow one at the limits of a run
+  const HELD = 18_000;
   it.each([
-    ['none', { axe: [IMAGE], notRun: undefined, hover: true }],
-    ['frames', { axe: [IMAGE], notRun: undefined, hover: false }],
-    ['timers', { axe: undefined, notRun: 'no-timer', hover: true }],
-    ['frames-timers', { axe: undefined, notRun: 'no-timer', hover: false }],
-  ])('a page that holds back its %s keeps every result that does not need them', async (page, want) => {
+    ['none', { axe: [IMAGE], late: false, hover: true, limits: [90_000, 30_000] }],
+    ['timers-late', { axe: [IMAGE], late: false, hover: true, limits: [90_000, 30_000] }],
+    ['frames-late', { axe: [IMAGE], late: false, hover: true, limits: [90_000, 30_000] }],
+    ['frames', { axe: [IMAGE], late: false, hover: false, limits: [HELD, HELD] }],
+    ['timers', { axe: undefined, late: true, hover: true, limits: [HELD, HELD] }],
+    ['frames-timers', { axe: undefined, late: true, hover: false, limits: [HELD, HELD] }],
+  ])('a page that holds back its %s keeps every result that does not need them, and a slow one all', async (page, want) => {
     const units = heldUnits(page);
-    const [o, narrow] = (await Promise.all(units.map((u) => renderUnit(browser, u, planOf(u), infoWith(90_000), false, Date.now())))) as [UnitOutcome, UnitOutcome];
+    const [o, narrow] = (await Promise.all(units.map((u, i) => renderUnit(browser, u, planOf(u), infoWith(want.limits[i]!), false, Date.now())))) as [UnitOutcome, UnitOutcome];
     expect(o.error).toBeUndefined();
     expect(o.axe?.map((a) => `${a.rule} ${a.target}`)).toEqual(want.axe);
-    expect(o.axeNotRun).toBe(want.notRun);
+    const waited = (n: UnitOutcome) => n.axeNotRun?.noTimerWithin;
+    // what is left of 6 s and of 12 s once the page is there
+    expect([waited(o), waited(narrow)].map((ms) => ms !== undefined && ms >= 3000)).toEqual([want.late, want.late]);
+    if (want.late) expect([waited(o)! <= 6000, waited(narrow)! <= 12_000]).toEqual([true, true]);
     expect(o.pseudo!.wired).toBe(true);
     expect(o.pseudo!.hardCoded.map((t) => t.text)).toEqual(['Plain']);
     expect(o.motion!.map((f) => f.rule)).toEqual(['web/looping-animation', 'web/transition-all', ...(want.hover ? ['web/hover-scale'] : [])]);
-    expect((o.motionNotes ?? []).map((n) => n.slice(0, 'hover scale: not checked: the page holds'.length))).toEqual(want.hover ? [] : ['hover scale: not checked: the page holds']);
-    expect([narrow.error, narrow.axe?.map((a) => `${a.rule} ${a.target}`), narrow.axeNotRun]).toEqual([undefined, want.axe, want.notRun]);
+    expect((o.motionNotes ?? []).map((n) => /^hover scale: not checked: no animation frame came within \d s \(/.test(n))).toEqual(want.hover ? [] : [true]);
+    expect(o.motionUnjudged).toEqual(want.hover ? undefined : [{ rule: 'web/hover-scale', why: 'no animation frame came in time', elements: [], more: true }]);
+    expect([narrow.error, narrow.axe?.map((a) => `${a.rule} ${a.target}`)]).toEqual([undefined, want.axe]);
 
     // as a run judges them: the state's unit fails for what was found, and an axe that did not run is a unit of its own
     const results = plannedResults(units, new Map([[units[0]!.id, o], [units[1]!.id, narrow]]), () => 'no result', new Map(), true, 'izzy-ds');
     const at = (check?: string) => renderedUnitId('web', 'Links', 'default', config, check);
-    expect(results.map((r) => [r.unit, r.outcome])).toEqual([[at(), 'fail'], ...(want.notRun === undefined ? [[at('axe-320'), 'pass']] : [[at('axe'), 'not-run'], [at('axe-320'), 'not-run']])]);
+    expect(results.map((r) => [r.unit, r.outcome])).toEqual([[at(), 'fail'], ...(!want.late ? [[at('axe-320'), 'pass']] : [[at('axe'), 'not-run'], [at('axe-320'), 'not-run']])]);
+  }, limit(30_000));
+
+  // review 1 of #355: main started axe with the entrances over, so the page is asked for a timer only then
+  it('a page whose timers work once its entrance is over is judged by axe', async () => {
+    const u = unitAt(`${server.url}/held-entrance/`, ['axe']);
+    const outcome = await renderUnit(browser, u, planOf(u), infoWith(30_000), false, Date.now());
+    expect([outcome.error, outcome.axeNotRun, outcome.axe?.map((x) => `${x.rule} ${x.target}`)]).toEqual([undefined, undefined, [IMAGE]]);
   }, limit(30_000));
 
   it('a test with no timeout (0, as `--timeout 0` or `--debug` gives) gives the hover step no deadline (round 3, finding 4)', async () => {

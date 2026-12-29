@@ -60,6 +60,9 @@ export interface CheckUnitResult {
   // what its checks left unjudged for a doubt of the measurement, by rule and reason (issue #324): the outcome and the
   // findings say nothing of it. Absent: nothing was
   unjudged?: UnjudgedItems[];
+  // a step of its checks was left out in this run: it passes or fails for the rest, and is never stored (check/cache.ts), so
+  // the next run measures it again (issue #318)
+  partial?: true;
   // 'ci-environment': can only run faithfully in the pinned CI image. 'build': needs a build of the project, and this run
   // starts none (AdapterContext.readOnly). 'temp-folder': this run keeps a tool's files in the system temp folder, whose
   // path the tool can't be given. Only a `not-run` unit of a read-only run has one of the last two, so no stored report does

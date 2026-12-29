@@ -131,7 +131,8 @@ const unjudgedField = z.array(unjudgedItems).refine((field) => {
   return unjudgedSize(field) <= UNJUDGED_MOST.size && [...listed.values()].every((n) => n <= UNJUDGED_MOST.items);
 });
 
-// Only pass and fail are ever cached, so only they are ever accepted back.
+// Only pass and fail are ever cached, so only they are ever accepted back. `partial` is not a key here, so a result that left a
+// step out is neither written nor read (issue #318).
 const unitResult = z
   .object({
     unit: z.string(),
@@ -165,7 +166,9 @@ const unitResult = z
 // everything, and an accepted exception for such an item as one that matches nothing.
 // Format 12 (#338): a format 11 entry may hold a fail for a text of a font under 2 px that loses half a px ("cut by 1"), which
 // now is counted as not judged.
-const CACHE_FORMAT = 12;
+// Format 14 (#318): a format 12 entry may hold a pass whose hover step stopped half way, which reads as one that judged
+// everything; such a result is now `partial`, and never stored. (13 is taken by pull request #352.)
+const CACHE_FORMAT = 14;
 const entry = z.object({ version: z.literal(CACHE_FORMAT), key: z.string(), digest: z.string().min(1), results: z.array(unitResult) }).strict();
 
 interface OddPath {

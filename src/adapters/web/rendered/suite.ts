@@ -16,10 +16,11 @@ import { hardCoded, pseudoPresent } from '../pseudo/classify.js';
 import { appearanceAttributes } from '../tokens/appearance.js';
 import { decoratorRegistration } from '../storybook-registration.js';
 import type { RenderConfig } from '../../../core/types.js';
-import { unjudgedField, unjudgedItems, type UnjudgedItems } from '../../../core/unjudged.js';
+import { unjudgedField, unjudgedItems, type UnjudgedItem, type UnjudgedItems } from '../../../core/unjudged.js';
 import { collectTexts } from './collect-text.js';
 import { contentAt, readPageContent, type Known, type PageContent } from './cut-content.js';
-import { endEntrances, loopingAnimations, settle, timersRun } from './looping-animations.js';
+import { endEntrances, loopingAnimations, settle } from './looping-animations.js';
+import { frameWait, hoverDeadline, timersRun, timerWait } from './page-clock.js';
 import { REFLOW_VIEWPORTS, viewportFor } from './matrix.js';
 import { AXE_RULES, PLAN_ENV, STORYBOOK_CHROME, resultFile, screenshotsComparable, UPDATE_ENV, type RenderPlan, type RenderUnit, type UnitOutcome } from './plan-file.js';
 import { firstMove, doubtfulCount, parkedCount, REFLOW_RULE, reflowFaults, reflowUnjudged, unjudgedNote } from './reflow.js';
@@ -73,14 +74,6 @@ async function visual(page: Page, unit: RenderUnit, testInfo: SuiteTestInfo, upd
     const message = messageOf(err).split('\n').map((l) => l.trim()).filter((l) => l !== '').slice(0, 3).join(' ');
     return { status: existed ? 'diff' : 'missing', message };
   }
-}
-
-/**
- * When the hover step stops: half of the test's timeout after the test's start, `started` (`Date.now()`). A timeout of 0
- * is Playwright's "no timeout" (`--timeout 0`, `--debug`/PWDEBUG, `test.setTimeout(0)`), so the step then has no deadline.
- */
-export function hoverDeadline(started: number, timeout: number): number {
-  return timeout > 0 ? started + timeout / 2 : Infinity;
 }
 
 /** What the suite reads of Playwright's TestInfo: the test's timeout and where a screenshot lives. */
@@ -256,11 +249,15 @@ async function render(browser: Browser, unit: RenderUnit, plan: RenderPlan, test
   // axe at 320 px is the same visit in a narrow window: its result differs from the one at 1280 px by the width alone
   const narrow = runs.includes('axe-320');
   return visit(browser, unit, narrow ? REFLOW_VIEWPORTS.narrow : viewportFor(unit.config), async (page) => {
-    if ((narrow || runs.includes('axe')) && !(await timersRun(page))) outcome.axeNotRun = 'no-timer';
-    else if (narrow || runs.includes('axe')) {
+    if (narrow || runs.includes('axe')) {
       const unrest = await endEntrances(page);
-      if (unrest !== null) outcome.axeUnrest = unrest;
-      Object.assign(outcome, await axe(page, plan.a11yTags, AXE_RULES[narrow ? 'axe-320' : 'axe']));
+      // the page as axe would read it: an entrance that ends can be what gives the timers back
+      const wait = timerWait(started, testInfo.timeout, runs.includes('motion'));
+      if (!(await timersRun(page, wait))) outcome.axeNotRun = { noTimerWithin: wait };
+      else {
+        if (unrest !== null) outcome.axeUnrest = unrest;
+        Object.assign(outcome, await axe(page, plan.a11yTags, AXE_RULES[narrow ? 'axe-320' : 'axe']));
+      }
     }
     if (runs.includes('pseudo')) {
       const items = await page.evaluate(collectTexts, unit.gallery === 'storybook' ? STORYBOOK_CHROME : null);
@@ -271,8 +268,10 @@ async function render(browser: Browser, unit: RenderUnit, plan: RenderPlan, test
       const notes: string[] = [];
       // the hover step has half the test's timeout, counted from the test's start: what the other checks used is gone
       // from it, and the unit keeps the results above when the step stops at its budget
-      outcome.motion = await loopingAnimations(page, unit, notes, hoverDeadline(started, testInfo.timeout));
+      const left: UnjudgedItem[] = [];
+      outcome.motion = await loopingAnimations(page, unit, notes, hoverDeadline(started, testInfo.timeout), () => frameWait(started, testInfo.timeout), left);
       if (notes.length > 0) outcome.motionNotes = notes;
+      if (left.length > 0) outcome.motionUnjudged = unjudgedItems('web/hover-scale', left);
     }
     return outcome;
   });

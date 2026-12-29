@@ -375,6 +375,18 @@ describe('matched, unmatched and not-judged', () => {
       expect(r.evaluation.exitCode).toBe(1);
     });
 
+    // issue #318: the state's unit passes, and what it left out is told by its data, or by the unit beside it
+    it.each<[string, string, Partial<CheckUnitResult>, CheckUnitResult[]]>([
+      ['the hover step', 'web/hover-scale', { partial: true, unjudged: [{ rule: 'web/hover-scale', why: WHY, elements: [], more: true }] }, []],
+      ['axe', 'web/axe/image-alt', { partial: true }, [{ unit: `${unitId('default', DARK)}#axe`, scope: 'web', stage: 'rendered', outcome: 'not-run', findings: [], detail: 'test input' }]],
+    ])('is not judged where %s did not run beside a pass', async (_what, rule, over, beside) => {
+      const at = rendered(NIGHTLY_CONFIGS).map((r) => (r.unit === unitId('default', DARK) ? { ...r, ...over } : r));
+      const r = await go(await repo(buttonWith({ rule, configurations: 'all', elements: [BUTTON_PATH] })), web([...at, ...beside], () => true), { tier: 'nightly' });
+      expect(r.exceptions[0]!.status).toBe('not-judged');
+      expect(r.results.some((x) => x.unit.startsWith('web:rendered-exception:'))).toBe(false);
+      expect((await go(await repo(buttonWith({ rule, configurations: 'all', elements: [BUTTON_PATH] })), web(rendered(NIGHTLY_CONFIGS), () => true), { tier: 'nightly' })).exceptions[0]!.status).toBe('unmatched');
+    });
+
     // what the unit lists besides names, and where a finding would name just the element listed
     const MORE = 'everything for web/reflow, and its list of that is not complete: there was more than it holds, or something it has no name for';
     const listed = (over: object) => [{ rule: 'web/reflow', why: WHY, elements: [] as string[], ...over }];
