@@ -186,7 +186,7 @@ export async function androidLeftOut(ctx: AdapterContext<AndroidOptions>): Promi
   const globs = ctx.config.platforms.android?.source ?? [];
   const generated = byGenerated(ctx, 'android', globs, ctx.config.platforms.android?.generated ?? []);
   const why = (f: string): string | undefined => {
-    if (!repoPaths(ctx.root, ctx.run).takes(f, globs, kitFolders(ctx))) return `it lies in .izzy-ds or ${androidDistDir(ctx.config)}, which izzy-ds writes`;
+    if (!repoPaths(ctx.root, ctx.run).takes(f, globs, kitFolders(ctx))) return `it lies in .izzy-ds or ${androidDistDir(ctx.config)}, the kit's own folders, which the check skips`;
     return generated(f) ?? (isRead(f) ? undefined : 'it is no Kotlin (.kt, .kts) or XML (.xml) file');
   };
   return leftOutFiles(ctx, [{ globs, takes: sourceTakes(ctx), why }, stringRules(ctx)]);

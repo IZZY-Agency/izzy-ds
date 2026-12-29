@@ -155,7 +155,7 @@ describe('a changed file the source stage leaves out, on Android (issue #328)', 
   const NEVER = 'it lies in a node_modules folder, which the check never enters';
   const KIND = 'it is no Kotlin (.kt, .kts) or XML (.xml) file';
   const rows: [string, string, string[] | undefined, string][] = [ // the file, `source` when not the default here, the reason
-    ["a pseudo-locale's file", PSEUDO, undefined, "it is in a pseudo-locale's folder, which the build makes"],
+    ["a pseudo-locale's file", PSEUDO, undefined, "it is in a folder named for a pseudo-locale (en-XA, ar-XB), which the copy checks skip"],
     ['a file under node_modules', 'node_modules/pkg/a.xml', ['**/*'], NEVER],
     ["a file of git's own folder", '.git/a.xml', ['.git/**/*'], 'it lies in a .git folder, which the check never enters'],
     ['a Java file', 'app/src/main/java/demo/Old.java', WIDE, KIND],
@@ -163,8 +163,8 @@ describe('a changed file the source stage leaves out, on Android (issue #328)', 
     ["the project's version catalog", 'gradle/libs.versions.toml', WIDE, KIND],
     ['an asset', 'app/src/main/assets/note.txt', WIDE, KIND],
     ['a generated file', 'app/src/main/gen/A.kt', WIDE, 'platforms.android.generated leaves it out'],
-    ["a file of the kit's folder", '.izzy-ds/a.xml', ['.izzy-ds/**/*'], 'it lies in .izzy-ds or tokens-dist/android, which izzy-ds writes'],
-    ["a file of the kit's output", 'tokens-dist/android/a.xml', ['**/*'], 'it lies in .izzy-ds or tokens-dist/android, which izzy-ds writes'],
+    ["a file of the kit's folder", '.izzy-ds/a.xml', ['.izzy-ds/**/*'], "it lies in .izzy-ds or tokens-dist/android, the kit's own folders, which the check skips"],
+    ["a file of the kit's output", 'tokens-dist/android/a.xml', ['**/*'], "it lies in .izzy-ds or tokens-dist/android, the kit's own folders, which the check skips"],
   ];
   it.each(rows)('%s alone: it is named with the reason, no tool is asked for, exit 0; beside a file the stage reads both are said', async (_kind, file, source, why) => {
     const over = { tools: 'absent' as const, generated: ['app/src/main/gen/**'], prepare: there(file), ...(source ? { source } : {}) };
@@ -180,6 +180,18 @@ describe('a changed file the source stage leaves out, on Android (issue #328)', 
   it('a file one of the two walks takes is not left out, whatever the other says', async () => {
     const r = await edit({ tools: 'absent', files: [PSEUDO], source: WIDE, prepare: there(PSEUDO) });
     expect([r.results, r.exitCode]).toEqual([[[`android:source:suppressions:${PSEUDO}`, 'pass']], 0]);
+  });
+
+  // review 1 of #357, finding 2
+  it('a layout at the path of an excluded folder is one the stage reads: its finding, and it is not called left out', async () => {
+    const r = await edit({ tools: 'absent', files: [LAYOUT], source: ['app/src/main/res/layout*/**/*.xml'], generated: [`${LAYOUT}/**`] });
+    expect([r.results, r.exitCode]).toEqual([[[`android:source:suppressions:${LAYOUT}`, 'fail']], 1]);
+  });
+
+  // finding 4
+  it('a folder named like a file is not left out: it keeps its answer, which names it', async () => {
+    const r = await edit({ tools: 'absent', files: ['app/notes.md'], source: WIDE, prepare: (root) => put(root, 'app/notes.md/a.txt', 'test input\n') });
+    expect([r.results, r.units[0]!.detail, r.exitCode]).toEqual([[['android:source:none', 'not-run']], 'adapter returned no results for these changed paths: "app/notes.md"', 1]);
   });
 });
 

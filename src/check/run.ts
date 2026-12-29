@@ -18,7 +18,7 @@
 //   others (Adapter.filesForTools);
 //   <p>:source:deleted (pass, with an advice): at edit, the changed paths of the platform that are not there (issue #295);
 //   <p>:source:left-out (pass, with an advice): at edit, the changed files the source stage leaves out, with the reason
-//   (Adapter.sourceLeavesOut, issue #328); an error when the adapter fails to say.
+//   (Adapter.sourceLeavesOut, issue #328) or below a link; an error when the adapter fails to say.
 // The rendered stage (rendered.ts) adds <p>:rendered for a digest it can't compute and <p>:coverage:<Name>/<state>.
 // Evaluation turns a unit into an error, dropping its findings, when a finding's file isn't a repo path (so no such
 // path is ever stored) or when two findings in the run share one baseline id (so one accepted entry can never cover
@@ -39,7 +39,8 @@ import type { Adapter, LeftOutFile } from '../core/adapter.js';
 import { compareTools, loadCompat, type Compat } from '../core/compat.js';
 import { ConfigError, loadConfig, policiesOf, type Config } from '../core/config.js';
 import { isCI } from '../core/env.js';
-import { quoted, repoPaths } from '../core/glob.js';
+import { quoted, repoPaths, type RepoPaths } from '../core/glob.js';
+import { byCodePoint } from '../core/order.js';
 import { homeLayout } from '../core/layout.js';
 import { evaluate } from '../core/outcomes.js';
 import { loadRegistry, RegistryError, type Registry } from '../core/registry.js';
@@ -47,6 +48,7 @@ import { isRepoPath, resolveInside, sha256, writeFileSafe } from '../core/safe-f
 import type { CheckScope, CoreCheck, RunCheckOptions, Spec } from '../core/seams.js';
 import { ALL_STAGES, type CheckUnitResult, type Finding, type Platform, type Scope, type ScopePolicy, type Stage, type Tier } from '../core/types.js';
 import { loadSpecs, type SpecProblem } from '../spec/load.js';
+import { isPlainFileAt } from '../lifecycle/home/artifact.js';
 import { cliCommand } from '../lifecycle/package.js';
 import {
   BaselineError, fingerprintAll, loadBaseline, splitSuppressions, type Baseline, type FindingIdentity, type FingerprintedFinding,
@@ -60,7 +62,7 @@ import { CLOSURE_PLATFORMS, getGraph, type DependencyGraph, type DigestExtras } 
 import { gapUnitId } from './gaps.js';
 import { withHint } from './hints.js';
 import { installHint } from './install-hint.js';
-import { goneOf, linksOf } from './links.js';
+import { goneOf, linkAbove, linksOf } from './links.js';
 import {
   applyExceptions, exceptionsOf, isExceptionRule, judgeValidity, misnamed, notJudgedBecause, unmatchedUnit, type ExceptionReport, type InForce, type Validity,
 } from './rendered-exceptions.js';
@@ -273,24 +275,35 @@ export async function checkRun(opts: RunCheckOptions, extras: RunCheckExtras = {
     return { held: scope.files.filter((f) => named.has(f)), others, rest: { ...scope, files: rest } };
   };
   // The changed files the source stage leaves out, with its reasons (issue #328). They stay in the stage's scope as well, as
-  // a compile may read one through an import
-  const leftOutOf = async (pa: PreparedAdapter): Promise<LeftOutFile[] | CheckUnitResult> => {
-    if (pa.adapter.sourceLeavesOut === undefined) return [];
-    const there = editedFiles(pa).filter((f) => !gone.has(f) && repoPaths(root, run).matches(f, sourceGlobs(pa)));
+  // a compile may read one through an import. What the paths are is looked at here, right before the adapter is asked. It gets
+  // regular files of the project only: one below a link is left out for the link, as no walk follows one, and nothing is said of
+  // a changed link or a folder, which `:source:none` then names unless the stage has an answer
+  const leftOutOf = async (pa: PreparedAdapter): Promise<{ files: LeftOut[]; error?: CheckUnitResult }> => {
+    const matched = changed.filter((f) => repoPaths(root, run).matches(f, sourceGlobs(pa)));
+    for (const f of goneOf(root, matched)) gone.add(f);
+    const there = matched.filter((f) => !gone.has(f) && linksOf(root, [f]).length === 0);
     const also = new Set(pa.adapter.sourceAlsoReads?.(pa.ctx, there) ?? []);
-    const files = there.filter((f) => !also.has(f));
-    if (files.length === 0) return [];
+    const [below, asked]: [LeftOut[], string[]] = [[], []];
+    for (const file of there.filter((f) => !also.has(f))) {
+      const link = linkAbove(root, file);
+      if (link !== undefined) below.push({ file, link, why: `it lies below ${quoted(link)}, a symbolic link, and the check follows no link` });
+      else if (await isPlainFileAt(root, file).catch(() => false)) asked.push(file); // one that can't be looked at is a gap of the walk's
+    }
+    if (asked.length === 0 || pa.adapter.sourceLeavesOut === undefined) return { files: below };
     try {
-      return await pa.adapter.sourceLeavesOut({ ...pa.ctx, scope: { all: false, files, components: [] } });
+      return { files: [...below, ...(await pa.adapter.sourceLeavesOut({ ...pa.ctx, scope: { all: false, files: asked, components: [] } }))] };
     } catch (err) {
-      return errorUnit(`${pa.platform}:source:left-out`, pa.platform, 'source', messageOf(err));
+      // the unit's one answer: none of them is answered for
+      return { files: [], error: errorUnit(`${pa.platform}:source:left-out`, pa.platform, 'source', messageOf(err)) };
     }
   };
-  const leftOut = new Map<PreparedAdapter, LeftOutFile[]>();
+  const leftOut = new Map<PreparedAdapter, LeftOut[]>();
   const toRun: { pa: PreparedAdapter; stages: AdapterStage[] }[] = [];
   for (const pa of ready) {
     const st: AdapterStage[] = [];
     for (const s of ADAPTER_STAGES) if (await runsStage(pa, s)) st.push(s);
+    // before `deleted`: it finds the files that have gone since
+    const left = pa.onHost && tier === 'edit' && !scope.all && st.includes('source') ? await leftOutOf(pa) : { files: [] };
     // said on any host: a path that is not there needs none to be named
     const deleted = st.includes('source') ? forSource(pa, [...gone]) : [];
     if (deleted.length > 0) results.push(deletedUnit(pa.platform, deleted));
@@ -300,9 +313,8 @@ export async function checkRun(opts: RunCheckOptions, extras: RunCheckExtras = {
       for (const s of st) if (deleted.length === 0 || editsMore(pa)) results.push(offHostUnit(pa, `${pa.platform}:${s}`, s));
       continue;
     }
-    const left = tier === 'edit' && !scope.all && st.includes('source') ? await leftOutOf(pa) : [];
-    if (Array.isArray(left)) leftOut.set(pa, left);
-    else results.push(left);
+    leftOut.set(pa, left.files);
+    if (left.error) results.push(left.error);
     // The rendered stage is a build: a run that may start none leaves it out here, whoever the caller is (issue #172).
     if (noBuilds && st.includes('rendered')) results.push(notBuiltUnit(pa.platform, cli));
     const allowed = noBuilds ? st.filter((s) => s !== 'rendered') : st;
@@ -333,19 +345,21 @@ export async function checkRun(opts: RunCheckOptions, extras: RunCheckExtras = {
     const { tools, errors } = compared[i]!;
     results.push(...errors);
     const split = splits[i];
-    // one a refused tool holds back is said below, as not checked
+    // one a refused tool holds back is not checked, whatever its reason: it is said so here, and not as left out
     const refused = new Set(errors.length > 0 ? split?.held : []);
-    const left = (leftOut.get(entry.pa) ?? []).filter(({ file }) => !refused.has(file));
-    if (left.length > 0) results.push(leftOutUnit(entry.pa.platform, left));
+    const [left, kept] = [leftOut.get(entry.pa)!, leftOut.get(entry.pa)!.filter(({ file }) => !refused.has(file))];
+    leftOut.set(entry.pa, kept);
     if (split?.held.length === 0) passed.push({ ...entry, tools: {}, noTools: true });
     else if (tools && errors.length === 0) passed.push({ ...entry, tools });
     else if (split !== undefined) {
       const held = split.held.filter((f) => !gone.has(f)); // said above
       const compiled = forCompile[i]!;
       // with no other work the refusal is the whole answer, but where nothing in a path shows why a tool is asked for
-      if (compiled.length > 0 || (split.others && held.length > 0)) results.push(notCheckedUnit(entry.pa.platform, held, compiled, errors));
+      if (compiled.length > 0 || (split.others && held.length > 0) || kept.length < left.length) results.push(notCheckedUnit(entry.pa.platform, held, compiled, errors));
       if (split.others) passed.push({ ...entry, tools: {}, rest: split.rest, noTools: true });
     }
+    // with no stage to run, nothing else can name them
+    if (passed.at(-1)?.pa !== entry.pa) results.push(...leftOutUnits(entry.pa.platform, kept, [], scope, repoPaths(root, run)));
   });
 
   // what a run answers for: a unit of a platform outside opts.platforms is dropped
@@ -393,17 +407,15 @@ export async function checkRun(opts: RunCheckOptions, extras: RunCheckExtras = {
   // 6. Source (the edit scope, or everything), on-host platforms that passed compat.
   for (const { pa, stages: st, rest, noTools } of passed) {
     if (!st.includes('source')) continue;
-    if (rest !== undefined) {
-      // the refusal is an answer already, so a stage with nothing to say of these files adds nothing
-      results.push(...(await runStage(pa, 'source', rest, { mayBeEmpty: true, noTools })));
-      continue;
-    }
-    // selected only by a changed name no path can hold, or by a changed link: the adapter says whether it would check
-    // that file, or what that link leads to, and nothing is an answer (issues #121 and #252). So it is where every file is
-    // gone, or is one the adapter gave a reason to leave out
-    const answered = new Set([...gone, ...(leftOut.get(pa) ?? []).map((x) => x.file)]);
-    const mayBeEmpty = tier === 'edit' && !scope.all && !editsSource(pa, editedFiles(pa).filter((f) => !answered.has(f)));
-    results.push(...(await runStage(pa, 'source', tier === 'edit' ? scope : { all: true }, { mayBeEmpty, noTools })));
+    // The changed paths no answer without a unit covers. There are none where the stage is selected only by a changed name no
+    // path can hold, or by a changed link: the adapter says whether it would check that file, or what that link leads to, and
+    // nothing is an answer (issues #121 and #252). So it is of a file that is gone, and of one left out for a reason. Beside a
+    // refusal, which is an answer already, a stage with nothing to say of the rest adds nothing
+    const left = leftOut.get(pa)!;
+    const answered = new Set([...gone, ...left.map((x) => x.file)]);
+    const unanswered = tier !== 'edit' || scope.all ? undefined : rest !== undefined ? [] : forSource(pa, editedFiles(pa).filter((f) => !answered.has(f)));
+    const units = await runStage(pa, 'source', rest ?? (tier === 'edit' ? scope : { all: true }), { unanswered, noTools });
+    results.push(...leftOutUnits(pa.platform, left, units, scope, repoPaths(root, run)), ...units);
   }
   // 7. Rendered, on the same platforms: the components the graph selects, with cached results reused (rendered.ts).
   // Without a graph nothing is selected or cached: everything renders. Only a resolved platform uses the cache, and
@@ -531,28 +543,40 @@ function notCheckedUnit(p: Platform, files: readonly string[], compiled: readonl
   };
 }
 
-const MAX_NAMED = 20; // how many of the paths that are gone, or left out, are named, the rest counted
+const MAX_NAMED = 20; // how many of the paths that are gone, left out or without a result are named, the rest counted
+const andMore = (n: number) => (n > MAX_NAMED ? `, and ${n - MAX_NAMED} more` : '');
+const someOf = (files: readonly string[]) => [...files].sort(byCodePoint).slice(0, MAX_NAMED).map(quoted).join(', ') + andMore(files.length);
 
 // It passes, as nothing is wrong with a deleted file, and its advice is printed under every policy. Without git, which a hook may
 // not have, a path that is gone can't be told from one that never was, so the words hold for both.
 function deletedUnit(p: Platform, files: readonly string[]): CheckUnitResult {
-  const more = files.length > MAX_NAMED ? `, and ${files.length - MAX_NAMED} more` : '';
-  const names = [...files].sort(compare).slice(0, MAX_NAMED).map(quoted).join(', ');
   return {
     unit: `${p}:source:deleted`, scope: p, stage: 'source', outcome: 'pass', findings: [],
-    advice: `these changed paths are not there now (deleted or moved, or never there), so nothing in them was checked: ${names}${more}`,
+    advice: `these changed paths are not there now (deleted or moved, or never there), so nothing in them was checked: ${someOf(files)}`,
   };
 }
 
-// It passes too: the project's own globs reach a file the stage has no check for. A reason is said once, after its files.
-function leftOutUnit(p: Platform, files: readonly LeftOutFile[]): CheckUnitResult {
-  const byWhy = Map.groupBy([...files].sort((a, b) => compare(a.why, b.why) || compare(a.file, b.file)).slice(0, MAX_NAMED), (x) => x.why);
+// `link`: the one it lies below, where that is why
+type LeftOut = LeftOutFile & { link?: string };
+
+// It passes too: the project's own globs reach a file the stage has no check for. A reason is said once, after its files. A
+// file that one of `units`, the stage's own, names is not left out, whatever the adapter answered: by its unit id
+// (`<p>:source:…:<path>`, the longest path of the edit where one ends in another) or in a finding. The unit of a link
+// speaks for the files below it. The stage names each as the disk lists it, the edit as it was typed, so either form counts.
+function leftOutUnits(p: Platform, all: readonly LeftOut[], units: readonly CheckUnitResult[], scope: CheckScope, paths: RepoPaths): CheckUnitResult[] {
+  if (all.length === 0) return [];
+  const find = paths.finder([...(scope.all ? [] : scope.files), ...all.flatMap((x) => x.link ?? [])]);
+  // the ends of a unit's id, the longest first
+  const ends = (id: string) => id.split(':').slice(1).map((_, i, parts) => parts.slice(i).join(':'));
+  const named = new Set(units.flatMap((u) => [...(ends(u.unit).map(find).find((of) => of.length > 0) ?? []), ...u.findings.flatMap((f) => find(f.file ?? ''))]));
+  const files = all.filter((x) => !named.has(x.file) && !(x.link !== undefined && named.has(x.link)));
+  if (files.length === 0) return [];
+  const byWhy = Map.groupBy([...files].sort((a, b) => byCodePoint(a.why, b.why) || byCodePoint(a.file, b.file)).slice(0, MAX_NAMED), (x) => x.why);
   const names = [...byWhy].map(([why, of]) => `${of.map((x) => quoted(x.file)).join(', ')} (${why})`).join('; ');
-  const more = files.length > MAX_NAMED ? `, and ${files.length - MAX_NAMED} more` : '';
-  return {
+  return [{
     unit: `${p}:source:left-out`, scope: p, stage: 'source', outcome: 'pass', findings: [],
-    advice: `the source stage leaves these changed files out, so it checked none of them by itself: ${names}${more}`,
-  };
+    advice: `the source stage leaves these changed files out, so it checked none of them by itself: ${names}${andMore(files.length)}`,
+  }];
 }
 
 const notBuiltUnit = (p: Platform, cli: string): CheckUnitResult => ({
@@ -560,12 +584,15 @@ const notBuiltUnit = (p: Platform, cli: string): CheckUnitResult => ({
   detail: `the rendered checks build the project, which writes into it, and this run writes nothing there; run ${cli} check`,
 });
 
-async function runStage(pa: PreparedAdapter, stage: AdapterStage, scope: CheckScope, { mayBeEmpty, noTools }: { mayBeEmpty?: boolean; noTools?: true } = {}): Promise<CheckUnitResult[]> {
+// `unanswered`: the changed paths the stage owes an answer for, so with none of them no unit is an answer too; absent when it
+// checks the whole project
+async function runStage(pa: PreparedAdapter, stage: AdapterStage, scope: CheckScope, { unanswered, noTools }: { unanswered?: readonly string[]; noTools?: true } = {}): Promise<CheckUnitResult[]> {
   const p = pa.platform;
   try {
     const units = [...(await pa.adapter.run({ ...pa.ctx, scope, ...(noTools ? { noTools } : {}) }, stage))];
-    if (units.length > 0 || mayBeEmpty) return units;
-    return [{ unit: `${p}:${stage}:none`, scope: p, stage, outcome: 'not-run', findings: [], detail: 'adapter returned no results' }];
+    if (units.length > 0 || unanswered?.length === 0) return units;
+    const of = unanswered === undefined ? '' : ` for these changed paths: ${someOf(unanswered)}`;
+    return [{ unit: `${p}:${stage}:none`, scope: p, stage, outcome: 'not-run', findings: [], detail: `adapter returned no results${of}` }];
   } catch (err) {
     return [errorUnit(`${p}:${stage}`, p, stage, messageOf(err))];
   }

@@ -29,7 +29,7 @@ function emittedOf(ctx: AdapterContext<IosOptions>): ReadonlySet<string> {
   const registryRoot = homeLayout(ctx.config).registryRoot;
   return new Set((ctx.registry.generated?.ios ?? []).map((p) => path.posix.normalize(path.posix.join(registryRoot, p))));
 }
-const inNeverSourceDir = (f: string) => f.split('/').some((seg) => NEVER_SOURCE_DIRS.includes(seg));
+const inNeverSourceDir = (f: string) => f.split('/').slice(0, -1).some((seg) => NEVER_SOURCE_DIRS.includes(seg));
 const isSwift = keepEndings(['.swift']);
 const isSourceOf = (emitted: ReadonlySet<string>) =>
   keepEndings(['.swift'], { and: (f) => !emitted.has(f) && !inNeverSourceDir(f) && !f.split('/').includes('node_modules') });
@@ -44,8 +44,9 @@ export function swiftRules(ctx: AdapterContext<IosOptions>): WalkRules {
     globs,
     takes: (f) => repoPaths(ctx.root, ctx.run).takes(f, globs, generated, isSourceOf(emitted)),
     why: (f) =>
-      inNeverSourceDir(f) ? `it lies in a folder that holds no source of the project (${NEVER_SOURCE_DIRS.join(', ')})`
-      : emitted.has(f) ? 'izzy-ds writes this file'
+      inNeverSourceDir(f) ? `it lies in a folder the Swift checks skip by its name (${NEVER_SOURCE_DIRS.join(', ')})`
+      // the walk goes by the registry at every tier, so it is all that is known here: a stale one may name the project's own file
+      : emitted.has(f) ? "the kit's registry lists it as a file izzy-ds writes; if it is not, the registry is stale, which a check at the pr tier tells"
       : leftByGenerated(f) ?? (isSwift(f) ? undefined : 'it is no Swift file (.swift)'),
   };
 }

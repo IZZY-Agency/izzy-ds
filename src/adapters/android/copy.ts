@@ -128,7 +128,7 @@ export function stringRules(ctx: AdapterContext<AndroidOptions>): WalkRules {
   return {
     globs,
     takes: (f) => repoPaths(ctx.root, ctx.run).takes(f, globs, [], keep),
-    why: (f) => (keep(f) ? undefined : "it is in a pseudo-locale's folder, which the build makes"),
+    why: (f) => (keep(f) ? undefined : `it is in a folder named for a pseudo-locale (${[...PSEUDO].join(', ')}), which the copy checks skip`),
   };
 }
 

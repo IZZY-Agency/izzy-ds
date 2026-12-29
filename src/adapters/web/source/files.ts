@@ -67,7 +67,7 @@ export async function webLeftOut(ctx: AdapterContext<WebOptions>): Promise<LeftO
   const { takes, globs, generated } = await sourceRules(ctx);
   const leftByGenerated = byGenerated(ctx, 'web', globs, generated.globs);
   const why = (file: string): string | undefined =>
-    generated.files.has(file) ? 'izzy-ds writes this file, and the freshness check compares it'
+    generated.files.has(file) ? 'izzy-ds generates the file at this path, and the freshness check compares it'
     : leftByGenerated(file) ?? (known(file) ? undefined : 'it is no stylesheet, template or script');
   return leftOutFiles(ctx, [{ globs, takes, why }]);
 }

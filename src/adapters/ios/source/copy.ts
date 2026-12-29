@@ -108,7 +108,7 @@ export function catalogRules(ctx: AdapterContext<IosOptions>): WalkRules {
     takes: (f) => repoPaths(ctx.root, ctx.run).takes(f, globs, [], isCatalog),
     why: (f) =>
       !f.endsWith('.xcstrings') ? 'it is no String Catalog (.xcstrings)'
-      : f.split('/').includes('.izzy-ds') ? 'it lies in a .izzy-ds folder, which izzy-ds writes'
+      : f.split('/').includes('.izzy-ds') ? 'it lies in a folder named .izzy-ds, which the catalog checks skip'
       : undefined,
   };
 }

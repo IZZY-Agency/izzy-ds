@@ -94,19 +94,20 @@ describe.skipIf(process.platform === 'win32')("Android: a scoped run gives the w
     expect((await edit('app/linked/A.kt')).results[0]!.detail).toContain('platforms.android.source or platforms.android.translations');
   });
 
-  // the walk stops at the link, so it is no node_modules folder that leaves the file out (issue #328)
-  it('a file below a link and below a node_modules folder in it is the link; one of no kind the stage reads is left out', async () => {
+  // the walk stops at the link, so it is neither the node_modules folder nor the kind that leaves the file out (issue #328)
+  it('a file below a link and below a node_modules folder in it is the link; one of no kind the stage reads is left out for the link', async () => {
     write('shared/node_modules/A.kt', 'package demo\n'); // test inputs
     write('shared/note.txt', 'test input\n');
     configure({ source: ['app/**/*'] });
     link('shared', 'app/linked');
     await same(['app/linked/node_modules/A.kt'], ['android:source:link:app/linked']);
     const note = await edit('app/linked/note.txt');
-    expect([note.results.map((u) => u.unit), note.evaluation.exitCode]).toEqual([['android:source:left-out'], 0]);
+    const below = (link: string) => expect.stringMatching(new RegExp(`\\(it lies below "${link}", a symbolic link, and the check follows no link\\)$`));
+    expect([note.results.map((u) => [u.unit, u.advice]), note.evaluation.exitCode]).toEqual([[['android:source:left-out', below('app/linked')]], 0]);
     write('elsewhere/A.kt', 'package demo\n');
     link('elsewhere', 'app/node_modules'); // the folder itself is the link: no walk names it
     const inside = await edit('app/node_modules/A.kt');
-    expect([inside.results.map((u) => u.unit), inside.evaluation.exitCode]).toEqual([['android:source:left-out'], 0]);
+    expect([inside.results.map((u) => [u.unit, u.advice]), inside.evaluation.exitCode]).toEqual([[['android:source:left-out', below('app/node_modules')]], 0]);
   });
 
   // issue #292

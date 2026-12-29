@@ -153,7 +153,7 @@ describe('check --tier edit --files, of a file the source stage leaves out or fi
     const { code, out } = await check(root, { tier: 'edit', files: [PSEUDO, LAYOUT], json: true }, { adapters: [androidAdapter] });
     const { results } = JSON.parse(out) as CheckReport;
     expect(results.map((r) => [r.unit, r.outcome])).toEqual([['android:source:left-out', 'pass'], [`android:source:suppressions:${LAYOUT}`, 'pass']]);
-    expect(results[0]!.advice).toContain(`"${PSEUDO}" (it is in a pseudo-locale's folder`);
+    expect(results[0]!.advice).toContain(`"${PSEUDO}" (it is in a folder named for a pseudo-locale (en-XA, ar-XB), which the copy checks skip)`);
     expect(code).toBe(0);
   });
 });

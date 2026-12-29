@@ -60,10 +60,10 @@ export interface Adapter<O = unknown> {
   // translation catalogs. A scoped edit of one runs that stage (issue #285). Absent: there are none
   sourceAlsoReads?(ctx: AdapterContext<O>, files: readonly string[]): string[];
   // Those of `ctx.scope`'s files that its source stage leaves out, each with the reason (issue #328): the check then says so, as
-  // only the adapter can tell such a file from one its stage lost. Asked at the edit tier only, of changed files that are
-  // there, that a glob matches, that are no link and that sourceAlsoReads doesn't name. It is the stage's own selection (its
-  // walks' `takes`), and a reason is a fact found for that file: one that nothing here explains is not named, and no result
-  // for it is then a fault. Absent: no file is
+  // only the adapter can tell such a file from one its stage lost. Asked at the edit tier only, of changed paths that are
+  // regular files with no link on the way, that a glob matches and that sourceAlsoReads doesn't name. It is the stage's own
+  // selection (its walks' `takes`), and a reason states the rule that leaves the file out, no more: a file that nothing here
+  // explains is not named, and no result for it is then a fault. Absent: no file is
   sourceLeavesOut?(ctx: AdapterContext<O>): Promise<LeftOutFile[]>;
   // What its source stage says of the symbolic links among the files of `ctx.scope`, found by that stage's own walk and
   // without a tool (all three): a scoped edit of a link runs the stage only where this names one (issue #252). Absent:

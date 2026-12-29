@@ -62,15 +62,16 @@ const LEFT_OUT: [string, string] = ['ios:source:left-out', 'pass'];
 
 describe('a changed file the source stage leaves out, on iOS (issue #328)', () => {
   const [NO_SWIFT, NO_CATALOG] = ['it is no Swift file (.swift)', 'it is no String Catalog (.xcstrings)'];
-  const PRUNED = 'it lies in a folder that holds no source of the project (.izzy-ds, .build, DerivedData, Pods)';
+  const PRUNED = 'it lies in a folder the Swift checks skip by its name (.izzy-ds, .build, DerivedData, Pods)';
   const rows: [string, string, Partial<Edit>, string][] = [
     ['a .strings file under wide translations', 'ios/App/fr.lproj/Localizable.strings', { translations: ['ios/**/*'] }, NO_CATALOG],
     ['a file neither walk takes', 'ios/App/View.m', { source: ['ios/**/*'], translations: ['ios/**/*'] }, `${NO_SWIFT}, and ${NO_CATALOG}`],
     ['a Swift file under node_modules', 'ios/node_modules/p/B.swift', {}, 'it lies in a node_modules folder, which the check never enters'],
     ['a Swift file under Pods', 'ios/Pods/P/B.swift', {}, PRUNED],
     ['a generated Swift file', 'ios/Gen/B.swift', { generated: ['ios/Gen/**'] }, 'platforms.ios.generated leaves it out'],
-    ['a token file izzy-ds writes', TOKENS, {}, 'izzy-ds writes this file'],
-    ["a catalog of the kit's folder", 'ios/.izzy-ds/A.xcstrings', { translations: ['ios/.izzy-ds/*.xcstrings', 'ios/**/*.xcstrings'] }, 'it lies in a .izzy-ds folder, which izzy-ds writes'],
+    ['a file the registry lists as generated', TOKENS, {}, "the kit's registry lists it as a file izzy-ds writes; if it is not, the registry is stale, which a check at the pr tier tells"],
+    ['a file named like a folder the Swift checks skip', 'ios/App/Pods', { source: ['ios/**/*'] }, NO_SWIFT],
+    ["a catalog of the kit's folder", 'ios/.izzy-ds/A.xcstrings', { translations: ['ios/.izzy-ds/*.xcstrings', 'ios/**/*.xcstrings'] }, 'it lies in a folder named .izzy-ds, which the catalog checks skip'],
   ];
   it.each(rows)('%s alone: it is named with the reason, no tool is asked for, exit 0; beside a catalog both are said', async (_kind, file, over, why) => {
     const more = { [file]: 'test input\n' };
@@ -83,10 +84,11 @@ describe('a changed file the source stage leaves out, on iOS (issue #328)', () =
 });
 
 describe.skipIf(process.platform === 'win32')('Swift under node_modules below a linked folder (issue #328)', () => {
-  it('is left out: the iOS walk would take no such file, so no link answers for it', async () => {
+  it('is left out for the link: the iOS walk would take no such file, so no unit names the link', async () => {
     const prepare = (root: string) => symlinkSync('../shared', path.join(root, 'ios/Linked'));
     const r = await edit({ files: ['ios/Linked/node_modules/B.swift'], more: { 'shared/node_modules/B.swift': CODE }, prepare });
     expect([r.results, r.exitCode]).toEqual([[LEFT_OUT], 0]);
+    expect(r.units[0]!.advice).toContain('"ios/Linked/node_modules/B.swift" (it lies below "ios/Linked", a symbolic link, and the check follows no link)');
   });
 });
 

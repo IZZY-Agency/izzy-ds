@@ -5,7 +5,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { isCI } from '../../src/core/env.js';
-import { couldEndWith, couldReach, gapProblem, reachesBelow, takesFile, walkRepo, walkRepoWhole, WalkGapError, type RepoGap } from '../../src/core/glob.js';
+import { couldEndWith, couldReach, gapProblem, reachesBelow, repoPaths, takesFile, walkRepo, walkRepoWhole, WalkGapError, type RepoGap } from '../../src/core/glob.js';
 import { logCost, measured } from '../helpers/cpu.js';
 import { canRun, onMac } from '../helpers/mac-only.js';
 import { tempDir } from '../helpers/temp.js';
@@ -466,6 +466,17 @@ describe('reachesBelow and couldReach', () => {
     expect(takesFile('src/gen/a.ts', ['src/**'], ['**/gen/*.ts'])).toBe(false);
     expect(takesFile('src/gen/.a.ts', ['src/*/.a.ts'], ['src/gen/**'])).toBe(false); // the whole folder, dotfiles too
     expect(takesFile('src/gen/.a.ts', ['src/*/.a.ts'], ['src/*/**'])).toBe(true);
+  });
+
+  // review 1 of #357, finding 2: `<folder>/**` takes out what is below the folder; a regular file at that path is none of it
+  it('a file at the very path an exclude names as a folder is one the walk answers, and takesFile and repoPaths say so', async () => {
+    files(['src/a.ts/b.ts', 'src/c.ts', 'src/d.ts']);
+    const [globs, exclude] = [['src/**/*.ts'], ['src/a.ts/**', 'src/c.ts/**']];
+    const walked = (await walkRepo(root, globs, exclude)).files;
+    expect(walked).toEqual(['src/c.ts', 'src/d.ts']);
+    for (const f of ['src/a.ts/b.ts', 'src/c.ts', 'src/d.ts']) {
+      expect([f, takesFile(f, globs, exclude), repoPaths(root).takes(f, globs, exclude)]).toEqual([f, walked.includes(f), walked.includes(f)]);
+    }
   });
 
   it('couldReach: a glob that reaches below the folder, and no exclude that prunes it or a folder above it', () => {

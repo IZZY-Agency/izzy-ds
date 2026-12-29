@@ -63,7 +63,7 @@ describe('a changed file the source stage leaves out, on web (issue #328)', () =
     ['a picture', 'src/logo.png', 'it is no stylesheet, template or script'],
     ['a script under node_modules', 'src/node_modules/p/a.js', 'it lies in a node_modules folder, which the check never enters'],
     ['a generated stylesheet', 'src/gen/a.css', 'platforms.web.generated leaves it out'],
-    ["the kit's own stylesheet", 'tokens-dist/css/tokens.css', 'izzy-ds writes this file, and the freshness check compares it'],
+    ["the kit's own stylesheet", 'tokens-dist/css/tokens.css', 'izzy-ds generates the file at this path, and the freshness check compares it'],
   ];
   it.each(rows)('%s alone: it is named with the reason, no tool is asked for, exit 0; beside a catalog both are said', async (_kind, file, why) => {
     configure({ source: ['src/**/*', 'tokens-dist/**/*'], generated: ['src/gen/**'] });
@@ -80,6 +80,24 @@ describe('a changed file the source stage leaves out, on web (issue #328)', () =
     write('src/a.sass', 'a\n'); // test input
     expect((await edit([FR])).results).toEqual([copy(FR)]);
     expect((await edit(['src/a.sass'])).results).not.toContainEqual(LEFT_OUT);
+  });
+
+  // review 1 of #357, finding 6: Tailwind is there and no stylesheet imports it, so the file is held back and no compile is the reason
+  it('a generated stylesheet alone that the absent tools hold back is named as not checked', async () => {
+    configure({ source: ['src/**/*.css'], generated: ['src/gen/**'] });
+    packageJson({ tailwindcss: '4.0.0' });
+    write('src/gen/theme.css', CSS);
+    const r = await edit(['src/gen/theme.css']);
+    expect([r.results, r.code]).toEqual([[...compats(r), NOT_CHECKED], 2]);
+    expect(r.report.results.at(-1)!.detail).toContain(': "src/gen/theme.css"; fix');
+  });
+
+  // finding 4
+  it('a folder named like a file keeps its answer, which names it', async () => {
+    configure({ source: ['src/**/*'], options: {} });
+    write('src/README.md/a.txt', 'test input\n');
+    const r = await edit(['src/README.md']);
+    expect([r.results, r.report.results[0]!.detail, r.code]).toEqual([[['web:source:none', 'not-run']], 'adapter returned no results for these changed paths: "src/README.md"', 1]);
   });
 });
 
