@@ -11,6 +11,7 @@ import type { Finding, RenderConfig } from '../../../src/core/types.js';
 import { renderedUnitId } from '../../../src/check/units.js';
 import { HOVER_MS, loopingAnimations } from '../../../src/adapters/web/rendered/looping-animations.js';
 import type { RenderUnit } from '../../../src/adapters/web/rendered/plan-file.js';
+import { limit } from '../../helpers/limits.js';
 
 const config: RenderConfig = { brand: 'fx', appearance: 'dark', direction: 'ltr', textSize: 'default', locale: 'en' };
 // test input: the unit the findings belong to (no page is visited through its URL here)
@@ -360,4 +361,52 @@ describe('loopingAnimations', () => {
       await closePage(page);
     }
   }, 60_000);
+
+  // issue #318: a page may hold its animation frames back (a story with a fake clock), for good or from some moment on
+  const HELD = 'the page holds its animation frames back (none came within 2 s)';
+  const CLOCK = "give the state the browser's own clock, without a fake one, to have it judged";
+  // test input: `after` frames are given as the browser gives them, and then none
+  const holds = (after: number) => `<script>{ const real = window.requestAnimationFrame.bind(window); let left = ${after}; window.requestAnimationFrame = (f) => (left-- > 0 ? real(f) : 0); }</script>`;
+  const GROWS = '<style>.grow:hover { scale: 1.05 }</style>';
+  const BUTTONS = '<button type="button" class="grow">One</button><button type="button" class="grow">Two</button>';
+
+  it('a page that gives no animation frame: the loops and the transitions are reported, the hover step is not run and says so', async () => {
+    const page = await pageWith(`${GROWS}<style>@keyframes spin { to { rotate: 1turn } } .spin { animation: spin 1s linear infinite } .all { transition: all 200ms } .wide { transition: width 200ms }</style>${holds(0)}`,
+      `${BANNER}<p class="spin">Spins</p><p class="all">All</p><p class="wide">Wide</p>${BUTTONS}`);
+    try {
+      const details: string[] = [];
+      const findings = await loopingAnimations(page, unit, details, Infinity, 2000);
+      expect(findings).toEqual([looping('body > p:nth-of-type(1)', 'spin'), transitionAll('body > p:nth-of-type(2)', '200ms'), layout('body > p:nth-of-type(3)', 'width', '200ms')]);
+      expect(details).toEqual([`hover scale: not checked: ${HELD}, so nothing that scales on hover was judged; ${CLOCK}`]);
+      expect(await page.evaluate(() => matchMedia('(prefers-reduced-motion: reduce)').matches)).toBe(true);
+    } finally {
+      await closePage(page);
+    }
+  }, limit(10_000));
+
+  // two frames before the page is read, then four for each element: two after the scroll, two between the parked readings
+  it.each([[2, 1, 0], [4, 1, 0], [6, 2, 1], [8, 2, 1]])('a page that gives %i frames and then none: the hover step stops before button %i and keeps what it judged', async (frames, button, judged) => {
+    const page = await pageWith(`${GROWS}${holds(frames)}`, `${BANNER}${BUTTONS}`);
+    try {
+      const details: string[] = [];
+      const findings = await loopingAnimations(page, unit, details, Infinity, 2000);
+      expect(details).toEqual([`hover scale: stopped before "body > button:nth-of-type(${button})" after judging ${judged} of 2 elements: ${HELD}; ${CLOCK}`]);
+      const first = 'body > button:nth-of-type(1)';
+      expect(findings).toEqual(judged === 0 ? [] : [hoverScale(first, '1.05', first)]);
+      expect(await page.evaluate(() => document.documentElement.children.length)).toBe(2); // the parking element is gone
+    } finally {
+      await closePage(page);
+    }
+  }, limit(10_000));
+
+  it('a page that gives every frame is not told so, at the same bound', async () => {
+    const page = await pageWith(`${GROWS}${holds(1000)}`, `${BANNER}${BUTTONS}`);
+    try {
+      const details: string[] = [];
+      expect(await loopingAnimations(page, unit, details)).toHaveLength(2);
+      expect(details).toEqual([]);
+    } finally {
+      await closePage(page);
+    }
+  }, limit(10_000));
 });

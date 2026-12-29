@@ -7,12 +7,14 @@ import { chromium, type Browser } from '@playwright/test';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { RenderConfig } from '../../../src/core/types.js';
 import { renderedUnitId } from '../../../src/check/units.js';
-import type { RenderPlan, RenderUnit } from '../../../src/adapters/web/rendered/plan-file.js';
+import type { RenderPlan, RenderUnit, UnitOutcome } from '../../../src/adapters/web/rendered/plan-file.js';
 import { serveStatic } from '../../../src/adapters/web/rendered/static-server.js';
 import type { Running } from '../../../src/adapters/web/rendered/server.js';
+import { plannedResults } from '../../../src/adapters/web/rendered/run-rendered.js';
 import { HOVER_MS } from '../../../src/adapters/web/rendered/looping-animations.js';
 import { collectTexts } from '../../../src/adapters/web/rendered/collect-text.js';
 import { renderUnit, storyRendered } from '../../../src/adapters/web/rendered/suite.js';
+import { limit } from '../../helpers/limits.js';
 import { tempDir } from '../../helpers/temp.js';
 
 const BANNER = '<div translate="no" style="background:#b00020;color:#fff;padding:4px 8px;font:700 14px/1.4 sans-serif">FAKE DATA — test input</div>';
@@ -58,6 +60,14 @@ beforeAll(async () => {
   for (const [name, body] of [['deep', `${'<section>'.repeat(450)}${frame}${'</section>'.repeat(450)}`], ['many', frame.repeat(201)]] as const) {
     mkdirSync(path.join(site, name));
     writeFileSync(path.join(site, name, 'index.html'), framed(body));
+  }
+  // test input (issue #318): a page whose clock its story holds, wholly or in part. Every check of a visit has something to
+  // find on it: an image without alt (axe), a text outside the pseudo brackets, a loop, a transition of all, a button that grows
+  const clocks = { 'frames': 'window.requestAnimationFrame = () => 0;', 'timers': 'window.setTimeout = () => 0;', 'frames-timers': 'window.requestAnimationFrame = () => 0; window.setTimeout = () => 0;', 'none': '' };
+  for (const [name, script] of Object.entries(clocks)) {
+    mkdirSync(path.join(site, `held-${name}`));
+    writeFileSync(path.join(site, `held-${name}`, 'index.html'), `<!doctype html><html lang="en" data-brand="fx" data-theme="dark" dir="ltr"><head><meta charset="utf-8"><title>⟦Held⟧</title><script>${script}</script>
+<style>@keyframes spin{to{rotate:1turn}}.spin{animation:spin 1s linear infinite}.all{transition:all 200ms}button{padding:16px}button:hover{scale:1.05}</style></head><body>${BANNER}<main><p class="spin">⟦Test input⟧</p><p class="all">Plain</p><img src="data:image/gif;base64,R0lGODlhAQABAAAAACw="><button type="button">⟦Grow⟧</button></main></body></html>`);
   }
   server = await serveStatic(site);
 }, 60_000);
@@ -141,6 +151,35 @@ describe('renderUnit', () => {
     const u = unitAt(`${server.url}/few/`, ['reflow']);
     expect(await renderUnit(browser, u, planOf(u), infoWith(30_000), false, Date.now())).toEqual({ id: u.id, reflow: [] });
   }, 60_000);
+
+  // issue #318: each of these visits was an error with nothing kept; axe waits for a timer of 0 ms after each rule
+  const heldUnits = (page: string) => {
+    const wide = unitAt(`${server.url}/held-${page}/`, ['axe', 'pseudo', 'motion']);
+    return [wide, { ...wide, id: renderedUnitId('web', 'Links', 'default', config, 'axe-320'), checks: ['axe-320'] as RenderUnit['checks'] }];
+  };
+  const IMAGE = 'image-alt img';
+  it.each([
+    ['none', { axe: [IMAGE], notRun: undefined, hover: true }],
+    ['frames', { axe: [IMAGE], notRun: undefined, hover: false }],
+    ['timers', { axe: undefined, notRun: 'no-timer', hover: true }],
+    ['frames-timers', { axe: undefined, notRun: 'no-timer', hover: false }],
+  ])('a page that holds back its %s keeps every result that does not need them', async (page, want) => {
+    const units = heldUnits(page);
+    const [o, narrow] = (await Promise.all(units.map((u) => renderUnit(browser, u, planOf(u), infoWith(90_000), false, Date.now())))) as [UnitOutcome, UnitOutcome];
+    expect(o.error).toBeUndefined();
+    expect(o.axe?.map((a) => `${a.rule} ${a.target}`)).toEqual(want.axe);
+    expect(o.axeNotRun).toBe(want.notRun);
+    expect(o.pseudo!.wired).toBe(true);
+    expect(o.pseudo!.hardCoded.map((t) => t.text)).toEqual(['Plain']);
+    expect(o.motion!.map((f) => f.rule)).toEqual(['web/looping-animation', 'web/transition-all', ...(want.hover ? ['web/hover-scale'] : [])]);
+    expect((o.motionNotes ?? []).map((n) => n.slice(0, 'hover scale: not checked: the page holds'.length))).toEqual(want.hover ? [] : ['hover scale: not checked: the page holds']);
+    expect([narrow.error, narrow.axe?.map((a) => `${a.rule} ${a.target}`), narrow.axeNotRun]).toEqual([undefined, want.axe, want.notRun]);
+
+    // as a run judges them: the state's unit fails for what was found, and an axe that did not run is a unit of its own
+    const results = plannedResults(units, new Map([[units[0]!.id, o], [units[1]!.id, narrow]]), () => 'no result', new Map(), true, 'izzy-ds');
+    const at = (check?: string) => renderedUnitId('web', 'Links', 'default', config, check);
+    expect(results.map((r) => [r.unit, r.outcome])).toEqual([[at(), 'fail'], ...(want.notRun === undefined ? [[at('axe-320'), 'pass']] : [[at('axe'), 'not-run'], [at('axe-320'), 'not-run']])]);
+  }, limit(30_000));
 
   it('a test with no timeout (0, as `--timeout 0` or `--debug` gives) gives the hover step no deadline (round 3, finding 4)', async () => {
     const u = unitAt(`${server.url}/few/`, ['motion']);

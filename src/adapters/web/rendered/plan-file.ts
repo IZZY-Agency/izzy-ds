@@ -50,6 +50,7 @@ export interface UnitOutcome {
   error?: string;
   axe?: { rule: string; impact: string | null; target: string; help: string }[]; // at the width of the unit's visit
   axeUnjudged?: UnjudgedItems[]; // what axe says it can't tell (its `incomplete`), by the rule of its finding (AXE_RULES)
+  axeNotRun?: 'no-timer'; // why axe did not run (timersRun); absent: it did, or it is no check of the unit
   axeUnrest?: 'running' | 'no-frame'; // why the page may not have been at rest when axe read it (endEntrances); absent: it was
   pseudo?: { wired: boolean; hardCoded: TextItem[] };
   motion?: Finding[]; // loopingAnimations' findings

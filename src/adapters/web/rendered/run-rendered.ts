@@ -30,7 +30,7 @@ import { homeFilesCommand } from '../../../core/layout.js';
 import { cliCommand } from '../../../lifecycle/package.js';
 import { missingChromium, missingChromiumDetail } from './browser.js';
 import { impeccableBrowserEnv } from './impeccable-browser.js';
-import { loopingAnimationConfig } from './looping-animations.js';
+import { CLOCK_MS, loopingAnimationConfig } from './looping-animations.js';
 import { defaultLooks, renderMatrix } from './matrix.js';
 import { REFLOW_RULE, type ReflowFault } from './reflow.js';
 import { TEXT_SPACING, TEXT_SPACING_RULE, type TextSpacingFault } from './text-spacing.js';
@@ -206,10 +206,10 @@ export function plannedResults(
   const byId = new Map(units.map((u) => [u.id, u]));
   const judged = (u: RenderUnit, wide?: AxeAtWide) => unitResults(u, outcomes.get(u.id) ?? { id: u.id, error: missing(u) }, imp.get(u.id), comparable, update, wide);
   // axe's findings at 1280 px as the state's own unit reports them in this run, at the look of `u`; undefined where that
-  // unit is not in the run, runs no axe or is an error, whatever its outcome holds
+  // unit is not in the run, runs no axe, could not run it or is an error, whatever its outcome holds
   const axeAtWide = (u: RenderUnit): AxeAtWide | undefined => {
     const wide = byId.get(renderedUnitId('web', u.component, u.state, u.config));
-    if (wide === undefined || !wide.checks.includes('axe')) return undefined;
+    if (wide === undefined || !wide.checks.includes('axe') || outcomes.get(wide.id)?.axeNotRun !== undefined) return undefined;
     const own = judged(wide).find((r) => r.unit === wide.id);
     return own === undefined || own.outcome === 'error' ? undefined
       : { findings: own.findings.filter((f) => f.rule.startsWith(AXE_RULES.axe)), atRest: outcomes.get(wide.id)?.axeUnrest === undefined };
@@ -259,6 +259,10 @@ interface AxeAtWide { findings: readonly Finding[]; atRest: boolean }
 const UNREST: Record<NonNullable<UnitOutcome['axeUnrest']>, string> = {
   running: 'axe read the page while an animation was still running, so what it found can depend on the moment',
   'no-frame': 'axe read the page before its animations were known to be over (it gave no animation frame in time), so what it found can depend on the moment',
+};
+const AXE_NOT_RUN: Record<NonNullable<UnitOutcome['axeNotRun']>, string> = {
+  'no-timer': withHint(`axe did not run: the page holds its timers back (a setTimeout of 0 ms did not call back within ${CLOCK_MS / 1000} s), and axe waits for one after each rule`,
+    "give the state the browser's own clock, without a fake one, or, at level baseline, list this unit in platforms.web.gaps with the reason"),
 };
 type AxeNode = NonNullable<UnitOutcome['axe']>[number];
 const axeFinding = (u: RenderUnit, a: AxeNode): Finding => ({
@@ -370,11 +374,13 @@ export function unitResults(u: RenderUnit, o: UnitOutcome, imp: Impeccable | und
       if (o.axeUnrest !== undefined) main.notes.push(UNREST[o.axeUnrest]);
       main.unjudged.push(...(carried.includes('axe-320') ? axeNarrowUnjudged(u, o.axeUnjudged ?? [], axeWide) : o.axeUnjudged ?? []), ...(o.reflowUnjudged ?? []), ...(o.textSpacingUnjudged ?? []));
       if (carried.includes('axe')) {
-        if (o.axe === undefined) main.errors.push('axe recorded no result');
+        if (o.axeNotRun !== undefined) main.notRun.push({ check: 'axe', why: AXE_NOT_RUN[o.axeNotRun] });
+        else if (o.axe === undefined) main.errors.push('axe recorded no result');
         else main.findings.push(...o.axe.map((a) => axeFinding(u, a)));
       }
       if (carried.includes('axe-320')) {
-        if (o.axe === undefined) main.errors.push('axe recorded no result');
+        if (o.axeNotRun !== undefined) main.notRun.push({ check: 'axe-320', why: AXE_NOT_RUN[o.axeNotRun] });
+        else if (o.axe === undefined) main.errors.push('axe recorded no result');
         else {
           const { findings, notes } = axeNarrowFindings(u, o.axe, o.axeUnrest === undefined, axeWide);
           main.findings.push(...findings);

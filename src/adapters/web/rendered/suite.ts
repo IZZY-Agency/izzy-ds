@@ -19,7 +19,7 @@ import type { RenderConfig } from '../../../core/types.js';
 import { unjudgedField, unjudgedItems, type UnjudgedItems } from '../../../core/unjudged.js';
 import { collectTexts } from './collect-text.js';
 import { contentAt, readPageContent, type Known, type PageContent } from './cut-content.js';
-import { endEntrances, loopingAnimations, settle } from './looping-animations.js';
+import { endEntrances, loopingAnimations, settle, timersRun } from './looping-animations.js';
 import { REFLOW_VIEWPORTS, viewportFor } from './matrix.js';
 import { AXE_RULES, PLAN_ENV, STORYBOOK_CHROME, resultFile, screenshotsComparable, UPDATE_ENV, type RenderPlan, type RenderUnit, type UnitOutcome } from './plan-file.js';
 import { firstMove, doubtfulCount, parkedCount, REFLOW_RULE, reflowFaults, reflowUnjudged, unjudgedNote } from './reflow.js';
@@ -256,7 +256,8 @@ async function render(browser: Browser, unit: RenderUnit, plan: RenderPlan, test
   // axe at 320 px is the same visit in a narrow window: its result differs from the one at 1280 px by the width alone
   const narrow = runs.includes('axe-320');
   return visit(browser, unit, narrow ? REFLOW_VIEWPORTS.narrow : viewportFor(unit.config), async (page) => {
-    if (narrow || runs.includes('axe')) {
+    if ((narrow || runs.includes('axe')) && !(await timersRun(page))) outcome.axeNotRun = 'no-timer';
+    else if (narrow || runs.includes('axe')) {
       const unrest = await endEntrances(page);
       if (unrest !== null) outcome.axeUnrest = unrest;
       Object.assign(outcome, await axe(page, plan.a11yTags, AXE_RULES[narrow ? 'axe-320' : 'axe']));

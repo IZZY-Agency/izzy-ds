@@ -998,7 +998,14 @@ Every WCAG rule of your `a11yLevel` runs at 320 px, not only the rules about siz
 
 At both widths axe judges the page with its entrance animations over: before it reads the page, izzy-ds brings every running animation and transition that has an end to that end, so a text in the middle of a fade-in is judged as it stays. An animation without end keeps running, so what axe finds on an element under one can depend on the moment. A paused animation keeps its frame, and animations inside a frame (`<iframe>`) are left alone.
 
-When such an end starts another animation, that one is brought to its end too, ten times at most. If one still runs then, or the page gives no animation frame within 3 seconds, axe judges the page as it is, and the unit's detail says so. (A page that never gives a frame, such as a story with a fake clock, still stops the motion check, which waits for one itself. So the state's own unit in the default look is an error there.)
+When such an end starts another animation, that one is brought to its end too, ten times at most. If one still runs then, or the page gives no animation frame within 3 seconds, axe judges the page as it is, and the unit's detail says so.
+
+A state can hold its page's clock back, for example with a fake clock in a test setup. izzy-ds waits 3 seconds at a time for it, keeps what the other checks found, and says what was not judged:
+
+- **The page gives no animation frame.** The motion check still reports loops and transitions. It does not judge what scales on hover, and the state's own unit says so in its detail (`hover scale: not checked: …`).
+- **The page's `setTimeout` never calls back.** axe waits for a timer after each of its rules, so it does not run at either width. The `…#axe-320` unit is not-run, and so is the state's own unit. Where another check found something in the state, its own unit is a fail for that, and a unit `…#axe` beside it is not-run.
+
+A unit that is not-run blocks at `baseline` and `strict`. Give the state the browser's own clock, or, at `baseline`, list the unit in `platforms.web.gaps` with the reason.
 
 Two things axe does not judge here: a transition that a script starts later, after izzy-ds has looked for running animations, may be in the middle when axe reads the page, and the detail can't say so. And what is shown only during an entrance, such as a label that a script removes at its end, is gone by then.
 

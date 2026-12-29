@@ -279,6 +279,33 @@ describe('axe at 320 px', () => {
     expect(of({}).detail).toBeUndefined();
   });
 
+  // issue #318: axe waits for a timer of the page after each rule, so it does not run where the page holds its timers back
+  const NO_TIMER = 'axe did not run: the page holds its timers back (a setTimeout of 0 ms did not call back within 3 s), and axe waits for one after each rule; ' +
+    "give the state the browser's own clock, without a fake one, or, at level baseline, list this unit in platforms.web.gaps with the reason";
+  it("an axe that did not run is not-run in the state's unit, and a unit of its own beside a finding", () => {
+    const both = unitWith(['axe', 'pseudo', 'motion']);
+    const kept: UnitOutcome = { id: both.id, axeNotRun: 'no-timer', pseudo: { wired: true, hardCoded: [] }, motion: [], motionNotes: ['test input: a note'] };
+    expect(unitResults(both, kept, undefined, true, CLI)).toEqual([
+      { unit: both.id, scope: 'web', stage: 'rendered', outcome: 'not-run', findings: [], detail: `${NO_TIMER}; test input: a note` },
+    ]);
+    const axeUnit = renderedUnitId('web', 'Button', 'default', DARK_EN, 'axe');
+    expect(unitResults(both, { ...kept, motion: [motionFinding(both)] }, undefined, true, CLI)).toEqual([
+      { unit: both.id, scope: 'web', stage: 'rendered', outcome: 'fail', findings: [motionFinding(both)], detail: 'test input: a note' },
+      { unit: axeUnit, scope: 'web', stage: 'rendered', outcome: 'not-run', findings: [], detail: NO_TIMER },
+    ]);
+  });
+  it('an axe that did not run at 320 px is not-run in its own unit, whatever the state\'s unit found', () => {
+    const r = judge([state, own], { id: state.id, axe: NARROW.axe! }, { id: own.id, axeNotRun: 'no-timer' });
+    expect([r.outcome, r.findings, r.detail]).toEqual(['not-run', [], NO_TIMER]);
+  });
+  it.each([['alone', ['axe']], ['beside a finding of another check', ['axe', 'motion']]] as const)('an axe that did not run at 1280 px (%s) is no result there to compare with', (_, checks) => {
+    const wide = unitWith([...checks]);
+    const r = judge([wide, own], { id: wide.id, axeNotRun: 'no-timer', ...(checks.length === 2 ? { motion: [motionFinding(wide)] } : {}) }, NARROW);
+    expect(rules(r)).toEqual(ALONE);
+    for (const f of r.findings) expect(f.message.startsWith('at 320 CSS px wide: ')).toBe(true);
+    expect(r.detail).toBe('axe has no result at 1280 CSS px in this run, so these faults may be there too');
+  });
+
   it("a Storybook story's unit says that axe did not run at 320 px, and still passes", () => {
     const story = unitWith(['reflow'], { id: renderedUnitId('web', 'Button', 'default', DARK_EN, 'reflow'), gallery: 'storybook' });
     const [r] = unitResults(story, { id: story.id, reflow: [] }, undefined, true, CLI);
