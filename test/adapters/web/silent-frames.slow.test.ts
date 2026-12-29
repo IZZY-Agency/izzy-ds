@@ -168,7 +168,17 @@ describe('axe on a page with a frame that gives no timer back', () => {
     }));
     const written = units.map((u) => JSON.parse(readFileSync(path.join(root, resultFile(u.id, 'results')), 'utf8')) as UnitOutcome);
     expect(written.map((o) => [o.error, o.axe?.length, o.axeFramesLeft?.length, o.motion?.length])).toEqual([[undefined, 2, 4, 1], [undefined, 2, 4, undefined]]);
+    // and with the motion pass, whose hover step closes at 45 s, they are given up 30 s into the visit
+    expect(Math.max(...written[0]!.axeFramesLeft!.map((f) => f.noTimerWithin!))).toBeLessThanOrEqual(30_000);
   }, limit(90_000));
+
+  it('a visit that is late keeps the time axe needs after the frames', async () => {
+    const u = unitAt('a page that holds its timers', ['axe-320'], 'axe-320');
+    const info = { timeout: 30_000, snapshotPath: () => '' };
+    const o = await renderUnit(browser, u, { v: 1, root: '/unused', results: 'r', a11yTags: TAGS, units: [u] }, info, false, Date.now() - 22_000);
+    expect([o.error, o.axe?.length, o.axeFramesLeft]).toEqual([undefined, 1, [NO_TIMER(`${MAIN}(1)`)]]);
+    expect(o.axeFramesLeft![0]!.noTimerWithin).toBeLessThan(1000); // 4 to 5 s if only the end of the visit were kept free
+  }, limit(30_000));
 
   // the media query is the short way, not the proof: without it the timer says the same, later
   it('a frame that runs no scripts is left out by its timer where the browser does not say so', async () => {
