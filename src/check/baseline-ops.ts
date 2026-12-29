@@ -1,11 +1,12 @@
 // The two ways `check` changes the baseline (spec §7.5): `--update-baseline` only removes, and only entries whose
-// scope ran successfully in that run; `--accept <id> --reason "<who decided>: <why>"` adds one finding of the last run.
+// scope ran successfully in that run and left nothing unjudged that may be theirs; `--accept <id> --reason "<who decided>: <why>"` adds one finding of the last run.
 import { readTextSafe } from '../core/safe-fs.js';
 import {
   isExceptionRule, loadBaseline, pruned, REASON, saveBaseline, withAccepted, type BaselineEntry, type FingerprintedFinding,
 } from './baseline.js';
 import { shortId } from './format.js';
-import type { RenderConfig } from '../core/types.js';
+import { entryLeftUnjudged } from './left-unjudged.js';
+import type { CheckUnitResult, RenderConfig } from '../core/types.js';
 import type { CheckReport } from './report.js';
 import { LAST_REPORT_PATH } from './run.js';
 import { parseRenderedUnitId, renderedUnitId } from './units.js';
@@ -18,9 +19,21 @@ export class CheckUsageError extends Error {
   }
 }
 
+type RenderedIdentity = Extract<BaselineEntry['identity'], { kind: 'rendered' }>;
+
 const ran = (outcome: string): boolean => outcome === 'pass' || outcome === 'fail';
 const stateKey = (platform: string, component: string, state: string, configKey: string): string =>
   JSON.stringify([platform, component, state, configKey]);
+
+/** The stateKey of the units at an entry's place; null for one no unit id can name, which never ran (renderedUnitId throws for a lone surrogate, which encodeURIComponent can't encode). */
+function entryKey({ platform, component, state, config }: RenderedIdentity): string | null {
+  try {
+    const at = parseRenderedUnitId(renderedUnitId(platform, component, state, config)); // the configKey a unit at this configuration carries
+    return at === null ? null : stateKey(platform, component, state, at.configKey);
+  } catch {
+    return null;
+  }
+}
 
 /**
  * Whether an entry's scope ran successfully in `report`, so its absence means it was fixed. A source-kind entry needs
@@ -47,34 +60,58 @@ export function ranSuccessfullyIn(report: CheckReport): (e: BaselineEntry) => bo
   const unknown = new Set([...report.findings, ...report.suppressions].flatMap((f) => (f.render?.unplaced === undefined ? [] : [ruleKey(f.rule, f.scope, f.render)])));
   return (e) => {
     if (e.identity.kind !== 'rendered') return complete.has(`${e.scope}:${e.stage}`);
-    const { platform, component, state, config } = e.identity;
-    if (!renderedComplete.has(platform) || unknown.has(ruleKey(e.identity.rule, platform, e.identity))) return false;
-    // the configKey a unit at this configuration carries; an entry no unit id can name never ran (renderedUnitId
-    // throws for a lone surrogate, which encodeURIComponent can't encode)
-    let at: ReturnType<typeof parseRenderedUnitId>;
-    try {
-      at = parseRenderedUnitId(renderedUnitId(platform, component, state, config));
-    } catch {
-      return false;
-    }
-    if (at === null) return false;
-    return states.get(stateKey(platform, component, state, at.configKey)) ?? false;
+    const { platform, rule } = e.identity;
+    if (!renderedComplete.has(platform) || unknown.has(ruleKey(rule, platform, e.identity))) return false;
+    const key = entryKey(e.identity);
+    return key !== null && (states.get(key) ?? false);
+  };
+}
+
+/** An entry whose finding is gone from a run that could not judge it: its `element`, or something of its rule there that can't be told from it. */
+export interface UnjudgedEntry {
+  entry: BaselineEntry;
+  by: 'element' | 'rule';
+}
+
+/** What the units at an entry's state and configuration left unjudged of it, whatever their check (entryLeftUnjudged). */
+function unjudgedIn(report: CheckReport): (e: BaselineEntry) => UnjudgedEntry['by'] | undefined {
+  const units = new Map<string, CheckUnitResult[]>(); // stateKey → the units there that left something
+  for (const r of report.results) {
+    const u = r.unjudged === undefined ? null : parseRenderedUnitId(r.unit);
+    if (u === null) continue;
+    const key = stateKey(u.platform, u.component, u.state, u.configKey);
+    units.set(key, [...(units.get(key) ?? []), r]);
+  }
+  return ({ identity }) => {
+    if (identity.kind !== 'rendered') return undefined;
+    const by = (units.get(entryKey(identity) ?? '') ?? []).map((r) => entryLeftUnjudged(identity, r));
+    return by.find((b) => b === 'element') ?? by.find((b) => b !== undefined);
   };
 }
 
 /**
- * Removes the entries this run shows were fixed and returns them; writes the baseline only when it removed any. A
- * finding counts as seen when it is in `report.findings` or `report.withheld` (found, but dropped from the report).
- * A run that had errors (exit code 2) shows nothing fixed: nothing is removed and nothing is read or written.
+ * Removes the entries this run shows were fixed and returns them, with those it keeps only because it could not judge them
+ * (issue #358); writes the baseline only when it removed any. A finding counts as seen when it is in `report.findings` or
+ * `report.withheld` (found, but dropped from the report). A run that had errors (exit code 2) shows nothing fixed: nothing is
+ * removed and nothing is read or written.
  */
-export async function updateBaseline(root: string, report: CheckReport): Promise<BaselineEntry[]> {
-  if (report.evaluation.exitCode === 2) return [];
+export async function pruneBaseline(root: string, report: CheckReport): Promise<{ removed: BaselineEntry[]; unjudged: UnjudgedEntry[] }> {
+  if (report.evaluation.exitCode === 2) return { removed: [], unjudged: [] };
   const baseline = await loadBaseline(root);
   const seen = new Set([...report.findings.map((f) => f.id), ...report.withheld]);
-  const { baseline: next, removed } = pruned(baseline, seen, ranSuccessfullyIn(report));
+  const inRun = ranSuccessfullyIn(report);
+  const leftBy = unjudgedIn(report);
+  const unjudged = pruned(baseline, seen, inRun).removed.flatMap((entry): UnjudgedEntry[] => {
+    const by = leftBy(entry);
+    return by === undefined ? [] : [{ entry, by }];
+  });
+  const { baseline: next, removed } = pruned(baseline, new Set([...seen, ...unjudged.map((u) => u.entry.id)]), inRun);
   if (removed.length > 0) await saveBaseline(root, next);
-  return removed;
+  return { removed, unjudged };
 }
+
+/** pruneBaseline, for the removed entries alone. */
+export const updateBaseline = async (root: string, report: CheckReport): Promise<BaselineEntry[]> => (await pruneBaseline(root, report)).removed;
 
 const ID_PREFIX = /^(?:sha256:)?([0-9a-f]{8,64})$/;
 

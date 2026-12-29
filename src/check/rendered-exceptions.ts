@@ -25,9 +25,9 @@
 import type { RuleVerdict } from '../core/adapter.js';
 import type { RenderedException, Spec } from '../core/seams.js';
 import type { CheckUnitResult, Finding, Platform, RenderConfig, Tier } from '../core/types.js';
-import { ANY_RULE, type UnjudgedItems } from '../core/unjudged.js';
 import { implementationExists } from '../spec/integrity.js';
 import { withHint } from './hints.js';
+import { leftUnjudged } from './left-unjudged.js';
 import { parseRenderedUnitId } from './units.js';
 
 export type ExceptionRuleKind = 'unmatched' | 'expired' | 'rule' | 'evidence';
@@ -275,36 +275,10 @@ interface NotJudged {
   by: 'name' | 'unlisted' | 'run';
 }
 
-/** Which of those that `left` names `e` selects, in words; undefined when it selects none. */
-function selects(e: RenderedException, left: UnjudgedItems): string | undefined {
-  if (e.elements === 'all') {
-    const [first, ...rest] = left.elements;
-    if (first !== undefined) return rest.length === 0 && left.more === undefined && left.unnamed === undefined ? first : `${first} and others`;
-    return left.unnamed ? 'elements no exception can name' : undefined;
-  }
-  const named = e.elements;
-  return left.elements.find((el) => named.some((n) => n === el || (left.inside === true && el.startsWith(`${n} > `))));
-}
-
-/**
- * Why `r`, a unit that ran at a place `e` selects, doesn't show that `e` matches nothing: it left unjudged what `e` selects
- * (issue #324), so the measurement can't tell, and nothing a team accepted is called stale for that. Undefined when it judged
- * all of it. This is the one place that matches the two. An element is told by the name a finding would give it, and with
- * `inside` by that of any element around it too, as a finding names the outermost one that is cut: an exception for a
- * container is so never called stale while anything inside it is unjudged. `unlisted`: no name matched, and it is kept only
- * because the unit's list is not complete.
- */
-function leftUnjudged(e: RenderedException, r: CheckUnitResult): NotJudged | undefined {
-  const own = (r.unjudged ?? []).filter((left) => left.rule === e.rule || left.rule === ANY_RULE);
-  const say = (what: string) => withHint(`${r.unit} could not judge ${what}`, 'the exception may still cover it, so keep it');
-  for (const left of own) {
-    const what = selects(e, left);
-    if (what !== undefined) return { why: say(`${what} for ${e.rule}: ${left.why}`), by: 'name' };
-  }
-  // others are there that aren't listed, so one of them may be the exception's; the reason beside `more` is not theirs
-  return own.some((left) => left.more)
-    ? { why: say(`everything for ${e.rule}, and its list of that is not complete: there was more than it holds, or something it has no name for`), by: 'unlisted' }
-    : undefined;
+/** Why `r`, a unit that ran at a place `e` selects, doesn't show that `e` matches nothing (leftUnjudged); undefined when it does. */
+function unjudgedBy(e: RenderedException, r: CheckUnitResult): NotJudged | undefined {
+  const left = leftUnjudged(e, r);
+  return left && { why: withHint(`${r.unit} could not judge ${left.what}`, 'the exception may still cover it, so keep it'), by: left.by };
 }
 
 const ran = (r: CheckUnitResult): boolean => r.outcome === 'pass' || r.outcome === 'fail';
@@ -352,7 +326,7 @@ function notJudgedAt(x: InForce, state: string, input: JudgeInput): NotJudged | 
   let unlisted: NotJudged | undefined;
   for (const r of at) {
     const { config } = parseRenderedUnitId(r.unit)!;
-    const left = config !== null && selectsConfig(x.exception, config) ? leftUnjudged(x.exception, r) : undefined;
+    const left = config !== null && selectsConfig(x.exception, config) ? unjudgedBy(x.exception, r) : undefined;
     if (left?.by === 'name') return left;
     unlisted ??= left;
   }
