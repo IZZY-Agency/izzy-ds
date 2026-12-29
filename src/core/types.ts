@@ -60,7 +60,7 @@ export interface CheckUnitResult {
   // what its checks left unjudged for a doubt of the measurement, by rule and reason (issue #324): the outcome and the
   // findings say nothing of it. Absent: nothing was
   unjudged?: UnjudgedItems[];
-  // a step of its checks was left out in this run: it passes or fails for the rest, and is never stored (check/cache.ts), so
+  // a step of its checks was left out in this run, in whole or for an element: it passes or fails for the rest, and is never stored (check/cache.ts), so
   // the next run measures it again (issue #318)
   partial?: true;
   // 'ci-environment': can only run faithfully in the pinned CI image. 'build': needs a build of the project, and this run

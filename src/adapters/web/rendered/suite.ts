@@ -20,7 +20,7 @@ import { unjudgedField, unjudgedItems, type UnjudgedItem, type UnjudgedItems } f
 import { collectTexts } from './collect-text.js';
 import { contentAt, readPageContent, type Known, type PageContent } from './cut-content.js';
 import { endEntrances, loopingAnimations, settle } from './looping-animations.js';
-import { frameWait, hoverDeadline, timersRun, timerWait } from './page-clock.js';
+import { entrancesWait, frameWait, hoverDeadline, timersRun, timerWait } from './page-clock.js';
 import { REFLOW_VIEWPORTS, viewportFor } from './matrix.js';
 import { silentFrames, type SilentFrame } from './silent-frames.js';
 import { AXE_RULES, PLAN_ENV, STORYBOOK_CHROME, resultFile, screenshotsComparable, UPDATE_ENV, type RenderPlan, type RenderUnit, type UnitOutcome } from './plan-file.js';
@@ -264,14 +264,14 @@ async function render(browser: Browser, unit: RenderUnit, plan: RenderPlan, test
   const narrow = runs.includes('axe-320');
   return visit(browser, unit, narrow ? REFLOW_VIEWPORTS.narrow : viewportFor(unit.config), async (page) => {
     if (narrow || runs.includes('axe')) {
-      const unrest = await endEntrances(page);
+      const after = { motion: runs.includes('motion'), visual: runs.includes('visual') };
+      const unrest = await endEntrances(page, entrancesWait(started, testInfo.timeout, after));
       // the page as axe would read it: an entrance that ends can be what gives the timers back
-      const timer = () => timerWait(started, testInfo.timeout, runs.includes('motion'));
-      const wait = timer();
+      const wait = timerWait(started, testInfo.timeout, after);
       if (!(await timersRun(page, wait))) outcome.axeNotRun = { noTimerWithin: wait };
       else {
         if (unrest !== null) outcome.axeUnrest = unrest;
-        const silent = await silentFrames(page, timer);
+        const silent = await silentFrames(page, timerWait(started, testInfo.timeout, { ...after, axe: true }));
         if (silent.length > 0) outcome.axeFramesLeft = silent.map(({ selectors: _, ...left }) => left);
         Object.assign(outcome, await axe(page, plan.a11yTags, AXE_RULES[narrow ? 'axe-320' : 'axe'], silent));
       }

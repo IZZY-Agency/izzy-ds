@@ -343,7 +343,7 @@ describe('axe at 320 px', () => {
   const NO_SCRIPT = 'no script runs there, as in a sandbox without allow-scripts, and axe waits for a timer after each rule; not judged: what';
   it.each<[string, NonNullable<UnitOutcome['axeFramesLeft']>, string, true | undefined]>([
     ['one that runs no scripts', embed(FRAME), `axe left out the frame ${FRAME}: ${NO_SCRIPT} it shows, and its title; check that by hand`, undefined],
-    ['one that gave no timer', [{ frame: FRAME, noTimerWithin: 7_900 }], `axe left out the frame ${FRAME}: no timer of 0 ms called back there within 8 s (a fake clock holds them back, or the page was busy that long), and axe waits for a timer after each rule; ` +
+    ['one that gave no timer', [{ frame: FRAME, noTimerWithin: 7_900 }], `axe left out the frame ${FRAME}: no timer of 0 ms called back there within 7.9 s (a fake clock holds them back, or the page was busy that long), and axe waits for a timer after each rule; ` +
       "not judged: what it shows, and its title; give the frame's page the browser's own clock, without a fake one, or check that by hand", true],
     ['two', embed('a', 'b'), `axe left out the frames a, b: ${NO_SCRIPT} they show, and their title; check that by hand`, undefined],
     ['more than are named', embed(...Array.from({ length: 12 }, (_, i) => `f${i}`)), `axe left out the frames f0, f1, f2, f3, f4, f5, f6, f7, f8, f9 and 2 more: ${NO_SCRIPT} they show, and their title; check that by hand`, undefined],

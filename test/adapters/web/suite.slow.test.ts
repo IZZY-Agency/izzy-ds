@@ -1,13 +1,18 @@
 // The suite's per-unit render (Plan 4 Task 12, round 2): what one Playwright test of the rendered pass records, run here
 // with Playwright's Chromium and test inputs served by serveStatic from a temp folder (each page carries the FAKE DATA
 // banner).
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { execFile } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
 import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { chromium, type Browser } from '@playwright/test';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { RenderConfig } from '../../../src/core/types.js';
 import { renderedUnitId } from '../../../src/check/units.js';
-import type { RenderPlan, RenderUnit, UnitOutcome } from '../../../src/adapters/web/rendered/plan-file.js';
+import { packageRoot } from '../../../src/core/package-root.js';
+import { resultFile, type RenderPlan, type RenderUnit, type UnitOutcome } from '../../../src/adapters/web/rendered/plan-file.js';
 import { serveStatic } from '../../../src/adapters/web/rendered/static-server.js';
 import type { Running } from '../../../src/adapters/web/rendered/server.js';
 import { plannedResults } from '../../../src/adapters/web/rendered/run-rendered.js';
@@ -188,7 +193,7 @@ describe('renderUnit', () => {
     expect(o.pseudo!.wired).toBe(true);
     expect(o.pseudo!.hardCoded.map((t) => t.text)).toEqual(['Plain']);
     expect(o.motion!.map((f) => f.rule)).toEqual(['web/looping-animation', 'web/transition-all', ...(want.hover ? ['web/hover-scale'] : [])]);
-    expect((o.motionNotes ?? []).map((n) => /^hover scale: not checked: no animation frame came within \d s \(/.test(n))).toEqual(want.hover ? [] : [true]);
+    expect((o.motionNotes ?? []).map((n) => /^hover scale: not checked: no animation frame came within [\d.]+ s \(/.test(n))).toEqual(want.hover ? [] : [true]);
     expect(o.motionUnjudged).toEqual(want.hover ? undefined : [{ rule: 'web/hover-scale', why: 'no animation frame came in time', elements: [], more: true }]);
     expect([narrow.error, narrow.axe?.map((a) => `${a.rule} ${a.target}`)]).toEqual([undefined, want.axe]);
 
@@ -204,6 +209,47 @@ describe('renderUnit', () => {
     const outcome = await renderUnit(browser, u, planOf(u), infoWith(30_000), false, Date.now());
     expect([outcome.error, outcome.axeNotRun, outcome.axe?.map((x) => `${x.rule} ${x.target}`)]).toEqual([undefined, undefined, [IMAGE]]);
   }, limit(30_000));
+
+  // review 2 of #355, finding 1: renderUnit alone never meets the limit Playwright gives a test, so these run in Playwright, each
+  // test at the limit of a run, and what is read is the outcome the suite wrote. A page answers after the seconds in its address.
+  it('a page that is ready late is judged, or left out, within its limit', async () => {
+    const pages: Record<string, string> = {
+      held: '<script>window.setTimeout = () => 0</script>', plain: '',
+      entrance: '<script>window.setTimeout = window.requestAnimationFrame = () => 0</script><style>@keyframes rise{from{translate:0 8px}}main{animation:rise 60s}</style>',
+      frames: '<script>window.requestAnimationFrame = () => 0</script><style>@keyframes spin{to{rotate:1turn}}p{animation:spin 1s linear infinite}</style>',
+    };
+    const late = http.createServer((q, r) => {
+      const [, name, seconds] = q.url!.split('/');
+      setTimeout(() => r.setHeader('content-type', 'text/html').end(`<!doctype html><html lang="en" data-brand="fx" data-theme="dark" dir="ltr"><head><meta charset="utf-8"><title>Late</title>${pages[name!]}</head><body>${BANNER}<main><p>Test input</p><img src="data:image/gif;base64,R0lGODlhAQABAAAAACw="><button type="button">Test input</button></main></body></html>`), Number(seconds) * 1000);
+    });
+    await new Promise<void>((done) => late.listen(0, '127.0.0.1', done));
+    const dir = tempDir('izzy-ds-suite-limit-');
+    const at = (name: string, seconds: number, checks: RenderUnit['checks']) => ({ ...unitAt(`http://127.0.0.1:${(late.address() as AddressInfo).port}/${name}/${seconds}/`, checks), id: `${name} ${checks.join()}` });
+    const units = [at('held', 26, ['axe-320']), at('plain', 26, ['axe-320']), at('frames', 43, ['axe', 'motion']), at('entrance', 27, ['axe-320'])];
+    writeFileSync(path.join(dir, 'plan.json'), JSON.stringify({ v: 1, root: dir, results: 'results', a11yTags: A11Y_AA, units }));
+    const suite = pathToFileURL(path.join(packageRoot(), 'src/adapters/web/rendered/suite.ts')).href;
+    writeFileSync(path.join(dir, 'rendered.spec.mjs'), `import { test, expect } from ${JSON.stringify(import.meta.resolve('@playwright/test'))};\nimport { defineRenderedSuite } from ${JSON.stringify(suite)};\ndefineRenderedSuite({ test, expect });\n`);
+    writeFileSync(path.join(dir, 'playwright.config.mjs'), `import kit from ${JSON.stringify(pathToFileURL(path.join(packageRoot(), 'templates/web/playwright.config.mjs')).href)};\nexport default { ...kit, testDir: ${JSON.stringify(dir)}, outputDir: ${JSON.stringify(path.join(dir, 'out'))}, workers: 4, reporter: 'line' };\n`);
+    try {
+      const cli = path.join(path.dirname(fileURLToPath(import.meta.resolve('@playwright/test'))), 'cli.js');
+      const said = await new Promise<string>((done) => {
+        execFile(process.execPath, [cli, 'test', '-c', path.join(dir, 'playwright.config.mjs')], { cwd: dir, env: { ...process.env, IZZY_DS_WEB_PLAN: path.join(dir, 'plan.json') } }, (_, out, err) => done(out + err));
+      });
+      const [held, plain, frames, entrance] = units.map((u) => {
+        const file = path.join(dir, resultFile(u.id, 'results'));
+        return existsSync(file) ? (JSON.parse(readFileSync(file, 'utf8')) as UnitOutcome) : said;
+      }) as [UnitOutcome, UnitOutcome, UnitOutcome, UnitOutcome];
+      expect(held).toEqual({ id: units[0]!.id, axeNotRun: { noTimerWithin: expect.any(Number) } });
+      // its entrance waits for frames that never come, and leaves the timer its time
+      expect(entrance).toEqual({ id: units[3]!.id, axeNotRun: { noTimerWithin: expect.any(Number) } });
+      expect(plain.axe?.map((a) => a.rule)).toEqual(['image-alt']);
+      expect([frames.axe?.map((a) => a.rule), frames.motion?.map((f) => f.rule)]).toEqual([['image-alt'], ['web/looping-animation']]);
+      expect(frames.motionUnjudged).toEqual([expect.objectContaining({ rule: 'web/hover-scale', more: true })]);
+    } finally {
+      late.closeAllConnections();
+      await new Promise((done) => late.close(done));
+    }
+  }, limit(120_000));
 
   it('a test with no timeout (0, as `--timeout 0` or `--debug` gives) gives the hover step no deadline (round 3, finding 4)', async () => {
     const u = unitAt(`${server.url}/few/`, ['motion']);
