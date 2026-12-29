@@ -12,7 +12,7 @@ import { withHint } from '../../../check/hints.js';
 import { LAYOUT_PROPERTIES } from '../source/motion-check.js';
 import type { UnjudgedItem } from '../../../core/unjudged.js';
 import type { ThemesManifest } from '../tokens/output.js';
-import { answered, frameWait, LATE, notWithin } from './page-clock.js';
+import { answered, ENTRANCES_MS, frameWait, LATE, notWithin, TELLING_MS } from './page-clock.js';
 import { STORYBOOK_CHROME, type RenderUnit } from './plan-file.js';
 
 /**
@@ -131,13 +131,6 @@ function runningToAnEnd(finish: boolean): number {
 
 const ENDS = 10; // a script may start an animation at each end of another
 /**
- * How long `endEntrances` waits for the page's animation frames, all its rounds together. Measured with 9 pages at a time: 42 ms
- * at most for one round, 341 ms for ten. So a page that is only slow has almost nine times that, and one that holds its
- * frames back (a story with a fake clock) costs the visit a tenth of Playwright's default test timeout.
- */
-export const ENTRANCES_MS = 3000;
-
-/**
  * Before axe reads the page: every running animation that has an end is brought to it, so axe's answer doesn't hang on the
  * moment it came (issue #270: a fade-in gave a contrast finding in 32 of 40 renderings). What an end starts (a next fade) is
  * ended too, ENDS times at most. The page is only ever put in a state it shows by itself: an animation without end keeps
@@ -228,8 +221,10 @@ const firstLine = (err: unknown) => (err instanceof Error ? err.message : String
  * hover step, a page that holds its animation frames back) is appended to `details`. `deadline` (epoch ms, none by default)
  * is when the hover step stops: it keeps what it judged, and says how many elements that was. `wait` gives how long a wait
  * for the page's frames that begins now lasts: loops and transitions are read without them, the hover step is not (issue
- * #318). When the step was left out or stopped, whatever the reason, `left` gets what it did not judge, as data: the elements
- * it didn't hover by name, and that there may be others, since a hover can scale any element.
+ * #318). When the step was left out or stopped, whatever the reason, or could not reach an element, `left` gets what it did not
+ * judge, as data: the elements it didn't hover by name, and that there may be others, since a hover can scale any element. It
+ * serves the report, keeps the result out of the cache, and tells a baseline that nothing was shown to be fixed (issue #358).
+ * No exception is judged by it: the web adapter takes none for a motion rule.
  */
 export async function loopingAnimations(page: Page, unit: RenderUnit, details: string[] = [], deadline = Infinity, wait: () => number = () => frameWait(0, 0), left: UnjudgedItem[] = []): Promise<Finding[]> {
   const finding = (rule: string, element: string, message: string): Finding => ({
@@ -238,7 +233,8 @@ export async function loopingAnimations(page: Page, unit: RenderUnit, details: s
   await page.emulateMedia({ reducedMotion: 'no-preference' });
   try {
     const bound = wait();
-    const held = (await answered(() => page.evaluate(frames), bound)) === LATE;
+    // no time is left (0): the page isn't asked, and the hover step says so itself
+    const held = bound > 0 && (await answered(() => page.evaluate(frames), bound)) === LATE;
     const read = await page.evaluate(readMotion, { exempt: EXEMPT, layout: [...LAYOUT_PROPERTIES], chrome: unit.gallery === 'storybook' ? STORYBOOK_CHROME : null });
     const findings: Finding[] = [
       ...read.loops.map(([sel, name]) => finding('web/looping-animation', sel,
@@ -248,7 +244,10 @@ export async function loopingAnimations(page: Page, unit: RenderUnit, details: s
       ...read.layout.map(([sel, property, d]) => finding('web/animated-layout-property', sel,
         `"${sel}" transitions "${property}" for ${d}, which re-runs layout on every frame; animate transform or opacity instead`)),
     ];
-    if (held) {
+    if (held && bound < TELLING_MS) {
+      details.push('hover scale: not checked: its time budget was used up');
+      left.push({ why: LEFT.budget, unknown: true });
+    } else if (held) {
       details.push(withHint(`hover scale: not checked: ${noFrame(bound)}, so nothing that scales on hover was judged`, OWN_CLOCK));
       left.push({ why: LEFT.frame, unknown: true });
     }
@@ -366,15 +365,24 @@ async function hoverScale(page: Page, details: string[], deadline: number, wait:
     const onItsOwn = new Set<number>();
     let parked = false;
     let judged = 0;
+    const outOfTime = () => {
+      stopped = LEFT.budget;
+      details.push(`hover scale: stopped at its time budget after judging ${judged} of ${targets.length} elements`);
+    };
     const heldBefore = (sel: string, bound: number) => {
+      if (bound < TELLING_MS) return outOfTime();
       stopped = LEFT.frame;
       details.push(withHint(`hover scale: stopped before "${sel}" after judging ${judged} of ${targets.length} elements: ${noFrame(bound)}`, OWN_CLOCK));
+    };
+    // the step goes on after this one, but what its hover scales, itself or another element, isn't known
+    const missed = (sel: string, why: string, err: unknown) => {
+      details.push(`hover scale: "${sel}" not judged: ${why} (${firstLine(err)})`);
+      left.push({ why, element: sel, inside: true }, { why, unknown: true });
     };
     let t = 0; // every way out of the loop but its end leaves element t unjudged
     for (; t < targets.length; t++) {
       if (Date.now() >= deadline) {
-        stopped = LEFT.budget;
-        details.push(`hover scale: stopped at its time budget after judging ${judged} of ${targets.length} elements`);
+        outOfTime();
         break;
       }
       const sel = targetPaths[t]!;
@@ -384,7 +392,7 @@ async function hoverScale(page: Page, details: string[], deadline: number, wait:
       try {
         await targets[t]!.scrollIntoViewIfNeeded({ timeout: HOVER_MS });
       } catch (err) {
-        details.push(`hover scale: "${sel}" not judged: it couldn't be scrolled into view within ${HOVER_MS} ms (${firstLine(err)})`);
+        missed(sel, `it couldn't be scrolled into view within ${HOVER_MS} ms`, err);
         parked = true;
         continue;
       }
@@ -410,7 +418,7 @@ async function hoverScale(page: Page, details: string[], deadline: number, wait:
           await covered(`after "${sel}"`);
           break;
         }
-        details.push(`hover scale: "${sel}" not judged: it couldn't be hovered within ${HOVER_MS} ms (${firstLine(err)})`);
+        missed(sel, `it couldn't be hovered within ${HOVER_MS} ms`, err);
         continue;
       }
       await page.evaluate(settle);

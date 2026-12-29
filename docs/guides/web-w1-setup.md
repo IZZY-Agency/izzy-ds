@@ -1000,14 +1000,14 @@ At both widths axe judges the page with its entrance animations over: before it 
 
 When such an end starts another animation, that one is brought to its end too, ten times at most. If one still runs then, or the page gives no animation frame within 3 seconds, axe judges the page as it is, and the unit's detail says so.
 
-A state can hold its page's clock back, for example with a fake clock in a test setup. izzy-ds can't tell such a page from one that is only busy, so it waits as long as the visit can spare, asks a second time half way, keeps what the other checks found, and says what was not judged:
+A state can hold its page's clock back, for example with a fake clock in a test setup. izzy-ds can't tell such a page from one that is only busy, so it waits as long as the visit can spare (less for a page that was ready late), asks a second time half way, keeps what the other checks found, and says what was not judged:
 
 - **No animation frame comes.** The motion check still reports loops and transitions. It does not judge what scales on hover, and the state's own unit says so in its detail (`hover scale: not checked: …`). It waits until 45 seconds into the visit.
 - **No timer (`setTimeout`) calls back.** axe waits for one after each of its rules, so it does not run. At 1280 px that is a unit of its own, `…#axe`, which is not-run in every look. The state's own unit passes or fails for the other checks, and its detail begins with `axe did not run`. At 320 px the `…#axe-320` unit is not-run. izzy-ds waits until 20 seconds into the visit, or 30 seconds in the look where the motion check runs.
 
 A unit that is not-run blocks at `baseline` and `strict`. Give the state the browser's own clock, or, at `baseline`, list the unit's id (`…#axe`, `…#axe-320`) in `platforms.web.gaps` with the reason.
 
-A result with a step left out is not kept in the cache: when axe did not run, or when the hover step was left out or stopped early (no frame came, its time was up, a dialog covered the corner where it parks the pointer, or the pointer couldn't be parked), the next run renders that component again. `--json` marks such a unit with `partial`, and an accepted exception for a rule that was left out is not called stale.
+A result with a step left out is not kept in the cache: when axe did not run, or when the hover step was left out or stopped early (no frame came, its time was up, a dialog covered the corner where it parks the pointer, or the pointer couldn't be parked), or could not hover an element, the next run renders that component again. `--json` marks such a unit with `partial`, and lists what the hover step left out in `unjudged`.
 
 Two things axe does not judge here: a transition that a script starts later, after izzy-ds has looked for running animations, may be in the middle when axe reads the page, and the detail can't say so. And what is shown only during an entrance, such as a label that a script removes at its end, is gone by then.
 

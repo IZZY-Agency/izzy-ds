@@ -55,7 +55,7 @@ export interface UnitOutcome {
   pseudo?: { wired: boolean; hardCoded: TextItem[] };
   motion?: Finding[]; // loopingAnimations' findings
   motionNotes?: string[]; // what the motion pass couldn't judge (a hover that failed, a covered parking point)
-  motionUnjudged?: UnjudgedItems[]; // what a hover step that was left out or stopped did not judge; absent: it went through
+  motionUnjudged?: UnjudgedItems[]; // what the hover step did not judge: it was left out, stopped, or could not reach an element; absent: it judged all
   reflow?: ReflowFault[];
   reflowNotes?: string[]; // what the reflow check couldn't look at (content in a shadow root or a frame, under a clip-path; what only the narrow page has, out of view)
   reflowUnjudged?: UnjudgedItems[]; // the same as data (CheckUnitResult.unjudged)
