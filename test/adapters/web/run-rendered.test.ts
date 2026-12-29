@@ -7,6 +7,7 @@ import type { AdapterContext } from '../../../src/core/adapter.js';
 import { loadConfig } from '../../../src/core/config.js';
 import { evaluate } from '../../../src/core/outcomes.js';
 import type { Finding, Level, RenderConfig } from '../../../src/core/types.js';
+import { fingerprintAll } from '../../../src/check/baseline.js';
 import { parseRenderedUnitId, renderedUnitId } from '../../../src/check/units.js';
 import { webOptionsSchema, type WebOptions } from '../../../src/adapters/web/options.js';
 import { renderMatrix } from '../../../src/adapters/web/rendered/matrix.js';
@@ -337,6 +338,76 @@ describe('axe at 320 px', () => {
     const [r] = unitResults(unitWith(['axe', 'motion']), { id: state.id, axe: [], motion: [...motion], motionNotes: ['test input: a note'], motionUnjudged: left }, undefined, true, CLI);
     expect(r).toEqual({ ...base, outcome, findings: [...motion], detail: 'test input: a note', unjudged: left });
   });
+  // issue #354: axe judged the page without the frames in which it would wait for good
+  const FRAME = 'body > main:nth-of-type(1) > iframe:nth-of-type(1)';
+  const embed = (...names: string[]) => names.map((frame) => ({ frame }));
+  const NO_SCRIPT = 'no script runs there, as in a sandbox without allow-scripts, and axe waits for a timer after each rule; not judged: what';
+  it.each<[string, NonNullable<UnitOutcome['axeFramesLeft']>, string, true | undefined]>([
+    ['one that runs no scripts', embed(FRAME), `axe left out the frame ${FRAME}: ${NO_SCRIPT} it shows, and its title; check that by hand`, undefined],
+    ['one that gave no timer', [{ frame: FRAME, noTimerWithin: 7_900 }], `axe left out the frame ${FRAME}: no timer of 0 ms called back there within 7.9 s (a fake clock holds them back, or the page was busy that long), and axe waits for a timer after each rule; ` +
+      "not judged: what it shows, and its title; give the frame's page the browser's own clock, without a fake one, or check that by hand", true],
+    ['two', embed('a', 'b'), `axe left out the frames a, b: ${NO_SCRIPT} they show, and their title; check that by hand`, undefined],
+    ['more than are named', embed(...Array.from({ length: 12 }, (_, i) => `f${i}`)), `axe left out the frames f0, f1, f2, f3, f4, f5, f6, f7, f8, f9 and 2 more: ${NO_SCRIPT} they show, and their title; check that by hand`, undefined],
+    ['a name too long for a sentence', embed(`${'x'.repeat(10)}${'y'.repeat(300)}`), `axe left out the frame …${'y'.repeat(300)}: ${NO_SCRIPT} it shows, and its title; check that by hand`, undefined],
+  ])('names a frame axe was kept out of, at either width, and stores no result that a busy moment may have made: %s', (_, axeFramesLeft, detail, partial) => {
+    const left = [{ rule: 'web/axe-320/frame-title', why: 'test input', elements: [], more: true as const }];
+    const [wide] = unitResults(unitWith(['axe', 'motion']), { id: state.id, axe: [], axeFramesLeft, motion: [motionFinding(state)] }, undefined, true, CLI);
+    const narrow = judge([own], { id: own.id, axe: [], axeFramesLeft, axeUnjudged: left });
+    expect([wide!.outcome, wide!.detail, wide!.partial, wide!.findings]).toEqual(['fail', detail, partial, [motionFinding(state)]]);
+    expect([narrow.outcome, narrow.detail, narrow.partial, narrow.unjudged]).toEqual(['pass', detail, partial, left]);
+  });
+  it('names the frames of each reason in one sentence, with the least and the most time they had', () => {
+    const late = Array.from({ length: 12 }, (_, i) => ({ frame: `t${i}`, noTimerWithin: 1500 + i * 1000 }));
+    const [r] = unitResults(unitWith(['axe']), { id: state.id, axe: [], axeFramesLeft: [{ frame: 'a' }, ...late, { frame: 'u', noAnswerWithin: 8000 }, { frame: 'c' }] }, undefined, true, CLI);
+    expect(r!.detail!.split(/(?=axe left out)/).map((s) => s.split(/ runs| \(/)[0])).toEqual([
+      'axe left out the frames a, c: no script',
+      'axe left out the frames t0, t1, t2, t3, t4, t5, t6, t7, t8, t9 and 2 more: no timer of 0 ms called back there within 1.5 to 13 s',
+      'axe left out the frame u: no answer came from there, or from a frame inside, within 8 s',
+    ]);
+    expect(r!.detail!.match(/, and axe waits for a timer after each rule/g)).toHaveLength(3);
+    expect(r!.partial).toBe(true);
+  });
+  it('stores no result without a frame that could not be read', () => {
+    const [r] = unitResults(unitWith(['axe']), { id: state.id, axe: [], axeFramesLeft: [{ frame: 'a', noAnswerWithin: 8000 }] }, undefined, true, CLI);
+    expect([r!.outcome, r!.partial, r!.detail]).toEqual(['pass', true, 'axe left out the frame a: no answer came from there, or from a frame inside, within 8 s (a page was busy that long, or its scripts replaced what the check reads there), ' +
+      'and axe waits for a timer after each rule; not judged: what it shows, and its title; check that by hand']);
+  });
+  it.each([[1, '1 frame of the page'], [3, '3 frames of the page']] as const)('axe that could not be kept out of %d frame(s) is not-run, and says so', (framesUnread, which) => {
+    const results = unitResults(unitWith(['axe', 'motion']), { id: state.id, axeNotRun: { framesUnread, within: 8000 }, motion: [] }, undefined, true, CLI);
+    expect(results.map((r) => [r.unit, r.outcome, r.partial])).toEqual([[state.id, 'pass', true], [axeUnit, 'not-run', undefined]]);
+    expect(results[1]!.detail).toBe(`axe did not run: ${which} could not be read within 8 s (a page was busy that long, or its scripts replaced what the check reads there), and axe would wait for good in one that gives no timer back; ` +
+      `give the state frames that answer, or, at level baseline, list ${axeUnit} in platforms.web.gaps with the reason`);
+  });
+  // A path is a position, and the page can order its frames in another way at the other width: it does not say which frame it is
+  const INSIDE: UnitOutcome = { ...NARROW, axe: NARROW.axe!.map((a, i) => (i === 0 ? { ...a, target: `${FRAME} >>> img`, framed: true as const } : a)) };
+  it.each<[string, string[], string[], boolean]>([
+    ['the same path at both widths', [FRAME], [FRAME], false], ['a frame at 320 px alone', [], [FRAME], true], ['a frame at 1280 px alone', [FRAME], [], false],
+  ])('says "not at 1280" of a fault inside a frame only if axe was in every frame there: %s', (_, at1280, at320, claims) => {
+    const left = (names: string[]) => (names.length === 0 ? {} : { axeFramesLeft: embed(...names) });
+    const r = judge([state, own], { id: state.id, axe: [], ...left(at1280) }, { ...INSIDE, ...left(at320) });
+    const claim = (f: Finding) => f.message.startsWith('at 320 CSS px wide, and not at 1280: ');
+    const [inside, page] = [true, false].map((is) => r.findings.filter((f) => f.render!.element!.includes(' >>> ') === is));
+    expect([inside!.length > 0, page!.length > 0]).toEqual([true, true]);
+    expect([inside!.every(claim), inside!.some(claim)]).toEqual([claims, claims]);
+    expect(page!.every(claim)).toBe(true); // axe judged the page's own document there, whatever frame it left out
+    expect((r.detail ?? '').includes('at 1280 CSS px axe left out a frame, so the faults that are in a frame here, or on its element, may be there too')).toBe(!claims);
+  });
+  it('goes by what axe said of the element, not by its path, and the ids of the findings do not know it', () => {
+    const at320 = (first: object): UnitOutcome => ({ ...NARROW, axe: [{ ...node('frame-title', '#preview'), ...first }, node('image-alt', 'img[data-label="A >>> B"]')] });
+    const run = (first: object) => judge([state, own], { id: state.id, axe: [], axeFramesLeft: embed(FRAME) }, at320(first)).findings;
+    const [framed, plain] = [run({ framed: true }), run({})];
+    const claims = (all: Finding[]) => all.map((f) => f.message.startsWith('at 320 CSS px wide, and not at 1280: '));
+    expect([claims(framed), claims(plain)]).toEqual([[false, true], [true, true]]);
+    const ids = (all: Finding[]) => [...fingerprintAll(all).values()].map((x) => x.id);
+    expect(ids(framed)).toEqual(ids(plain));
+    expect(framed.map((f) => f.render)).toEqual(plain.map((f) => f.render));
+  });
+  it('says nothing of 1280 where a frame was left out there and no fault is inside one', () => {
+    const r = judge([state, own], { id: state.id, axe: [], axeFramesLeft: embed(FRAME) }, NARROW);
+    for (const f of r.findings) expect(f.message.startsWith('at 320 CSS px wide, and not at 1280: ')).toBe(true);
+    expect(r.detail ?? '').not.toContain('left out');
+  });
+
   it.each([['alone', ['axe']], ['beside a finding of another check', ['axe', 'motion']]] as const)('an axe that did not run at 1280 px (%s) is no result there to compare with', (_, checks) => {
     const wide = unitWith([...checks]);
     const r = judge([wide, own], { id: wide.id, axeNotRun: { noTimerWithin: 5000 }, ...(checks.length === 2 ? { motion: [motionFinding(wide)] } : {}) }, NARROW);

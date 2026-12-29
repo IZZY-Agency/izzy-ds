@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import type { Browser } from '@playwright/test';
 import type { RenderConfig } from '../../../src/core/types.js';
 import type { RenderUnit } from '../../../src/adapters/web/rendered/plan-file.js';
+import { AXE_RULE_IDS } from '../../../src/adapters/web/rendered/axe-rules.js';
 import { answered, entrancesWait, frameWait, hoverDeadline, LATE, timerWait } from '../../../src/adapters/web/rendered/page-clock.js';
 import { axeUnjudged, renderUnit } from '../../../src/adapters/web/rendered/suite.js';
 
@@ -20,6 +21,10 @@ describe('the waits for the page\'s clock', () => {
     expect([timerWait(start, 90_000, MOTION, at(40)), timerWait(start, 90_000, MOTION, at(78)), timerWait(start, 30_000, SHOT, at(19)), timerWait(start, 30_000, ALONE, at(26))]).toEqual([15_000, 2_000, 3_000, 1_000]);
     // a page that works answers in a few ms, so it is asked even then
     expect([timerWait(start, 30_000, ALONE, at(28)), timerWait(start, 30_000, SHOT, at(27))]).toEqual([250, 250]);
+  });
+  it('the timers of its frames: axe itself still comes after them (issue #354)', () => {
+    const [frames, wide] = [{ ...ALONE, axe: true }, { ...MOTION, axe: true }];
+    expect([timerWait(start, 30_000, frames, at(1)), timerWait(start, 30_000, frames, at(19)), timerWait(start, 30_000, frames, at(26)), timerWait(start, 90_000, wide, at(1))]).toEqual([19_000, 3_000, 250, 29_000]);
   });
   it('the entrances before it: their own 3 s, or half of what is left', () => {
     expect([entrancesWait(start, 30_000, ALONE, at(1)), entrancesWait(start, 30_000, ALONE, at(25)), entrancesWait(start, 30_000, ALONE, at(29)), entrancesWait(start, 0, ALONE, at(500))]).toEqual([3_000, 1_000, 250, 3_000]);
@@ -68,6 +73,19 @@ describe('axeUnjudged', () => {
       { rule: 'web/axe/color-contrast', why, elements: ['p', 'iframe >>> x-a >> b'] },
       { rule: 'web/axe/image-alt', why, elements: ['img'], more: true }, { rule: 'web/axe/label', why, elements: [], more: true },
     ]);
+  });
+  // issue #354: nobody knows what axe would have called anything in a frame it was kept out of
+  it('says of every rule that ran that there is more, where a frame was left out', () => {
+    const frame = 'axe was kept out of a frame';
+    expect(axeUnjudged([{ id: 'color-contrast', nodes: [{ target: ['p'] }] }], 'web/axe-320/', ['frame-title', 'color-contrast'])).toEqual([
+      { rule: 'web/axe-320/color-contrast', why, elements: ['p'] }, { rule: 'web/axe-320/color-contrast', why: frame, elements: [], more: true },
+      { rule: 'web/axe-320/frame-title', why: frame, elements: [], more: true },
+    ]);
+  });
+  it('leaves room for every rule of axe', () => {
+    const all = axeUnjudged([], 'web/axe-320/', [...AXE_RULE_IDS]);
+    expect(all.map((l) => l.rule)).toEqual([...AXE_RULE_IDS].map((r) => `web/axe-320/${r}`));
+    expect(all.every((l) => l.more)).toBe(true);
   });
 });
 

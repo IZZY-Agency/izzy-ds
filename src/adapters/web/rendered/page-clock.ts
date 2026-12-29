@@ -33,11 +33,12 @@ export const ENTRANCES_MS = 3000;
 const NO_LIMIT_MS = 30_000; // one wait, where the test has no timeout to take it from
 
 /** What of the unit's other checks comes after axe in its visit. */
-export interface After { motion: boolean; visual: boolean }
+export interface After { motion: boolean; visual: boolean; axe?: boolean } // `axe`: the wait is for the page's frames, and axe itself comes after it (silent-frames.ts)
 const END_MS = 3_000; // the browser's start, which Playwright counts and `started` doesn't, the context's end and the written result
 const SCREENSHOT_MS = 5_000; // Playwright's own limit on toHaveScreenshot
 const MOTION_MS = 2_000; // the motion pass without its hover step: reading loops and transitions
-const needed = (after: After): number => END_MS + (after.visual ? SCREENSHOT_MS : 0) + (after.motion ? MOTION_MS : 0);
+const AXE_MS = 5_000; // axe on the page, 0.2 to 1.5 s in the pages of issue #354
+const needed = (after: After): number => END_MS + (after.axe ? AXE_MS : 0) + (after.visual ? SCREENSHOT_MS : 0) + (after.motion ? MOTION_MS : 0);
 // what a page is asked for when nothing is left: one that works answers in a few ms (4.2 at most over 60 visits) and is judged
 const LEAST_MS = 250;
 
@@ -96,5 +97,8 @@ export async function timersRun(page: Page, bound: number): Promise<boolean> {
   return (await answered(() => page.evaluate(() => new Promise<void>((done) => { setTimeout(done, 0); })), bound)) !== LATE;
 }
 
-/** What was measured when nothing came within `bound` ms: which of the two it was isn't known. */
-export const notWithin = (bound: number): string => `within ${bound < 10_000 ? Math.round(bound / 100) / 10 : Math.round(bound / 1000)} s (a fake clock holds them back, or the page was busy that long)`;
+const rounded = (ms: number): number => (ms < 10_000 ? Math.round(ms / 100) / 10 : Math.round(ms / 1000));
+/** `within 8 s`, or `within 1.5 to 8 s` where the waits differed. */
+export const within = (...waits: number[]): string => `within ${[...new Set([Math.min(...waits), Math.max(...waits)].map(rounded))].join(' to ')} s`;
+/** What was measured when nothing came within `waits` ms: which of the two it was isn't known. */
+export const notWithin = (...waits: number[]): string => `${within(...waits)} (a fake clock holds them back, or the page was busy that long)`;
