@@ -3,6 +3,8 @@
 import { escapeControls } from '../core/escape.js';
 import type { Finding, Platform } from '../core/types.js';
 import type { FingerprintedFinding } from './baseline.js';
+import type { UnjudgedEntry } from './baseline-ops.js';
+import { withHint } from './hints.js';
 import { PLATFORM_ORDER } from './prepare.js';
 import type { CheckReport } from './report.js';
 import { exceptionNameNote } from './rendered-exceptions.js';
@@ -27,11 +29,13 @@ const unitLine = (t: string, u: { unit: string; detail?: string }, text: Text): 
 function location(f: Finding): string {
   return escapeControls(rawLocation(f));
 }
+function renderedAt(scope: string, { component, state, config, element }: Pick<NonNullable<Finding['render']>, 'component' | 'state' | 'config' | 'element'>): string {
+  const at = `${scope} ${component}/${state} @${config.brand},${config.appearance},${config.direction},${config.textSize},${config.locale}`;
+  return element ? `${at} ${element}` : at;
+}
 function rawLocation(f: Finding): string {
   if (f.render !== undefined) {
-    const { component, state, config, element } = f.render;
-    const at = `${f.scope} ${component}/${state} @${config.brand},${config.appearance},${config.direction},${config.textSize},${config.locale}`;
-    return element ? `${at} ${element}` : at;
+    return renderedAt(f.scope, f.render);
   }
   if (!f.file) return '-';
   return f.line !== undefined ? `${f.file}:${f.line}` : f.file;
@@ -44,6 +48,28 @@ const findingLine = (t: string, f: Finding, text: Text): string => {
   const said = notes.map((n) => (n === undefined ? '' : `  (${text(escapeControls(n))})`)).join('');
   return `${tag(t)}${escapeControls(f.rule)}  ${location(f)}  ${text(escapeControls(f.message))}${said}  [${shortId((f as FingerprintedFinding).id)}]`;
 };
+
+const MAX_NAMED = 3; // how many of the entries kept for one reason are named, the rest counted
+const WHY_KEPT: Readonly<Record<UnjudgedEntry['by'], string>> = {
+  element: 'the unit could not judge the element',
+  rule: "the unit could not judge all of the rule there, and what it left can't be told from the entry's element",
+};
+
+/** What `--update-baseline` says of the entries it kept only because the run could not judge them, by reason; '' without one. */
+export function keptUnjudged(kept: readonly UnjudgedEntry[]): string {
+  if (kept.length === 0) return '';
+  const one = kept.length === 1;
+  const groups = (['element', 'rule'] as const).flatMap((by) => {
+    const all = kept.filter((k) => k.by === by);
+    if (all.length === 0) return [];
+    const named = all.slice(0, MAX_NAMED).map(({ entry: { id, identity } }) => `${identity.rule} ${identity.kind === 'rendered' ? `${renderedAt(identity.platform, identity)} ` : ''}[${shortId(id)}]`);
+    return [`${all.length} as ${WHY_KEPT[by]} (${named.join(', ')}${all.length > MAX_NAMED ? `, and ${all.length - MAX_NAMED} more` : ''})`];
+  });
+  return withHint(
+    `baseline: kept ${kept.length} ${one ? 'entry' : 'entries'} whose finding is gone, but not shown to be fixed: ${groups.join('; ')}`,
+    `a later run that can judge ${one ? 'it removes it if it is' : 'them removes those that are'} fixed`,
+  );
+}
 
 /**
  * What the run was asked for that the report doesn't record: `platforms` as passed to runCheck ([] = core only). `text`
