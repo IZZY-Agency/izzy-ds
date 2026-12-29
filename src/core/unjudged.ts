@@ -1,5 +1,5 @@
 // What a check that ran left unjudged, as data (issue #324): a unit's `detail` says it to a person, and an accepted
-// exception for such an item has not been shown to match nothing (check/rendered-exceptions.ts). Only a doubt is listed. What a
+// exception for such an item has not been shown to match nothing, nor a baseline entry to be fixed (check/left-unjudged.ts). Only a doubt is listed. What a
 // rule exempts for good (an inactive control, a system bar) is judged: no run will find anything there.
 
 /** What one rule left unjudged in a unit for one reason (`CheckUnitResult.unjudged`). */

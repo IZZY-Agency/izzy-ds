@@ -491,6 +491,57 @@ describe('--update-baseline', () => {
     expect(await entries(root)).toHaveLength(1);
   });
 
+  // issue #358: what the run says it could not judge is not shown to be fixed; the entries kept for that are counted and named
+  describe('with entries whose element the run could not judge', () => {
+    const at = (element: string, scope: Platform = 'web', rule = `${scope}/test-input`): Finding => {
+      const f = renderedFinding(LIGHT);
+      return { ...f, scope, rule, render: { ...f.render!, element } };
+    };
+    const leaves = (p: Platform, ...unjudged: NonNullable<CheckUnitResult['unjudged']>) => adapter(p, [sourceUnit(p)], [renderedUnit(p, LIGHT, undefined, { unjudged })]);
+    const left = (rule: string, over: object) => ({ rule, why: 'test input', elements: [] as string[], ...over });
+    const WHERE = 'Button/default @izzy,light,ltr,default,en';
+    const LATER = '; a later run that can judge them removes those that are fixed\n';
+    const idOf = (f: Finding) => shortId(fingerprintAll([f]).get(f)!.id);
+
+    it('says how many it kept beside what it removed, by reason, in one line with the terminal controls escaped; with --json on err', async () => {
+      for (const json of [false, true]) {
+        const root = await repo();
+        const [odd, fixed, unlisted] = [at('a\u001b[31m'), at('b'), at('c', 'web', 'web/other')];
+        await accept(root, [odd, fixed, unlisted]);
+        const r = await check(root, { updateBaseline: true, json }, { adapters: [leaves('web', left(odd.rule, { elements: ['a\u001b[31m'] }), left(unlisted.rule, { more: true }))] });
+        expect(r.code).toBe(0);
+        expect((json ? r.err : r.out).split('→ exit 0\n').at(-1)).toBe(
+          'baseline: removed 1\nbaseline: kept 2 entries whose finding is gone, but not shown to be fixed: '
+          + `1 as the unit could not judge the element (web/test-input web ${WHERE} a\\u{001B}[31m [${idOf(odd)}]); `
+          + `1 as the unit could not judge all of the rule there, and what it left can't be told from the entry's element (web/other web ${WHERE} c [${idOf(unlisted)}])${LATER}`,
+        );
+        expect((await entries(root)).map((e) => e.id).sort()).toEqual([odd, unlisted].map((f) => fingerprintAll([f]).get(f)!.id).sort());
+      }
+    });
+
+    it('names three of a reason and counts the rest, and removes an Android entry once its unit left nothing of the rule', async () => {
+      const root = await repo({ platforms: { android: { level: 'strict', source: ['src/**/*.kt'] } }, outputs: ['android'] });
+      const rows = [1, 2, 3, 4, 5].map((n) => at(`row (${n})`, 'android'));
+      await accept(root, rows);
+      const r = await check(root, { updateBaseline: true }, { adapters: [leaves('android', left('android/test-input', { elements: ['save'] }))] });
+      const named = (await entries(root)).slice(0, 3).map((e) => `android/test-input android ${WHERE} ${e.identity.kind === 'rendered' ? e.identity.element : ''} [${shortId(e.id)}]`);
+      expect(r.out.split('→ exit 0\n').at(-1)).toBe(
+        'baseline: removed 0\nbaseline: kept 5 entries whose finding is gone, but not shown to be fixed: '
+        + `5 as the unit could not judge all of the rule there, and what it left can't be told from the entry's element (${named.join(', ')}, and 2 more)${LATER}`,
+      );
+      const clean = await check(root, { updateBaseline: true }, { adapters: [leaves('android', left('android/other', { elements: ['row (1)'], more: true }))] });
+      expect(clean.out).toMatch(/→ exit 0\nbaseline: removed 5\n$/);
+    });
+
+    it('says one entry as one', async () => {
+      const root = await repo();
+      await accept(root, [at('a')]);
+      const r = await check(root, { updateBaseline: true }, { adapters: [leaves('web', left('web/test-input', { elements: ['a'] }))] });
+      expect(r.out).toContain('\nbaseline: kept 1 entry whose finding is gone, but not shown to be fixed: 1 as the unit could not judge the element (');
+      expect(r.out.endsWith(`; a later run that can judge it removes it if it is fixed\n`)).toBe(true);
+    });
+  });
+
   it("removes a rendered entry when its component unit and its '#screenshot' unit both pass", async () => {
     const root = await repo();
     await accept(root, [renderedFinding(LIGHT)]);

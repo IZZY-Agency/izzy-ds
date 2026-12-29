@@ -673,6 +673,18 @@ describe('the exception and the baseline', () => {
     expect((await loadBaseline(root)).entries).toEqual([]);
   });
 
+  it('so it does where the unit left another element of the rule unjudged, and its list is not complete (review 1 of #359)', async () => {
+    const f = axe('default', LIGHT);
+    const first = await go(await repo(BUTTON), web(rendered(PR_CONFIGS, [f])));
+    const root = await repo(buttonWith({}));
+    await saveBaseline(root, withAccepted({ version: 1, entries: [] }, first.findings, 'Jane Doe: legacy, wave 3', '2026-12-01'));
+    const doubt = [{ rule: RULE, why: 'test input', elements: ['a.other'], more: true as const }];
+    const r = await go(root, web(rendered(PR_CONFIGS, [f]).map((u) => (u.unit === unitId('default', LIGHT) ? { ...u, unjudged: doubt } : u))));
+    expect(r.suppressions.map((s) => s.id)).toEqual([first.findings[0]!.id]);
+    expect((await updateBaseline(root, r)).map((e) => e.id)).toEqual([first.findings[0]!.id]);
+    expect((await loadBaseline(root)).entries).toEqual([]);
+  });
+
   it('a rendered-exception finding can never be accepted or stored in the baseline', async () => {
     const r = await go(await repo(buttonWith({ reviewBy: '2026-01-01' })), web(rendered(PR_CONFIGS)));
     const expired = r.findings.find((f) => f.rule === 'web/rendered-exception-expired') as FingerprintedFinding;
