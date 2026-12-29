@@ -3,9 +3,9 @@
 // report's (0 pass, 1 blocking findings or gaps, 2 errors), and 2 for every usage, config, baseline or git error.
 import type { Command } from 'commander';
 import { BaselineError } from '../../check/baseline.js';
-import { acceptedHex, acceptFinding, checkReason, CheckUsageError, updateBaseline } from '../../check/baseline-ops.js';
+import { acceptedHex, acceptFinding, checkReason, CheckUsageError, pruneBaseline } from '../../check/baseline-ops.js';
 import { TRUST_CACHE_ENV } from '../../check/cache.js';
-import { escapeControls, formatHuman, shortId } from '../../check/format.js';
+import { escapeControls, formatHuman, keptUnjudged, shortId } from '../../check/format.js';
 import { changedInWorkingTree, changedSince, GitError } from '../../check/git.js';
 import { checkRun, type RunCheckExtras } from '../../check/run.js';
 import { ConfigError, FILE_FIELD, loadConfig } from '../../core/config.js';
@@ -149,10 +149,12 @@ export async function checkCommand(opts: CheckCliOptions, io: CommandIO, extras:
     io.out(opts.json ? `${safeJson(report)}\n` : formatHuman(report, { platforms, text: await readerTexts(root, packageDir, io.root) }));
     if (opts.updateBaseline) {
       // a run with errors prunes nothing: what it couldn't check proves nothing fixed
-      const said =
-        report.evaluation.exitCode === 2
-          ? 'baseline: not updated — the run had errors\n'
-          : `baseline: removed ${(await updateBaseline(root, report)).length}\n`;
+      let said = 'baseline: not updated — the run had errors\n';
+      if (report.evaluation.exitCode !== 2) {
+        const { removed, unjudged } = await pruneBaseline(root, report);
+        const kept = keptUnjudged(unjudged);
+        said = `baseline: removed ${removed.length}\n${kept === '' ? '' : line(kept)}`;
+      }
       if (opts.json) io.err(said);
       else io.out(said);
     }
