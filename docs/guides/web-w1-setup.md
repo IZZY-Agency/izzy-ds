@@ -1021,6 +1021,7 @@ It measures the page; it doesn't rebuild the browser's layout. A person still lo
 - a text whose letter spacing adds a length and a percentage (`calc(1px + 10%)`), when it is cut off along its lines. The unit's detail says how many;
 - what goes past the padding edge of a box with an `overflow-clip-margin` (under `overflow: clip` or paint containment), or past its content edge when the margin is of the `content-box`: the check can't tell where such a box clips. What stays inside is judged. The unit's detail says how many texts and controls;
 - a loss above or below a text that is smaller than a quarter of its font size, since a line's box is taller than its letters. In vertical writing that is a loss at its sides. A text turned by a transform counts as one whose lines run across;
+- a text of a font under 2 px that loses half a px or less: that is more than a quarter of its font size, and less than the check can tell. A larger loss fails. The unit's detail counts these with those a script has scrolled out of view, below;
 - content whose element is fixed inside an ancestor with a `transform` or `contain: layout`: it is judged against the window, not against that ancestor;
 - a button or link whose text is whole while part of its box is cut off;
 - a text already shortened at 1280 px, by an ellipsis for example, however much shorter it is at 320;
