@@ -22,6 +22,7 @@ import type { MissingItem, PageContent } from '../../src/adapters/web/rendered/c
 import { mergeStorybookA11y, unitResults } from '../../src/adapters/web/rendered/run-rendered.js';
 import { TEXT_SPACING_RULE, textSpacingUnjudged } from '../../src/adapters/web/rendered/text-spacing.js';
 import { UNJUDGED_MOST, unjudgedField, unjudgedItems } from '../../src/core/unjudged.js';
+import { axeUnjudged } from '../../src/adapters/web/rendered/suite.js';
 
 const BUTTON = readFileSync(new URL('../fixtures/specs/components/button.md', import.meta.url), 'utf8');
 const SPEC = 'specs/components/button.md';
@@ -383,6 +384,13 @@ describe('matched, unmatched and not-judged', () => {
       const beside: CheckUnitResult = { unit: `${unitId('default', DARK)}#axe`, scope: 'web', stage: 'rendered', outcome: 'not-run', findings: [], detail: 'test input' };
       const status = async (units: CheckUnitResult[]) => (await go(await repo(spec), web(units), { tier: 'nightly' })).exceptions[0]!.status;
       expect([await status([...at, beside]), await status(rendered(NIGHTLY_CONFIGS))]).toEqual(['not-judged', 'unmatched']);
+    });
+
+    // issue #354: axe judged the page without a frame it was kept out of, so nobody knows what it would have named in there
+    it('is not judged where axe was kept out of a frame, and only for a rule of axe that ran', async () => {
+      const at = rendered(NIGHTLY_CONFIGS).map((r) => (r.unit === unitId('default', DARK) ? { ...r, unjudged: axeUnjudged([], 'web/axe/', ['frame-title', 'image-alt']) } : r));
+      const status = async (rule: string) => (await go(await repo(buttonWith({ rule, configurations: 'all', elements: ['iframe'] })), web(at, () => true), { tier: 'nightly' })).exceptions[0]!.status;
+      expect([await status('web/axe/frame-title'), await status('web/axe/image-alt'), await status('web/hard-coded-string')]).toEqual(['not-judged', 'not-judged', 'unmatched']);
     });
 
     // the data of a hover step that was left out keeps no exception: the web adapter takes none for a motion rule

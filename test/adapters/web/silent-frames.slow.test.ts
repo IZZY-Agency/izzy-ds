@@ -181,12 +181,14 @@ describe('axe on a page with a frame that gives no timer back', () => {
   }, limit(30_000));
 
   // a frame below the fold that loads lazily gives no answer at all, and axe gives up on it by itself
-  it('a sandboxed frame that has not loaded costs a second at most, and is not named', async () => {
+  it('a frame that has not loaded costs a second at most, and only with a sandbox, and is not named', async () => {
     await on('no frame', async (opened) => {
       await opened.evaluate(() => { document.querySelector('main')!.insertAdjacentHTML('beforeend', '<div style="height:20000px"></div><iframe sandbox loading="lazy" src="/held"></iframe><iframe loading="lazy" src="/held"></iframe>'); });
+      const asked = opened.mainFrame().childFrames().map((f) => vi.spyOn(f, 'evaluate'));
       const started = Date.now();
       expect(await silentFrames(opened, 20_000)).toEqual([]);
       expect(Date.now() - started).toBeLessThan(10_000); // far from the frame's wait, with room for a busy machine
+      expect(asked.map((f) => f.mock.calls.length > 0)).toEqual([true, false]); // without a sandbox there is nothing to ask
     });
   }, limit(30_000));
 });
